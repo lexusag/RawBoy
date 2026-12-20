@@ -277,6 +277,8 @@ targets:
       - path: Camera/capture/BurstMotion.swift
       - path: Camera/capture/StackProgress.swift
       - path: Camera/capture/LongExposurePreset.swift
+      # DOUBLE mode's blends and raw merge (engine stack + DNG writer).
+      - path: Camera/capture/DoubleExposure.swift
       # Camera's exposure-only lock (pure Foundation).
       - path: Camera/capture/AeLock.swift
       # Camera's info readout and lock chip rules (pure).
@@ -520,6 +522,8 @@ targets:
       - path: Camera/capture/BurstMotion.swift
       - path: Camera/capture/StackProgress.swift
       - path: Camera/capture/LongExposurePreset.swift
+      # DOUBLE mode's blends and raw merge (engine stack + DNG writer).
+      - path: Camera/capture/DoubleExposure.swift
       # Camera's exposure-only lock (pure Foundation).
       - path: Camera/capture/AeLock.swift
       # Camera's info readout and lock chip rules (pure).

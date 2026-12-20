@@ -2061,6 +2061,12 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         longExposure: LongExposure? = null,
         /** Why the shot is a burst or not (mode, light), for the debug note; the frames actually merged are added here. */
         note: String = "",
+        /**
+         * The double exposure's second shot: one still laid over the held first one ([captureDoubleFirst]) as this blend says,
+         * written as one DNG with the first shot's metadata and orientation ([doubleExposureDng]); ignored with flash or
+         * at maximum resolution.
+         */
+        doubleExposure: DoubleExposureBlend? = null,
         /** Street mode fast single-frame capture (fast FPS ceiling, HAL ZSL, optional shutter floor & 3-frame ZSL ring). */
         streetMode: Boolean = false,
         /** Street mode minimum shutter speed floor ([StreetShutter.AUTO] leaves AE in charge). */
@@ -2119,6 +2125,9 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
                 val shutterEv = if (platform.still.compensation == CompensationModel.AE_GAIN_IN_RAW) appliedCompensationEv(_frames.value) else null
                 if (mode == FlashMode.OFF && longExposure != null && !shotHiRes) {
                     return@withLock longExposureDng(s, inf, longExposure, exifOrientation, location, note, out, shutterEv, onExposed, onSubmitted)
+                }
+                if (mode == FlashMode.OFF && doubleExposure != null && !shotHiRes) {
+                    return@withLock doubleExposureDng(s, inf, reader, doubleExposure, location, note, out, exposureEv, manual, onExposed, onSubmitted)
                 }
                 if (mode == FlashMode.OFF && burstFrames > 1 && !shotHiRes) {
                     if (preferRing && rawRingWanted) {
@@ -3117,6 +3126,152 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
     fun stopLongExposure() {
         longExposureStop = true
         onLongExposureStop?.invoke()
+    }
+
+    // ---- Double exposure: two shots on one picture ----
+
+    /** A double exposure's first raw, copied out of the camera: tightly packed 16-bit samples in sensor orientation. */
+    private class DoubleFirst(
+        /** [cameraKey] of the lens that took it. */
+        val camera: String,
+        val width: Int,
+        val height: Int,
+        val buffer: ByteBuffer,
+        val result: CaptureResult,
+        /** The photo's orientation, as composed for the first shot; the second shot keeps it. */
+        val exifOrientation: Int,
+        /** What reached the first raw over the metered exposure ([Still.compensationEv]). */
+        val compensationEv: Float,
+    )
+
+    /** The double exposure's first shot, waiting for the second ([captureDoubleFirst]); ~24 MB at 12 MP. */
+    @Volatile
+    private var doubleFirst: DoubleFirst? = null
+
+    private val _doubleFirstHeld = MutableStateFlow(false)
+
+    /** The double exposure holds a first shot and the next press of the shutter takes the second. */
+    val doubleFirstHeld = _doubleFirstHeld.asStateFlow()
+
+    /** Lets go of a held first shot (✕ on the capsule, leaving the double exposure, a lens switch). */
+    fun discardDoubleFirst() {
+        doubleFirst = null
+        _doubleFirstHeld.value = false
+    }
+
+    /** The camera that shoots [inf]'s raws, for telling whether two shots came from the same lens. */
+    private fun cameraKey(inf: Info): String = inf.physicalId?.let { "${inf.openId}/$it" } ?: inf.openId
+
+    /**
+     * The double exposure's first shot: one still exposed as a single photo is (AE, or Exposure's program, or ISO and shutter by
+     * hand), its raw copied out and held, nothing written. The next shutter press takes the second and lays it over this
+     * one (`captureDng(doubleExposure = …)`). Needs a 16-bit raw at the lens's normal size: the stack works on those.
+     */
+    suspend fun captureDoubleFirst(
+        exifOrientation: Int,
+        exposureEv: Float = 0f,
+        manual: Program? = null,
+        onExposed: () -> Unit = {},
+        onSubmitted: () -> Unit = {},
+    ) {
+        captureLock.withLock {
+            try {
+                val s = session ?: throw IOException("Camera not ready")
+                val inf = info ?: throw IOException("Camera not ready")
+                val reader = rawReader ?: throw IOException("Camera not ready")
+                if (!inf.raw || inf.hiRes || reader.imageFormat != ImageFormat.RAW_SENSOR) {
+                    throw IOException("Double exposure needs a 16-bit raw at the normal size")
+                }
+                val ambient = _frames.value
+                val program = manual ?: programFor(inf, ambient, exposureEv)
+                val manualExposure = program?.exposure?.let { it.exposureNs to it.iso }
+                val captured = stillCapture(
+                    s, inf, reader, FlashMode.OFF, manualExposure, streetMode = false, hiRes = false, exifOrientation,
+                    location = null, description = "", out = DiscardingOutputStream, onExposed = onExposed, onSubmitted = onSubmitted,
+                )
+                val buffer = captured.rawBuffer ?: throw IOException("Double exposure: no raw")
+                doubleFirst = DoubleFirst(
+                    camera = cameraKey(inf),
+                    width = captured.width,
+                    height = captured.height,
+                    buffer = buffer,
+                    result = captured.result,
+                    exifOrientation = exifOrientation,
+                    compensationEv = program?.capturedEv(captured.result) ?: appliedCompensationEv(ambient),
+                )
+                _doubleFirstHeld.value = true
+                Log.d(TAG, "double exposure: first shot held (${captured.width}x${captured.height}, ${cameraKey(inf)})")
+            } finally {
+                if (readerCloseDeferred) {
+                    readerCloseDeferred = false
+                    val oldRaw = rawReader
+                    rawReader = null
+                    val oldMaxRes = maxResReader
+                    maxResReader = null
+                    closeReaderOnHandler(oldRaw)
+                    closeReaderOnHandler(oldMaxRes)
+                }
+            }
+        }
+    }
+
+    /**
+     * The double exposure's second shot: one still exposed as the first was, then both raws folded through the long exposure
+     * stack ([LongExposureNative], never aligned: the two pictures are meant to differ), the mean or the brighter
+     * sample as [blend] says, and written as one DNG with the first shot's metadata (white balance, lens shading) and
+     * orientation. The held first shot is let go of whatever happens.
+     */
+    private suspend fun doubleExposureDng(
+        s: CameraCaptureSession,
+        inf: Info,
+        reader: ImageReader,
+        blend: DoubleExposureBlend,
+        location: Location?,
+        note: String,
+        out: OutputStream,
+        exposureEv: Float,
+        manual: Program?,
+        onExposed: () -> Unit,
+        onSubmitted: () -> Unit,
+    ): Still {
+        val first = doubleFirst ?: throw IOException("Double exposure: the first shot is gone")
+        try {
+            if (reader.imageFormat != ImageFormat.RAW_SENSOR) throw IOException("Double exposure needs a 16-bit raw")
+            val ambient = _frames.value
+            val program = manual ?: programFor(inf, ambient, exposureEv)
+            val manualExposure = program?.exposure?.let { it.exposureNs to it.iso }
+            val captured = stillCapture(
+                s, inf, reader, FlashMode.OFF, manualExposure, streetMode = false, hiRes = false, first.exifOrientation,
+                location = null, description = "", out = DiscardingOutputStream, onExposed = onExposed, onSubmitted = onSubmitted,
+            )
+            val second = captured.rawBuffer ?: throw IOException("Double exposure: no raw")
+            if (!doubleExposureMatches(first.camera, first.width, first.height, cameraKey(inf), captured.width, captured.height)) {
+                throw IOException("Double exposure: the second shot is from another lens")
+            }
+            val width = first.width
+            val height = first.height
+            val handle = LongExposureNative.create(width, height, blend.lighten)
+            try {
+                val stacked = withContext(Dispatchers.Default) {
+                    LongExposureNative.addFrame(handle, first.buffer.duplicate().apply { position(0) }, width, height, width * 2)
+                    LongExposureNative.addFrame(handle, second.duplicate().apply { position(0) }, width, height, width * 2)
+                    LongExposureNative.finish(handle, width, height)
+                }
+                val description = "RawBoy double-exposure=${blend.logName} frames=2 $note".trim()
+                writeDngBuffer(inf.characteristics, first.result, width, height, stacked, first.exifOrientation, location, description, out)
+                val secondEv = program?.capturedEv(captured.result) ?: appliedCompensationEv(ambient)
+                Log.d(TAG, "double exposure: ${blend.logName}, first ${first.compensationEv} EV, second $secondEv EV")
+                // Both raws are each a normal photo's exposure: the develop takes out what they got on average.
+                return Still(
+                    first.result, null, effectiveFrames = blend.effectiveFrames,
+                    compensationEv = (first.compensationEv + secondEv) / 2f, description = description,
+                )
+            } finally {
+                LongExposureNative.destroy(handle)
+            }
+        } finally {
+            discardDoubleFirst()
+        }
     }
 
     /**
@@ -4387,3 +4542,10 @@ internal fun exifOrientationOf(sensor: Int, isFront: Boolean, deviceDegrees: Int
             else -> ExifInterface.ORIENTATION_NORMAL
         }
     }
+
+/** Where a raw-only still's (empty) file output goes when the raw is held in memory instead (the double exposure's shots). */
+private object DiscardingOutputStream : OutputStream() {
+    override fun write(b: Int) {}
+
+    override fun write(b: ByteArray, off: Int, len: Int) {}
+}

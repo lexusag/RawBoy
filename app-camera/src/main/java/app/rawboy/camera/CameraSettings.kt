@@ -120,6 +120,8 @@ data class CameraSettings(
     val longExposure: Int = DEFAULT_LONG_EXPOSURE,
     /** How a long exposure's frames are stacked: the mean (smooth water), the brightest (trails), or a mean without passers-by. */
     val longExposureStack: app.rawboy.camera.capture.LongExposureStack = app.rawboy.camera.capture.LongExposureStack.WATER,
+    /** How the double exposure lays its two shots over each other: the mean (Mix) or the brighter one (Lighten). */
+    val doubleExposureBlend: app.rawboy.camera.capture.DoubleExposureBlend = app.rawboy.camera.capture.DoubleExposureBlend.MIX,
     /** Play the camera shutter click on each shot. Where the law requires it, Android plays it regardless (ShutterSound). */
     val shutterSound: Boolean = false,
     /** Save where each photo was taken (GPS tags in the JPEG and DNG). Needs location permission, asked when turned on. */
@@ -648,6 +650,7 @@ object CameraSettingsStore {
             longExposureStack = app.rawboy.camera.capture.LongExposureStack.of(
                 p.getString("longExposureStack", null), p.getBoolean("longExposureLighten", false),
             ),
+            doubleExposureBlend = app.rawboy.camera.capture.DoubleExposureBlend.of(p.getString("doubleExposureBlend", null)),
             shutterSound = p.getBoolean("shutterSound", d.shutterSound),
             geotag = p.getBoolean("geotag", d.geotag),
             hdrGainMap = p.getBoolean("hdrGainMap", d.hdrGainMap),
@@ -809,6 +812,7 @@ object CameraSettingsStore {
             .putInt("selfTimer", s.selfTimer)
             .putInt("longExposure", s.longExposure)
             .putString("longExposureStack", s.longExposureStack.name)
+            .putString("doubleExposureBlend", s.doubleExposureBlend.name)
             .putBoolean("shutterSound", s.shutterSound)
             .putBoolean("geotag", s.geotag)
             .putBoolean("hdrGainMap", s.hdrGainMap)

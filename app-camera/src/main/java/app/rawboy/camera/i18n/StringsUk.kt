@@ -1168,4 +1168,22 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "Автоспуск (експериментально)",
     "Turn on Settings › Experimental › Self-timer to get a timer button beside the mode switch: Off, 2, 5 or 10 s; the shutter counts down first so the phone can settle on a tripod, and pressing it again cancels." to
         "Увімкніть Налаштування › Експериментальні › Автоспуск, щоб біля перемикача режимів з’явилася кнопка автоспуску: Вимк., 2, 5 або 10 с; затвор спершу відлічує час, щоб телефон устиг завмерти на штативі, а повторне натискання скасовує.",
+    "Mix" to
+        "Змішати",
+    "Lighten" to
+        "Світліше",
+    "Double exposure" to
+        "Подвійна експозиція",
+    "Opens the film effects" to
+        "Відкриває ефекти плівки",
+    "%s, first shot taken" to
+        "%s, перший кадр знято",
+    "Discard the first shot" to
+        "Скасувати перший кадр",
+    "Double exposure needs a lens with RAW at its normal size" to
+        "Подвійній експозиції потрібен об’єктив із RAW у звичайному розмірі",
+    "Another lens: the double exposure starts over" to
+        "Інший об’єктив: подвійна експозиція починається спочатку",
+    "FX › Double exposure (Mix or Lighten) lays PHOTO's next two shots over each other in one photo, as two exposures on one frame of film. The first press takes the first shot and keeps it, faint over the picture, so you can frame the second against it; the second press takes the second and saves both as one photo (one DNG and its JPEG). The capsule beside the stock name shows the blend (a tap opens FX): Mix gives each shot half the light (bright parts of either show through the other), Lighten keeps the brighter of the two everywhere (a dark silhouette against the sky fills with the second picture). It shows 1/2 while the first shot waits; ✕ lets it go. Changing lens or turning it off starts over. Nothing is lined up: hold the phone where you want the pictures to meet. No flash, burst merge, ISO or shutter by hand, or full sensor resolution while it is on." to
+        "FX › Подвійна експозиція (Змішати або Світліше) накладає два наступні кадри ФОТО в одне фото, як дві експозиції на одному кадрі плівки. Перше натискання знімає перший кадр і тримає його, напівпрозорим поверх зображення, щоб скомпонувати другий відносно нього; друге натискання знімає другий і зберігає обидва як одне фото (один DNG і його JPEG). Капсула біля назви плівки показує накладання (дотик відкриває FX): Змішати дає кожному кадру половину світла (світлі частини одного проступають крізь інший), Світліше лишає світліший із двох у кожній точці (темний силует на тлі неба заповнюється другим зображенням). Поки перший кадр чекає, видно 1/2; ✕ скасовує його. Зміна об’єктива або вимкнення починає спочатку. Нічого не вирівнюється: тримайте телефон там, де мають зустрітися зображення. Без спалаху, злиття серії, ручних ISO та витримки й повної роздільності сенсора, поки вона увімкнена.",
 )

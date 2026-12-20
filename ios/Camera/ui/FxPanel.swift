@@ -6,20 +6,20 @@ private let fxHitSize: CGFloat = 44
 
 /** What the FX button, its chip and VoiceOver say about the two effects. */
 enum FxText {
-    /** What is on, in words: "Light leak", "Pentax 645"; empty with both off. */
-    static func parts(leak: Bool, frame: PhotoFrame) -> [String] {
-        (leak ? [tr("Light leak")] : []) + (frame == .none ? [] : [tr(frame.label)])
+    /** What is on, in words: "Light leak", "Pentax 645", "Double exposure"; empty with all off. */
+    static func parts(leak: Bool, frame: PhotoFrame, double: Bool = false) -> [String] {
+        (leak ? [tr("Light leak")] : []) + (frame == .none ? [] : [tr(frame.label)]) + (double ? [tr("Double exposure")] : [])
     }
 
     /** VoiceOver's value of the FX button. */
-    static func value(leak: Bool, frame: PhotoFrame) -> String {
-        let on = parts(leak: leak, frame: frame)
+    static func value(leak: Bool, frame: PhotoFrame, double: Bool = false) -> String {
+        let on = parts(leak: leak, frame: frame, double: double)
         return on.isEmpty ? tr("Off") : on.joined(separator: ", ")
     }
 
-    /** The landscape chip: "FX" alone with both off, else "FX · Light leak · Pentax 645". */
-    static func chip(leak: Bool, frame: PhotoFrame) -> String {
-        ([tr("FX")] + parts(leak: leak, frame: frame)).joined(separator: " · ")
+    /** The landscape chip: "FX" alone with all off, else "FX · Light leak · Pentax 645". */
+    static func chip(leak: Bool, frame: PhotoFrame, double: Bool = false) -> String {
+        ([tr("FX")] + parts(leak: leak, frame: frame, double: double)).joined(separator: " · ")
     }
 
     /** How often a leak lands, as the chips read it: "Every shot", "3 of 5". */
@@ -39,6 +39,7 @@ enum FxText {
 struct FxButton: View {
     let leak: Bool
     let frame: PhotoFrame
+    var double = false
     let open: Bool
     let action: () -> Void
 
@@ -52,18 +53,19 @@ struct FxButton: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        // Under the square: left the light leak, right the frame; a dot shows only while its effect is on.
+        // Under the square: the light leak, the frame, the double exposure; a dot shows only while its effect is on.
         .overlay(alignment: .bottom) {
-            HStack(spacing: 6) {
+            HStack(spacing: 4) {
                 Circle().fill(leak ? Color.white : Color.clear).frame(width: 5, height: 5)
                 Circle().fill(frame != .none ? Color.white : Color.clear).frame(width: 5, height: 5)
+                Circle().fill(double ? Color.cameraAccent : Color.clear).frame(width: 5, height: 5)
             }
             .offset(y: 3)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
         }
         .accessibilityLabel(tr("Film effects"))
-        .accessibilityValue(FxText.value(leak: leak, frame: frame))
+        .accessibilityValue(FxText.value(leak: leak, frame: frame, double: double))
         .accessibilityAddTraits(open ? .isSelected : [])
     }
 }
@@ -136,6 +138,9 @@ struct EffectsPanel: View {
     let onRate: (Int) -> Void
     let onShortSides: (Bool) -> Void
     let onFrame: (PhotoFrame) -> Void
+    /** The double exposure's blend, nil = off; PHOTO's next two presses make one picture while it is set. */
+    let double: DoubleExposureBlend?
+    let onDouble: (DoubleExposureBlend?) -> Void
     let onClose: () -> Void
 
     /** Every shot first, then fewer: 5, 4 … 1 of 5. */
@@ -210,6 +215,23 @@ struct EffectsPanel: View {
                     }
                 }
             }
+
+            Rectangle().fill(Color(white: 0.2)).frame(height: 1).padding(.vertical, 2)
+
+            // Double exposure: the first press holds a shot, faint over the picture; the second lays its own over it.
+            HStack(spacing: 8) {
+                Text(tr("Double exposure")).font(.subheadline.weight(.semibold)).lineLimit(1).fixedSize()
+                Spacer(minLength: 0)
+                FxChip(title: tr("Off"), selected: double == nil) { onDouble(nil) }
+                    .accessibilityIdentifier("fx.double.off")
+                ForEach([DoubleExposureBlend.mix, .lighten], id: \.self) { b in
+                    FxChip(title: tr(b.titleKey), selected: double == b) { onDouble(b) }
+                        .accessibilityIdentifier("fx.double.\(b.rawValue)")
+                }
+            }
+            .frame(minHeight: fxHitSize)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(tr("Double exposure"))
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)

@@ -13,6 +13,7 @@ struct HowToUsePage: View {
             tr("Tap the picture to focus; press and hold to lock focus and brightness. Double-tap a subject to follow it, again to let it go. Swipe up or down for brighter or darker."),
             tr("Tap the film name, or swipe the picture sideways, to change the film. B&W and FX are beside the shutter."),
             tr("VIDEO and LONG are beside the shutter too. Tap the values at the top to set EV, ISO, shutter and white balance by hand."),
+            tr("FX › Double exposure (Mix or Lighten) lays PHOTO's next two shots in one photo: the first stays faint over the picture while you frame the second. A capsule by the film name shows it; ✕ starts over."),
         ]
     }
 

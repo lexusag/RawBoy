@@ -506,7 +506,18 @@ struct CameraScreen: View {
      the presets, then the durations, in their place. Always as high as the name alone, so the picture doesn't move.
      */
     @ViewBuilder private func nameSlot(tall: Bool) -> some View {
-        if !vm.longExposureMode {
+        if vm.doubleExposureMode {
+            // DOUBLE: the name and the blend's capsule (with the held first shot's ✕) side by side.
+            let fill = tall ? Color.cameraSurface : Color(white: 0.16)
+            HStack(spacing: 8) {
+                stockName(pill: tall, paired: fill)
+                DoubleExposurePill(vm: vm, fill: fill, onOpen: toggleFx)
+            }
+            .frame(maxWidth: .infinity)
+            .overlay(alignment: .bottom) { stockAbout.offset(y: 8).allowsHitTesting(false) }
+            .padding(.horizontal, 8)
+            .frame(height: cameraHitSize)
+        } else if !vm.longExposureMode {
             if vm.nightCapsuleVisible {
                 // Over the tall picture the capsules need a darker backing.
                 let fill = tall ? Color.cameraSurface : Color(white: 0.16)
@@ -813,7 +824,8 @@ struct CameraScreen: View {
     }
 
     @ViewBuilder private var flashButton: some View {
-        if !vm.videoMode && vm.flashAvailable {
+        // DOUBLE's shots are Bayer frames without the flash.
+        if !vm.videoMode && !vm.doubleExposureMode && vm.flashAvailable {
             Button(action: vm.toggleFlash) {
                 Image(systemName: vm.settings.flash == .on ? "bolt.fill" : "bolt.slash")
                     .barHitArea()
@@ -1234,10 +1246,10 @@ struct CameraScreen: View {
                 .accessibilityIdentifier("cam.mono")
             }
             if fxAvailable {
-                ScreenChip(title: FxText.chip(leak: vm.settings.randomLightLeak, frame: vm.settings.photoFrame), selected: fxShown,
+                ScreenChip(title: FxText.chip(leak: vm.settings.randomLightLeak, frame: vm.settings.photoFrame, double: vm.doubleExposureMode), selected: fxShown,
                            action: toggleFx)
                     .accessibilityLabel(tr("Film effects"))
-                    .accessibilityValue(FxText.value(leak: vm.settings.randomLightLeak, frame: vm.settings.photoFrame))
+                    .accessibilityValue(FxText.value(leak: vm.settings.randomLightLeak, frame: vm.settings.photoFrame, double: vm.doubleExposureMode))
                     .accessibilityIdentifier("cam.fx")
             }
         }
@@ -1257,6 +1269,8 @@ struct CameraScreen: View {
             onRate: vm.setRandomLightLeakRate,
             onShortSides: vm.setShortSideSprockets,
             onFrame: vm.tapPhotoFrame,
+            double: vm.doubleExposureMode ? vm.settings.doubleExposureBlend : nil,
+            onDouble: vm.setDoubleExposure,
             onClose: { withAnimation(.easeOut(duration: 0.16)) { fxOpen = false } }
         )
     }
@@ -1297,6 +1311,14 @@ struct CameraScreen: View {
                         // Asleep, the last frame stays.
                         Viewfinder(renderer: vm.renderer,
                                    paused: showSettings || showGallery || vm.interrupted || vm.idleStage == .asleep)
+                        // DOUBLE: the held first shot, faint over the live picture, so the second can be framed against it.
+                        if vm.doubleExposureMode, vm.doubleFirstHeld, let ghost = vm.doubleGhost {
+                            Image(decorative: ghost, scale: 1)
+                                .resizable()
+                                .opacity(DoubleExposurePill.ghostOpacity)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
                         GeometryReader { geo in
                           ZStack(alignment: .topLeading) {
                             Color.clear.contentShape(Rectangle())
@@ -1756,7 +1778,7 @@ struct CameraScreen: View {
     /** Portrait's FX button: its place stays while the screen is in video mode, the button itself doesn't. */
     @ViewBuilder private var fxButton: some View {
         if vm.settings.showEffectsButton {
-            FxButton(leak: vm.settings.randomLightLeak, frame: vm.settings.photoFrame, open: fxShown, action: toggleFx)
+            FxButton(leak: vm.settings.randomLightLeak, frame: vm.settings.photoFrame, double: vm.doubleExposureMode, open: fxShown, action: toggleFx)
                 .accessibilityIdentifier("cam.fx")
                 .hidden(when: vm.videoMode || vm.recordingSeconds != nil)
         }
@@ -2015,6 +2037,8 @@ struct CameraScreen: View {
                     modeItem("PHOTO", active: !vm.videoMode && !vm.longExposureMode, id: "photo", accent: NoticeColors.lock, height: itemHeight) {
                         vm.setVideoMode(false)
                     }
+                    // DOUBLE (a PHOTO switch) shows its blend and the held shot's ✕ under PHOTO, as LONG its capsule.
+                    if vm.doubleExposureMode { doubleCapsule(height: itemHeight) }
                     if vm.longExposureMode {
                         longCapsule(height: itemHeight)
                     } else {
@@ -2111,6 +2135,43 @@ struct CameraScreen: View {
         .accessibilityHint(tr("Opens presets and durations"))
         .accessibilityAddTraits(.isSelected)
         .accessibilityIdentifier("cam.mode.long")
+    }
+
+    /**
+     Sideways, with the double exposure on (FX), a capsule under PHOTO says its blend (a tap opens FX) and, once the first shot is held, "1/2"; a ✕ under it
+     lets the first shot go.
+     */
+    @ViewBuilder private func doubleCapsule(height: CGFloat) -> some View {
+        let blend = vm.settings.doubleExposureBlend
+        Button(action: toggleFx) {
+            Text(vm.doubleFirstHeld ? "\(tr(blend.titleKey)) · 1/2" : tr(blend.titleKey))
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(NoticeColors.lock)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 8)
+                .background(Capsule().fill(Color(white: 0.2)))
+                .frame(minWidth: cameraHitSize, minHeight: height)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(tr("Double exposure"))
+        .accessibilityValue(vm.doubleFirstHeld ? tr("%s, first shot taken", tr(blend.titleKey)) : tr(blend.titleKey))
+        .accessibilityHint(tr("Opens the film effects"))
+        .accessibilityIdentifier("cam.double.blend")
+        if vm.doubleFirstHeld {
+            Button(action: vm.discardDoubleExposure) {
+                Image(systemName: "xmark").font(.caption.weight(.bold))
+                    .foregroundStyle(.white.opacity(0.85))
+                    .frame(width: cameraHitSize, height: height)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(tr("Discard the first shot"))
+            .accessibilityIdentifier("cam.double.discard")
+        }
     }
 
     private var switchButton: some View {

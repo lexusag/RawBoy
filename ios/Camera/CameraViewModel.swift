@@ -242,6 +242,20 @@ final class CameraViewModel: ObservableObject {
             sharpSubjectNoteChanged()
         }
     }
+    /**
+     DOUBLE mode (beside LONG): two shots laid over each other in one photo. The first press holds a Bayer raw and shows
+     it faintly over the viewfinder (`doubleGhost`), the second takes its own and saves both as one (`DoubleExposure`).
+     Starts off on launch.
+     */
+    @Published private(set) var doubleExposureMode = false
+    /** DOUBLE mode holds a first shot: the next shutter press takes the second. */
+    @Published private(set) var doubleFirstHeld = false
+    /** The held first shot as the viewfinder showed it (upright, 512 px), laid faintly over the picture; nil without one. */
+    @Published private(set) var doubleGhost: CGImage?
+    /** DOUBLE mode's held first shot (its DNG and what the saved photo needs from it). */
+    private var doubleFirst: DoubleExposureFirst?
+    /** One of DOUBLE mode's two shots is being taken: the shutter waits for it, and the mode can't change meanwhile. */
+    private var doubleBusy = false
     /** True when the active session runs the 30 fps video pipeline (Video mode or a 30 fps Long Exposure preset). */
     var usesVideoPipeline: Bool {
         videoMode || (longExposureMode && settings.longExposurePreset.usesVideoPipeline)
@@ -307,7 +321,7 @@ final class CameraViewModel: ObservableObject {
     @Published private(set) var nightMode: NightMode = .off
     /** The photo shutter can run a Night burst at all: photo mode, a RAW lens with Bayer frames, no flash. */
     var nightAvailable: Bool {
-        !videoMode && !longExposureMode && !controller.shootsJpeg && !bayerMissing
+        !videoMode && !longExposureMode && !doubleExposureMode && !controller.shootsJpeg && !bayerMissing
             && (info?.hasFlash != true || settings.flash == .off)
     }
     /** The Night capsule is on screen: chosen, or offered because the scene is dark (and the hint is on). */
@@ -318,7 +332,7 @@ final class CameraViewModel: ObservableObject {
     var nightActive: Bool { nightAvailable && nightMode.isOn }
     /** True when the next photo shutter press will run Bayer burst merge (burstMode merges + flash off + RAW lens + photo mode). */
     var bayerBurstActive: Bool {
-        !videoMode && !longExposureMode && !controller.shootsJpeg && !bayerMissing
+        !videoMode && !longExposureMode && !doubleExposureMode && !controller.shootsJpeg && !bayerMissing
             && (settings.burstMode.merges(lowLight: lowLight) || nightMode.isOn)
             && (info?.hasFlash != true || settings.flash == .off)
     }
@@ -3641,7 +3655,9 @@ final class CameraViewModel: ObservableObject {
     // MARK: - Video
 
     func setVideoMode(_ on: Bool) {
-        guard recorder == nil, !isMerging, longExposureResult == nil, status == .ready, !switchingLens else { return }
+        guard recorder == nil, !isMerging, longExposureResult == nil, status == .ready, !switchingLens, !doubleBusy else { return }
+        // VIDEO turns DOUBLE (a PHOTO switch) off and lets the held first shot go.
+        if on && doubleExposureMode { leaveDoubleExposure() }
         // TIMELAPSE to VIDEO: the same pipeline, only the microphone comes back.
         if on && videoMode && timelapseMode {
             leaveTimelapse()
@@ -3777,7 +3793,8 @@ final class CameraViewModel: ObservableObject {
     // MARK: - Long Exposure (Wave 5 Bayer + Wave 6 30 fps Video)
 
     func setLongExposureMode(_ on: Bool) {
-        guard recorder == nil, !isMerging, longExposureResult == nil, status == .ready, !switchingLens else { return }
+        guard recorder == nil, !isMerging, longExposureResult == nil, status == .ready, !switchingLens, !doubleBusy else { return }
+        if on && doubleExposureMode { leaveDoubleExposure() }
         let wasVideo = usesVideoPipeline
         let wasVideoMode = videoMode
         if on && videoMode {
@@ -3794,6 +3811,163 @@ final class CameraViewModel: ObservableObject {
         if wasVideo != nowVideo || wasVideoMode {
             reconfigureLongExposurePipeline(video: nowVideo)
         }
+    }
+
+    // MARK: - Double exposure (DOUBLE)
+
+    /** DOUBLE on (from PHOTO, LONG or VIDEO) or off (back to PHOTO, letting go of a held first shot). */
+    func setDoubleExposureMode(_ on: Bool) {
+        guard recorder == nil, !isMerging, longExposureResult == nil, status == .ready, !switchingLens, !doubleBusy else { return }
+        guard on else {
+            leaveDoubleExposure()
+            return
+        }
+        guard !doubleExposureMode else { return }
+        if longExposureMode { setLongExposureMode(false) }
+        if videoMode { setVideoMode(false) }
+        doubleExposureMode = true
+        updateIdleTimer()
+        idleTick()
+    }
+
+    private func leaveDoubleExposure() {
+        doubleExposureMode = false
+        discardDoubleExposure()
+    }
+
+    /** Lets go of the held first shot (the capsule's ✕): the next press takes a new first shot. */
+    func discardDoubleExposure() {
+        doubleFirst = nil
+        doubleFirstHeld = false
+        doubleGhost = nil
+    }
+
+    /** FX's double exposure row: off (nil), or on with this blend (Mix, the mean; Lighten, the brighter). */
+    func setDoubleExposure(_ blend: DoubleExposureBlend?) {
+        guard let blend else {
+            setDoubleExposureMode(false)
+            return
+        }
+        settings.doubleExposureBlend = blend
+        CameraSettingsStore.save(settings)
+        setDoubleExposureMode(true)
+    }
+
+    /**
+     DOUBLE mode's shutter: the first press takes a Bayer raw and holds it (nothing is saved), the second takes another
+     with the first's rotation and saves the two laid over each other as one photo. A lens change in between starts over.
+     */
+    private func shootDouble(_ s: CameraSettings, degrees: Int, gps: [String: Any]?, name: String, meter: MeterArea,
+                             mayHaveFace: Bool, frameNumber: Int, spotMetered: Bool, shotZoom: Float,
+                             lockedEv: Float?, setKelvin: Double?, tuning: Int?, tuningNote: String) {
+        guard !doubleBusy else { return }
+        if controller.shootsJpeg {
+            message = tr("Double exposure needs a lens with RAW")
+            return
+        }
+        let lens = DoubleExposure.lensId(front: s.front, lens: s.lens)
+        if let held = doubleFirst, held.lens != lens {
+            discardDoubleExposure()
+            message = tr("Another lens: the double exposure starts over")
+        }
+        let manual = manualExposure
+        doubleBusy = true
+        guard let first = doubleFirst else {
+            // The first shot: the viewfinder's picture now is the ghost.
+            let ghost = live.flatMap { Self.ghostImage($0.base, exposure: $0.auto.exposure) }
+            Task {
+                defer { doubleBusy = false }
+                do {
+                    let r = try await controller.captureBayerFrame(
+                        shutterSound: s.shutterSound, deviceDegrees: degrees, gps: gps, exposureEv: s.exposureEv,
+                        onShutter: { [weak self] in Task { @MainActor in self?.shutterCount += 1 } })
+                    // Left DOUBLE meanwhile: nothing to hold.
+                    guard doubleExposureMode else { return }
+                    doubleFirst = DoubleExposureFirst(
+                        dng: r.dng, lens: lens, deviceDegrees: degrees, iso: r.iso,
+                        exposureSeconds: r.exposureSeconds, compensationEv: r.compensationEv)
+                    doubleGhost = ghost
+                    doubleFirstHeld = true
+                    UIAccessibility.post(notification: .announcement, argument: tr("First shot taken: frame the second"))
+                } catch {
+                    Self.log.error("double exposure first shot: \(error.localizedDescription, privacy: .public)")
+                    fail(tr("Capture failed: %s", error.localizedDescription))
+                }
+            }
+            return
+        }
+        let blend = s.doubleExposureBlend
+        let vfBase = live?.base
+        let vfExp = live?.auto.exposure ?? 0
+        Perf.mark("shot.press")
+        pending += 1
+        saver.reserve()
+        Task {
+            defer { doubleBusy = false }
+            do {
+                let second = try await controller.captureBayerFrame(
+                    shutterSound: s.shutterSound, deviceDegrees: first.deviceDegrees, gps: gps, exposureEv: s.exposureEv,
+                    onShutter: { [weak self] in Task { @MainActor in self?.shutterCount += 1 } })
+                let firstDng = first.dng
+                let secondDng = second.dng
+                let file = try await Task.detached(priority: .userInitiated) {
+                    let merged = try DoubleExposure.merge(first: firstDng, second: secondDng, blend: blend)
+                    return try UnsavedStore.store(merged, name: name)
+                }.value
+                discardDoubleExposure()
+                saver.release()
+                Perf.mark("shot.captured")
+                Self.log.notice("double exposure \(name, privacy: .public): \(blend.rawValue, privacy: .public)")
+                // Both raws are each a photo's exposure: the develop takes out what they got on average.
+                let compensation = (first.compensationEv + second.compensationEv) / 2
+                saver.enqueue(CapturedShot(
+                    file: file, name: name, settings: s, viewfinderKey: nil,
+                    iso: first.iso, exposureSeconds: first.exposureSeconds,
+                    compensationEv: compensation, drEv: 0,
+                    mayHaveFace: mayHaveFace, viewfinder: vfBase, viewfinderExposure: vfExp,
+                    meter: meter, date: Date(), frameNumber: frameNumber, spotMetered: spotMetered,
+                    lockedExposureEv: manual?.lockedEv(compensationEv: compensation) ?? lockedEv,
+                    rawFormat: .bayer, tuning: tuning, tuningNote: tuningNote,
+                    digitalZoom: shotZoom, setKelvin: setKelvin, byHand: manual != nil, matchKey: nil,
+                    effectiveFrames: blend.effectiveFrames, burstExtraBaselineEv: 0
+                ))
+            } catch {
+                discardDoubleExposure()
+                saver.release()
+                Self.log.error("double exposure: \(error.localizedDescription, privacy: .public)")
+                fail(tr("Capture failed: %s", error.localizedDescription))
+                pending -= 1
+            }
+        }
+    }
+
+    /**
+     The viewfinder's 512 px linear Rec.2020 copy as an sRGB picture for DOUBLE mode's ghost: the live develop's
+     exposure, a soft roll-off and the sRGB curve, which is near enough to what the viewfinder showed.
+     */
+    nonisolated private static func ghostImage(_ base: PreviewImage, exposure: Float) -> CGImage? {
+        let w = base.width, h = base.height
+        guard w > 0, h > 0, base.pixels.count >= w * h * 3 else { return nil }
+        let gain = exp2f(exposure)
+        var rgba = [UInt8](repeating: 255, count: w * h * 4)
+        func encode(_ v: Float) -> UInt8 {
+            let c = max(v, 0)
+            return UInt8(min(255, max(0, (255 * powf(c / (1 + c), 1 / 2.2)).rounded())))
+        }
+        for i in 0..<(w * h) {
+            let r2020 = Float(Float16(bitPattern: base.pixels[i * 3])) * gain
+            let g2020 = Float(Float16(bitPattern: base.pixels[i * 3 + 1])) * gain
+            let b2020 = Float(Float16(bitPattern: base.pixels[i * 3 + 2])) * gain
+            // Linear Rec.2020 to linear sRGB.
+            rgba[i * 4] = encode(1.6605 * r2020 - 0.5876 * g2020 - 0.0728 * b2020)
+            rgba[i * 4 + 1] = encode(-0.1246 * r2020 + 1.1329 * g2020 - 0.0083 * b2020)
+            rgba[i * 4 + 2] = encode(-0.0182 * r2020 - 0.1006 * g2020 + 1.1187 * b2020)
+        }
+        guard let provider = CGDataProvider(data: Data(rgba) as CFData) else { return nil }
+        return CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
+                       space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                       bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+                       provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
     }
 
     func setLongExposurePreset(_ preset: LongExposurePreset) {
@@ -4318,6 +4492,12 @@ final class CameraViewModel: ObservableObject {
                 + "colour null ccm iso \(f.iso) exposure \(f.exposureSeconds) live exposure \(live?.auto.exposure ?? 0) "
                 + "gpu \(String(format: "%.1f", renderer.meanGpuMs)) quality \(renderer.quality)"
             tuning = TuningData.state()
+        }
+        if doubleExposureMode {
+            shootDouble(s, degrees: degrees, gps: gps, name: name, meter: meter, mayHaveFace: mayHaveFace,
+                        frameNumber: frameNumber, spotMetered: spotMetered, shotZoom: shotZoom, lockedEv: lockedEv,
+                        setKelvin: setKelvin, tuning: tuningNumber, tuningNote: tuningNote)
+            return
         }
         Perf.mark("shot.press")
         pending += 1

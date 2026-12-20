@@ -47,6 +47,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
 import app.rawboy.camera.capture.FlashMode
 import app.rawboy.camera.capture.InfoReadout
+import app.rawboy.camera.capture.DoubleExposureBlend
 import app.rawboy.camera.capture.LongExposureStack
 import app.rawboy.camera.capture.ManualExposure
 import app.rawboy.camera.capture.ManualControl
@@ -276,6 +277,9 @@ fun CameraScreen(
     val qrCode by vm.qrCode.collectAsStateWithLifecycle()
     val videoMode by vm.videoMode.collectAsStateWithLifecycle()
     val longModeSet by vm.longMode.collectAsStateWithLifecycle()
+    val doubleModeSet by vm.doubleMode.collectAsStateWithLifecycle()
+    val doubleGhost by vm.doubleGhost.collectAsStateWithLifecycle()
+    val doubleFirstHeld by vm.doubleFirstHeld.collectAsStateWithLifecycle()
     val torchAvailable by vm.torchAvailable.collectAsStateWithLifecycle()
     val videoTorch by vm.videoTorch.collectAsStateWithLifecycle()
     val recordingMs by vm.recordingMs.collectAsStateWithLifecycle()
@@ -295,6 +299,8 @@ fun CameraScreen(
     val shown = settings.effectiveFor(street)
     // LONG mode (long exposures), the third choice of the mode switch: never in Easy or Street mode.
     val longMode = longModeSet && !videoMode && !easy && !street
+    // Double exposure (two shots on one picture), set in FX while in PHOTO: never in Easy or Street mode.
+    val doubleMode = doubleModeSet && !videoMode && !easy && !street
     val longStack = settings.longExposureStack.forMemory(DeviceMemory.heavyFeatures)
     val showZoomPills = shown.zoomMode == ZoomMode.ZOOM && (zoomPresets.size > 1 || displayZoom > 1.05f)
     val showLensPills = shown.zoomMode == ZoomMode.LENS_SWITCH && lenses.size > 1
@@ -445,8 +451,8 @@ fun CameraScreen(
                     PortraitButton(settings.portraitActive, vm::togglePortrait)
                     BurstButton(settings.burstMode, lowLight, hiRes, flashAvailable && settings.flash != FlashMode.OFF) { vm.setBurstMode(settings.burstMode.next()) }
                 }
-                // LONG mode shoots without the flash (it waits for Photo mode).
-                if (flashAvailable && !longMode) FlashButton(settings.flash, screenFlashCamera, vm::cycleFlash)
+                // LONG and double exposures shoot without the flash (it waits for Photo mode).
+                if (flashAvailable && !longMode && !doubleMode) FlashButton(settings.flash, screenFlashCamera, vm::cycleFlash)
             } else if (torchAvailable) {
                 // Video: the flash LED held on while filming (also mid-recording); off again on leaving video mode.
                 TorchButton(videoTorch, vm::toggleVideoTorch)
@@ -474,6 +480,14 @@ fun CameraScreen(
             longMode -> CaptureMode.LONG
             else -> CaptureMode.PHOTO
         }
+        val doublePill = @Composable {
+            DoubleExposurePill(
+                blend = settings.doubleExposureBlend,
+                held = doubleFirstHeld,
+                onOpen = { fxOpen = true },
+                onDiscard = vm::discardDoubleExposure,
+            )
+        }
         val longPill = @Composable {
             LongExposurePill(
                 stack = longStack,
@@ -487,6 +501,7 @@ fun CameraScreen(
             FxButton(
                 leak = settings.randomLightLeak,
                 frame = settings.photoFrame != PhotoFrame.NONE,
+                double = doubleMode,
                 open = fxOpen,
                 onClick = { fxOpen = !fxOpen },
             )
@@ -660,6 +675,16 @@ fun CameraScreen(
                         maxFps = if (recordingScreenFps > 0) recordingScreenFps else if (heat.previewFps24) 24 else 0,
                         screenScaleCap = if (recordingScreenFps > 0) 0.5f else 1f,
                     )
+                    // Double exposure: the held first shot, faint over the live picture, so the second can be framed against it.
+                    if (doubleMode && doubleFirstHeld) doubleGhost?.let { ghost ->
+                        Image(
+                            ghost.asImageBitmap(),
+                            contentDescription = null,
+                            contentScale = ContentScale.FillBounds,
+                            alpha = DOUBLE_GHOST_ALPHA,
+                            modifier = Modifier.matchParentSize().turned(turns),
+                        )
+                    }
                     // Shade what a 16:9 clip will crop off only when the camera streams 4:3 without motion data.
                     if (videoMode && !video16x9Stream && !shown.videoMotionData) VideoFrameMask(if (turns % 2 == 1) 16f / 9f else 9f / 16f)
                     // Enhanced records the whole 4:3 frame: a thin line shows the steadied 16:9 video's frame.
@@ -1095,7 +1120,7 @@ fun CameraScreen(
                         exit = slideOutVertically(tween(160)) { it } + fadeOut(tween(120)),
                         modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
                     ) {
-                        EffectsPanel(settings, vm, onClose = { fxOpen = false })
+                        EffectsPanel(settings, vm, double = doubleMode, onClose = { fxOpen = false })
                     }
                     // Non-blocking bottom-docked stock tray: keeps the upper viewfinder live while auditioning stocks.
                     AnimatedVisibility(
@@ -1297,6 +1322,7 @@ fun CameraScreen(
                                     if (!videoMode && recordingMs == null) fxButton()
                                 }
                                 if (longMode) Box(Modifier.padding(top = 6.dp)) { longPill() }
+                                if (doubleMode) Box(Modifier.padding(top = 6.dp)) { doublePill() }
                             }
                         },
                         vm = vm,
@@ -1304,9 +1330,9 @@ fun CameraScreen(
                 } else {
                     // A clean screen (design page 01): the stock's name under the picture (a tap opens the stock tray
                     // with Film, B&W and Warmth or the filter), the manual controls' button at its right.
-                    if (longMode) {
-                        // LONG mode (as the iPhone): the preset and length beside the stock's name; ISO and shutter
-                        // by hand wait, so no manual button.
+                    if (longMode || doubleMode) {
+                        // LONG mode (as the iPhone): the preset and length beside the stock's name; double exposure: its
+                        // blend and the held first shot. ISO and shutter by hand wait in both, so no manual button.
                         Row(
                             Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
@@ -1319,7 +1345,7 @@ fun CameraScreen(
                                 onClick = { stockTrayOpen = !stockTrayOpen },
                                 modifier = Modifier.weight(1f, fill = false),
                             )
-                            longPill()
+                            if (longMode) longPill() else doublePill()
                         }
                     } else {
                     Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp), contentAlignment = Alignment.Center) {
@@ -3815,6 +3841,60 @@ private fun LongExposurePill(stack: LongExposureStack, seconds: Int, open: Boole
     }
 }
 
+/** How strongly the double exposure's ghost (the held first shot) shows over the live picture. */
+private const val DOUBLE_GHOST_ALPHA = 0.5f
+
+/**
+ * The double exposure's status beside the stock's name while it is on (FX): the blend ("Mix" or "Lighten"; a tap opens
+ * FX, where it is picked) and, once the first shot is held, "1/2" and a ✕ that lets it go so the next press takes a new
+ * first shot.
+ */
+@Composable
+private fun DoubleExposurePill(blend: DoubleExposureBlend, held: Boolean, onOpen: () -> Unit, onDiscard: () -> Unit) {
+    val accent = MaterialTheme.colorScheme.primary
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            Modifier
+                .heightIn(min = 36.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .background(Color(0xFF2A2A2A))
+                .clickable(role = Role.Button, onClickLabel = tr("Opens the film effects"), onClick = onOpen)
+                .semantics {
+                    contentDescription = tr("Double exposure")
+                    stateDescription = if (held) {
+                        tr("%s, first shot taken", tr(blend.label))
+                    } else {
+                        tr(blend.label)
+                    }
+                }
+                .padding(start = 10.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(LayersIcon, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(
+                if (held) tr(blend.label) + " · 1/2" else tr(blend.label),
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = accent,
+                maxLines = 1,
+            )
+        }
+        if (held) {
+            Box(
+                Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(Color(0xFF2A2A2A))
+                    .clickable(role = Role.Button, onClick = onDiscard)
+                    .semantics { contentDescription = tr("Discard the first shot") },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(CloseIcon, contentDescription = null, tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(18.dp))
+            }
+        }
+    }
+}
+
 /** A choice chip of the LONG and FX panels: filled with the accent while selected, dimmed while [enabled] is false. */
 @Composable
 private fun PanelChip(label: String, selected: Boolean, onClick: () -> Unit, enabled: Boolean = true) {
@@ -3914,11 +3994,11 @@ private fun LongExposurePanel(
 }
 
 /**
- * FX by the shutter (as the iPhone's): opens [EffectsPanel]. Two dots under the letters light up for the light leak and
- * the frame.
+ * FX by the shutter (as the iPhone's): opens [EffectsPanel]. Dots under the letters light up for the light leak, the
+ * frame and the double exposure.
  */
 @Composable
-private fun FxButton(leak: Boolean, frame: Boolean, open: Boolean, onClick: () -> Unit) {
+private fun FxButton(leak: Boolean, frame: Boolean, double: Boolean, open: Boolean, onClick: () -> Unit) {
     val accent = MaterialTheme.colorScheme.primary
     Box(
         Modifier
@@ -3930,6 +4010,7 @@ private fun FxButton(leak: Boolean, frame: Boolean, open: Boolean, onClick: () -
                 stateDescription = listOfNotNull(
                     if (leak) tr("Light leak") else null,
                     if (frame) tr("Frames") else null,
+                    if (double) tr("Double exposure") else null,
                 ).joinToString(", ").ifEmpty { tr("Off") }
             },
         contentAlignment = Alignment.Center,
@@ -3945,7 +4026,7 @@ private fun FxButton(leak: Boolean, frame: Boolean, open: Boolean, onClick: () -
         ) {
             Text("FX", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), color = Color.White)
             Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                for (on in listOf(leak, frame)) {
+                for (on in listOf(leak, frame, double)) {
                     Box(Modifier.size(4.dp).clip(CircleShape).background(if (on) accent else Color.White.copy(alpha = 0.25f)))
                 }
             }
@@ -3955,10 +4036,11 @@ private fun FxButton(leak: Boolean, frame: Boolean, open: Boolean, onClick: () -
 
 /**
  * The FX panel (the iPhone's): the random light leak and how often it comes, sprocket holes on the short sides too, and
- * the frame (tapping the selected one turns frames off). The same settings as Settings › Look and Frames.
+ * the frame (tapping the selected one turns frames off), the same settings as Settings › Look and Frames; and the double
+ * exposure (Off, Mix, Lighten: PHOTO's next two presses make one picture), never remembered.
  */
 @Composable
-private fun EffectsPanel(settings: CameraSettings, vm: CameraViewModel, onClose: () -> Unit) {
+private fun EffectsPanel(settings: CameraSettings, vm: CameraViewModel, double: Boolean, onClose: () -> Unit) {
     val leak = settings.randomLightLeak
     BottomPanel(tr("Effects"), onClose) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -3996,6 +4078,15 @@ private fun EffectsPanel(settings: CameraSettings, vm: CameraViewModel, onClose:
             for (f in PhotoFrame.entries.filter { it != PhotoFrame.NONE }) {
                 val selected = settings.photoFrame == f
                 PanelChip(tr(f.label), selected, onClick = { vm.setPhotoFrame(if (selected) PhotoFrame.NONE else f) })
+            }
+        }
+        HorizontalDivider(color = Color(0xFF333338))
+        // Double exposure: the first press holds a shot, faint over the picture; the second lays its own over it.
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(tr("Double exposure"), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+            PanelChip(tr("Off"), selected = !double, onClick = { vm.setDoubleExposure(null) })
+            for (b in DoubleExposureBlend.entries) {
+                PanelChip(tr(b.label), selected = double && settings.doubleExposureBlend == b, onClick = { vm.setDoubleExposure(b) })
             }
         }
     }
@@ -4117,6 +4208,22 @@ private val HourglassIcon: ImageVector by lazy {
         "Hourglass",
         "M6,2v6h0.01L6,8.01 10,12l-4,4 0.01,0.01H6V22h12v-5.99h-0.01L18,16l-4,-4 4,-3.99 -0.01,-0.01H18V2H6z" +
             "M16,16.5V20H8v-3.5l4,-4 4,4zM12,11.5l-4,-4V4h8v3.5l-4,4z",
+    )
+}
+
+/** Material "layers" icon (Apache 2.0): two sheets over each other, the double exposure's capsule. */
+private val LayersIcon: ImageVector by lazy {
+    icon(
+        "Layers",
+        "M11.99,18.54l-7.37,-5.73L3,14.07l9,7 9,-7 -1.63,-1.27 -7.38,5.74zM12,16l7.36,-5.73L21,9l-9,-7 -9,7 1.63,1.27L12,16z",
+    )
+}
+
+/** Material "close" icon (Apache 2.0). */
+private val CloseIcon: ImageVector by lazy {
+    icon(
+        "Close",
+        "M19,6.41L17.59,5 12,10.59 6.41,5 5,6.41 10.59,12 5,17.59 6.41,19 12,13.41 17.59,19 19,17.59 13.41,12z",
     )
 }
 
