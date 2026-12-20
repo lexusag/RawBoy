@@ -388,7 +388,7 @@ bool reuseDngPreview(dng_host& host, const dng_info& dinfo, const uint8_t* data,
     try {
         const dng_ifd* best = nullptr;
         uint32 bestSide = 0;
-        for (uint32 i = 0; i < dinfo.fIFDCount; ++i) {
+        for (uint32 i = 0; i < dinfo.IFDCount(); ++i) {
             const dng_ifd& ifd = *dinfo.fIFD[i];
             if (ifd.fNewSubFileType != sfPreviewImage || ifd.fCompression != ccJPEG) continue;
             if (ifd.fPhotometricInterpretation != piYCbCr && ifd.fPhotometricInterpretation != piRGB) continue;
