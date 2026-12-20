@@ -154,28 +154,9 @@ struct EffectsPanel: View {
         .fixedSize()
     }
 
-    var body: some View {
+    /** Everything under the header: the leak's options, the frame and the double exposure. */
+    private var settings: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 10) {
-                Text(tr("Light leak")).font(.subheadline.weight(.semibold))
-                Toggle(tr("Light leak"), isOn: Binding(get: { leak }, set: onLeak))
-                    .labelsHidden()
-                    .tint(Color.cameraAccent)
-                    .accessibilityIdentifier("fx.leak")
-                Spacer(minLength: 0)
-                Button(action: onClose) {
-                    Text(tr("Done"))
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(Color.white.opacity(0.85))
-                        .lineLimit(1)
-                        .frame(minWidth: fxHitSize, minHeight: fxHitSize)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("fx.done")
-            }
-            .frame(minHeight: fxHitSize)
-
             Group {
                 // The label beside the chips where they fit (no scrolling: the last one was cut off), else above them.
                 ViewThatFits(in: .horizontal) {
@@ -232,6 +213,37 @@ struct EffectsPanel: View {
             .frame(minHeight: fxHitSize)
             .accessibilityElement(children: .contain)
             .accessibilityLabel(tr("Double exposure"))
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 10) {
+                Text(tr("Light leak")).font(.subheadline.weight(.semibold))
+                Toggle(tr("Light leak"), isOn: Binding(get: { leak }, set: onLeak))
+                    .labelsHidden()
+                    .tint(Color.cameraAccent)
+                    .accessibilityIdentifier("fx.leak")
+                Spacer(minLength: 0)
+                Button(action: onClose) {
+                    Text(tr("Done"))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.white.opacity(0.85))
+                        .lineLimit(1)
+                        .frame(minWidth: fxHitSize, minHeight: fxHitSize)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("fx.done")
+            }
+            .frame(minHeight: fxHitSize)
+
+            // Short screens (landscape, with notices above): the settings under the header scroll instead of
+            // running off the bottom and pushing the film, B&W and FX chips out of view.
+            ViewThatFits(in: .vertical) {
+                settings
+                ScrollView(.vertical, showsIndicators: false) { settings }
+            }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)

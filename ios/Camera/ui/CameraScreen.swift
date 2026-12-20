@@ -312,6 +312,10 @@ struct CameraScreen: View {
         let what = Set(text.split(separator: ",").map(String.init))
         try? await Task.sleep(nanoseconds: 2_000_000_000)
         vm.probe(what)
+        if what.contains("notice") {
+            vm.warn("The phone is warm. Shots may take longer.", about: .thermal)
+            vm.warn("Low storage: about 300 MB left.", about: .storage)
+        }
         stockTrayOpen = what.contains("tray")
         panelOpen = what.contains("panel")
         fxOpen = what.contains("fx")
