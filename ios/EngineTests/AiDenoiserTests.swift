@@ -3,25 +3,78 @@ import XCTest
 
 /** Same cases as web's AiDenoiser.test.ts. */
 final class AiDenoiserTests: XCTestCase {
-    /** Stands in for the network: a 5x5 box blur, written out in the network's raw scale and offset. */
+    /**
+     * Stands in for the network: a 5x5 box blur (clipped at the tile's edges), written out in the network's raw scale
+     * and offset. Separable running sums (rows, then columns) through raw pointers and `while` loops: the plain 25-tap
+     * version took ~160 s of the Desktop CI job's unoptimised Debug test run (ranges and Array subscripts aren't
+     * inlined there). A clipped box is the same average either way.
+     */
     private func fakeNet(_ input: UnsafePointer<Float>, tile: Int) -> [Float] {
         let n = tile * tile
+        let rowSum = UnsafeMutablePointer<Float>.allocate(capacity: n)
+        let colSum = UnsafeMutablePointer<Float>.allocate(capacity: tile)
+        defer {
+            rowSum.deallocate()
+            colSum.deallocate()
+        }
+        // Clipped window widths: 3, 4, 5, ..., 5, 4, 3.
+        let span = UnsafeMutablePointer<Float>.allocate(capacity: tile)
+        defer { span.deallocate() }
+        var i = 0
+        while i < tile {
+            span[i] = Float(min(tile - 1, i + 2) - max(0, i - 2) + 1)
+            i += 1
+        }
         var out = [Float](repeating: 0, count: 3 * n)
-        for c in 0..<3 {
-            for y in 0..<tile {
-                for x in 0..<tile {
+        out.withUnsafeMutableBufferPointer { buffer in
+            let o = buffer.baseAddress!
+            var c = 0
+            while c < 3 {
+                let src = input + c * n
+                // Horizontal running sums over the clipped window.
+                var y = 0
+                while y < tile {
+                    let line = src + y * tile, dst = rowSum + y * tile
                     var sum: Float = 0
-                    var count: Float = 0
-                    for dy in -2...2 {
-                        for dx in -2...2 {
-                            let yy = y + dy, xx = x + dx
-                            if yy < 0 || xx < 0 || yy >= tile || xx >= tile { continue }
-                            sum += input[c * n + yy * tile + xx]
-                            count += 1
-                        }
+                    var x = 0
+                    while x < min(2, tile) { sum += line[x]; x += 1 }
+                    x = 0
+                    while x < tile {
+                        if x + 2 < tile { sum += line[x + 2] }
+                        if x - 3 >= 0 { sum -= line[x - 3] }
+                        dst[x] = sum
+                        x += 1
                     }
-                    out[c * n + y * tile + x] = sum / count * AiDenoiser.outScale[c] + AiDenoiser.outBias[c]
+                    y += 1
                 }
+                // Vertical running sums of those, divided by the clipped window's area.
+                let scale = AiDenoiser.outScale[c], bias = AiDenoiser.outBias[c]
+                var x = 0
+                while x < tile { colSum[x] = 0; x += 1 }
+                y = 0
+                while y < min(2, tile) {
+                    x = 0
+                    while x < tile { colSum[x] += rowSum[y * tile + x]; x += 1 }
+                    y += 1
+                }
+                y = 0
+                while y < tile {
+                    let add = y + 2 < tile ? rowSum + (y + 2) * tile : nil
+                    let sub = y - 3 >= 0 ? rowSum + (y - 3) * tile : nil
+                    let dst = o + c * n + y * tile
+                    let sy = span[y]
+                    x = 0
+                    while x < tile {
+                        var sum = colSum[x]
+                        if let add { sum += add[x] }
+                        if let sub { sum -= sub[x] }
+                        colSum[x] = sum
+                        dst[x] = sum / (sy * span[x]) * scale + bias
+                        x += 1
+                    }
+                    y += 1
+                }
+                c += 1
             }
         }
         return out

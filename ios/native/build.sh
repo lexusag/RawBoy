@@ -4,6 +4,7 @@
 #   RawBoyJpeg.xcframework    jpegli + export band operations
 # Each holds an iPhone (arm64), a Simulator (arm64) and a macOS (arm64 + x86_64, deployment target 15.0) slice. Needs Xcode and CMake; the first run downloads
 # LibRaw and jpegli. Usage: ios/native/build.sh
+# CI sets CMAKE_C(XX)_COMPILER_LAUNCHER=ccache in the environment, which CMake picks up for every target here.
 set -e
 cd "$(dirname "$0")"
 
