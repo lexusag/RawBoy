@@ -139,6 +139,20 @@ private final class MotionFeed: @unchecked Sendable {
         return shake.update(time: time, rx: rx, ry: ry, rz: rz, ax: ax, ay: ay, az: az)
     }
 
+    /** How much the phone shakes, for the shutter ring (`ShakeMeter`). */
+    private var shakeMeter = ShakeMeter()
+
+    /** Feeds a sample; the new shake level (steps of 1/8) when it changed. */
+    func shakeLevelSample(
+        time: Double,
+        rx: Double, ry: Double, rz: Double,
+        ax: Double, ay: Double, az: Double
+    ) -> Double? {
+        lock.lock()
+        defer { lock.unlock() }
+        return shakeMeter.update(time: time, rx: rx, ry: ry, rz: rz, ax: ax, ay: ay, az: az)
+    }
+
     /** Sliding-window motion stability classifier (`StabilityAdvisor`), sharing the same CoreMotion stream. */
     private var stability = StabilityAdvisor()
     private var shownStability: StabilityState = .handheld
@@ -314,6 +328,10 @@ final class CameraViewModel: ObservableObject {
     @Published private(set) var stabilityState: StabilityState = .handheld
     /** True while `CMDeviceMotion` is delivering gyro + userAcceleration samples (false on accelerometer fallback). */
     @Published private(set) var stabilityAvailable = false
+    /** 0 (steady) to 1 (shaking hard): the shutter ring opens and jitters with it while a merge is armed or running. */
+    @Published private(set) var shakeLevel = 0.0
+    /** The shutter ring shows the merge: the next shot merges frames (amber ring), or frames are being captured. */
+    var mergeArmed: Bool { stackProgress != nil || plannedBurstFrames != nil }
     var stabilityAdvice: StabilityAdvice { StabilityAdvisor.advice(for: stabilityState) }
     /** Frames the next shot will merge, nil when it is a single photo: the top bar's "RAW ×N" and "Hold still". */
     var plannedBurstFrames: Int? {
@@ -2989,7 +3007,7 @@ final class CameraViewModel: ObservableObject {
             }
             motion.startDeviceMotionUpdates(to: motionQueue, withHandler: Self.deviceMotionHandler(
                 feed: motionFeed, onTilt: tiltSink(), onMove: moveSink(), onStability: stabilitySink(),
-                onShake: shakeSink(), onError: onError))
+                onShake: shakeSink(), onShakeLevel: shakeLevelSink(), onError: onError))
         } else {
             stabilityAvailable = false
             startAccelerometer()
@@ -3018,6 +3036,7 @@ final class CameraViewModel: ObservableObject {
         onMove: @escaping @Sendable () -> Void,
         onStability: @escaping @Sendable (StabilityState) -> Void,
         onShake: @escaping @Sendable () -> Void,
+        onShakeLevel: @escaping @Sendable (Double) -> Void,
         onError: @escaping @Sendable (Error) -> Void
     ) -> CMDeviceMotionHandler {
         { data, error in
@@ -3038,6 +3057,9 @@ final class CameraViewModel: ObservableObject {
                 onStability(nextStability)
             }
             if feed.shakeSample(time: data.timestamp, rx: r.x, ry: r.y, rz: r.z, ax: a.x, ay: a.y, az: a.z) { onShake() }
+            if let level = feed.shakeLevelSample(time: data.timestamp, rx: r.x, ry: r.y, rz: r.z, ax: a.x, ay: a.y, az: a.z) {
+                onShakeLevel(level)
+            }
         }
     }
 
@@ -3071,6 +3093,17 @@ final class CameraViewModel: ObservableObject {
                     self.stabilityState = next
                     self.handheldHintChanged()
                 }
+            } }
+        }
+    }
+
+    /** The shutter ring's shake level (from `motionQueue` to the main thread). */
+    private func shakeLevelSink() -> @Sendable (Double) -> Void {
+        { [weak self] level in
+            guard let self else { return }
+            DispatchQueue.main.async { MainActor.assumeIsolated {
+                // Published only while the ring shows it: a redraw of the camera screen for nothing otherwise.
+                if self.shakeLevel != level, self.mergeArmed || self.shakeLevel != 0 { self.shakeLevel = level }
             } }
         }
     }
