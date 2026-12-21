@@ -10,12 +10,26 @@ struct PackerView: View {
     @State private var selection: Set<String> = []
     private static let looseKey = ":loose:"
 
+    @Environment(\.interfaceScale) private var interfaceScale
+
+    /**
+     * Files and settings side by side in plain SwiftUI. Not an `HSplitView`: its panes are AppKit hosting views, which
+     * the interface size's `scaleEffect` scales on screen but not for clicks (clicks in the settings landed beside the
+     * buttons), and whose Auto Layout fed back into the window until AppKit gave up and crashed. Scaled the way Browse
+     * is: laid out in the window's size divided by the scale, then scaled to fill it, never reporting a size back.
+     */
     var body: some View {
-        HSplitView {
-            fileList.frame(minWidth: 380)
-            settingsPanel.frame(minWidth: 340, idealWidth: 380, maxWidth: 460)
+        let scale = min(max(interfaceScale, 0.5), 2)
+        GeometryReader { geo in
+            HStack(spacing: 0) {
+                fileList.frame(maxWidth: .infinity, maxHeight: .infinity)
+                Divider()
+                settingsPanel.frame(width: 360)
+            }
+            .frame(width: geo.size.width / scale, height: geo.size.height / scale)
+            .scaleEffect(scale, anchor: .topLeading)
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
         }
-        .interfaceScaled()  // the Viewer's Settings › Interface size; the window's least size grows with it
         .background(shortcuts)
     }
 
