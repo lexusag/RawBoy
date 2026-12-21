@@ -3294,7 +3294,8 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
 
     /**
      * Captures one shot of a double exposure: a ZSL or fresh RAW stack when [burstFrames] > 1 (without highlight
-     * bracketing so both shots keep matching sensor black/white levels), otherwise a single still.
+     * bracketing so both shots keep matching sensor black/white levels), otherwise a single still. The ring is used
+     * only when the shot would be AE's anyway (no Exposure program, no ISO and shutter by hand).
      */
     private suspend fun captureDoubleShot(
         s: CameraCaptureSession,
@@ -3312,7 +3313,10 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         val ambient = _frames.value
         val program = manual ?: programFor(inf, ambient, exposureEv)
         if (burstFrames > 1) {
-            if (preferRing && rawRingWanted) {
+            // The ring's frames are AE's own: at Exposure != 0 (or ISO and shutter by hand) a fresh burst exposes both
+            // shots alike, else a ring shot laid over a fresh one (the ring fell back on one of them) gets more or less
+            // than its half of the light.
+            if (preferRing && rawRingWanted && program == null) {
                 captureZslBurst(s, inf, burstFrames, shutterEv, highlightBracket = false, onSubmitted) { m ->
                     DoubleShot(
                         width = m.width,
