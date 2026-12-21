@@ -1,4 +1,6 @@
 {
+  "productName": "RawBoy Probe",
+  "identifier": "app.rawboy.desktop.probe",
   "build": {
     "frontendDist": "../probe/dist",
     "devUrl": "http://localhost:5174"

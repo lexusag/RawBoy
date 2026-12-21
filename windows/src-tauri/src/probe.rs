@@ -329,7 +329,7 @@ mod win_shared_buffer {
     }
 
     pub fn post(webview: &tauri::Webview, size_bytes: usize) -> Result<SharedBufferResult, String> {
-        if size_bytes < 16 || size_bytes > MAX_SHARED_BUFFER_BYTES {
+        if !(16..=MAX_SHARED_BUFFER_BYTES).contains(&size_bytes) {
             return Err(format!(
                 "size_bytes must be between 16 and {MAX_SHARED_BUFFER_BYTES}"
             ));

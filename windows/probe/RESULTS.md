@@ -20,7 +20,7 @@ Any failure here triggers the Electron fallback (plan § A2).
 | `crossOriginIsolated` | `true` | _pending_ | _pending_ | _pending_ |
 | WebGL2 `EXT_color_buffer_float` + `OES_texture_float_linear` | both `true` | _pending_ | _pending_ | _pending_ |
 | WebGL2 100 MP half-float upload (`RGBA16F`) | `GL_NO_ERROR` | _pending_ | _pending_ | _pending_ |
-| WebView2 300 MB shared buffer handover (`CreateSharedBuffer` + `PostSharedBufferToScript`) | post < 10 ms, zero-copy WebGL2 upload ok | _pending_ | _pending_ | n/a |
+| WebView2 300 MB shared buffer handover (`CreateSharedBuffer` + `PostSharedBufferToScript`) | post < 10 ms (record `create`, `post`, `invoke→script`), no-JS-copy WebGL2 upload ok | _pending_ | _pending_ | n/a |
 | Host SSD sequential read (64 MB) | ≥ 100 MB/s | _pending_ | _pending_ | n/a |
 
 ## Capabilities & nice-to-haves
@@ -42,7 +42,7 @@ Any failure here triggers the Electron fallback (plan § A2).
 |---|---|---|---|
 | 200 × 64 KB previews via `rbprobe://` (`Range` 206) | _pending_ | _pending_ | n/a |
 | 200 × 64 KB previews via Tauri IPC binary | _pending_ | _pending_ | n/a |
-| WASM max memory (largest `.raw` file) | n/a | _pending_ | _pending_ |
+| WASM max memory (largest `.raw` file) | n/a | _not measured (worker heap; Phase N moves decoding native)_ | _not measured_ |
 | GFX RAF: full decode / draft decode | n/a | _pending_ | _pending_ |
 | A7 III ARW: full decode / draft decode | n/a | _pending_ | _pending_ |
 | Pixel DNG: full decode / draft decode | n/a | _pending_ | _pending_ |

@@ -62,6 +62,9 @@ The Phase 0 capability probe lives in `windows/probe/` and is never included in 
 WebGPU, WASM threads, ONNX AI denoise, MediaPipe skin segmentation, WebCodecs, raw decode/export timings,
 `rbprobe://` `Range` vs IPC binary reads, local SSD throughput, and the WebView2 300 MB shared-buffer prototype.
 
+Build `web` at least once first (`cd web && npm ci && npm run build`, plus `npm run wasm` for RAW decode benchmarks)
+so Vite's `copyModels()` populates `web/public/models/` and `web/public/mediapipe/`.
+
 1. Run in **desktop Chrome**:
 
    ```sh

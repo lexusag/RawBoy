@@ -506,7 +506,7 @@ async function testSharedBuffer(sizeBytes: number) {
       'host-shared-buf',
       'WebView2 shared buffer (300 MB)',
       passed ? 'pass' : headOk && tailOk && glOk ? 'warn' : 'fail',
-      `${fmtMb(sizeBytes)}: create=${fmtMs(res.createMs)}, post=${fmtMs(res.postMs)}, invoke→script=${fmtMs(handoverMs)}, WebGL2 zero-copy upload=${fmtMs(glUploadMs)}, sentinels=${headOk && tailOk}`,
+      `${fmtMb(sizeBytes)}: create=${fmtMs(res.createMs)}, post=${fmtMs(res.postMs)}, invoke→script=${fmtMs(handoverMs)}, WebGL2 no-JS-copy upload=${fmtMs(glUploadMs)}, sentinels=${headOk && tailOk}`,
     );
   } finally {
     wv.removeEventListener('sharedbufferreceived', onShared);
@@ -608,7 +608,19 @@ async function runRawBenchmarks(files: FileList) {
   }
 
   if (peakHeap > 0) {
-    setRow('wasm-mem', 'Peak JS heap observed', 'pass', fmtMb(peakHeap));
+    setRow(
+      'wasm-mem',
+      'Main-thread JS heap (WASM worker memory not measured)',
+      'warn',
+      `usedJSHeapSize=${fmtMb(peakHeap)} (decoder WebAssembly.Memory lives in decoder.worker.ts and is not counted here)`,
+    );
+  } else {
+    setRow(
+      'wasm-mem',
+      'WASM worker memory',
+      'warn',
+      'Not measured (decoder WebAssembly.Memory lives in decoder.worker.ts; Phase N moves decoding to native DLLs)',
+    );
   }
 
   // Pro open-to-first-render + 24 MP JPEG export on the first picked file.
