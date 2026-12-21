@@ -579,11 +579,13 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
 
-      - name: Build web frontend
+      - name: Build web frontend and W0.2 probe
         working-directory: web
         run: |
           npm ci
           npm run build
+          npx tsc -p ../windows/probe/tsconfig.json --noEmit
+          npx vite build --config ../windows/probe/vite.config.ts
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
@@ -603,8 +605,13 @@ jobs:
         run: |
           cargo fmt --check
           cargo clippy --all-targets -- -D warnings
+          cargo clippy --all-targets --features probe -- -D warnings
           cargo test
+          cargo test --features probe
+          TAURI_CONFIG="$(cat ../probe/tauri.probe.conf.json)" cargo build --features "custom-protocol,probe"
+          cp target/debug/rawboy-desktop.exe target/debug/rawboy-probe.exe
           cargo build --features custom-protocol
+          ls -lh target/debug/rawboy-desktop.exe target/debug/rawboy-probe.exe
 
       # The built app, to try on a Windows machine or VM without a toolchain (kept for the whole Windows port; the
       # installers come from release.yml once W2.6 lands). No WASM decoder in it yet: CI doesn't run `npm run wasm` here.
@@ -613,6 +620,14 @@ jobs:
         with:
           name: rawboy-desktop-windows-x64-${{ github.sha }}
           path: windows/src-tauri/target/debug/rawboy-desktop.exe
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload the W0.2 capability probe
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: rawboy-probe-windows-x64-${{ github.sha }}
+          path: windows/src-tauri/target/debug/rawboy-probe.exe
           if-no-files-found: error
           retention-days: 14
 
