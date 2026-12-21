@@ -414,7 +414,9 @@ impl RawImage {
                 &mut count,
             );
             let spots = borrowed(values, count)
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .map(|v| Spot {
                     x: v[0],
                     y: v[1],
@@ -474,7 +476,7 @@ impl RawImage {
                 width: dirty[2] as usize,
                 height: dirty[3] as usize,
             }),
-            sources: sources.chunks_exact(2).map(|p| [p[0], p[1]]).collect(),
+            sources: sources.as_chunks::<2>().0.to_vec(),
         })
     }
 }
