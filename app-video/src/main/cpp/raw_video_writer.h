@@ -92,6 +92,10 @@ private:
     void encodeStripe(const uint8_t* rawPlane, uint32_t rowStrideBytes, bool isMipiRaw10, uint32_t iso,
                       uint8_t* dstPayload, uint32_t y0, uint32_t y1);
     void packWorkerLoop(uint32_t workerIdx);
+    void packerLoop();
+    void startPerfHint(int64_t frameDurationNs);
+    void reportPackTime(int64_t packNs);
+    void stopPerfHint();
 
     int fd_ = -1;
     RbrawFileHeader header_{};
@@ -121,7 +125,10 @@ private:
         uint32_t iso = 100;
         uint8_t* dstPayload = nullptr;
         uint64_t generation = 0;
+        bool dynamic = false;  // workers claim strips from nextStrip_ (Wavelet only) instead of a fixed slice
     };
+    std::atomic<uint32_t> nextStrip_{0};
+    void encodeDynamic(const PackJob& job);
     std::mutex packMu_;
     std::condition_variable packStartCv_;
     std::condition_variable packDoneCv_;
@@ -129,6 +136,31 @@ private:
     uint32_t packRemaining_ = 0;
     bool packShutdown_ = false;
     std::vector<std::thread> packWorkers_;
+    std::vector<int32_t> packTids_;  // kernel ids of the pack workers (guarded by packMu_), for the performance hint
+
+    // Camera-thread hand-off: `submitFrameInternal` only copies the cropped rows into a staging buffer and queues
+    // a job; the packer thread packs/compresses it, so a slow pack never stalls the camera's ImageReader.
+    struct Stage {
+        std::vector<uint8_t> buf;
+    };
+    struct PackItem {
+        Slot* slot = nullptr;
+        Stage* stage = nullptr;
+        uint32_t rowStrideBytes = 0;
+        bool isMipiRaw10 = false;
+        FrameMetadata meta{};
+    };
+    std::vector<std::unique_ptr<Stage>> stagePool_;
+    std::deque<Stage*> freeStages_;
+    std::deque<PackItem> packQueue_;
+    std::condition_variable packerCv_;
+    std::condition_variable stageCv_;
+    bool packerStop_ = false;  // guarded by queueMu_
+    std::thread packerThread_;
+    void* perfHint_ = nullptr;  // packer thread only: an ADPF session over the packer and its workers (Android 13+)
+    std::atomic<double> packMsSum_{0.0};
+    std::atomic<double> packMsMax_{0.0};
+    std::atomic<uint32_t> packMsCount_{0};
 
     std::thread writerThread_;
 

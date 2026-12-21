@@ -55,6 +55,7 @@ import app.rawboy.camera.capture.ThermalLevel
 import app.rawboy.camera.capture.ThermalMonitor
 import app.rawboy.camera.capture.Video4kFacts
 import app.rawboy.camera.capture.VideoDevelopPolicy
+import app.rawboy.camera.capture.VideoExposure
 import app.rawboy.camera.capture.VideoTier
 import app.rawboy.camera.capture.VideoTransferMath
 import app.rawboy.camera.capture.SnapFocus
@@ -139,6 +140,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.runningFold
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -308,9 +310,18 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         FileProvider.getUriForFile(app, "${app.packageName}.reports", file)
     }
 
-    /** The scene is dark enough for [BurstMode.AUTO] to merge frames ([LowLight]); follows the preview's exposure. */
-    val lowLight = controller.frames
-        .runningFold(false) { prev, f -> if (f == null) prev else LowLight.next(prev, f.iso, f.exposureNs, f.postRawBoost) }
+    /**
+     * Three-tier scene light estimate for [BurstMode.AUTO] ([LowLight.Level]: NONE = 1 frame,
+     * MODERATE = 4 frames, DEEP = 8 frames); follows the preview's exposure with hysteresis.
+     */
+    val lightLevel = controller.frames
+        .runningFold(LowLight.Level.NONE) { prev, f -> if (f == null) prev else LowLight.nextLevel(prev, f.iso, f.exposureNs, f.postRawBoost) }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, LowLight.Level.NONE)
+
+    /** The scene is dark enough for [BurstMode.AUTO] to merge frames ([LowLight]); follows [lightLevel]. */
+    val lowLight = lightLevel
+        .map { it.isLowLight }
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
@@ -768,7 +779,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             _doubleMode.value = false
             discardDoubleExposure()
         }
-        if (!on) setVideoTorch(false)
+        if (!on) {
+            setVideoTorch(false)
+            // Video keeps continuous EV; photos take thirds. Through change() so the snapped value is saved too.
+            val snapped = CameraSettings.snapExposure(_settings.value.exposureEv)
+            if (snapped != _settings.value.exposureEv) change { it.copy(exposureEv = snapped) }
+        }
         if (current.flatVideo) setExposureLock(false) // flat video changes exposure compensation
         controller.setExposureBias(exposureBias(current))
         controller.setVideoFps(activeVideoFps())
@@ -1015,11 +1031,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (locked && (isStreetActive || _settings.value.easy || activeManual() != null)) return
         // Locked or released by hand: no lock waits for a new lens any more.
         if (!relocking) relockFrames = null
+        // The bias the develop cancelled just before locking (continuous EV, not the camera's rounded step), so the
+        // picture doesn't jump by the sub-step remainder when the lock starts.
+        lockedVideoBiasEv = if (locked && _videoMode.value) videoAppliedBiasEv(current, aeLocked = false) else 0f
         _exposureLocked.value = locked
         lockedExposureEv = if (locked) live?.auto?.exposure else null
-        lockedVideoBiasEv = if (locked && _videoMode.value) {
-            controller.compensationEv() - flatVideoRaiseEv(current)
-        } else 0f
         controller.setExposureLock(locked)
         if (_videoMode.value) republish()
     }
@@ -1051,6 +1067,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val kelvin: Float? = null,
         val isoRange: IntRange? = null,
         val exposureRangeNs: LongRange? = null,
+        /**
+         * Each frame's shutter in a merged burst: [exposureNs], except with the continuous RAW ring buffer, whose frames
+         * are the preview's own (no still request, so no boost moved into time).
+         */
+        val burstFrameNs: Long? = null,
     )
 
     private val _readout = MutableStateFlow(Readout())
@@ -1110,11 +1131,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             controller.stillExposure(ev, frame) ?: return null
         }
         val autoEv = if (_videoMode.value) {
-            gradedRawVideoEv(current) ?: run {
-                val appliedBias = if (_exposureLocked.value) lockedVideoBiasEv
-                else controller.compensationEv() - flatVideoRaiseEv(current)
-                -appliedBias
-            }
+            val appliedBias = videoAppliedBiasEv(current)
+            (gradedRawVideoBaseEv(current) ?: 0f) - appliedBias
         } else {
             live?.auto?.exposure ?: return null
         }
@@ -1230,6 +1248,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             kelvin = _manualWhite.value?.kelvin ?: l.auto.temperature,
             isoRange = inf?.isoRange?.let { it.lower..it.upper },
             exposureRangeNs = inf?.let(::manualExposureRange),
+            burstFrameNs = if (manual == null && !_videoMode.value && zslBurstOn(current)) frame?.exposureNs?.takeIf { it > 0L } else exposure?.exposureNs,
         )
     }
 
@@ -3406,18 +3425,17 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val based = if (inVideo) {
             val tier = if (f.hlg10) VideoTier.HLG10 else VideoTier.SDR
             val manual = if (controller.rawVideoSession) activeManual() else null
-            val appliedBias = if (manual != null) 0f
-            else if (_exposureLocked.value) lockedVideoBiasEv
-            else controller.compensationEv() - flatVideoRaiseEv(s)
+            val appliedBias = if (manual != null) 0f else videoAppliedBiasEv(s)
             val policy = VideoDevelopPolicy.baseParams(
                 tier = tier,
                 asShot = l.defaults,
                 isFilmLook = s.look.film != null,
                 appliedHardwareBiasEv = appliedBias,
             )
-            // Graded RAW video is as bright as a photo of the scene: the photo's exposure (AE's, lifted where it put
-            // the scene dark), held for the whole take.
-            val baseVideo = gradedRawVideoEv(s)?.let { policy.copy(exposure = it) } ?: policy
+            // Graded RAW video is as bright as a photo of the scene: the photo's compensation-free lift (AE's, lifted
+            // where it put the scene dark), held for the whole take, with hardware AE compensation cancelled out so
+            // Exposure drives hardware AE smoothly without digital jumps or double exposure.
+            val baseVideo = gradedRawVideoBaseEv(s)?.let { policy.copy(exposure = it - appliedBias) } ?: policy
             // Manual ISO/shutter in RAW video: hold the takeover develop EV so brightness doesn't jump when AE_MODE_OFF
             // drops postRawBoost back to 1.0x or clamps ISO/shutter; EV slider is inactive while manual is on.
             if (manual != null) baseVideo.copy(exposure = manual.developEv) else baseVideo
@@ -3541,22 +3559,34 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private var takeExposureEv: Float? = null
 
     /**
-     * The develop exposure of graded RAW video: the live auto develop's, as photos get it ([AutoTone.develop] with
-     * `phoneAe`: AE's exposure lifted towards [AutoTone.PHONE_KEY], at most +2 EV, AE compensation taken out so the
-     * Exposure setting adds it back), held from the start of a take to its end. Null for Flat (Apple Log, graded at
-     * 0 EV) and ISP video, which keep [VideoDevelopPolicy]'s exposure.
+     * Compensation-free develop lift of graded RAW video: the live auto develop's lift (`auto.exposure + captureEv`),
+     * held from the start of a take to its end so hardware AE compensation can change smoothly mid-take without
+     * double-applying exposure. Null for Flat (Apple Log, graded at 0 EV) and ISP video.
      */
-    private fun gradedRawVideoEv(s: CameraSettings): Float? {
+    private fun gradedRawVideoBaseEv(s: CameraSettings): Float? {
         if (!_videoMode.value || !controller.rawVideoSession || s.flatVideo) {
             takeExposureEv = null
             return null
         }
-        val auto = live?.auto?.exposure
+        val base = live?.let { VideoExposure.gradedRawTakeBaseEv(it.auto.exposure, it.captureEv) }
         if (_recordingMs.value == null) {
             takeExposureEv = null
-            return auto
+            return base
         }
-        return takeExposureEv ?: auto?.also { takeExposureEv = it }
+        return takeExposureEv ?: base?.also { takeExposureEv = it }
+    }
+
+    /** Hardware AE bias cancelled in the video shader (see [VideoExposure.appliedBiasEv]). */
+    private fun videoAppliedBiasEv(s: CameraSettings, aeLocked: Boolean = _exposureLocked.value): Float {
+        val hw = controller.compensationRangeEv()
+        return VideoExposure.appliedBiasEv(
+            exposureEv = s.exposureEv,
+            flatRaiseEv = flatVideoRaiseEv(s),
+            hwMinEv = hw.start,
+            hwMaxEv = hw.endInclusive,
+            aeLocked = aeLocked,
+            lockedBiasEv = lockedVideoBiasEv,
+        )
     }
 
     /**
@@ -3619,10 +3649,15 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
     fun setFilter(f: BwFilter) = change { it.copy(filter = f) }
     fun setStrength(v: Float) = change { it.copy(strength = v) }
-    /** Exposure: off (held at 0) while ISO and shutter are set by hand, whose values hold it themselves. */
+    /**
+     * Exposure: off (held at 0) while ISO and shutter are set by hand, whose values hold it themselves.
+     * Photo mode snaps to thirds of a stop; video mode keeps continuous EV for gradual hardware AE ramps.
+     */
     fun setExposure(ev: Float) {
         if (activeManual() != null && ev != 0f) return
-        change { it.copy(exposureEv = CameraSettings.snapExposure(ev)) }
+        val next = if (_videoMode.value) VideoExposure.clamp(ev) else CameraSettings.snapExposure(ev)
+        if (next == _settings.value.exposureEv) return
+        change { it.copy(exposureEv = next) }
     }
     fun setWarmth(v: Float) = change { it.copy(warmth = v) }
     fun setJpegQuality(q: Int) = change { it.copy(jpegQuality = q.coerceIn(CameraSettings.MIN_QUALITY, 100)) }
@@ -4108,18 +4143,19 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         // ISO and shutter by hand: a fresh still at them (no long exposure, no ring buffer frames, no calibration).
         val manual = activeManual()
         val longExposure = settings.longExposureSpec(longOn, sceneKey(), platform.preview.level, neutralFloor(controller.frames.value), _tripod.value).takeIf { !hiRes && !screenFlash && flash == FlashMode.OFF && !jpegLens && manual == null }
-        val burstFrames = if (hiRes || screenFlash || longExposure != null || jpegLens) 1 else settings.burstFrames(lowLight.value)
+        val lightNow = lightLevel.value
+        val burstFrames = if (hiRes || screenFlash || longExposure != null || jpegLens) 1 else settings.burstFrames(lightNow)
         // A long exposure holds the shutter like a merging burst does (the stack and its DNG write).
         val burst = (burstFrames > 1 || longExposure != null) && flash == FlashMode.OFF
         val preferRing = !jpegLens && manual == null && if (street) {
             streetZslOn(_settings.value) && flash == FlashMode.OFF && !screenFlash && !hiRes && longExposure == null
         } else {
-            zslBurstOn(settings, lowLight.value) && burstFrames > 1 && flash == FlashMode.OFF && !screenFlash && !hiRes && longExposure == null
+            zslBurstOn(settings, lightNow.isLowLight) && burstFrames > 1 && flash == FlashMode.OFF && !screenFlash && !hiRes && longExposure == null
         }
         val streetShutter = if (street) _settings.value.streetShutter else StreetShutter.AUTO
         if (street) ShotSaver.noteStreetCapture()
         // Debug note for the saved files' ImageDescription (CameraController.captureDng adds the frames actually merged).
-        val mergeNote = "mode=${settings.burstMode.name.lowercase()} lowLight=${if (lowLight.value) 1 else 0}" +
+        val mergeNote = "mode=${settings.burstMode.name.lowercase()} lowLight=${if (lightNow.isLowLight) 1 else 0} light=${lightNow.name.lowercase()}" +
             (if (street) " street=1" else "") +
             when {
                 burstFrames > 1 -> ""
@@ -4229,9 +4265,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
         val orientation = controller.exifOrientation(deviceDegrees, settings.mirrorSelfie)
-        val burstFrames = settings.burstFrames(lowLight.value)
+        val lightNow = lightLevel.value
+        val burstFrames = settings.burstFrames(lightNow)
         val burst = burstFrames > 1
-        val preferRing = zslBurstOn(settings, lowLight.value) && burst
+        val preferRing = zslBurstOn(settings, lightNow.isLowLight) && burst
         doubleBusy = true
         activeCaptures++
         _capturing.value = activeCaptures

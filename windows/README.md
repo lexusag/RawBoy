@@ -1,0 +1,143 @@
+# RawBoy Desktop for Windows
+
+Tauri 2 shell around RawBoy Web. Currently the Phase 0 spike (W0.1): loads `web/dist` from bundled assets with
+cross-origin isolation (`COOP: same-origin`, `COEP: require-corp`) and a strict CSP.
+
+## Prerequisites (Windows 11)
+
+- Node.js 22+
+- Rust (stable, 1.77.2+) with the MSVC toolchain (`x86_64-pc-windows-msvc` or `aarch64-pc-windows-msvc`)
+- Visual Studio Build Tools (Desktop development with C++)
+- WebView2 Runtime (preinstalled on Windows 11)
+- Optional: Tauri CLI (`cargo install tauri-cli --version "^2"`) for `cargo tauri dev`
+
+## Build and run
+
+1. Build the web frontend (from the repository root):
+
+   ```sh
+   cd web
+   npm ci
+   npm run build
+   ```
+
+   To include the WebAssembly decoder (`public/wasm/`), run `npm run wasm` first (see `web/README.md`).
+
+2. Build the Tauri host against `web/dist`:
+
+   ```sh
+   cd windows/src-tauri
+   cargo build --features custom-protocol
+   ```
+
+   Run the built binary (`windows/src-tauri/target/debug/rawboy-desktop.exe`). In debug builds it prints the
+   webview's `crossOriginIsolated` state to stderr and the DevTools console on load:
+
+   ```text
+   [rawboy-desktop] startup: origin=http://tauri.localhost crossOriginIsolated=true
+   ```
+
+3. For live reload during frontend development:
+
+   ```sh
+   # Terminal 1
+   cd web && npm run dev
+
+   # Terminal 2
+   cd windows/src-tauri && cargo tauri dev
+   ```
+
+## Checks
+
+```sh
+cd windows/src-tauri
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+```
+
+## Capability probe (W0.2, debug-only)
+
+The Phase 0 capability probe lives in `windows/probe/` and is never included in shipping builds. It tests WebGL2,
+WebGPU, WASM threads, ONNX AI denoise, MediaPipe skin segmentation, WebCodecs, raw decode/export timings,
+`rbprobe://` `Range` vs IPC binary reads, local SSD throughput, and the WebView2 300 MB shared-buffer prototype.
+
+Build `web` at least once first (`cd web && npm ci && npm run build`, plus `npm run wasm` for RAW decode benchmarks)
+so Vite's `copyModels()` populates `web/public/models/` and `web/public/mediapipe/`.
+
+1. Run in **desktop Chrome**:
+
+   ```sh
+   cd web
+   npx vite --config ../windows/probe/vite.config.ts
+   ```
+
+   Open `http://localhost:5174/` in Chrome, run the checks, and copy the Markdown table into `windows/probe/RESULTS.md`.
+
+2. Run in **Tauri WebView2** (dev server):
+
+   ```sh
+   # Terminal 1
+   cd web && npx vite --config ../windows/probe/vite.config.ts
+
+   # Terminal 2
+   cd windows/src-tauri
+   cargo tauri dev --features probe --config ../probe/tauri.probe.conf.json
+   ```
+
+   Or build a standalone debug probe binary against `windows/probe/dist`:
+
+   ```sh
+   cd web && npx vite build --config ../windows/probe/vite.config.ts
+   cd ../windows/src-tauri
+   cargo build --features "custom-protocol,probe"
+   ```
+
+## Native engine DLLs (WN.1)
+
+`windows/native/CMakeLists.txt` builds the shared C++ engine as two DLLs using `clang-cl` (`-O3`, x64 baseline
+SSE4.2 with AVX2 runtime-dispatched only inside Highway, uncapped logical core threads via `RAWBOY_MAX_THREADS=0`,
+exporting only `rb_*`):
+
+- `rawboy_native.dll` — LibRaw 0.21.3 (unmodified), display sources, lens opcodes, noise, blemish/heal, and (when
+  `third_party/dng_sdk` is present) Adobe DNG SDK (`qWinOS=1`) + libjxl + Packer.
+- `rawboy_jpeg.dll` — jpegli (separate DLL because libjxl and jpegli bundle different Highway versions) + band ops.
+
+Build from a Visual Studio Developer Prompt (`vcvarsall.bat amd64` for x64, `vcvarsall.bat amd64_arm64` for ARM64)
+with LLVM (`clang-cl`) and Ninja on `PATH`:
+
+```sh
+# Optional: fetch Adobe DNG SDK 1.7.1
+bash tools/ci/fetch-dng-sdk.sh
+
+# x64
+cmake -S windows/native -B windows/native/build/x64 -G Ninja \
+  -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl -DCMAKE_BUILD_TYPE=Release
+cmake --build windows/native/build/x64
+
+# Verify exports and bit-identical fixture hashes
+python windows/native/check_exports.py windows/native/build/x64/rawboy_native.dll windows/native/build/x64/rawboy_jpeg.dll
+python windows/native/harness/check_hashes.py windows/native/build/x64/rawboy_harness.exe
+
+# Run on real sample raws (prints per-file dims, decoder, SHA-256, decode ms, peak working set)
+windows/native/build/x64/rawboy_harness.exe /path/to/.raw
+```
+
+To generate **reference hashes on macOS** for the same sample folder and compare bit-for-bit against Windows:
+
+```sh
+bash tools/ci/fetch-dng-sdk.sh
+cmake -S windows/native -B windows/native/build/mac -DCMAKE_BUILD_TYPE=Release
+cmake --build windows/native/build/mac
+windows/native/build/mac/rawboy_harness /path/to/.raw
+```
+
+Recommended sample coverage for manual verification (exercising paths beyond the synthetic CI fixtures):
+- Fujifilm RAF (X-Trans, compressed)
+- Canon CR3
+- Sony ARW
+- JPEG XL DNG (e.g. `.raw/DSC0227*-compressed.dng`)
+- Apple iPhone ProRAW DNG
+
+
+

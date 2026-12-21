@@ -1,0 +1,5 @@
+/src-tauri/target/
+/src-tauri/gen/
+/probe/dist/
+/native/build/
+/native/out/

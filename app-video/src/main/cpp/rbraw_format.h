@@ -677,9 +677,11 @@ struct RiceState {
 
     inline uint32_t k(uint32_t maxK = 9u) const {
         if (sum <= cnt) return 0u;
-        // Smallest k such that (cnt << k) >= sum.
-        const uint32_t ratio = (sum - 1u) / cnt;
-        const uint32_t kv = 32u - static_cast<uint32_t>(__builtin_clz(ratio));
+        // Smallest k such that (cnt << k) >= sum, i.e. the bit length of (sum - 1) / cnt, without the division
+        // (one per coded sample): cnt << d has the bit length of sum - 1, so k is d or d + 1.
+        const uint32_t a = sum - 1u;
+        const uint32_t d = static_cast<uint32_t>(__builtin_clz(cnt)) - static_cast<uint32_t>(__builtin_clz(a));
+        const uint32_t kv = d + ((cnt << d) <= a ? 1u : 0u);
         return kv < maxK ? kv : maxK;
     }
 
@@ -841,6 +843,7 @@ inline void forward53_1d(int32_t* x, int32_t* tmp, uint32_t n) {
     std::memcpy(x, tmp, n * sizeof(int32_t));
 }
 
+
 inline void inverse53_1d(int32_t* x, int32_t* tmp, uint32_t n) {
     const uint32_t half = n >> 1;
     int32_t* lo = x;
@@ -875,6 +878,305 @@ inline int32_t dequantDeadzone(int32_t c, int32_t q) {
     if (q <= 1 || c == 0) return c;
     return (c > 0) ? (c * q + (q >> 1)) : (c * q - (q >> 1));
 }
+
+// Bit writer for the Wavelet encoder's hot loops. Writes the same LSB-first stream as BitWriter, but keeps its state
+// in locals while a band is coded (stores through `dst` may alias anything, so a struct's fields were reloaded after
+// every byte store) and flushes whole bytes after every code without a branch. Overflow means the stream needs more than
+// `cap` bytes, exactly when BitWriter would overflow, and the caller then falls back to raw packing.
+struct WaveletBitWriter {
+    uint8_t* dst;
+    uint32_t cap;
+    uint32_t pos = 0;
+    uint64_t acc = 0;
+    uint32_t nbits = 0;  // < 8 between codes
+    bool overflow = false;
+
+    WaveletBitWriter(uint8_t* out, uint32_t capacity) : dst(out), cap(capacity) {}
+
+    inline uint32_t finish() {
+        BitWriter bw(dst, cap);
+        bw.pos = pos;
+        bw.acc = acc;
+        bw.nbits = nbits;
+        bw.overflow = overflow;
+        const uint32_t n = bw.finish();
+        overflow = bw.overflow;
+        return n;
+    }
+};
+
+namespace wavelet53 {
+
+// Codes `count` values of z through adaptive Rice (state `rs`, BitWriter::putRice's code), using locals for the
+// writer's state. `zOf(i)` gives the i-th z. Returns false on overflow.
+template <typename ZOf>
+inline bool riceRun(WaveletBitWriter& w, RiceState& rs, uint32_t maxK, uint32_t escBits, uint32_t count, ZOf zOf) {
+    uint8_t* const dst = w.dst;
+    const uint32_t cap = w.cap;
+    uint32_t pos = w.pos;
+    uint64_t acc = w.acc;
+    uint32_t nbits = w.nbits;
+    uint32_t sum = rs.sum;
+    uint32_t cnt = rs.cnt;
+    const uint32_t escMask = (1u << escBits) - 1u;
+    bool ok = true;
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t z = zOf(i);
+        uint32_t k = 0u;
+        if (sum > cnt) {
+            const uint32_t a = sum - 1u;
+            const uint32_t d = static_cast<uint32_t>(__builtin_clz(cnt)) - static_cast<uint32_t>(__builtin_clz(a));
+            k = d + ((cnt << d) <= a ? 1u : 0u);
+            k = k < maxK ? k : maxK;
+        }
+        const uint32_t q = z >> k;
+        uint64_t code;
+        uint32_t len;
+        if (q < 16u) {
+            len = q + 1u + k;
+            code = (1u << q) | ((z & ((1u << k) - 1u)) << (q + 1u));
+        } else {
+            len = 17u + escBits;
+            code = (1ull << 16u) | (static_cast<uint64_t>(z & escMask) << 17u);
+        }
+        acc |= code << nbits;
+        nbits += len;
+        // Flush whole bytes without a data-dependent branch: store 8 bytes, advance by the complete ones. The bytes
+        // past them are rewritten by later stores, so the stream is BitWriter's. Near the end, byte by byte.
+        if (pos + 8u <= cap) {
+            std::memcpy(dst + pos, &acc, 8u);
+            pos += nbits >> 3;
+            acc >>= (nbits & ~7u);
+            nbits &= 7u;
+        } else {
+            while (nbits >= 8u) {
+                if (pos >= cap) {
+                    ok = false;
+                    break;
+                }
+                dst[pos++] = static_cast<uint8_t>(acc);
+                acc >>= 8u;
+                nbits -= 8u;
+            }
+            if (!ok) break;
+        }
+        sum += z;
+        cnt += 1u;
+        if (cnt >= 32u) {
+            sum >>= 1u;
+            cnt >>= 1u;
+        }
+    }
+    w.pos = pos;
+    w.acc = acc;
+    w.nbits = nbits;
+    rs.sum = sum;
+    rs.cnt = cnt;
+    if (!ok) w.overflow = true;
+    return ok;
+}
+
+// riceRun over an array of z (n <= kRiceChunk), in three passes so most of the work vectorises: the Rice state's sums
+// (serial, but only an add per value between the halvings), then every value's k, code and length (independent per
+// value), then the bit packing. Same stream and end state as riceRun.
+constexpr uint32_t kRiceChunk = 1024u;
+inline bool riceArray(WaveletBitWriter& w, RiceState& rs, uint32_t maxK, uint32_t escBits, uint32_t n,
+                      const uint32_t* __restrict z) {
+    // Worst case 30 bits a value: past that the checked coder handles the end of the buffer.
+    if (w.pos + n * 4u + 8u > w.cap) {
+        return riceRun(w, rs, maxK, escBits, n, [z](uint32_t i) { return z[i]; });
+    }
+    alignas(16) uint32_t sumBefore[kRiceChunk];
+    alignas(16) uint32_t cntBefore[kRiceChunk];
+    alignas(16) uint32_t codes[kRiceChunk];
+    alignas(16) uint32_t lens[kRiceChunk];
+
+    uint32_t sum = rs.sum;
+    uint32_t cnt = rs.cnt;
+    for (uint32_t i = 0; i < n;) {
+        const uint32_t seg = std::min(n - i, 32u - cnt);  // values until cnt reaches 32 and the state halves
+        for (uint32_t j = 0; j < seg; ++j) {
+            sumBefore[i + j] = sum;
+            cntBefore[i + j] = cnt + j;
+            sum += z[i + j];
+        }
+        cnt += seg;
+        i += seg;
+        if (cnt >= 32u) {
+            sum >>= 1u;
+            cnt >>= 1u;
+        }
+    }
+    rs.sum = sum;
+    rs.cnt = cnt;
+
+    const uint32_t escMask = (1u << escBits) - 1u;
+    const uint32_t escLen = 17u + escBits;
+    for (uint32_t i = 0; i < n; ++i) {
+        const uint32_t s = sumBefore[i];
+        const uint32_t c = cntBefore[i];
+        const uint32_t zi = z[i];
+        // RiceState::k: d + 1 when cnt << d still falls short of sum, d = the difference of their bit lengths.
+        const uint32_t a = s - 1u;
+        const uint32_t d = static_cast<uint32_t>(__builtin_clz(c)) - static_cast<uint32_t>(__builtin_clz(a | 1u));
+        uint32_t k = d + ((c << (d & 31u)) <= a ? 1u : 0u);
+        k = k < maxK ? k : maxK;
+        k = s > c ? k : 0u;
+        const uint32_t q = zi >> k;
+        const uint32_t code = (((zi << 1u) | 1u) & ((2u << k) - 1u)) << (q & 31u);
+        const bool esc = q >= 16u;
+        codes[i] = esc ? ((1u << 16u) | ((zi & escMask) << 17u)) : code;
+        lens[i] = esc ? escLen : q + 1u + k;
+    }
+
+    uint8_t* const dst = w.dst;
+    uint32_t pos = w.pos;
+    uint64_t acc = w.acc;
+    uint32_t nbits = w.nbits;
+    for (uint32_t i = 0; i < n; ++i) {
+        acc |= static_cast<uint64_t>(codes[i]) << nbits;
+        nbits += lens[i];
+        std::memcpy(dst + pos, &acc, 8u);
+        pos += nbits >> 3;
+        acc >>= (nbits & ~7u);
+        nbits &= 7u;
+    }
+    w.pos = pos;
+    w.acc = acc;
+    w.nbits = nbits;
+    return true;
+}
+
+// LL2: horizontal DPCM per row, one Rice state for the band.
+inline void codeLL(WaveletBitWriter& w, const int32_t* plane, uint32_t stride, uint32_t h, uint32_t wd) {
+    RiceState rs;
+    alignas(16) uint32_t zs[kRiceChunk];
+    for (uint32_t py = 0; py < h && !w.overflow; ++py) {
+        const int32_t* row = plane + static_cast<size_t>(py) * stride;
+        int32_t prev = 0;
+        for (uint32_t xa = 0; xa < wd && !w.overflow; xa += kRiceChunk) {
+            const uint32_t n = std::min(kRiceChunk, wd - xa);
+            for (uint32_t i = 0; i < n; ++i) {
+                const int32_t v = row[xa + i];
+                const int32_t d = v - prev;
+                prev = v;
+                zs[i] = static_cast<uint32_t>((d << 1) ^ (d >> 31));
+            }
+            riceArray(w, rs, 10u, 13u, n, zs);
+        }
+    }
+}
+
+template <int Q>
+inline void codeBandQ(WaveletBitWriter& w, const int32_t* plane, uint32_t stride, uint32_t y0, uint32_t y1, uint32_t x0,
+                      uint32_t x1) {
+    RiceState rs;
+    rs.sum = 4u;
+    rs.cnt = 4u;
+    // Quantize and zigzag a row first (vectorises: the constant divisor becomes a multiply with quantDeadzone's
+    // truncation), then run the serial Rice coder over it.
+    alignas(16) uint32_t zs[kRiceChunk];
+    for (uint32_t py = y0; py < y1 && !w.overflow; ++py) {
+        const int32_t* row = plane + static_cast<size_t>(py) * stride;
+        for (uint32_t xa = x0; xa < x1 && !w.overflow; xa += kRiceChunk) {
+            const uint32_t n = std::min(kRiceChunk, x1 - xa);
+            const int32_t* r = row + xa;
+            for (uint32_t i = 0; i < n; ++i) {
+                const int32_t c = r[i] / Q;
+                zs[i] = static_cast<uint32_t>((c << 1) ^ (c >> 31));
+            }
+            riceArray(w, rs, 9u, 12u, n, zs);
+        }
+    }
+}
+
+// A detail band quantized by `q` (quantDeadzone) with one Rice state for the band.
+inline void codeBand(WaveletBitWriter& w, const int32_t* plane, uint32_t stride, uint32_t y0, uint32_t y1, uint32_t x0,
+                     uint32_t x1, int32_t q) {
+    switch (q) {
+#define RB_WAVELET_Q(n) \
+    case n: codeBandQ<n>(w, plane, stride, y0, y1, x0, x1); return;
+        RB_WAVELET_Q(2) RB_WAVELET_Q(3) RB_WAVELET_Q(4) RB_WAVELET_Q(5) RB_WAVELET_Q(6) RB_WAVELET_Q(7)
+        RB_WAVELET_Q(8) RB_WAVELET_Q(9) RB_WAVELET_Q(10) RB_WAVELET_Q(11) RB_WAVELET_Q(12) RB_WAVELET_Q(13)
+        RB_WAVELET_Q(14)
+#undef RB_WAVELET_Q
+        default:
+            break;
+    }
+    if (q <= 1) {
+        codeBandQ<1>(w, plane, stride, y0, y1, x0, x1);
+        return;
+    }
+    RiceState rs;
+    rs.sum = 4u;
+    rs.cnt = 4u;
+    for (uint32_t py = y0; py < y1 && !w.overflow; ++py) {
+        const int32_t* row = plane + static_cast<size_t>(py) * stride + x0;
+        riceRun(w, rs, 9u, 12u, x1 - x0, [row, q](uint32_t i) {
+            const int32_t c = row[i] / q;
+            return static_cast<uint32_t>((c << 1) ^ (c >> 31));
+        });
+    }
+}
+
+// forward53_1d's lifting on lo/hi halves already split out (in place), edges peeled so the loops vectorise.
+inline void liftHalves(int32_t* __restrict lo, int32_t* __restrict hi, uint32_t half) {
+    for (uint32_t i = 0; i + 1u < half; ++i) hi[i] -= (lo[i] + lo[i + 1u]) >> 1;
+    hi[half - 1u] -= (lo[half - 1u] + lo[half - 1u]) >> 1;
+    lo[0] += (hi[0] + hi[0] + 2) >> 2;
+    for (uint32_t i = 1; i < half; ++i) lo[i] += (hi[i - 1u] + hi[i] + 2) >> 2;
+}
+
+// forward53_1d of one Bayer plane's row read straight from the mosaic row (plane sample j = row[2j + dx], clamped to
+// 10 bits): low half then high half into `out` (2 * half samples).
+inline void liftBayerRow(const uint16_t* __restrict row, uint32_t dx, int32_t* __restrict out, uint32_t half) {
+    int32_t* lo = out;
+    int32_t* hi = out + half;
+    const uint16_t* s = row + dx;
+    for (uint32_t i = 0; i < half; ++i) {
+        const uint16_t e = s[i * 4u];
+        const uint16_t o = s[i * 4u + 2u];
+        lo[i] = static_cast<int32_t>(e > 1023u ? 1023u : e);
+        hi[i] = static_cast<int32_t>(o > 1023u ? 1023u : o);
+    }
+    liftHalves(lo, hi, half);
+}
+
+// forward53_1d in place on n samples (n even), `tmp` holds n samples.
+inline void liftRow(int32_t* __restrict x, int32_t* __restrict tmp, uint32_t n) {
+    const uint32_t half = n >> 1;
+    int32_t* lo = tmp;
+    int32_t* hi = tmp + half;
+    for (uint32_t i = 0; i < half; ++i) {
+        lo[i] = x[i * 2u];
+        hi[i] = x[i * 2u + 1u];
+    }
+    liftHalves(lo, hi, half);
+    std::memcpy(x, tmp, n * sizeof(int32_t));
+}
+
+// forward53_rows from `src` (n rows, stride `srcStride`) into `dst` (n rows, stride `dstStride`): the same values,
+// low rows first, then high rows, without the copies through a temporary.
+inline void liftColumnsStrided(const int32_t* __restrict src, uint32_t srcStride, int32_t* __restrict dst,
+                               uint32_t dstStride, uint32_t n, uint32_t width) {
+    const uint32_t half = n >> 1;
+    for (uint32_t i = 0; i < half; ++i) {
+        const int32_t* l0 = src + static_cast<size_t>(i * 2u) * srcStride;
+        const int32_t* l1 = src + static_cast<size_t>((i + 1u < half) ? (i * 2u + 2u) : (i * 2u)) * srcStride;
+        const int32_t* o = src + static_cast<size_t>(i * 2u + 1u) * srcStride;
+        int32_t* h = dst + static_cast<size_t>(half + i) * dstStride;
+        for (uint32_t x = 0; x < width; ++x) h[x] = o[x] - ((l0[x] + l1[x]) >> 1);
+    }
+    for (uint32_t i = 0; i < half; ++i) {
+        const int32_t* e = src + static_cast<size_t>(i * 2u) * srcStride;
+        const int32_t* h0 = dst + static_cast<size_t>(half + ((i > 0u) ? (i - 1u) : 0u)) * dstStride;
+        const int32_t* h1 = dst + static_cast<size_t>(half + i) * dstStride;
+        int32_t* l = dst + static_cast<size_t>(i) * dstStride;
+        for (uint32_t x = 0; x < width; ++x) l[x] = e[x] + ((h0[x] + h1[x] + 2) >> 2);
+    }
+}
+
+}  // namespace wavelet53
 
 // Encodes one Bayer strip (height `stripH` <= 16, width `width` multiple of 4) into `dst` (capacity >= maxStripBytes).
 // Returns encoded byte count. Strip header is 4 bytes: [mode (0=wavelet, 1=raw packed10), qGreen, qChroma, 0].
@@ -911,83 +1213,47 @@ inline uint32_t encodeWavelet10Strip(const uint16_t* const* srcRows, uint32_t wi
     const uint32_t w2 = w1 >> 1;
     const uint32_t h2 = h1 >> 1;      // 1..2
 
-    // Small per-strip scratch (at 4K: 2040 * 8 * 4 = 65 KB on stack/heap; use vector once or fixed-size stack?
-    // Keep stack light: use a small reusable vector or stack-allocated row buffer).
-    std::vector<int32_t> plane(static_cast<size_t>(pw) * ph);
-    std::vector<int32_t> tmp(std::max(pw, ph));
-    std::vector<int32_t> col(ph);
+    // Per-thread scratch, reused across strips: every sample is written before it is read. Fresh vectors per strip
+    // were ~64 KB each, past Android's small-allocation classes, so each strip paid an mmap/munmap pair and page
+    // faults, which serialised the pack threads (Open Gate 4:3 W10 packed at ~55 ms a frame on a Pixel 9 Pro).
+    thread_local std::vector<int32_t> scratch;
+    const size_t planeSize = static_cast<size_t>(pw) * ph;
+    const size_t need = planeSize * 3u;
+    if (scratch.size() < need) scratch.resize(need);
+    int32_t* const rowsLifted = scratch.data();          // level-1 horizontal result, source row order
+    int32_t* const plane = rowsLifted + planeSize;       // level-1 (then level-2) result, band layout
+    int32_t* const tmp = plane + planeSize;
 
-    BitWriter bw(dst + 4u, rawStripBytes - 5u);
+    WaveletBitWriter bw{dst + 4u, rawStripBytes - 5u};
 
     for (uint32_t p = 0; p < 4u; ++p) {
         const uint32_t dy = p >> 1;
         const uint32_t dx = p & 1u;
-        for (uint32_t py = 0; py < ph; ++py) {
-            const uint16_t* row = srcRows[py * 2u + dy];
-            int32_t* out = plane.data() + static_cast<size_t>(py) * pw;
-            for (uint32_t px = 0; px < pw; ++px) {
-                const uint16_t v = row[px * 2u + dx];
-                out[px] = static_cast<int32_t>(v > 1023u ? 1023u : v);
-            }
-        }
 
-        // Level 1: 1D horizontal then 1D vertical
+        // Level 1: horizontal straight from the Bayer rows, then vertical into band layout (low rows, then high).
         for (uint32_t py = 0; py < ph; ++py) {
-            forward53_1d(plane.data() + static_cast<size_t>(py) * pw, tmp.data(), pw);
+            wavelet53::liftBayerRow(srcRows[py * 2u + dy], dx, rowsLifted + static_cast<size_t>(py) * pw, w1);
         }
-        for (uint32_t px = 0; px < pw; ++px) {
-            for (uint32_t py = 0; py < ph; ++py) col[py] = plane[static_cast<size_t>(py) * pw + px];
-            forward53_1d(col.data(), tmp.data(), ph);
-            for (uint32_t py = 0; py < ph; ++py) plane[static_cast<size_t>(py) * pw + px] = col[py];
-        }
+        wavelet53::liftColumnsStrided(rowsLifted, pw, plane, pw, ph, pw);
 
         // Level 2 on LL1 (h1 x w1)
         for (uint32_t py = 0; py < h1; ++py) {
-            forward53_1d(plane.data() + static_cast<size_t>(py) * pw, tmp.data(), w1);
+            wavelet53::liftRow(plane + static_cast<size_t>(py) * pw, tmp, w1);
         }
-        for (uint32_t px = 0; px < w1; ++px) {
-            for (uint32_t py = 0; py < h1; ++py) col[py] = plane[static_cast<size_t>(py) * pw + px];
-            forward53_1d(col.data(), tmp.data(), h1);
-            for (uint32_t py = 0; py < h1; ++py) plane[static_cast<size_t>(py) * pw + px] = col[py];
+        wavelet53::liftColumnsStrided(plane, pw, tmp, w1, h1, w1);
+        for (uint32_t py = 0; py < h1; ++py) {
+            std::memcpy(plane + static_cast<size_t>(py) * pw, tmp + static_cast<size_t>(py) * w1, w1 * sizeof(int32_t));
         }
 
         const int32_t q1 = static_cast<int32_t>(isGreenSubplane(cfaPattern, p) ? qGreen : qChroma);
         const int32_t q2 = std::max(1, q1 >> 1);
 
-        // Encode LL2 with horizontal DPCM + Rice
-        {
-            RiceState rs;
-            for (uint32_t py = 0; py < h2; ++py) {
-                int32_t prev = 0;
-                for (uint32_t px = 0; px < w2; ++px) {
-                    const int32_t v = plane[static_cast<size_t>(py) * pw + px];
-                    const int32_t d = v - prev;
-                    prev = v;
-                    const uint32_t z = static_cast<uint32_t>((d << 1) ^ (d >> 31));
-                    bw.putRice(z, rs.k(10u), 13u);
-                    rs.update(z);
-                }
-            }
-        }
-        // Encode Level-2 detail (LH2, HL2, HH2) quantized by q2
-        auto encodeBand = [&](uint32_t y0, uint32_t y1, uint32_t x0, uint32_t x1, int32_t q) {
-            RiceState rs;
-            rs.sum = 4u;
-            rs.cnt = 4u;
-            for (uint32_t py = y0; py < y1; ++py) {
-                const int32_t* row = plane.data() + static_cast<size_t>(py) * pw;
-                for (uint32_t px = x0; px < x1; ++px) {
-                    const int32_t c = quantDeadzone(row[px], q);
-                    const uint32_t z = static_cast<uint32_t>((c << 1) ^ (c >> 31));
-                    bw.putRice(z, rs.k(9u), 12u);
-                    rs.update(z);
-                }
-            }
-        };
-        encodeBand(0, h2, w2, w1, q2);       // HL2
-        encodeBand(h2, h1, 0, w1, q2);       // LH2 + HH2
-        encodeBand(0, h1, w1, pw, q1);       // HL1
-        encodeBand(h1, ph, 0, pw, q1);       // LH1 + HH1
+        // LL2 with horizontal DPCM + Rice, then the detail bands quantized by q2 (level 2) and q1 (level 1).
+        wavelet53::codeLL(bw, plane, pw, h2, w2);
+        wavelet53::codeBand(bw, plane, pw, 0, h2, w2, w1, q2);   // HL2
+        wavelet53::codeBand(bw, plane, pw, h2, h1, 0, w1, q2);   // LH2 + HH2
+        wavelet53::codeBand(bw, plane, pw, 0, h1, w1, pw, q1);   // HL1
+        wavelet53::codeBand(bw, plane, pw, h1, ph, 0, pw, q1);   // LH1 + HH1
         if (bw.overflow) return writeFallback();
     }
 

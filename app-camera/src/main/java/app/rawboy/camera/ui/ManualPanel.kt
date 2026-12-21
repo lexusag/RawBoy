@@ -70,6 +70,7 @@ import app.rawboy.camera.capture.InfoReadout
 import app.rawboy.camera.capture.ManualControl
 import app.rawboy.camera.capture.ManualExposure
 import app.rawboy.camera.capture.ManualWhite
+import app.rawboy.camera.capture.VideoExposure
 import app.rawboy.camera.i18n.tr
 import app.rawboy.rawvideo.RawVideoFormat
 import kotlin.math.log2
@@ -135,7 +136,7 @@ internal fun ManualPanel(
         ManualControl.ISO -> readout.iso?.toString() ?: NONE
         ManualControl.SHUTTER -> readout.exposureNs?.let(InfoReadout::shutterText) ?: NONE
         ManualControl.WB -> readout.kelvin?.let(InfoReadout::kelvinText) ?: NONE
-        ManualControl.EV -> formatExposure(ev)
+        ManualControl.EV -> if (video) VideoExposure.formatEvShort(ev) else formatExposure(ev)
     }
     fun returnToAuto(c: ManualControl) {
         when (c) {
@@ -151,7 +152,7 @@ internal fun ManualPanel(
             }
         }
     }
-    val scale = scaleOf(current, vm, readout, byHand, canSetExposure, ev, isOff(ManualControl.EV), tick, rawVideoFps)
+    val scale = scaleOf(current, vm, readout, byHand, canSetExposure, ev, isOff(ManualControl.EV), tick, rawVideoFps, video)
 
     Column(
         modifier
@@ -233,6 +234,7 @@ internal fun ManualPanel(
                 text = text(current),
                 label = scale.label,
                 onMove = scale.set,
+                onMoveContinuous = scale.setContinuous,
                 onReset = if (scale.set == null) null else scale.reset,
                 modifier = Modifier
                     .alpha(if (isOff(current)) 0.35f else 1f)
@@ -325,6 +327,8 @@ private class Scale(
     val reset: () -> Unit,
     /** The steps of the usual values, with what the row writes for each. */
     val presets: List<Pair<Int, String>>,
+    /** Optional continuous position callback for smooth video EV dragging. */
+    val setContinuous: ((Float) -> Unit)? = null,
 )
 
 /** Full-stop shutter speeds for the dial's numbers; index 0 is 1/8000 s, every third stop. */
@@ -343,6 +347,7 @@ private fun scaleOf(
     tick: () -> Unit,
     /** RAW video's frame rate: the shutter's usual values are angles then. Null in photo mode. */
     rawVideoFps: Int? = null,
+    video: Boolean = false,
 ): Scale = when (current) {
     ManualControl.ISO -> {
         // Thirds of a stop; steps index ISO_STOPS.
@@ -418,6 +423,12 @@ private fun scaleOf(
             },
             reset = { vm.setExposure(0f) },
             presets = DialMath.presets(DialMath.EV_PRESETS, range) { it * thirds }.map { it to InfoReadout.evText(it) },
+            setContinuous = if (evOff || !video) null else fun(pos: Float) {
+                val prevThird = (vm.settings.value.exposureEv * thirds).roundToInt()
+                val nextThird = pos.roundToInt()
+                vm.setExposure(pos / thirds)
+                if (nextThird != prevThird) tick()
+            },
         )
     }
 }
@@ -474,11 +485,13 @@ private fun Dial(
     onMove: ((Int) -> Unit)?,
     onReset: (() -> Unit)?,
     modifier: Modifier = Modifier,
+    onMoveContinuous: ((Float) -> Unit)? = null,
 ) {
     val measurer = rememberTextMeasurer()
     // Where the finger has turned the dial to (between two ticks too) while it holds it.
     var dragTo by remember { mutableStateOf<Float?>(null) }
     val move by rememberUpdatedState(onMove)
+    val moveContinuous by rememberUpdatedState(onMoveContinuous)
     val reset by rememberUpdatedState(onReset)
     val pos by rememberUpdatedState(position)
     val labelStyle = TextStyle(color = Color.White, fontSize = 11.sp, fontFeatureSettings = "tnum", shadow = ShadowedText)
@@ -501,12 +514,14 @@ private fun Dial(
                     onDragEnd = { dragTo = null },
                     onDragCancel = { dragTo = null },
                 ) { change, dx ->
-                    val m = move ?: return@detectHorizontalDragGestures
+                    val mc = moveContinuous
+                    val m = move
+                    if (mc == null && m == null) return@detectHorizontalDragGestures
                     change.consume()
                     travel -= dx
                     val to = DialMath.position(start, travel, spacing, steps)
                     dragTo = to
-                    m(DialMath.snap(to, steps))
+                    if (mc != null) mc(to) else m?.invoke(DialMath.snap(to, steps))
                 }
             },
     ) {
@@ -608,6 +623,7 @@ internal fun InfoReadoutBar(
     onOpen: () -> Unit,
     onAuto: () -> Unit,
     modifier: Modifier = Modifier,
+    videoMode: Boolean = false,
 ) {
     val shutter = readout.exposureNs?.let(InfoReadout::shutterText) ?: NONE
     val iso = readout.iso?.let { "ISO $it" } ?: "ISO $NONE"
@@ -620,8 +636,9 @@ internal fun InfoReadoutBar(
         withStyle(SpanStyle(color = AUTO_GREY)) { append(" · ") }
         withStyle(SpanStyle(color = if (state.whiteBalanceHeld) HELD_YELLOW else Color.White)) { append(kelvin) }
         if (state.evHeld) {
+            val evText = if (videoMode) VideoExposure.formatEvShort(state.exposureEv) else formatExposure(state.exposureEv)
             withStyle(SpanStyle(color = AUTO_GREY)) { append(" · ") }
-            withStyle(SpanStyle(color = HELD_YELLOW)) { append(formatExposure(state.exposureEv) + " EV") }
+            withStyle(SpanStyle(color = HELD_YELLOW)) { append("$evText EV") }
         }
     }
     Row(

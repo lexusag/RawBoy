@@ -226,9 +226,24 @@ or held on the OnePlus 11 too; a phone that breaks one needs a field.
 | OnePlus 11 (CPH2447) | Snapdragon 8 Gen 2 (SM8550) | `neutral+qualcomm+oneplus+cph2447` | Measured and accepted 2026-11-18 (Android 16, `CPH2447_16.0.5.1301(EX01)`) |
 | Samsung (Galaxy S25: Snapdragon; Galaxy Tab S11 Ultra: MediaTek) | any | S25 `neutral+qualcomm+samsung`, Tab `neutral+samsung` | Pinned to what they did before profiles (extra black, preview colour path, low develop priority, +25 look); not measured since |
 | Galaxy Z Fold7 (SM-F966*) | Snapdragon 8 Elite (SM8750) | `neutral+qualcomm+samsung+sm-f966` | First tuning zip 2026-11-28 (one SM-F966B): preview curve at even points, no extra +25 look, own calibration. Unconfirmed on the phone: needs a second tuning zip |
+| Nothing Phone (1) (A063) | Snapdragon 778G+ (SM7325) | `neutral+qualcomm+nothing-phone-1` | First tuning zip 2026-12-21 (one A063, Android 15, back W only): preview curve at even points, own calibration. Unconfirmed on the phone: needs a second tuning zip |
 | Pixel 2, 2 XL (walleye, taimen) | Snapdragon 835 (MSM8998) | `neutral+qualcomm+pixel-2` | First tuning zip 2026-12-02 (one Pixel 2, Android 11): preview curve at even points, own calibration. Unconfirmed on the phone: needs a second tuning zip |
 | Other Pixels before the Pixel 6 | Snapdragon | `neutral+qualcomm` | Got the Pixel 9 Pro's numbers before profiles, the neutral profile + Qualcomm now (recognised by their hardware codename on Android 11 and older, which have no SoC fields); not measured |
 | Any other phone | — | `neutral` (+ `qualcomm` on Snapdragon) | Neutral profile: preview taken as sRGB, no extra black. Viewfinder calibration learned before profiles settles again over a few shots per lens |
+
+### Nothing Phone (1) (A063)
+
+First data 2026-12-21: one A063's device report and tuning zip (app 1.30.11, Android 15, 10 shots, all on the back W,
+indoor, merged bursts). The model layer is `oem/nothing/NothingPhone1.kt` (numbers in its KDoc).
+
+- **Cameras:** back W (camera 0, 23.6 mm, f/1.88, RAW 4096x3072, flash) and selfie (camera 1, 24.5 mm, fixed focus,
+  RAW 2304x1728, ISO 50..800); black 64 of 1023, `maxCurvePoints` 64, boost range 100..3199, no maximum-resolution RAW,
+  Adreno 642L, hardware HEVC and AVC encoders. The ultrawide is not offered to third-party apps.
+- **Preview tone:** log-log slope of viewfinder on raw 1.55-1.91, vf/raw rising ~3-4x per two stops, blue at about half
+  of green's ratio: the Pixel 2's, OnePlus 11's and Fold7's symptom, `curveAtEvenPoints`. Four Qualcomm HALs out of four.
+- **Calibration:** own slot (`nothing-phone-1`): what the phone learned under the old curve is wrong.
+- **Not decided yet:** colour path (sRGB, neutral), extra black (static and dynamic 64.0), noise scales, flash, video,
+  selfie (no shots in the zip).
 
 ### Pixel 2 (walleye, taimen)
 

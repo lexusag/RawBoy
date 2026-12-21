@@ -626,6 +626,9 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
     @Volatile
     private var exposureBiasEv = 0f
 
+    /** AE compensation steps last sent in the repeating request; camera thread only. */
+    private var appliedCompensationSteps: Int? = null
+
     /**
      * [AppliedCompensation.residual] of the last preview frame shot without AE compensation: the digital gain a still
      * needs when Brightness is 0, against which [appliedCompensationEv] tells how much compensation stayed digital.
@@ -4202,6 +4205,7 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
             runCatching { oldMaxRes?.close() }
             runCatching { oldDepth?.close() }
             streamLevels = null
+            appliedCompensationSteps = null
             destroyRawRingOnHandler()
             pendingResult?.completeExceptionally(closed)
             pendingResult = null
@@ -4259,7 +4263,9 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
             }
         }
         set(CaptureRequest.CONTROL_AE_MODE, aeMode)
-        set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, compensationSteps(inf))
+        val steps = compensationSteps(inf)
+        appliedCompensationSteps = steps
+        set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, steps)
         // The video torch works with AE on and off (manual ISO/shutter); photo flash sequences own the flash otherwise.
         // Checked per camera: a switch to the selfie camera reaches here before the view model hears it has no torch.
         set(
@@ -4387,15 +4393,25 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
      * adds the Brightness itself, so the picture is the same. Rounded to the camera's step, within its range.
      */
     fun setExposureBias(ev: Float) {
+        exposureBiasEv = ev
         handler.post {
-            val before = info?.let(::compensationSteps)
-            exposureBiasEv = ev
+            val next = info?.let(::compensationSteps)
             // A slider drag sends every frame: restart the preview only when the camera's step changes.
-            if (info?.let(::compensationSteps) != before) {
+            if (next != null && next != appliedCompensationSteps) {
                 clearRawRingOnHandler()
                 runCatching { repeatPreview() }
             }
         }
+    }
+
+    /** Hardware AE compensation range in EV on the active lens (0..0 if unsupported or not open yet). */
+    fun compensationRangeEv(): ClosedFloatingPointRange<Float> {
+        val inf = info ?: return 0f..0f
+        val c = characteristicsOf(inf)
+        val range = c.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE) ?: return 0f..0f
+        val step = c.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)?.toFloat() ?: return 0f..0f
+        if (step <= 0f || range.upper <= range.lower) return 0f..0f
+        return (range.lower * step)..(range.upper * step)
     }
 
     /** AE compensation steps [exposureBiasEv] rounds to on [inf]'s camera (0 if it has no compensation). */

@@ -1,0 +1,32 @@
+[package]
+name = "rawboy-desktop"
+version = "0.1.0"
+description = "RawBoy Desktop for Windows"
+edition = "2021"
+rust-version = "1.77.2"
+
+[lib]
+name = "rawboy_desktop_lib"
+crate-type = ["rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"], optional = true }
+
+[target.'cfg(windows)'.dependencies]
+webview2-com = { version = "0.39", optional = true }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com"], optional = true }
+
+[dev-dependencies]
+serde_json = "1"
+
+[features]
+# Enabled by `tauri build` (or `--features custom-protocol`) so the app loads the bundled `web/dist` assets
+# instead of `devUrl`.
+custom-protocol = ["tauri/custom-protocol"]
+# Debug-only capability probe (W0.2, never shipped): adds `rbprobe://`, range/throughput commands, and the
+# WebView2 shared-buffer handover prototype.
+probe = ["dep:serde", "dep:webview2-com", "dep:windows"]

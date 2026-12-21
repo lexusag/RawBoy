@@ -354,7 +354,15 @@ struct PackerView: View {
                     Button("Choose…") { model.chooseOutputPanel() }.controlSize(.small)
                 }
             }
-            Text("Originals are never changed; a file that exists is never overwritten (-1, -2… is added). Into a folder, the folders the files came from are kept under it.").font(.caption2).foregroundStyle(.secondary)
+            HStack {
+                Text("Subfolder").font(.caption)
+                TextField("none", text: $model.settings.subfolder).textFieldStyle(.roundedBorder).controlSize(.small)
+                    .onSubmit { model.settings.subfolder = PackerInfo.cleanSubfolder(model.settings.subfolder) }
+            }
+            .help("Created inside each raw's folder (or inside the chosen folder's copy of it), e.g. packed. Remembered.")
+            Text("Originals are never changed; a file that exists is never overwritten (-1, -2… is added). Into a folder, the folders the files came from are kept under it. The subfolder is relative to where each file would go, so beside the raw it is a folder inside the raw's own folder.").font(.caption2).foregroundStyle(.secondary)
+            toggle("Move source raws to the Trash", isOn: $model.settings.trashSources,
+                   hint: model.settings.trashSources ? "Each raw goes to the Trash once its DNG is written. Its XMP sidecar stays; the Trash can be emptied only by you." : "Off: the originals stay where they are.")
         }
         .disabled(model.running)
     }

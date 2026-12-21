@@ -481,6 +481,13 @@ Gradle modules: `:engine` (Android library, namespace `app.rawboy.engine`; Kotli
   purple: they skip the MapPolynomial). Keep LibRaw objects on the heap (`make_unique`): on the stack they overflowed
   the WASM 2 MB stack. Host harness: compile dng_pack.cpp with LibRaw + the SDK and a small `main()` (not in the repo).
   Deployed as Pages project `rawboy-packer` by release.yml (dist copy, packer.html → index.html).
+- `windows/` — RawBoy Desktop for Windows (Tauri 2 shell in `windows/src-tauri`, identifier `app.rawboy.desktop`,
+  plan in `docs/windows-port.md`). Embeds `web/dist` (`frontendDist`, built with `--features custom-protocol`), so
+  `web/` must be built first (`npm run build`, and `npm run wasm` for the decoder). Sends COOP/COEP headers via
+  `app.security.headers` and enforces a strict CSP with least-privilege capabilities. Native engine in `windows/native/`
+  (`rawboy_native.dll` + `rawboy_jpeg.dll`, clang-cl x64 SSE4.2 & ARM64, `RAWBOY_MAX_THREADS=0`, exporting `rb_*` only;
+  host hash harness `windows/native/harness/`). CI jobs: `Desktop (Windows) build & tests` (`windows`) and
+  `Desktop (Windows) native DLLs` (`windows-native`) in `.github/workflows/ci.yml`, both gated by `pr-check`.
 - `.raw/` (git-ignored) — test files: `retouch.RAF` (GFX 50R portrait, orientation 8 after decode), `DSCF3079.RAF`
   (same body, ISO 6400, ~7 stops under: hot/warm pixels),
   `P4270088-compressed.dng` (Olympus, DNG 1.7 JPEG XL, Linear Raw), `IMG_4239/4259/4260.DNG` (iPhone 17 Pro Max
