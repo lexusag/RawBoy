@@ -15,6 +15,9 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = [] }
 
+[dev-dependencies]
+serde_json = "1"
+
 [features]
 # Enabled by `tauri build` (or `--features custom-protocol`) so the app loads the bundled `web/dist` assets
 # instead of `devUrl`.

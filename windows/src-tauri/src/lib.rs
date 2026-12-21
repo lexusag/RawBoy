@@ -44,21 +44,46 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    const TAURI_CONF: &str = include_str!("../tauri.conf.json");
+    use serde_json::Value;
+
+    fn parsed_config() -> Value {
+        serde_json::from_str(include_str!("../tauri.conf.json"))
+            .expect("tauri.conf.json must be valid JSON")
+    }
 
     #[test]
     fn config_sets_isolation_headers_and_identity() {
-        assert!(TAURI_CONF.contains(r#""productName": "RawBoy Desktop""#));
-        assert!(TAURI_CONF.contains(r#""identifier": "app.rawboy.desktop""#));
-        assert!(TAURI_CONF.contains(r#""Cross-Origin-Opener-Policy": "same-origin""#));
-        assert!(TAURI_CONF.contains(r#""Cross-Origin-Embedder-Policy": "require-corp""#));
+        let cfg = parsed_config();
+        assert_eq!(cfg["productName"], "RawBoy Desktop");
+        assert_eq!(cfg["identifier"], "app.rawboy.desktop");
+        assert_eq!(cfg["build"]["frontendDist"], "../../web/dist");
+
+        let headers = &cfg["app"]["security"]["headers"];
+        assert_eq!(headers["Cross-Origin-Opener-Policy"], "same-origin");
+        assert_eq!(headers["Cross-Origin-Embedder-Policy"], "require-corp");
     }
 
     #[test]
     fn config_sets_strict_csp_for_wasm_and_workers() {
-        assert!(TAURI_CONF.contains("'wasm-unsafe-eval'"));
-        assert!(TAURI_CONF.contains("worker-src 'self' blob:"));
-        assert!(!TAURI_CONF.contains("'unsafe-eval'"));
-        assert!(!TAURI_CONF.contains("default-src *"));
+        let cfg = parsed_config();
+        let csp = cfg["app"]["security"]["csp"]
+            .as_str()
+            .expect("app.security.csp must be a string");
+        let directives: std::collections::HashMap<&str, &str> = csp
+            .split(';')
+            .filter_map(|part| part.trim().split_once(' '))
+            .collect();
+
+        assert_eq!(directives.get("default-src"), Some(&"'self'"));
+        assert_eq!(directives.get("object-src"), Some(&"'none'"));
+        assert_eq!(directives.get("frame-ancestors"), Some(&"'none'"));
+        assert_eq!(directives.get("worker-src"), Some(&"'self' blob:"));
+
+        let script_src = directives
+            .get("script-src")
+            .expect("script-src directive must be present");
+        assert!(script_src.contains("'wasm-unsafe-eval'"));
+        assert!(!script_src.contains("'unsafe-eval'"));
+        assert!(!script_src.contains('*'));
     }
 }
