@@ -185,8 +185,8 @@ correctly); **Settings › Mirror selfies** (Android; iOS: *Mirror front camera*
     switches to moderate low light (`MODERATE`, 4 frames) at **≥ 6** (`ENTER_PRODUCT`, e.g. ISO 400 at 1/60 s) and back
     below **4** (`EXIT_PRODUCT`); moderate low light switches to deep low light (`DEEP`, up to `Burst frames` / 8 frames)
     at **≥ 24** (`ENTER_DEEP_PRODUCT`, e.g. ISO 800 at 1/30 s) and back below **16** (`EXIT_DEEP_PRODUCT`). The shutter
-    badge (`CaptureDuration`) shows the real capture time in seconds (`frames × shutter speed`): white for 1 frame, amber
-    with an amber ring for 4 or 8 frames, counting down while shooting. Values are first guesses: compare with the
+    badge (`CaptureDuration`) shows the real capture time in seconds (`frames × shutter speed`) only when the shot merges 4 or 8
+    frames (amber, with the amber ring), counting down while shooting; a single frame keeps a plain shutter. Values are first guesses: compare with the
     `shutter …` logcat line (preview ISO, exposure, boost, `light=…`) in real scenes and adjust.
 - **JPEG:** encoded with Google's **jpegli** from 16-bit pixels, full-resolution colour (4:4:4), quality 95 by
   default (Settings: 70–100). jpegli's adaptive quantisation gives fewer artefacts per byte than libjpeg.

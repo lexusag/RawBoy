@@ -1989,20 +1989,13 @@ private fun Shutter(
         video || stopping -> null
         activeBurst != null && !activeBurst.merging ->
             CaptureDuration.remainingValue(activeBurst.captured, activeBurst.total, burstFrameNs)?.let { tr("%ss", it) }
-        activeBurst == null && plannedFrames != null ->
+        activeBurst == null && plannedFrames != null && plannedFrames > 1 ->
             CaptureDuration.formatValue(plannedFrames, if (plannedFrames > 1) burstFrameNs else exposureNs)?.let { tr("%ss", it) }
         else -> null
     }
-    val badgeTone = when {
-        activeBurst != null -> CaptureDuration.BadgeTone.AMBER
-        plannedFrames != null -> CaptureDuration.toneFor(plannedFrames)
-        else -> CaptureDuration.BadgeTone.WHITE
-    }
-    val badgeBackground = if (badgeTone == CaptureDuration.BadgeTone.AMBER) accent else Color.White
     val spokenState = when {
         activeBurst != null -> tr("%s of %s frames", activeBurst.captured, activeBurst.total)
         plannedFrames != null && plannedFrames > 1 -> tr("merges %s", tr("%s frames", plannedFrames))
-        durationBadge != null -> durationBadge
         else -> null
     }
     Box(modifier.size(size), contentAlignment = Alignment.Center) {
@@ -2069,7 +2062,7 @@ private fun Shutter(
         }
         // After Stop: the file is being finished; a spinning ring says the app is working, not frozen.
         if (busy) CircularProgressIndicator(Modifier.size(size), color = accent, strokeWidth = 4.dp)
-        // Real capture duration in seconds (frame count × shutter speed): white for 1 frame, amber for 4 or 8 frames.
+        // A merged burst's capture time in seconds (frames × shutter), counting down while it is taken; a single frame shows none.
         if (durationBadge != null) {
             Text(
                 durationBadge,
@@ -2086,7 +2079,7 @@ private fun Shutter(
                     .offset(x = 3.dp, y = 12.dp)
                     .defaultMinSize(minWidth = 28.dp, minHeight = 28.dp)
                     .clip(RoundedCornerShape(14.dp))
-                    .background(badgeBackground)
+                    .background(accent)
                     .border(2.dp, Color.Black, RoundedCornerShape(14.dp))
                     .padding(horizontal = 8.dp, vertical = 4.dp)
                     .wrapContentSize(Alignment.Center)
