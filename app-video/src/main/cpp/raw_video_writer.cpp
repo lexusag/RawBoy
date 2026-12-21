@@ -414,6 +414,11 @@ bool RawVideoWriter::submitFrameInternal(const uint8_t* rawPlane, uint32_t rawWi
     item.meta.shading = nullptr;
     {
         std::lock_guard<std::mutex> lk(queueMu_);
+        if (stopping_ || packerStop_) {
+            freeSlots_.push_back(slot);
+            freeStages_.push_back(stage);
+            return false;
+        }
         packQueue_.push_back(item);
     }
     packerCv_.notify_one();
@@ -685,6 +690,7 @@ WriterStats RawVideoWriter::finish(int64_t audioOffsetUs) {
         packerStop_ = true;
     }
     packerCv_.notify_all();
+    stageCv_.notify_all();
     if (packerThread_.joinable()) {
         packerThread_.join();  // drains queued packs into readySlots_ first
     }
