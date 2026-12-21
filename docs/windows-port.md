@@ -1,6 +1,6 @@
 # RawBoy Desktop and RawBoy Viewer on Windows: the plan
 
-Written 2026-12-21 against RawBoy `main` at fb9737f and RawBoy Viewer `main` at 0d1386e. Nothing here has been run on
+Written 2026-12-21 (native engine made part of the core the same day, at the owner's request) against RawBoy `main` at fb9737f and RawBoy Viewer `main` at 0d1386e. Nothing here has been run on
 Windows yet: Phase 0 exists to prove the stack before anything else is built.
 
 This plan is written to be carried out **one step at a time by an implementing agent, with every step reviewed by a
@@ -36,7 +36,16 @@ Metal → Direct3D for all shaders. Instead:
   WASM threads need (Tauri's `app.security.headers` config: <https://v2.tauri.app/security/http-headers/>).
 - **The Rust host does what a browser can't**: path-based file access (open with, command line, drops), atomic sidecar
   writes, the Recycle Bin, folder watching, cloud placeholder detection, Explorer integration, the clipboard's file list,
-  window placement over several displays, and later an optional native decoder (Phase 7).
+  window placement over several displays.
+- **The heavy work is native, not WebAssembly** (owner's call, 2026-12-21: "avoid the limitations of web"). The
+  same C++ engine the Mac links (`rawboy_native` / `rawboy_jpeg`, C API `ios/native/rawboy_native.h`) is built as Windows
+  DLLs and runs in the host: raw decoding, noise measurement, healing, JPEG XL, export encoding (jpegli, TIFF) and the
+  Packer, on every core and with no 4 GB ceiling. Decoded images reach the webview **without a copy** through WebView2's
+  shared buffers; AI models run in native ONNX Runtime on DirectML. The Viewer decodes thumbnails and previews with
+  Windows' own codecs (WIC: hardware JPEG decoding, scaled decode) in the host. Phase N.
+- **What stays in the webview**: the UI (React) and the develop itself (the same GLSL shaders through WebGL2, which
+  Chromium runs on Direct3D 11: GPU-bound, so close to native), plus MediaPipe skin detection (GPU) until a native
+  replacement is worth it. WASM remains only as the website's path and a fallback when a DLL fails to load.
 
 So Windows gets: *RawBoy Web's engine and editors + a desktop shell + the Mac Desktop's desktop conventions ported to
 React + RawBoy Viewer's UI ported to React*. Every improvement to the shared web code reaches the website too.
@@ -76,7 +85,7 @@ confirms this split.
 | Piece | Source of truth | On Windows |
 |---|---|---|
 | Develop engine, shaders, Pro, Auto, Packer, Video page | `web/src/**` | reused as is (Pro/Auto get a desktop layout in Phase 3) |
-| C++ decoders, packer, jpegli, DNG SDK | `engine/src/main/cpp`, `web/native` | WASM as today; native DLL optional in Phase 7 |
+| C++ decoders, packer, jpegli, DNG SDK | `engine/src/main/cpp`, `ios/native` (C API) | **native DLLs in the host** (Phase N); WASM only as a fallback |
 | Mac Desktop behaviour (sidecars always on, filmstrip, inspector, keys, batch export, quit guard, interface size) | `ios/Desktop`, `ios/Pro`, `docs/desktop.md` | **ported to React** in `web/src/desktop/` |
 | RawBoyBrowseKit (pure Swift) | Viewer `Packages/Sources/RawBoyBrowseKit` + its tests | **ported to TypeScript** with its tests (the Android port did the same in Kotlin: `android/core`) |
 | ViewerFiles | Viewer `Packages/Sources/ViewerFiles` | **Rust** in `rawboy-host` |
@@ -196,6 +205,11 @@ owner.
   uses for Chrome on Android). Smoke scripts (W2.6, W4.11) open test folders, step through photos and print timings, as
   `tools/smoke.sh` does on the Mac. CI runners have no GPU: WebGL runs on WARP/SwiftShader, so timings from CI are not
   numbers to quote, only pass/fail.
+- **Speed targets** (checked on 👤 the reference PC from D5 against RawBoy Desktop on the owner's Mac, same files,
+  printed by the smoke scripts): opening a raw to first render, Auto analysis per photo, a 24 MP export and a Viewer
+  page-to-next-photo each within **1.2× of the Mac** when the PC has at least as many performance cores; a raw decode
+  within **1.1× of the same C++ in a host harness** on the same PC (the app adds no overhead). A step that misses a
+  target says so in its PR with the numbers; the reviewer decides whether it blocks.
 - Test files: small generated fixtures in the repos (the web's Browser tests already generate TIFF/CR3/RAF); real raws
   stay in git-ignored `.raw/`.
 
@@ -210,15 +224,17 @@ Steps inside a phase are in order unless marked *parallel*. Rough sizes: S (< 30
 Phase 0  Prove the stack (spike, go/no-go)
 Phase 1  Shared foundations (host interfaces, Viewer web package, Kit port to TS)
 Phase 2  Windows host and shell (Rust crate, Tauri app, files, menus, packaging, updates)
+Phase N  Native engine on Windows (C++ DLLs, zero-copy to the webview, native AI) — required before Phase 3
 Phase 3  RawBoy Desktop for Windows: Pro, Auto, modes
 Phase 4  RawBoy Viewer for Windows (browser, viewer, culling, tools) + Browse mode
 Phase 5  Pack mode extras
 Phase 6  Release 1.0 on Windows (signing, docs, hardening)
-Phase 7  Performance: native engine (optional, gated by measurements)
-Phase 8  Video mode (optional, last)
+Phase 7  Video mode (optional, last)
 ```
 
-The first public Windows build (a pre-release) can ship after Phase 3 with Pro + Auto + Pack (web parity), and Browse
+Phase N comes after Phase 2 and before Phase 3; it can run alongside Phase 1 once W0.3 has passed.
+
+The first public Windows build (a pre-release) can ship after Phase 3 with Pro + Auto + Pack on the native engine, and Browse
 following in Phase 4; or after Phase 4 with everything. Owner's decision D6.
 
 ---
@@ -255,9 +271,11 @@ following in Phase 4; or after Phase 4 with everything. Owner's decision D6.
   machine (CI runner numbers only for pass/fail), and 👤 one real machine (ARM64 VM or PC).
 
 #### W0.3 Go / no-go (S, review-only) — RawBoy
-- **Must-haves** (any failure → Electron fallback, A2): cross-origin isolation and WASM threads; WebGL2 float render
-  targets; decoding a 100 MP raw without running out of memory; reading files by path from the host at ≥ 100 MB/s on a
-  local SSD; time to first render in Pro within 1.3× of Chrome on the same machine.
+- **Must-haves** (any failure → Electron fallback, A2): cross-origin isolation; WebGL2 float render targets and
+  half-float uploads of a 100 MP image; **a WebView2 shared buffer posted from the Rust host reaches script as an
+  `ArrayBuffer` and uploads to WebGL without a copy** (prototype `CoreWebView2Environment12::CreateSharedBuffer` +
+  `PostSharedBufferToScript` through Tauri's `with_webview`; 300 MB handed over in < 10 ms); reading files by path from
+  the host at ≥ 100 MB/s on a local SSD.
 - **Nice-to-haves** (failure → note it, plan around it): WebGPU for AI denoise; WebCodecs HEVC; MediaPipe in a worker.
 - **Do**: the reviewer writes the verdict into RESULTS.md and, if the plan changes, edits this file. The owner signs off
   (D1).
@@ -490,8 +508,12 @@ All in RawBoyImageViewer `web/packages/viewer/src/` (MIT), as React components a
 #### W4.1 Imaging core: decode, `ImageStore`, previews (L)
 - **Read**: `ViewerImaging/ImageLoader.swift`, `ImageStore.swift`, `Orienting.swift`, `FitScaler.swift`, `CLAUDE.md`
   traps (fit sharpness, orientation, sizing previews to the screen).
-- **Do**: decode workers: embedded JPEG (Kit `EmbeddedPreview`) or the file itself via `createImageBitmap` (with
-  `imageOrientation: 'none'` and our own `Orientation` applied, as `Orienting`); preview sized to the screen's long edge
+- **Do**: decoding in the host, not the webview: `rawboy-host` gets `decode_preview(path | byte range, target size)`
+  using WIC (Windows' codecs: hardware-assisted JPEG with scaled decoding through `IWICBitmapSourceTransform`, so a
+  6000 px JPEG decodes straight to screen size; HEIC/AVIF/JPEG XL where the Store extensions are installed), writing
+  BGRA into a WebView2 shared buffer that the canvas uploads as a texture; parallel up to the core count. The embedded
+  JPEG is found by the Kit's `EmbeddedPreview` (its byte range goes to the host). `createImageBitmap` is only the
+  fallback. Our own `Orientation` is applied (as `Orienting`), never the codec's; preview sized to the screen's long edge
   in device pixels; `ImageStore`: LRU by bytes (1.5 GB default, lower on < 8 GB machines), shared in-flight decodes,
   sequential prefetch by `PrefetchPlan`, online-only neighbours only ±1; full resolution on zoom; formats Chromium can't
   decode (HEIC/HEIF, JPEG XL DNG previews) go to `ViewerHost.decodeExtra` (host: WIC in Rust for HEIC when the HEIF
@@ -502,7 +524,8 @@ All in RawBoyImageViewer `web/packages/viewer/src/` (MIT), as React components a
 #### W4.2 Thumbnails with a disk cache (M)
 - **Read**: `ThumbnailStore.swift`, `Thumbnailer.swift` (`fits`), `CLAUDE.md` (EXIF thumbnails 160×120 letterboxed,
   cache key version).
-- **Do**: memory LRU → disk cache in `cacheDir('thumbnails')` keyed `v2|path|size|mtime|pixels` (hashed file names),
+- **Do**: thumbnails made by the host (WIC scaled decode of the embedded JPEG, 480 px, encoded once to the disk cache);
+  memory LRU → disk cache in `cacheDir('thumbnails')` keyed `v2|path|size|mtime|pixels` (hashed file names),
   1 GB cap, oldest out; made from a raw's embedded JPEG when ≥ 400 px, else the decoded file; 480 px; `Thumbnailer.fits`
   rule ported with tests.
 - **Done when**: second open of a 1,000-photo folder shows every visible thumbnail from disk (< 1 s for the first
@@ -628,23 +651,73 @@ All in RawBoyImageViewer `web/packages/viewer/src/` (MIT), as React components a
 
 ---
 
-### Phase 7: native engine (optional; only if W0.2 / later measurements ask for it)
+### Phase N: native engine on Windows (required, before Phase 3) — RawBoy
 
-Trigger: decode or export on Windows is more than 1.5× slower than RawBoy Desktop on a comparable Mac *and* users feel
-it, or 100+ MP files hit WASM's 4 GB memory limit.
+The web's limits this removes: WebAssembly's speed (1.3-2× slower than native), its 8-thread pool, its 4 GB memory
+ceiling, the copy of every decoded image out of WASM memory, ONNX on WebGPU instead of the GPU's own ML path, and file
+writes through browser APIs. The C++ is the same code the Mac, iOS, Android and the web build, so there is nothing to
+port: only to build, bind and wire in.
 
-- **W7.1** Build `rawboy_native` (the C API in `ios/native/rawboy_native.h`) and `rawboy_jpeg` for Windows x64/ARM64
-  with CMake + clang-cl: LibRaw unmodified (CDDL), `libraw_parallel.cpp` instead of OpenMP, DNG SDK with `qWinOS=1`,
-  jpegli and libjxl in **separate DLLs** (their Highway versions differ, as on iOS), symbols exported `rb_*` only.
-  Host-test harness comparing decodes bit for bit with the WASM build.
-- **W7.2** Rust FFI (bindgen on the headers) and a decode path that hands the linear half-float image to the webview
-  without copying through IPC: WebView2's `CoreWebView2SharedBuffer` (`PostSharedBufferToScript`) exposes host memory
-  as an `ArrayBuffer`; the session uploads it to WebGL as it uploads WASM memory today.
-- **W7.3** Use it for Pro/Auto decoding, the Packer and exports when present, WASM otherwise; A/B timings printed.
+#### WN.1 Build the engine for Windows (L)
+- **Read**: `ios/native/CMakeLists.txt`, `build.sh`, `rawboy_native.h/.cpp`, `rawboy_jpeg.h`, `rawboy_pack.cpp`,
+  `web/native/CMakeLists.txt` (flags, `libraw_parallel.cpp`), `engine/src/main/cpp/dng_sdk.cmake`, `jpegli.cmake`,
+  `CLAUDE.md` (LibRaw unmodified, DNG SDK patching, the two Highway versions, `LIBRAW_OWN_SWAB` lessons).
+- **Do**: `windows/native/CMakeLists.txt` building `rawboy_native.dll` (LibRaw unmodified under CDDL, decoders, lens
+  opcodes, noise, blemish/heal, display sources, `dng_pack.cpp`, `camera_lens_data.cpp`, DNG SDK with `qWinOS=1`) and
+  `rawboy_jpeg.dll` (jpegli + its Highway), separate because libjxl bundles another Highway (as the iOS frameworks);
+  clang-cl (LLVM) for x64 and ARM64, `-O3`, AVX2 off by default (x64 baseline SSE4.2, with a runtime-dispatched path
+  only where Highway already does it); LibRaw's slow steps through `libraw_parallel.cpp` with the thread count = logical
+  cores (not 8); export only `rb_*`. The DNG SDK comes from `tools/ci/fetch-dng-sdk.sh` in CI.
+- **Tests**: a host harness (`windows/native/harness/`) that decodes every file in a test folder and prints hashes of
+  the linear output; CI compares them with the Linux/WASM build's hashes for the generated fixtures (bit-identical
+  rule); with `RAWBOY_SAMPLES` the same over real raws (👤).
+- **Done when**: both DLLs build in CI for x64 and ARM64; hashes match; decode timings printed for the sample set.
 
----
+#### WN.2 Rust binding (M)
+- **Do**: crate `windows/crates/rawboy-native` (bindgen over the two headers at build time, `libloading` so a missing or
+  broken DLL falls back to WASM instead of failing to start), a safe wrapper (`RawImage` owning `rb_close`, `Pack`,
+  `JpegWriter`), every call on a blocking thread pool, never the UI thread; panics and C++ exceptions turned into errors.
+- **Done when**: Rust tests decode, measure noise, heal one stroke and pack one file from the fixtures.
 
-### Phase 8: Video mode (optional, last)
+#### WN.3 Zero-copy hand-over to the webview (M)
+- **Do**: the generic transport (allocate, post with a header, release, leak accounting) goes in `rawboy-host`
+  (Viewer repo, MIT) so the Viewer's WIC previews use it too; RawBoy's part is the engine glue. Host side: allocate decoded images (linear Rec.2020 half floats, the WASM decoder's layout) directly in a
+  WebView2 shared buffer (`CreateSharedBuffer`), so C++ writes into memory the page can see; post it with
+  `PostSharedBufferToScript` (read-only where the page only reads) and a JSON header (size, orientation, clip level,
+  metadata as the WASM `DecodedImage` has); release when the page says so (`ICoreWebView2SharedBuffer::Close` +
+  script-side `chrome.webview.releaseBuffer`) and on page reload. TS side: `NativeImage` in `web/src/platform/` that
+  turns the buffer into the same shape `PhotoSession` gets from `decoder.worker.ts`.
+- **Tests**: a 300 MB buffer round trip timed (< 10 ms target), no leak after 200 opens (process private bytes flat).
+- **Done when**: Pro can draw a natively decoded photo with the same pixels as the WASM path (readback diff 0).
+
+#### WN.4 Native decoder behind the worker protocol (L)
+- **Read**: `web/src/worker/protocol.ts`, `decoder.worker.ts`, `engine/raw/RawImage.ts`, `session/PhotoSession.ts`,
+  `ui/auto/AutoStore.ts` (`analysisLanes`, `decodeLock`).
+- **Do**: a `NativeDecoderClient` that answers the same messages as the decoder worker (open full / draft, display
+  sources, `noiseLevel`, `syncHeal` on the image the host keeps, `decodeJxl`, tiles for 100% and export, metadata), so
+  `PhotoSession`, `AutoAnalysis` and the Packer don't change; chosen when the native engine loaded, WASM otherwise
+  (one switch in `platform/host.ts`). Auto's lanes on the desktop host follow the Mac: min(3, cores / 3, GB / 6), each
+  with its own native decode, no shared lock.
+- **Tests**: the web's engine tests that decode run once against WASM and once against native on Windows CI; outputs
+  equal.
+- **Done when**: Pro and Auto run end to end on native decoding; timings against WASM printed (expect ≥ 1.5× faster).
+
+#### WN.5 Native export, files written by the host (M)
+- **Do**: export bands read back from WebGL into a shared buffer (`readPixels` into the buffer's `ArrayBuffer`), then
+  `rb_jpeg_*` / the TIFF writer in the host write the file straight to its folder (no Blob, no download, no copy of the
+  whole image in JS); Auto's Export all runs encodes in parallel up to the core count and memory; the Packer calls
+  `rb_pack_to_file` per file on its own big-stack thread, files in parallel as on the Mac.
+- **Done when**: exports byte-identical to the WASM path's for the same pixels (jpegli is deterministic); a 300-photo
+  Export all timed against the Mac.
+
+#### WN.6 Native AI on DirectML (M)
+- **Do**: ONNX Runtime (MIT) with the DirectML execution provider in the host for AI denoise, depth and the face parser
+  (the web's ONNX models, same pre/post-processing ported from the TS callers, tiles exchanged through shared buffers);
+  CPU provider fallback; MediaPipe skin stays in the webview (GPU) for now.
+- **Done when**: AI denoise tiles match the WebGPU path within its tolerance; per-tile time printed against WebGPU and
+  the Mac's Core ML.
+
+### Phase 7: Video mode (optional, last)
 
 The Mac's Video mode is AVFoundation + Metal and doesn't come along. On Windows, build on the web's `web/src/video`
 (WebCodecs + mediabunny) and `web/src/montage`, porting the Mac editor's pure model (`VideoProject` `.rbvideo` v2,
@@ -665,7 +738,7 @@ never bundled). Steps to be written when Phases 3-4 are done.
 | D4 | Code signing | **Azure Artifact Signing** if eligible (about $10 a month), else an OV certificate; unsigned pre-releases until then. |
 | D5 | A Windows machine for 👤 checks | A Windows 11 ARM64 VM on the Mac covers most checks; touch, pen, a second monitor and an x64 GPU need a real PC (or a Surface) for W4.5, W4.6 and W6. |
 | D6 | First Windows pre-release | **After Phase 3** (Pro, Auto, Pack: web parity with desktop file handling), Browse in a later pre-release. |
-| D7 | Video mode on Windows | **Later** (Phase 8), after 1.0. |
+| D7 | Video mode on Windows | **Later** (Phase 7), after 1.0. |
 | D8 | Microsoft Store | Not now; GitHub Releases + the updater. MSIX/Store can come after 1.0. |
 
 ## Appendix: step list
@@ -685,14 +758,20 @@ never bundled). Steps to be written when Phases 3-4 are done.
 | W2.4 Tauri plugin + `TauriFileHost` | Viewer | M | W1.1, W2.1-W2.3 |
 | W2.5 Shell | RawBoy | M | W2.4 |
 | W2.6 Packaging, updater, release | RawBoy | M | W2.5, D4 |
-| W3.1 Desktop entry, modes | RawBoy | M | W1.9, W2.5 |
+| WN.1 Engine DLLs for Windows | RawBoy | L | W0.3 |
+| WN.2 Rust binding | RawBoy | M | WN.1 |
+| WN.3 Zero-copy hand-over | both | M | WN.2, W2.4 |
+| WN.4 Native decoder in the protocol | RawBoy | L | WN.3 |
+| WN.5 Native export and Packer | RawBoy | M | WN.4 |
+| WN.6 Native AI (DirectML) | RawBoy | M | WN.3 |
+| W3.1 Desktop entry, modes | RawBoy | M | W1.9, W2.5, WN.4 |
 | W3.2 Pro sidecars, filmstrip | RawBoy | M | W3.1 |
 | W3.3 Pro desktop layout | RawBoy | L | W3.1 |
 | W3.4 Pro export, batch | RawBoy | M | W3.2 |
 | W3.5 Auto desktop | RawBoy | L | W3.1 |
 | W3.6 Hand-offs | RawBoy | S | W3.2, W3.5 |
 | W3.7 Docs, pre-release | RawBoy | S | W3.1-W3.6, W2.6 |
-| W4.1 Imaging core | Viewer | L | W1.5, W1.6, W2.4 |
+| W4.1 Imaging core | Viewer | L | W1.5, W1.6, W2.4, WN.3 (shared-buffer transport) |
 | W4.2 Thumbnails | Viewer | M | W4.1 |
 | W4.3 Settings, theme, model | Viewer | M | W1.8 |
 | W4.4 Browser | Viewer | L | W4.2, W4.3 |
@@ -704,7 +783,6 @@ never bundled). Steps to be written when Phases 3-4 are done.
 | W4.10 File actions | Viewer | L | W4.8 |
 | W4.11 Help, a11y, standalone app | Viewer | M | W4.4-W4.10 |
 | W4.12 Browse mode in Desktop | RawBoy | M | W4.11, W3.6 |
-| W5.1 Pack extras | RawBoy | M | W3.1 |
+| W5.1 Pack extras | RawBoy | M | W3.1, WN.5 |
 | W6.1-W6.3 Release 1.0 | both | M | all above |
-| W7.x Native engine | RawBoy | L each | measurements |
-| W8.x Video | RawBoy | — | to be written |
+| W7.x Video | RawBoy | — | to be written |
