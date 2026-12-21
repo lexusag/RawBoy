@@ -486,8 +486,9 @@ Gradle modules: `:engine` (Android library, namespace `app.rawboy.engine`; Kotli
   `web/` must be built first (`npm run build`, and `npm run wasm` for the decoder). Sends COOP/COEP headers via
   `app.security.headers` and enforces a strict CSP with least-privilege capabilities. Native engine in `windows/native/`
   (`rawboy_native.dll` + `rawboy_jpeg.dll`, clang-cl x64 SSE4.2 & ARM64, `RAWBOY_MAX_THREADS=0`, exporting `rb_*` only;
-  host hash harness `windows/native/harness/`). CI jobs: `Desktop (Windows) build & tests` (`windows`) and
-  `Desktop (Windows) native DLLs` (`windows-native`) in `.github/workflows/ci.yml`, both gated by `pr-check`.
+  host hash harness `windows/native/harness/`), wrapped for the host by the crate `windows/crates/rawboy-native`
+  (bindgen over the two headers, DLLs loaded at run time, never overwrites a file; paths into the C API are UTF-8).
+  CI jobs: `Desktop (Windows) build & tests` (`windows`) and `Desktop (Windows) native DLLs` (`windows-native`) in `.github/workflows/ci.yml`, both gated by `pr-check`.
 - `.raw/` (git-ignored) — test files: `retouch.RAF` (GFX 50R portrait, orientation 8 after decode), `DSCF3079.RAF`
   (same body, ISO 6400, ~7 stops under: hot/warm pixels),
   `P4270088-compressed.dng` (Olympus, DNG 1.7 JPEG XL, Linear Raw), `IMG_4239/4259/4260.DNG` (iPhone 17 Pro Max

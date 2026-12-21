@@ -139,7 +139,7 @@ RB_API size_t rb_sync_heal(RBImage* image, const float* spots, size_t spotCount,
                            float* resolvedOut, size_t resolvedCap);
 
 
-// ---- RawBoy Packer (macOS builds only: dng_pack.cpp needs the Adobe DNG SDK; the iOS slices don't have these) ----
+// ---- RawBoy Packer (macOS and Windows builds only: dng_pack.cpp needs the Adobe DNG SDK; the iOS slices don't have these) ----
 
 /** What a file is and what packing it did (rawboy::PackInfo); strings are NUL-terminated and may be empty. */
 typedef struct {
@@ -188,7 +188,8 @@ RB_API bool rb_pack(const uint8_t* data, size_t size, const RBPackOptions* optio
 
 /**
  * As rb_pack, but the DNG is written to the file at [path] as it is made (created or truncated: a failed or cancelled
- * pack leaves a partial file for the caller to remove). Less memory than rb_pack: the result is never held whole.
+ * pack leaves a partial file for the caller to remove). [path] is UTF-8 on every platform. Less memory than rb_pack: the
+ * result is never held whole.
  */
 RB_API bool rb_pack_to_file(const uint8_t* data, size_t size, const RBPackOptions* options, RBPreviewEncoder encoder,
                             void* context, const char* path, RBPackInfo* info, char* error, size_t errorSize);

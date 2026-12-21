@@ -6,6 +6,10 @@
 #include "jpegli_settings.h"
 
 #include <cstdio>
+#include <cstdlib>
+#ifdef _WIN32
+#include <filesystem>
+#endif
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -28,6 +32,15 @@ void setError(char* error, size_t size, const std::string& message) {
     throw std::runtime_error(message);
 }
 
+/** Opens the UTF-8 [path] for writing (Windows' fopen would read it in the system code page). */
+FILE* openForWriting(const char* path) {
+#ifdef _WIN32
+    return _wfopen(std::filesystem::u8path(path).c_str(), L"wb");
+#else
+    return std::fopen(path, "wb");
+#endif
+}
+
 }  // namespace
 
 struct RBJpegEncoder {
@@ -46,7 +59,11 @@ struct RBJpegEncoder {
 extern "C" {
 
 RBDownscaler* rb_downscaler_create(int inWidth, int inHeight, int outWidth, int outHeight, float sharpen) {
-    return new RBDownscaler{rawboy::Downscaler(inWidth, inHeight, outWidth, outHeight, sharpen)};
+    try {
+        return new RBDownscaler{rawboy::Downscaler(inWidth, inHeight, outWidth, outHeight, sharpen)};
+    } catch (const std::exception&) {
+        return nullptr;
+    }
 }
 
 int rb_downscaler_max_output_rows(const RBDownscaler* d, int inputRows) { return d->impl.maxOutputRows(inputRows); }
@@ -63,12 +80,12 @@ void rb_pack_tile(const void* tile, int bytesPerSample, int cols, int rows, uint
 }
 
 RBJpegEncoder* rb_jpeg_begin(const char* path, int width, int height, int quality, char* error, size_t errorSize) {
-    auto enc = std::make_unique<RBJpegEncoder>();
-    if (!(enc->file = std::fopen(path, "wb"))) {
-        setError(error, errorSize, "cannot open output for JPEG");
-        return nullptr;
-    }
     try {
+        auto enc = std::make_unique<RBJpegEncoder>();
+        if (!(enc->file = openForWriting(path))) {
+            setError(error, errorSize, "cannot open output for JPEG");
+            return nullptr;
+        }
         enc->cinfo.err = jpegli_std_error(&enc->err);
         enc->err.error_exit = errorExit;
         jpegli_create_compress(&enc->cinfo);
@@ -118,5 +135,42 @@ bool rb_jpeg_finish(RBJpegEncoder* encoder, char* error, size_t errorSize) {
 }
 
 void rb_jpeg_abort(RBJpegEncoder* encoder) { delete encoder; }
+
+bool rb_jpeg_encode_preview(const uint8_t* rgb, int width, int height, uint8_t** jpeg, size_t* size, void*) {
+    if (!rgb || width <= 0 || height <= 0 || !jpeg || !size) return false;
+    *jpeg = nullptr;
+    *size = 0;
+    jpeg_compress_struct cinfo{};
+    jpeg_error_mgr err{};
+    unsigned char* buffer = nullptr;
+    unsigned long bytes = 0;
+    cinfo.err = jpegli_std_error(&err);
+    err.error_exit = errorExit;
+    bool ok = false;
+    try {
+        jpegli_create_compress(&cinfo);
+        jpegli_mem_dest(&cinfo, &buffer, &bytes);
+        rawboy::configureJpegli(&cinfo, width, height, 90);
+        jpegli_start_compress(&cinfo, TRUE);
+        std::vector<uint16_t> row(static_cast<size_t>(width) * 3);
+        for (int y = 0; y < height; ++y) {
+            const uint8_t* src = rgb + static_cast<size_t>(y) * width * 3;
+            for (size_t i = 0; i < row.size(); ++i) row[i] = static_cast<uint16_t>(src[i] * 257);
+            JSAMPROW p = reinterpret_cast<JSAMPROW>(row.data());
+            jpegli_write_scanlines(&cinfo, &p, 1);
+        }
+        jpegli_finish_compress(&cinfo);
+        ok = buffer != nullptr;
+    } catch (const std::exception&) {
+    }
+    jpegli_destroy_compress(&cinfo);
+    if (!ok) {
+        std::free(buffer);
+        return false;
+    }
+    *jpeg = buffer;
+    *size = bytes;
+    return true;
+}
 
 }  // extern "C"

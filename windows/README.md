@@ -139,5 +139,15 @@ Recommended sample coverage for manual verification (exercising paths beyond the
 - JPEG XL DNG (e.g. `.raw/DSC0227*-compressed.dng`)
 - Apple iPhone ProRAW DNG
 
+### Rust binding (WN.2)
 
+`windows/crates/rawboy-native` wraps the two DLLs for the host: bindings generated from `ios/native/rawboy_native.h` and
+`rawboy_jpeg.h` at build time (needs libclang: set `LIBCLANG_PATH` to LLVM's `bin`), the DLLs loaded at run time, and safe
+types on top (`Engine`, `RawImage`, `JpegWriter`, `Engine::pack_to_file`). Its calls block: run them on a blocking pool.
+It never overwrites a file; to replace one, write beside it and rename. The app doesn't use it yet (WN.3, WN.4).
 
+```sh
+cd windows/crates/rawboy-native
+cargo test                                                                    # without the DLLs
+RAWBOY_NATIVE_DIR=../../native/build/x64 cargo test -- --include-ignored      # against the built DLLs
+```
