@@ -403,8 +403,26 @@ data class CameraSettings(
     /** The long side to save at, or null for full size. */
     val maxLongSide: Int? get() = if (smallExport) SMALL_LONG_SIDE else null
 
+    /**
+     * Raws per shot:
+     * - [BurstMode.OFF]: always 1.
+     * - [BurstMode.ON]: [burstFrameCount] (4 or 8).
+     * - [BurstMode.AUTO]: 1 in good light ([LowLight.Level.NONE]), 4 in moderate low light
+     *   ([LowLight.Level.MODERATE]), and up to [burstFrameCount] in deep low light ([LowLight.Level.DEEP]).
+     */
+    fun burstFrames(lightLevel: LowLight.Level): Int = when (burstMode) {
+        BurstMode.OFF -> 1
+        BurstMode.ON -> burstFrameCount
+        BurstMode.AUTO -> when (lightLevel) {
+            LowLight.Level.NONE -> 1
+            LowLight.Level.MODERATE -> minOf(4, burstFrameCount)
+            LowLight.Level.DEEP -> burstFrameCount
+        }
+    }
+
     /** Raws per shot: [burstFrameCount] (4 or 8) when the mode merges (for AUTO: when [lowLight]), else 1. */
-    fun burstFrames(lowLight: Boolean): Int = if (burstMode.merges(lowLight)) burstFrameCount else 1
+    fun burstFrames(lowLight: Boolean): Int =
+        burstFrames(if (lowLight) LowLight.Level.DEEP else LowLight.Level.NONE)
 
     /** The self-timer is experimental: it does nothing (and its button hides) unless [experimental] is on. */
     val activeSelfTimer: Int get() = if (experimental) selfTimer else 0
@@ -1071,15 +1089,37 @@ enum class StabilizedFiles(val label: String) {
  * Low-light criteria for [BurstMode.AUTO]. TUNE HERE.
  *
  * The measure is the preview's exposure product `ISO x exposure time (s) x postRawBoost` (what the camera's AE
- * needed for the scene; higher = darker). Rough scale: sunny day ~0.1, bright indoors ~3, dim indoors ~15-30,
- * night street 60+. A Schmitt trigger avoids flicker at the edge: low light switches ON at or above
- * [ENTER_PRODUCT] and OFF again only below [EXIT_PRODUCT] (e.g. ISO 400 at 1/60 s, 6.7, enters; bright indoors
- * at ~3 does not): check the logcat line "shutter ..." (ISO, exposure, boost) in real scenes, and adjust. Flash
- * shots never merge, whatever the light.
+ * needed for the scene; higher = darker). Rough scale: sunny day ~0.1, bright indoors ~3, dim indoors ~10-20,
+ * dark indoors / night 24-60+. Schmitt triggers avoid flicker at both edges:
+ * - Good light ([Level.NONE], 1 frame) <-> moderate low light ([Level.MODERATE], 4 frames):
+ *   switches ON at or above [ENTER_PRODUCT] (6) and OFF again only below [EXIT_PRODUCT] (4)
+ *   (e.g. ISO 400 at 1/60 s, 6.7, enters 4 frames; bright indoors at ~3 stays at 1 frame).
+ * - Moderate low light ([Level.MODERATE], 4 frames) <-> deep low light ([Level.DEEP], 8 frames):
+ *   switches ON at or above [ENTER_DEEP_PRODUCT] (24) and OFF again only below [EXIT_DEEP_PRODUCT] (16)
+ *   (e.g. ISO 800 at 1/30 s, 26.7, or ISO 1400 at 1/15 s, 93, enters 8 frames).
+ *
+ * Check the logcat line "shutter ..." (ISO, exposure, boost, light=...) in real scenes, and adjust.
+ * Flash shots never merge, whatever the light.
  */
 object LowLight {
+    /**
+     * Three light tiers for [BurstMode.AUTO]:
+     * - [NONE]: good light (1 frame).
+     * - [MODERATE]: dim indoors / shade (4 frames).
+     * - [DEEP]: dark indoors / night (8 frames).
+     */
+    enum class Level(val frames: Int) {
+        NONE(1),
+        MODERATE(4),
+        DEEP(8);
+
+        val isLowLight: Boolean get() = this != NONE
+    }
+
     const val ENTER_PRODUCT = 6f
     const val EXIT_PRODUCT = 4f
+    const val ENTER_DEEP_PRODUCT = 24f
+    const val EXIT_DEEP_PRODUCT = 16f
 
     fun product(iso: Float, exposureNs: Long, postRawBoost: Float): Float =
         iso * (exposureNs / 1e9f) * postRawBoost.coerceAtLeast(1f)
@@ -1089,6 +1129,33 @@ object LowLight {
         if (iso <= 0f || exposureNs <= 0L) return previous
         val v = product(iso, exposureNs, postRawBoost)
         return if (previous) v >= EXIT_PRODUCT else v >= ENTER_PRODUCT
+    }
+
+    /**
+     * Next light tier given the previous one (hysteresis at both the 4-frame and 8-frame thresholds).
+     * Large jumps (e.g. sunlight straight into a dark room, or vice versa) can cross both thresholds at once.
+     * Unknown exposure keeps [previous].
+     */
+    fun nextLevel(previous: Level, iso: Float, exposureNs: Long, postRawBoost: Float): Level {
+        if (iso <= 0f || exposureNs <= 0L) return previous
+        val v = product(iso, exposureNs, postRawBoost)
+        return when (previous) {
+            Level.NONE -> when {
+                v >= ENTER_DEEP_PRODUCT -> Level.DEEP
+                v >= ENTER_PRODUCT -> Level.MODERATE
+                else -> Level.NONE
+            }
+            Level.MODERATE -> when {
+                v >= ENTER_DEEP_PRODUCT -> Level.DEEP
+                v < EXIT_PRODUCT -> Level.NONE
+                else -> Level.MODERATE
+            }
+            Level.DEEP -> when {
+                v < EXIT_PRODUCT -> Level.NONE
+                v < EXIT_DEEP_PRODUCT -> Level.MODERATE
+                else -> Level.DEEP
+            }
+        }
     }
 }
 

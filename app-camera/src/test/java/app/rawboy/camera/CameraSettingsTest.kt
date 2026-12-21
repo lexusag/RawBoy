@@ -523,4 +523,25 @@ class CameraSettingsTest {
         assertEquals(8, d.copy(burstMode = BurstMode.ON, burstFrameCount = 8).burstFrames(lowLight = false))
         assertEquals(8, d.copy(burstFrameCount = 4).resetToDefaults().burstFrameCount)
     }
+
+    @Test
+    fun burstFramesSelectsOneFourOrEightByLightLevel() {
+        val auto8 = CameraSettings(burstMode = BurstMode.AUTO, burstFrameCount = 8)
+        assertEquals(1, auto8.burstFrames(LowLight.Level.NONE))
+        assertEquals(4, auto8.burstFrames(LowLight.Level.MODERATE))
+        assertEquals(8, auto8.burstFrames(LowLight.Level.DEEP))
+
+        val auto4 = CameraSettings(burstMode = BurstMode.AUTO, burstFrameCount = 4)
+        assertEquals(1, auto4.burstFrames(LowLight.Level.NONE))
+        assertEquals(4, auto4.burstFrames(LowLight.Level.MODERATE))
+        assertEquals(4, auto4.burstFrames(LowLight.Level.DEEP))
+
+        val on8 = CameraSettings(burstMode = BurstMode.ON, burstFrameCount = 8)
+        assertEquals(8, on8.burstFrames(LowLight.Level.NONE))
+        assertEquals(8, on8.burstFrames(LowLight.Level.MODERATE))
+        assertEquals(8, on8.burstFrames(LowLight.Level.DEEP))
+
+        val off = CameraSettings(burstMode = BurstMode.OFF, burstFrameCount = 8)
+        assertEquals(1, off.burstFrames(LowLight.Level.DEEP))
+    }
 }

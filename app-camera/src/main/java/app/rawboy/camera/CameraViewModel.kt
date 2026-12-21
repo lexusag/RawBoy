@@ -140,6 +140,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.runningFold
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -309,9 +310,18 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         FileProvider.getUriForFile(app, "${app.packageName}.reports", file)
     }
 
-    /** The scene is dark enough for [BurstMode.AUTO] to merge frames ([LowLight]); follows the preview's exposure. */
-    val lowLight = controller.frames
-        .runningFold(false) { prev, f -> if (f == null) prev else LowLight.next(prev, f.iso, f.exposureNs, f.postRawBoost) }
+    /**
+     * Three-tier scene light estimate for [BurstMode.AUTO] ([LowLight.Level]: NONE = 1 frame,
+     * MODERATE = 4 frames, DEEP = 8 frames); follows the preview's exposure with hysteresis.
+     */
+    val lightLevel = controller.frames
+        .runningFold(LowLight.Level.NONE) { prev, f -> if (f == null) prev else LowLight.nextLevel(prev, f.iso, f.exposureNs, f.postRawBoost) }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, LowLight.Level.NONE)
+
+    /** The scene is dark enough for [BurstMode.AUTO] to merge frames ([LowLight]); follows [lightLevel]. */
+    val lowLight = lightLevel
+        .map { it.isLowLight }
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
@@ -4127,18 +4137,19 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         // ISO and shutter by hand: a fresh still at them (no long exposure, no ring buffer frames, no calibration).
         val manual = activeManual()
         val longExposure = settings.longExposureSpec(longOn, sceneKey(), platform.preview.level, neutralFloor(controller.frames.value), _tripod.value).takeIf { !hiRes && !screenFlash && flash == FlashMode.OFF && !jpegLens && manual == null }
-        val burstFrames = if (hiRes || screenFlash || longExposure != null || jpegLens) 1 else settings.burstFrames(lowLight.value)
+        val lightNow = lightLevel.value
+        val burstFrames = if (hiRes || screenFlash || longExposure != null || jpegLens) 1 else settings.burstFrames(lightNow)
         // A long exposure holds the shutter like a merging burst does (the stack and its DNG write).
         val burst = (burstFrames > 1 || longExposure != null) && flash == FlashMode.OFF
         val preferRing = !jpegLens && manual == null && if (street) {
             streetZslOn(_settings.value) && flash == FlashMode.OFF && !screenFlash && !hiRes && longExposure == null
         } else {
-            zslBurstOn(settings, lowLight.value) && burstFrames > 1 && flash == FlashMode.OFF && !screenFlash && !hiRes && longExposure == null
+            zslBurstOn(settings, lightNow.isLowLight) && burstFrames > 1 && flash == FlashMode.OFF && !screenFlash && !hiRes && longExposure == null
         }
         val streetShutter = if (street) _settings.value.streetShutter else StreetShutter.AUTO
         if (street) ShotSaver.noteStreetCapture()
         // Debug note for the saved files' ImageDescription (CameraController.captureDng adds the frames actually merged).
-        val mergeNote = "mode=${settings.burstMode.name.lowercase()} lowLight=${if (lowLight.value) 1 else 0}" +
+        val mergeNote = "mode=${settings.burstMode.name.lowercase()} lowLight=${if (lightNow.isLowLight) 1 else 0} light=${lightNow.name.lowercase()}" +
             (if (street) " street=1" else "") +
             when {
                 burstFrames > 1 -> ""
@@ -4248,9 +4259,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
         val orientation = controller.exifOrientation(deviceDegrees, settings.mirrorSelfie)
-        val burstFrames = settings.burstFrames(lowLight.value)
+        val lightNow = lightLevel.value
+        val burstFrames = settings.burstFrames(lightNow)
         val burst = burstFrames > 1
-        val preferRing = zslBurstOn(settings, lowLight.value) && burst
+        val preferRing = zslBurstOn(settings, lightNow.isLowLight) && burst
         doubleBusy = true
         activeCaptures++
         _capturing.value = activeCaptures
