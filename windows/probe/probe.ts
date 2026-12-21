@@ -7,8 +7,14 @@ import { ShaderParams } from '../../web/src/engine/gl/ShaderParams';
 import { LensTransform } from '../../web/src/engine/lens/LensTransform';
 import { RawImage } from '../../web/src/engine/raw/RawImage';
 import { rawWorker } from '../../web/src/engine/raw/RawWorker';
+import { AI_DENOISE_MODEL_FILE, AI_DENOISE_TILE } from '../../web/src/engine/retouch/AiDenoiser';
 import { segmentSkin } from '../../web/src/engine/retouch/SkinSegmenter';
 import { asShotDefaults, PREVIEW_MAX_DIMENSION } from '../../web/src/engine/session/PhotoSession';
+import ortWasmMjsUrl from '../../web/node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.mjs?url';
+import ortWasmBinUrl from '../../web/node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.wasm?url';
+import ortJspiMjsUrl from '../../web/node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.jspi.mjs?url';
+import ortJspiBinUrl from '../../web/node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.jspi.wasm?url';
+import probeWorkerUrl from './ort.probe.worker.ts?worker&url';
 import type { OrtProbeMode } from './ort.probe.worker';
 
 type Status = 'pass' | 'warn' | 'fail';
@@ -298,6 +304,49 @@ async function checkWebCodecs() {
   setRow('webcodecs', 'WebCodecs H.264 / HEVC encode', h264Ok ? 'pass' : 'warn', parts.join(', '));
 }
 
+async function checkProtocolAssets() {
+  const targets: Array<{ name: string; url: string; expectMime: string }> = [
+    { name: 'ort-wasm.mjs', url: ortWasmMjsUrl, expectMime: 'javascript' },
+    { name: 'ort-wasm.wasm', url: ortWasmBinUrl, expectMime: 'application/wasm' },
+    { name: 'ort-jspi.mjs', url: ortJspiMjsUrl, expectMime: 'javascript' },
+    { name: 'ort-jspi.wasm', url: ortJspiBinUrl, expectMime: 'application/wasm' },
+  ];
+  const parts: string[] = [];
+  let allOk = true;
+  for (const t of targets) {
+    try {
+      const res = await fetch(new URL(t.url, document.baseURI).href);
+      const ct = res.headers.get('content-type') ?? '(none)';
+      await res.body?.cancel();
+      const ok = res.ok && ct.toLowerCase().includes(t.expectMime);
+      if (!ok) allOk = false;
+      parts.push(`${t.name}: ${res.status} ${ct}`);
+    } catch (e) {
+      allOk = false;
+      parts.push(`${t.name}: err(${e instanceof Error ? e.message : String(e)})`);
+    }
+  }
+  setRow('protocol-ort-mime', 'Protocol ORT asset MIME types', allOk ? 'pass' : 'fail', parts.join(' | '));
+
+  // Record the exact CSP / COEP / CORP / Content-Type headers served on a compiled worker script response.
+  try {
+    const res = await fetch(new URL(probeWorkerUrl, document.baseURI).href);
+    const ct = res.headers.get('content-type') ?? '(none)';
+    const csp = res.headers.get('content-security-policy') ?? '(none)';
+    const coep = res.headers.get('cross-origin-embedder-policy') ?? '(none)';
+    const corp = res.headers.get('cross-origin-resource-policy') ?? '(none)';
+    await res.body?.cancel();
+    setRow(
+      'worker-headers',
+      'Worker script response headers (CSP / COEP / MIME)',
+      res.ok && ct.toLowerCase().includes('javascript') ? 'pass' : 'warn',
+      `status=${res.status}, content-type=${ct}, COEP=${coep}, CORP=${corp}, CSP=${csp}`,
+    );
+  } catch (e) {
+    setRow('worker-headers', 'Worker script response headers (CSP / COEP / MIME)', 'fail', String(e));
+  }
+}
+
 async function runCoreChecks() {
   setStatus('Running core checks…');
 
@@ -334,6 +383,7 @@ async function runCoreChecks() {
   await checkWebGPU();
   await checkCreateImageBitmapResize();
   await checkWebCodecs();
+  await checkProtocolAssets();
 
   const hasPicker = typeof window.showDirectoryPicker === 'function';
   setRow('dir-picker', 'showDirectoryPicker', hasPicker ? 'pass' : 'warn', String(hasPicker));
@@ -516,10 +566,11 @@ async function testSharedBuffer(sizeBytes: number) {
 const STAGE_TIMEOUT_MS = 60_000;
 
 interface OrtStageEvent {
-  type: 'stage' | 'done' | 'error';
+  type: 'stage' | 'log' | 'done' | 'error';
   stage?: string;
   elapsedMs?: number;
   detail?: string;
+  text?: string;
   stages?: Array<{ stage: string; ms: number }>;
   totalMs?: number;
   provider?: string;
@@ -538,7 +589,9 @@ async function runOrtStageProbe(mode: OrtProbeMode) {
       ? 'ONNX AI denoise (JSPI WebGPU, 512×512)'
       : mode === 'webgpu'
         ? 'ONNX AI denoise (non-JSPI WebGPU, 512×512)'
-        : 'ONNX AI denoise (WASM only, 512×512)';
+        : mode === 'wasm-1t'
+          ? 'ONNX AI denoise (WASM, 1 thread, 512×512)'
+          : 'ONNX AI denoise (WASM threads, worker, 512×512)';
 
   setStatus(`Running ${label}…`);
   setRow(rowId, label, 'warn', 'starting worker…');
@@ -546,13 +599,22 @@ async function runOrtStageProbe(mode: OrtProbeMode) {
   const worker = new Worker(new URL('./ort.probe.worker.ts', import.meta.url), { type: 'module' });
   let lastStage = 'worker-start';
   const completed: Array<{ stage: string; ms: number }> = [];
+  const logs: string[] = [];
   let timer: ReturnType<typeof setTimeout> | null = null;
+
+  const logSuffix = () => (logs.length ? ` | events: ${logs.slice(-3).join('; ')}` : '');
 
   try {
     const result = await Promise.race([
       new Promise<OrtStageEvent>((resolve, reject) => {
         worker.onmessage = (ev: MessageEvent<OrtStageEvent>) => {
           const msg = ev.data;
+          if (msg.type === 'log' && msg.text) {
+            logs.push(msg.text);
+            console.warn(`[probe:ort:${mode}] ${msg.text}`);
+            setRow(rowId, label, 'warn', `at ${lastStage}${logSuffix()}`);
+            return;
+          }
           if (msg.type === 'stage' && msg.stage) {
             lastStage = msg.stage;
             if (msg.stages) {
@@ -561,13 +623,20 @@ async function runOrtStageProbe(mode: OrtProbeMode) {
             }
             const detail = msg.detail ? ` (${msg.detail})` : '';
             const donePrefix = completed.length ? `${fmtStages(completed)}; ` : '';
-            setRow(rowId, label, 'warn', `${donePrefix}running ${msg.stage}${detail} at ${fmtMs(msg.elapsedMs ?? 0)}…`);
+            setRow(rowId, label, 'warn', `${donePrefix}running ${msg.stage}${detail} at ${fmtMs(msg.elapsedMs ?? 0)}…${logSuffix()}`);
             return;
           }
           resolve(msg);
         };
         worker.onerror = (ev) => {
-          reject(new Error(ev.message || 'ORT probe worker failed'));
+          const text = `worker.onerror: ${ev.message || 'unknown'} (${ev.filename}:${ev.lineno})`;
+          logs.push(text);
+          reject(new Error(text));
+        };
+        worker.onmessageerror = () => {
+          const text = 'worker.onmessageerror';
+          logs.push(text);
+          reject(new Error(text));
         };
         worker.postMessage({ mode, baseUrl: document.baseURI });
       }),
@@ -580,23 +649,108 @@ async function runOrtStageProbe(mode: OrtProbeMode) {
 
     if (result.type === 'done') {
       const stagesText = result.stages ? fmtStages(result.stages) : '';
-      const status: Status = mode === 'wasm' || result.provider === 'webgpu' ? 'pass' : 'warn';
+      const status: Status = mode === 'wasm' || mode === 'wasm-1t' || result.provider === 'webgpu' ? 'pass' : 'warn';
       setRow(
         rowId,
         label,
         status,
-        `total=${fmtMs(result.totalMs ?? 0)} (${stagesText})`,
+        `total=${fmtMs(result.totalMs ?? 0)} (${stagesText})${logSuffix()}`,
       );
     } else {
       const stagesText = result.stages?.length ? ` [reached after ${fmtStages(result.stages)}]` : '';
-      setRow(rowId, label, 'fail', `failed at ${result.stage ?? lastStage}: ${result.error ?? 'unknown'}${stagesText}`);
+      setRow(rowId, label, 'fail', `failed at ${result.stage ?? lastStage}: ${result.error ?? 'unknown'}${stagesText}${logSuffix()}`);
     }
   } catch (e) {
     const prefix = completed.length ? ` [${fmtStages(completed)}]` : '';
-    setRow(rowId, label, 'fail', `${e instanceof Error ? e.message : String(e)}${prefix}`);
+    setRow(rowId, label, 'fail', `${e instanceof Error ? e.message : String(e)}${prefix}${logSuffix()}`);
   } finally {
     if (timer != null) clearTimeout(timer);
     worker.terminate();
+  }
+}
+
+async function runOrtOnPageThreadsProbe() {
+  const rowId = 'ai-denoise-wasm-page';
+  const label = 'ONNX AI denoise (WASM threads, on page, 512×512)';
+  setStatus(`Running ${label}…`);
+
+  const tStart = performance.now();
+  const stages: Array<{ stage: string; ms: number }> = [];
+  let currentStage = 'init';
+  let timer: ReturnType<typeof setTimeout> | null = null;
+
+  const begin = (stage: string, detail?: string) => {
+    currentStage = stage;
+    const elapsed = performance.now() - tStart;
+    console.info(`[probe:ort:wasm-page] -> ${stage}${detail ? ` (${detail})` : ''} at ${elapsed.toFixed(1)} ms`);
+    const donePrefix = stages.length ? `${fmtStages(stages)}; ` : '';
+    setRow(rowId, label, 'warn', `${donePrefix}running ${stage}${detail ? ` (${detail})` : ''} at ${fmtMs(elapsed)}…`);
+  };
+  const finish = (stage: string, t0: number) => {
+    const ms = performance.now() - t0;
+    stages.push({ stage, ms });
+    console.info(`[probe:ort:wasm-page] <- ${stage}: ${ms.toFixed(1)} ms`);
+  };
+
+  try {
+    await Promise.race([
+      (async () => {
+        const tImp = performance.now();
+        begin('ort-import', 'wasm');
+        const ort = await import('onnxruntime-web/wasm');
+        const threads = Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1));
+        ort.env.debug = true;
+        ort.env.logLevel = 'verbose';
+        ort.env.wasm.numThreads = threads;
+        ort.env.wasm.proxy = false;
+        finish('ort-import', tImp);
+
+        const modelUrl = new URL(AI_DENOISE_MODEL_FILE, document.baseURI).href;
+        const tFetch = performance.now();
+        begin('fetch-model', AI_DENOISE_MODEL_FILE);
+        const resp = await fetch(modelUrl);
+        if (!resp.ok) throw new Error(`HTTP ${resp.status} fetching ${modelUrl}`);
+        const modelBytes = new Uint8Array(await resp.arrayBuffer());
+        finish('fetch-model', tFetch);
+
+        const tCreate = performance.now();
+        begin(`session.create(wasm, threads=${threads})`, `${(modelBytes.byteLength / (1024 * 1024)).toFixed(1)} MB`);
+        const session = await ort.InferenceSession.create(modelBytes, {
+          executionProviders: ['wasm'],
+          graphOptimizationLevel: 'all',
+        });
+        finish('session.create(wasm)', tCreate);
+
+        const input = new Float32Array(3 * AI_DENOISE_TILE * AI_DENOISE_TILE);
+        input.fill(0.1);
+        const tensor = new ort.Tensor('float32', input, [1, 3, AI_DENOISE_TILE, AI_DENOISE_TILE]);
+        const tRun = performance.now();
+        begin('session.run', `1x3x${AI_DENOISE_TILE}x${AI_DENOISE_TILE}`);
+        const outputs = await session.run({ [session.inputNames[0]]: tensor });
+        finish('session.run', tRun);
+
+        const tRead = performance.now();
+        begin('tensor.getData');
+        const outTensor = outputs[session.outputNames[0]];
+        await outTensor.getData();
+        tensor.dispose();
+        outTensor.dispose();
+        await session.release();
+        finish('tensor.getData', tRead);
+      })(),
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error(`TIMEOUT after ${STAGE_TIMEOUT_MS / 1000} s at stage: ${currentStage}`));
+        }, STAGE_TIMEOUT_MS);
+      }),
+    ]);
+
+    setRow(rowId, label, 'pass', `total=${fmtMs(performance.now() - tStart)} (${fmtStages(stages)})`);
+  } catch (e) {
+    const prefix = stages.length ? ` [${fmtStages(stages)}]` : '';
+    setRow(rowId, label, 'fail', `${e instanceof Error ? e.message : String(e)}${prefix}`);
+  } finally {
+    if (timer != null) clearTimeout(timer);
   }
 }
 
@@ -792,7 +946,15 @@ document.getElementById('btn-ai-webgpu')!.addEventListener('click', async () => 
 });
 document.getElementById('btn-ai-wasm')!.addEventListener('click', async () => {
   await runOrtStageProbe('wasm');
-  setStatus('WASM-only ORT check done.');
+  setStatus('WASM-only (worker) ORT check done.');
+});
+document.getElementById('btn-ai-wasm-1t')!.addEventListener('click', async () => {
+  await runOrtStageProbe('wasm-1t');
+  setStatus('WASM 1-thread ORT check done.');
+});
+document.getElementById('btn-ai-wasm-page')!.addEventListener('click', async () => {
+  await runOrtOnPageThreadsProbe();
+  setStatus('WASM threads (on page) ORT check done.');
 });
 document.getElementById('btn-host')!.addEventListener('click', () => void runHostChecks());
 document.getElementById('file-raws')!.addEventListener('change', (ev) => {

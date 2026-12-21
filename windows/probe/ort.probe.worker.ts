@@ -3,7 +3,7 @@
 // pinpoints the exact call (ORT import, model fetch, InferenceSession.create, run, getData) and can be terminated.
 import { AI_DENOISE_MODEL_FILE, AI_DENOISE_TILE } from '../../web/src/engine/retouch/AiDenoiser';
 
-export type OrtProbeMode = 'jspi-webgpu' | 'webgpu' | 'wasm';
+export type OrtProbeMode = 'jspi-webgpu' | 'webgpu' | 'wasm' | 'wasm-1t';
 
 interface ProbeReq {
   mode: OrtProbeMode;
@@ -12,8 +12,23 @@ interface ProbeReq {
 
 type StageMsg =
   | { type: 'stage'; stage: string; elapsedMs: number; detail?: string; stages: Array<{ stage: string; ms: number }> }
+  | { type: 'log'; text: string }
   | { type: 'done'; stages: Array<{ stage: string; ms: number }>; totalMs: number; provider: string; sampleOut: number }
   | { type: 'error'; stage: string; error: string; stages: Array<{ stage: string; ms: number }> };
+
+const emit = (msg: StageMsg) => self.postMessage(msg);
+
+self.addEventListener('error', (ev) => {
+  emit({ type: 'log', text: `worker error: ${ev.message || String(ev.error || 'unknown')} (${ev.filename}:${ev.lineno})` });
+});
+
+self.addEventListener('unhandledrejection', (ev) => {
+  emit({ type: 'log', text: `worker unhandledrejection: ${ev.reason instanceof Error ? ev.reason.message : String(ev.reason)}` });
+});
+
+self.addEventListener('messageerror', () => {
+  emit({ type: 'log', text: 'worker messageerror' });
+});
 
 self.onmessage = async (ev: MessageEvent<ProbeReq>) => {
   const { mode, baseUrl } = ev.data;
@@ -21,7 +36,6 @@ self.onmessage = async (ev: MessageEvent<ProbeReq>) => {
   const stages: Array<{ stage: string; ms: number }> = [];
   let currentStage = 'init';
 
-  const emit = (msg: StageMsg) => self.postMessage(msg);
   const begin = (stage: string, detail?: string) => {
     currentStage = stage;
     const elapsedMs = performance.now() - tStart;
@@ -44,7 +58,11 @@ self.onmessage = async (ev: MessageEvent<ProbeReq>) => {
         : mode === 'webgpu'
           ? await import('onnxruntime-web/webgpu')
           : await import('onnxruntime-web/wasm');
-    ort.env.wasm.numThreads = Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1));
+    const threads = mode === 'wasm-1t' ? 1 : Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1));
+    ort.env.debug = true;
+    ort.env.logLevel = 'verbose';
+    ort.env.wasm.numThreads = threads;
+    ort.env.wasm.proxy = false;
     finish('ort-import', tImp);
 
     // 2. Fetch model bytes explicitly so network/protocol time is separate from session compilation.
@@ -57,9 +75,9 @@ self.onmessage = async (ev: MessageEvent<ProbeReq>) => {
     finish('fetch-model', tFetch);
 
     // 3. Create InferenceSession with the requested execution provider.
-    const provider = mode === 'wasm' ? 'wasm' : 'webgpu';
+    const provider = mode === 'wasm' || mode === 'wasm-1t' ? 'wasm' : 'webgpu';
     const tCreate = performance.now();
-    begin(`session.create(${provider})`, `${(modelBytes.byteLength / (1024 * 1024)).toFixed(1)} MB`);
+    begin(`session.create(${provider}, threads=${threads})`, `${(modelBytes.byteLength / (1024 * 1024)).toFixed(1)} MB`);
     const session = await ort.InferenceSession.create(modelBytes, {
       executionProviders: [provider],
       graphOptimizationLevel: 'all',
