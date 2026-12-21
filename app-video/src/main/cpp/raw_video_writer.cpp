@@ -3,7 +3,12 @@
 #include <cerrno>
 #include <chrono>
 #include <cstring>
+#include <algorithm>
 #include <fcntl.h>
+#if defined(__ANDROID__)
+#include <android/log.h>
+#include <dlfcn.h>
+#endif
 #include <unistd.h>
 
 namespace rbraw {
@@ -12,6 +17,45 @@ namespace {
 constexpr uint32_t SHADING_KEYFRAME_INTERVAL = 24;  // Re-emit shading every 1 s so random seeks stay cheap.
 constexpr uint64_t WRITEBACK_KICK_BYTES = 16ULL * 1024ULL * 1024ULL;
 constexpr uint64_t CACHE_KEEP_BEHIND_BYTES = 32ULL * 1024ULL * 1024ULL;
+
+int32_t currentTid() {
+#if defined(__ANDROID__)
+    return static_cast<int32_t>(gettid());
+#else
+    return 0;
+#endif
+}
+
+#if defined(__ANDROID__)
+// ADPF performance hint (Android 13+, looked up at run time: minSdk is 29). The pack threads each run only part of
+// the frame interval, so the governor clocked the big cores at ~1.4 GHz of 2.6-3.1 GHz on a Pixel 9 Pro and Open
+// Gate Wavelet packing ran past the frame time; reporting each frame's pack time against a target lets it clock up.
+struct PerfHintApi {
+    using GetManager = void* (*)();
+    using CreateSession = void* (*)(void*, const int32_t*, size_t, int64_t);
+    using ReportActual = int (*)(void*, int64_t);
+    using CloseSession = void (*)(void*);
+    GetManager getManager = nullptr;
+    CreateSession createSession = nullptr;
+    ReportActual reportActual = nullptr;
+    CloseSession closeSession = nullptr;
+
+    static const PerfHintApi& get() {
+        static const PerfHintApi api = [] {
+            PerfHintApi a;
+            void* lib = dlopen("libandroid.so", RTLD_NOW | RTLD_LOCAL);
+            if (!lib) return a;
+            a.getManager = reinterpret_cast<GetManager>(dlsym(lib, "APerformanceHint_getManager"));
+            a.createSession = reinterpret_cast<CreateSession>(dlsym(lib, "APerformanceHint_createSession"));
+            a.reportActual = reinterpret_cast<ReportActual>(dlsym(lib, "APerformanceHint_reportActualWorkDuration"));
+            a.closeSession = reinterpret_cast<CloseSession>(dlsym(lib, "APerformanceHint_closeSession"));
+            if (!a.getManager || !a.createSession || !a.reportActual || !a.closeSession) a = PerfHintApi{};
+            return a;
+        }();
+        return api;
+    }
+};
+#endif
 }
 
 RawVideoWriter::RawVideoWriter(int fd, const RbrawFileHeader& header, uint32_t ringCapacity, uint32_t packThreads)
@@ -19,7 +63,7 @@ RawVideoWriter::RawVideoWriter(int fd, const RbrawFileHeader& header, uint32_t r
       header_(header),
       ringCapacity_(std::max(4u, ringCapacity)),
       maxPayloadSize_(maxPayloadBytes(header.cropWidth, header.cropHeight, header.pixelFormat)),
-      packThreads_(std::max(1u, std::min(4u, packThreads))) {
+      packThreads_(std::max(1u, std::min({8u, packThreads, std::max(1u, std::thread::hardware_concurrency())}))) {
     std::memcpy(header_.magic, FILE_MAGIC, sizeof(FILE_MAGIC));
     header_.version = FORMAT_VERSION;
     header_.headerSize = FILE_HEADER_SIZE;
@@ -81,8 +125,15 @@ RawVideoWriter::RawVideoWriter(int fd, const RbrawFileHeader& header, uint32_t r
         packWorkers_.emplace_back(&RawVideoWriter::packWorkerLoop, this, w);
     }
 
+    constexpr uint32_t kStages = 3;
+    for (uint32_t i = 0; i < kStages; ++i) {
+        stagePool_.push_back(std::make_unique<Stage>());
+        freeStages_.push_back(stagePool_.back().get());
+    }
+
     open_.store(true, std::memory_order_release);
     writerThread_ = std::thread(&RawVideoWriter::writerLoop, this);
+    packerThread_ = std::thread(&RawVideoWriter::packerLoop, this);
 }
 
 RawVideoWriter::~RawVideoWriter() {
@@ -114,8 +165,11 @@ void RawVideoWriter::encodeStripe(const uint8_t* rawPlane, uint32_t rowStrideByt
 
     if (header_.pixelFormat == PIXEL_WAVELET10) {
         // y0 and y1 are aligned to STRIP_HEIGHT (except possibly y1 == cropHeight).
-        std::vector<uint16_t> raw10Strip;
-        if (isMipiRaw10) raw10Strip.resize(static_cast<size_t>(STRIP_HEIGHT) * w);
+        // Reused per thread: a fresh 130 KB vector per call is an mmap/munmap pair on Android.
+        thread_local std::vector<uint16_t> raw10Strip;
+        if (isMipiRaw10 && raw10Strip.size() < static_cast<size_t>(STRIP_HEIGHT) * w) {
+            raw10Strip.resize(static_cast<size_t>(STRIP_HEIGHT) * w);
+        }
         const uint16_t* rowPtrs[STRIP_HEIGHT];
         for (uint32_t y = y0; y < y1; y += STRIP_HEIGHT) {
             const uint32_t stripIdx = y / STRIP_HEIGHT;
@@ -183,6 +237,11 @@ void RawVideoWriter::encodeStripe(const uint8_t* rawPlane, uint32_t rowStrideByt
 
 void RawVideoWriter::packWorkerLoop(uint32_t workerIdx) {
     uint64_t seenGen = 0;
+    {
+        std::lock_guard<std::mutex> lk(packMu_);
+        packTids_.push_back(currentTid());
+    }
+    packDoneCv_.notify_all();
     while (true) {
         PackJob job;
         {
@@ -193,6 +252,12 @@ void RawVideoWriter::packWorkerLoop(uint32_t workerIdx) {
             seenGen = job.generation;
         }
 
+        if (job.dynamic) {
+            encodeDynamic(job);
+            std::lock_guard<std::mutex> lk(packMu_);
+            if (--packRemaining_ == 0) packDoneCv_.notify_one();
+            continue;
+        }
         const uint32_t h = header_.cropHeight;
         const uint32_t totalStrips = waveletStripCount(h);
         const uint32_t s0 = (totalStrips * workerIdx) / packThreads_;
@@ -207,6 +272,20 @@ void RawVideoWriter::packWorkerLoop(uint32_t workerIdx) {
                 packDoneCv_.notify_one();
             }
         }
+    }
+}
+
+void RawVideoWriter::encodeDynamic(const PackJob& job) {
+    // Phones mix fast and slow cores, so a fixed equal slice per thread leaves the fast ones idle: claim 2 strips at a time.
+    constexpr uint32_t kChunk = 2;
+    const uint32_t h = header_.cropHeight;
+    const uint32_t totalStrips = waveletStripCount(h);
+    while (true) {
+        const uint32_t s = nextStrip_.fetch_add(kChunk, std::memory_order_relaxed);
+        if (s >= totalStrips) return;
+        const uint32_t y0 = std::min(h, s * STRIP_HEIGHT);
+        const uint32_t y1 = std::min(h, (s + kChunk) * STRIP_HEIGHT);
+        encodeStripe(job.rawPlane, job.rowStrideBytes, job.isMipiRaw10, job.iso, job.dstPayload, y0, y1);
     }
 }
 
@@ -229,14 +308,20 @@ uint32_t RawVideoWriter::packBands(const uint8_t* rawPlane, uint32_t rowStrideBy
             packJob_.isMipiRaw10 = isMipiRaw10;
             packJob_.iso = iso;
             packJob_.dstPayload = dstVec.data();
+            packJob_.dynamic = header_.pixelFormat == PIXEL_WAVELET10;
+            nextStrip_.store(0, std::memory_order_relaxed);
             packJob_.generation++;
             packRemaining_ = packThreads_ - 1;
         }
         packStartCv_.notify_all();
 
-        // Caller runs stripe 0 (aligned to STRIP_HEIGHT).
-        const uint32_t s1 = totalStrips / packThreads_;
-        encodeStripe(rawPlane, rowStrideBytes, isMipiRaw10, iso, dstVec.data(), 0, std::min(h, s1 * STRIP_HEIGHT));
+        if (packJob_.dynamic) {
+            encodeDynamic(packJob_);
+        } else {
+            // Caller runs stripe 0 (aligned to STRIP_HEIGHT).
+            const uint32_t s1 = totalStrips / packThreads_;
+            encodeStripe(rawPlane, rowStrideBytes, isMipiRaw10, iso, dstVec.data(), 0, std::min(h, s1 * STRIP_HEIGHT));
+        }
 
         std::unique_lock<std::mutex> lk(packMu_);
         packDoneCv_.wait(lk, [&] { return packRemaining_ == 0; });
@@ -292,64 +377,172 @@ bool RawVideoWriter::submitFrameInternal(const uint8_t* rawPlane, uint32_t rawWi
     }
 
     Slot* slot = nullptr;
+    Stage* stage = nullptr;
     {
-        std::lock_guard<std::mutex> lk(queueMu_);
-        if (stopping_ || freeSlots_.empty()) {
+        std::unique_lock<std::mutex> lk(queueMu_);
+        // A busy packer is the only reason to wait here: give it up to half a frame to free a staging buffer.
+        stageCv_.wait_for(lk, std::chrono::milliseconds(20), [&] { return stopping_ || packerStop_ || !freeStages_.empty(); });
+        if (stopping_ || packerStop_ || freeSlots_.empty() || freeStages_.empty()) {
             droppedFrames_.fetch_add(1, std::memory_order_relaxed);
             return false;
         }
         slot = freeSlots_.front();
         freeSlots_.pop_front();
+        stage = freeStages_.front();
+        freeStages_.pop_front();
     }
 
-    const auto t0 = std::chrono::steady_clock::now();
-    const uint32_t encodedBytes = packBands(rawPlane, rowStrideBytes, isMipiRaw10, meta.iso, slot->payload);
-    const auto t1 = std::chrono::steady_clock::now();
-    const double packMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
-    lastPackMs_.store(packMs, std::memory_order_relaxed);
-
-    const uint32_t seq = frameSeq_.fetch_add(1, std::memory_order_relaxed);
-    RbrawFrameHeader& fh = slot->header;
-    std::memset(&fh, 0, sizeof(fh));
-    std::memcpy(fh.magic, FRAME_MAGIC, sizeof(FRAME_MAGIC));
-    fh.frameIndex = seq;
-    fh.timestampNs = meta.timestampNs;
-    fh.exposureTimeNs = meta.exposureTimeNs;
-    fh.frameDurationNs = meta.frameDurationNs;
-    fh.iso = meta.iso;
-    fh.postRawBoost = meta.postRawBoost;
-    fh.focusDistance = meta.focusDistance;
-    for (int i = 0; i < 4; ++i) fh.blackLevel[i] = meta.blackLevel[i];
-    for (int i = 0; i < 3; ++i) fh.asShotNeutral[i] = meta.asShotNeutral[i];
-    fh.noiseProfile[0] = meta.noiseProfile[0];
-    fh.noiseProfile[1] = meta.noiseProfile[1];
-    fh.payloadSize = encodedBytes;
-    fh.flags = meta.flags;
+    // Copy only the rows the pack reads, so the camera's Image can be released at once.
+    const size_t firstByte = static_cast<size_t>(header_.cropY) * rowStrideBytes;
+    const size_t copyBytes = static_cast<size_t>(header_.cropHeight - 1u) * rowStrideBytes + minStride;
+    if (stage->buf.size() < firstByte + copyBytes) stage->buf.resize(firstByte + copyBytes);
+    std::memcpy(stage->buf.data() + firstByte, rawPlane + firstByte, copyBytes);
 
     if (meta.shading && meta.shadingCols > 0 && meta.shadingRows > 0) {
         const size_t count = static_cast<size_t>(meta.shadingCols) * meta.shadingRows * 4u;
         slot->shading.assign(meta.shading, meta.shading + count);
-        fh.shadingCols = meta.shadingCols;
-        fh.shadingRows = meta.shadingRows;
-        fh.shadingBytes = static_cast<uint32_t>(count * sizeof(float));
     } else {
         slot->shading.clear();
-        fh.shadingCols = 0;
-        fh.shadingRows = 0;
-        fh.shadingBytes = 0;
     }
 
+    PackItem item;
+    item.slot = slot;
+    item.stage = stage;
+    item.rowStrideBytes = rowStrideBytes;
+    item.isMipiRaw10 = isMipiRaw10;
+    item.meta = meta;
+    item.meta.shading = nullptr;
     {
         std::lock_guard<std::mutex> lk(queueMu_);
-        readySlots_.push_back(slot);
-        const uint32_t q = static_cast<uint32_t>(readySlots_.size());
-        queuedFrames_.store(q, std::memory_order_relaxed);
-        uint32_t prevMax = maxQueueDepth_.load(std::memory_order_relaxed);
-        while (q > prevMax && !maxQueueDepth_.compare_exchange_weak(prevMax, q, std::memory_order_relaxed)) {
+        if (stopping_ || packerStop_) {
+            freeSlots_.push_back(slot);
+            freeStages_.push_back(stage);
+            return false;
         }
+        packQueue_.push_back(item);
     }
-    readyCv_.notify_one();
+    packerCv_.notify_one();
     return true;
+}
+
+void RawVideoWriter::startPerfHint(int64_t frameDurationNs) {
+#if defined(__ANDROID__)
+    const PerfHintApi& api = PerfHintApi::get();
+    if (!api.getManager) return;
+    void* manager = api.getManager();
+    if (!manager) return;
+    std::vector<int32_t> tids;
+    {
+        // The workers register as they start; they are normally all up long before the first frame.
+        std::unique_lock<std::mutex> lk(packMu_);
+        packDoneCv_.wait_for(lk, std::chrono::milliseconds(200), [&] { return packTids_.size() + 1u >= packThreads_; });
+        tids = packTids_;
+    }
+    tids.push_back(currentTid());
+    // Aim well inside the frame time so bursts (a noisy frame, a busy GPU) still fit.
+    const int64_t frameNs = frameDurationNs > 0 ? frameDurationNs : 41'666'667;
+    perfHint_ = api.createSession(manager, tids.data(), tids.size(), frameNs * 3 / 4);
+    __android_log_print(ANDROID_LOG_INFO, "RawBoyPack", "performance hint %s for %zu threads", perfHint_ ? "on" : "unavailable",
+                        tids.size());
+#else
+    (void)frameDurationNs;
+#endif
+}
+
+void RawVideoWriter::reportPackTime(int64_t packNs) {
+#if defined(__ANDROID__)
+    if (perfHint_) PerfHintApi::get().reportActual(perfHint_, packNs > 0 ? packNs : 1);
+#else
+    (void)packNs;
+#endif
+}
+
+void RawVideoWriter::stopPerfHint() {
+#if defined(__ANDROID__)
+    if (perfHint_) PerfHintApi::get().closeSession(perfHint_);
+#endif
+    perfHint_ = nullptr;
+}
+
+void RawVideoWriter::packerLoop() {
+    bool hintStarted = false;
+    while (true) {
+        PackItem item;
+        {
+            std::unique_lock<std::mutex> lk(queueMu_);
+            packerCv_.wait(lk, [&] { return packerStop_ || !packQueue_.empty(); });
+            if (packQueue_.empty()) break;  // stop requested and drained
+            item = packQueue_.front();
+            packQueue_.pop_front();
+        }
+        Slot* slot = item.slot;
+        const FrameMetadata& meta = item.meta;
+        if (!hintStarted && packThreads_ > 1) {
+            hintStarted = true;
+            startPerfHint(meta.frameDurationNs);
+        }
+
+        const auto t0 = std::chrono::steady_clock::now();
+        const uint32_t encodedBytes =
+            packBands(item.stage->buf.data(), item.rowStrideBytes, item.isMipiRaw10, meta.iso, slot->payload);
+        const auto t1 = std::chrono::steady_clock::now();
+        const double packMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
+        reportPackTime(std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count());
+        lastPackMs_.store(packMs, std::memory_order_relaxed);
+        packMsSum_.store(packMsSum_.load(std::memory_order_relaxed) + packMs, std::memory_order_relaxed);
+        if (packMs > packMsMax_.load(std::memory_order_relaxed)) packMsMax_.store(packMs, std::memory_order_relaxed);
+        const uint32_t n = packMsCount_.fetch_add(1, std::memory_order_relaxed) + 1;
+#if defined(__ANDROID__)
+        if (n % 240 == 0) {  // every ~10 s at 24 fps
+            __android_log_print(ANDROID_LOG_INFO, "RawBoyPack", "pack avg %.1f ms, max %.1f ms over %u frames (budget %.1f ms)",
+                                packMsSum_.load() / n, packMsMax_.load(), n,
+                                meta.frameDurationNs > 0 ? meta.frameDurationNs / 1e6 : 0.0);
+        }
+#else
+        (void)n;
+#endif
+
+        {
+            std::lock_guard<std::mutex> lk(queueMu_);
+            freeStages_.push_back(item.stage);
+        }
+        stageCv_.notify_one();
+
+        const uint32_t seq = frameSeq_.fetch_add(1, std::memory_order_relaxed);
+        RbrawFrameHeader& fh = slot->header;
+        std::memset(&fh, 0, sizeof(fh));
+        std::memcpy(fh.magic, FRAME_MAGIC, sizeof(FRAME_MAGIC));
+        fh.frameIndex = seq;
+        fh.timestampNs = meta.timestampNs;
+        fh.exposureTimeNs = meta.exposureTimeNs;
+        fh.frameDurationNs = meta.frameDurationNs;
+        fh.iso = meta.iso;
+        fh.postRawBoost = meta.postRawBoost;
+        fh.focusDistance = meta.focusDistance;
+        for (int i = 0; i < 4; ++i) fh.blackLevel[i] = meta.blackLevel[i];
+        for (int i = 0; i < 3; ++i) fh.asShotNeutral[i] = meta.asShotNeutral[i];
+        fh.noiseProfile[0] = meta.noiseProfile[0];
+        fh.noiseProfile[1] = meta.noiseProfile[1];
+        fh.payloadSize = encodedBytes;
+        fh.flags = meta.flags;
+        if (!slot->shading.empty() && meta.shadingCols > 0 && meta.shadingRows > 0) {
+            fh.shadingCols = meta.shadingCols;
+            fh.shadingRows = meta.shadingRows;
+            fh.shadingBytes = static_cast<uint32_t>(slot->shading.size() * sizeof(float));
+        }
+
+        {
+            std::lock_guard<std::mutex> lk(queueMu_);
+            readySlots_.push_back(slot);
+            const uint32_t q = static_cast<uint32_t>(readySlots_.size());
+            queuedFrames_.store(q, std::memory_order_relaxed);
+            uint32_t prevMax = maxQueueDepth_.load(std::memory_order_relaxed);
+            while (q > prevMax && !maxQueueDepth_.compare_exchange_weak(prevMax, q, std::memory_order_relaxed)) {
+            }
+        }
+        readyCv_.notify_one();
+    }
+    stopPerfHint();
 }
 
 void RawVideoWriter::writerLoop() {
@@ -490,6 +683,16 @@ bool RawVideoWriter::writeAll(const void* data, size_t len) {
 WriterStats RawVideoWriter::finish(int64_t audioOffsetUs) {
     if (!open_.exchange(false, std::memory_order_acq_rel)) {
         return stats();
+    }
+
+    {
+        std::lock_guard<std::mutex> lk(queueMu_);
+        packerStop_ = true;
+    }
+    packerCv_.notify_all();
+    stageCv_.notify_all();
+    if (packerThread_.joinable()) {
+        packerThread_.join();  // drains queued packs into readySlots_ first
     }
 
     {
