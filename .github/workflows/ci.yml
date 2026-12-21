@@ -43,6 +43,7 @@ jobs:
       changelog: ${{ steps.filter.outputs.changelog }}
       native: ${{ steps.filter.outputs.native }}
       wasm: ${{ steps.filter.outputs.wasm }}
+      windows: ${{ steps.filter.outputs.windows }}
       workflows: ${{ steps.filter.outputs.workflows }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -135,6 +136,14 @@ jobs:
             wasm:
               - 'engine/src/main/cpp/**'
               - 'web/native/**'
+              - '.github/workflows/ci.yml'
+            # RawBoy Desktop (Windows): Tauri host and the web frontend it embeds.
+            windows:
+              - 'windows/**'
+              - 'web/**'
+              - 'shaders/**'
+              - 'luts/**'
+              - 'licenses/**'
               - '.github/workflows/ci.yml'
             # The workflows themselves and the scripts they run.
             workflows:
@@ -552,6 +561,52 @@ jobs:
           source ~/emsdk/emsdk_env.sh > /dev/null
           web/native/build.sh
 
+  # RawBoy Desktop (Windows): builds the web frontend, checks Rust formatting/lints/tests, and compiles the Tauri host
+  # embedding web/dist on windows-latest.
+  windows:
+    name: Desktop (Windows) build & tests
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.windows == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build web frontend
+        working-directory: web
+        run: |
+          npm ci
+          npm test
+          npm run build
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            windows/src-tauri/target/
+          key: windows-cargo-${{ runner.os }}-${{ hashFiles('windows/src-tauri/Cargo.lock', 'windows/src-tauri/Cargo.toml') }}
+          restore-keys: |
+            windows-cargo-${{ runner.os }}-
+
+      - name: Check Rust formatting, clippy, tests and build
+        working-directory: windows/src-tauri
+        shell: bash
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets -- -D warnings
+          cargo test
+          cargo build --features custom-protocol
+
   # actionlint over every workflow (release, Play and TestFlight run rarely, so their mistakes otherwise surface on
   # release day), with shellcheck at warning level for the run scripts.
   workflows:
@@ -591,7 +646,7 @@ jobs:
   # it runs on pull requests only.
   pr-check:
     name: pr-check
-    needs: [changes, web, android, android-native, wasm, desktop, ios, workflows, changelog]
+    needs: [changes, web, android, android-native, wasm, desktop, ios, windows, workflows, changelog]
     # Only meaningful (and only required) on pull requests; pushes to main run the jobs above without it.
     if: always() && github.event_name == 'pull_request'
     runs-on: ubuntu-latest
