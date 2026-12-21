@@ -6,13 +6,6 @@ import org.junit.Test
 
 class CaptureDurationTest {
     @Test
-    fun toneForOneFourAndEightFrames() {
-        assertEquals(CaptureDuration.BadgeTone.WHITE, CaptureDuration.toneFor(1))
-        assertEquals(CaptureDuration.BadgeTone.AMBER, CaptureDuration.toneFor(4))
-        assertEquals(CaptureDuration.BadgeTone.AMBER, CaptureDuration.toneFor(8))
-    }
-
-    @Test
     fun totalSecondsMultipliesFramesByShutterSpeed() {
         val shutter15 = 1_000_000_000L / 15
         assertEquals(8.0 / 15.0, CaptureDuration.totalSeconds(8, shutter15), 1e-4)

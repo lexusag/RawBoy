@@ -4,18 +4,9 @@ import kotlin.math.roundToInt
 
 /**
  * Real capture duration for the shutter button's badge, calculated from the planned frame count
- * (1, 4, or 8) and the per-frame shutter speed ([exposureNs]).
+ * (4 or 8; single frames show no badge) and the per-frame shutter speed ([exposureNs]).
  */
 object CaptureDuration {
-    /** Visual tone for the shutter badge and ring: white for a single frame, amber for a merged burst (4 or 8). */
-    enum class BadgeTone {
-        WHITE,
-        AMBER,
-    }
-
-    /** White for 1 frame; amber for multi-frame merges (4 or 8 frames). */
-    fun toneFor(frames: Int): BadgeTone = if (frames > 1) BadgeTone.AMBER else BadgeTone.WHITE
-
     /** Total exposure time in seconds for [frames] frames at [exposureNs] nanoseconds each. */
     fun totalSeconds(frames: Int, exposureNs: Long): Double {
         if (frames <= 0 || exposureNs <= 0L) return 0.0
