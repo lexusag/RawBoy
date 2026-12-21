@@ -26,7 +26,8 @@ the code and changelog say.
   Mac (v1.17.0 on), with three modes: Pro, Auto, Browse (⌘1 / ⌘2 / ⌘3). *iOS* = the iPhone/iPad apps. *Android* = the
   Android apps. Desktop and iOS share the Swift engine and most of `ios/Pro` and `ios/Auto`, so a Swift port
   usually lands on both ("Desktop and iOS" in the changelog); the Mac-only parts (inspector, keyboard, filmstrip,
-  sidecars, Packer, Vision skin) are called out.
+  sidecars, Packer, Vision skin) are called out. *Windows* = RawBoy Desktop for Windows (`windows/`, Tauri 2 shell
+  around RawBoy Web; in progress, see [Desktop (Windows)](#desktop-windows--in-progress) below).
 - Each table has the columns that make sense for its area (Pro, Auto and Browse each have their own Desktop column).
 - Release dates: v1.0.0 2026-10-18, v1.5.0 10-25, v1.10.0 11-07, v1.14.0 11-11, v1.17.0 (Desktop's first) 11-15,
   v1.18.3 11-17.
@@ -302,6 +303,19 @@ Left out on purpose: Google Drive, Video, ZIP export, the web caches and lanes, 
   Auto As is, Auto edits in sidecars, Packer, keyboard and sidecars (no Mac-style editing).
 - **iOS** has none of: healing brush UI, Portrait retouch sliders, Send to Auto / RawBoy edits in Auto, Auto filter,
   Auto As is, sidecars, Packer.
+
+## Desktop (Windows) — in progress
+
+Tracked step by step against `docs/windows-port.md` until Phase 3 adds a full Windows column to the tables above.
+
+| Area | Step | Status | Notes |
+|---|---|---|---|
+| Tauri 2 shell (`windows/src-tauri`) embedding `web/dist` with COOP/COEP headers, strict CSP and least-privilege capabilities | W0.1 | ✓ unreleased | Debug startup check logs `self.crossOriginIsolated`; `Desktop (Windows) build & tests` CI job on `windows-latest` |
+| Capability probe and measurements | W0.2 | — | Next step |
+| Native C++ engine DLLs (`rawboy_native`, `rawboy_jpeg`), zero-copy hand-over, DirectML AI | Phase N | — | Planned before Phase 3 |
+| Desktop Pro, Auto, modes, sidecars, batch export | Phase 3 | — | Planned |
+| Browse mode and standalone RawBoy Viewer for Windows | Phase 4 | — | Planned |
+| Pack mode extras | Phase 5 | — | Planned |
 
 ## Keeping this file honest
 
