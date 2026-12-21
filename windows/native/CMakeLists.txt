@@ -13,6 +13,12 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 include(FetchContent)
 
+# CMake 4 (the Windows runners, current Homebrew) refuses cmake_minimum_required below 3.5, which libjxl's bundled
+# dependencies (brotli, ...) still declare. Those trees are fetched read-only, so raise the floor here instead.
+if(NOT DEFINED CMAKE_POLICY_VERSION_MINIMUM)
+    set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
+endif()
+
 set(ENGINE_CPP "${CMAKE_CURRENT_SOURCE_DIR}/../../engine/src/main/cpp")
 set(IOS_NATIVE "${CMAKE_CURRENT_SOURCE_DIR}/../../ios/native")
 
