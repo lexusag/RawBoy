@@ -21,14 +21,17 @@ struct PackerView: View {
     var body: some View {
         let scale = min(max(interfaceScale, 0.5), 2)
         GeometryReader { geo in
+            let width = geo.size.width / scale
             HStack(spacing: 0) {
                 fileList.frame(maxWidth: .infinity, maxHeight: .infinity)
                 Divider()
-                settingsPanel.frame(width: 360)
+                // At most 45 % of the width, as Pro's panel, so a narrow window at a large interface size keeps the list.
+                settingsPanel.frame(width: min(360, width * 0.45))
             }
-            .frame(width: geo.size.width / scale, height: geo.size.height / scale)
+            .frame(width: width, height: geo.size.height / scale)
             .scaleEffect(scale, anchor: .topLeading)
             .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
+            .clipped()
         }
         .background(shortcuts)
     }
