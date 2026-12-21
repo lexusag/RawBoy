@@ -30,7 +30,7 @@ Any failure here triggers the Electron fallback (plan § A2).
 | `navigator.hardwareConcurrency` | _pending_ | _pending_ | _pending_ |
 | WASM threads (`SharedArrayBuffer`, `Atomics`, shared `WebAssembly.Memory`) | _pending_ | _pending_ | _pending_ |
 | WebGPU adapter + `shader-f16` | _pending_ | _pending_ | _pending_ |
-| ONNX Runtime Web AI denoise (1 tile, 512×512) | _pending_ | **Nested-worker finding (RTX 3080 Ti, Edg/159):** 4 threads in worker hangs in `session.create` (WASM + WebGPU); WASM 1t in worker: **2.0 s**; WASM 4t on page: **0.52 s**; WebGPU 1t worker / WebGPU on page: _pending_ | _pending_ |
+| ONNX Runtime Web AI denoise (1 tile, 512×512) | _pending_ | **PASS (RTX 3080 Ti, Edg/159):** WebGPU 1t in worker: create **579 ms**, run **198 ms**, total **1.14 s**; WebGPU on page: create 1007 ms, run 322 ms, total 1.71 s; WASM 4t on page: run 0.52 s; WASM 1t in worker: run 2.0 s; 4t in worker hangs in `session.create` | _pending_ |
 | MediaPipe skin worker (`skin.worker.ts`) | _pending_ | **PASS (1.4 s)** — worker response has no CSP header from `tauri.localhost` | _pending_ |
 | `createImageBitmap` with `resizeWidth: 1920` (6000×4000 JPEG) | _pending_ | _pending_ | _pending_ |
 | WebCodecs H.264 / HEVC encode (`isConfigSupported`) | _pending_ | _pending_ | _pending_ |
@@ -58,8 +58,12 @@ Note: the CI-built `rawboy-probe.exe` does not include `web/public/wasm/` (the W
 
 - **ORT nested pthread workers in WebView2 (carry to Phase 3):** ORT with `numThreads > 1` in a dedicated worker hangs
   in WebView2 (Edg/159) during `InferenceSession.create`; on the page or with `numThreads = 1` it works. Protocol MIME
-  types (`text/javascript`, `application/wasm`) are correct. Web's `AiDenoiser` needs `numThreads = 1` in workers under
-  Tauri, or runs on the page, until WN.6 replaces it with native DirectML.
+  types (`text/javascript`, `application/wasm`) are correct.
+  - **Measured on RTX 3080 Ti (WebView2 Edg/159):**
+    - WebGPU, on the page (`onnxruntime-web/webgpu`, `proxy = false`): create 1007 ms, run 322 ms, total 1.71 s.
+    - **WebGPU, 1 thread, in a worker** (`onnxruntime-web/jspi`, `numThreads = 1`): create **579 ms**, run **198 ms**, total **1.14 s** (fastest row measured, off the main thread).
+  - **Conclusion for Phase 3:** keep `AiDenoiser` in its worker and set `ort.env.wasm.numThreads = 1` there under Tauri
+    so WebGPU runs off the main thread without nested pthread workers, until WN.6 replaces it with native DirectML.
 - **CSP & app console check (from W0.1 review):**
   - Note: the probe page's `securitypolicyviolation` listener observes the main document only; violations raised inside
     workers do not bubble to `document` and are reported via worker errors / DevTools console.

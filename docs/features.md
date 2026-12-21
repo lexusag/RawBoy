@@ -313,7 +313,7 @@ each table above).
 | Area | Step | Status | Notes |
 |---|---|---|---|
 | Tauri 2 shell (`windows/src-tauri`) embedding `web/dist` with COOP/COEP headers, strict CSP and least-privilege capabilities | W0.1 | ✓ unreleased | Debug startup check logs `self.crossOriginIsolated`; `Desktop (Windows) build & tests` CI job on `windows-latest` |
-| Capability probe and measurements | W0.2 | ◐ unreleased | Debug-only probe in `windows/probe/` + `rbprobe://` Range, IPC binary, SSD read and WebView2 shared-buffer prototype (`--features probe`); awaiting 👤 real-machine measurements in `RESULTS.md` |
+| Capability probe and measurements | W0.2 | ✓ unreleased | Debug-only probe in `windows/probe/` + `rbprobe://` Range, IPC binary, SSD read and WebView2 shared-buffer prototype (`--features probe`); RTX 3080 Ti WebView2 AI denoise verified (WebGPU 1t worker: 198 ms run / 1.14 s total; carry `numThreads = 1` to Phase 3) |
 | Native C++ engine DLLs (`rawboy_native`, `rawboy_jpeg`), zero-copy hand-over, DirectML AI | Phase N | — | Planned before Phase 3 |
 | Desktop Pro, Auto, modes, sidecars, batch export | Phase 3 | — | Planned |
 | Browse mode and standalone RawBoy Viewer for Windows | Phase 4 | — | Planned |
