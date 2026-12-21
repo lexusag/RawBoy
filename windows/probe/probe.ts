@@ -589,9 +589,11 @@ async function runOrtStageProbe(mode: OrtProbeMode) {
       ? 'ONNX AI denoise (JSPI WebGPU, 512×512)'
       : mode === 'webgpu'
         ? 'ONNX AI denoise (non-JSPI WebGPU, 512×512)'
-        : mode === 'wasm-1t'
-          ? 'ONNX AI denoise (WASM, 1 thread, 512×512)'
-          : 'ONNX AI denoise (WASM threads, worker, 512×512)';
+        : mode === 'webgpu-1t'
+          ? 'ONNX AI denoise (WebGPU, 1 thread, worker, 512×512)'
+          : mode === 'wasm-1t'
+            ? 'ONNX AI denoise (WASM, 1 thread, 512×512)'
+            : 'ONNX AI denoise (WASM threads, worker, 512×512)';
 
   setStatus(`Running ${label}…`);
   setRow(rowId, label, 'warn', 'starting worker…');
@@ -669,9 +671,12 @@ async function runOrtStageProbe(mode: OrtProbeMode) {
   }
 }
 
-async function runOrtOnPageThreadsProbe() {
-  const rowId = 'ai-denoise-wasm-page';
-  const label = 'ONNX AI denoise (WASM threads, on page, 512×512)';
+async function runOrtOnPageProbe(provider: 'wasm' | 'webgpu') {
+  const rowId = `ai-denoise-${provider}-page`;
+  const label =
+    provider === 'webgpu'
+      ? 'ONNX AI denoise (WebGPU, on page, 512×512)'
+      : 'ONNX AI denoise (WASM threads, on page, 512×512)';
   setStatus(`Running ${label}…`);
 
   const tStart = performance.now();
@@ -682,22 +687,23 @@ async function runOrtOnPageThreadsProbe() {
   const begin = (stage: string, detail?: string) => {
     currentStage = stage;
     const elapsed = performance.now() - tStart;
-    console.info(`[probe:ort:wasm-page] -> ${stage}${detail ? ` (${detail})` : ''} at ${elapsed.toFixed(1)} ms`);
+    console.info(`[probe:ort:${provider}-page] -> ${stage}${detail ? ` (${detail})` : ''} at ${elapsed.toFixed(1)} ms`);
     const donePrefix = stages.length ? `${fmtStages(stages)}; ` : '';
     setRow(rowId, label, 'warn', `${donePrefix}running ${stage}${detail ? ` (${detail})` : ''} at ${fmtMs(elapsed)}…`);
   };
   const finish = (stage: string, t0: number) => {
     const ms = performance.now() - t0;
     stages.push({ stage, ms });
-    console.info(`[probe:ort:wasm-page] <- ${stage}: ${ms.toFixed(1)} ms`);
+    console.info(`[probe:ort:${provider}-page] <- ${stage}: ${ms.toFixed(1)} ms`);
   };
 
   try {
     await Promise.race([
       (async () => {
         const tImp = performance.now();
-        begin('ort-import', 'wasm');
-        const ort = await import('onnxruntime-web/wasm');
+        begin('ort-import', provider);
+        const ort =
+          provider === 'webgpu' ? await import('onnxruntime-web/webgpu') : await import('onnxruntime-web/wasm');
         const threads = Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1));
         ort.env.debug = true;
         ort.env.logLevel = 'verbose';
@@ -714,12 +720,12 @@ async function runOrtOnPageThreadsProbe() {
         finish('fetch-model', tFetch);
 
         const tCreate = performance.now();
-        begin(`session.create(wasm, threads=${threads})`, `${(modelBytes.byteLength / (1024 * 1024)).toFixed(1)} MB`);
+        begin(`session.create(${provider}, threads=${threads})`, `${(modelBytes.byteLength / (1024 * 1024)).toFixed(1)} MB`);
         const session = await ort.InferenceSession.create(modelBytes, {
-          executionProviders: ['wasm'],
+          executionProviders: [provider],
           graphOptimizationLevel: 'all',
         });
-        finish('session.create(wasm)', tCreate);
+        finish(`session.create(${provider})`, tCreate);
 
         const input = new Float32Array(3 * AI_DENOISE_TILE * AI_DENOISE_TILE);
         input.fill(0.1);
@@ -944,6 +950,14 @@ document.getElementById('btn-ai-webgpu')!.addEventListener('click', async () => 
   await runOrtStageProbe('webgpu');
   setStatus('Non-JSPI WebGPU check done.');
 });
+document.getElementById('btn-ai-webgpu-1t')!.addEventListener('click', async () => {
+  await runOrtStageProbe('webgpu-1t');
+  setStatus('WebGPU 1-thread (worker) ORT check done.');
+});
+document.getElementById('btn-ai-webgpu-page')!.addEventListener('click', async () => {
+  await runOrtOnPageProbe('webgpu');
+  setStatus('WebGPU (on page) ORT check done.');
+});
 document.getElementById('btn-ai-wasm')!.addEventListener('click', async () => {
   await runOrtStageProbe('wasm');
   setStatus('WASM-only (worker) ORT check done.');
@@ -953,7 +967,7 @@ document.getElementById('btn-ai-wasm-1t')!.addEventListener('click', async () =>
   setStatus('WASM 1-thread ORT check done.');
 });
 document.getElementById('btn-ai-wasm-page')!.addEventListener('click', async () => {
-  await runOrtOnPageThreadsProbe();
+  await runOrtOnPageProbe('wasm');
   setStatus('WASM threads (on page) ORT check done.');
 });
 document.getElementById('btn-host')!.addEventListener('click', () => void runHostChecks());

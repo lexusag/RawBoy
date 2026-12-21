@@ -30,34 +30,44 @@ Any failure here triggers the Electron fallback (plan § A2).
 | `navigator.hardwareConcurrency` | _pending_ | _pending_ | _pending_ |
 | WASM threads (`SharedArrayBuffer`, `Atomics`, shared `WebAssembly.Memory`) | _pending_ | _pending_ | _pending_ |
 | WebGPU adapter + `shader-f16` | _pending_ | _pending_ | _pending_ |
-| ONNX Runtime Web AI denoise (1 tile, 512×512) | _pending_ | _pending_ | _pending_ |
-| MediaPipe skin worker (`skin.worker.ts`) | _pending_ | _pending_ | _pending_ |
+| ONNX Runtime Web AI denoise (1 tile, 512×512) | _pending_ | **Nested-worker finding (RTX 3080 Ti, Edg/159):** 4 threads in worker hangs in `session.create` (WASM + WebGPU); WASM 1t in worker: **2.0 s**; WASM 4t on page: **0.52 s**; WebGPU 1t worker / WebGPU on page: _pending_ | _pending_ |
+| MediaPipe skin worker (`skin.worker.ts`) | _pending_ | **PASS (1.4 s)** — worker response has no CSP header from `tauri.localhost` | _pending_ |
 | `createImageBitmap` with `resizeWidth: 1920` (6000×4000 JPEG) | _pending_ | _pending_ | _pending_ |
 | WebCodecs H.264 / HEVC encode (`isConfigSupported`) | _pending_ | _pending_ | _pending_ |
 | `showDirectoryPicker` presence | _pending_ | _pending_ | _pending_ |
 
 ## Benchmarks
 
+Note: the CI-built `rawboy-probe.exe` does not include `web/public/wasm/` (the Windows CI job does not run
+`npm run wasm`), so the RAW decode / export / Auto rows below are not measured in the CI exe and require a local
+`npm run wasm` build.
+
 | Benchmark | CI x64 (WebView2) | PC WebView2 (👤) | PC Chrome (👤) |
 |---|---|---|---|
 | 200 × 64 KB previews via `rbprobe://` (`Range` 206) | _pending_ | _pending_ | n/a |
 | 200 × 64 KB previews via Tauri IPC binary | _pending_ | _pending_ | n/a |
 | WASM max memory (largest `.raw` file) | n/a | _not measured (worker heap; Phase N moves decoding native)_ | _not measured_ |
-| GFX RAF: full decode / draft decode | n/a | _pending_ | _pending_ |
-| A7 III ARW: full decode / draft decode | n/a | _pending_ | _pending_ |
-| Pixel DNG: full decode / draft decode | n/a | _pending_ | _pending_ |
-| Pro open → first render | n/a | _pending_ | _pending_ |
-| 24 MP JPEG export (jpegli 4:4:4) | n/a | _pending_ | _pending_ |
-| Auto analysis (10 photos) | n/a | _pending_ | _pending_ |
+| GFX RAF: full decode / draft decode | n/a | _not measured in CI exe (needs local `npm run wasm`)_ | _pending_ |
+| A7 III ARW: full decode / draft decode | n/a | _not measured in CI exe (needs local `npm run wasm`)_ | _pending_ |
+| Pixel DNG: full decode / draft decode | n/a | _not measured in CI exe (needs local `npm run wasm`)_ | _pending_ |
+| Pro open → first render | n/a | _not measured in CI exe (needs local `npm run wasm`)_ | _pending_ |
+| 24 MP JPEG export (jpegli 4:4:4) | n/a | _not measured in CI exe (needs local `npm run wasm`)_ | _pending_ |
+| Auto analysis (10 photos) | n/a | _not measured in CI exe (needs local `npm run wasm`)_ | _pending_ |
 
-## CSP & app console check (from W0.1 review)
+## Findings for Phase 3 & W0.3
 
-Note: the probe page's `securitypolicyviolation` listener observes the main document only; violations raised inside
-workers do not bubble to `document` and are reported via worker errors / DevTools console.
-
-- [ ] Probe page CSP violations (main document): _pending_
-- [x] `skin.worker.ts` (`(0, eval)` shim) under Tauri CSP: **W0.3 finding** — blocked immediately by CSP (`'unsafe-eval'` disallowed inside `skin.worker.ts` when evaluating MediaPipe's glue). Fix planned for Phase 3 (load MediaPipe's glue as a classic worker script or module shim instead of loosening `script-src`).
-- [ ] Main app (`web/dist`) DevTools pass across Pro, Auto, Browser and Packer (checking Tauri's CSP hashes vs `'unsafe-inline'` styles): _pending_
+- **ORT nested pthread workers in WebView2 (carry to Phase 3):** ORT with `numThreads > 1` in a dedicated worker hangs
+  in WebView2 (Edg/159) during `InferenceSession.create`; on the page or with `numThreads = 1` it works. Protocol MIME
+  types (`text/javascript`, `application/wasm`) are correct. Web's `AiDenoiser` needs `numThreads = 1` in workers under
+  Tauri, or runs on the page, until WN.6 replaces it with native DirectML.
+- **CSP & app console check (from W0.1 review):**
+  - Note: the probe page's `securitypolicyviolation` listener observes the main document only; violations raised inside
+    workers do not bubble to `document` and are reported via worker errors / DevTools console.
+  - [ ] Probe page CSP violations (main document): _pending_
+  - [x] `skin.worker.ts` (`(0, eval)` shim): passes in the Tauri exe (1.4 s) because `tauri.localhost` serves worker
+    scripts without a `Content-Security-Policy` header; blocked in strict-CSP Chromium (`'unsafe-eval'`). Fix planned
+    for Phase 3 (load MediaPipe's glue as a classic worker script or module shim instead of loosening `script-src`).
+  - [ ] Main app (`web/dist`) DevTools pass across Pro, Auto, Browser and Packer (checking Tauri's CSP hashes vs `'unsafe-inline'` styles): _pending_
 
 ## W0.3 Go / no-go verdict
 

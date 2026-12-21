@@ -3,7 +3,7 @@
 // pinpoints the exact call (ORT import, model fetch, InferenceSession.create, run, getData) and can be terminated.
 import { AI_DENOISE_MODEL_FILE, AI_DENOISE_TILE } from '../../web/src/engine/retouch/AiDenoiser';
 
-export type OrtProbeMode = 'jspi-webgpu' | 'webgpu' | 'wasm' | 'wasm-1t';
+export type OrtProbeMode = 'jspi-webgpu' | 'webgpu' | 'webgpu-1t' | 'wasm' | 'wasm-1t';
 
 interface ProbeReq {
   mode: OrtProbeMode;
@@ -53,12 +53,15 @@ self.onmessage = async (ev: MessageEvent<ProbeReq>) => {
     const tImp = performance.now();
     begin('ort-import', mode);
     const ort =
-      mode === 'jspi-webgpu'
+      mode === 'jspi-webgpu' || mode === 'webgpu-1t'
         ? await import('onnxruntime-web/jspi')
         : mode === 'webgpu'
           ? await import('onnxruntime-web/webgpu')
           : await import('onnxruntime-web/wasm');
-    const threads = mode === 'wasm-1t' ? 1 : Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1));
+    const threads =
+      mode === 'wasm-1t' || mode === 'webgpu-1t'
+        ? 1
+        : Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1));
     ort.env.debug = true;
     ort.env.logLevel = 'verbose';
     ort.env.wasm.numThreads = threads;
