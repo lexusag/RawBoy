@@ -75,7 +75,7 @@ Note: the CI-built `rawboy-probe.exe` does not include `web/public/wasm/` (the W
 
 ## W0.3 Go / no-go verdict
 
-**Go: Tauri 2 with WebView2** (reviewer: Claude, 2026-12-21; the owner still has to sign off). It rests on the owner's
+**Go: Tauri 2 with WebView2** (reviewer: Claude, 2026-12-21; signed off by the owner on 2026-12-22). It rests on the owner's
 probe runs on one PC: RTX 3080 Ti, 20 cores, WebView2 Edg/159. No must-have was reported failing, so the Electron fallback
 isn't needed.
 
