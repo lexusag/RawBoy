@@ -134,6 +134,14 @@ if(RAWBOY_USE_DNG_SDK AND EXISTS "${RAWBOY_DNG_SDK_ROOT}/dng_sdk/source/dng_host
         set(ATOMICS_LOCK_FREE_INSTRUCTIONS ON CACHE INTERNAL "lock-free atomics on x64/ARM64 MSVC")
     endif()
     include("${ENGINE_CPP}/dng_sdk.cmake")
+    if(WIN32)
+        # libjxl compiles the objects of its static library with dllexport, which would re-export its API from our DLL.
+        foreach(jxl_objects jxl_dec-obj jxl_enc-obj)
+            if(TARGET ${jxl_objects})
+                target_compile_definitions(${jxl_objects} PRIVATE JXL_STATIC_DEFINE)
+            endif()
+        endforeach()
+    endif()
     if(MSVC AND TARGET skcms-obj)
         # Clang 22 dropped __builtin_ia32_vcvtph2ps256, which the bundled skcms' AVX2 variant calls. The SDK stays
         # unpatched, so build only skcms' baseline (SSE/NEON) code; it converts ICC colours, not raw pixels.
