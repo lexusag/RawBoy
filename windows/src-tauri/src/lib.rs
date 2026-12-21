@@ -1,3 +1,6 @@
+#[cfg(feature = "probe")]
+mod probe;
+
 #[cfg(debug_assertions)]
 use tauri::webview::PageLoadEvent;
 
@@ -28,14 +31,42 @@ const STARTUP_CHECK_SCRIPT: &str = r#"
 pub fn run() {
     let builder = tauri::Builder::default();
 
-    #[cfg(debug_assertions)]
+    #[cfg(feature = "probe")]
     let builder = builder
-        .invoke_handler(tauri::generate_handler![log_startup_status])
-        .on_page_load(|webview, payload| {
-            if payload.event() == PageLoadEvent::Finished {
-                let _ = webview.eval(STARTUP_CHECK_SCRIPT);
-            }
-        });
+        .register_uri_scheme_protocol("rbprobe", |_ctx, req| probe::handle_probe_protocol(req));
+
+    #[cfg(all(debug_assertions, feature = "probe"))]
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        log_startup_status,
+        probe::probe_host_info,
+        probe::probe_prepare_fixtures,
+        probe::probe_read_range,
+        probe::probe_read_throughput,
+        probe::probe_shared_buffer,
+        probe::probe_release_shared_buffer,
+        probe::probe_cleanup_fixtures,
+    ]);
+
+    #[cfg(all(debug_assertions, not(feature = "probe")))]
+    let builder = builder.invoke_handler(tauri::generate_handler![log_startup_status]);
+
+    #[cfg(all(not(debug_assertions), feature = "probe"))]
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        probe::probe_host_info,
+        probe::probe_prepare_fixtures,
+        probe::probe_read_range,
+        probe::probe_read_throughput,
+        probe::probe_shared_buffer,
+        probe::probe_release_shared_buffer,
+        probe::probe_cleanup_fixtures,
+    ]);
+
+    #[cfg(debug_assertions)]
+    let builder = builder.on_page_load(|webview, payload| {
+        if payload.event() == PageLoadEvent::Finished {
+            let _ = webview.eval(STARTUP_CHECK_SCRIPT);
+        }
+    });
 
     builder
         .run(tauri::generate_context!())

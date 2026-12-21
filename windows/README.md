@@ -55,3 +55,38 @@ cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
 ```
+
+## Capability probe (W0.2, debug-only)
+
+The Phase 0 capability probe lives in `windows/probe/` and is never included in shipping builds. It tests WebGL2,
+WebGPU, WASM threads, ONNX AI denoise, MediaPipe skin segmentation, WebCodecs, raw decode/export timings,
+`rbprobe://` `Range` vs IPC binary reads, local SSD throughput, and the WebView2 300 MB shared-buffer prototype.
+
+1. Run in **desktop Chrome**:
+
+   ```sh
+   cd web
+   npx vite --config ../windows/probe/vite.config.ts
+   ```
+
+   Open `http://localhost:5174/` in Chrome, run the checks, and copy the Markdown table into `windows/probe/RESULTS.md`.
+
+2. Run in **Tauri WebView2** (dev server):
+
+   ```sh
+   # Terminal 1
+   cd web && npx vite --config ../windows/probe/vite.config.ts
+
+   # Terminal 2
+   cd windows/src-tauri
+   cargo tauri dev --features probe --config ../probe/tauri.probe.conf.json
+   ```
+
+   Or build a standalone debug probe binary against `windows/probe/dist`:
+
+   ```sh
+   cd web && npx vite build --config ../windows/probe/vite.config.ts
+   cd ../windows/src-tauri
+   cargo build --features "custom-protocol,probe"
+   ```
+
