@@ -98,6 +98,64 @@ object VideoDevelopPolicy {
 }
 
 /**
+ * Gradual, fluid exposure helpers for video mode (pure JVM, unit-tested without Camera2):
+ * - Smooth continuous EV within ±[MAX_EV] (snapping tiny values near 0 cleanly to 0) instead of coarse 1/3-stop jumps,
+ *   so hardware AE steps as finely as the sensor allows (e.g. 1/6 EV on Pixel).
+ * - Within the lens's hardware AE compensation range (when AE is unlocked), [appliedBiasEv] cancels the full requested
+ *   EV in the shader so brightness transitions come solely from the camera's smooth hardware AE ramp with zero digital
+ *   jump or sub-step sawtooth. Beyond the hardware range (or while AE is locked), only the residual is applied digitally.
+ */
+object VideoExposure {
+    const val MAX_EV = 3f
+    private const val ZERO_SNAP_EV = 0.02f
+
+    /** Clamps [ev] into ±[maxEv] and snaps tiny values near 0 cleanly to 0f. */
+    fun clamp(ev: Float, maxEv: Float = MAX_EV): Float {
+        if (!ev.isFinite()) return 0f
+        val c = ev.coerceIn(-maxEv, maxEv)
+        return if (kotlin.math.abs(c) < ZERO_SNAP_EV) 0f else c
+    }
+
+    /**
+     * The EV already carried by hardware AE compensation so `exposureEv - appliedBiasEv` is the digital residual
+     * (0 inside hardware AE range while unlocked, continuous residual past the range or while AE is locked).
+     */
+    fun appliedBiasEv(
+        exposureEv: Float,
+        flatRaiseEv: Float,
+        hwMinEv: Float,
+        hwMaxEv: Float,
+        aeLocked: Boolean,
+        lockedBiasEv: Float,
+    ): Float {
+        if (aeLocked) return lockedBiasEv
+        if (hwMaxEv <= hwMinEv) return 0f
+        return (flatRaiseEv + exposureEv).coerceIn(hwMinEv, hwMaxEv) - flatRaiseEv
+    }
+
+    /**
+     * Compensation-free auto exposure lift for graded RAW video: removes the analysis frame's [captureEv] that
+     * `AutoTone.develop(captureEv = ...)` already subtracted, so `gradedRawTakeBaseEv - appliedBiasEv` cancels
+     * hardware AE compensation cleanly both in standby and during recording without double-applying exposure.
+     */
+    fun gradedRawTakeBaseEv(autoExposureEv: Float, captureEv: Float): Float = autoExposureEv + captureEv
+
+    /** Slider readout in video mode (matching RawBoy Video): "0.0 EV", "+0.5 EV", "-1.2 EV". */
+    fun formatEv(ev: Float): String {
+        val v = if (!ev.isFinite() || kotlin.math.abs(ev) < 0.05f) 0f else ev
+        return if (v == 0f) "0.0 EV" else String.format(java.util.Locale.US, "%+.1f EV", v)
+    }
+
+    /** Compact video EV label for chips/readout: "0", "+0.5", "−1.2". */
+    fun formatEvShort(ev: Float): String {
+        val v = if (!ev.isFinite() || kotlin.math.abs(ev) < 0.05f) 0f else ev
+        if (v == 0f) return "0"
+        val formatted = String.format(java.util.Locale.US, "%+.1f", v)
+        return formatted.replace('-', '−')
+    }
+}
+
+/**
  * Thermal, battery, and storage safety ladder evaluated while recording (pure JVM; matches `PowerManager.THERMAL_STATUS_*`
  * integer values). Never alters the recorded look mid-clip — sheds only preview/display heat before stopping cleanly.
  */

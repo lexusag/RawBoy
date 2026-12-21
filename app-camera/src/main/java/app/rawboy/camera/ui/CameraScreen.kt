@@ -54,6 +54,7 @@ import app.rawboy.camera.capture.ManualExposure
 import app.rawboy.camera.capture.ManualControl
 import app.rawboy.camera.capture.SnapFocus
 import app.rawboy.camera.capture.StreetExposure
+import app.rawboy.camera.capture.VideoExposure
 import app.rawboy.camera.capture.StreetShutter
 import app.rawboy.export.DateStampFormat
 import app.rawboy.export.DateStampStyle
@@ -350,6 +351,8 @@ fun CameraScreen(
     // LONG mode's presets and lengths, and the FX panel (light leak, frames): over the bottom of the picture too.
     var longPanelOpen by remember { mutableStateOf(false) }
     var fxOpen by remember { mutableStateOf(false) }
+    // Video mode's quick Exposure slider tray (standby portrait; while recording, the inline bar takes over).
+    var videoEvOpen by remember { mutableStateOf(false) }
     var stockHudSerial by remember { mutableIntStateOf(0) }
     /** The Exposure swipe's ruler while a finger drags it up or down (and a second after), and the job that hides it. */
     var ruler by remember { mutableStateOf<SwipeValue?>(null) }
@@ -364,17 +367,23 @@ fun CameraScreen(
         }
     }
     LaunchedEffect(easy, street, recordingMs != null) {
-        if (easy || street || recordingMs != null) stockTrayOpen = false
+        if (easy || street || recordingMs != null) {
+            stockTrayOpen = false
+            videoEvOpen = false
+        }
         if (easy || street) manualOpen = false
         if (easy || street) fxOpen = false
     }
     LaunchedEffect(longMode) { if (!longMode) longPanelOpen = false }
-    LaunchedEffect(videoMode) { if (videoMode) fxOpen = false }
+    LaunchedEffect(videoMode) {
+        if (videoMode) fxOpen = false else videoEvOpen = false
+    }
     // One panel over the picture at a time.
-    LaunchedEffect(stockTrayOpen) { if (stockTrayOpen) { manualOpen = false; longPanelOpen = false; fxOpen = false } }
-    LaunchedEffect(manualOpen) { if (manualOpen) { stockTrayOpen = false; longPanelOpen = false; fxOpen = false } }
-    LaunchedEffect(longPanelOpen) { if (longPanelOpen) { stockTrayOpen = false; manualOpen = false; fxOpen = false } }
-    LaunchedEffect(fxOpen) { if (fxOpen) { stockTrayOpen = false; manualOpen = false; longPanelOpen = false } }
+    LaunchedEffect(stockTrayOpen) { if (stockTrayOpen) { manualOpen = false; longPanelOpen = false; fxOpen = false; videoEvOpen = false } }
+    LaunchedEffect(manualOpen) { if (manualOpen) { stockTrayOpen = false; longPanelOpen = false; fxOpen = false; videoEvOpen = false } }
+    LaunchedEffect(longPanelOpen) { if (longPanelOpen) { stockTrayOpen = false; manualOpen = false; fxOpen = false; videoEvOpen = false } }
+    LaunchedEffect(fxOpen) { if (fxOpen) { stockTrayOpen = false; manualOpen = false; longPanelOpen = false; videoEvOpen = false } }
+    LaunchedEffect(videoEvOpen) { if (videoEvOpen) { stockTrayOpen = false; manualOpen = false; longPanelOpen = false; fxOpen = false } }
     // Landscape: what the tall slider changes (E, W/F); Exposure first.
     var adjust by rememberSaveable { mutableStateOf(Adjust.EXPOSURE) }
     // Turned sideways the UI turns with the window, the viewfinder picture stays put on the glass.
@@ -586,8 +595,8 @@ fun CameraScreen(
         // B&W mode lists only the mono stocks (Film on or not) and has Filter where Warmth is. Film mode lists the film stocks.
         val looks = settings.activeLooks
         val canSwipeStock = !easy && !street && recordingMs == null && looks.size > 1
-        // Up or down on the picture steps Exposure in thirds, with a ruler at the right edge (as iOS).
-        val canSwipeExposure = !easy && !street && recordingMs == null && status == CameraStatus.READY
+        // Up or down on the picture steps Exposure (continuous in video mode, also while recording), with a ruler at the right edge.
+        val canSwipeExposure = !easy && !street && (recordingMs == null || videoMode) && status == CameraStatus.READY
         val view = LocalView.current
         val swipeTick = { tick: ViewfinderSwipe.Tick ->
             when (tick) {
@@ -733,7 +742,7 @@ fun CameraScreen(
                                         if (pinched) vm.setZoom(vm.displayZoom.value, commitLensSwitch = true)
                                     }
                                 }
-                                .pointerInput(simpleTouch, tapToShoot, canSwipeStock, canSwipeExposure, turns, stockTrayOpen, manualOpen) {
+                                .pointerInput(simpleTouch, tapToShoot, canSwipeStock, canSwipeExposure, turns, stockTrayOpen, manualOpen, videoMode, recordingMs != null) {
                                     val touchSlop = viewConfiguration.touchSlop
                                     val swipeThreshold = STOCK_SWIPE_THRESHOLD.toPx()
                                     val lockDistance = ViewfinderSwipe.LOCK_DISTANCE_DP.dp.toPx()
@@ -747,17 +756,17 @@ fun CameraScreen(
                                         var multiTouch = false
                                         var compared = false
                                         var axis: ViewfinderSwipe.Axis? = null
-                                        // A vertical drag moving Exposure: the thirds it began at and stands on, and
-                                        // the screen travel when the direction locked.
+                                        // A vertical drag moving Exposure: thirds in photo mode, continuous in video mode.
                                         var evDrag = false
                                         var evStart = 0
+                                        var evStartPos = 0f
                                         var evIndex = 0
                                         // With ISO and shutter set by hand the drag steps the shutter instead (stops of
                                         // ManualExposure.SHUTTER_STOPS_NS, up = longer), as on the iPhone.
                                         var shutterDrag = false
                                         var dragRange = evRange
                                         var travelAtLock = 0f
-                                        val holdJob = if (!simpleTouch && !stockTrayOpen) {
+                                        val holdJob = if (!simpleTouch && !stockTrayOpen && recordingMs == null) {
                                             scope.launch {
                                                 delay(COMPARE_DELAY_MS)
                                                 compared = true
@@ -792,11 +801,14 @@ fun CameraScreen(
                                                 if (multiTouch && evDrag) {
                                                     // A second finger makes it a pinch: put back what the drag changed.
                                                     evDrag = false
-                                                    if (evIndex != evStart) {
-                                                        if (shutterDrag) vm.setManualShutter(ManualExposure.SHUTTER_STOPS_NS[evStart])
-                                                        else vm.setExposure(evStart / EXPOSURE_THIRDS)
+                                                    if (shutterDrag) {
+                                                        if (evIndex != evStart) vm.setManualShutter(ManualExposure.SHUTTER_STOPS_NS[evStart])
+                                                    } else if (videoMode) {
+                                                        vm.setExposure(evStartPos / EXPOSURE_THIRDS)
+                                                    } else if (evIndex != evStart) {
+                                                        vm.setExposure(evStart / EXPOSURE_THIRDS)
                                                     }
-                                                    ruler = ruler?.copy(index = evStart, position = null)
+                                                    ruler = ruler?.copy(index = evStart, position = if (videoMode && !shutterDrag) evStartPos else null)
                                                 }
                                                 val (sx, sy) = ViewfinderSwipe.screenTranslation(lastPos.x - start.x, lastPos.y - start.y, turns)
                                                 if (axis == null && !multiTouch && !compared) {
@@ -808,33 +820,43 @@ fun CameraScreen(
                                                         if (held != null) {
                                                             dragRange = ManualExposure.shutterIndices(held.exposureRangeNs.first, held.exposureRangeNs.last)
                                                             evStart = ManualExposure.nearestShutterStop(held.exposureNs).coerceIn(dragRange)
+                                                            evStartPos = evStart.toFloat()
                                                         } else {
                                                             dragRange = evRange
-                                                            evStart = kotlin.math.round(vm.settings.value.exposureEv * EXPOSURE_THIRDS).toInt()
-                                                                .coerceIn(evRange)
+                                                            evStartPos = ViewfinderSwipe.clamp(vm.settings.value.exposureEv * EXPOSURE_THIRDS, evRange)
+                                                            evStart = ViewfinderSwipe.snap(evStartPos, evRange)
                                                         }
                                                         evIndex = evStart
                                                         travelAtLock = sy
                                                         rulerJob?.cancel()
-                                                        ruler = SwipeValue(evStart, dragRange, shutter = shutterDrag)
+                                                        ruler = SwipeValue(
+                                                            index = evStart,
+                                                            range = dragRange,
+                                                            position = if (videoMode && !shutterDrag) evStartPos else null,
+                                                            shutter = shutterDrag,
+                                                            video = videoMode,
+                                                        )
                                                         rulerShown = true
                                                     }
                                                 }
                                                 if (evDrag) {
                                                     // The ticks move with the finger, so a pixel of travel is a pixel of the ruler.
-                                                    val position = ViewfinderSwipe.position(evStart.toFloat(), sy - travelAtLock, stepPx, dragRange)
+                                                    val position = ViewfinderSwipe.position(evStartPos, sy - travelAtLock, stepPx, dragRange)
                                                     val index = ViewfinderSwipe.snap(position, dragRange)
+                                                    if (videoMode && !shutterDrag) {
+                                                        vm.setExposure(position / EXPOSURE_THIRDS)
+                                                    }
                                                     if (index != evIndex) {
                                                         if (shutterDrag) {
                                                             vm.setManualShutter(ManualExposure.SHUTTER_STOPS_NS[index])
-                                                        } else {
+                                                        } else if (!videoMode) {
                                                             vm.setExposure(index / EXPOSURE_THIRDS)
                                                         }
                                                         val detent = if (shutterDrag) null else 0
                                                         swipeTick(ViewfinderSwipe.tick(evIndex, index, detent))
                                                         evIndex = index
                                                     }
-                                                    ruler = SwipeValue(evIndex, dragRange, position, shutterDrag)
+                                                    ruler = SwipeValue(evIndex, dragRange, position, shutterDrag, video = videoMode)
                                                 }
                                                 if (event.changes.none { it.pressed }) break
                                             }
@@ -842,8 +864,10 @@ fun CameraScreen(
                                             holdJob?.cancel()
                                             if (vm.compare.value) vm.setCompare(false)
                                             if (evDrag || (axis == ViewfinderSwipe.Axis.VERTICAL && rulerShown)) {
-                                                // The ticks settle on the value the finger left; the ruler stays a second.
-                                                ruler = ruler?.copy(position = null)
+                                                // In video mode keep the continuous EV position; photo mode settles onto the snapped third.
+                                                if (!videoMode || shutterDrag) {
+                                                    ruler = ruler?.copy(position = null)
+                                                }
                                                 rulerJob?.cancel()
                                                 rulerJob = scope.launch {
                                                     delay(RULER_LINGER_MS)
@@ -861,6 +885,7 @@ fun CameraScreen(
                                             } else {
                                                 // Closes the manual controls too, and focuses there all the same.
                                                 manualOpen = false
+                                                videoEvOpen = false
                                                 vm.tapFocus(start.x / size.width, start.y / size.height)
                                             }
                                         } else if (canSwipeStock) {
@@ -942,8 +967,8 @@ fun CameraScreen(
                         CameraStatus.FAILED -> Text(tr("Camera unavailable"), color = MaterialTheme.colorScheme.error)
                         CameraStatus.READY -> Unit // live passthrough draws on frame 0 before params arrives
                     }
-                    // Landscape has them beside the S/B/W buttons, under the thumb. Hidden while the stock tray is open.
-                    if ((showZoomPills || showLensPills) && !landscape && !stockTrayOpen && !manualOpen && !longPanelOpen && !fxOpen) {
+                    // Landscape has them beside the S/B/W buttons, under the thumb. Hidden while a bottom tray is open.
+                    if ((showZoomPills || showLensPills) && !landscape && !stockTrayOpen && !manualOpen && !longPanelOpen && !fxOpen && !videoEvOpen) {
                         if (showZoomPills) {
                             ZoomSelector(
                                 presets = zoomPresets,
@@ -979,8 +1004,8 @@ fun CameraScreen(
                         )
                     }
                     // A narrow column in the bottom right corner, beside the lens selector; double exposure's chip mirrors it on the right.
-                    val zoomControlShown = shown.zoomMode == ZoomMode.ZOOM && shown.showZoomControl && !stockTrayOpen && !manualOpen
-                    val portraitDoubleChip = doubleChipShown && !landscape && !stockTrayOpen && !manualOpen && !longPanelOpen && !fxOpen
+                    val zoomControlShown = shown.zoomMode == ZoomMode.ZOOM && shown.showZoomControl && !stockTrayOpen && !manualOpen && !videoEvOpen
+                    val portraitDoubleChip = doubleChipShown && !landscape && !stockTrayOpen && !manualOpen && !longPanelOpen && !fxOpen && !videoEvOpen
                     if (zoomControlShown || portraitDoubleChip) {
                         Column(
                             modifier = Modifier
@@ -1009,7 +1034,7 @@ fun CameraScreen(
                         }
                     }
                     // Above the lens selector, out of the way of the focus ring and the top badges.
-                    if (!stockTrayOpen && !manualOpen) {
+                    if (!stockTrayOpen && !manualOpen && !videoEvOpen) {
                         qrCode?.let { code ->
                             QrChip(
                                 code,
@@ -1038,6 +1063,7 @@ fun CameraScreen(
                             onOpen = { manualOpen = !manualOpen },
                             onAuto = vm::allToAuto,
                             modifier = Modifier.align(Alignment.TopCenter).padding(top = 4.dp),
+                            videoMode = videoMode,
                         )
                     }
                     // Top right; the AF lock chip is at the top left.
@@ -1188,6 +1214,21 @@ fun CameraScreen(
                         modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
                     ) {
                         ManualPanel(vm, manualSelected, onSelect = { manualSelected = it })
+                    }
+                    // Video mode's quick Exposure slider tray (standby; while recording, the inline bar under the picture takes over).
+                    AnimatedVisibility(
+                        visible = videoEvOpen && videoMode && !easy && !street && recordingMs == null,
+                        enter = slideInVertically(tween(180)) { it } + fadeIn(tween(140)),
+                        exit = slideOutVertically(tween(160)) { it } + fadeOut(tween(120)),
+                        modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
+                    ) {
+                        VideoExposureTray(
+                            exposureEv = settings.exposureEv,
+                            aeLocked = aeLocked,
+                            manualActive = manualExposure != null && canSetExposure,
+                            onChange = vm::setExposure,
+                            onToggleAeLock = { vm.setExposureLock(!aeLocked) },
+                        )
                     }
                     if (compare) {
                         Text(
@@ -1365,12 +1406,28 @@ fun CameraScreen(
                             }
                         },
                         vm = vm,
+                        videoMode = videoMode,
                     )
                 } else {
                     // A clean screen (design page 01): the stock's name under the picture (a tap opens the stock tray
                     // with Film, B&W and Warmth or the filter), the manual controls' button at its right.
                     val doubleHeldPill = doubleMode && doubleFirstHeld
-                    if (longMode || doubleHeldPill) {
+                    val manualExposureOn = manualExposure != null && canSetExposure
+                    if (videoMode && recordingMs != null && !manualExposureOn) {
+                        // While recording video, the stock can't change: put a gradual Exposure slider right above the
+                        // record button so exposure is reachable with zero taps.
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            VideoExposureBar(
+                                exposureEv = settings.exposureEv,
+                                onChange = vm::setExposure,
+                                modifier = Modifier.weight(1f),
+                            )
+                            ManualButton(open = manualOpen, held = readoutState.held) { manualOpen = !manualOpen }
+                        }
+                    } else if (longMode || doubleHeldPill) {
                         // LONG mode (as the iPhone): the preset and length beside the stock's name; double exposure:
                         // once the first shot is held, its blend · 1/2 capsule and discard button.
                         Row(
@@ -1463,10 +1520,20 @@ fun CameraScreen(
                                 Spacer(Modifier.weight(1f))
                             }
                             shutterButton()
-                            // FX mirrors B&W on the other side.
+                            // FX mirrors B&W on the other side in photo mode; in video mode, EV sits there for one-tap Exposure.
                             Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
                                 Spacer(Modifier.weight(1f))
-                                if (!easy && !street && !videoMode && recordingMs == null) fxButton()
+                                if (!easy && !street && !videoMode && recordingMs == null) {
+                                    fxButton()
+                                } else if (!easy && !street && videoMode && recordingMs == null) {
+                                    VideoEvButton(
+                                        exposureEv = settings.exposureEv,
+                                        open = videoEvOpen,
+                                        disabled = manualExposure != null && canSetExposure,
+                                        onToggle = { videoEvOpen = !videoEvOpen },
+                                        onReset = { vm.setExposure(0f) },
+                                    )
+                                }
                                 Spacer(Modifier.weight(1f))
                                 switchButton()
                             }
@@ -4764,6 +4831,7 @@ private fun LandscapeControls(
     lensColumn: (@Composable () -> Unit)?,
     lookRow: @Composable () -> Unit,
     vm: CameraViewModel,
+    videoMode: Boolean = false,
 ) {
     val mono = settings.monoMode
     // Packed against the shutter column: everything right-aligned, the chips right beside the slider.
@@ -4799,7 +4867,8 @@ private fun LandscapeControls(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                AdjustChip("E", tr("Exposure"), formatExposure(settings.exposureEv), adjust == Adjust.EXPOSURE,
+                val evChipText = if (videoMode) VideoExposure.formatEvShort(settings.exposureEv) else formatExposure(settings.exposureEv)
+                AdjustChip("E", tr("Exposure"), evChipText, adjust == Adjust.EXPOSURE,
                     onSelect = { onAdjust(Adjust.EXPOSURE) }, onReset = { vm.setExposure(0f) })
                 if (mono) {
                     AdjustChip("F", tr("Filter"), tr(settings.filter.label), adjust == Adjust.WARMTH,
@@ -4814,9 +4883,19 @@ private fun LandscapeControls(
             when {
                 adjust == Adjust.WARMTH && mono -> FilterColumn(settings.filter, vm::setFilter)
                 else -> {
+                    val continuous = adjust == Adjust.EXPOSURE && videoMode
                     val (value, range, default, set) = when (adjust) {
-                        Adjust.EXPOSURE -> SliderSpec(settings.exposureEv * EXPOSURE_THIRDS, EXPOSURE_SLIDER_RANGE, 0f) {
-                            vm.setExposure(it / EXPOSURE_THIRDS)
+                        Adjust.EXPOSURE -> if (videoMode) {
+                            SliderSpec(
+                                settings.exposureEv,
+                                -CameraSettings.EXPOSURE_RANGE_EV..CameraSettings.EXPOSURE_RANGE_EV,
+                                0f,
+                                vm::setExposure,
+                            )
+                        } else {
+                            SliderSpec(settings.exposureEv * EXPOSURE_THIRDS, EXPOSURE_SLIDER_RANGE, 0f) {
+                                vm.setExposure(it / EXPOSURE_THIRDS)
+                            }
                         }
                         Adjust.WARMTH -> SliderSpec(settings.warmth, -100f..100f, 0f, vm::setWarmth)
                     }
@@ -4831,9 +4910,140 @@ private fun LandscapeControls(
                             .fillMaxHeight(),
                         color = primary,
                         trackColor = track,
+                        continuous = continuous,
                     )
                 }
             }
+        }
+    }
+}
+
+/** Smooth horizontal Exposure slider shown right above the record button while filming in portrait video mode. */
+@Composable
+private fun VideoExposureBar(
+    exposureEv: Float,
+    onChange: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    CompactSlider(
+        label = "EV",
+        value = exposureEv,
+        range = -CameraSettings.EXPOSURE_RANGE_EV..CameraSettings.EXPOSURE_RANGE_EV,
+        default = 0f,
+        modifier = modifier,
+        rowHeight = 40.dp,
+        labelWidth = 26.dp,
+        valueWidth = 60.dp,
+        format = VideoExposure::formatEv,
+        onChange = onChange,
+    )
+}
+
+/** Bottom-docked smooth Exposure slider + AE lock over the viewfinder in standby portrait video mode. */
+@Composable
+private fun VideoExposureTray(
+    exposureEv: Float,
+    aeLocked: Boolean,
+    manualActive: Boolean,
+    onChange: (Float) -> Unit,
+    onToggleAeLock: () -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.65f), Color.Black.copy(alpha = 0.8f))))
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(Modifier.weight(1f).alpha(if (manualActive) 0.35f else 1f)) {
+            CompactSlider(
+                label = tr("Exposure"),
+                value = exposureEv,
+                range = -CameraSettings.EXPOSURE_RANGE_EV..CameraSettings.EXPOSURE_RANGE_EV,
+                default = 0f,
+                rowHeight = 42.dp,
+                labelWidth = 68.dp,
+                valueWidth = 62.dp,
+                format = VideoExposure::formatEv,
+                onChange = { if (!manualActive) onChange(it) },
+            )
+        }
+        val lockDesc = if (aeLocked) tr("Unlock exposure") else tr("Lock exposure")
+        Box(
+            Modifier
+                .size(40.dp)
+                .alpha(if (manualActive) 0.35f else 1f)
+                .clip(CircleShape)
+                .background(if (aeLocked) HELD_YELLOW else Color.White.copy(alpha = 0.14f))
+                .clickable(enabled = !manualActive, role = Role.Button, onClickLabel = lockDesc, onClick = onToggleAeLock)
+                .semantics { contentDescription = lockDesc; selected = aeLocked },
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                "AE",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = if (aeLocked) Color.Black else Color.White,
+            )
+        }
+    }
+}
+
+/** Quick Exposure button beside the record button in portrait video standby; tap opens slider, double-tap resets to 0. */
+@Composable
+private fun VideoEvButton(
+    exposureEv: Float,
+    open: Boolean,
+    disabled: Boolean,
+    onToggle: () -> Unit,
+    onReset: () -> Unit,
+) {
+    val active = kotlin.math.abs(exposureEv) >= 0.05f
+    val label = if (active) VideoExposure.formatEvShort(exposureEv) else "EV"
+    val desc = tr("Exposure")
+    Box(
+        Modifier
+            .size(48.dp)
+            .alpha(if (disabled) 0.35f else 1f)
+            .pointerInput(disabled) {
+                if (disabled) return@pointerInput
+                detectTapGestures(
+                    onTap = { onToggle() },
+                    onDoubleTap = { onReset() },
+                )
+            }
+            .clearAndSetSemantics {
+                contentDescription = desc
+                stateDescription = VideoExposure.formatEv(exposureEv)
+                role = Role.Button
+                selected = open || active
+                onClick(label = desc) {
+                    if (!disabled) onToggle()
+                    true
+                }
+                customActions = listOf(CustomAccessibilityAction(tr("Reset")) { if (!disabled) onReset(); true })
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier
+                .height(32.dp)
+                .widthIn(min = 38.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(if (open) Color.White else Color(0xFF2A2A2A))
+                .padding(horizontal = 7.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                label,
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"),
+                color = when {
+                    open -> Color.Black
+                    active -> HELD_YELLOW
+                    else -> Color.White
+                },
+                maxLines = 1,
+            )
         }
     }
 }

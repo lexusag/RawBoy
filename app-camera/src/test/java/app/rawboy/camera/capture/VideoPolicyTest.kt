@@ -159,4 +159,81 @@ class VideoPolicyTest {
         )
         assertEquals("Storage full: recording stopped", lowStorage.stopReason)
     }
+
+    @Test
+    fun videoExposureClampsAndCancelsHardwareBiasWithoutDigitalJump() {
+        assertEquals(0f, VideoExposure.clamp(0.01f), 0f)
+        assertEquals(0f, VideoExposure.clamp(-0.015f), 0f)
+        assertEquals(0f, VideoExposure.clamp(Float.NaN), 0f)
+        assertEquals(0.42f, VideoExposure.clamp(0.42f), 1e-6f)
+        assertEquals(3f, VideoExposure.clamp(5f), 0f)
+        assertEquals(-3f, VideoExposure.clamp(-4f), 0f)
+
+        // Within hardware AE range (-2..+2 EV), appliedBias == exposureEv so digital residual (exposureEv - appliedBias) is 0.
+        val inside = VideoExposure.appliedBiasEv(
+            exposureEv = 0.73f,
+            flatRaiseEv = 0f,
+            hwMinEv = -2f,
+            hwMaxEv = 2f,
+            aeLocked = false,
+            lockedBiasEv = 0f,
+        )
+        assertEquals(0.73f, inside, 1e-6f)
+        assertEquals(0f, 0.73f - inside, 1e-6f)
+
+        // Past hardware AE range (+2.6 EV on a ±2 EV lens), only +0.6 EV stays digital.
+        val pastMax = VideoExposure.appliedBiasEv(
+            exposureEv = 2.6f,
+            flatRaiseEv = 0f,
+            hwMinEv = -2f,
+            hwMaxEv = 2f,
+            aeLocked = false,
+            lockedBiasEv = 0f,
+        )
+        assertEquals(2.0f, pastMax, 1e-6f)
+        assertEquals(0.6f, 2.6f - pastMax, 1e-6f)
+
+        // 8-bit Flat video (+1.0 EV raise) uses remaining hardware headroom (+1.0 EV) before spilling to digital.
+        val flatPastMax = VideoExposure.appliedBiasEv(
+            exposureEv = 1.5f,
+            flatRaiseEv = 1.0f,
+            hwMinEv = -2f,
+            hwMaxEv = 2f,
+            aeLocked = false,
+            lockedBiasEv = 0f,
+        )
+        assertEquals(1.0f, flatPastMax, 1e-6f)
+        assertEquals(0.5f, 1.5f - flatPastMax, 1e-6f)
+
+        // While AE is locked, appliedBias stays at lockedBiasEv so dragging smoothly adjusts exposure digitally.
+        val locked = VideoExposure.appliedBiasEv(
+            exposureEv = 1.2f,
+            flatRaiseEv = 0f,
+            hwMinEv = -2f,
+            hwMaxEv = 2f,
+            aeLocked = true,
+            lockedBiasEv = 0.5f,
+        )
+        assertEquals(0.5f, locked, 1e-6f)
+
+        // Graded RAW video: compensation-free base EV avoids double-applying hardware AE + digital EV mid-take.
+        val autoLift = 0.8f
+        val startCaptureEv = 0.5f
+        val autoExposureAtStart = autoLift - startCaptureEv
+        val takeBase = VideoExposure.gradedRawTakeBaseEv(autoExposureAtStart, startCaptureEv)
+        assertEquals(autoLift, takeBase, 1e-6f)
+        // Moving exposureEv to +1.4 EV mid-take (within ±2 EV hw range) keeps shader exposure equal to autoLift.
+        val midTakeExposureEv = 1.4f
+        val midTakeApplied = VideoExposure.appliedBiasEv(midTakeExposureEv, 0f, -2f, 2f, false, 0f)
+        assertEquals(autoLift, (takeBase - midTakeApplied) + midTakeExposureEv, 1e-6f)
+
+        // Formatting
+        assertEquals("0.0 EV", VideoExposure.formatEv(0f))
+        assertEquals("0.0 EV", VideoExposure.formatEv(-0.02f))
+        assertEquals("+0.5 EV", VideoExposure.formatEv(0.5f))
+        assertEquals("-1.2 EV", VideoExposure.formatEv(-1.24f))
+        assertEquals("0", VideoExposure.formatEvShort(0.02f))
+        assertEquals("+0.5", VideoExposure.formatEvShort(0.5f))
+        assertEquals("−1.2", VideoExposure.formatEvShort(-1.24f))
+    }
 }

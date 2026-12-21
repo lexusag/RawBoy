@@ -33,11 +33,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.rawboy.camera.capture.InfoReadout
 import app.rawboy.camera.capture.ManualExposure
+import app.rawboy.camera.capture.VideoExposure
 import kotlin.math.abs
 
 /**
- * Where the viewfinder's vertical swipe stands: Exposure in thirds (or, with [shutter], a stop of
- * `ManualExposure.SHUTTER_STOPS_NS`), and the ticks' position while a finger holds them.
+ * Where the viewfinder's vertical swipe stands: Exposure in thirds (or continuous EV in [video] mode; or, with
+ * [shutter], a stop of `ManualExposure.SHUTTER_STOPS_NS`), and the ticks' position while a finger holds them.
  */
 data class SwipeValue(
     val index: Int,
@@ -46,10 +47,18 @@ data class SwipeValue(
     val position: Float? = null,
     /** The shutter, set by hand, instead of Exposure. */
     val shutter: Boolean = false,
+    /** Video mode: continuous EV readout in tenths (e.g. "+0.4 EV"). */
+    val video: Boolean = false,
 )
 
 private fun SwipeValue.label(i: Int): String =
     if (shutter) InfoReadout.shutterText(ManualExposure.SHUTTER_STOPS_NS[i]) else formatExposure(i / 3f)
+
+private fun SwipeValue.bubbleText(): String = when {
+    shutter -> label(index)
+    video -> VideoExposure.formatEv((position ?: index.toFloat()) / 3f)
+    else -> label(index) + " EV"
+}
 
 /**
  * The swipe's ruler at the viewfinder's right edge (port of iOS `SwipeRuler`): a yellow mark and its value stay at the
@@ -108,7 +117,7 @@ fun SwipeRuler(value: SwipeValue, modifier: Modifier = Modifier) {
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
-                if (value.shutter) value.label(value.index) else value.label(value.index) + " EV",
+                value.bubbleText(),
                 style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
                 fontWeight = FontWeight.SemiBold,
                 color = Color.Black,
