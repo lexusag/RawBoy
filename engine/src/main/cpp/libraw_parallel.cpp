@@ -38,10 +38,7 @@ private:
 };
 
 int taskThreads(int tasks) {
-#ifdef __EMSCRIPTEN__
-    if (!emscripten_has_threading_support()) return 1;
-#endif
-    return std::max(1, std::min({8, tasks, static_cast<int>(std::thread::hardware_concurrency())}));
+    return rawboy::workerThreads(tasks);
 }
 
 /**

@@ -13,7 +13,13 @@ ADOBE_URL="https://download.adobe.com/pub/adobe/dng/$ZIP"
 
 cd "$(dirname "$0")/../../third_party"
 
-sum() { shasum -a 256 "$ZIP" | cut -d' ' -f1; }
+sum() {
+    if command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 "$ZIP" | cut -d' ' -f1
+    else
+        sha256sum "$ZIP" | cut -d' ' -f1
+    fi
+}
 
 matches() {
     [ -f "$ZIP" ] || return 1

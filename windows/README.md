@@ -93,3 +93,34 @@ so Vite's `copyModels()` populates `web/public/models/` and `web/public/mediapip
    cargo build --features "custom-protocol,probe"
    ```
 
+## Native engine DLLs (WN.1)
+
+`windows/native/CMakeLists.txt` builds the shared C++ engine as two DLLs using `clang-cl` (`-O3`, x64 baseline
+SSE4.2 with AVX2 runtime-dispatched only inside Highway, uncapped logical core threads via `RAWBOY_MAX_THREADS=0`,
+exporting only `rb_*`):
+
+- `rawboy_native.dll` — LibRaw 0.21.3 (unmodified), display sources, lens opcodes, noise, blemish/heal, and (when
+  `third_party/dng_sdk` is present) Adobe DNG SDK (`qWinOS=1`) + libjxl + Packer.
+- `rawboy_jpeg.dll` — jpegli (separate DLL because libjxl and jpegli bundle different Highway versions) + band ops.
+
+Build from a Visual Studio Developer Prompt (`vcvarsall.bat amd64` for x64, `vcvarsall.bat amd64_arm64` for ARM64)
+with LLVM (`clang-cl`) and Ninja on `PATH`:
+
+```sh
+# Optional: fetch Adobe DNG SDK 1.7.1
+bash tools/ci/fetch-dng-sdk.sh
+
+# x64
+cmake -S windows/native -B windows/native/build/x64 -G Ninja \
+  -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl -DCMAKE_BUILD_TYPE=Release
+cmake --build windows/native/build/x64
+
+# Verify exports and bit-identical fixture hashes
+python windows/native/check_exports.py windows/native/build/x64/rawboy_native.dll windows/native/build/x64/rawboy_jpeg.dll
+python windows/native/harness/check_hashes.py windows/native/build/x64/rawboy_harness.exe
+
+# Run on real sample raws (prints per-file SHA-256 and decode ms)
+windows/native/build/x64/rawboy_harness.exe /path/to/.raw
+```
+
+

@@ -11,7 +11,17 @@
 extern "C" {
 #endif
 
+#if defined(_WIN32)
+#if defined(RAWBOY_JPEG_EXPORTS)
+#define RB_JPEG_DECODE_API __declspec(dllexport)
+#elif defined(RAWBOY_JPEG_STATIC)
+#define RB_JPEG_DECODE_API
+#else
+#define RB_JPEG_DECODE_API __declspec(dllimport)
+#endif
+#else
 #define RB_JPEG_DECODE_API __attribute__((visibility("default")))
+#endif
 
 typedef struct RBJpegSink {
     void* context;

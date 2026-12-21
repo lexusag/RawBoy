@@ -14,7 +14,17 @@
 extern "C" {
 #endif
 
+#if defined(_WIN32)
+#if defined(RAWBOY_NATIVE_EXPORTS)
+#define RB_API __declspec(dllexport)
+#elif defined(RAWBOY_NATIVE_STATIC)
+#define RB_API
+#else
+#define RB_API __declspec(dllimport)
+#endif
+#else
 #define RB_API __attribute__((visibility("default")))
+#endif
 
 typedef struct RBImage RBImage;
 

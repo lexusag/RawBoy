@@ -106,14 +106,30 @@ struct DecodedImage {
     } depth;
 };
 
-/** Runs fn(rowBegin, rowEnd) on up to 8 threads (the calling thread takes a slice too). */
+/**
+ * Worker thread count for parallel loops. Defaults to a cap of 8 (matching the web's fixed pthread pool and mobile
+ * builds); define RAWBOY_MAX_THREADS=0 to use all logical cores (Windows native build).
+ */
+inline int workerThreads(int maxTasks) {
+#ifdef __EMSCRIPTEN__
+    if (!emscripten_has_threading_support()) return 1;
+#endif
+    const int hw = std::max(1, static_cast<int>(std::thread::hardware_concurrency()));
+#if !defined(RAWBOY_MAX_THREADS)
+    const int cap = std::min(8, hw);
+#elif RAWBOY_MAX_THREADS > 0
+    const int cap = std::min(RAWBOY_MAX_THREADS, hw);
+#else
+    const int cap = hw;
+#endif
+    return maxTasks > 0 ? std::max(1, std::min(cap, maxTasks)) : cap;
+}
+
+/** Runs fn(rowBegin, rowEnd) across worker threads (the calling thread takes a slice too). */
 template <typename Fn>
 void parallelRows(int rows, Fn&& fn) {
     if (rows <= 0) return;
-    int threads = std::max(1, std::min(8, static_cast<int>(std::thread::hardware_concurrency())));
-#ifdef __EMSCRIPTEN__
-    if (!emscripten_has_threading_support()) threads = 1;
-#endif
+    const int threads = workerThreads(rows);
     const int step = (rows + threads - 1) / threads;
     std::vector<std::thread> pool;
     pool.reserve(static_cast<size_t>(threads - 1));

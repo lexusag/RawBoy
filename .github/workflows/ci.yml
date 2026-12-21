@@ -44,6 +44,7 @@ jobs:
       native: ${{ steps.filter.outputs.native }}
       wasm: ${{ steps.filter.outputs.wasm }}
       windows: ${{ steps.filter.outputs.windows }}
+      windows_native: ${{ steps.filter.outputs.windows_native }}
       workflows: ${{ steps.filter.outputs.workflows }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -144,6 +145,17 @@ jobs:
               - 'shaders/**'
               - 'luts/**'
               - 'licenses/**'
+              - '.github/workflows/ci.yml'
+            # RawBoy Desktop (Windows) native engine DLLs (rawboy_native.dll, rawboy_jpeg.dll) and harness.
+            windows_native:
+              - 'windows/native/**'
+              - 'engine/src/main/cpp/**'
+              - 'ios/native/rawboy_native.h'
+              - 'ios/native/rawboy_native.cpp'
+              - 'ios/native/rawboy_jpeg.h'
+              - 'ios/native/rawboy_jpeg.cpp'
+              - 'ios/native/rawboy_pack.cpp'
+              - 'tools/ci/fetch-dng-sdk.sh'
               - '.github/workflows/ci.yml'
             # The workflows themselves and the scripts they run.
             workflows:
@@ -631,6 +643,61 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # RawBoy Desktop (Windows) native engine DLLs (WN.1): builds rawboy_native.dll + rawboy_jpeg.dll for x64 (SSE4.2)
+  # and ARM64 with clang-cl + Adobe DNG SDK (qWinOS=1), verifies rb_*-only exports, and compares linear Rec.2020
+  # SHA-256 hashes against Linux's pinned expected_hashes.txt.
+  windows-native:
+    name: Desktop (Windows) native DLLs
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.windows_native == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: third_party/dng_sdk_1_7_1.zip
+          key: dng_sdk_1_7_1.zip
+
+      - name: Download Adobe DNG SDK
+        shell: bash
+        env:
+          DNG_SDK_URL: ${{ vars.DNG_SDK_URL }}
+        run: bash tools/ci/fetch-dng-sdk.sh
+
+      - name: Build x64 DLLs & harness (clang-cl), check exports and bit-identical hashes
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do set "VSINSTALL=%%i"
+          call "%VSINSTALL%\VC\Auxiliary\Build\vcvarsall.bat" amd64 || exit /b 1
+          set "PATH=C:\Program Files\LLVM\bin;%PATH%"
+          cmake -S windows/native -B windows/native/build/x64 -G Ninja -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl -DCMAKE_BUILD_TYPE=Release || exit /b 1
+          cmake --build windows/native/build/x64 || exit /b 1
+          python windows/native/check_exports.py windows/native/build/x64/rawboy_native.dll windows/native/build/x64/rawboy_jpeg.dll || exit /b 1
+          python windows/native/harness/check_hashes.py windows/native/build/x64/rawboy_harness.exe || exit /b 1
+
+      - name: Cross-build ARM64 DLLs (clang-cl) and check exports
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do set "VSINSTALL=%%i"
+          call "%VSINSTALL%\VC\Auxiliary\Build\vcvarsall.bat" amd64_arm64 || exit /b 1
+          set "PATH=C:\Program Files\LLVM\bin;%PATH%"
+          cmake -S windows/native -B windows/native/build/arm64 -G Ninja -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_SYSTEM_PROCESSOR=ARM64 -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl -DCMAKE_C_COMPILER_TARGET=aarch64-pc-windows-msvc -DCMAKE_CXX_COMPILER_TARGET=aarch64-pc-windows-msvc -DCMAKE_BUILD_TYPE=Release -DRAWBOY_BUILD_HARNESS=OFF || exit /b 1
+          cmake --build windows/native/build/arm64 || exit /b 1
+          python windows/native/check_exports.py windows/native/build/arm64/rawboy_native.dll windows/native/build/arm64/rawboy_jpeg.dll || exit /b 1
+
+      - name: Upload Windows x64 native DLLs and harness
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: rawboy-native-windows-x64-${{ github.sha }}
+          path: |
+            windows/native/build/x64/rawboy_native.dll
+            windows/native/build/x64/rawboy_jpeg.dll
+            windows/native/build/x64/rawboy_harness.exe
+          if-no-files-found: error
+          retention-days: 14
+
   # actionlint over every workflow (release, Play and TestFlight run rarely, so their mistakes otherwise surface on
   # release day), with shellcheck at warning level for the run scripts.
   workflows:
@@ -670,7 +737,7 @@ jobs:
   # it runs on pull requests only.
   pr-check:
     name: pr-check
-    needs: [changes, web, android, android-native, wasm, desktop, ios, windows, workflows, changelog]
+    needs: [changes, web, android, android-native, wasm, desktop, ios, windows, windows-native, workflows, changelog]
     # Only meaningful (and only required) on pull requests; pushes to main run the jobs above without it.
     if: always() && github.event_name == 'pull_request'
     runs-on: ubuntu-latest
