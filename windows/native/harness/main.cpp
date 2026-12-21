@@ -16,6 +16,16 @@
 #include <string>
 #include <vector>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <psapi.h>
+#else
+#include <sys/resource.h>
+#endif
+
 namespace fs = std::filesystem;
 
 namespace {
@@ -125,6 +135,26 @@ std::vector<uint8_t> readFile(const fs::path& path) {
     return bytes;
 }
 
+double peakMemoryMiB() {
+#ifdef _WIN32
+    PROCESS_MEMORY_COUNTERS pmc{};
+    if (GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc))) {
+        return static_cast<double>(pmc.PeakWorkingSetSize) / (1024.0 * 1024.0);
+    }
+    return 0.0;
+#else
+    struct rusage ru {};
+    if (getrusage(RUSAGE_SELF, &ru) == 0) {
+#ifdef __APPLE__
+        return static_cast<double>(ru.ru_maxrss) / (1024.0 * 1024.0);
+#else
+        return static_cast<double>(ru.ru_maxrss) / 1024.0;
+#endif
+    }
+    return 0.0;
+#endif
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -211,8 +241,8 @@ int main(int argc, char** argv) {
         std::vector<uint16_t> small(static_cast<size_t>(dw) * static_cast<size_t>(dh) * 3);
         rb_downsample(img, dw, dh, small.data(), false);
 
-        std::printf("%s\t%dx%d\t%s\t%s\t%.1fms\n", path.filename().string().c_str(), w, h,
-                    decoder ? decoder : "?", digest.c_str(), ms);
+        std::printf("%s\t%dx%d\t%s\t%s\t%.1fms\tpeak=%.1fMiB\n", path.filename().string().c_str(), w, h,
+                    decoder ? decoder : "?", digest.c_str(), ms, peakMemoryMiB());
         rb_close(img);
     }
 

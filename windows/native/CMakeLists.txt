@@ -56,6 +56,7 @@ if(WIN32)
     FetchContent_Declare(
         zlib
         URL https://github.com/madler/zlib/releases/download/v${RAWBOY_ZLIB_VERSION}/zlib-${RAWBOY_ZLIB_VERSION}.tar.gz
+        URL_HASH SHA256=9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23
     )
     set(ZLIB_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
     set(SKIP_INSTALL_ALL ON CACHE BOOL "" FORCE)
@@ -68,7 +69,11 @@ endif()
 
 # --- LibRaw 0.21.3 (unmodified, CDDL; parallelised via libraw_parallel.cpp across all logical cores) ---
 set(RAWBOY_LIBRAW_VERSION "0.21.3" CACHE STRING "LibRaw release tag")
-FetchContent_Declare(libraw URL https://github.com/LibRaw/LibRaw/archive/refs/tags/${RAWBOY_LIBRAW_VERSION}.tar.gz)
+FetchContent_Declare(
+    libraw
+    URL https://github.com/LibRaw/LibRaw/archive/refs/tags/${RAWBOY_LIBRAW_VERSION}.tar.gz
+    URL_HASH SHA256=dc3d8b54e333d9d5441336049db255d14b27f19bd326a306cf5aea866806780a
+)
 FetchContent_MakeAvailable(libraw)
 file(GLOB_RECURSE LIBRAW_SOURCES CONFIGURE_DEPENDS "${libraw_SOURCE_DIR}/src/*.cpp")
 list(FILTER LIBRAW_SOURCES EXCLUDE REGEX ".*_ph\\.cpp$")
@@ -115,6 +120,12 @@ if(RAWBOY_USE_DNG_SDK AND EXISTS "${RAWBOY_DNG_SDK_ROOT}/dng_sdk/source/dng_host
         set(RAWBOY_DNG_PLATFORM qWinOS=1)
     else()
         set(RAWBOY_DNG_PLATFORM qLinux=1)
+    endif()
+    if(MSVC)
+        # x64 and ARM64 MSVC/clang-cl always have lock-free 8- and 64-bit atomics and have no libatomic;
+        # the DNG SDK's bundled libjxl forces CMAKE_CXX_STANDARD 11 right before FindAtomics, which fails
+        # try_compile under clang-cl + MSVC STL.
+        set(ATOMICS_LOCK_FREE_INSTRUCTIONS ON CACHE INTERNAL "lock-free atomics on x64/ARM64 MSVC")
     endif()
     include("${ENGINE_CPP}/dng_sdk.cmake")
 endif()
@@ -176,6 +187,9 @@ if(RAWBOY_BUILD_HARNESS)
     endif()
     target_compile_options(rawboy_harness PRIVATE ${RAWBOY_OPT_FLAGS} ${RAWBOY_WARN_FLAGS} ${RAWBOY_EXC_FLAGS})
     target_link_libraries(rawboy_harness PRIVATE rawboy_native rawboy_jpeg)
+    if(WIN32)
+        target_link_libraries(rawboy_harness PRIVATE psapi)
+    endif()
     if(NOT WIN32 AND NOT APPLE)
         set_target_properties(rawboy_harness PROPERTIES BUILD_RPATH "$ORIGIN")
     endif()

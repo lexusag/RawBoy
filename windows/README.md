@@ -119,8 +119,25 @@ cmake --build windows/native/build/x64
 python windows/native/check_exports.py windows/native/build/x64/rawboy_native.dll windows/native/build/x64/rawboy_jpeg.dll
 python windows/native/harness/check_hashes.py windows/native/build/x64/rawboy_harness.exe
 
-# Run on real sample raws (prints per-file SHA-256 and decode ms)
+# Run on real sample raws (prints per-file dims, decoder, SHA-256, decode ms, peak working set)
 windows/native/build/x64/rawboy_harness.exe /path/to/.raw
 ```
+
+To generate **reference hashes on macOS** for the same sample folder and compare bit-for-bit against Windows:
+
+```sh
+bash tools/ci/fetch-dng-sdk.sh
+cmake -S windows/native -B windows/native/build/mac -DCMAKE_BUILD_TYPE=Release
+cmake --build windows/native/build/mac
+windows/native/build/mac/rawboy_harness /path/to/.raw
+```
+
+Recommended sample coverage for manual verification (exercising paths beyond the synthetic CI fixtures):
+- Fujifilm RAF (X-Trans, compressed)
+- Canon CR3
+- Sony ARW
+- JPEG XL DNG (e.g. `.raw/DSC0227*-compressed.dng`)
+- Apple iPhone ProRAW DNG
+
 
 

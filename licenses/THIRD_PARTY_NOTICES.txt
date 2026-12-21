@@ -2184,7 +2184,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ================================================================================
-zlib (RawBoy Web, Emscripten port)
+zlib (RawBoy Web, Emscripten port; RawBoy Desktop for Windows native DLLs)
 ================================================================================
 
 Copyright (C) 1995-2024 Jean-loup Gailly and Mark Adler
