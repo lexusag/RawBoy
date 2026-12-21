@@ -2128,7 +2128,10 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
                     return@withLock longExposureDng(s, inf, longExposure, exifOrientation, location, note, out, shutterEv, onExposed, onSubmitted)
                 }
                 if (mode == FlashMode.OFF && doubleExposure != null && !shotHiRes) {
-                    return@withLock doubleExposureDng(s, inf, reader, doubleExposure, location, note, out, exifOrientation, exposureEv, manual, onExposed, onSubmitted)
+                    return@withLock doubleExposureDng(
+                        s, inf, reader, doubleExposure, burstFrames, preferRing, shutterEv,
+                        location, note, out, exifOrientation, exposureEv, manual, onExposed, onSubmitted,
+                    )
                 }
                 if (mode == FlashMode.OFF && burstFrames > 1 && !shotHiRes) {
                     if (preferRing && rawRingWanted) {
@@ -2754,6 +2757,21 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
     }
 
     /**
+     * A finished burst merge's raw buffer and metadata. [buffer] is backed by the native [BurstNative] merger and is
+     * valid only while the `use` block passed to [captureZslBurst] or [captureBurstRaw] runs.
+     */
+    private class BurstMerged(
+        val width: Int,
+        val height: Int,
+        val buffer: ByteBuffer,
+        val reference: CaptureResult,
+        val effectiveFrames: Float,
+        val mergedCount: Int,
+        val levels: MaxResDngWriter.LevelsOverride?,
+        val compensationEv: Float,
+    )
+
+    /**
      * Zero-shutter-lag burst merge from the continuous RAW ring buffer ([rawRingHandle]): drains up to [frames]
      * buffered frames (newest paired frame = reference) into [BurstNative] with zero copy, pauses ring refilling
      * while the merge runs so peak native RAM stays flat, and writes the merged DNG. When [highlightBracket] is on,
@@ -2771,7 +2789,32 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         shutterEv: Float?,
         highlightBracket: Boolean,
         onSubmitted: () -> Unit,
-    ): Still? {
+    ): Still? = captureZslBurst(s, inf, frames, shutterEv, highlightBracket, onSubmitted) { m ->
+        val hlTag = m.levels?.let { " hl=+${"%.2f".format(java.util.Locale.ROOT, it.extraBaselineEv)}EV" } ?: ""
+        val description = "RawBoy merge=zsl frames=${m.mergedCount}/$frames effective=${"%.2f".format(java.util.Locale.ROOT, m.effectiveFrames)}$hlTag $note".trim()
+        writeDngBuffer(inf.characteristics, m.reference, m.width, m.height, m.buffer, exifOrientation, location, description, out, m.levels)
+        Still(
+            m.reference, null, effectiveFrames = m.effectiveFrames,
+            highlightHeadroomEv = m.levels?.extraBaselineEv ?: 0f,
+            compensationEv = m.compensationEv,
+            description = description, depth = null, dualPixel = null,
+        )
+    }
+
+    /**
+     * Drains up to [frames] buffered frames from the continuous RAW ring buffer into [BurstNative], merges them,
+     * and hands the [BurstMerged] result to [use] before destroying the native merger and unpausing the ring.
+     * Returns null if fewer than [RAW_RING_MIN_FRAMES] recent paired frames are ready.
+     */
+    private suspend fun <T> captureZslBurst(
+        s: CameraCaptureSession,
+        inf: Info,
+        frames: Int,
+        shutterEv: Float?,
+        highlightBracket: Boolean,
+        onSubmitted: () -> Unit,
+        use: suspend (BurstMerged) -> T,
+    ): T? {
         val c = inf.characteristics
         val white = (c.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL) ?: 1023).toFloat()
         val staticBlack = c.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN)
@@ -2893,13 +2936,17 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
                     "noise ${noiseModel(d.reference).let { "${it.first} ${it.second}" }}",
             )
             val effective = 1f + weights.sum()
-            val description = "RawBoy merge=zsl frames=${weights.size + 1}/$frames effective=${"%.2f".format(java.util.Locale.ROOT, effective)}$hlTag $note".trim()
-            writeDngBuffer(inf.characteristics, d.reference, d.width, d.height, merged, exifOrientation, location, description, out, levels)
-            return Still(
-                d.reference, null, effectiveFrames = effective,
-                highlightHeadroomEv = levels?.extraBaselineEv ?: 0f,
-                compensationEv = shutterEv ?: appliedCompensationEv(_frames.value),
-                description = description, depth = null, dualPixel = null,
+            return use(
+                BurstMerged(
+                    width = d.width,
+                    height = d.height,
+                    buffer = merged,
+                    reference = d.reference,
+                    effectiveFrames = effective,
+                    mergedCount = weights.size + 1,
+                    levels = levels,
+                    compensationEv = shutterEv ?: appliedCompensationEv(_frames.value),
+                ),
             )
         } finally {
             _burstProgress.value = null
@@ -2930,7 +2977,36 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         program: Program?,
         highlightBracket: Boolean,
         onSubmitted: () -> Unit,
-    ): Still {
+    ): Still = captureBurstRaw(s, inf, frames, shutterEv, program, highlightBracket, captureDepth = true, onSubmitted) { m ->
+        val hlTag = m.levels?.let { " hl=+${"%.2f".format(java.util.Locale.ROOT, it.extraBaselineEv)}EV" } ?: ""
+        val description = "RawBoy merge=on frames=${m.mergedCount}/$frames effective=${"%.2f".format(java.util.Locale.ROOT, m.effectiveFrames)}$hlTag $note".trim()
+        writeDngBuffer(inf.characteristics, m.reference, m.width, m.height, m.buffer, exifOrientation, location, description, out, m.levels)
+        val (depth, dualPixel) = depthFor(m.reference, exifOrientation)
+        Still(
+            m.reference, null, effectiveFrames = m.effectiveFrames,
+            highlightHeadroomEv = m.levels?.extraBaselineEv ?: 0f,
+            compensationEv = m.compensationEv,
+            description = description, depth = depth, dualPixel = dualPixel,
+        )
+    }
+
+    /**
+     * Captures and merges [frames] raws into [BurstNative] and hands the [BurstMerged] result to [use] before
+     * destroying the native merger. When [captureDepth] is true, the first frame also feeds the depth stream.
+     */
+    private suspend fun <T> captureBurstRaw(
+        s: CameraCaptureSession,
+        inf: Info,
+        frames: Int,
+        /** [appliedCompensationEv] at the shutter, or null to judge on the frame after the burst. */
+        shutterEv: Float?,
+        /** Exposure's manual exposure for every frame, or null for AE. */
+        program: Program?,
+        highlightBracket: Boolean,
+        captureDepth: Boolean,
+        onSubmitted: () -> Unit,
+        use: suspend (BurstMerged) -> T,
+    ): T {
         val reader = rawReader ?: throw IOException("Camera not ready")
         val width = reader.width
         val height = reader.height
@@ -2970,8 +3046,10 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
             }.build()
         }
         // Only the first frame, the merge's reference, also feeds the depth stream: the depth is that frame's.
-        val first = depthReader?.let { d -> builder.addTarget(d.surface); builder.build() } ?: request
-        synchronized(depthLock) { latestDepth = null }
+        val first = if (captureDepth) {
+            depthReader?.let { d -> builder.addTarget(d.surface); builder.build() } ?: request
+        } else request
+        if (captureDepth) synchronized(depthLock) { latestDepth = null }
 
         // Camera thread only. Each frame is paired with its result by timestamp; the pair hands the merger the frame's
         // exposure (and, for the reference, its levels), so it can merge that frame while the burst goes on.
@@ -3104,14 +3182,17 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
                 "at most ${BurstNative.maxQueued(h)} waiting, frame weights ${weights.joinToString(" ") { "%.2f".format(it) }}, " +
                 "noise ${noiseModel(reference).let { "${it.first} ${it.second}" }}")
             val effective = 1f + weights.sum()
-            val description = "RawBoy merge=on frames=${weights.size + 1}/$frames effective=${"%.2f".format(java.util.Locale.ROOT, effective)}$hlTag $note".trim()
-            writeDngBuffer(inf.characteristics, reference, width, height, merged, exifOrientation, location, description, out, levels)
-            val (depth, dualPixel) = depthFor(reference, exifOrientation)
-            return Still(
-                reference, null, effectiveFrames = effective,
-                highlightHeadroomEv = levels?.extraBaselineEv ?: 0f,
-                compensationEv = program?.capturedEv(reference) ?: shutterEv ?: appliedCompensationEv(_frames.value),
-                description = description, depth = depth, dualPixel = dualPixel,
+            return use(
+                BurstMerged(
+                    width = width,
+                    height = height,
+                    buffer = merged,
+                    reference = reference,
+                    effectiveFrames = effective,
+                    mergedCount = weights.size + 1,
+                    levels = levels,
+                    compensationEv = program?.capturedEv(reference) ?: shutterEv ?: appliedCompensationEv(_frames.value),
+                ),
             )
         } finally {
             BurstNative.destroy(h)
@@ -3180,7 +3261,106 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         val exifOrientation: Int,
         /** What reached the first raw over the metered exposure ([Still.compensationEv]). */
         val compensationEv: Float,
+        /** Noise-equivalent frames in this shot (1 for a single still, > 1 for a merged RAW stack). */
+        val effectiveFrames: Float,
+        /** Frames merged into this shot (1 for a single still). */
+        val mergedFrames: Int,
+        /** Whether this shot came from the ZSL RAW ring buffer. */
+        val zsl: Boolean,
     )
+
+    /** One shot of a double exposure: either a single still or a merged RAW stack, copied out of native memory. */
+    private class DoubleShot(
+        val width: Int,
+        val height: Int,
+        val buffer: ByteBuffer,
+        val result: CaptureResult,
+        val effectiveFrames: Float,
+        val mergedFrames: Int,
+        val zsl: Boolean,
+        val compensationEv: Float,
+    )
+
+    /** Copies [byteCount] bytes from [src] into a fresh native-order direct buffer (so [BurstNative.destroy] can free [src]). */
+    private fun copyDirectBuffer(src: ByteBuffer, byteCount: Int): ByteBuffer {
+        val copy = ByteBuffer.allocateDirect(byteCount).order(ByteOrder.nativeOrder())
+        val dup = src.duplicate()
+        dup.position(0)
+        dup.limit(byteCount)
+        copy.put(dup)
+        copy.position(0)
+        return copy
+    }
+
+    /**
+     * Captures one shot of a double exposure: a ZSL or fresh RAW stack when [burstFrames] > 1 (without highlight
+     * bracketing so both shots keep matching sensor black/white levels), otherwise a single still.
+     */
+    private suspend fun captureDoubleShot(
+        s: CameraCaptureSession,
+        inf: Info,
+        reader: ImageReader,
+        exifOrientation: Int,
+        burstFrames: Int,
+        preferRing: Boolean,
+        shutterEv: Float?,
+        exposureEv: Float,
+        manual: Program?,
+        onExposed: () -> Unit,
+        onSubmitted: () -> Unit,
+    ): DoubleShot {
+        val ambient = _frames.value
+        val program = manual ?: programFor(inf, ambient, exposureEv)
+        if (burstFrames > 1) {
+            if (preferRing && rawRingWanted) {
+                captureZslBurst(s, inf, burstFrames, shutterEv, highlightBracket = false, onSubmitted) { m ->
+                    DoubleShot(
+                        width = m.width,
+                        height = m.height,
+                        buffer = copyDirectBuffer(m.buffer, m.width * m.height * 2),
+                        result = m.reference,
+                        effectiveFrames = m.effectiveFrames,
+                        mergedFrames = m.mergedCount,
+                        zsl = true,
+                        compensationEv = m.compensationEv,
+                    )
+                }?.let {
+                    onExposed()
+                    return it
+                }
+            }
+            return captureBurstRaw(
+                s, inf, burstFrames, shutterEv, program, highlightBracket = false, captureDepth = false, onSubmitted,
+            ) { m ->
+                DoubleShot(
+                    width = m.width,
+                    height = m.height,
+                    buffer = copyDirectBuffer(m.buffer, m.width * m.height * 2),
+                    result = m.reference,
+                    effectiveFrames = m.effectiveFrames,
+                    mergedFrames = m.mergedCount,
+                    zsl = false,
+                    compensationEv = m.compensationEv,
+                )
+            }.also { onExposed() }
+        }
+        val manualExposure = program?.exposure?.let { it.exposureNs to it.iso }
+        val captured = stillCapture(
+            s, inf, reader, FlashMode.OFF, manualExposure, streetMode = false, hiRes = false, exifOrientation,
+            location = null, description = "", out = DiscardingOutputStream, onExposed = onExposed, onSubmitted = onSubmitted,
+        )
+        val buffer = captured.rawBuffer ?: throw IOException("Double exposure: no raw")
+        return DoubleShot(
+            width = captured.width,
+            height = captured.height,
+            buffer = buffer,
+            result = captured.result,
+            effectiveFrames = 1f,
+            mergedFrames = 1,
+            zsl = false,
+            compensationEv = program?.capturedEv(captured.result) ?: appliedCompensationEv(ambient),
+        )
+    }
 
     /** The double exposure's first shot, waiting for the second ([captureDoubleFirst]); ~24 MB at 12 MP. */
     @Volatile
@@ -3201,14 +3381,17 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
     private fun cameraKey(inf: Info): String = inf.physicalId?.let { "${inf.openId}/$it" } ?: inf.openId
 
     /**
-     * The double exposure's first shot: one still exposed as a single photo is (AE, or Exposure's program, or ISO and shutter by
-     * hand), its raw copied out and held, nothing written. The next shutter press takes the second and lays it over this
-     * one (`captureDng(doubleExposure = …)`). Needs a 16-bit raw at the lens's normal size: the stack works on those.
+     * The double exposure's first shot: a single still or merged RAW stack ([burstFrames] > 1) exposed as a normal
+     * photo is (AE, or Exposure's program, or ISO and shutter by hand), its raw copied out and held, nothing written.
+     * The next shutter press takes the second and lays it over this one (`captureDng(doubleExposure = …)`). Needs a
+     * 16-bit raw at the lens's normal size: the blend works on those.
      */
     suspend fun captureDoubleFirst(
         exifOrientation: Int,
         exposureEv: Float = 0f,
         manual: Program? = null,
+        burstFrames: Int = 1,
+        preferRing: Boolean = false,
         onExposed: () -> Unit = {},
         onSubmitted: () -> Unit = {},
     ) {
@@ -3220,26 +3403,29 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
                 if (!inf.raw || inf.hiRes || reader.imageFormat != ImageFormat.RAW_SENSOR) {
                     throw IOException("Double exposure needs a 16-bit raw at the normal size")
                 }
-                val ambient = _frames.value
-                val program = manual ?: programFor(inf, ambient, exposureEv)
-                val manualExposure = program?.exposure?.let { it.exposureNs to it.iso }
-                val captured = stillCapture(
-                    s, inf, reader, FlashMode.OFF, manualExposure, streetMode = false, hiRes = false, exifOrientation,
-                    location = null, description = "", out = DiscardingOutputStream, onExposed = onExposed, onSubmitted = onSubmitted,
+                val shutterEv = if (platform.still.compensation == CompensationModel.AE_GAIN_IN_RAW) appliedCompensationEv(_frames.value) else null
+                val shot = captureDoubleShot(
+                    s, inf, reader, exifOrientation, burstFrames, preferRing, shutterEv, exposureEv, manual, onExposed, onSubmitted,
                 )
-                val buffer = captured.rawBuffer ?: throw IOException("Double exposure: no raw")
                 doubleFirst = DoubleFirst(
                     camera = cameraKey(inf),
                     characteristics = inf.characteristics,
-                    width = captured.width,
-                    height = captured.height,
-                    buffer = buffer,
-                    result = captured.result,
+                    width = shot.width,
+                    height = shot.height,
+                    buffer = shot.buffer,
+                    result = shot.result,
                     exifOrientation = exifOrientation,
-                    compensationEv = program?.capturedEv(captured.result) ?: appliedCompensationEv(ambient),
+                    compensationEv = shot.compensationEv,
+                    effectiveFrames = shot.effectiveFrames,
+                    mergedFrames = shot.mergedFrames,
+                    zsl = shot.zsl,
                 )
                 _doubleFirstHeld.value = true
-                Log.d(TAG, "double exposure: first shot held (${captured.width}x${captured.height}, ${cameraKey(inf)})")
+                Log.d(
+                    TAG,
+                    "double exposure: first shot held (${shot.width}x${shot.height}, ${cameraKey(inf)}, " +
+                        "frames=${shot.mergedFrames}, effective=${"%.2f".format(java.util.Locale.ROOT, shot.effectiveFrames)})",
+                )
             } finally {
                 if (readerCloseDeferred) {
                     readerCloseDeferred = false
@@ -3255,10 +3441,10 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
     }
 
     /**
-     * The double exposure's second shot: one still exposed as a single photo is, from whichever lens is in use now (taken
-     * with [exifOrientation], the phone's pose now), then both raws folded through the long exposure stack
-     * ([LongExposureNative], never aligned: the two pictures are meant to differ), the mean or the brighter sample as
-     * [blend] says, and written as one DNG with the first shot's metadata (white balance, lens shading) and orientation.
+     * The double exposure's second shot: a single still or merged RAW stack ([burstFrames] > 1) exposed as a normal
+     * photo is, from whichever lens is in use now (taken with [exifOrientation], the phone's pose now), then both raws
+     * blended in linear light ([DoubleExposureBlend.heldBlend], never aligned: the two pictures are meant to differ)
+     * and written as one DNG with the first shot's metadata (white balance, lens shading) and orientation.
      * A second shot from another lens (or another size, or turned otherwise) is first laid onto the first's raw grid as
      * composed ([CfaFit]). The held first shot is let go of whatever happens.
      */
@@ -3267,6 +3453,9 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         inf: Info,
         reader: ImageReader,
         blend: DoubleExposureBlend,
+        burstFrames: Int,
+        preferRing: Boolean,
+        shutterEv: Float?,
         location: Location?,
         note: String,
         out: OutputStream,
@@ -3279,19 +3468,14 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         val first = doubleFirst ?: throw IOException("Double exposure: the first shot is gone")
         try {
             if (reader.imageFormat != ImageFormat.RAW_SENSOR) throw IOException("Double exposure needs a 16-bit raw")
-            val ambient = _frames.value
-            val program = manual ?: programFor(inf, ambient, exposureEv)
-            val manualExposure = program?.exposure?.let { it.exposureNs to it.iso }
-            val captured = stillCapture(
-                s, inf, reader, FlashMode.OFF, manualExposure, streetMode = false, hiRes = false, exifOrientation,
-                location = null, description = "", out = DiscardingOutputStream, onExposed = onExposed, onSubmitted = onSubmitted,
+            val second = captureDoubleShot(
+                s, inf, reader, exifOrientation, burstFrames, preferRing, shutterEv, exposureEv, manual, onExposed, onSubmitted,
             )
-            val secondRaw = captured.rawBuffer ?: throw IOException("Double exposure: no raw")
             val width = first.width
             val height = first.height
             val (firstRaw, secondSamples) = withContext(Dispatchers.Default) {
                 val a = cfaRaw(first.characteristics, first.result, first.width, first.height, first.buffer, first.exifOrientation)
-                val b = cfaRaw(inf.characteristics, captured.result, captured.width, captured.height, secondRaw, exifOrientation)
+                val b = cfaRaw(inf.characteristics, second.result, second.width, second.height, second.buffer, exifOrientation)
                 if (a == null || b == null) throw IOException("Double exposure needs Bayer raws")
                 val fitted = if (CfaFit.same(a, b) && first.camera == cameraKey(inf)) {
                     b.samples
@@ -3300,7 +3484,7 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
                     CfaFit.fit(b, a).also {
                         Log.d(
                             TAG,
-                            "double exposure: second shot ${captured.width}x${captured.height} (${cameraKey(inf)}, o$exifOrientation) " +
+                            "double exposure: second shot ${second.width}x${second.height} (${cameraKey(inf)}, o$exifOrientation) " +
                                 "laid on ${first.width}x${first.height} (${first.camera}, o${first.exifOrientation}) in " +
                                 "${(System.nanoTime() - t0) / 1_000_000} ms",
                         )
@@ -3315,14 +3499,25 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
                     asShortBuffer().put(blended)
                 }
             }
-            val description = "RawBoy double-exposure=${blend.logName} frames=2 $note".trim()
+            val effective = blend.effectiveFrames(first.effectiveFrames, second.effectiveFrames)
+            val stackedAny = first.mergedFrames > 1 || second.mergedFrames > 1
+            val description = if (stackedAny) {
+                val mergeTag = if (first.zsl && second.zsl) "zsl" else "on"
+                "RawBoy double-exposure=${blend.logName} merge=$mergeTag frames=${first.mergedFrames}+${second.mergedFrames} " +
+                    "effective=${"%.2f".format(java.util.Locale.ROOT, effective)} $note"
+            } else {
+                "RawBoy double-exposure=${blend.logName} frames=2 $note"
+            }.trim()
             writeDngBuffer(first.characteristics, first.result, width, height, stacked, first.exifOrientation, location, description, out)
-            val secondEv = program?.capturedEv(captured.result) ?: appliedCompensationEv(ambient)
-            Log.d(TAG, "double exposure: ${blend.logName}, first ${first.compensationEv} EV, second $secondEv EV")
+            Log.d(
+                TAG,
+                "double exposure: ${blend.logName}, first ${first.compensationEv} EV (${first.mergedFrames}f), " +
+                    "second ${second.compensationEv} EV (${second.mergedFrames}f), effective=${"%.2f".format(java.util.Locale.ROOT, effective)}",
+            )
             // Both raws are each a normal photo's exposure: the develop takes out what they got on average.
             return Still(
-                first.result, null, effectiveFrames = blend.effectiveFrames,
-                compensationEv = (first.compensationEv + secondEv) / 2f, description = description,
+                first.result, null, effectiveFrames = effective,
+                compensationEv = (first.compensationEv + second.compensationEv) / 2f, description = description,
             )
         } finally {
             discardDoubleFirst()

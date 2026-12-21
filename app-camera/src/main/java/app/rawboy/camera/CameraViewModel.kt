@@ -243,8 +243,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val e = s.effectiveFor(isStreetActive)
         val hardwareDepth = e.saveDepth && e.depthSource != DepthSource.AI
         return platform.preview.rawViewfinder && e.zslBurst && !_videoMode.value &&
-            e.burstMode.merges(lowLightNow) && e.flash == FlashMode.OFF && !e.maxRes &&
-            !(longModeOn() && e.longExposure > 0) && !doubleModeOn() && !hardwareDepth
+            e.burstMode.merges(lowLightNow) && (e.flash == FlashMode.OFF || doubleModeOn()) && !e.maxRes &&
+            !(longModeOn() && e.longExposure > 0) && !hardwareDepth
     }
 
     /** Lightweight 3-frame continuous RAW ring buffer for 0 ms shutter lag in Street mode. */
@@ -798,7 +798,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     /**
      * Double exposure off or on (a PHOTO switch): two shots laid over each other in one photo. The first press holds a raw and
      * blends it into the viewfinder as the merge will (Mix, Lighten, Screen, or Darken), the second takes its own and saves
-     * both as one. Leaves video and LONG mode; flash, burst merges and ISO/shutter by hand wait while it is on. Leaving it
+     * both as one. Leaves video and LONG mode; flash and ISO/shutter by hand wait while it is on. Leaving it
      * lets go of a held first shot.
      */
     fun setDoubleMode(on: Boolean) {
@@ -4083,8 +4083,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val settings = current
         // A lens without RAW (Settings › Cameras without RAW): one JPEG frame exposed by AE, nothing raw-only.
         val jpegLens = info?.raw == false
-        // The double exposure: the first press holds a raw, the second lays its own over it (single stills: no flash, merge,
-        // long exposure or maximum resolution).
+        // The double exposure: the first press holds a raw (single or merged RAW stack), the second lays its own over it
+        // (no flash, long exposure or maximum resolution).
         val doubleOn = doubleModeOn()
         if (doubleOn) {
             if (doubleBusy) return
@@ -4108,7 +4108,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         // ISO and shutter by hand: a fresh still at them (no long exposure, no ring buffer frames, no calibration).
         val manual = activeManual()
         val longExposure = settings.longExposureSpec(longOn, sceneKey(), platform.preview.level, neutralFloor(controller.frames.value), _tripod.value).takeIf { !hiRes && !screenFlash && flash == FlashMode.OFF && !jpegLens && manual == null }
-        val burstFrames = if (hiRes || screenFlash || longExposure != null || jpegLens || doubleOn) 1 else settings.burstFrames(lowLight.value)
+        val burstFrames = if (hiRes || screenFlash || longExposure != null || jpegLens) 1 else settings.burstFrames(lowLight.value)
         // A long exposure holds the shutter like a merging burst does (the stack and its DNG write).
         val burst = (burstFrames > 1 || longExposure != null) && flash == FlashMode.OFF
         val preferRing = !jpegLens && manual == null && if (street) {
@@ -4216,8 +4216,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /**
-     * The double exposure's first press: one raw is taken and held by the controller, nothing is saved, and the viewfinder's
-     * linear copy at the shutter is kept and blended into the viewfinder ([doublePreview]) while the second shot is framed.
+     * The double exposure's first press: one raw (single or merged RAW stack) is taken and held by the controller,
+     * nothing is saved, and the viewfinder's linear copy at the shutter is kept and blended into the viewfinder
+     * ([doublePreview]) while the second shot is framed.
      */
     private fun shootDoubleFirst(settings: CameraSettings, shutterStartMs: Long) {
         // A copy that still has the last pair's first shot in it (read back just before that one ended) isn't the scene.
@@ -4228,12 +4229,21 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
         val orientation = controller.exifOrientation(deviceDegrees, settings.mirrorSelfie)
+        val burstFrames = settings.burstFrames(lowLight.value)
+        val burst = burstFrames > 1
+        val preferRing = zslBurstOn(settings, lowLight.value) && burst
         doubleBusy = true
         activeCaptures++
         _capturing.value = activeCaptures
+        if (burst) {
+            _merging.value = true
+            ShotSaver.beginMerge()
+        }
         ShotSaver.scope.launch {
             try {
-                controller.captureDoubleFirst(orientation, settings.exposureEv) { onShutter(shutterStartMs = shutterStartMs) }
+                controller.captureDoubleFirst(
+                    orientation, settings.exposureEv, burstFrames = burstFrames, preferRing = preferRing,
+                ) { onShutter(shutterStartMs = shutterStartMs) }
                 if (doubleModeOn()) {
                     doubleHeld = ghost
                     refreshDoublePreview()
@@ -4248,6 +4258,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 }
             } finally {
                 doubleBusy = false
+                if (burst) {
+                    _merging.value = false
+                    ShotSaver.endMerge()
+                }
                 activeCaptures--
                 captureEndedAt = SystemClock.uptimeMillis()
                 if (activeCaptures == 0) {

@@ -45,11 +45,22 @@ enum class DoubleExposureBlend(
     fun next(): DoubleExposureBlend = entries[(ordinal + 1) % entries.size]
 
     /**
-     * Frames the result is worth for noise (as a burst merge's effective frames): the mean of two halves the noise's
-     * variance, and Screen is close to their sum below the highlights (`a + b - ab`), which gains the same. Lighten
-     * and Darken keep one shot's sample at each point.
+     * Frames the result is worth for noise (as a burst merge's effective frames) when both shots are single frames:
+     * the mean of two halves the noise's variance, and Screen is close to their sum below the highlights (`a + b - ab`),
+     * which gains the same. Lighten and Darken keep one shot's sample at each point.
      */
-    val effectiveFrames: Float get() = if (this == MIX || this == SCREEN) 2f else 1f
+    val effectiveFrames: Float get() = effectiveFrames(1f, 1f)
+
+    /**
+     * Frames the blended result is worth for noise when the first shot has [first] effective frames and the second
+     * has [second] (e.g. merged RAW stacks). Mix and Screen average variance `(1/a + 1/b) / 4`; Lighten and Darken
+     * keep one shot's sample per pixel, so we take `min(a, b)`.
+     */
+    fun effectiveFrames(first: Float, second: Float): Float {
+        val a = first.coerceAtLeast(1f)
+        val b = second.coerceAtLeast(1f)
+        return if (this == MIX || this == SCREEN) 4f * a * b / (a + b) else min(a, b)
+    }
 
     /** For the DNG's description and the log. */
     val logName: String get() = name.lowercase()

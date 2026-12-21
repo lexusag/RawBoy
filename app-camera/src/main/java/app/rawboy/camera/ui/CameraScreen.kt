@@ -458,7 +458,7 @@ fun CameraScreen(
                 // Frames are in the FX panel by the shutter. Portrait (depth map) and burst merge need hundreds of MB: hidden under 6 GB (DeviceMemory).
                 if (DeviceMemory.heavyFeatures) {
                     PortraitButton(settings.portraitActive, vm::togglePortrait)
-                    BurstButton(settings.burstMode, settings.burstFrameCount, lowLight, hiRes, flashAvailable && settings.flash != FlashMode.OFF) { vm.setBurstMode(settings.burstMode.next()) }
+                    BurstButton(settings.burstMode, settings.burstFrameCount, lowLight, hiRes, flashAvailable && settings.flash != FlashMode.OFF && !doubleMode && !longMode) { vm.setBurstMode(settings.burstMode.next()) }
                 }
                 // LONG and double exposures shoot without the flash (it waits for Photo mode).
                 if (flashAvailable && !longMode && !doubleMode) FlashButton(settings.flash, screenFlashCamera, vm::cycleFlash)
@@ -539,8 +539,8 @@ fun CameraScreen(
         val modeSwitchEnabled = recordingMs == null && !longExposing && selfTimerLeft == null
         // The next shot (or the one running) merges frames: the same conditions as CameraViewModel.shootNow's burst.
         val plannedBurstFrames = if (
-            status == CameraStatus.READY && !videoMode && !longMode && !longExposing && !doubleMode &&
-            !hiRes && !jpegLens && (!flashAvailable || shown.flash == FlashMode.OFF)
+            status == CameraStatus.READY && !videoMode && !longMode && !longExposing &&
+            !hiRes && !jpegLens && (!flashAvailable || shown.flash == FlashMode.OFF || doubleMode)
         ) {
             shown.burstFrames(lowLight).takeIf { it > 1 }
         } else null
