@@ -158,6 +158,7 @@ system 48 MP option, unchecked), **phone profiles and a separate Share device re
 **Street mode & fast start** (Android, 2026-11-26: power-button double-press launch, cached camera open, GL shader binary cache, frame-0 preview, Snap Focus, min shutter floor, 3-frame single-shot ZSL ring; iOS parity planned next).
 Random light leak and video recording are no longer on this list (ported 2026-11-22).
 The FX quick panel came to Android on 2026-12-19.
+**Shutter seconds badge and Auto's 1 / 4 / 8-frame light tiers** (Android, 2026-12-21; iOS Auto still picks Burst frames or one).
 
 ## Other platform gaps worth knowing
 

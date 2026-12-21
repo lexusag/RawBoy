@@ -568,6 +568,7 @@ fun CameraScreen(
                 merge = mergeArmed,
                 plannedFrames = plannedPhotoFrames,
                 exposureNs = infoReadout.exposureNs,
+                burstFrameNs = infoReadout.burstFrameNs,
                 burstProgress = mergeProgress,
                 burstStatus = burstStatus,
                 onClick = vm::shutter,
@@ -1971,6 +1972,7 @@ private fun Shutter(
     merge: Boolean = false,
     plannedFrames: Int? = null,
     exposureNs: Long? = null,
+    burstFrameNs: Long? = exposureNs,
     burstProgress: Float? = null,
     burstStatus: app.rawboy.camera.capture.CameraController.BurstStatus? = null,
 ) {
@@ -1986,9 +1988,9 @@ private fun Shutter(
     val durationBadge = when {
         video || stopping -> null
         activeBurst != null && !activeBurst.merging ->
-            CaptureDuration.remainingValue(activeBurst.captured, activeBurst.total, exposureNs)?.let { tr("%ss", it) }
+            CaptureDuration.remainingValue(activeBurst.captured, activeBurst.total, burstFrameNs)?.let { tr("%ss", it) }
         activeBurst == null && plannedFrames != null ->
-            CaptureDuration.formatValue(plannedFrames, exposureNs)?.let { tr("%ss", it) }
+            CaptureDuration.formatValue(plannedFrames, if (plannedFrames > 1) burstFrameNs else exposureNs)?.let { tr("%ss", it) }
         else -> null
     }
     val badgeTone = when {
@@ -2961,7 +2963,7 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
                     title = tr("Burst merge"),
                     subtitle = when (settings.burstMode) {
                         BurstMode.OFF -> tr("Uses a single RAW frame for every shot")
-                        BurstMode.AUTO -> tr("Merges RAW frames in low light; single frame in good light")
+                        BurstMode.AUTO -> tr("Merges 4 RAW frames in dim light and up to Burst frames in the dark; single frame in good light")
                         BurstMode.ON -> tr("Always merges RAW frames for cleaner shadows (flash off)")
                     },
                     options = listOf(BurstMode.OFF, BurstMode.AUTO, BurstMode.ON),
@@ -4060,9 +4062,9 @@ private fun FrameButton(frame: PhotoFrame, onClick: () -> Unit) {
 }
 
 /**
- * Merge 8 frames, cycling On -> Auto -> Off (the same setting as in Settings). Coloured while it will merge the next
- * shot (On, or Auto in low light; never with the flash or at full sensor resolution), gray otherwise; Auto carries a
- * small "A".
+ * Merge [frameCount] frames (the next shot's 4 or 8), cycling On -> Auto -> Off (the same setting as in Settings).
+ * Coloured while it will merge the next shot (On, or Auto in low light; never with the flash or at full sensor
+ * resolution), gray otherwise; Auto carries a small "A".
  */
 @Composable
 private fun BurstButton(mode: BurstMode, frameCount: Int, lowLight: Boolean, hiRes: Boolean, flash: Boolean, onClick: () -> Unit) {

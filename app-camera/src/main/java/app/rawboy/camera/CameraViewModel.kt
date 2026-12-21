@@ -1067,6 +1067,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val kelvin: Float? = null,
         val isoRange: IntRange? = null,
         val exposureRangeNs: LongRange? = null,
+        /**
+         * Each frame's shutter in a merged burst: [exposureNs], except with the continuous RAW ring buffer, whose frames
+         * are the preview's own (no still request, so no boost moved into time).
+         */
+        val burstFrameNs: Long? = null,
     )
 
     private val _readout = MutableStateFlow(Readout())
@@ -1243,6 +1248,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             kelvin = _manualWhite.value?.kelvin ?: l.auto.temperature,
             isoRange = inf?.isoRange?.let { it.lower..it.upper },
             exposureRangeNs = inf?.let(::manualExposureRange),
+            burstFrameNs = if (manual == null && !_videoMode.value && zslBurstOn(current)) frame?.exposureNs?.takeIf { it > 0L } else exposure?.exposureNs,
         )
     }
 

@@ -1220,8 +1220,8 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "Об’єднання серії",
     "Uses a single RAW frame for every shot" to
         "Використовує один кадр RAW для кожного знімка",
-    "Merges RAW frames in low light; single frame in good light" to
-        "Об’єднує кадри RAW при слабкому світлі; один кадр у хорошому світлі",
+    "Merges 4 RAW frames in dim light and up to Burst frames in the dark; single frame in good light" to
+        "Об’єднує 4 кадри RAW при слабкому світлі й до «Кадрів у серії» в темряві; один кадр у хорошому світлі",
     "Always merges RAW frames for cleaner shadows (flash off)" to
         "Завжди об’єднує кадри RAW для чистіших тіней (без спалаху)",
     "Burst frames" to
