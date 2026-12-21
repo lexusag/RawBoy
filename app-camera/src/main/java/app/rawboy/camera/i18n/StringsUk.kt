@@ -702,8 +702,8 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "Типово зберігає лише RAW DNG (світиться) із вбудованим обробленим JPEG-прев’ю всередині DNG (типово 3000 px, якість 85; у налаштуваннях можна обрати 12 Мп або Чистий RAW). Увімкніть Налаштування › Також зберігати JPEG, щоб зберігати окремий JPEG поруч із DNG. Закреслено: лише JPEG.",
     "Burst (stacked frames)" to
         "Серія (складені кадри)",
-    "Merge 8 frames into each shot without flash for less noise. Tap to cycle On, Auto (small A: merges in low light only; the default) and Off. Coloured when the next shot will merge, gray when it won't. Same as the Settings choice." to
-        "Об’єднує 8 кадрів в один знімок без спалаху для меншого шуму. Торкніться, щоб перемикати: Увімк., Авто (мала A: об’єднує лише за слабкого світла; типово) і Вимк. Кольорова, коли наступний знімок об’єднуватиме, сіра, коли ні. Те саме, що вибір у Налаштуваннях.",
+    "Merge 4 or 8 frames into each shot without flash for less noise (chosen in Settings › Burst frames). Tap to cycle On, Auto (small A: picks 1, 4 or 8 frames by light; the default) and Off. Coloured when the next shot will merge, gray when it won't. The shutter badge shows the capture time in seconds (white for 1 frame, amber with an amber ring for 4 or 8 frames, counting down while shooting)." to
+        "Об’єднує 4 або 8 кадрів в один знімок без спалаху для меншого шуму (вибір у Налаштування › Кадри в серії). Торкніться, щоб перемикати: Увімк., Авто (мала A: вибирає 1, 4 або 8 кадрів за світлом; типово) і Вимк. Кольорова, коли наступний знімок об’єднуватиме, сіра, коли ні. Значок на кнопці затвора показує час зйомки в секундах (білий для 1 кадру, бурштиновий із бурштиновим кільцем для 4 або 8 кадрів, із відліком під час зйомки).",
     "Flash" to
         "Спалах",
     "Turns Focus-flash on or off: the light comes on to help focusing, then the flash fires. On the selfie camera it lights the screen: a bright frame around the picture, with the screen at full brightness, for the moment of the shot." to
@@ -1220,8 +1220,8 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "Об’єднання серії",
     "Uses a single RAW frame for every shot" to
         "Використовує один кадр RAW для кожного знімка",
-    "Merges RAW frames in low light; single frame in good light" to
-        "Об’єднує кадри RAW при слабкому світлі; один кадр у хорошому світлі",
+    "Merges 4 RAW frames in dim light and up to Burst frames in the dark; single frame in good light" to
+        "Об’єднує 4 кадри RAW при слабкому світлі й до «Кадрів у серії» в темряві; один кадр у хорошому світлі",
     "Always merges RAW frames for cleaner shadows (flash off)" to
         "Завжди об’єднує кадри RAW для чистіших тіней (без спалаху)",
     "Burst frames" to

@@ -208,6 +208,7 @@ import app.rawboy.auto.looks.LookApplier
 import app.rawboy.auto.looks.Looks
 import app.rawboy.color.BwFilter
 import app.rawboy.camera.BurstMode
+import app.rawboy.camera.capture.CaptureDuration
 import app.rawboy.camera.ZoomMode
 import app.rawboy.lens.ZoomPolicy
 import app.rawboy.camera.DepthSource
@@ -282,6 +283,7 @@ fun CameraScreen(
     val screenFlashLit by vm.screenFlashLit.collectAsStateWithLifecycle()
     val hiRes by vm.hiRes.collectAsStateWithLifecycle()
     val jpegLens by vm.jpegLens.collectAsStateWithLifecycle()
+    val lightLevel by vm.lightLevel.collectAsStateWithLifecycle()
     val lowLight by vm.lowLight.collectAsStateWithLifecycle()
     val qrCode by vm.qrCode.collectAsStateWithLifecycle()
     val videoMode by vm.videoMode.collectAsStateWithLifecycle()
@@ -467,7 +469,7 @@ fun CameraScreen(
                 // Frames are in the FX panel by the shutter. Portrait (depth map) and burst merge need hundreds of MB: hidden under 6 GB (DeviceMemory).
                 if (DeviceMemory.heavyFeatures) {
                     PortraitButton(settings.portraitActive, vm::togglePortrait)
-                    BurstButton(settings.burstMode, settings.burstFrameCount, lowLight, hiRes, flashAvailable && settings.flash != FlashMode.OFF && !doubleMode && !longMode) { vm.setBurstMode(settings.burstMode.next()) }
+                    BurstButton(settings.burstMode, settings.burstFrames(lightLevel).takeIf { it > 1 } ?: settings.burstFrameCount, lowLight, hiRes, flashAvailable && settings.flash != FlashMode.OFF && !doubleMode && !longMode) { vm.setBurstMode(settings.burstMode.next()) }
                 }
                 // LONG and double exposures shoot without the flash (it waits for Photo mode).
                 if (flashAvailable && !longMode && !doubleMode) FlashButton(settings.flash, screenFlashCamera, vm::cycleFlash)
@@ -546,14 +548,15 @@ fun CameraScreen(
             else -> null
         }
         val modeSwitchEnabled = recordingMs == null && !longExposing && selfTimerLeft == null
-        // The next shot (or the one running) merges frames: the same conditions as CameraViewModel.shootNow's burst.
-        val plannedBurstFrames = if (
-            status == CameraStatus.READY && !videoMode && !longMode && !longExposing &&
-            !hiRes && !jpegLens && (!flashAvailable || shown.flash == FlashMode.OFF || doubleMode)
-        ) {
-            shown.burstFrames(lowLight).takeIf { it > 1 }
+        // The next photo's frame count (1, 4, or 8) for the shutter ring and seconds badge: matches CameraViewModel.shootNow.
+        val plannedPhotoFrames = if (status == CameraStatus.READY && !videoMode && !longMode && !longExposing) {
+            if (!hiRes && !jpegLens && (!flashAvailable || shown.flash == FlashMode.OFF || doubleMode)) {
+                shown.burstFrames(lightLevel)
+            } else {
+                1
+            }
         } else null
-        val mergeArmed = (merging && !longExposing) || plannedBurstFrames != null
+        val mergeArmed = (merging && !longExposing) || (plannedPhotoFrames ?: 1) > 1
         val shutterButton = @Composable {
             Shutter(
                 enabled = videoSaving == null && (selfTimerLeft != null || (status == CameraStatus.OPENING && !videoMode) || (status == CameraStatus.READY && (!merging || longExposing))),
@@ -563,7 +566,9 @@ fun CameraScreen(
                 stopLabel = stopLabel,
                 queued = shutterQueued,
                 merge = mergeArmed,
-                plannedFrames = plannedBurstFrames,
+                plannedFrames = plannedPhotoFrames,
+                exposureNs = infoReadout.exposureNs,
+                burstFrameNs = infoReadout.burstFrameNs,
                 burstProgress = mergeProgress,
                 burstStatus = burstStatus,
                 onClick = vm::shutter,
@@ -1966,6 +1971,8 @@ private fun Shutter(
     size: Dp = 76.dp,
     merge: Boolean = false,
     plannedFrames: Int? = null,
+    exposureNs: Long? = null,
+    burstFrameNs: Long? = exposureNs,
     burstProgress: Float? = null,
     burstStatus: app.rawboy.camera.capture.CameraController.BurstStatus? = null,
 ) {
@@ -1978,15 +1985,24 @@ private fun Shutter(
     // Video: a red dot; while recording, shooting a long exposure, or counting down a timer, a stop square.
     val fill = if (!video) { if (queued) ring else if (enabled) Color.White else Color.Gray } else if (enabled) Color(0xFFE53935) else Color.Gray
     val shape = if (stopping) RoundedCornerShape(8.dp) else CircleShape
-    val countBadge = when {
+    val durationBadge = when {
         video || stopping -> null
-        activeBurst != null && !activeBurst.merging -> "${activeBurst.captured}/${activeBurst.total}"
-        activeBurst == null && mergeRing && plannedFrames != null -> "×$plannedFrames"
+        activeBurst != null && !activeBurst.merging ->
+            CaptureDuration.remainingValue(activeBurst.captured, activeBurst.total, burstFrameNs)?.let { tr("%ss", it) }
+        activeBurst == null && plannedFrames != null ->
+            CaptureDuration.formatValue(plannedFrames, if (plannedFrames > 1) burstFrameNs else exposureNs)?.let { tr("%ss", it) }
         else -> null
     }
+    val badgeTone = when {
+        activeBurst != null -> CaptureDuration.BadgeTone.AMBER
+        plannedFrames != null -> CaptureDuration.toneFor(plannedFrames)
+        else -> CaptureDuration.BadgeTone.WHITE
+    }
+    val badgeBackground = if (badgeTone == CaptureDuration.BadgeTone.AMBER) accent else Color.White
     val spokenState = when {
         activeBurst != null -> tr("%s of %s frames", activeBurst.captured, activeBurst.total)
-        countBadge != null && plannedFrames != null -> tr("merges %s", tr("%s frames", plannedFrames))
+        plannedFrames != null && plannedFrames > 1 -> tr("merges %s", tr("%s frames", plannedFrames))
+        durationBadge != null -> durationBadge
         else -> null
     }
     Box(modifier.size(size), contentAlignment = Alignment.Center) {
@@ -2053,10 +2069,10 @@ private fun Shutter(
         }
         // After Stop: the file is being finished; a spinning ring says the app is working, not frozen.
         if (busy) CircularProgressIndicator(Modifier.size(size), color = accent, strokeWidth = 4.dp)
-        // How many frames the shot merges: "×8" / "×4" before it, "3/8" while it is taken. A number, so it isn't colour alone.
-        if (countBadge != null) {
+        // Real capture duration in seconds (frame count × shutter speed): white for 1 frame, amber for 4 or 8 frames.
+        if (durationBadge != null) {
             Text(
-                countBadge,
+                durationBadge,
                 style = MaterialTheme.typography.labelMedium.copy(
                     fontSize = 13.sp,
                     lineHeight = 13.sp,
@@ -2070,7 +2086,7 @@ private fun Shutter(
                     .offset(x = 3.dp, y = 12.dp)
                     .defaultMinSize(minWidth = 28.dp, minHeight = 28.dp)
                     .clip(RoundedCornerShape(14.dp))
-                    .background(accent)
+                    .background(badgeBackground)
                     .border(2.dp, Color.Black, RoundedCornerShape(14.dp))
                     .padding(horizontal = 8.dp, vertical = 4.dp)
                     .wrapContentSize(Alignment.Center)
@@ -2947,7 +2963,7 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
                     title = tr("Burst merge"),
                     subtitle = when (settings.burstMode) {
                         BurstMode.OFF -> tr("Uses a single RAW frame for every shot")
-                        BurstMode.AUTO -> tr("Merges RAW frames in low light; single frame in good light")
+                        BurstMode.AUTO -> tr("Merges 4 RAW frames in dim light and up to Burst frames in the dark; single frame in good light")
                         BurstMode.ON -> tr("Always merges RAW frames for cleaner shadows (flash off)")
                     },
                     options = listOf(BurstMode.OFF, BurstMode.AUTO, BurstMode.ON),
@@ -4046,9 +4062,9 @@ private fun FrameButton(frame: PhotoFrame, onClick: () -> Unit) {
 }
 
 /**
- * Merge 8 frames, cycling On -> Auto -> Off (the same setting as in Settings). Coloured while it will merge the next
- * shot (On, or Auto in low light; never with the flash or at full sensor resolution), gray otherwise; Auto carries a
- * small "A".
+ * Merge [frameCount] frames (the next shot's 4 or 8), cycling On -> Auto -> Off (the same setting as in Settings).
+ * Coloured while it will merge the next shot (On, or Auto in low light; never with the flash or at full sensor
+ * resolution), gray otherwise; Auto carries a small "A".
  */
 @Composable
 private fun BurstButton(mode: BurstMode, frameCount: Int, lowLight: Boolean, hiRes: Boolean, flash: Boolean, onClick: () -> Unit) {
