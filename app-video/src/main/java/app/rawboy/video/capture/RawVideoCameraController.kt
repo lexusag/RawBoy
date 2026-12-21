@@ -494,7 +494,7 @@ class RawVideoCameraController(
                         cameraModel = hdr.cameraModel,
                         lensLabel = hdr.lensLabel,
                         ringCapacity = ringCap,
-                        packThreads = 4,
+                        packThreads = 8,
                     )
                 } else {
                     RawVideoNative.writerOpen(
@@ -504,7 +504,7 @@ class RawVideoCameraController(
                         cameraModel = hdr.cameraModel,
                         lensLabel = hdr.lensLabel,
                         ringCapacity = ringCap,
-                        packThreads = 4,
+                        packThreads = 8,
                     )
                 }
                 if (handle == 0L) {

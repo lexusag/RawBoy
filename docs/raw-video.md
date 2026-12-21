@@ -36,7 +36,7 @@ Facts already verified on the Pixel 9 Pro in RawBoy Camera (`Tensor.kt`):
 
 **Design consequences:**
 1. **Never write 24 individual DNG files/sec through `DngCreator` / `MediaStore`.** Per-file FUSE syscalls and Java allocations stall the writer and drop frames.
-2. **Crop before packing** (always even `cropX`, `cropY`, `cropWidth`, `cropHeight` to preserve CFA phase) and **bit-pack 10-bit sensor samples into 5 bytes per 4 pixels** in native C++ (ARM64 NEON / 64-bit word packing) before writing sequentially to one container file.
+2. **Crop before packing** (always even `cropX`, `cropY`, `cropWidth`, `cropHeight` to preserve CFA phase) and **bit-pack 10-bit sensor samples into 5 bytes per 4 pixels** in native C++ (ARM64 NEON / 64-bit word packing) before writing sequentially to one container file. Packing runs on a writer-owned packer thread (the camera's image thread only copies the cropped rows into a staging buffer), so a slow pack drops frames in the writer, shown in the HUD, instead of silently stalling the camera. The pack threads report their time to the performance-hint API (`RawBoyPack` log) so the big cores clock up; WAVELET10 at 4080×3072 packs in about 30 ms on the Pixel 9 Pro.
 3. **Zero encoder GPU load during recording:** unlike 4K HEVC recording, RAW capture runs no `MediaCodec` video encoder and no second 4K develop pass. The GPU only renders the live viewfinder.
 
 ---
