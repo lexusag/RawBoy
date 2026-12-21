@@ -15,7 +15,6 @@ struct PackerView: View {
             fileList.frame(minWidth: 380)
             settingsPanel.frame(minWidth: 340, idealWidth: 380, maxWidth: 460)
         }
-        .frame(minWidth: 820, minHeight: 560)
         .interfaceScaled()  // the Viewer's Settings › Interface size; the window's least size grows with it
         .background(shortcuts)
     }

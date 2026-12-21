@@ -173,14 +173,14 @@ struct DesktopCommands: Commands {
             .keyboardShortcut("e")
             .disabled(browseMode || (proMode ? !ready : videoMode ? (!videoReady || video.project.clips.isEmpty) : !autoExportable))
             Button("Show Last Export in Finder") { if videoMode { video.showLastExportInFinder() } else { model.showLastExportInFinder() } }
-                .disabled(proMode ? model.vm.lastExport == nil : videoMode ? video.lastExport == nil : model.lastAutoExport == nil)
+                .disabled(packerMode || (proMode ? model.vm.lastExport == nil : videoMode ? video.lastExport == nil : model.lastAutoExport == nil))
             Button("Show Sidecar in Finder") { model.showSidecarInFinder() }.disabled(model.vm.currentURL == nil || !proMode)
         }
         CommandGroup(replacing: .undoRedo) {
             Button("Undo") { model.undoOrTextUndo() }.keyboardShortcut("z")
-                .disabled(browseMode ? false : videoMode ? !video.canUndo : proMode ? !state.canUndo : !(auto.selected.map(auto.canUndo) ?? false))
+                .disabled(packerMode || (browseMode ? false : videoMode ? !video.canUndo : proMode ? !state.canUndo : !(auto.selected.map(auto.canUndo) ?? false)))
             Button("Redo") { model.redoOrTextRedo() }.keyboardShortcut("z", modifiers: [.command, .shift])
-                .disabled(browseMode || (videoMode ? !video.canRedo : proMode ? !state.canRedo : !(auto.selected.map(auto.canRedo) ?? false)))
+                .disabled(packerMode || browseMode || (videoMode ? !video.canRedo : proMode ? !state.canRedo : !(auto.selected.map(auto.canRedo) ?? false)))
             Divider()
             Button("Reset All") { model.vm.reset() }.disabled(!ready)
             Button("Auto Dev") { model.vm.applyAuto() }.disabled(!ready)
@@ -310,12 +310,12 @@ extension DesktopModel {
         if let text = NSApp.keyWindow?.firstResponder as? NSTextView { text.undoManager?.undo() }
         else if mode == .browse { browse.undo() }
         else if mode == .video { video.undo() }
-        else { vm.undo() }
+        else if mode != .packer { vm.undo() }
     }
 
     func redoOrTextRedo() {
         if let text = NSApp.keyWindow?.firstResponder as? NSTextView { text.undoManager?.redo() }
         else if mode == .video { video.redo() }
-        else if mode != .browse { vm.redo() }
+        else if mode != .packer, mode != .browse { vm.redo() }
     }
 }

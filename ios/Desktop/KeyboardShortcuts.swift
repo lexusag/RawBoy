@@ -85,7 +85,6 @@ final class KeyboardShortcuts {
             case .one: model.mode = .pro
             case .three: model.mode = .browse
             case .four: model.mode = .video
-        case .five: model.mode = .packer
             case .five: model.mode = .packer
             case .slash: model.commands.send(.help)
             default: return event
@@ -174,10 +173,6 @@ final class KeyboardShortcuts {
         return nil
     }
 
-    /**
-     * Video: Space plays and pauses, S splits the clip under the playhead, Q / W trim its start / end to the playhead,
-     * ⌫ / ⌦ delete the selected clip; ⌘Z / ⌘⇧Z, ⌘S, ⌘E and ⌘O are the menu's. Nothing fires while typing or a sheet is open.
-     */
     /** Packer mode: its own keys live in `PackerView`; only the mode switch is ours. */
     private func handlePacker(_ event: NSEvent, _ key: Key) -> NSEvent? {
         guard event.type == .keyDown, !typing,
@@ -187,11 +182,17 @@ final class KeyboardShortcuts {
         case .two: model.mode = .auto
         case .three: model.mode = .browse
         case .four: model.mode = .video
+        case .o: PackerModel.shared.addFilesPanel()
+        case .slash: model.commands.send(.help)
         default: return event
         }
         return nil
     }
 
+    /**
+     * Video: Space plays and pauses, S splits the clip under the playhead, Q / W trim its start / end to the playhead,
+     * ⌫ / ⌦ delete the selected clip; ⌘Z / ⌘⇧Z, ⌘S, ⌘E and ⌘O are the menu's. Nothing fires while typing or a sheet is open.
+     */
     private func handleVideo(_ event: NSEvent, _ key: Key) -> NSEvent? {
         guard event.type == .keyDown, !typing else { return event }
         let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
@@ -201,6 +202,7 @@ final class KeyboardShortcuts {
             case .one: model.mode = .pro
             case .two: model.mode = .auto
             case .three: model.mode = .browse
+            case .five: model.mode = .packer
             // Copy and paste a clip's grade.
             case .c:
                 guard video.selected != nil else { return event }
@@ -275,7 +277,6 @@ final class KeyboardShortcuts {
             case .slash: commands.send(.help)
             case .three: model.mode = .browse
             case .four: model.mode = .video
-        case .five: model.mode = .packer
             case .five: model.mode = .packer
             default: return event
             }
