@@ -25,12 +25,6 @@ struct RawBoyDesktopApp: App {
         }
         .defaultSize(width: 1280, height: 860)
         .commands { DesktopCommands(model: model) }
-        // RawBoy Packer: raws to smaller DNGs, in a window of its own (⇧⌘P).
-        Window("RawBoy Packer", id: "packer") {
-            PackerView(model: PackerModel.shared).tint(DesktopTheme.amber)
-                .environment(\.interfaceScale, model.interfaceScale)
-        }
-        .defaultSize(width: 980, height: 700)
         // ⌘, and the app menu's Settings…: the bundled Viewer's settings, which are Browse's (kept under `desktop.browse.`).
         Settings {
             ViewerSettingsRoot(app: model.browse)
@@ -147,11 +141,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 /** The menu bar: every shortcut of the editor, the way the web lists them in its help. */
 struct DesktopCommands: Commands {
     @ObservedObject var model: DesktopModel
-    @Environment(\.openWindow) private var openWindow
 
     private var state: EditorState { model.vm.state }
     private var proMode: Bool { model.mode == .pro }
     private var browseMode: Bool { model.mode == .browse }
+    private var packerMode: Bool { model.mode == .packer }
     private var videoMode: Bool { model.mode == .video }
     private var video: VideoEditorModel { model.video }
     // Exports run from snapshots in a queue, so editing goes on while they run.
@@ -165,13 +159,13 @@ struct DesktopCommands: Commands {
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
-            Button(PackerModel.isFrontmost ? "Add Files to Pack…" : proMode ? "Open…" : browseMode ? "Open Folder…" : videoMode ? "Add Clips…" : "Add Photos…") {
-                if PackerModel.isFrontmost { PackerModel.shared.addFilesPanel() } else if proMode { model.openPanel() } else if browseMode { model.browse.openFolderPanel() }
+            Button(packerMode ? "Add Files to Pack…" : proMode ? "Open…" : browseMode ? "Open Folder…" : videoMode ? "Add Clips…" : "Add Photos…") {
+                if packerMode { PackerModel.shared.addFilesPanel() } else if proMode { model.openPanel() } else if browseMode { model.browse.openFolderPanel() }
                 else if videoMode { video.addClipsPanel() } else { model.addPhotosPanel() }
             }
             .keyboardShortcut("o")
             Button("Add a Folder to Auto…") { model.addFolderPanel() }.keyboardShortcut("o", modifiers: [.command, .shift])
-            Button("Pack Raws…") { openWindow(id: "packer") }.keyboardShortcut("p", modifiers: [.command, .shift])
+            Button("Pack Raws…") { model.mode = .packer }.keyboardShortcut("p", modifiers: [.command, .shift])
             Divider()
             Button(proMode ? (proBatch > 1 ? "Export \(proBatch) Photos…" : "Export…") : videoMode ? "Export Video…" : "Export All…") {
                 if proMode { model.commands.send(.export) } else if videoMode { video.showingExport = true } else { auto.requestExport() }
@@ -196,6 +190,7 @@ struct DesktopCommands: Commands {
             Button("Auto: a Batch Developed Automatically") { model.mode = .auto }.keyboardShortcut("2").disabled(model.mode == .auto)
             Button("Browse: Folders, Ratings and Culling") { model.mode = .browse }.keyboardShortcut("3").disabled(browseMode)
             Button("Video: Cut, Grade and Export Clips") { model.mode = .video }.keyboardShortcut("4").disabled(videoMode)
+            Button("Pack: Raws to Smaller DNGs") { model.mode = .packer }.keyboardShortcut("5").disabled(packerMode)
             Toggle("Full-Screen Viewer in Browse", isOn: $model.immersiveViewer)
             Button("Open Selection in the Other Viewer") { model.browse.openSelectedInViewer(inHostWindow: model.immersiveViewer) }
                 .keyboardShortcut(.return, modifiers: [.command, .option]).disabled(!browseMode)

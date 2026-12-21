@@ -20,7 +20,7 @@ final class KeyboardShortcuts {
         case leftBracket = 33, rightBracket = 30, backslash = 42
         case left = 123, right = 124, down = 125, up = 126, one = 18, two = 19
         case j = 38, k = 40, l = 37, i = 34, m = 46, x = 7, g = 5
-        case three = 20, four = 21, s = 1, q = 12, w = 13, zero = 29, minus = 27, equal = 24, delete = 51, forwardDelete = 117, space = 49, `return` = 36, keypadEnter = 76, escape = 53, slash = 44
+        case three = 20, four = 21, five = 23, s = 1, q = 12, w = 13, zero = 29, minus = 27, equal = 24, delete = 51, forwardDelete = 117, space = 49, `return` = 36, keypadEnter = 76, escape = 53, slash = 44
     }
 
     init(model: DesktopModel) { self.model = model }
@@ -85,6 +85,8 @@ final class KeyboardShortcuts {
             case .one: model.mode = .pro
             case .three: model.mode = .browse
             case .four: model.mode = .video
+        case .five: model.mode = .packer
+            case .five: model.mode = .packer
             case .slash: model.commands.send(.help)
             default: return event
             }
@@ -166,6 +168,7 @@ final class KeyboardShortcuts {
         case .one: model.mode = .pro
         case .two: model.mode = .auto
         case .four: model.mode = .video
+        case .five: model.mode = .packer
         default: return event
         }
         return nil
@@ -175,6 +178,20 @@ final class KeyboardShortcuts {
      * Video: Space plays and pauses, S splits the clip under the playhead, Q / W trim its start / end to the playhead,
      * ⌫ / ⌦ delete the selected clip; ⌘Z / ⌘⇧Z, ⌘S, ⌘E and ⌘O are the menu's. Nothing fires while typing or a sheet is open.
      */
+    /** Packer mode: its own keys live in `PackerView`; only the mode switch is ours. */
+    private func handlePacker(_ event: NSEvent, _ key: Key) -> NSEvent? {
+        guard event.type == .keyDown, !typing,
+              event.modifierFlags.intersection([.command, .control, .option, .shift]) == [.command] else { return event }
+        switch key {
+        case .one: model.mode = .pro
+        case .two: model.mode = .auto
+        case .three: model.mode = .browse
+        case .four: model.mode = .video
+        default: return event
+        }
+        return nil
+    }
+
     private func handleVideo(_ event: NSEvent, _ key: Key) -> NSEvent? {
         guard event.type == .keyDown, !typing else { return event }
         let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
@@ -235,6 +252,7 @@ final class KeyboardShortcuts {
         if model.mode == .auto { return handleAuto(event, key) }
         if model.mode == .browse { return handleBrowse(event, key) }
         if model.mode == .video { return handleVideo(event, key) }
+        if model.mode == .packer { return handlePacker(event, key) }
         if key == .space {
             if typing { return event }
             let held = event.type == .keyDown
@@ -257,6 +275,8 @@ final class KeyboardShortcuts {
             case .slash: commands.send(.help)
             case .three: model.mode = .browse
             case .four: model.mode = .video
+        case .five: model.mode = .packer
+            case .five: model.mode = .packer
             default: return event
             }
             return nil

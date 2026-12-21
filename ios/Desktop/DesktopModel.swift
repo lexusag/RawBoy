@@ -11,7 +11,7 @@ import enum RawBoyBrowseKit.XmpSidecar
  * The window's three ways of working: one photo in the full editor, a batch developed automatically, or browsing a
  * folder (RawBoy Viewer's grid, viewer and culling, hosted here).
  */
-enum AppMode: String { case pro, auto, browse, video }
+enum AppMode: String { case pro, auto, browse, video, packer }
 
 /** One editor window's worth of state: the view models, the command bus and the sidecar persistence. */
 @MainActor
@@ -328,7 +328,7 @@ final class DesktopModel: ObservableObject {
         case .pro: vm.copyEdits(groups)
         case .auto: auto.copyEdits(autoCopySource, groups)
         case .video: video.copyGrade()
-        case .browse: break
+        case .browse, .packer: break
         }
     }
 
@@ -338,7 +338,7 @@ final class DesktopModel: ObservableObject {
         case .pro: vm.pasteEdits()
         case .auto: auto.pasteEdits(auto.selected.map { Set([$0]) } ?? auto.selection)
         case .video: video.pasteGrade()
-        case .browse: break
+        case .browse, .packer: break
         }
     }
 

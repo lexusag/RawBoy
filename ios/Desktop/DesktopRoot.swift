@@ -22,6 +22,8 @@ struct DesktopRoot: View {
                 BrowseDesktopRoot(app: model.browse)
             case .video:
                 VideoEditorView(model: model.video)
+            case .packer:
+                PackerView(model: PackerModel.shared)
             }
         }
         .navigationTitle(title)
@@ -33,11 +35,12 @@ struct DesktopRoot: View {
                     Text("Auto").tag(AppMode.auto)
                     Text("Browse").tag(AppMode.browse)
                     Text("Video").tag(AppMode.video)
+                    Text("Pack").tag(AppMode.packer)
                 }
                 .pickerStyle(.segmented)
                 .neutralSegments()
-                .frame(width: 260)
-                .help("Pro edits one photo (⌘1); Auto develops a batch (⌘2); Browse culls a folder (⌘3); Video cuts and grades clips (⌘4)")
+                .frame(width: 310)
+                .help("Pro edits one photo (⌘1); Auto develops a batch (⌘2); Browse culls a folder (⌘3); Video cuts and grades clips (⌘4); Pack re-saves raws as smaller DNGs (⌘5)")
             }
         }
         .overlay {
@@ -55,6 +58,10 @@ struct DesktopRoot: View {
                 // .cube and HaldCLUT .png files go to Your LUTs (as on the web), outside Browse, which shows folders.
                 if model.mode == .video {
                     model.video.addFiles(urls)
+                    return
+                }
+                if model.mode == .packer {
+                    PackerModel.shared.add(urls)
                     return
                 }
                 if model.mode != .browse {
@@ -89,6 +96,7 @@ struct DesktopRoot: View {
         case .auto: model.auto.selected.flatMap { model.auto.photo($0)?.name } ?? "RawBoy Auto"
         case .browse: model.browse.folder?.lastPathComponent ?? "RawBoy Browse"
         case .video: model.video.title
+        case .packer: "RawBoy Packer"
         }
     }
 

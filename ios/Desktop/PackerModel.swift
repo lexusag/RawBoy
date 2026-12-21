@@ -61,9 +61,6 @@ final class PackerQuickLook: NSObject, @preconcurrency QLPreviewPanelDataSource 
 final class PackerModel: ObservableObject {
     static let shared = PackerModel()
 
-    /** Whether the Packer's window is the key window (⌘O adds files to it instead of opening a photo). */
-    static var isFrontmost: Bool { NSApp.keyWindow?.title == "RawBoy Packer" }
-
     @Published private(set) var items: [PackItem] = []
     @Published var settings: PackSettings { didSet { UserDefaults.standard.set(try? JSONEncoder().encode(settings), forKey: Self.settingsKey) } }
     /** Where packed files go: nil = next to each source. */
