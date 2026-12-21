@@ -19,6 +19,13 @@
 #ifdef __APPLE__
 #include <pthread.h>
 #endif
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <process.h>
+#endif
 
 namespace rawboy {
 namespace {
@@ -85,6 +92,29 @@ void runTasks(int count, int workers, Fn&& task) {
     pthread_attr_destroy(&attr);
     work(0);
     for (auto th : pool) pthread_join(th, nullptr);
+#elif defined(_WIN32)
+    // Windows threads get the host exe's stack reserve, 1 MB by default: 16 MB here too, as on Apple.
+    struct Start { decltype(work)* fn; int worker; };
+    std::vector<Start> starts(static_cast<size_t>(std::max(workers, 1)));
+    std::vector<HANDLE> pool;
+    pool.reserve(starts.size());
+    for (int t = 1; t < workers; ++t) {
+        starts[t] = {&work, t};
+        auto entry = [](void* arg) -> unsigned {
+            auto* st = static_cast<Start*>(arg);
+            (*st->fn)(st->worker);
+            return 0;
+        };
+        const uintptr_t th =
+            _beginthreadex(nullptr, 16u << 20, entry, &starts[t], STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
+        if (th == 0) break;  // out of threads: work(0) and the started ones drain all tasks
+        pool.push_back(reinterpret_cast<HANDLE>(th));
+    }
+    work(0);
+    for (HANDLE th : pool) {
+        WaitForSingleObject(th, INFINITE);
+        CloseHandle(th);
+    }
 #else
     std::vector<std::thread> pool;
     pool.reserve(static_cast<size_t>(std::max(0, workers - 1)));
