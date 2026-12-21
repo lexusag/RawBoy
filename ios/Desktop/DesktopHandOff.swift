@@ -6,7 +6,7 @@ import protocol ViewerUI.PhotoHandOff
 /**
  * What Browse mode hands to the rest of Desktop, in-process (no Open With, no `rawboy-desktop://` round trip): a photo
  * opens in Pro whichever mode the window was in (a batch in Auto stays as it is), and photos or folders sent to Auto join
- * its batch as Looks, Film or As is, and videos sent to Video become clips on its timeline.
+ * its batch as Looks, Film or As is, videos sent to Video become clips on its timeline, and raws or folders sent to Packer join its list.
  */
 @MainActor
 struct DesktopHandOff: PhotoHandOff {
@@ -30,6 +30,14 @@ struct DesktopHandOff: PhotoHandOff {
 
     func sendToVideo(_ urls: [URL]) async throws {
         model.addToVideo(urls)
+    }
+
+    /** Raws and folders sent from Browse join the Packer's list, and the window switches to the Pack tab. */
+    var canSendToPacker: Bool { true }
+
+    func sendToPacker(_ urls: [URL]) async throws {
+        PackerModel.shared.add(urls)
+        model.mode = .packer
     }
 
     func openInEditor(_ url: URL) async -> Bool {

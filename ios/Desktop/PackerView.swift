@@ -1,10 +1,9 @@
 import RawBoyEngine
 import SwiftUI
 
-/** RawBoy Packer's window: files on the left, settings and what they do on the right. */
+/** RawBoy Packer's tab (Pack mode, ⌘5; the window's title is `DesktopRoot`'s): files on the left, settings and what they do on the right. */
 struct PackerView: View {
     @ObservedObject var model: PackerModel
-    @State private var dropping = false
     /** Folders folded to their header line (nil's key is `looseKey`); for this window's life, as on the web. */
     @State private var collapsed: Set<String> = []
     /** The rows selected in the list (item ids), for the context menu, Space, ⌘⌫ and the Delete key. */
@@ -16,28 +15,8 @@ struct PackerView: View {
             fileList.frame(minWidth: 380)
             settingsPanel.frame(minWidth: 340, idealWidth: 380, maxWidth: 460)
         }
-        .frame(minWidth: 820, minHeight: 560)
         .interfaceScaled()  // the Viewer's Settings › Interface size; the window's least size grows with it
-        .preferredColorScheme(.dark)
-        .background(WindowSetup())
-        .overlay {
-            if dropping {
-                RoundedRectangle(cornerRadius: 12).strokeBorder(Color.accentColor, lineWidth: 3).padding(6).allowsHitTesting(false)
-            }
-        }
-        .onDrop(of: [.fileURL], isTargeted: $dropping) { providers in
-            Task { @MainActor in
-                var urls: [URL] = []
-                for provider in providers {
-                    let url: URL? = await withCheckedContinuation { c in _ = provider.loadObject(ofClass: URL.self) { u, _ in c.resume(returning: u) } }
-                    if let url { urls.append(url) }
-                }
-                model.add(urls)
-            }
-            return true  // files dropped during a run join it
-        }
         .background(shortcuts)
-        .navigationTitle("RawBoy Packer")
     }
 
     // MARK: Files

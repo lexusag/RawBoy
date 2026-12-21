@@ -53,7 +53,7 @@ let proHelp = [
         HelpItem("Settings of its own", "Browse keeps its sort order, sizes, favourites and export choices apart from the standalone RawBoy Viewer's, so the two never undo each other. ? shows its keys."),
     ]),
     HelpSection("Packer", [
-        HelpItem("Pack Raws… (⇧⌘P)", "Opens RawBoy Packer, which re-saves raws and DNGs as smaller DNGs: drop raws or folders, choose Smallest files, Maximum compatibility or Tiny copies, and Pack. The summary under the settings says what each choice does and which programs open the result. Files are saved next to the originals (or in a folder you choose), never over an existing file; the originals are never changed."),
+        HelpItem("Pack Raws… (⇧⌘P)", "Switches to the Pack tab (⌘5), RawBoy Packer, which re-saves raws and DNGs as smaller DNGs: drop raws or folders, choose Smallest files, Maximum compatibility or Tiny copies, and Pack. The summary under the settings says what each choice does and which programs open the result. Files are saved next to the originals (or in a folder you choose), never over an existing file; the originals are never changed."),
         HelpItem("Sort, folder headers", "Sort switches each folder between shoot date and file name (remembered). Click a folder's header to fold it to one line, which then shows how its files are getting on; Collapse all and Expand all do every folder; ✕ removes a folder from the list."),
     ]),
     HelpSection("Auto mode", [
