@@ -686,7 +686,7 @@ On both **iOS** and **Android** (2026-12-20): a **chip beside the lens row** (po
   balance moved to the first camera's; Android also swaps the lens shading). The two lenses' colour matrices aren't
   reconciled (only white balance) and a larger raw is resampled without an anti-alias filter. Turning it off drops the
   first shot. The frames aren't lined up: a double exposure is meant to differ.
-- No flash, burst merge or full sensor resolution while it is on. On Android ISO and shutter by hand wait while it is on; on iOS ISO and shutter by hand and locked exposure stay in force. iOS shoots both frames as 12 MP Bayer raws (ProRAW is already demosaiced), as LONG's Sky preset does, and turns ProRAW back on afterwards.
+- No flash or full sensor resolution while it is on. On Android each exposure uses burst merge (RAW stack, from the ZSL ring buffer when it runs and Exposure is 0, without highlight bracketing) according to the Burst setting, while ISO and shutter by hand wait; on iOS burst merge does not apply and ISO/shutter by hand and locked exposure stay in force. iOS shoots both frames as 12 MP Bayer raws (ProRAW is already demosaiced), as LONG's Sky preset does, and turns ProRAW back on afterwards.
 - Not tried on a phone yet: the preview against the saved photo (brightness, digital zoom, sideways, Screen/Darken live blend), the merged shot's exposure and white balance, and iOS's one-frame Bayer capture.
 
 ## Self-timer and long exposure

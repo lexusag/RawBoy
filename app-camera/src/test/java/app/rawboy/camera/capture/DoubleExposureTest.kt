@@ -37,6 +37,20 @@ class DoubleExposureTest {
         assertEquals(1f, DoubleExposureBlend.DARKEN.effectiveFrames)
     }
 
+    @Test
+    fun stackedExposuresCombineEffectiveFrames() {
+        // Two 8-frame stacks averaged -> 16 effective frames; one 1-frame + one 8-frame -> 32/9.
+        assertEquals(16f, DoubleExposureBlend.MIX.effectiveFrames(8f, 8f), 1e-4f)
+        assertEquals(16f, DoubleExposureBlend.SCREEN.effectiveFrames(8f, 8f), 1e-4f)
+        assertEquals(32f / 9f, DoubleExposureBlend.MIX.effectiveFrames(1f, 8f), 1e-4f)
+        // Lighten/Darken keep one shot per pixel -> min(first, second).
+        assertEquals(8f, DoubleExposureBlend.LIGHTEN.effectiveFrames(8f, 8f), 1e-4f)
+        assertEquals(4f, DoubleExposureBlend.DARKEN.effectiveFrames(4f, 8f), 1e-4f)
+        // Values below 1 are clamped to 1.
+        assertEquals(2f, DoubleExposureBlend.MIX.effectiveFrames(0f, 0.5f), 1e-4f)
+        assertEquals(1f, DoubleExposureBlend.LIGHTEN.effectiveFrames(0f, 4f), 1e-4f)
+    }
+
     private fun held(m: FloatArray, u: Float, v: Float): Pair<Float, Float> = DoubleExposurePreview.apply(m, u, v)
 
     private fun assertPoint(x: Float, y: Float, p: Pair<Float, Float>) {
