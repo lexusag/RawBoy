@@ -55,6 +55,7 @@ import app.rawboy.camera.capture.ThermalLevel
 import app.rawboy.camera.capture.ThermalMonitor
 import app.rawboy.camera.capture.Video4kFacts
 import app.rawboy.camera.capture.VideoDevelopPolicy
+import app.rawboy.camera.capture.VideoExposure
 import app.rawboy.camera.capture.VideoTier
 import app.rawboy.camera.capture.VideoTransferMath
 import app.rawboy.camera.capture.SnapFocus
@@ -768,7 +769,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             _doubleMode.value = false
             discardDoubleExposure()
         }
-        if (!on) setVideoTorch(false)
+        if (!on) {
+            setVideoTorch(false)
+            // Video keeps continuous EV; photos take thirds. Through change() so the snapped value is saved too.
+            val snapped = CameraSettings.snapExposure(_settings.value.exposureEv)
+            if (snapped != _settings.value.exposureEv) change { it.copy(exposureEv = snapped) }
+        }
         if (current.flatVideo) setExposureLock(false) // flat video changes exposure compensation
         controller.setExposureBias(exposureBias(current))
         controller.setVideoFps(activeVideoFps())
@@ -1015,11 +1021,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (locked && (isStreetActive || _settings.value.easy || activeManual() != null)) return
         // Locked or released by hand: no lock waits for a new lens any more.
         if (!relocking) relockFrames = null
+        // The bias the develop cancelled just before locking (continuous EV, not the camera's rounded step), so the
+        // picture doesn't jump by the sub-step remainder when the lock starts.
+        lockedVideoBiasEv = if (locked && _videoMode.value) videoAppliedBiasEv(current, aeLocked = false) else 0f
         _exposureLocked.value = locked
         lockedExposureEv = if (locked) live?.auto?.exposure else null
-        lockedVideoBiasEv = if (locked && _videoMode.value) {
-            controller.compensationEv() - flatVideoRaiseEv(current)
-        } else 0f
         controller.setExposureLock(locked)
         if (_videoMode.value) republish()
     }
@@ -1110,11 +1116,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             controller.stillExposure(ev, frame) ?: return null
         }
         val autoEv = if (_videoMode.value) {
-            gradedRawVideoEv(current) ?: run {
-                val appliedBias = if (_exposureLocked.value) lockedVideoBiasEv
-                else controller.compensationEv() - flatVideoRaiseEv(current)
-                -appliedBias
-            }
+            val appliedBias = videoAppliedBiasEv(current)
+            (gradedRawVideoBaseEv(current) ?: 0f) - appliedBias
         } else {
             live?.auto?.exposure ?: return null
         }
@@ -3406,18 +3409,17 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val based = if (inVideo) {
             val tier = if (f.hlg10) VideoTier.HLG10 else VideoTier.SDR
             val manual = if (controller.rawVideoSession) activeManual() else null
-            val appliedBias = if (manual != null) 0f
-            else if (_exposureLocked.value) lockedVideoBiasEv
-            else controller.compensationEv() - flatVideoRaiseEv(s)
+            val appliedBias = if (manual != null) 0f else videoAppliedBiasEv(s)
             val policy = VideoDevelopPolicy.baseParams(
                 tier = tier,
                 asShot = l.defaults,
                 isFilmLook = s.look.film != null,
                 appliedHardwareBiasEv = appliedBias,
             )
-            // Graded RAW video is as bright as a photo of the scene: the photo's exposure (AE's, lifted where it put
-            // the scene dark), held for the whole take.
-            val baseVideo = gradedRawVideoEv(s)?.let { policy.copy(exposure = it) } ?: policy
+            // Graded RAW video is as bright as a photo of the scene: the photo's compensation-free lift (AE's, lifted
+            // where it put the scene dark), held for the whole take, with hardware AE compensation cancelled out so
+            // Exposure drives hardware AE smoothly without digital jumps or double exposure.
+            val baseVideo = gradedRawVideoBaseEv(s)?.let { policy.copy(exposure = it - appliedBias) } ?: policy
             // Manual ISO/shutter in RAW video: hold the takeover develop EV so brightness doesn't jump when AE_MODE_OFF
             // drops postRawBoost back to 1.0x or clamps ISO/shutter; EV slider is inactive while manual is on.
             if (manual != null) baseVideo.copy(exposure = manual.developEv) else baseVideo
@@ -3541,22 +3543,34 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private var takeExposureEv: Float? = null
 
     /**
-     * The develop exposure of graded RAW video: the live auto develop's, as photos get it ([AutoTone.develop] with
-     * `phoneAe`: AE's exposure lifted towards [AutoTone.PHONE_KEY], at most +2 EV, AE compensation taken out so the
-     * Exposure setting adds it back), held from the start of a take to its end. Null for Flat (Apple Log, graded at
-     * 0 EV) and ISP video, which keep [VideoDevelopPolicy]'s exposure.
+     * Compensation-free develop lift of graded RAW video: the live auto develop's lift (`auto.exposure + captureEv`),
+     * held from the start of a take to its end so hardware AE compensation can change smoothly mid-take without
+     * double-applying exposure. Null for Flat (Apple Log, graded at 0 EV) and ISP video.
      */
-    private fun gradedRawVideoEv(s: CameraSettings): Float? {
+    private fun gradedRawVideoBaseEv(s: CameraSettings): Float? {
         if (!_videoMode.value || !controller.rawVideoSession || s.flatVideo) {
             takeExposureEv = null
             return null
         }
-        val auto = live?.auto?.exposure
+        val base = live?.let { VideoExposure.gradedRawTakeBaseEv(it.auto.exposure, it.captureEv) }
         if (_recordingMs.value == null) {
             takeExposureEv = null
-            return auto
+            return base
         }
-        return takeExposureEv ?: auto?.also { takeExposureEv = it }
+        return takeExposureEv ?: base?.also { takeExposureEv = it }
+    }
+
+    /** Hardware AE bias cancelled in the video shader (see [VideoExposure.appliedBiasEv]). */
+    private fun videoAppliedBiasEv(s: CameraSettings, aeLocked: Boolean = _exposureLocked.value): Float {
+        val hw = controller.compensationRangeEv()
+        return VideoExposure.appliedBiasEv(
+            exposureEv = s.exposureEv,
+            flatRaiseEv = flatVideoRaiseEv(s),
+            hwMinEv = hw.start,
+            hwMaxEv = hw.endInclusive,
+            aeLocked = aeLocked,
+            lockedBiasEv = lockedVideoBiasEv,
+        )
     }
 
     /**
@@ -3619,10 +3633,15 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
     fun setFilter(f: BwFilter) = change { it.copy(filter = f) }
     fun setStrength(v: Float) = change { it.copy(strength = v) }
-    /** Exposure: off (held at 0) while ISO and shutter are set by hand, whose values hold it themselves. */
+    /**
+     * Exposure: off (held at 0) while ISO and shutter are set by hand, whose values hold it themselves.
+     * Photo mode snaps to thirds of a stop; video mode keeps continuous EV for gradual hardware AE ramps.
+     */
     fun setExposure(ev: Float) {
         if (activeManual() != null && ev != 0f) return
-        change { it.copy(exposureEv = CameraSettings.snapExposure(ev)) }
+        val next = if (_videoMode.value) VideoExposure.clamp(ev) else CameraSettings.snapExposure(ev)
+        if (next == _settings.value.exposureEv) return
+        change { it.copy(exposureEv = next) }
     }
     fun setWarmth(v: Float) = change { it.copy(warmth = v) }
     fun setJpegQuality(q: Int) = change { it.copy(jpegQuality = q.coerceIn(CameraSettings.MIN_QUALITY, 100)) }

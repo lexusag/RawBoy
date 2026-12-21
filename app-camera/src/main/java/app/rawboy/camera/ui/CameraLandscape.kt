@@ -217,6 +217,7 @@ fun VerticalSlider(
     trackColor: Color,
     label: String,
     thumbSize: Dp = 24.dp,
+    continuous: Boolean = false,
 ) {
     val current by rememberUpdatedState(value)
     val change by rememberUpdatedState(onChange)
@@ -227,20 +228,25 @@ fun VerticalSlider(
             // TalkBack: named, with its value, and adjustable by swipes (steps of 5) like a Material slider.
             .semantics {
                 contentDescription = label
-                progressBarRangeInfo = ProgressBarRangeInfo(value.coerceIn(range), range, steps = (span / 5f).roundToInt() - 1)
+                progressBarRangeInfo = ProgressBarRangeInfo(
+                    value.coerceIn(range),
+                    range,
+                    steps = if (continuous) 0 else (span / 5f).roundToInt() - 1,
+                )
                 setProgress { v ->
-                    change(v.coerceIn(range).roundToInt().toFloat())
+                    val clamped = v.coerceIn(range)
+                    change(if (continuous) clamped else clamped.roundToInt().toFloat())
                     true
                 }
                 customActions = listOf(CustomAccessibilityAction(tr("Reset")) { change(reset); true })
             }
-            .pointerInput(range) {
+            .pointerInput(range, continuous) {
                 val travel = (size.height - thumbSize.toPx()).coerceAtLeast(1f)
                 var dragged = 0f
                 detectVerticalDragGestures(onDragStart = { dragged = current }) { c, dy ->
                     c.consume()
                     dragged = (dragged - dy / travel * span).coerceIn(range)
-                    change(dragged.roundToInt().toFloat())
+                    change(if (continuous) dragged else dragged.roundToInt().toFloat())
                 }
             }
             .pointerInput(Unit) { detectTapGestures(onDoubleTap = { change(reset) }) },
