@@ -7,9 +7,9 @@ import { ShaderParams } from '../../web/src/engine/gl/ShaderParams';
 import { LensTransform } from '../../web/src/engine/lens/LensTransform';
 import { RawImage } from '../../web/src/engine/raw/RawImage';
 import { rawWorker } from '../../web/src/engine/raw/RawWorker';
-import { AI_DENOISE_TILE, runAiDenoise } from '../../web/src/engine/retouch/AiDenoiser';
 import { segmentSkin } from '../../web/src/engine/retouch/SkinSegmenter';
 import { asShotDefaults, PREVIEW_MAX_DIMENSION } from '../../web/src/engine/session/PhotoSession';
+import type { OrtProbeMode } from './ort.probe.worker';
 
 type Status = 'pass' | 'warn' | 'fail';
 
@@ -513,48 +513,149 @@ async function testSharedBuffer(sizeBytes: number) {
   }
 }
 
-async function runAiAndSkinChecks() {
-  setStatus('Running AI denoise & MediaPipe skin checks…');
+const STAGE_TIMEOUT_MS = 60_000;
 
-  // 1. ONNX Runtime Web AI denoise on one 512x512 linear half-float tile.
+interface OrtStageEvent {
+  type: 'stage' | 'done' | 'error';
+  stage?: string;
+  elapsedMs?: number;
+  detail?: string;
+  stages?: Array<{ stage: string; ms: number }>;
+  totalMs?: number;
+  provider?: string;
+  sampleOut?: number;
+  error?: string;
+}
+
+function fmtStages(stages: Array<{ stage: string; ms: number }>): string {
+  return stages.map((s) => `${s.stage}=${fmtMs(s.ms)}`).join(', ');
+}
+
+async function runOrtStageProbe(mode: OrtProbeMode) {
+  const rowId = `ai-denoise-${mode}`;
+  const label =
+    mode === 'jspi-webgpu'
+      ? 'ONNX AI denoise (JSPI WebGPU, 512×512)'
+      : mode === 'webgpu'
+        ? 'ONNX AI denoise (non-JSPI WebGPU, 512×512)'
+        : 'ONNX AI denoise (WASM only, 512×512)';
+
+  setStatus(`Running ${label}…`);
+  setRow(rowId, label, 'warn', 'starting worker…');
+
+  const worker = new Worker(new URL('./ort.probe.worker.ts', import.meta.url), { type: 'module' });
+  let lastStage = 'worker-start';
+  const completed: Array<{ stage: string; ms: number }> = [];
+  let timer: ReturnType<typeof setTimeout> | null = null;
+
   try {
-    const tile = new Uint16Array(AI_DENOISE_TILE * AI_DENOISE_TILE * 3);
-    tile.fill(0x2e66); // ~0.1 linear half-float
-    const t0 = performance.now();
-    const res = await runAiDenoise(tile, AI_DENOISE_TILE, AI_DENOISE_TILE).promise;
-    const totalMs = performance.now() - t0;
-    setRow(
-      'ai-denoise',
-      'ONNX AI denoise (1 tile, 512×512)',
-      res.provider === 'webgpu' ? 'pass' : 'warn',
-      `provider=${res.provider}, model=${fmtMs(res.elapsedMs)}, total=${fmtMs(totalMs)}`,
-    );
+    const result = await Promise.race([
+      new Promise<OrtStageEvent>((resolve, reject) => {
+        worker.onmessage = (ev: MessageEvent<OrtStageEvent>) => {
+          const msg = ev.data;
+          if (msg.type === 'stage' && msg.stage) {
+            lastStage = msg.stage;
+            if (msg.stages) {
+              completed.length = 0;
+              completed.push(...msg.stages);
+            }
+            const detail = msg.detail ? ` (${msg.detail})` : '';
+            const donePrefix = completed.length ? `${fmtStages(completed)}; ` : '';
+            setRow(rowId, label, 'warn', `${donePrefix}running ${msg.stage}${detail} at ${fmtMs(msg.elapsedMs ?? 0)}…`);
+            return;
+          }
+          resolve(msg);
+        };
+        worker.onerror = (ev) => {
+          reject(new Error(ev.message || 'ORT probe worker failed'));
+        };
+        worker.postMessage({ mode, baseUrl: document.baseURI });
+      }),
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error(`TIMEOUT after ${STAGE_TIMEOUT_MS / 1000} s at stage: ${lastStage}`));
+        }, STAGE_TIMEOUT_MS);
+      }),
+    ]);
+
+    if (result.type === 'done') {
+      const stagesText = result.stages ? fmtStages(result.stages) : '';
+      const status: Status = mode === 'wasm' || result.provider === 'webgpu' ? 'pass' : 'warn';
+      setRow(
+        rowId,
+        label,
+        status,
+        `total=${fmtMs(result.totalMs ?? 0)} (${stagesText})`,
+      );
+    } else {
+      const stagesText = result.stages?.length ? ` [reached after ${fmtStages(result.stages)}]` : '';
+      setRow(rowId, label, 'fail', `failed at ${result.stage ?? lastStage}: ${result.error ?? 'unknown'}${stagesText}`);
+    }
   } catch (e) {
-    setRow('ai-denoise', 'ONNX AI denoise (1 tile, 512×512)', 'fail', String(e));
+    const prefix = completed.length ? ` [${fmtStages(completed)}]` : '';
+    setRow(rowId, label, 'fail', `${e instanceof Error ? e.message : String(e)}${prefix}`);
+  } finally {
+    if (timer != null) clearTimeout(timer);
+    worker.terminate();
   }
+}
 
-  // 2. MediaPipe skin segmentation in skin.worker.ts.
+async function runMediaPipeSkinProbe() {
+  const rowId = 'mediapipe-skin';
+  const label = 'MediaPipe skin worker';
+  setStatus('Running MediaPipe skin worker…');
+
+  let stage = 'worker-start';
+  const tStart = performance.now();
+  const mark = (next: string) => {
+    stage = next;
+    const elapsed = performance.now() - tStart;
+    console.info(`[probe:skin] -> ${next} at ${elapsed.toFixed(1)} ms`);
+    setRow(rowId, label, 'warn', `running ${next} at ${fmtMs(elapsed)}…`);
+  };
+
+  let timer: ReturnType<typeof setTimeout> | null = null;
   try {
+    mark('prepare-preview');
     const w = 512;
     const h = 384;
     const pixels = new Uint16Array(w * h * 3);
     pixels.fill(0x3200);
     const preview: PreviewImage = { width: w, height: h, fullWidth: w * 4, fullHeight: h * 4, pixels };
     const cspBefore = cspViolations.length;
-    const t0 = performance.now();
-    const mask = await segmentSkin(preview, w * 4, h * 4);
-    const elapsed = performance.now() - t0;
+
+    mark('worker-init-and-segment');
+    const mask = await Promise.race([
+      segmentSkin(preview, w * 4, h * 4),
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error(`TIMEOUT after ${STAGE_TIMEOUT_MS / 1000} s at stage: ${stage}`));
+        }, STAGE_TIMEOUT_MS);
+      }),
+    ]);
+
+    const elapsed = performance.now() - tStart;
     const cspDelta = cspViolations.length - cspBefore;
     setRow(
-      'mediapipe-skin',
-      'MediaPipe skin worker',
+      rowId,
+      label,
       cspDelta === 0 ? 'pass' : 'warn',
-      `${mask.width}×${mask.height} mask in ${fmtMs(elapsed)}, cspViolations=${cspDelta}`,
+      `${mask.width}×${mask.height} mask in ${fmtMs(elapsed)}, pageCspViolations=${cspDelta}`,
     );
   } catch (e) {
-    setRow('mediapipe-skin', 'MediaPipe skin worker', 'fail', String(e));
+    const elapsed = performance.now() - tStart;
+    const msg = e instanceof Error ? e.message : String(e);
+    console.warn(`[probe:skin] failed at ${stage} (${elapsed.toFixed(1)} ms):`, e);
+    setRow(rowId, label, 'fail', `failed at ${stage} (${fmtMs(elapsed)}): ${msg}`);
+  } finally {
+    if (timer != null) clearTimeout(timer);
   }
+}
 
+async function runAiAndSkinChecks() {
+  await runOrtStageProbe('jspi-webgpu');
+  // Always run MediaPipe skin even if AI denoise failed or timed out.
+  await runMediaPipeSkinProbe();
   setStatus('AI & MediaPipe checks done.');
 }
 
@@ -685,6 +786,14 @@ async function runRawBenchmarks(files: FileList) {
 
 document.getElementById('btn-core')!.addEventListener('click', () => void runCoreChecks());
 document.getElementById('btn-ai')!.addEventListener('click', () => void runAiAndSkinChecks());
+document.getElementById('btn-ai-webgpu')!.addEventListener('click', async () => {
+  await runOrtStageProbe('webgpu');
+  setStatus('Non-JSPI WebGPU check done.');
+});
+document.getElementById('btn-ai-wasm')!.addEventListener('click', async () => {
+  await runOrtStageProbe('wasm');
+  setStatus('WASM-only ORT check done.');
+});
 document.getElementById('btn-host')!.addEventListener('click', () => void runHostChecks());
 document.getElementById('file-raws')!.addEventListener('change', (ev) => {
   const input = ev.target as HTMLInputElement;

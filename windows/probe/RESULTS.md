@@ -52,8 +52,11 @@ Any failure here triggers the Electron fallback (plan § A2).
 
 ## CSP & app console check (from W0.1 review)
 
-- [ ] Probe page CSP violations: _pending_
-- [ ] `skin.worker.ts` (`(0, eval)` shim) under Tauri CSP: _pending_
+Note: the probe page's `securitypolicyviolation` listener observes the main document only; violations raised inside
+workers do not bubble to `document` and are reported via worker errors / DevTools console.
+
+- [ ] Probe page CSP violations (main document): _pending_
+- [x] `skin.worker.ts` (`(0, eval)` shim) under Tauri CSP: **W0.3 finding** — blocked immediately by CSP (`'unsafe-eval'` disallowed inside `skin.worker.ts` when evaluating MediaPipe's glue). Fix planned for Phase 3 (load MediaPipe's glue as a classic worker script or module shim instead of loosening `script-src`).
 - [ ] Main app (`web/dist`) DevTools pass across Pro, Auto, Browser and Packer (checking Tauri's CSP hashes vs `'unsafe-inline'` styles): _pending_
 
 ## W0.3 Go / no-go verdict

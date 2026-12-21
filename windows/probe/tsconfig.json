@@ -3,5 +3,5 @@
   "compilerOptions": {
     "types": ["../../web/node_modules/vite/client"]
   },
-  "include": ["./probe.ts", "../../web/src/vite-env.d.ts"]
+  "include": ["./probe.ts", "./ort.probe.worker.ts", "../../web/src/vite-env.d.ts"]
 }

@@ -88,7 +88,9 @@
 
     <div class="bar">
       <button id="btn-core" class="primary">Re-run core checks</button>
-      <button id="btn-ai">Run AI denoise &amp; MediaPipe skin</button>
+      <button id="btn-ai">Run AI denoise (JSPI WebGPU) &amp; MediaPipe skin</button>
+      <button id="btn-ai-webgpu">AI denoise (non-JSPI WebGPU)</button>
+      <button id="btn-ai-wasm">AI denoise (WASM only)</button>
       <button id="btn-host">Run host I/O &amp; shared buffer</button>
       <label class="btn">Benchmark RAW files… <input id="file-raws" type="file" multiple /></label>
       <button id="btn-copy">Copy Markdown</button>
@@ -107,7 +109,7 @@
       <tbody id="rows"></tbody>
     </table>
 
-    <h2>CSP violations (<span id="csp-count">0</span>)</h2>
+    <h2>Page CSP violations (<span id="csp-count">0</span> — main document only; worker CSP errors show in row status &amp; DevTools)</h2>
     <pre id="csp-log">None recorded.</pre>
 
     <h2>Markdown export (for RESULTS.md)</h2>

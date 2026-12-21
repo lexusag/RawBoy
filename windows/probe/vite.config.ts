@@ -24,6 +24,13 @@ export default {
   root: __dirname,
   base: './',
   publicDir: resolve(webDir, 'public'),
+  resolve: {
+    alias: {
+      'onnxruntime-web/jspi': resolve(webDir, 'node_modules/onnxruntime-web/dist/ort.jspi.bundle.min.mjs'),
+      'onnxruntime-web/webgpu': resolve(webDir, 'node_modules/onnxruntime-web/dist/ort.webgpu.bundle.min.mjs'),
+      'onnxruntime-web/wasm': resolve(webDir, 'node_modules/onnxruntime-web/dist/ort.wasm.bundle.min.mjs'),
+    },
+  },
   plugins: [isolationHeaders()],
   server: {
     port: 5174,
