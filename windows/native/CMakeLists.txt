@@ -134,6 +134,11 @@ if(RAWBOY_USE_DNG_SDK AND EXISTS "${RAWBOY_DNG_SDK_ROOT}/dng_sdk/source/dng_host
         set(ATOMICS_LOCK_FREE_INSTRUCTIONS ON CACHE INTERNAL "lock-free atomics on x64/ARM64 MSVC")
     endif()
     include("${ENGINE_CPP}/dng_sdk.cmake")
+    if(MSVC AND TARGET skcms-obj)
+        # Clang 22 dropped __builtin_ia32_vcvtph2ps256, which the bundled skcms' AVX2 variant calls. The SDK stays
+        # unpatched, so build only skcms' baseline (SSE/NEON) code; it converts ICC colours, not raw pixels.
+        target_compile_definitions(skcms-obj PRIVATE SKCMS_NO_RUNTIME_CPU_DETECTION)
+    endif()
 endif()
 
 # --- rawboy_native: decoders, lens opcodes, noise, blemish/heal, display sources, Packer ---
