@@ -45,5 +45,16 @@ target_compile_definitions(dng_sdk PUBLIC
     qDNGUseXMP=0
     # Lossy (8-bit JPEG) DNG needs libjpeg (bundled with the SDK); not built yet.
     qDNGUseLibJPEG=0)
-target_compile_options(dng_sdk PRIVATE -w -O3 -fexceptions -frtti)
+if(WIN32)
+    target_compile_definitions(dng_sdk PUBLIC NOMINMAX _CRT_SECURE_NO_WARNINGS)
+endif()
+if(MSVC)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        target_compile_options(dng_sdk PRIVATE /w /clang:-O3 /EHsc /GR)
+    else()
+        target_compile_options(dng_sdk PRIVATE /w /O2 /EHsc /GR)
+    endif()
+else()
+    target_compile_options(dng_sdk PRIVATE -w -O3 -fexceptions -frtti)
+endif()
 target_link_libraries(dng_sdk PUBLIC jxl-static jxl_threads-static z)

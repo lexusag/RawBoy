@@ -12,7 +12,17 @@
 extern "C" {
 #endif
 
+#if defined(_WIN32)
+#if defined(RAWBOY_JPEG_EXPORTS)
+#define RB_JPEG_API __declspec(dllexport)
+#elif defined(RAWBOY_JPEG_STATIC)
+#define RB_JPEG_API
+#else
+#define RB_JPEG_API __declspec(dllimport)
+#endif
+#else
 #define RB_JPEG_API __attribute__((visibility("default")))
+#endif
 
 /** Exact area-average downscaler streamed row by row (rawboy::Downscaler; BandDownscaler.kt is the contract). */
 typedef struct RBDownscaler RBDownscaler;

@@ -33,6 +33,16 @@ configure_file("${jpegli_turbo_SOURCE_DIR}/jconfig.h.in" "${JPEGLI_INCLUDE}/jcon
 configure_file("${jpegli_turbo_SOURCE_DIR}/jpeglib.h" "${JPEGLI_INCLUDE}/jpeglib.h" COPYONLY)
 configure_file("${jpegli_turbo_SOURCE_DIR}/jmorecfg.h" "${JPEGLI_INCLUDE}/jmorecfg.h" COPYONLY)
 
+if(MSVC)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        set(RAWBOY_JPEGLI_COMPILE_OPTIONS /w /clang:-O3)
+    else()
+        set(RAWBOY_JPEGLI_COMPILE_OPTIONS /w /O2)
+    endif()
+else()
+    set(RAWBOY_JPEGLI_COMPILE_OPTIONS -w -O3 -fvisibility=hidden -fvisibility-inlines-hidden)
+endif()
+
 # Highway runtime (target detection and dispatch); the SIMD code itself is in headers.
 set(JPEGLI_HWY_SOURCES abort aligned_allocator per_target print targets timer)
 list(TRANSFORM JPEGLI_HWY_SOURCES PREPEND "${jpegli_hwy_SOURCE_DIR}/hwy/")
@@ -40,7 +50,7 @@ list(TRANSFORM JPEGLI_HWY_SOURCES APPEND ".cc")
 add_library(rawboy_hwy STATIC ${JPEGLI_HWY_SOURCES})
 target_include_directories(rawboy_hwy PUBLIC "${jpegli_hwy_SOURCE_DIR}")
 target_compile_definitions(rawboy_hwy PUBLIC HWY_STATIC_DEFINE)
-target_compile_options(rawboy_hwy PRIVATE -w -O3 -fvisibility=hidden -fvisibility-inlines-hidden)
+target_compile_options(rawboy_hwy PRIVATE ${RAWBOY_JPEGLI_COMPILE_OPTIONS})
 
 # jpegli's library sources, as listed by its own build.
 include("${jpegli_SOURCE_DIR}/lib/jpegli_lists.cmake")
@@ -49,7 +59,7 @@ list(FILTER JPEGLI_SOURCES INCLUDE REGEX "\\.cc$")
 list(TRANSFORM JPEGLI_SOURCES PREPEND "${jpegli_SOURCE_DIR}/lib/")
 add_library(rawboy_jpegli STATIC ${JPEGLI_SOURCES})
 target_include_directories(rawboy_jpegli PUBLIC "${jpegli_SOURCE_DIR}" "${JPEGLI_INCLUDE}")
-target_compile_options(rawboy_jpegli PRIVATE -w -O3 -fvisibility=hidden -fvisibility-inlines-hidden)
+target_compile_options(rawboy_jpegli PRIVATE ${RAWBOY_JPEGLI_COMPILE_OPTIONS})
 target_link_libraries(rawboy_jpegli PUBLIC rawboy_hwy)
 
 # The Android library; the web build (web/native) includes this file for rawboy_jpegli only.

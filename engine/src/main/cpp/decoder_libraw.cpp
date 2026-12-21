@@ -41,7 +41,12 @@ void readLibRawMetadata(const libraw_data_t& d, PhotoMetadata& m) {
         // LibRaw turned the file's local date and time into time_t with mktime; localtime gives it back.
         std::tm t{};
         const std::time_t ts = d.other.timestamp;
-        if (localtime_r(&ts, &t)) {
+#ifdef _WIN32
+        const bool local = localtime_s(&t, &ts) == 0;
+#else
+        const bool local = localtime_r(&ts, &t) != nullptr;
+#endif
+        if (local) {
             char buf[32];
             std::snprintf(buf, sizeof buf, "%04d:%02d:%02d %02d:%02d:%02d", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday,
                           t.tm_hour, t.tm_min, t.tm_sec);
@@ -426,10 +431,10 @@ int removeHotPixels(LibRaw& raw) {
             const uint16_t* row = base + static_cast<size_t>(y) * pitch;
             for (int x = 2, px = 2 % kPeriod; x < w - 2; ++x, px = px + 1 == kPeriod ? 0 : px + 1) {
                 const uint16_t* p = row + x;
-                int near = 0;
+                int within = 0;  // not "near": windows.h defines that away
                 for (const int o : rowLayouts[px].same)
-                    if (float(int(p[0]) - int(p[o])) <= margin && ++near == 2) break;
-                if (near == 2) continue;
+                    if (float(int(p[0]) - int(p[o])) <= margin && ++within == 2) break;
+                if (within == 2) continue;
                 if (const int r = check(y, x, kHotSigma); r >= 0) local.push_back({y, x, static_cast<uint16_t>(r)});
             }
         }

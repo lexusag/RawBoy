@@ -13,7 +13,13 @@ ADOBE_URL="https://download.adobe.com/pub/adobe/dng/$ZIP"
 
 cd "$(dirname "$0")/../../third_party"
 
-sum() { shasum -a 256 "$ZIP" | cut -d' ' -f1; }
+sum() {
+    if command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 "$ZIP" | cut -d' ' -f1
+    else
+        sha256sum "$ZIP" | cut -d' ' -f1
+    fi
+}
 
 matches() {
     [ -f "$ZIP" ] || return 1
@@ -41,6 +47,14 @@ if ! matches; then
 fi
 
 rm -rf dng_sdk dng_sdk_1_7_1
-unzip -q "$ZIP"
+if command -v unzip >/dev/null 2>&1; then
+    unzip -q "$ZIP"
+elif command -v python3 >/dev/null 2>&1; then
+    python3 -m zipfile -e "$ZIP" .
+elif command -v python >/dev/null 2>&1; then
+    python -m zipfile -e "$ZIP" .
+else
+    tar -xf "$ZIP"
+fi
 mv dng_sdk_1_7_1 dng_sdk
 echo "DNG SDK ready (SHA-256 $SHA256)"
