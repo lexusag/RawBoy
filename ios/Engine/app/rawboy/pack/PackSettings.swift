@@ -125,6 +125,10 @@ public struct PackSettings: Codable, Equatable, Sendable {
     public var nameSuffix = false
     /** Copy the source's XMP sidecar (NAME.xmp or NAME.EXT.xmp) next to the output as OUTPUTSTEM.xmp, never over a file. */
     public var copySidecars = true
+    /** Folder the outputs go into, relative to where each would otherwise be written (the raw's folder, or the chosen output folder's mirror); "" = none. Mac only. */
+    public var subfolder = ""
+    /** Move each source raw to the Trash once its DNG is written. Mac only. */
+    public var trashSources = false
     /** Show the advanced rows (format, quality, effort, preview, parallel files). */
     public var advanced = false
     /** Files packed in parallel; 0 = chosen from the cores and memory. */
@@ -145,6 +149,8 @@ public struct PackSettings: Codable, Equatable, Sendable {
         keepGps = try c.decodeIfPresent(Bool.self, forKey: .keepGps) ?? d.keepGps
         nameSuffix = try c.decodeIfPresent(Bool.self, forKey: .nameSuffix) ?? d.nameSuffix
         copySidecars = try c.decodeIfPresent(Bool.self, forKey: .copySidecars) ?? d.copySidecars
+        subfolder = try c.decodeIfPresent(String.self, forKey: .subfolder) ?? d.subfolder
+        trashSources = try c.decodeIfPresent(Bool.self, forKey: .trashSources) ?? d.trashSources
         advanced = try c.decodeIfPresent(Bool.self, forKey: .advanced) ?? d.advanced
         filesAtOnce = try c.decodeIfPresent(Int.self, forKey: .filesAtOnce) ?? d.filesAtOnce
     }
@@ -196,6 +202,7 @@ public struct PackSettings: Codable, Equatable, Sendable {
         var s = self
         if !Self.maxSizes.contains(s.maxSize) { s.maxSize = 4000 }
         s.filesAtOnce = min(Self.maxFilesAtOnce, max(0, s.filesAtOnce))
+        s.subfolder = PackerInfo.cleanSubfolder(s.subfolder)
         return s
     }
 }
@@ -471,6 +478,15 @@ public enum PackerInfo {
         let base = ext.isEmpty ? source : ns.deletingPathExtension
         let tag = !suffix.isEmpty ? "-\(suffix)" : "-packed"
         return "\(base)\(tag)\(counter > 0 ? "-\(counter)" : "").dng"
+    }
+
+    /**
+     * A subfolder setting as a safe relative path: components split on "/", empty, "." and ".." dropped (so it can't
+     * climb out of the folder it is relative to), each trimmed. "" = no subfolder.
+     */
+    public static func cleanSubfolder(_ text: String) -> String {
+        text.split(separator: "/").map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty && $0 != "." && $0 != ".." }.joined(separator: "/")
     }
 
     /** What a finished run did, for the "packing finished" message. */
