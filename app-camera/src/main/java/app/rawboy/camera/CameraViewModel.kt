@@ -771,10 +771,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
         if (!on) {
             setVideoTorch(false)
+            // Video keeps continuous EV; photos take thirds. Through change() so the snapped value is saved too.
             val snapped = CameraSettings.snapExposure(_settings.value.exposureEv)
-            if (snapped != _settings.value.exposureEv) {
-                _settings.value = _settings.value.copy(exposureEv = snapped)
-            }
+            if (snapped != _settings.value.exposureEv) change { it.copy(exposureEv = snapped) }
         }
         if (current.flatVideo) setExposureLock(false) // flat video changes exposure compensation
         controller.setExposureBias(exposureBias(current))
@@ -1022,11 +1021,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (locked && (isStreetActive || _settings.value.easy || activeManual() != null)) return
         // Locked or released by hand: no lock waits for a new lens any more.
         if (!relocking) relockFrames = null
+        // The bias the develop cancelled just before locking (continuous EV, not the camera's rounded step), so the
+        // picture doesn't jump by the sub-step remainder when the lock starts.
+        lockedVideoBiasEv = if (locked && _videoMode.value) videoAppliedBiasEv(current, aeLocked = false) else 0f
         _exposureLocked.value = locked
         lockedExposureEv = if (locked) live?.auto?.exposure else null
-        lockedVideoBiasEv = if (locked && _videoMode.value) {
-            controller.compensationEv() - flatVideoRaiseEv(current)
-        } else 0f
         controller.setExposureLock(locked)
         if (_videoMode.value) republish()
     }
@@ -3562,14 +3561,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /** Hardware AE bias cancelled in the video shader (see [VideoExposure.appliedBiasEv]). */
-    private fun videoAppliedBiasEv(s: CameraSettings): Float {
+    private fun videoAppliedBiasEv(s: CameraSettings, aeLocked: Boolean = _exposureLocked.value): Float {
         val hw = controller.compensationRangeEv()
         return VideoExposure.appliedBiasEv(
             exposureEv = s.exposureEv,
             flatRaiseEv = flatVideoRaiseEv(s),
             hwMinEv = hw.start,
             hwMaxEv = hw.endInclusive,
-            aeLocked = _exposureLocked.value,
+            aeLocked = aeLocked,
             lockedBiasEv = lockedVideoBiasEv,
         )
     }
