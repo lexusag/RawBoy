@@ -200,6 +200,10 @@ owner.
   `web/`, `shaders/`.
 - RawBoyImageViewer `ci.yml` gets `web` (vitest + type check + lint) and `windows-host` (cargo on `windows-latest`) jobs,
   added to `ci-passed`'s needs.
+- **The app as a download**: the `windows` job uploads the built `rawboy-desktop.exe` as a workflow artifact on every
+  run (14 days), for the whole port, so 👤 checks need no toolchain. Once Phase N lands, the artifact includes the
+  engine DLLs and the WASM fallback; once W2.6 lands, the release jobs add the installers. The standalone Viewer's
+  `windows-host` job does the same for its app (W4.11).
 - **End-to-end on CI**: WebView2 accepts `--remote-debugging-port` through `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`, so a
   debug build can be driven with `playwright-core`'s `connectOverCDP` on the Windows runner (the same approach the repo
   uses for Chrome on Android). Smoke scripts (W2.6, W4.11) open test folders, step through photos and print timings, as
