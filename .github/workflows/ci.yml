@@ -671,7 +671,12 @@ jobs:
         run: |
           for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do set "VSINSTALL=%%i"
           call "%VSINSTALL%\VC\Auxiliary\Build\vcvarsall.bat" amd64 || exit /b 1
-          set "PATH=C:\Program Files\LLVM\bin;%PATH%"
+          rem The VS 2026 STL refuses clang-cl older than 22 (STL1000); the runner's standalone LLVM lags behind, so use
+          rem the clang-cl that ships with Visual Studio when it is there.
+          set "LLVMBIN=C:\Program Files\LLVM\bin"
+          if exist "%VSINSTALL%\VC\Tools\Llvm\x64\bin\clang-cl.exe" set "LLVMBIN=%VSINSTALL%\VC\Tools\Llvm\x64\bin"
+          set "PATH=%LLVMBIN%;%PATH%"
+          clang-cl --version || exit /b 1
           cmake -S windows/native -B windows/native/build/x64 -G Ninja -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl -DCMAKE_BUILD_TYPE=Release || (if exist windows\native\build\x64\CMakeFiles\CMakeConfigureLog.yaml type windows\native\build\x64\CMakeFiles\CMakeConfigureLog.yaml & exit /b 1)
           cmake --build windows/native/build/x64 || exit /b 1
           python windows/native/check_exports.py windows/native/build/x64/rawboy_native.dll windows/native/build/x64/rawboy_jpeg.dll || exit /b 1
@@ -682,7 +687,12 @@ jobs:
         run: |
           for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do set "VSINSTALL=%%i"
           call "%VSINSTALL%\VC\Auxiliary\Build\vcvarsall.bat" amd64_arm64 || exit /b 1
-          set "PATH=C:\Program Files\LLVM\bin;%PATH%"
+          rem The VS 2026 STL refuses clang-cl older than 22 (STL1000); the runner's standalone LLVM lags behind, so use
+          rem the clang-cl that ships with Visual Studio when it is there.
+          set "LLVMBIN=C:\Program Files\LLVM\bin"
+          if exist "%VSINSTALL%\VC\Tools\Llvm\x64\bin\clang-cl.exe" set "LLVMBIN=%VSINSTALL%\VC\Tools\Llvm\x64\bin"
+          set "PATH=%LLVMBIN%;%PATH%"
+          clang-cl --version || exit /b 1
           cmake -S windows/native -B windows/native/build/arm64 -G Ninja -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_SYSTEM_PROCESSOR=ARM64 -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl -DCMAKE_C_COMPILER_TARGET=aarch64-pc-windows-msvc -DCMAKE_CXX_COMPILER_TARGET=aarch64-pc-windows-msvc -DCMAKE_BUILD_TYPE=Release -DRAWBOY_BUILD_HARNESS=OFF || (if exist windows\native\build\arm64\CMakeFiles\CMakeConfigureLog.yaml type windows\native\build\arm64\CMakeFiles\CMakeConfigureLog.yaml & exit /b 1)
           cmake --build windows/native/build/arm64 || exit /b 1
           python windows/native/check_exports.py windows/native/build/arm64/rawboy_native.dll windows/native/build/arm64/rawboy_jpeg.dll || exit /b 1
