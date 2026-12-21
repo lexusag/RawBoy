@@ -27,7 +27,7 @@ extern "C" {
 /** Exact area-average downscaler streamed row by row (rawboy::Downscaler; BandDownscaler.kt is the contract). */
 typedef struct RBDownscaler RBDownscaler;
 
-/** [sharpen] > 0: light luma unsharp mask after the downscale (holds one row back until finish). */
+/** NULL when there is no memory for it. [sharpen] > 0: light luma unsharp mask after the downscale (holds one row back until finish). */
 RB_JPEG_API RBDownscaler* rb_downscaler_create(int inWidth, int inHeight, int outWidth, int outHeight, float sharpen);
 /** Most output rows one push of [inputRows] rows can produce (size of [out] in rows). */
 RB_JPEG_API int rb_downscaler_max_output_rows(const RBDownscaler* downscaler, int inputRows);
@@ -44,7 +44,7 @@ RB_JPEG_API void rb_downscaler_destroy(RBDownscaler* downscaler);
 RB_JPEG_API void rb_pack_tile(const void* tile, int bytesPerSample, int cols, int rows, uint16_t* band, int bandWidth,
                               int x);
 
-/** jpegli JPEG writer: 16-bit RGB in, 4:4:4, written to a file. */
+/** jpegli JPEG writer: 16-bit RGB in, 4:4:4, written to a file ([path] is UTF-8 on every platform). */
 typedef struct RBJpegEncoder RBJpegEncoder;
 
 RB_JPEG_API RBJpegEncoder* rb_jpeg_begin(const char* path, int width, int height, int quality, char* error,
@@ -56,6 +56,13 @@ RB_JPEG_API bool rb_jpeg_write_rows(RBJpegEncoder* encoder, const uint16_t* samp
 RB_JPEG_API bool rb_jpeg_finish(RBJpegEncoder* encoder, char* error, size_t errorSize);
 /** Frees the encoder without completing the file. */
 RB_JPEG_API void rb_jpeg_abort(RBJpegEncoder* encoder);
+
+/**
+ * 8-bit sRGB RGB -> a malloc'd JPEG at quality 90 (an RBPreviewEncoder for rb_pack, as the web's Packer encodes its
+ * previews; [context] is unused). The caller frees *jpeg with free().
+ */
+RB_JPEG_API bool rb_jpeg_encode_preview(const uint8_t* rgb, int width, int height, uint8_t** jpeg, size_t* size,
+                                        void* context);
 
 #ifdef __cplusplus
 }

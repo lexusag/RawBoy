@@ -1,0 +1,14 @@
+[package]
+name = "rawboy-native"
+version = "0.1.0"
+description = "RawBoy's native C++ engine (rawboy_native.dll, rawboy_jpeg.dll) for Rust"
+edition = "2021"
+rust-version = "1.88"
+license-file = "../../../LICENSE.md"
+publish = false
+
+[dependencies]
+libloading = "0.9"
+
+[build-dependencies]
+bindgen = "0.73"

@@ -47,6 +47,9 @@
 #include <cstring>
 #include <ctime>
 #include <exception>
+#ifdef _WIN32
+#include <filesystem>
+#endif
 #include <memory>
 #include <mutex>
 #include <new>
@@ -981,7 +984,12 @@ bool packCore(const uint8_t* data, size_t size, const PackOptions& options, cons
 
         sniffer.checkCancelled();
         if (path) {
+#ifdef _WIN32
+            // The narrow constructor would read the UTF-8 path in the system code page.
+            dng_file_stream stream(std::filesystem::u8path(*path).c_str(), true);
+#else
             dng_file_stream stream(path->c_str(), true);
+#endif
             stream.SetLittleEndian();
             writer.WriteDNG(host, stream, *negative.Get(), previews.Count() ? &previews : nullptr,
                             dngVersion_SaveDefault, false);

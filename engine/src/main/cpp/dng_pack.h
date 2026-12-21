@@ -66,7 +66,7 @@ bool packDng(const uint8_t* data, size_t size, const PackOptions& options, const
              std::vector<uint8_t>& out, PackInfo& info, std::string& error);
 
 /**
- * Packs [data] into a DNG written to the file at [path] (created or truncated; the caller removes it on failure),
+ * Packs [data] into a DNG written to the file at [path] (UTF-8; created or truncated; the caller removes it on failure),
  * streaming it to disk instead of holding the whole result in memory (the Mac app's path).
  */
 bool packDngToFile(const uint8_t* data, size_t size, const PackOptions& options, const PreviewEncoder& encodePreview,

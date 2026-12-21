@@ -75,4 +75,14 @@ Note: the CI-built `rawboy-probe.exe` does not include `web/public/wasm/` (the W
 
 ## W0.3 Go / no-go verdict
 
-_To be completed by the reviewer (Opus) once real-machine measurements are filled in._
+**Go: Tauri 2 with WebView2** (reviewer: Claude, 2026-12-21; the owner still has to sign off). It rests on the owner's
+probe runs on one PC: RTX 3080 Ti, 20 cores, WebView2 Edg/159. No must-have was reported failing, so the Electron fallback
+isn't needed.
+
+- The 300 MB shared buffer reached script in 7.4 ms (target < 10 ms).
+- The host read the 64 MB file at 6.3-6.6 GB/s (target >= 100 MB/s).
+- WebGPU AI denoise and MediaPipe skin work, with the ONNX Runtime limit described above.
+- The owner reported the remaining checks as passing; their single values weren't copied into the tables above.
+
+Not measured, and not blocking: Chrome on the same PC, raw decode and export through WebAssembly (Phase N replaces them),
+and the DevTools pass over the whole app.

@@ -252,7 +252,7 @@ void rb_downsample(const RBImage* image, int dstW, int dstH, uint16_t* dst, bool
 
 bool rb_copy_tile(const RBImage* image, int x, int y, int width, int height, uint16_t* dst) {
     const DecodedImage& img = image->image;
-    if (x < 0 || y < 0 || width <= 0 || height <= 0 || x + width > img.width || y + height > img.height) return false;
+    if (x < 0 || y < 0 || width <= 0 || height <= 0 || width > img.width - x || height > img.height - y) return false;
     rawboy::copyTile(img, x, y, width, height, dst);
     return true;
 }
@@ -279,9 +279,14 @@ const uint16_t* rb_depth_millimetres(const RBImage* image, size_t* count) {
 }
 
 void rb_noise_level(const RBImage* image, float* out) {
-    const rawboy::NoiseLevel n = rawboy::estimateNoise(image->image);
-    out[0] = n.luma;
-    out[1] = n.chroma;
+    out[0] = out[1] = 0.0f;
+    try {
+        const rawboy::NoiseLevel n = rawboy::estimateNoise(image->image);
+        out[0] = n.luma;
+        out[1] = n.chroma;
+    } catch (const std::exception&) {
+        // Out of memory: not measured.
+    }
 }
 
 float* rb_detect_blemishes(const RBImage* image, const float* mask, int maskW, int maskH, float faceDiameter,
@@ -309,12 +314,16 @@ void rb_free_floats(float* values) { std::free(values); }
 
 bool rb_downsample_region(const RBImage* image, int dstW, int dstH, int ox, int oy, int ow, int oh, uint16_t* dst,
                           bool boostHighlights) {
-    if (!image || !dst || dstW <= 0 || dstH <= 0 || ow <= 0 || oh <= 0 || ox < 0 || oy < 0 || ox + ow > dstW ||
-        oy + oh > dstH) {
+    if (!image || !dst || dstW <= 0 || dstH <= 0 || ow <= 0 || oh <= 0 || ox < 0 || oy < 0 || ow > dstW - ox ||
+        oh > dstH - oy) {
         return false;
     }
-    rawboy::downsampleRegion(image->image, dstW, dstH, ox, oy, ow, oh, dst, boostHighlights);
-    return true;
+    try {
+        rawboy::downsampleRegion(image->image, dstW, dstH, ox, oy, ow, oh, dst, boostHighlights);
+        return true;
+    } catch (const std::exception&) {
+        return false;
+    }
 }
 
 size_t rb_sync_heal(RBImage* image, const float* spots, size_t spotCount, const float* packedStrokes,
