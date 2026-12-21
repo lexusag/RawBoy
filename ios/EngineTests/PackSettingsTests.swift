@@ -68,6 +68,19 @@ final class PackSettingsTests: XCTestCase {
         XCTAssertEqual(again, s)
     }
 
+    func testSubfolderIsKeptRelativeAndSafe() throws {
+        XCTAssertEqual(PackerInfo.cleanSubfolder(" packed/ ../x/./y/ "), "packed/x/y")
+        XCTAssertEqual(PackerInfo.cleanSubfolder("/../"), "")
+        var s = PackSettings()
+        s.subfolder = "../out"
+        XCTAssertEqual(s.validated().subfolder, "out")
+        XCTAssertEqual(PackSettings().subfolder, "")
+        XCTAssertFalse(PackSettings().trashSources)
+        s.trashSources = true
+        let again = try JSONDecoder().decode(PackSettings.self, from: JSONEncoder().encode(s))
+        XCTAssertEqual(again, s)
+    }
+
     func testHeadlineNamesFormatSizeAndLoss() {
         var s = PackSettings()
         XCTAssertEqual(PackerInfo.headline(s), "Small raw: 25–50% of the raw's size, no visible loss")

@@ -110,6 +110,11 @@ The Mac app's Packer (⇧⌘P, [desktop.md](desktop.md)) is the same C++ (`dng_p
 - **Sidecars.** *Copy sidecars* (on by default) copies the source's `NAME.xmp` or `NAME.EXT.xmp` (any letter case) next to
   the DNG as `OUTPUTNAME.xmp`, never over a file.
 - **Folders.** Into a chosen folder, the folders the files came from are kept under it (files added by themselves go to its root).
+- **Subfolder.** A *Subfolder* name (remembered, empty = none) puts the outputs in a folder inside each raw's own folder
+  (`DSC001.ARW` → `packed/DSC001-packed.dng`); with a chosen output folder it is inside that folder's copy of the raw's
+  folder. A relative path only: `..` and empty parts are dropped. Created when needed.
+- **Move source raws to the Trash.** Off by default, remembered. After a file's DNG is written (not empty) its raw goes to
+  the Trash (recoverable; its XMP sidecar stays). A file that failed or was stopped is never trashed.
 - **Cloud files.** Online-only placeholders are listed as failed ("Online only: download it first") without being read.
 - **Stop** cancels the files being packed (the SDK polls a cancel flag; partial files are removed, the files go back to waiting).
   Each row shows its progress; the run bar shows the megabytes saved and the time left; the Dock icon shows the files left;

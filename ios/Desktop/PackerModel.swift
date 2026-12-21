@@ -320,10 +320,17 @@ final class PackerModel: ObservableObject {
     }
 
     /** The folder a file is written to: the chosen one (with the folders the file came from under it), else beside the source. */
-    nonisolated static func destinationFolder(source: URL, group: String?, root: URL?) -> URL {
-        guard let root else { return source.deletingLastPathComponent() }
-        guard let group, !group.isEmpty else { return root }
-        return root.appendingPathComponent(group, isDirectory: true)
+    nonisolated static func destinationFolder(source: URL, group: String?, root: URL?, subfolder: String = "") -> URL {
+        var dir: URL
+        if let root {
+            dir = root
+            if let group, !group.isEmpty { dir = root.appendingPathComponent(group, isDirectory: true) }
+        } else {
+            dir = source.deletingLastPathComponent()
+        }
+        // The subfolder is relative to where the file would otherwise go (the raw's own folder when saving beside it).
+        let sub = PackerInfo.cleanSubfolder(subfolder)
+        return sub.isEmpty ? dir : dir.appendingPathComponent(sub, isDirectory: true)
     }
 
     struct PackFailure: LocalizedError {
@@ -340,7 +347,7 @@ final class PackerModel: ObservableObject {
     nonisolated static func packOne(source: URL, group: String?, root: URL?, settings: PackSettings, threads: Int, cancel: Packer.CancelToken,
                                     onProgress: @escaping @Sendable (Double) -> Void) throws -> (PackInfo, URL, Int) {
         let fm = FileManager.default
-        let dir = destinationFolder(source: source, group: group, root: root)
+        let dir = destinationFolder(source: source, group: group, root: root, subfolder: settings.subfolder)
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         let suffix = settings.nameSuffix ? settings.suffix : ""
         var counter = 0
@@ -369,6 +376,10 @@ final class PackerModel: ObservableObject {
             }
             if settings.copySidecars { copySidecar(of: source, besides: destination) }
             let size = (try? fm.attributesOfItem(atPath: destination.path)[.size] as? Int) ?? 0
+            // Only a written, non-empty DNG lets the original go; a failed move leaves the original where it is.
+            if settings.trashSources, size > 0, destination.standardizedFileURL != source.standardizedFileURL {
+                try? fm.trashItem(at: source, resultingItemURL: nil)
+            }
             return (info, destination, size)
         } catch {
             try? fm.removeItem(at: partial)
