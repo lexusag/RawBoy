@@ -62,15 +62,16 @@ jobs:
           npm run build:desktop
           if (-not (Test-Path dist/wasm/rawboy-full.wasm)) { throw 'The raw decoder is missing from dist' }
 
+      # All of ~/.cargo/git: the Viewer's plugins write their permissions into their checkout, and a cached build doesn't again.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
+            ~/.cargo/git/
             windows/src-tauri/target/
-          key: windows-installer-${{ matrix.arch }}-${{ hashFiles('windows/src-tauri/Cargo.lock', 'windows/src-tauri/Cargo.toml') }}
-          restore-keys: windows-installer-${{ matrix.arch }}-
+          key: windows-installer-2-${{ matrix.arch }}-${{ hashFiles('windows/src-tauri/Cargo.lock', 'windows/src-tauri/Cargo.toml') }}
+          restore-keys: windows-installer-2-${{ matrix.arch }}-
 
       - name: Settings of this build
         shell: bash

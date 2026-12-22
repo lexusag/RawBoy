@@ -627,17 +627,18 @@ jobs:
           npx tsc -p ../windows/probe/tsconfig.json --noEmit
           npx vite build --config ../windows/probe/vite.config.ts
 
+      # All of ~/.cargo/git: the Viewer's plugins write their permissions into their checkout, and a cached build doesn't again.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.cargo/bin/
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
+            ~/.cargo/git/
             windows/src-tauri/target/
-          key: windows-cargo-${{ runner.os }}-${{ hashFiles('windows/src-tauri/Cargo.lock', 'windows/src-tauri/Cargo.toml') }}
+          key: windows-cargo-2-${{ runner.os }}-${{ hashFiles('windows/src-tauri/Cargo.lock', 'windows/src-tauri/Cargo.toml') }}
           restore-keys: |
-            windows-cargo-${{ runner.os }}-
+            windows-cargo-2-${{ runner.os }}-
 
       # Beside the app, where it looks for them. After the cache, which has older ones.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
