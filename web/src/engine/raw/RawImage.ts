@@ -1,6 +1,7 @@
 import { type NoiseLevel } from '../auto/analysis/AutoTone';
 import type { PreviewImage } from '../gl/PreviewImage';
 import type { DetailTile, PixelRect } from '../gl/Zoom';
+import { inMemory } from '../../platform/PathFile';
 import { LensInfo } from '../lens/LensInfo';
 import type { SkinMask } from '../retouch/SkinMask';
 import type { DepthMapData, OpenResult, PhotoMetadata } from '../../worker/protocol';
@@ -76,7 +77,7 @@ export class RawImage {
   private static async openWithBrowser(file: Blob, bytes: ArrayBuffer, kind: string, worker: RawWorker): Promise<RawImage> {
     let bitmap: ImageBitmap;
     try {
-      bitmap = await createImageBitmap(file);
+      bitmap = await createImageBitmap(await inMemory(file));
     } catch {
       throw new Error(kind === 'HEIC'
         ? 'This browser cannot decode HEIC photos. Open them in Safari, or convert them to JPEG.'

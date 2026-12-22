@@ -1,0 +1,91 @@
+// Runs the built Windows app as a user starts it and watches its page over the DevTools protocol:
+//
+//   node windows/tools/smoke.mjs windows/src-tauri/target/debug/rawboy-desktop.exe
+//
+// Opens a photo from the command line, hands a folder to the running app by starting it again, closes the window. Prints
+// how long each step took; ends with 1 when one fails. Changes only a temporary folder (and the app's own window state).
+import { execFileSync, spawn } from 'node:child_process';
+import { copyFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+
+const PORT = 9333;
+const PATIENCE_MS = 60_000;
+const exe = resolve(process.argv[2]);
+const photos = mkdtempSync(join(tmpdir(), 'rawboy-smoke-'));
+for (const name of ['Київ 1.png', 'b.png']) copyFileSync(resolve(import.meta.dirname, '../../web/public/icon-192.png'), join(photos, name));
+
+const start = (...args) => spawn(exe, args, {
+  stdio: 'inherit', env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT}` },
+});
+
+/** Waits until [test] gives something, and gives that. */
+async function until(what, test) {
+  const from = performance.now();
+  for (let last; ; await sleep(100)) {
+    try {
+      const value = await test();
+      if (value) {
+        console.log(`ok   ${what} (${Math.round(performance.now() - from)} ms)`);
+        return value;
+      }
+    } catch (e) {
+      last = e;
+    }
+    if (performance.now() - from > PATIENCE_MS) throw new Error(`${what}: not within ${PATIENCE_MS / 1000} s`, { cause: last });
+  }
+}
+
+/** Evaluates JavaScript in the page at [address]. */
+async function connect(address) {
+  const socket = new WebSocket(address);
+  await new Promise((ok, no) => Object.assign(socket, { onopen: ok, onerror: () => no(new Error('No answer from the page')) }));
+  const waiting = new Map();
+  socket.onmessage = ({ data }) => {
+    const { id, result } = JSON.parse(data);
+    waiting.get(id)?.(result);
+    waiting.delete(id);
+  };
+  let id = 0;
+  return async (expression) => {
+    const result = await new Promise((ok) => {
+      waiting.set(++id, ok);
+      socket.send(JSON.stringify({ id, method: 'Runtime.evaluate', params: { expression, awaitPromise: true, returnByValue: true } }));
+    });
+    if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text);
+    return result.result.value;
+  };
+}
+
+let evaluate;
+const app = start(join(photos, 'Київ 1.png'));
+const ended = new Promise((ok) => app.on('exit', (code) => ok({ code })));
+try {
+  evaluate = await until('the page is there', async () => {
+    const pages = await (await fetch(`http://127.0.0.1:${PORT}/json`)).json();
+    const page = pages.find((p) => p.type === 'page' && p.url.endsWith('/desktop.html'));
+    return page && connect(page.webSocketDebuggerUrl);
+  });
+  await until('it is cross-origin isolated', () => evaluate('crossOriginIsolated'));
+  await until('the photo from the command line is open', () =>
+    evaluate(`document.querySelector('.pro-toolbar .name')?.textContent === 'Київ 1.png' && !document.querySelector('.pro-toolbar [data-command=export]').disabled`));
+
+  const second = start('--auto', photos, '--import-as', 'film');
+  await until('a second start ends', () => second.exitCode === 0);
+  await until('its folder is developed in Auto', () =>
+    evaluate(`document.body.dataset.tab === 'auto' && document.querySelector('.page:not(.hidden) [data-command=export]')?.textContent.includes('(2)')`));
+  if (process.env.SMOKE_SCREENSHOT) execFileSync('powershell', ['-NoProfile', '-File', join(import.meta.dirname, 'screenshot.ps1'), process.env.SMOKE_SCREENSHOT]);
+
+  execFileSync('powershell', ['-NoProfile', '-Command', `if (-not (Get-Process -Id ${app.pid}).CloseMainWindow()) { exit 1 }`]);
+  await until('the window closes without a question', async () => (await Promise.race([ended, sleep(50)]))?.code === 0);
+} catch (e) {
+  console.error('FAIL', e);
+  console.error(await evaluate?.('document.body.innerText').catch(() => ''));
+  app.kill();
+  process.exitCode = 1;
+} finally {
+  rmSync(photos, { recursive: true, force: true, maxRetries: 5 });
+}
+// A socket to a page that is gone would keep Node here.
+process.exit();

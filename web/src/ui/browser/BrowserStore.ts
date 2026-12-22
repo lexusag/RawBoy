@@ -573,7 +573,7 @@ export class BrowserStore {
   }
 
   /** Writes every pending sidecar now. */
-  private async flushWrites() {
+  async flushWrites() {
     for (const [id, t] of this.writeTimers) {
       clearTimeout(t);
       this.write(id);

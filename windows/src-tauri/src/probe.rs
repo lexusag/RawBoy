@@ -378,10 +378,10 @@ mod win_shared_buffer {
                         slice[0..4].copy_from_slice(&[0x52, 0x42, 0x57, 0x30]); // "RBW0"
                         let tile_bytes = (256 * 256 * 8).min(size_bytes.saturating_sub(16));
                         // Half-float 1.0 = 0x3C00 (little-endian: [0x00, 0x3C]).
-                        for px in slice[8..8 + tile_bytes].chunks_exact_mut(2) {
-                            px[0] = 0x00;
-                            px[1] = 0x3C;
-                        }
+                        slice[8..8 + tile_bytes]
+                            .as_chunks_mut()
+                            .0
+                            .fill([0x00, 0x3C]);
                         slice[size_bytes - 4..size_bytes]
                             .copy_from_slice(&[0x30, 0x57, 0x42, 0x52]); // "0WBR"
                         let write_sample_ms = t_write.elapsed().as_secs_f64() * 1000.0;

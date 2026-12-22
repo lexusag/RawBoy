@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { rawWorker } from './engine/raw/RawWorker';
 import { LutRepository } from './engine/lut/LutRepository';
 import { AutoApp } from './ui/auto/AutoApp';
@@ -55,12 +55,23 @@ pro.subscribe(() => {
   auto.setLensPresets(presets.filter(isLensPreset));
 });
 const stores = { pro, auto, browser };
+
+/** What the Windows app's menu and command line work with (src/desktop). */
+export interface AppControls {
+  stores: typeof stores;
+  tab: TabId;
+  setTab: (tab: TabId) => void;
+  openHelp: () => void;
+  /** The RawBoy tab's photo to Auto, with its edits. */
+  sendToAuto: () => void;
+}
 // The Auto photo the RawBoy tab's photo came from (Edit in RawBoy): "Back to Auto" gives that photo the edits.
 let proFromAuto: { id: string; file: File } | null = null;
 
 const isLutFile = (f: File) => /\.(cube|png)$/i.test(f.name);
 
-export function App() {
+/** [desktop]: what the Windows app adds to the page. */
+export function App({ desktop }: { desktop?: (controls: AppControls) => ReactNode }) {
   const [chosenTab, setTab] = useState<TabId>(() => {
     try {
       const saved = localStorage.getItem(TAB_KEY) as TabId;
@@ -202,6 +213,7 @@ export function App() {
   return (
     <AppNavContext.Provider value={nav}>
       <div className="app">
+        {desktop?.({ stores, tab, setTab, openHelp: nav.openHelp, sendToAuto })}
         <main>
           <section className={tab === 'pro' ? 'page' : 'page hidden'}>
             <ProApp store={pro} backToAuto={fromAuto} onSendToAuto={sendToAuto} />

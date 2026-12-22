@@ -493,6 +493,12 @@ Gradle modules: `:engine` (Android library, namespace `app.rawboy.engine`; Kotli
   (`rawboy_native.dll` + `rawboy_jpeg.dll`, clang-cl x64 SSE4.2 & ARM64, `RAWBOY_MAX_THREADS=0`, exporting `rb_*` only;
   host hash harness `windows/native/harness/`), wrapped for the host by the crate `windows/crates/rawboy-native`
   (bindgen over the two headers, DLLs loaded at run time, never overwrites a file; paths into the C API are UTF-8).
+  The app's page is `web/desktop.html` → `web/src/desktop/` (`install.ts` sets `DesktopPlatform` before App's stores are made; only in
+  `npm run build:desktop`). `DesktopShell` adds the menu bar (`commands.ts`: menu, keys and what they do in one table; a line without
+  `run` presses its keys on the page, one with a tool bar button clicks its `data-command`), files opened from outside
+  (`openRequest.ts`; HTML drops never fire in the app, Tauri takes them) and the quit question. Photos are `PathFile`s, read only when asked:
+  to `createImageBitmap`, object URLs and `postMessage` they are empty, so give those `inMemory(file)`. Rust: `rawboy-host` and
+  `rawboy-shell` of the Viewer repository, pinned in `src-tauri/Cargo.toml` to the same release as `web/viewer-source.sh`.
   CI jobs: `Desktop (Windows) build & tests` (`windows`) and `Desktop (Windows) native DLLs` (`windows-native`) in `.github/workflows/ci.yml`, both gated by `pr-check`.
   Workers in WebView2: a worker inside a worker never gets its script from `tauri.localhost` and hangs without an error, so
   the WASM engine's threads start from a blob (`web/src/worker/loadEngine.ts`) and ONNX Runtime uses `onnxThreads()`. A

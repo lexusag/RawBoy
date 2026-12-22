@@ -707,6 +707,7 @@ export function ProApp({ store, backToAuto, onSendToAuto }: { store: ProStore; b
           type="button"
           className={`icon${presetsMode ? ' active' : ''}`}
           title="Presets"
+          data-command="presets"
           onClick={() => {
             setPresetsMode(!presetsMode);
             setHealMode(false);
@@ -725,6 +726,7 @@ export function ProApp({ store, backToAuto, onSendToAuto }: { store: ProStore; b
           type="button"
           className={`icon${masksMode ? ' active' : ''}`}
           title="Masks"
+          data-command="masks"
           onClick={() => {
             setMasksMode(!masksMode);
             setHealMode(false);
@@ -743,6 +745,7 @@ export function ProApp({ store, backToAuto, onSendToAuto }: { store: ProStore; b
           type="button"
           className={`icon${leaksMode ? ' active' : ''}`}
           title="Light leaks"
+          data-command="leaks"
           onClick={() => {
             setLeaksMode(!leaksMode);
             setHealMode(false);
@@ -761,6 +764,7 @@ export function ProApp({ store, backToAuto, onSendToAuto }: { store: ProStore; b
           type="button"
           className={`icon${fxMode ? ' active' : ''}`}
           title="Light effects: lightning, sparks, trails, swirls"
+          data-command="effects"
           onClick={() => {
             setFxMode(!fxMode);
             setHealMode(false);
@@ -779,6 +783,7 @@ export function ProApp({ store, backToAuto, onSendToAuto }: { store: ProStore; b
           type="button"
           className={`icon${healMode ? ' active' : ''}`}
           title="Healing brush (B): remove dust, blemishes and small objects"
+          data-command="heal"
           onClick={() => {
             setHealMode(!healMode);
             setCensorMode(false);
@@ -853,7 +858,7 @@ export function ProApp({ store, backToAuto, onSendToAuto }: { store: ProStore; b
         >
           <span className="wide-only">{backToAuto ? 'Back to' : 'Send to'}</span><span className="narrow-only">To</span> Auto
         </button>
-        <button type="button" className="primary" onClick={() => setShowExport(true)} disabled={!hasImage || busy}>Export</button>
+        <button type="button" className="primary" data-command="export" onClick={() => setShowExport(true)} disabled={!hasImage || busy}>Export</button>
         <HelpButton />
       </header>
       <div className={`workspace${pickingWhite || pickingDepth ? ' picking-white' : ''}`}>

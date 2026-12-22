@@ -4,6 +4,7 @@ import { renderThumbnail } from '../../engine/gl/ThumbnailRenderer';
 import { LensTransform } from '../../engine/lens/LensTransform';
 import { RawImage } from '../../engine/raw/RawImage';
 import { rawWorker } from '../../engine/raw/RawWorker';
+import { inMemory } from '../../platform/PathFile';
 import type { JxlPixels } from '../../worker/protocol';
 import { asShotDefaults, BASE_MAX_DIMENSION } from '../../engine/session/PhotoSession';
 import { isRawName } from './PhotoGroups';
@@ -29,7 +30,7 @@ let decodeTail: Promise<unknown> = Promise.resolve();
  * [DECODED_SIZE].
  */
 export async function viewImageOf(file: File, forceReal = false): Promise<ViewImage> {
-  if (!isRawName(file.name) && !/\.tiff?$/i.test(file.name)) return { blob: file, size: '', source: 'image' };
+  if (!isRawName(file.name) && !/\.tiff?$/i.test(file.name)) return { blob: await inMemory(file), size: '', source: 'image' };
   if (!forceReal) {
     const jxl = await jxlViewImageOf(file, DECODED_SIZE);
     if (jxl) return jxl;
@@ -52,7 +53,7 @@ export function realViewImageOf(file: File): Promise<ViewImage> {
  * while photos wait for their analysis.
  */
 export async function quickImageOf(file: File): Promise<ViewImage | null> {
-  if (!isRawName(file.name) && !/\.tiff?$/i.test(file.name)) return { blob: file, size: '', source: 'image' };
+  if (!isRawName(file.name) && !/\.tiff?$/i.test(file.name)) return { blob: await inMemory(file), size: '', source: 'image' };
   const embedded = await findEmbeddedPreview(file);
   return embedded ? { blob: embedded.jpeg, size: `${embedded.width} × ${embedded.height}`, source: 'embedded' } : null;
 }

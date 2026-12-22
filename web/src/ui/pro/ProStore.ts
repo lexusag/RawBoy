@@ -108,6 +108,8 @@ export class ProStore {
   private sidecar: EditsSidecar | null = null;
   private sidecarTimer = 0;
   private sidecarDirty = false;
+  /** The last write failed: the latest edits are only here. */
+  private sidecarFailed = false;
   /** The params the open photo started with or was last exported with; edits past them are unsaved. */
   private savedParams: DevelopParams | null = null;
 
@@ -126,7 +128,7 @@ export class ProStore {
 
   /** True while the photo has edits that no export (or edits sidecar) has kept: closing the tab would lose them. */
   get hasUnsavedEdits() {
-    return this.hasImage && this.sidecar == null && this._state.params !== this.savedParams;
+    return this.hasImage && (this.sidecar == null ? this._state.params !== this.savedParams : this.sidecarFailed);
   }
 
   /** True when leaving the page would lose work: an export or Auto running, or edits not exported. */
@@ -181,6 +183,7 @@ export class ProStore {
       this.openFile = file;
       if (prev && prev.fileName !== file.name) this.previous = prev;
       this.sidecar = sidecar;
+      this.sidecarFailed = false;
       this.savedParams = opened.params;
       this.set({
         loading: false, fileName: file.name, info: opened.description, params: opened.params, defaults: opened.defaults,
@@ -474,7 +477,9 @@ export class ProStore {
     const { params, defaults } = this._state;
     try {
       await sidecar.write(encodeEdits(params, defaults));
+      this.sidecarFailed = false;
     } catch (e) {
+      this.sidecarFailed = true;
       this.set({ message: `Couldn't save the edits to ${sidecar.name}: ${e instanceof Error ? e.message : String(e)}` });
     }
   }

@@ -1,12 +1,12 @@
 # RawBoy Desktop for Windows
 
-Tauri 2 shell around RawBoy Web. Currently the Phase 0 spike (W0.1): loads `web/dist` from bundled assets with
+Tauri 2 shell around RawBoy Web. Loads `web/dist`'s `desktop.html` from bundled assets with
 cross-origin isolation (`COOP: same-origin`, `COEP: require-corp`) and a strict CSP.
 
 ## Prerequisites (Windows 11)
 
 - Node.js 22+
-- Rust (stable, 1.77.2+) with the MSVC toolchain (`x86_64-pc-windows-msvc` or `aarch64-pc-windows-msvc`)
+- Rust (stable, 1.88+) with the MSVC toolchain (`x86_64-pc-windows-msvc` or `aarch64-pc-windows-msvc`)
 - Visual Studio Build Tools (Desktop development with C++)
 - WebView2 Runtime (preinstalled on Windows 11)
 - Optional: Tauri CLI (`cargo install tauri-cli --version "^2"`) for `cargo tauri dev`
@@ -18,7 +18,7 @@ cross-origin isolation (`COOP: same-origin`, `COEP: require-corp`) and a strict 
    ```sh
    cd web
    npm ci
-   npm run build
+   npm run build:desktop
    ```
 
    To include the WebAssembly decoder (`public/wasm/`), run `npm run wasm` first (see `web/README.md`).
@@ -47,6 +47,16 @@ cross-origin isolation (`COOP: same-origin`, `COEP: require-corp`) and a strict 
    cd windows/src-tauri && cargo tauri dev
    ```
 
+## The command line
+
+```text
+rawboy-desktop.exe [photo or folder] [--open photo] [--browse folder] [--auto photos and folders [--import-as looks|film|plain]]
+```
+
+As on the Mac. A second start hands its arguments to the running app. Files and everything around the page come from RawBoy
+Viewer's crates `rawboy-host` and `rawboy-shell`, pinned in `src-tauri/Cargo.toml` to the release `web/viewer-source.sh` pins:
+change both together.
+
 ## Checks
 
 ```sh
@@ -54,6 +64,8 @@ cd windows/src-tauri
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
+# On Windows, with the app built: opens a photo, starts it again with a folder, closes it.
+node ../tools/smoke.mjs target/debug/rawboy-desktop.exe
 ```
 
 ## Capability probe (W0.2, debug-only)

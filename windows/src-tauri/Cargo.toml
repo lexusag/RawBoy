@@ -3,7 +3,7 @@ name = "rawboy-desktop"
 version = "0.1.0"
 description = "RawBoy Desktop for Windows"
 edition = "2021"
-rust-version = "1.77.2"
+rust-version = "1.88"
 
 [lib]
 name = "rawboy_desktop_lib"
@@ -17,6 +17,9 @@ tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"], optional = true }
 
 [target.'cfg(windows)'.dependencies]
+# RawBoy Viewer's: files, and everything around the page. The same release as web/viewer-source.sh pins.
+rawboy-host = { git = "https://github.com/lexusag/RawBoyImageViewer", rev = "faf6c8529d5c5870702c2b105b349649a91daa0d", features = ["tauri"] }
+rawboy-shell = { git = "https://github.com/lexusag/RawBoyImageViewer", rev = "faf6c8529d5c5870702c2b105b349649a91daa0d" }
 webview2-com = { version = "0.39", optional = true }
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com"], optional = true }
 

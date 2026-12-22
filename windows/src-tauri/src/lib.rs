@@ -30,6 +30,9 @@ const STARTUP_CHECK_SCRIPT: &str = r#"
 /// Launches the RawBoy Desktop Tauri application.
 pub fn run() {
     let builder = tauri::Builder::default();
+    // First of all plugins: a second start of the app ends in it.
+    #[cfg(windows)]
+    let builder = rawboy_shell::add(builder).plugin(rawboy_host::init());
 
     #[cfg(feature = "probe")]
     let builder = builder
@@ -92,6 +95,14 @@ mod tests {
         let headers = &cfg["app"]["security"]["headers"];
         assert_eq!(headers["Cross-Origin-Opener-Policy"], "same-origin");
         assert_eq!(headers["Cross-Origin-Embedder-Policy"], "require-corp");
+    }
+
+    #[test]
+    fn opens_the_desktop_page_in_the_window_the_shell_knows() {
+        let cfg = parsed_config();
+        let window = &cfg["app"]["windows"][0];
+        assert_eq!(window["label"], "main");
+        assert_eq!(window["url"], "desktop.html");
     }
 
     #[test]

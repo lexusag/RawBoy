@@ -119,7 +119,7 @@ function isolationHeaders(): Plugin {
   };
 }
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   base: './',
   plugins: [react(), copyModels(), seo(), versionFile(), isolationHeaders()],
   // The Viewer's package may be a link to a checkout beside this one (viewer-source.sh local), with a React of its own.
@@ -129,11 +129,13 @@ export default defineConfig({
   // index.html, see .github/workflows/release.yml).
   build: {
     rollupOptions: {
-      input: { main: resolve(__dirname, 'index.html'), drive: resolve(__dirname, 'drive.html'), packer: resolve(__dirname, 'packer.html'), video: resolve(__dirname, 'video.html'), montage: resolve(__dirname, 'montage.html') },
+      input: { main: resolve(__dirname, 'index.html'), drive: resolve(__dirname, 'drive.html'), packer: resolve(__dirname, 'packer.html'), video: resolve(__dirname, 'video.html'), montage: resolve(__dirname, 'montage.html'),
+        // The Windows app's page (npm run build:desktop); the website doesn't have it.
+        ...(mode === 'desktop' && { desktop: resolve(__dirname, 'desktop.html') }) },
     },
   },
   worker: { format: 'es' },
   // Pre-bundled, ONNX Runtime Web's `new URL('…wasm', import.meta.url)` points into .vite/deps, where the file isn't.
   optimizeDeps: { exclude: ['onnxruntime-web'] },
   define: { __RAWBOY_VERSION__: JSON.stringify(version), __RAWBOY_BUILD__: JSON.stringify(build), __RAWBOY_COMMIT__: JSON.stringify(commit) },
-});
+}));
