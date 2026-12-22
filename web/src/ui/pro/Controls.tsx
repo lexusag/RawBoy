@@ -12,7 +12,7 @@ import type { LutEntry } from '../../engine/lut/LutData';
 import { LutRepository } from '../../engine/lut/LutRepository';
 import type { BlemishState, SessionState, SkinState } from '../../engine/session/PhotoSession';
 import type { DepthMapData } from '../../worker/protocol';
-import { pickFiles } from '../common/files';
+import { canPickOutputFolder, pickFiles } from '../common/files';
 import {
   INITIAL_WHEEL_STATE,
   ParamSlider,
@@ -487,7 +487,6 @@ function LutPanel({ params, loading, onChange, onSelect }: { params: DevelopPara
       {loading && params.lut === id && id != null && <span className="spinner small" />}
     </label>
   );
-  const canPickFolder = 'showDirectoryPicker' in window;
   return (
     <>
       {params.lut != null && (
@@ -510,7 +509,7 @@ function LutPanel({ params, loading, onChange, onSelect }: { params: DevelopPara
         <button type="button" onClick={async () => LutRepository.addFiles(await pickFiles(true, '.cube,.png'))}>
           Add files
         </button>
-        {canPickFolder && (
+        {canPickOutputFolder() && (
           <button type="button" onClick={() => LutRepository.chooseFolder().catch(() => undefined)}>
             {lib.folder ? 'Change folder' : 'Choose folder'}
           </button>

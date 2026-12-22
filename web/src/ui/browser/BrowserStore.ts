@@ -1,7 +1,7 @@
 import { isRated, NO_RATING, readEdits, readXmp, writeEdits, writeXmp, type EditsSidecar, type Flag, type Rating } from '../../engine/browse/XmpSidecar';
 import { findCaptureDate } from '../../engine/browse/CaptureDate';
 import { fileDate, saveSort, savedSort, sortPhotos, type PhotoSort } from '../../engine/auto/PhotoOrder';
-import { deleteHandle, loadHandle, saveHandle } from '../../engine/util/Handles';
+import { exists, platform, readText, writeText, type Folder, type Reopened } from '../../platform/platform';
 import { zipFiles } from '../common/files';
 import { groupPhotos, isPhotoName, stemOf, withSuffix, type PhotoGroup } from './PhotoGroups';
 import { jxlViewImageOf, thumbnailOf, viewImageOf, type ViewImage } from './Previews';
@@ -49,7 +49,7 @@ export interface BrowserState {
    * in this browser, off until turned on).
    */
   realPreviews: boolean;
-  /** The folder opened last time (its handle is kept), for Reopen; null when there is none. */
+  /** The folder opened last time (the platform keeps it), for Reopen; null when there is none. */
   lastFolder: string | null;
   canUndo: boolean;
   busy: boolean;
@@ -60,11 +60,7 @@ const AUTO_ADVANCE_KEY = 'rawboy.browser.autoAdvance';
 const SORT_KEY = 'rawboy.browser.sort';
 const EDITS_IN_SIDECARS_KEY = 'rawboy.browser.editsInSidecars';
 const REAL_PREVIEWS_KEY = 'rawboy.browser.realPreviews';
-/** IndexedDB key of the last folder's handle. */
-const FOLDER_KEY = 'browseFolder';
 const LAST_FOLDER_KEY = 'rawboy.browser.lastFolder';
-/** How long a permission request may stay unanswered before RawBoy assumes the browser didn't show its prompt. */
-const PROMPT_WAIT_MS = 3000;
 
 /**
  * Arc (Chromium) never shows its access prompt for a remembered folder, so the request waits forever, and opening that
@@ -166,48 +162,8 @@ function savedRealPreviews(): boolean {
   }
 }
 
-const values = (dir: FileSystemDirectoryHandle) =>
-  (dir as unknown as { values(): AsyncIterable<FileSystemHandle> }).values();
-
-async function writeText(dir: FileSystemDirectoryHandle, name: string, text: string) {
-  const w = await (await dir.getFileHandle(name, { create: true })).createWritable();
-  await w.write(text);
-  await w.close();
-}
-
-async function exists(dir: FileSystemDirectoryHandle, name: string): Promise<boolean> {
-  try {
-    await dir.getFileHandle(name);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Moves [name] from [from] to [to] as [target]: FileSystemHandle.move where the browser has it, else a copy that is
- * checked before the original is removed.
- */
-async function moveFile(from: FileSystemDirectoryHandle, name: string, to: FileSystemDirectoryHandle, target: string) {
-  const handle = await from.getFileHandle(name);
-  const move = (handle as unknown as { move?: (dir: FileSystemDirectoryHandle, name: string) => Promise<void> }).move;
-  if (move) {
-    try {
-      await move.call(handle, to, target);
-      return;
-    } catch {
-      // not supported for this folder: copy instead
-    }
-  }
-  const file = await handle.getFile();
-  const out = await to.getFileHandle(target, { create: true });
-  await file.stream().pipeTo(await out.createWritable());
-  if ((await out.getFile()).size !== file.size) {
-    await to.removeEntry(target);
-    throw new Error(`Could not copy ${name}`);
-  }
-  await from.removeEntry(name);
-}
+const pathIn = (folder: Folder, name: string) => platform().files.paths.join(folder.path, name);
+const binOf = (folder: Folder): Folder => ({ path: pathIn(folder, BIN), name: BIN });
 
 /**
  * RawBoy Browser: a folder of photos to cull. Thumbnails come from the raws' embedded previews; ratings, picks and
@@ -220,7 +176,7 @@ export class BrowserStore {
     autoAdvance: savedAutoAdvance(), editsInSidecars: savedEditsInSidecars(), realPreviews: savedRealPreviews(), lastFolder: null, canUndo: false, busy: false, message: null,
   };
   private readonly listeners = new Set<() => void>();
-  private dir: FileSystemDirectoryHandle | null = null;
+  private dir: Folder | null = null;
   /** Picked files by name (no folder access). */
   private files = new Map<string, File>();
   private readonly embeddedViews = new Map<string, Promise<ViewImage>>();
@@ -239,7 +195,7 @@ export class BrowserStore {
   onAutoEdited: ((photos: { file: File; sidecar: EditsSidecar }[]) => void) | null = null;
 
   constructor() {
-    // Only the name: the handle itself is read from IndexedDB on Reopen, not on every visit.
+    // Only the name: the folder itself is looked up on Reopen, not on every visit.
     this._state.lastFolder = savedLastFolder();
   }
 
@@ -275,8 +231,8 @@ export class BrowserStore {
 
   // ---- Opening ----
 
-  /** Opens a folder the browser can write to (File System Access API). */
-  async openFolder(dir: FileSystemDirectoryHandle) {
+  /** Opens a folder RawBoy can write to. */
+  async openFolder(dir: Folder) {
     await this.flushWrites();
     this.reset();
     this.dir = dir;
@@ -297,46 +253,16 @@ export class BrowserStore {
    * asked for again when the browser no longer grants it, and a folder that was moved, renamed or deleted is forgotten.
    * Anything but 'opened' leaves the current state as it was; [reopenFolder] then falls back to picking the folder.
    */
-  async reopenLastFolder(): Promise<{ result: 'opened' | 'denied' | 'gone' | 'unanswered'; dir: FileSystemDirectoryHandle | null }> {
-    const dir = await loadHandle<FileSystemDirectoryHandle>(FOLDER_KEY);
-    if (!dir) {
-      this.remember(null);
-      return { result: 'gone', dir: null };
-    }
-    const handle = dir as unknown as {
-      queryPermission?: (o: object) => Promise<PermissionState>;
-      requestPermission?: (o: object) => Promise<PermissionState>;
-    };
-    const mode = { mode: 'readwrite' };
-    try {
-      if ((await handle.queryPermission?.(mode)) !== 'granted') {
-        // A browser that doesn't show its prompt (Arc) never answers: stop waiting and forget the folder.
-        const unanswered = new Promise<'unanswered'>((resolve) => setTimeout(() => resolve('unanswered'), PROMPT_WAIT_MS));
-        const answer = await Promise.race([handle.requestPermission?.(mode) ?? Promise.resolve('granted'), unanswered]);
-        if (answer === 'unanswered') {
-          this.remember(null);
-          return { result: 'unanswered', dir: null };
-        }
-        if (answer !== 'granted') return { result: 'denied', dir };
-      }
-    } catch {
-      return { result: 'denied', dir };
-    }
-    try {
-      // A handle to a folder that is gone still exists; listing it is what fails (NotFoundError).
-      for await (const _ of values(dir)) break;
-    } catch (e) {
-      if ((e as Error)?.name === 'NotAllowedError' || (e as Error)?.name === 'SecurityError') return { result: 'denied', dir };
-      this.remember(null);
-      return { result: 'gone', dir: null };
-    }
-    await this.openFolder(dir);
-    return { result: 'opened', dir };
+  async reopenLastFolder(): Promise<Reopened> {
+    const reopened = await platform().reopen('browseFolder', { write: true, ask: true });
+    if (reopened.result === 'opened') await this.openFolder(reopened.folder);
+    else if (reopened.result !== 'denied') this.remember(null);
+    return reopened;
   }
 
   /** Remembers [dir] for Reopen, or forgets the remembered folder (null). */
-  private remember(dir: FileSystemDirectoryHandle | null) {
-    void (dir ? saveHandle(FOLDER_KEY, dir) : deleteHandle(FOLDER_KEY));
+  private remember(dir: Folder | null) {
+    void platform().remember('browseFolder', dir);
     saveLastFolder(dir?.name ?? null);
     this.update({ lastFolder: dir?.name ?? null });
   }
@@ -390,14 +316,13 @@ export class BrowserStore {
   private async scan() {
     const dir = this.dir!;
     const generation = this.generation;
-    const names: string[] = [];
-    let bin: FileSystemDirectoryHandle | null = null;
-    for await (const h of values(dir)) {
-      if (h.kind === 'file') names.push(h.name);
-      else if (h.name === BIN) bin = h as FileSystemDirectoryHandle;
-    }
+    const { files } = platform();
+    const entries = await files.listFolder(dir.path);
+    const names = entries.filter((e) => e.kind === 'file').map((e) => e.name);
     let binCount = 0;
-    if (bin) for await (const h of values(bin)) if (h.kind === 'file' && isPhotoName(h.name)) binCount++;
+    if (entries.some((e) => e.kind === 'folder' && e.name === BIN)) {
+      binCount = (await files.listFolder(pathIn(dir, BIN))).filter((e) => e.kind === 'file' && isPhotoName(e.name)).length;
+    }
     const known = new Map(this._state.photos.map((p) => [p.id, p]));
     const photos: BrowsePhoto[] = [];
     for (const g of groupPhotos(names)) {
@@ -462,7 +387,7 @@ export class BrowserStore {
   }
 
   private async fileOf(name: string): Promise<File> {
-    if (this.dir) return (await this.dir.getFileHandle(name)).getFile();
+    if (this.dir) return platform().file(pathIn(this.dir, name));
     const f = this.files.get(name);
     if (!f) throw new Error(`${name} is gone`);
     return f;
@@ -483,20 +408,21 @@ export class BrowserStore {
     if (!dir || !p || !this._state.editsInSidecars) return null;
     const named = (n: string) => p.sidecars.find((s) => s.toLowerCase() === n.toLowerCase());
     const name = named(`${p.stem}.xmp`) ?? named(`${p.main}.xmp`) ?? `${p.stem}.xmp`;
-    const textOf = async () => ((await exists(dir, name)) ? (await (await dir.getFileHandle(name)).getFile()).text() : null);
+    const { files } = platform();
+    const path = pathIn(dir, name);
     return {
       name,
       read: async (field) => {
-        const text = await textOf();
+        const text = await readText(files, path);
         return text == null ? null : readEdits(text, field);
       },
       // Queued with the rating writes, each reading the file afresh, so neither undoes the other.
       write: (edits, field) => {
         const done = this.writes.then(async () => {
-          const text = await textOf();
+          const text = await readText(files, path);
           if (text == null && edits == null) return;
           const out = writeEdits(text, edits, field);
-          if (out !== text) await writeText(dir, name, out);
+          if (out !== text) await writeText(files, path, out);
           if (this.dir === dir) this.updatePhoto(p.id, (q) => (q.sidecars.includes(name) ? q : { ...q, sidecars: [...q.sidecars, name].sort() }));
         });
         this.writes = done.catch(() => undefined);
@@ -627,15 +553,17 @@ export class BrowserStore {
     this.writeTimers.delete(id);
     const dir = this.dir;
     if (!dir) return;
+    const { files } = platform();
     this.writes = this.writes.then(async () => {
       const p = this.photo(id);
       if (!p || this.dir !== dir) return;
       try {
         const names = p.sidecars.length ? p.sidecars : [`${p.stem}.xmp`];
         for (const name of names) {
-          const text = (await exists(dir, name)) ? await (await (await dir.getFileHandle(name)).getFile()).text() : null;
+          const path = pathIn(dir, name);
+          const text = await readText(files, path);
           if (text == null && !isRated(p.rating)) continue;
-          await writeText(dir, name, writeXmp(text, p.rating));
+          await writeText(files, path, writeXmp(text, p.rating));
         }
         if (!p.sidecars.length && isRated(p.rating)) this.updatePhoto(id, (q) => ({ ...q, sidecars: names }));
       } catch (e) {
@@ -678,17 +606,19 @@ export class BrowserStore {
     const rejects = this._state.photos.filter((p) => p.rating.flag === 'reject');
     const moves: { from: string; to: string }[] = [];
     let failed = 0;
+    const { files } = platform();
+    const bin = binOf(dir);
     try {
-      const bin = await dir.getDirectoryHandle(BIN, { create: true });
+      await files.mkdir(bin.path);
       for (const p of rejects) {
         const names = [p.main, ...p.companions, ...p.sidecars];
         // One suffix for the whole photo, so its sidecars keep matching it in the bin.
         let suffix = '';
-        for (let k = 1; (await Promise.all(names.map((n) => exists(bin, withSuffix(n, p.stem, suffix))))).some(Boolean); k++) suffix = `-${k}`;
+        for (let k = 1; (await Promise.all(names.map((n) => exists(files, pathIn(bin, withSuffix(n, p.stem, suffix)))))).some(Boolean); k++) suffix = `-${k}`;
         try {
           for (const name of names) {
             const to = withSuffix(name, p.stem, suffix);
-            await moveFile(dir, name, bin, to);
+            await files.move(pathIn(dir, name), pathIn(bin, to));
             moves.push({ from: name, to });
           }
         } catch {
@@ -711,14 +641,13 @@ export class BrowserStore {
   async restoreBin() {
     const dir = this.dir;
     if (!dir || this._state.busy) return;
-    let bin: FileSystemDirectoryHandle;
+    let names: string[];
     try {
-      bin = await dir.getDirectoryHandle(BIN);
+      names = (await platform().files.listFolder(pathIn(dir, BIN))).filter((e) => e.kind === 'file').map((e) => e.name);
     } catch {
       return;
     }
-    const moves: { from: string; to: string }[] = [];
-    for await (const h of values(bin)) if (h.kind === 'file') moves.push({ from: h.name, to: h.name });
+    const moves = names.map((name) => ({ from: name, to: name }));
     await this.moveBack(moves);
   }
 
@@ -728,19 +657,16 @@ export class BrowserStore {
     if (!dir || !moves.length) return;
     this.update({ busy: true });
     let failed = 0;
-    try {
-      const bin = await dir.getDirectoryHandle(BIN);
-      for (const m of moves) {
-        try {
-          let target = m.from;
-          for (let k = 1; await exists(dir, target); k++) target = withSuffix(m.from, stemOf(m.from), `-${k}`);
-          await moveFile(bin, m.to, dir, target);
-        } catch {
-          failed++;
-        }
+    const { files } = platform();
+    const bin = binOf(dir);
+    for (const m of moves) {
+      try {
+        let target = m.from;
+        for (let k = 1; await exists(files, pathIn(dir, target)); k++) target = withSuffix(m.from, stemOf(m.from), `-${k}`);
+        await files.move(pathIn(bin, m.to), pathIn(dir, target));
+      } catch {
+        failed++;
       }
-    } catch {
-      failed = moves.length;
     }
     await this.scan();
     const back = moves.filter((m) => isPhotoName(m.from)).length;

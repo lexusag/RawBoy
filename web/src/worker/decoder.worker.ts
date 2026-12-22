@@ -1,6 +1,8 @@
 /// <reference lib="webworker" />
 // Hosts the WASM build of the engine's native code (web/native): decoding, previews, tiles, blemish healing,
 // export downscaling and jpegli. Full-resolution pixels stay in this worker's WASM heap.
+import { assetExists, inWindowsApp } from '../engine/util/windowsApp';
+import { loadEngine } from './loadEngine';
 import type { DepthMapData, JxlPixels, OpenResult, Request } from './protocol';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -17,11 +19,11 @@ async function init(wasmBase: string) {
     const url = new URL(name, wasmBase).href;
     try {
       // The full variant (with the Adobe DNG SDK) is missing from local builds without the SDK; check before importing.
-      if (name !== 'rawboy.mjs' && !(await fetch(url, { method: 'HEAD' })).ok) continue;
-      const { default: create } = await import(/* @vite-ignore */ url);
-      module = await create();
+      if (name !== 'rawboy.mjs' && !(await assetExists(url))) continue;
+      module = await loadEngine(url);
       return { dngSdk: module.hasDngSdk() as boolean, threads: typeof SharedArrayBuffer !== 'undefined' };
     } catch (e) {
+      if (inWindowsApp()) throw e; // it ships only the full variant: trying the other would hide this error
       lastError = e;
     }
   }

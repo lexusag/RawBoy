@@ -403,6 +403,10 @@ Gradle modules: `:engine` (Android library, namespace `app.rawboy.engine`; Kotli
   the WASM; `src/ui/pro` and `src/ui/auto` port the two apps' view models (`ProStore`, `AutoStore`) and screens.
   SEO: `index.html` (meta, JSON-LD, static text in `#root` that React replaces) + the `seo` plugin in `vite.config.ts`
   (`SITE_URL` → canonical/OG URLs, `robots.txt`, `sitemap.xml`); hosting and Search Console in `docs/cloudflare.md`.
+  `src/platform/` is the only place that touches File System Access, pickers and OPFS (`platformBoundary.test.ts` checks it): `platform()`
+  = `BrowserPlatform` on the website (over the Viewer's `BrowserFileHost`), the Windows app's own from W3.1. Pages hold a
+  `Folder` (path + name), never a handle; what `FileHost` lacks (a `File` for the engine, remembered folders, streamed video
+  output, a cache that deletes) is on `Platform`. Tests: `MemoryPlatform`; in Chrome `node tools/browser_files/check.mjs`.
   `src/ui/browser` is web-only (no Kotlin/Swift counterpart): RawBoy Browser, culling a folder. Previews come from
   `engine/browse/EmbeddedPreview.ts` (the cameras' embedded JPEGs found by walking TIFF IFDs/SubIFDs, CR3 boxes and
   the RAF header with `Blob.slice`, never the raw decoder; a scan for JPEG streams is the fallback, and lossless JPEG
@@ -419,7 +423,7 @@ Gradle modules: `:engine` (Android library, namespace `app.rawboy.engine`; Kotli
   `ui/auto/AutoSidecar.ts` JSON (look ids, strength, adjust, the preset as preset JSON, edits as edits JSON vs global
   defaults; `paramsOf` puts the analysis's `displaySource` back). `AutoStore.add(files, sidecars)` restores before
   analysis (`restoring`), `changeDevelop` saves (800 ms). The Browser keeps the last folder's handle in IndexedDB
-  (`engine/util/Handles.ts`, shared with the LUT folder); opening a folder hands photos with `rawboy:Auto` to Auto
+  (`platform/handles.ts`, shared with the LUT folder); opening a folder hands photos with `rawboy:Auto` to Auto
   (`onAutoEdited`). Bin = `_bin` subfolder via `FileSystemHandle.move` (copy +
   size check + remove where move is missing). Browser-tested with OPFS standing in for `showDirectoryPicker` and
   generated TIFF/CR3/RAF files (no real raws needed).
@@ -490,6 +494,9 @@ Gradle modules: `:engine` (Android library, namespace `app.rawboy.engine`; Kotli
   host hash harness `windows/native/harness/`), wrapped for the host by the crate `windows/crates/rawboy-native`
   (bindgen over the two headers, DLLs loaded at run time, never overwrites a file; paths into the C API are UTF-8).
   CI jobs: `Desktop (Windows) build & tests` (`windows`) and `Desktop (Windows) native DLLs` (`windows-native`) in `.github/workflows/ci.yml`, both gated by `pr-check`.
+  Workers in WebView2: a worker inside a worker never gets its script from `tauri.localhost` and hangs without an error, so
+  the WASM engine's threads start from a blob (`web/src/worker/loadEngine.ts`) and ONNX Runtime uses `onnxThreads()`. A
+  missing file is answered with the start page and status 200: check with `assetExists` (both in `engine/util/windowsApp.ts`).
 - `.raw/` (git-ignored) — test files: `retouch.RAF` (GFX 50R portrait, orientation 8 after decode), `DSCF3079.RAF`
   (same body, ISO 6400, ~7 stops under: hot/warm pixels),
   `P4270088-compressed.dng` (Olympus, DNG 1.7 JPEG XL, Linear Raw), `IMG_4239/4259/4260.DNG` (iPhone 17 Pro Max

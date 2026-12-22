@@ -70,10 +70,11 @@ async function outputFolder(store: AutoStore, destination: ExportDestination, su
   } else {
     if (!canPickOutputFolder()) return null;
     try {
-      const dir = await pickOutputFolder();
-      folder = dir && localFolder(dir);
+      const picked = await pickOutputFolder();
+      if (!picked) return undefined; // cancelled
+      folder = localFolder(picked);
     } catch {
-      return undefined; // cancelled
+      return undefined; // refused
     }
   }
   if (!folder) return folder;

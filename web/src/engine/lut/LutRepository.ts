@@ -1,7 +1,7 @@
 import type { LutData, LutEntry } from './LutData';
 import { loadLut } from './LutLoader';
 import { RetiredLooks } from '../auto/looks/RetiredLooks';
-import { loadHandle, saveHandle } from '../util/Handles';
+import { platform, type Folder } from '../../platform/platform';
 
 /**
  * Finds LUTs (port of LutRepository.kt): bundled ones from <repo>/luts, and the user's own from files or a folder
@@ -65,22 +65,19 @@ export const LutRepository = {
     publish();
   },
 
-  /** Picks a LUT folder (File System Access API); remembered across visits where the browser allows it. */
+  /** Picks a LUT folder where the browser can; remembered across visits where the browser allows it. */
   async chooseFolder(): Promise<boolean> {
-    const picker = (window as unknown as { showDirectoryPicker?: (o?: object) => Promise<FileSystemDirectoryHandle> }).showDirectoryPicker;
-    if (!picker) return false;
-    const dir = await picker({ id: 'rawboy-luts', mode: 'read' });
-    await scanFolder(dir);
-    await saveFolder(dir);
+    const folder = await platform().pickFolder('luts', { write: false });
+    if (!folder) return false;
+    await scanFolder(folder);
+    await platform().remember('lutFolder', folder);
     return true;
   },
 
   /** Rescans the remembered folder, if permission is still granted (called when the LUTs tab opens). */
   async rescan() {
-    const dir = await loadFolder();
-    if (!dir) return;
-    const perm = await (dir as unknown as { queryPermission?: (o: object) => Promise<string> }).queryPermission?.({ mode: 'read' });
-    if (perm === 'granted') await scanFolder(dir);
+    const { result, folder } = await platform().reopen('lutFolder', { write: false, ask: false });
+    if (result === 'opened') await scanFolder(folder);
   },
 
   async open(id: string): Promise<Blob> {
@@ -96,19 +93,15 @@ export const LutRepository = {
   },
 };
 
-async function scanFolder(dir: FileSystemDirectoryHandle) {
+async function scanFolder(folder: Folder) {
+  const { files } = platform();
+  const found = (await files.listFolder(folder.path)).filter((entry) => entry.kind === 'file' && isLut(entry.name));
+  const luts = await Promise.all(found.map(async ({ name }) => [name, await platform().file(files.paths.join(folder.path, name))] as const));
   for (const id of [...userFiles.keys()]) if (id.startsWith(`${USER_PREFIX}folder/`)) userFiles.delete(id);
-  for await (const entry of (dir as unknown as { values(): AsyncIterable<FileSystemHandle> }).values()) {
-    if (entry.kind === 'file' && isLut(entry.name)) {
-      userFiles.set(`${USER_PREFIX}folder/${entry.name}`, await (entry as FileSystemFileHandle).getFile());
-    }
-  }
-  folderName = dir.name;
+  for (const [name, lut] of luts) userFiles.set(`${USER_PREFIX}folder/${name}`, lut);
+  folderName = folder.name;
   publish();
 }
-
-const saveFolder = (dir: FileSystemDirectoryHandle) => saveHandle('lutFolder', dir);
-const loadFolder = () => loadHandle<FileSystemDirectoryHandle>('lutFolder');
 
 /** Recently used LUTs, shared by every session, with in-flight loads deduplicated (see CLAUDE.md: LUT loading). */
 const CACHE_SIZE = 6;

@@ -1,4 +1,5 @@
 import { floatToHalf, halfToFloat } from '../util/half';
+import { onnxThreads } from '../util/windowsApp';
 
 /**
  * AI denoise for RawBoy Web: the RawNIND Linear Rec.2020 U-Net (CC-BY-4.0 weights, FP16-stored weights with FP32
@@ -231,7 +232,7 @@ export async function releaseAiDenoiseSession(): Promise<void> {
 function getSession(baseUrl: string) {
   return (sessionPromise ??= (async () => {
     const ort = await (ortPromise ??= import('onnxruntime-web/jspi'));
-    ort.env.wasm.numThreads = Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1));
+    ort.env.wasm.numThreads = onnxThreads();
     const url = new URL(AI_DENOISE_MODEL_FILE, baseUrl).href;
     if (typeof navigator !== 'undefined' && 'gpu' in navigator) {
       try {

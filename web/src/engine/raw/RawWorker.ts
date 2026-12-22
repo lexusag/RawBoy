@@ -1,4 +1,8 @@
 import type { InitResult, Request } from '../../worker/protocol';
+import { inWindowsApp } from '../util/windowsApp';
+
+/** The Windows app notes a decoder request with no answer after this long in the console: the only trace of a hang. */
+const SLOW_MS = 15_000;
 
 /** A decoder worker (WASM engine) and a promise-based call into it. */
 export class RawWorker {
@@ -21,10 +25,23 @@ export class RawWorker {
 
   private send<T>(req: Request, transfer: Transferable[] = []): Promise<T> {
     const id = this.nextId++;
-    return new Promise<T>((resolve, reject) => {
+    const answer = new Promise<T>((resolve, reject) => {
       this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject });
       this.worker.postMessage({ id, req }, transfer);
     });
+    return inWindowsApp() ? this.noted(req.op, answer) : answer;
+  }
+
+  /** [answer], with the start and each photo's decode timed in the console, and any request that gets no answer. */
+  private async noted<T>(op: Request['op'], answer: Promise<T>): Promise<T> {
+    const t0 = performance.now();
+    const slow = setTimeout(() => console.warn(`[decoder] ${op}: no answer after ${SLOW_MS / 1000} s`), SLOW_MS);
+    try {
+      return await answer;
+    } finally {
+      clearTimeout(slow);
+      if (op === 'init' || op === 'open') console.info(`[decoder] ${op}: ${Math.round(performance.now() - t0)} ms`);
+    }
   }
 
   async call<T>(req: Request, transfer: Transferable[] = []): Promise<T> {
