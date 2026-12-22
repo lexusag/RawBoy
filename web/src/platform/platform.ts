@@ -40,8 +40,8 @@ export interface DiskCache {
 }
 
 /**
- * Everything RawBoy's pages do with the user's files, in a browser tab or (from W3.1 of docs/windows-port.md) in the
- * Windows app. Pages use this instead of File System Access or a desktop API.
+ * Everything RawBoy's pages do with the user's files, in a browser tab or in the Windows app (`DesktopPlatform`).
+ * Pages use this instead of File System Access or a desktop API.
  */
 export interface Platform {
   /** The files themselves, by path. */

@@ -8,8 +8,8 @@ import { ProStore } from './ui/pro/ProStore';
 import { isLensPreset } from './engine/develop/Presets';
 import { LicensesDialog } from './ui/common/LicensesDialog';
 import { SaveToPhotosSheet } from './ui/common/SaveToPhotosSheet';
-import { HelpDialog, isHelpShortcut } from './ui/common/HelpDialog';
-import { AppNavContext } from './ui/common/AppNav';
+import { HelpDialog, isHelpShortcut, type HelpSection } from './ui/common/HelpDialog';
+import { AppNavContext, TAB_NAMES, type TabNames } from './ui/common/AppNav';
 import { PRO_HELP } from './ui/pro/help';
 import { AUTO_HELP } from './ui/auto/help';
 import { BrowserApp } from './ui/browser/BrowserApp';
@@ -23,7 +23,6 @@ import { versionLabel } from './ui/common/version';
 import { createLeaveGuard } from './ui/common/leaveGuard';
 import { PHONE_SCREEN, useMediaQuery } from './ui/common/useMediaQuery';
 
-const TABS: TabId[] = ['pro', 'auto', 'browser'];
 const TAB_KEY = 'rawboy.tab';
 
 // One store per tab for the page's lifetime: switching tabs keeps each tab's photo and batch.
@@ -62,27 +61,50 @@ export interface AppControls {
   tab: TabId;
   setTab: (tab: TabId) => void;
   openHelp: () => void;
+  /** A short message over the page, whatever the tab. */
+  showMessage: (message: string) => void;
   /** The RawBoy tab's photo to Auto, with its edits. */
   sendToAuto: () => void;
 }
+
+/** What the Windows app adds to the page, and has in place of the website's own. */
+export interface DesktopParts {
+  shell: (controls: AppControls) => ReactNode;
+  tabs: TabNames;
+  /** The Pack tab, there from the first time it is opened. */
+  pack: ReactNode;
+  help: (tab: TabId) => { title: string; sections: HelpSection[] };
+}
+
+const WEB_HELP: Partial<Record<TabId, { title: string; sections: HelpSection[] }>> = {
+  pro: { title: 'RawBoy', sections: PRO_HELP },
+  auto: { title: 'RawBoy Auto', sections: AUTO_HELP },
+  browser: { title: 'RawBoy Browser', sections: BROWSER_HELP },
+};
 // The Auto photo the RawBoy tab's photo came from (Edit in RawBoy): "Back to Auto" gives that photo the edits.
 let proFromAuto: { id: string; file: File } | null = null;
 
 const isLutFile = (f: File) => /\.(cube|png)$/i.test(f.name);
 
-/** [desktop]: what the Windows app adds to the page. */
-export function App({ desktop }: { desktop?: (controls: AppControls) => ReactNode }) {
+/** The store whose messages show in [tab]; the Packer has none, so RawBoy's do there. */
+const storeOf = (tab: TabId) => stores[tab === 'pack' ? 'pro' : tab];
+
+export function App({ desktop }: { desktop?: DesktopParts }) {
   const [chosenTab, setTab] = useState<TabId>(() => {
+    if (desktop) return 'pro'; // as the Mac app: always the same mode, not the last one
     try {
       const saved = localStorage.getItem(TAB_KEY) as TabId;
-      return TABS.includes(saved) ? saved : 'pro';
+      return saved in TAB_NAMES ? saved : 'pro';
     } catch {
       return 'pro';
     }
   });
   // Browser is not offered on phones: a phone that had it open (saved, or turned upright) shows Auto instead.
-  const phone = useMediaQuery(PHONE_SCREEN);
+  const phone = useMediaQuery(PHONE_SCREEN) && !desktop;
   const tab: TabId = phone && chosenTab === 'browser' ? 'auto' : chosenTab;
+  const tabs = useMemo<TabNames>(() => desktop?.tabs ?? (phone ? { pro: TAB_NAMES.pro, auto: TAB_NAMES.auto } : TAB_NAMES), [desktop, phone]);
+  const packOpened = useRef(false);
+  packOpened.current ||= tab === 'pack';
   const [engine, setEngine] = useState<string>('Loading decoder…');
   const [dragging, setDragging] = useState(false);
   const [showLicenses, setShowLicenses] = useState(false);
@@ -90,17 +112,18 @@ export function App({ desktop }: { desktop?: (controls: AppControls) => ReactNod
   const proState = useSyncExternalStore(pro.subscribe, () => pro.state);
   const autoState = useSyncExternalStore(auto.subscribe, () => auto.state);
   const browserState = useSyncExternalStore(browser.subscribe, () => browser.state);
-  const message = { pro: proState, auto: autoState, browser: browserState }[tab].message;
+  const message = { pro: proState, auto: autoState, browser: browserState, pack: proState }[tab].message;
 
   useEffect(() => {
     document.body.dataset.tab = tab;
     if (tab === 'auto') auto.resume();
+    if (desktop) return;
     try {
       localStorage.setItem(TAB_KEY, tab);
     } catch {
       // not remembered
     }
-  }, [tab]);
+  }, [tab, desktop]);
 
   useEffect(() => {
     rawWorker().ready.then(
@@ -123,7 +146,7 @@ export function App({ desktop }: { desktop?: (controls: AppControls) => ReactNod
   // Messages disappear after a few seconds, like Android's snackbar.
   useEffect(() => {
     if (!message) return;
-    const t = setTimeout(() => stores[tab].consumeMessage(), 4000);
+    const t = setTimeout(() => storeOf(tab).consumeMessage(), 4000);
     return () => clearTimeout(t);
   }, [message, tab]);
 
@@ -168,7 +191,7 @@ export function App({ desktop }: { desktop?: (controls: AppControls) => ReactNod
   }, [tab]);
 
   const closeHelp = useCallback(() => setShowHelp(false), []);
-  const nav = useMemo(() => ({ tab, setTab, openHelp: () => setShowHelp(true) }), [tab]);
+  const nav = useMemo(() => ({ tabs, tab, setTab, openHelp: () => setShowHelp(true) }), [tabs, tab]);
 
   // Browser → RawBoy: one photo as shot; Browser → Auto: the chosen photos join Auto's batch.
   const browserEdit = (file: File, sidecar: EditsSidecar | null) => {
@@ -213,7 +236,7 @@ export function App({ desktop }: { desktop?: (controls: AppControls) => ReactNod
   return (
     <AppNavContext.Provider value={nav}>
       <div className="app">
-        {desktop?.({ stores, tab, setTab, openHelp: nav.openHelp, sendToAuto })}
+        {desktop?.shell({ stores, tab, setTab, openHelp: nav.openHelp, showMessage: (text) => storeOf(tab).showMessage(text), sendToAuto })}
         <main>
           <section className={tab === 'pro' ? 'page' : 'page hidden'}>
             <ProApp store={pro} backToAuto={fromAuto} onSendToAuto={sendToAuto} />
@@ -224,15 +247,15 @@ export function App({ desktop }: { desktop?: (controls: AppControls) => ReactNod
           <section className={tab === 'browser' ? 'page' : 'page hidden'}>
             <BrowserApp store={browser} active={tab === 'browser' && !showHelp && !showLicenses} autoImportMode={autoState.importMode} onEditInRawBoy={browserEdit} onSendToAuto={browserToAuto} />
           </section>
+          {desktop && packOpened.current && <section className={tab === 'pack' ? 'page' : 'page hidden'}>{desktop.pack}</section>}
         </main>
-        {message && <Toast message={message} onDismiss={() => stores[tab].consumeMessage()} />}
+        {message && <Toast message={message} onDismiss={() => storeOf(tab).consumeMessage()} />}
         <SaveToPhotosSheet />
-        <UpdateBanner />
+        {!desktop && <UpdateBanner />}
         {showLicenses && <LicensesDialog onDismiss={() => setShowLicenses(false)} />}
         {showHelp && (
           <HelpDialog
-            title={{ pro: 'RawBoy', auto: 'RawBoy Auto', browser: 'RawBoy Browser' }[tab]}
-            sections={{ pro: PRO_HELP, auto: AUTO_HELP, browser: BROWSER_HELP }[tab]}
+            {...(desktop?.help(tab) ?? WEB_HELP[tab]!)}
             onDismiss={closeHelp}
             about={
               <>
@@ -260,7 +283,7 @@ export function App({ desktop }: { desktop?: (controls: AppControls) => ReactNod
         )}
         {dragging && (
           <div className="drop-hint">
-            {{ pro: 'Drop a RAW file to open it', auto: 'Drop RAW files to add them', browser: 'Drop a folder or photos to browse them' }[tab]}
+            {{ pro: 'Drop a RAW file to open it', auto: 'Drop RAW files to add them', browser: 'Drop a folder or photos to browse them', pack: 'Drop raws or folders to pack them' }[tab]}
           </div>
         )}
       </div>

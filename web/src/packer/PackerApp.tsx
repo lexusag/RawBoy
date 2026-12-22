@@ -1,12 +1,11 @@
-import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
 import { RAW_ACCEPT, canPickFolder, canPickOutputFolder, isRawFileName, pickFiles, pickFolderFiles, pickOutputFolder, readDroppedFiles } from '../ui/common/files';
-import { folderStatusSummary, groupByFolder, PackerStore, type FolderGroup, type PackItem } from './PackerStore';
+import { folderStatusSummary, groupByFolder, type FolderGroup, type PackerStore, type PackItem, type PackItemInput } from './PackerStore';
 import type { PackFormat, PackInfo } from './protocol';
 import { ItemThumbnail, releaseThumbnail } from './ItemThumbnail';
 import { PreviewModal } from './PreviewModal';
 import { HelpDialog, HELP_SHORTCUT, isHelpShortcut } from '../ui/common/HelpDialog';
 import { LicensesDialog } from '../ui/common/LicensesDialog';
-import { createLeaveGuard } from '../ui/common/leaveGuard';
 import { versionLabel } from '../ui/common/version';
 import { PACKER_HELP } from './help';
 import {
@@ -37,10 +36,24 @@ import {
   settingsSuffix,
 } from './settings';
 
-const store = new PackerStore();
-// The browser asks before the tab goes away while files are being packed.
-const leaveGuard = createLeaveGuard(() => store.getState().running);
-store.subscribe(leaveGuard.refresh);
+/** Raws to add to the list. */
+export interface PickedRaws {
+  files: PackItemInput[];
+  /** Files left out because they aren't raws. */
+  skipped: number;
+  /** Files left out because only a placeholder of them is on this computer (a cloud sync folder). */
+  onlineOnly?: number;
+}
+
+/** What the Windows app has in place of the web page around the Packer and of the browser's pickers. */
+export interface PackerHost {
+  pickFiles(): Promise<PickedRaws>;
+  pickFolder(): Promise<PickedRaws>;
+  /** A run ended while another window was in front. */
+  notify(title: string, body: string): void;
+  /** What scrolls. */
+  scroller: RefObject<HTMLElement | null>;
+}
 
 const canNotify = () => typeof Notification !== 'undefined';
 
@@ -80,7 +93,8 @@ const SPEED_HINT: Record<Speed, string> = {
   best: 'Thorough: takes longer on your computer, files a few percent smaller. The picture quality is the same.',
 };
 
-export function PackerApp() {
+/** RawBoy Packer: its own page on the web, a tab of the Windows app with [host]. */
+export function PackerApp({ store, host }: { store: PackerStore; host?: PackerHost }) {
   const state = useSyncExternalStore(store.subscribe, store.getState);
   const [settings, setSettings] = useState<PackSettings>(loadSettings);
   const [dragging, setDragging] = useState(false);
@@ -98,10 +112,11 @@ export function PackerApp() {
       (r) => setEngine(`LibRaw + Adobe DNG SDK (JPEG XL)${r?.threads ? '' : ' · single-threaded'}`),
       (e: unknown) => setEngine(`Decoder failed to load: ${e instanceof Error ? e.message : String(e)}`),
     );
-  }, []);
+  }, [store]);
 
   // Ctrl+/ (⌘/ on Apple devices) opens the help, as in Google's apps; the open dialog handles closing it.
   useEffect(() => {
+    if (host) return;
     const key = (e: KeyboardEvent) => {
       if (!isHelpShortcut(e)) return;
       e.preventDefault();
@@ -109,11 +124,12 @@ export function PackerApp() {
     };
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
-  }, []);
+  }, [host]);
 
-  const showSkipped = (count: number) => {
-    if (count <= 0) return;
-    const text = count === 1 ? '1 non-raw file skipped' : `${count} non-raw files skipped`;
+  const showSkipped = (count: number, onlineOnly = 0) => {
+    const files = (n: number, kind: string) => (n > 0 ? [`${n} ${kind} file${n === 1 ? '' : 's'} skipped`] : []);
+    const text = [...files(count, 'non-raw'), ...files(onlineOnly, 'online-only')].join(' · ');
+    if (!text) return;
     setSkippedNote(text);
     if (noteTimerRef.current) window.clearTimeout(noteTimerRef.current);
     noteTimerRef.current = window.setTimeout(() => setSkippedNote(null), 5000);
@@ -129,11 +145,12 @@ export function PackerApp() {
   notifyRef.current = settings.notifyWhenDone;
 
   useEffect(() => {
-    const onScroll = () => setScrolled((window.scrollY || document.documentElement.scrollTop) > 200);
-    window.addEventListener('scroll', onScroll, { passive: true });
+    const target = host ? host.scroller.current : window;
+    const onScroll = () => setScrolled((host ? host.scroller.current?.scrollTop ?? 0 : window.scrollY || document.documentElement.scrollTop) > 200);
+    target?.addEventListener('scroll', onScroll, { passive: true });
     onScroll();
-    return () => window.removeEventListener('scroll', onScroll);
-  }, []);
+    return () => target?.removeEventListener('scroll', onScroll);
+  }, [host]);
 
   const scrollToTop = () => {
     const reduceMotion =
@@ -141,7 +158,7 @@ export function PackerApp() {
       typeof window.matchMedia === 'function' &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     try {
-      window.scrollTo({ top: 0, behavior: reduceMotion ? 'auto' : 'smooth' });
+      (host?.scroller.current ?? window).scrollTo({ top: 0, behavior: reduceMotion ? 'auto' : 'smooth' });
     } catch {
       window.scrollTo(0, 0);
     }
@@ -236,7 +253,9 @@ export function PackerApp() {
     if (!run || !notifyRef.current) return;
     const message = runMessage(run);
     setFinished(message);
-    if (document.hidden) systemNotify(message.title, message.body);
+    if (host) {
+      if (!document.hasFocus()) host.notify(message.title, message.body);
+    } else if (document.hidden) systemNotify(message.title, message.body);
   };
 
   const change = (patch: Partial<PackSettings>) => setSettings((s) => ({ ...s, ...patch }));
@@ -246,6 +265,7 @@ export function PackerApp() {
   const packable = state.items.filter((it) => it.status === 'inspecting' || it.info);
 
   useEffect(() => {
+    if (host) return; // the app takes drops itself
     // Drop files anywhere on the page.
     const over = (e: DragEvent) => {
       if (!e.dataTransfer?.types.includes('Files')) return;
@@ -270,9 +290,15 @@ export function PackerApp() {
       window.removeEventListener('dragleave', leave);
       window.removeEventListener('drop', drop);
     };
-  }, []);
+  }, [host, store]);
+
+  const add = ({ files, skipped, onlineOnly }: PickedRaws) => {
+    if (files.length) store.add(files);
+    showSkipped(skipped, onlineOnly);
+  };
 
   const addFiles = async () => {
+    if (host) return add(await host.pickFiles());
     const picked = await pickFiles(true, RAW_ACCEPT);
     const valid = picked.filter((f) => !f.name.startsWith('.') && isRawFileName(f.name));
     const skipped = picked.length - valid.length;
@@ -280,11 +306,7 @@ export function PackerApp() {
     if (skipped > 0) showSkipped(skipped);
   };
 
-  const addFolder = async () => {
-    const { files, skipped } = await pickFolderFiles();
-    if (files.length) store.add(files);
-    if (skipped > 0) showSkipped(skipped);
-  };
+  const addFolder = async () => add(await (host ? host.pickFolder() : pickFolderFiles()));
 
   const pack = async (toFolder: boolean) => {
     if (toFolder) {
@@ -301,17 +323,19 @@ export function PackerApp() {
       <header className="packer-header">
         <div>
           <h1>RawBoy Packer</h1>
-          <p>Repackage camera raws and DNGs as smaller DNGs, in your browser. Nothing is uploaded.</p>
+          <p>Repackage camera raws and DNGs as smaller DNGs{host ? '.' : ', in your browser. Nothing is uploaded.'}</p>
         </div>
-        <button
-          type="button"
-          className="help-button"
-          title={`Help and shortcuts (${HELP_SHORTCUT})`}
-          aria-label="Help and shortcuts"
-          onClick={() => setShowHelp(true)}
-        >
-          ?
-        </button>
+        {!host && (
+          <button
+            type="button"
+            className="help-button"
+            title={`Help and shortcuts (${HELP_SHORTCUT})`}
+            aria-label="Help and shortcuts"
+            onClick={() => setShowHelp(true)}
+          >
+            ?
+          </button>
+        )}
       </header>
 
       <main className="packer-main">
@@ -371,6 +395,8 @@ export function PackerApp() {
             hint={
               !settings.notifyWhenDone
                 ? 'Off: check the file list for progress.'
+                : host
+                  ? 'A pop-up here, and a notification when another window is in front.'
                 : permission === 'granted'
                   ? 'A pop-up here, and a system notification when this tab is in the background.'
                   : permission === 'denied'
@@ -476,7 +502,7 @@ export function PackerApp() {
         <section className="packer-files" aria-label="Files">
           <p className="packer-safe">Your original files are never changed: packed copies are new files.</p>
           <div className="packer-actions">
-            <button onClick={addFiles} disabled={state.running}>
+            <button data-command="add" onClick={addFiles} disabled={state.running}>
               Add files
             </button>
             {canPickFolder() && (
@@ -520,8 +546,8 @@ export function PackerApp() {
               </button>
             ) : canPickOutputFolder() ? (
               <>
-                <button onClick={() => pack(false)} disabled={!packable.length} title="Each DNG goes to the browser's downloads">
-                  Download
+                <button onClick={() => pack(false)} disabled={!packable.length} title={host ? 'Each DNG goes to the Downloads folder' : "Each DNG goes to the browser's downloads"}>
+                  {host ? 'Pack to Downloads' : 'Download'}
                 </button>
                 <button className="primary" onClick={() => pack(true)} disabled={!packable.length}>
                   Pack {packable.length || ''} to a folder…
@@ -561,7 +587,7 @@ export function PackerApp() {
         </section>
       </main>
 
-      {state.running && <PackProgress items={state.items} runIds={state.runIds} stopping={state.stopping} />}
+      {state.running && <PackProgress store={store} items={state.items} runIds={state.runIds} stopping={state.stopping} />}
 
       <button
         type="button"
@@ -630,9 +656,11 @@ export function PackerApp() {
 
       <footer className="packer-footer">
         RawBoy Packer uses LibRaw and the Adobe DNG SDK. This product includes DNG technology under license by Adobe.{' '}
-        <a href="https://app.rawboy.link/" target="_blank" rel="noopener">
-          RawBoy Web
-        </a>
+        {!host && (
+          <a href="https://app.rawboy.link/" target="_blank" rel="noopener">
+            RawBoy Web
+          </a>
+        )}
       </footer>
     </div>
   );
@@ -903,7 +931,7 @@ function FileRow({ item, onRemove, onPreview, busy }: { item: PackItem; onRemove
 }
 
 /** Pinned to the bottom of the screen while a run packs, so it stays in view however long the file list is. */
-function PackProgress({ items, runIds, stopping }: { items: PackItem[]; runIds: number[]; stopping: boolean }) {
+function PackProgress({ store, items, runIds, stopping }: { store: PackerStore; items: PackItem[]; runIds: number[]; stopping: boolean }) {
   const startRef = useRef(performance.now());
   // The Jump to top button sits above this bar, whatever height it has (wrapped text, safe area).
   const barRef = useRef<HTMLDivElement>(null);

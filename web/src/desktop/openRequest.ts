@@ -8,6 +8,7 @@ export type OpenAction =
   | { kind: 'pro'; path: string }
   | { kind: 'auto'; paths: string[]; mode?: ImportMode }
   | { kind: 'browser'; folder: string }
+  | { kind: 'pack'; paths: string[] }
   | { kind: 'luts'; paths: string[] };
 
 const LUTS = '.cube';
@@ -15,7 +16,7 @@ const MODES: ImportMode[] = ['looks', 'film', 'plain'];
 
 /**
  * [paths] go by the tab on screen, as drops on the website do: with Auto open, photos and folders of photos join its
- * batch; else a folder opens in Browser and the first photo in RawBoy. `.cube` files go to Your LUTs. (A HaldCLUT is a PNG
+ * batch, with Pack open its list; else a folder opens in Browser and the first photo in RawBoy. `.cube` files go to Your LUTs. (A HaldCLUT is a PNG
  * like any other, so it is added in the LUTs tab.)
  *
  * [options] are the Mac's: `--open photo`, `--browse folder-or-photo`, `--auto photos and folders`, `--import-as
@@ -30,6 +31,8 @@ export async function openActions(files: FileHost, tab: TabId, paths: string[], 
   if (tab === 'auto') {
     const photos = await photosIn(files, rest);
     if (photos.length) actions.push({ kind: 'auto', paths: photos });
+  } else if (tab === 'pack') {
+    if (rest.length) actions.push({ kind: 'pack', paths: rest });
   } else if (rest.length) {
     const folder = await first(rest, (p) => isFolder(files, p));
     if (folder) actions.push({ kind: 'browser', folder });

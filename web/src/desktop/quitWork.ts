@@ -11,6 +11,7 @@ export interface QuitWork {
   autoExporting: boolean;
   /** Auto photos waiting, being analysed or being exported. */
   autoPhotosInProgress: number;
+  packerRunning: boolean;
 }
 
 /** One sentence per thing that would be cut short, most important first. */
@@ -21,6 +22,7 @@ function reasons(w: QuitWork): string[] {
   else if (w.autoPhotosInProgress > 0) {
     out.push(`Auto is still working on ${w.autoPhotosInProgress} photo${w.autoPhotosInProgress === 1 ? '' : 's'}.`);
   }
+  if (w.packerRunning) out.push('The Packer is still converting files; the ones in progress would not be written.');
   if (w.proAutoRunning) out.push('Auto Dev is still measuring the photo.');
   if (w.unsavedEditsOf) out.push(`The latest edits to ${w.unsavedEditsOf} are neither exported nor saved.`);
   return out;

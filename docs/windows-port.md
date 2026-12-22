@@ -465,6 +465,12 @@ Everything here is React/TypeScript in RawBoy `web/src/desktop/` plus small host
   never magnified, because canvases render at device pixels); About line from the bundle version.
 - **Done when**: the desktop build runs Pro and Auto with files opened by path; the website build is byte-for-byte
   unaffected except shared modules.
+- **As built**: `App` takes what is the app's own as `DesktopParts` (tabs, Help, the Pack page), so nothing of it is in the website's build. Pack is
+  the website's `PackerApp` over a `PackerHost` (`PackTab.tsx`) and the native packing of WN.5: files by path, folders with their subfolders,
+  hidden and online-only files left out and counted. The app starts in Pro; the last folder is listed again when Browse is first shown, not
+  before, as a drive may have to wake up for it. Help's first section is made from the menu table (`help.ts`), so the two can't differ.
+  Settings has Interface size (`interfaceSize.ts`), set before the first drawing. At 150 % in the smallest window the page takes its phone layout.
+  Left for later steps: "Edit in RawBoy" on Auto's and Browse's buttons (W3.6), and Pack's extras (W5.1).
 
 #### W3.2 Pro: open in place, sidecars always on, filmstrip, neighbours (M)
 - **Read**: `docs/desktop.md` (Photos and sidecars, Window), `ios/Desktop/SidecarEdits.swift`, `ProFilmstrip.swift`,
@@ -773,6 +779,8 @@ port: only to build, bind and wire in.
   The face parser stays in the page: its network isn't shipped anywhere (`tools/face_parsing`), so there is nothing to run yet.
   CI has no graphics card. The crate's tests compare DirectML on WARP (Windows' graphics card in software) with the processor, and
   `rawboyCompareAi` in `smoke.mjs` the app on the processor with the page. The time per tile on a real card is in the page's console (`[ai] denoise`).
+  Measured by CI on its processor, native against the page's WebAssembly: AI denoise 287 ms a tile against 2595 ms, the same picture; depth 413 ms
+  against 2254 ms, 0.4 % apart on average. Not measured yet: DirectML on a real card against WebGPU's 198 ms a tile (W0.2).
 
 ### Phase 7: Video mode (optional, last)
 

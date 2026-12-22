@@ -2,10 +2,11 @@ import { MemoryFileHost } from '@rawboy/viewer/host';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AppControls } from '../../App';
 import { inMemory, PathFile } from '../../platform/PathFile';
-import { changesBetween, commandFor, keyEventOf, menuBar, menus, statesOf, type CommandActions } from '../commands';
+import { changesBetween, commandFor, keyEventOf, menuBar, menus, statesOf, type CommandActions, type DesktopControls } from '../commands';
+import { helpOf, OTHERWISE } from '../help';
 import { handOff, openActions } from '../openRequest';
+import { rawsIn } from '../packFiles';
 import { PHOTO_ACCEPT } from '../../ui/common/files';
 import { quitQuestion, type QuitWork } from '../quitWork';
 import { Updates, type FoundUpdate } from '../Updates';
@@ -54,6 +55,21 @@ describe('files opened by path', () => {
     expect(await open('auto', [], { browse: [raw] })).toEqual([{ kind: 'browser', folder }]);
     expect(await open('auto', [], { open: [raw] })).toEqual([{ kind: 'pro', path: raw }]);
     await expect(open('pro', [at('gone.dng')])).rejects.toMatchObject({ code: 'notFound' });
+  });
+
+  it('the Packer takes raws from folders however deep, each with its folder', async () => {
+    await files.writeFileAtomic(at('Київ', 'sub', 'a.CR3'), text('deep'));
+    const [raw, folder, sub] = [at('Київ', 'a.CR3'), at('Київ'), at('Київ', 'sub')];
+    expect(await openActions(files, 'pack', [raw, at('Київ', 'film.cube'), folder], {})).toEqual([{ kind: 'luts', paths: [at('Київ', 'film.cube')] }, { kind: 'pack', paths: [raw, folder] }]);
+    files.reads.length = 0;
+    const found = await rawsIn(files, [folder, raw]);
+    expect(found.files.map((f) => (f instanceof File ? null : [(f.file as PathFile).path, f.folder]))).toEqual([[raw, folder], [at('Київ', 'sub', 'a.CR3'), sub], [raw, folder]]);
+    expect([found.skipped, found.onlineOnly]).toEqual([3, 0]); // b.jpg, notes.txt, film.cube
+    expect(files.reads).toEqual([]);
+
+    const real = files.listFolder.bind(files);
+    vi.spyOn(files, 'listFolder').mockImplementation(async (p) => (await real(p)).map((e) => ({ ...e, onlineOnly: e.name === 'a.CR3' && p === folder })));
+    expect(await rawsIn(files, [folder])).toMatchObject({ files: [{ folder: sub }], onlineOnly: 1 });
   });
 
   it('RawBoy Viewer hands photos over with a link', async () => {
@@ -142,14 +158,15 @@ describe('updates', () => {
 
 describe('the menu bar', () => {
   const actions = new Proxy({}, { get: () => () => {} }) as CommandActions;
-  const app = (over: { tab?: AppControls['tab']; photo?: boolean }) => ({
+  const app = (over: { tab?: DesktopControls['tab']; photo?: boolean; packing?: boolean }) => ({
     tab: over.tab ?? 'pro',
     stores: {
       pro: { hasImage: over.photo ?? false, busy: false, state: { canUndo: true, canRedo: false, previousFileName: null } },
       auto: { state: { export: null, photos: [], selected: null } },
       browser: {},
     },
-  }) as unknown as AppControls;
+    packer: { getState: () => ({ running: over.packing ?? false }) },
+  }) as unknown as DesktopControls;
   const all = menus(actions, 'Version 1 & more');
   const key = (e: Partial<KeyboardEvent>) => commandFor(all, { key: '', code: '', ctrlKey: false, shiftKey: false, altKey: false, ...e } as KeyboardEvent)?.id;
 
@@ -175,6 +192,10 @@ describe('the menu bar', () => {
     expect(key({ key: 'щ', code: 'KeyO', ctrlKey: true })).toBe('open');
     expect(key({ key: 'Щ', code: 'KeyO', ctrlKey: true, shiftKey: true })).toBe('openFolder');
     expect(key({ key: '2', code: 'Digit2', ctrlKey: true })).toBe('auto');
+    expect(key({ key: '4', code: 'Digit4', ctrlKey: true })).toBe('pack');
+    expect(key({ key: ',', code: 'Comma', ctrlKey: true })).toBe('settings');
+    expect(key({ key: 'б', code: 'Comma', ctrlKey: true })).toBe('settings');
+    expect(key({ key: 'P', code: 'KeyP', ctrlKey: true, shiftKey: true })).toBe('packRaws');
     expect(key({ key: 'F11', code: 'F11' })).toBe('fullScreen');
     expect(key({ key: 'z', code: 'KeyZ', ctrlKey: true })).toBeUndefined();
     expect(key({ key: 'o', code: 'KeyO' })).toBeUndefined();
@@ -196,19 +217,45 @@ describe('the menu bar', () => {
     expect(changes).not.toHaveProperty('redo');
     expect(changes).not.toHaveProperty('open');
     expect(changesBetween(empty, statesOf(all, app({ tab: 'browser' })))).toMatchObject({ pro: { checked: false }, browser: { checked: true }, undo: { enabled: true } });
-    expect(menuBar(all, app({}))[0]).toMatchObject({ label: '&File', items: [{ id: 'open', keys: 'Ctrl+O', enabled: true }, {}, { separator: true }, { id: 'export', enabled: false }, {}] });
+    expect(menuBar(all, app({}))[0]).toMatchObject({ label: '&File', items: [{ id: 'open', keys: 'Ctrl+O', enabled: true }, {}, { separator: true }, { id: 'export', enabled: false }, {}, {}, { id: 'packRaws' }, {}, { id: 'settings', enabled: true }] });
+    const packing = statesOf(all, app({ tab: 'pack', photo: true, packing: true }));
+    expect([packing.open, packing.packRaws, packing.pack, packing.export, packing.undo, packing.crop]).toEqual([{ enabled: false }, { enabled: true }, { enabled: true, checked: true }, { enabled: false }, { enabled: false }, { enabled: false }]);
+  });
+});
+
+describe('the help', () => {
+  const actions = new Proxy({}, { get: () => () => {} }) as CommandActions;
+  const all = menus(actions, '');
+  const helps = (['pro', 'auto', 'browser', 'pack'] as const).map((tab) => helpOf(tab, all));
+
+  it('starts with the menu’s keys, each told once', () => {
+    for (const { sections } of helps) {
+      const [first, ...rest] = sections;
+      const keys = first.items.flatMap((i) => i.keys!);
+      expect(keys).toEqual(expect.arrayContaining(['Ctrl+O', 'Ctrl+4', 'Ctrl+,', 'F1']));
+      const told = rest.flatMap((s) => s.items.flatMap((i) => i.keys ?? [])).map((k) => k.replace('Mod', 'Ctrl'));
+      expect(keys.filter((k) => told.includes(k))).toEqual([]);
+    }
+    expect(helps[0].sections[0].items).toContainEqual({ keys: ['Ctrl+Shift+P'], text: 'Pack Raws' });
+  });
+
+  it('says nothing that is true of a website only', () => {
+    const items = helps.flatMap((h) => h.sections.flatMap((s) => s.items));
+    expect(items.map((i) => `${i.how}: ${i.text}`).filter((t) => /(this|your) browser|Safari|Firefox|Chrome|iPhone|Google Drive/.test(t))).toEqual([]);
+    for (const [how, own] of Object.entries(OTHERWISE)) if (own) expect(items).toContainEqual(expect.objectContaining({ how, ...own }));
   });
 });
 
 // The Mac's QuitGuardTests.
 describe('quitting', () => {
-  const idle: QuitWork = { proExporting: false, proAutoRunning: false, unsavedEditsOf: null, autoExporting: false, autoPhotosInProgress: 0 };
+  const idle: QuitWork = { proExporting: false, proAutoRunning: false, unsavedEditsOf: null, autoExporting: false, autoPhotosInProgress: 0, packerRunning: false };
   it('asks only when something would be lost', () => {
     expect(quitQuestion(idle)).toBeNull();
     expect(quitQuestion({ ...idle, autoPhotosInProgress: 1 })).toEqual({ message: 'Auto is still working on 1 photo.', confirmLabel: 'Quit Anyway' });
     expect(quitQuestion({ ...idle, autoPhotosInProgress: 3 })?.message).toBe('Auto is still working on 3 photos.');
     // Said once: a running export is the reason its photos are in progress.
     expect(quitQuestion({ ...idle, autoExporting: true, autoPhotosInProgress: 3 })?.message).not.toContain('3 photos');
+    expect(quitQuestion({ ...idle, packerRunning: true })?.message).toContain('Packer');
     expect(quitQuestion({ ...idle, proExporting: true, unsavedEditsOf: 'a.dng' })?.message.split('\n')).toHaveLength(2);
   });
 });

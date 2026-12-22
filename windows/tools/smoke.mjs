@@ -165,6 +165,36 @@ try {
     page.evaluate(`document.body.dataset.tab === 'auto' && document.querySelector('.page:not(.hidden) [data-command=export]')?.textContent.includes('(${raw ? 3 : 2})')`));
   if (process.env.SMOKE_SCREENSHOT) execFileSync('powershell', ['-NoProfile', '-File', join(import.meta.dirname, 'screenshot.ps1'), process.env.SMOKE_SCREENSHOT]);
 
+  for (const [tab, name] of [['browser', 'Browse'], ['pack', 'Pack'], ['pro', 'Pro']]) {
+    await until(`${name} opens`, () => page.evaluate(`(() => {
+      if (document.body.dataset.tab === '${tab}') return document.querySelector('.page:not(.hidden) .app-switcher .active')?.textContent === '${name}';
+      [...document.querySelectorAll('.page:not(.hidden) .app-switcher button')].find((b) => b.textContent === '${name}').click();
+    })()`));
+  }
+  // The photo in Pro keeps a pixel for each of the screen's, whatever the interface size.
+  const sized = (size) => until(`the interface is at ${size * 100} %, and the photo sharp`, () => page.evaluate(`(() => {
+    const canvas = document.querySelector('.page:not(.hidden) .preview canvas');
+    return Math.abs(devicePixelRatio / ${screen} - ${size}) < 0.01 && Math.abs(canvas.width - canvas.clientWidth * devicePixelRatio) < 2;
+  })()`));
+  const press = (key, code) => page.evaluate(`document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '${key}', code: '${code}', ctrlKey: true, bubbles: true, cancelable: true }))`);
+  const screen = await page.evaluate('devicePixelRatio');
+  const choose = async (size) => {
+    if (!(await page.evaluate(`document.querySelector('.dialog[aria-label=Settings]') !== null`))) await press(',', 'Comma');
+    await until(`${size} is there to choose`, () => page.evaluate(`(() => {
+      const button = [...document.querySelectorAll('.dialog[aria-label=Settings] [role=radio]')].find((b) => b.textContent === '${size}');
+      button?.click();
+      return Boolean(button);
+    })()`));
+  };
+  await drawn(join(photos, 'b.png'), 'the page');
+  await choose('130%');
+  await sized(1.3);
+  await page.evaluate('location.reload()');
+  await until('the page is there again', () => page.evaluate(`document.readyState === 'complete' && document.querySelector('.pro-toolbar .name')?.textContent === 'RawBoy'`));
+  await until('  still at 130 %', () => page.evaluate(`Math.abs(devicePixelRatio / ${screen} - 1.3) < 0.01`));
+  await choose('100%');
+  await until('  and back at 100 %', () => page.evaluate(`Math.abs(devicePixelRatio / ${screen} - 1) < 0.01`));
+
   execFileSync('powershell', ['-NoProfile', '-Command', `if (-not (Get-Process -Id ${app.pid}).CloseMainWindow()) { exit 1 }`]);
   await until('the window closes without a question', async () => (await Promise.race([ended, sleep(50)]))?.code === 0);
 } catch (e) {
