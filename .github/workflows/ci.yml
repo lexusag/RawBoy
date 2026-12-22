@@ -622,6 +622,7 @@ jobs:
       - name: Build web frontend and W0.2 probe
         working-directory: web
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           npm ci
           npm run build:desktop
           if (-not (Test-Path dist/wasm/rawboy-full.wasm)) { throw 'The raw decoder is missing from dist' }

@@ -1,7 +1,9 @@
 import { BandDownscaler } from '../engine/export/BandDownscaler';
 import { DEFAULT_EXPORT, type ExportSettings } from '../engine/export/ExportSettings';
 import { blobImage, type ImageSpec, type NewImage } from '../engine/export/ImageFile';
+import { RawImage } from '../engine/raw/RawImage';
 import { rawWorker, RawWorker, type Decoder } from '../engine/raw/RawWorker';
+import { halfToFloat } from '../engine/util/half';
 import { PhotoSession } from '../engine/session/PhotoSession';
 import { PackerWorker, type PackerEngine } from '../packer/PackerEngine';
 import type { PackFormat } from '../packer/protocol';
@@ -15,9 +17,16 @@ export interface FileComparison {
   file: string;
   /** How the native engine's file differs from WebAssembly's; null when it doesn't. */
   difference: string | null;
+  /** How far apart the two pictures are, of white = 1. Null when nobody looked: the files are the same, or have to be. */
+  apart: Apart | null;
   /** Milliseconds to write it. */
   native: number;
   wasm: number;
+}
+
+interface Apart {
+  most: number;
+  average: number;
 }
 
 const FORMATS: Record<string, Partial<ExportSettings>> = {
@@ -42,14 +51,15 @@ export async function compareExports(platform: Platform, path: string, folder: F
       const native = await timed(() => written(nativeImage(files, folder, (c) => `${name} ${c}`), spec, picture.bands));
       const ours = await files.readFile(files.paths.join(folder.path, native.result));
       const theirs = new Uint8Array(await wasm.result.arrayBuffer());
-      const difference = await differenceOf(ours, theirs, spec.format === 'jpeg');
-      all.push({ file: name, difference, native: native.ms, wasm: wasm.ms });
+      const difference = differenceOf(ours, theirs);
+      const apart = difference && spec.format === 'jpeg' ? apartOf(await pixels(ours), await pixels(theirs), (v) => v / 255) : null;
+      all.push({ file: name, difference, apart, native: native.ms, wasm: wasm.ms });
     }
     const [ours, theirs] = [rawWorker(), new RawWorker()];
     await theirs.ready;
     const wasm = await timed(() => shrunk(theirs, picture));
     const native = await timed(() => shrunk(ours, picture));
-    all.push({ file: 'Smaller picture', difference: same(native.result, wasm.result) ? null : 'other samples', native: native.ms, wasm: wasm.ms });
+    all.push({ file: 'Smaller picture', difference: same(native.result, wasm.result) ? null : 'other samples', apart: null, native: native.ms, wasm: wasm.ms });
   } finally {
     session.close();
   }
@@ -70,12 +80,15 @@ export async function comparePacked(platform: Platform, path: string, folder: Fo
       const packed = async (engine: PackerEngine, who: string) => {
         const { result, ms } = await timed(() => engine.pack(file, options, { kind: 'folder', folder }, (c) => `${format} ${who} ${c}.dng`));
         const { seconds, ...info } = result.info;
-        return { bytes: await platform.files.readFile(platform.files.paths.join(folder.path, result.name)), info, ms };
+        const path = platform.files.paths.join(folder.path, result.name);
+        return { bytes: await platform.files.readFile(path), path, info, ms };
       };
       const wasm = await packed(theirs, 'wasm');
       const native = await packed(ours, 'native');
-      const difference = same(native.info, wasm.info) ? await differenceOf(native.bytes, wasm.bytes, false) : 'other information';
-      all.push({ file: format, difference, native: native.ms, wasm: wasm.ms });
+      if (!same(native.info, wasm.info)) throw new Error(`The two engines say otherwise what is in ${format}`);
+      const difference = differenceOf(native.bytes, wasm.bytes);
+      const apart = difference ? apartOf(await developed(platform, native.path), await developed(platform, wasm.path), halfToFloat) : null;
+      all.push({ file: format, difference, apart, native: native.ms, wasm: wasm.ms });
     }
   } finally {
     theirs.terminate();
@@ -114,21 +127,32 @@ async function shrunk(decoder: Decoder, { spec, bands }: Picture): Promise<Uint1
   return out;
 }
 
-/** Null for the same bytes. Else how many differ and, for JPEGs, by how much the pictures do. */
-async function differenceOf(ours: Uint8Array<ArrayBuffer>, theirs: Uint8Array<ArrayBuffer>, jpeg: boolean): Promise<string | null> {
+/** Null for the same bytes. */
+function differenceOf(ours: Uint8Array, theirs: Uint8Array): string | null {
   if (same(ours, theirs)) return null;
-  const first = ours.findIndex((v, i) => v !== theirs[i]);
-  const sizes = `${ours.length} and ${theirs.length} bytes, other from byte ${first} on`;
-  if (!jpeg) return sizes;
-  const [a, b] = await Promise.all([pixels(ours), pixels(theirs)]);
+  return `${ours.length} and ${theirs.length} bytes, other from byte ${ours.findIndex((v, i) => v !== theirs[i])} on`;
+}
+
+function apartOf(a: ArrayLike<number>, b: ArrayLike<number>, value: (sample: number) => number): Apart {
+  if (a.length !== b.length) return { most: Infinity, average: Infinity };
   let most = 0;
   let sum = 0;
   for (let i = 0; i < a.length; i++) {
-    const d = Math.abs(a[i] - b[i]);
+    const d = Math.abs(value(a[i]) - value(b[i]));
     most = Math.max(most, d);
     sum += d;
   }
-  return `${sizes}; pixels up to ${most} of 255 apart, ${(sum / a.length).toFixed(4)} on average`;
+  return { most, average: sum / a.length };
+}
+
+/** The whole picture of a packed raw, as the app opens it. */
+async function developed(platform: Platform, path: string): Promise<Uint16Array> {
+  const image = await RawImage.open(await platform.file(path), 0, false);
+  try {
+    return await image.copyTile({ x: 0, y: 0, width: image.width, height: image.height });
+  } finally {
+    image.close();
+  }
 }
 
 async function pixels(jpeg: Uint8Array<ArrayBuffer>): Promise<Uint8ClampedArray> {

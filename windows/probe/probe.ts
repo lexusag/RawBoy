@@ -1,6 +1,7 @@
 import { analyzeFile } from '../../web/src/engine/auto/AutoAnalysis';
 import { DEFAULT_EXPORT, type ExportSettings } from '../../web/src/engine/export/ExportSettings';
 import { exportImage } from '../../web/src/engine/export/Exporter';
+import { blobImage } from '../../web/src/engine/export/ImageFile';
 import { DevelopRenderer } from '../../web/src/engine/gl/DevelopRenderer';
 import type { PreviewImage } from '../../web/src/engine/gl/PreviewImage';
 import { ShaderParams } from '../../web/src/engine/gl/ShaderParams';
@@ -906,7 +907,7 @@ async function runRawBenchmarks(files: FileList) {
 
       const exportSettings: ExportSettings = { ...DEFAULT_EXPORT, format: 'jpeg', jpegQuality: 92, maxLongSide: 6000 };
       const tExp0 = performance.now();
-      const blob = await exportImage(img, sp, exportSettings, () => {});
+      const blob = await exportImage(img, sp, exportSettings, () => {}, blobImage);
       const expMs = performance.now() - tExp0;
       setRow(
         'export-jpeg',

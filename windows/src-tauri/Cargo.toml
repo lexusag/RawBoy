@@ -28,6 +28,13 @@ rawboy-native = { path = "../crates/rawboy-native" }
 webview2-com = { version = "0.39", optional = true }
 windows = { version = "0.62", features = ["Win32_System_SystemInformation"] }
 
+# Debug builds are what CI hands out to try: without this the loops over an export's rows take seconds.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package.rawboy-native]
+opt-level = 3
+
 [features]
 # Enabled by `tauri build` (or `--features custom-protocol`) so the app loads the bundled `web/dist` assets
 # instead of `devUrl`.

@@ -751,7 +751,9 @@ port: only to build, bind and wire in.
   nothing is overwritten and nothing half written is left. TIFF strips are compressed in Rust on every core (`TiffWriter.ts`'s bytes), the page
   adds the header. Area downscaling is native too. Export all runs as many photos at once as Auto analyses (`Decoder.lanes`, up to 3), taking
   turns on the GPU. Pro's exports without a folder go to Downloads. The Packer's engine (`NativePacker.ts`) waits for its tab (W5.1).
-  `rawboyCompareExports` and `rawboyComparePacked` compare the files in CI.
+  `rawboyCompareExports` and `rawboyComparePacked` compare the files in CI: the same bytes for TIFFs, smaller pictures and lossless JPEG packs.
+  jpegli and libjxl round otherwise than in WebAssembly (they use what instructions the processor has), so JPEGs and JPEG XL packs have other
+  bytes: there the pictures are compared, lossless ones have to be equal and lossy ones stay within `APART` in `smoke.mjs`.
 
 #### WN.6 Native AI on DirectML (M)
 - **Do**: ONNX Runtime (MIT) with the DirectML execution provider in the host for AI denoise, depth and the face parser

@@ -14,8 +14,11 @@ import { setTimeout as sleep } from 'node:timers/promises';
 
 const PORT = 9333;
 const PATIENCE_MS = 60_000;
-/** Lossy files: jpegli and libjxl calculate with whatever instructions the processor has, which round otherwise. */
-const ROUNDED = ['JPEG', 'small', 'micro'];
+/**
+ * jpegli and libjxl calculate with whatever instructions the processor has, which round otherwise: these files needn't have the same
+ * bytes, but their pictures may only be this far apart on average (white = 1). All others have to be the same.
+ */
+const APART = { JPEG: 0.0005, losslessJxl: 0, small: 0.002, micro: 0.002 };
 const exe = resolve(process.argv[2]);
 const photos = mkdtempSync(join(tmpdir(), 'rawboy-smoke-'));
 for (const name of ['Київ 1.png', 'b.png']) copyFileSync(resolve(import.meta.dirname, '../../web/public/icon-192.png'), join(photos, name));
@@ -123,14 +126,15 @@ try {
   }
   const raw = compared.findLast((path) => path.endsWith('.dng'));
   if (raw) {
-    // Written files, compared byte by byte. What has to be the same is; the rest is only printed.
     const out = join(photos, 'written');
     mkdirSync(out);
     for (const what of ['Exports', 'Packed']) {
       const files = await page.evaluate(`rawboyCompare${what}(${JSON.stringify(raw)}, ${JSON.stringify(out)})`);
-      for (const { file, difference, native, wasm } of files) {
-        if (difference && !ROUNDED.includes(file)) throw new Error(`${file} of ${basename(raw)}: native and WebAssembly differ: ${difference}`);
-        console.log(`ok   ${file} is written ${difference ? `with ${difference}` : 'the same'} (native ${native} ms, WebAssembly ${wasm} ms)`);
+      for (const { file, difference, apart, native, wasm } of files) {
+        const how = difference && `${difference}${apart ? `; the pictures ${apart.average.toFixed(6)} apart on average, ${apart.most.toFixed(4)} at most` : ''}`;
+        // Not `>`: JSON makes null of NaN and Infinity.
+        if (difference && !(apart?.average != null && apart.average <= APART[file])) throw new Error(`${file} of ${basename(raw)}: native and WebAssembly differ: ${how}`);
+        console.log(`ok   ${file} is written ${how ? `with ${how}` : 'the same'} (native ${native} ms, WebAssembly ${wasm} ms)`);
       }
     }
     const left = readdirSync(out).filter((name) => name.endsWith('.tmp'));
