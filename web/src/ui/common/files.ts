@@ -1,4 +1,5 @@
 import { zipSync } from 'fflate';
+import { exists, platform, type Folder } from '../../platform/platform';
 
 /** Raw extensions the decoders handle (LibRaw's common ones plus DNG); anything else is still tried when picked. */
 export const RAW_ACCEPT = '.dng,.cr2,.cr3,.crw,.nef,.nrw,.arw,.srf,.sr2,.raf,.rw2,.orf,.pef,.srw,.x3f,.3fr,.fff,.iiq,.mos,.mrw,.erf,.kdc,.dcr,.rwl,.raw';
@@ -18,35 +19,11 @@ export function isRawFileName(name: string, accept = RAW_ACCEPT): boolean {
 /** RawBoy's and Auto's picker: raws plus JPEG, HEIC, PNG and TIFF (decoded as display sources; HEIC needs Safari). */
 export const PHOTO_ACCEPT = `${RAW_ACCEPT},.jpg,.jpeg,.heic,.heif,.png,.tif,.tiff`;
 
-/**
- * Opens the file picker. iOS Safari and home-screen PWAs can garbage-collect an input that only a local variable holds
- * once the picker is up, so its change event never fires and "nothing happens" after choosing a photo. The input is
- * therefore attached to the document (hidden) and kept in a module-level set until it reports a choice or a cancel.
- */
+/** Folder inputs with their picker open: kept here so they aren't garbage-collected meanwhile (as BrowserPlatform's). */
 const livePickers = new Set<HTMLInputElement>();
 
-export function pickFiles(multiple: boolean, accept = RAW_ACCEPT): Promise<File[]> {
-  return new Promise((resolve) => {
-    const input = document.createElement('input');
-    input.type = 'file';
-    input.multiple = multiple;
-    input.accept = accept;
-    input.style.cssText = 'position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0;pointer-events:none';
-    input.tabIndex = -1;
-    const done = () => {
-      // Read the files before removing the input: some WebKit versions empty `files` on removal.
-      const files = Array.from(input.files ?? []);
-      livePickers.delete(input);
-      input.remove();
-      resolve(files);
-    };
-    input.addEventListener('change', done);
-    input.addEventListener('cancel', done);
-    livePickers.add(input);
-    document.body.appendChild(input);
-    input.click();
-  });
-}
+/** Asks for photos (or whatever [accept] lists); none when cancelled. */
+export const pickFiles = (multiple: boolean, accept = RAW_ACCEPT): Promise<File[]> => platform().pickFiles(multiple, accept);
 
 /** Whether the browser supports picking a folder via an <input> element (webkitdirectory). */
 export const canPickFolder = (): boolean =>
@@ -236,16 +213,11 @@ export async function zipFiles(files: { name: string; blob: Blob }[]): Promise<B
   return new Blob([zipSync(entries)], { type: 'application/zip' });
 }
 
-type DirectoryPicker = (o?: object) => Promise<FileSystemDirectoryHandle>;
+/** Asks for a folder to export into, or null when cancelled or where the browser can't write to folders. */
+export const pickOutputFolder = async (): Promise<Folder | null> =>
+  (canPickOutputFolder() ? platform().pickFolder('export', { write: true }) : null);
 
-/** Picks an output folder where the browser can (File System Access API), or null. */
-export async function pickOutputFolder(): Promise<FileSystemDirectoryHandle | null> {
-  const picker = (window as unknown as { showDirectoryPicker?: DirectoryPicker }).showDirectoryPicker;
-  if (!picker) return null;
-  return picker({ id: 'rawboy-export', mode: 'readwrite' });
-}
-
-export const canPickOutputFolder = () => 'showDirectoryPicker' in window;
+export const canPickOutputFolder = () => platform().canPickFolders;
 
 /** Where exports are written: a folder on this device or in Google Drive. */
 export interface OutputFolder {
@@ -261,26 +233,25 @@ export const intoSubfolder = (folder: OutputFolder, name: string): Promise<Outpu
   name ? folder.child(name) : Promise.resolve(folder);
 
 /** A folder picked on this device as an OutputFolder. */
-export const localFolder = (dir: FileSystemDirectoryHandle): OutputFolder => ({
-  name: dir.name,
-  write: (nameFor, blob) => writeUnique(dir, nameFor, blob),
-  child: async (name) => localFolder(await dir.getDirectoryHandle(name, { create: true })),
+export const localFolder = (folder: Folder): OutputFolder => ({
+  name: folder.name,
+  write: (nameFor, blob) => writeUnique(folder, nameFor, blob),
+  child: async (name) => {
+    const { files } = platform();
+    const path = files.paths.join(folder.path, name);
+    await files.mkdir(path);
+    return localFolder({ path, name });
+  },
 });
 
-/** Writes [blob] into [dir] under the first free name from [nameFor] (counter 0, 1, ...), like MediaStoreOutput. */
-export async function writeUnique(dir: FileSystemDirectoryHandle, nameFor: (counter: number) => string, blob: Blob): Promise<string> {
+/** Writes [blob] into [folder] under the first free name from [nameFor] (counter 0, 1, ...), like MediaStoreOutput. */
+export async function writeUnique(folder: Folder, nameFor: (counter: number) => string, blob: Blob): Promise<string> {
+  const { files } = platform();
   for (let counter = 0; counter <= 999; counter++) {
     const name = nameFor(counter);
-    try {
-      await dir.getFileHandle(name);
-      continue; // exists
-    } catch {
-      // free
-    }
-    const handle = await dir.getFileHandle(name, { create: true });
-    const w = await (handle as unknown as { createWritable(): Promise<FileSystemWritableFileStream> }).createWritable();
-    await w.write(blob);
-    await w.close();
+    const path = files.paths.join(folder.path, name);
+    if (await exists(files, path)) continue;
+    await platform().write(path, blob);
     return name;
   }
   throw new Error(`Too many files named ${nameFor(0)}`);

@@ -350,6 +350,8 @@ No DOM, no React, no host calls in `kit/` (pure, as the Swift Kit has no AppKit)
 - **Read**: every file in `grep -rl "showDirectoryPicker\|FileSystemDirectoryHandle\|showOpenFilePicker" web/src`
   (App.tsx, BrowserApp/BrowserStore, Controls.tsx, files.ts, PreviewCache.ts, PackerApp/PackerStore, LutRepository.ts,
   video/main.ts).
+- **Done as**: `web/src/platform/platform.ts` (`platform()`; `Platform` = a `FileHost` plus what it lacks: pickers, dropped and
+  remembered folders, `File`s for the engine, streamed video output, a cache that deletes). W3.1 adds the Tauri one.
 - **Do**: a `web/src/platform/host.ts` that returns the active host (browser by default; the Tauri one when
   `window.__TAURI_INTERNALS__` exists, filled in W3.1); replace direct handle use with host calls; keep Safari/Firefox
   fallbacks (file input, ZIP downloads) as `BrowserFileHost` capabilities.

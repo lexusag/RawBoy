@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { PhotoSort } from '../../engine/auto/PhotoOrder';
 import { PHOTO_ACCEPT, pickFiles, saveBlob } from '../common/files';
+import { platform } from '../../platform/platform';
 import { isApple } from '../common/HelpDialog';
 import { AppSwitcher, HelpButton } from '../common/AppNav';
 import { UndoIcon } from '../common/UndoIcon';
@@ -12,17 +13,14 @@ import { shortcutKey } from '../common/shortcutKey';
 import type { ImportMode } from '../auto/AutoStore';
 import { IMPORT_MODES, ModeSwitch } from '../auto/AutoApp';
 
-type DirectoryPicker = (o?: object) => Promise<FileSystemDirectoryHandle>;
-const directoryPicker = () => (window as unknown as { showDirectoryPicker?: DirectoryPicker }).showDirectoryPicker;
-
 /** Opens a folder read-write where the browser can (Chrome, Edge), else picks files. */
 export async function openPhotos(store: BrowserStore) {
-  const picker = directoryPicker();
-  if (!picker) return store.addFiles(await pickFiles(true, `${PHOTO_ACCEPT},.xmp`));
+  if (!platform().canPickFolders) return store.addFiles(await pickFiles(true, `${PHOTO_ACCEPT},.xmp`));
   try {
-    await store.openFolder(await picker({ id: 'rawboy-browse', mode: 'readwrite' }));
+    const folder = await platform().pickFolder('browse', { write: true });
+    if (folder) await store.openFolder(folder);
   } catch (e) {
-    if ((e as Error)?.name !== 'AbortError') store.showMessage(`Couldn't open the folder: ${(e as Error)?.message ?? e}`);
+    store.showMessage(`Couldn't open the folder: ${(e as Error)?.message ?? e}`);
   }
 }
 
@@ -32,17 +30,16 @@ export async function openPhotos(store: BrowserStore) {
  */
 export async function reopenFolder(store: BrowserStore) {
   const name = store.state.lastFolder;
-  const { result, dir } = await store.reopenLastFolder();
+  const { result, folder } = await store.reopenLastFolder();
   if (result === 'opened') return;
   if (result === 'unanswered') return store.showMessage(`This browser didn’t show its access prompt for ${name}. Reload the page and choose the folder with Open a folder.`);
   const why = result === 'denied' ? `RawBoy has no access to ${name} any more.` : `${name} isn’t there any more (moved, renamed or deleted).`;
-  const picker = directoryPicker();
   try {
-    if (!picker) throw new Error();
-    await store.openFolder(await picker({ id: 'rawboy-browse', mode: 'readwrite', ...(dir ? { startIn: dir } : {}) }));
-  } catch (e) {
+    const picked = await platform().pickFolder('browse', { write: true, startIn: folder ?? undefined });
+    if (picked) await store.openFolder(picked);
+  } catch {
     // The permission prompt may have used up the click, so the picker can refuse to open: say what to do instead.
-    if ((e as Error)?.name !== 'AbortError') store.showMessage(`${why} Choose it with Open a folder.`);
+    store.showMessage(`${why} Choose it with Open a folder.`);
   }
 }
 
@@ -394,12 +391,12 @@ function GridView({ store, active, scroll, selection, onSelection, onBin, onSend
           {state.busy ? <span className="spinner" /> : (
             <>
               <p>Cull a shoot: rate, pick and reject, then move the rejects to a bin folder. Thumbnails come from the previews inside the raws, so big folders open fast.</p>
-              <button type="button" className="primary" onClick={() => void openPhotos(store)}>{directoryPicker() ? 'Open a folder' : 'Choose photos'}</button>
-              {state.lastFolder && directoryPicker() && !isArc() && (
+              <button type="button" className="primary" onClick={() => void openPhotos(store)}>{platform().canPickFolders ? 'Open a folder' : 'Choose photos'}</button>
+              {state.lastFolder && platform().canPickFolders && !isArc() && (
                 <button type="button" onClick={() => void reopenFolder(store)}>Reopen {state.lastFolder}</button>
               )}
               <p>
-                {directoryPicker()
+                {platform().canPickFolders
                   ? 'or drop a folder here. Ratings are saved as XMP sidecars that Lightroom, Capture One and darktable read.'
                   : 'or drop them here. This browser can’t write to folders (Chrome and Edge can), so ratings are saved as a ZIP of XMP sidecars and nothing is moved.'}
               </p>

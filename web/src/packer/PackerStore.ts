@@ -1,3 +1,4 @@
+import type { Folder } from '../platform/platform';
 import { localFolder, saveBlob, type OutputFolder } from '../ui/common/files';
 import { fileDate, saveSort, savedSort, sortPhotos, type PhotoSort } from '../engine/auto/PhotoOrder';
 import { findCaptureDate } from '../engine/browse/CaptureDate';
@@ -157,8 +158,8 @@ export function folderStatusSummary(items: PackItem[]): FolderStatusSummary | nu
   return null;
 }
 
-/** Where packed files go: a folder (File System Access API) or the browser's downloads. */
-export type Output = { kind: 'folder'; dir: FileSystemDirectoryHandle } | { kind: 'downloads' };
+/** Where packed files go: a folder (where the browser can write to one) or the browser's downloads. */
+export type Output = { kind: 'folder'; folder: Folder } | { kind: 'downloads' };
 
 export interface PackerState {
   items: PackItem[];
@@ -329,7 +330,7 @@ export class PackerStore {
     for (const it of queue) this.update(it.id, { status: 'waiting', error: undefined, outSize: undefined, outName: undefined });
     this.cancelled = false;
     this.set({ running: true, runIds: queue.map((it) => it.id), stopping: false });
-    const folder: OutputFolder | null = output.kind === 'folder' ? localFolder(output.dir) : null;
+    const folder: OutputFolder | null = output.kind === 'folder' ? localFolder(output.folder) : null;
     const lanes = Math.min(settings.filesAtOnce || autoFilesAtOnce(), queue.length);
     const options = packOptions(settings, threadsPerFile(lanes));
     let next = 0;

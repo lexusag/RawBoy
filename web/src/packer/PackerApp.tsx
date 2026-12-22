@@ -288,14 +288,9 @@ export function PackerApp() {
 
   const pack = async (toFolder: boolean) => {
     if (toFolder) {
-      let dir: FileSystemDirectoryHandle | null = null;
-      try {
-        dir = await pickOutputFolder();
-      } catch {
-        return; // cancelled
-      }
-      if (!dir) return;
-      onFinished(await store.start(settings, { kind: 'folder', dir }));
+      const folder = await pickOutputFolder().catch(() => null);
+      if (!folder) return; // cancelled
+      onFinished(await store.start(settings, { kind: 'folder', folder }));
     } else {
       onFinished(await store.start(settings, { kind: 'downloads' }));
     }

@@ -17,6 +17,7 @@ import { BrowserStore } from './ui/browser/BrowserStore';
 import type { EditsSidecar } from './engine/browse/XmpSidecar';
 import { BROWSER_HELP } from './ui/browser/help';
 import type { TabId } from './ui/common/tabs';
+import { platform } from './platform/platform';
 import { UpdateBanner } from './ui/common/UpdateBanner';
 import { versionLabel } from './ui/common/version';
 import { createLeaveGuard } from './ui/common/leaveGuard';
@@ -128,15 +129,11 @@ export function App() {
     const drop = (e: DragEvent) => {
       e.preventDefault();
       setDragging(false);
-      // Browser: a dropped folder opens read-write where the browser hands out handles (Chrome, Edge). The handles
-      // must be asked for during the event.
-      const items = Array.from(e.dataTransfer?.items ?? []) as (DataTransferItem & { getAsFileSystemHandle?: () => Promise<FileSystemHandle | null> })[];
-      const handles = tab === 'browser' ? items.map((i) => i.getAsFileSystemHandle?.()).filter((h) => h != null) : [];
       const files = Array.from(e.dataTransfer?.files ?? []);
       if (tab === 'browser') {
-        void Promise.all(handles).then((hs) => {
-          const dir = hs.find((h): h is FileSystemDirectoryHandle => h?.kind === 'directory');
-          if (dir) return browser.openFolder(dir);
+        // A dropped folder opens read-write where the browser hands it out (Chrome, Edge).
+        void platform().droppedFolder(e.dataTransfer).then((folder) => {
+          if (folder) return browser.openFolder(folder);
           const photos = files.filter((f) => !isLutFile(f) || /\.png$/i.test(f.name));
           if (photos.length) return browser.addFiles(photos);
         });

@@ -1,3 +1,4 @@
+import { exists, platform, type Folder, type OutputFile } from '../platform/platform';
 import { FilmStocks } from '../engine/film/FilmStocks';
 import { LutRepository, loadLutCached } from '../engine/lut/LutRepository';
 import { VideoRenderer, type VideoGrade } from './render';
@@ -480,16 +481,12 @@ $('export').onclick = async () => {
 
 // RAW takes from the RawBoy Video app (take.rbraw + take.wav in a VID_… folder, on the phone or on the SSD they were
 // recorded to): read a frame at a time straight from the drive, developed as on the phone, then graded as clips are.
-interface RawTake { take: RbrawFile; rbraw: File; wav: File | null; name: string; dir: FileSystemDirectoryHandle | null; index: number }
+interface RawTake { take: RbrawFile; rbraw: File; wav: File | null; name: string; dir: Folder | null; index: number }
 let raw: RawTake | null = null;
 let rawBusy: Promise<void> | null = null;
 let rawPending: boolean | null = null; // half size of a draw asked for while one runs
 let rawPlaying = false;
 const rawHalf = () => $<HTMLSelectElement>('rawSize').value !== 'full';
-type DirPicker = (o?: { id?: string; mode?: 'read' | 'readwrite' }) => Promise<FileSystemDirectoryHandle>;
-type SavePicker = (o?: object) => Promise<FileSystemFileHandle>;
-const dirPicker = () => (window as unknown as { showDirectoryPicker?: DirPicker }).showDirectoryPicker;
-const savePicker = () => (window as unknown as { showSaveFilePicker?: SavePicker }).showSaveFilePicker;
 
 function rawNote() {
   if (!raw) return IDLE_NOTE;
@@ -577,7 +574,7 @@ function leaveRaw() {
   syncRange();
 }
 
-async function useTake(rbraw: File, wav: File | null, name: string, dir: FileSystemDirectoryHandle | null) {
+async function useTake(rbraw: File, wav: File | null, name: string, dir: Folder | null) {
   status(`Opening ${name}…`);
   const take = await RbrawFile.open(rbraw);
   if (take.frameCount === 0) throw new Error('This take has no frames.');
@@ -611,15 +608,12 @@ async function useTake(rbraw: File, wav: File | null, name: string, dir: FileSys
 
 /** A take's files: `take.rbraw` + `take.wav` in its VID_… folder, or `<name>.rbraw` + `<name>.wav` side by side (what the phone's
  * "Export to Downloads" writes, and what copying takes into one folder leaves). */
-interface TakeEntry { name: string; dir: FileSystemDirectoryHandle; rbraw: string; wav: string }
+interface TakeEntry { name: string; dir: Folder; rbraw: string; wav: string }
 
 /** The takes directly inside [dir]: its own take.rbraw, else every *.rbraw in it (paired with the .wav of the same name,
  * or the folder's only .wav). Case-insensitive, so a drive that shows `TAKE.RBRAW` works too. */
-async function takesDirect(dir: FileSystemDirectoryHandle): Promise<TakeEntry[]> {
-  const files: string[] = [];
-  for await (const e of (dir as unknown as { values(): AsyncIterable<FileSystemHandle> }).values()) {
-    if (e.kind === 'file' && !e.name.startsWith('.')) files.push(e.name);
-  }
+async function takesDirect(dir: Folder): Promise<TakeEntry[]> {
+  const files = (await platform().files.listFolder(dir.path)).filter((e) => e.kind === 'file' && !e.hidden).map((e) => e.name);
   const rbraws = files.filter((f) => /\.rbraw$/i.test(f));
   const wavs = files.filter((f) => /\.wav$/i.test(f));
   const stem = (f: string) => f.replace(/\.[^.]+$/, '').toLowerCase();
@@ -633,29 +627,30 @@ async function takesDirect(dir: FileSystemDirectoryHandle): Promise<TakeEntry[]>
 }
 
 /** A take folder, a folder of takes, or a folder of take folders (the SSD's folder): its takes, newest first. */
-async function takesIn(dir: FileSystemDirectoryHandle): Promise<TakeEntry[]> {
+async function takesIn(dir: Folder): Promise<TakeEntry[]> {
   const out = await takesDirect(dir);
-  for await (const entry of (dir as unknown as { values(): AsyncIterable<FileSystemHandle> }).values()) {
-    if (entry.kind === 'directory' && !entry.name.startsWith('.') && entry.name !== '_bin') out.push(...(await takesDirect(entry as FileSystemDirectoryHandle).catch(() => [])));
+  const { files } = platform();
+  for (const { kind, hidden, name } of await files.listFolder(dir.path)) {
+    if (kind === 'folder' && !hidden && name !== '_bin') out.push(...(await takesDirect({ path: files.paths.join(dir.path, name), name }).catch(() => [])));
   }
   return out.sort((a, b) => b.name.localeCompare(a.name));
 }
 
+/** The take's picture file, and its sound if it has any. */
+async function filesOf(t: TakeEntry): Promise<{ rbraw: File; wav: File | null }> {
+  const file = (name: string) => platform().file(platform().files.paths.join(t.dir.path, name));
+  return { rbraw: await file(t.rbraw), wav: t.wav ? await file(t.wav).catch(() => null) : null };
+}
+
 async function openTakeEntry(t: TakeEntry) {
-  const rbraw = await (await t.dir.getFileHandle(t.rbraw)).getFile();
-  const wav = t.wav ? await t.dir.getFileHandle(t.wav).then((h) => h.getFile(), () => null) : null;
+  const { rbraw, wav } = await filesOf(t);
   await useTake(rbraw, wav, t.name, t.dir);
 }
 
 async function chooseRawFolder() {
-  const pick = dirPicker();
-  if (!pick) return $<HTMLInputElement>('rawFiles').click();
-  let dir: FileSystemDirectoryHandle;
-  try {
-    dir = await pick({ id: 'rawboy-video-takes', mode: 'read' });
-  } catch {
-    return; // closed the picker
-  }
+  if (!platform().canPickFolders) return $<HTMLInputElement>('rawFiles').click();
+  const dir = await platform().pickFolder('video-takes', { write: false }).catch(() => null);
+  if (!dir) return; // closed the picker
   try {
     status('Looking for takes…');
     const takes = await takesIn(dir);
@@ -719,15 +714,8 @@ async function exportRaw() {
   stopRaw();
   const wanted = wantedCodec();
   const suggestedName = outputName('mp4');
-  let out: FileSystemFileHandle | null = null;
-  const save = savePicker();
-  if (save) {
-    try {
-      out = await save({ suggestedName, id: 'rawboy-video-export', types: [{ description: 'MP4 video', accept: { 'video/mp4': ['.mp4'] } }] });
-    } catch {
-      return; // closed the picker
-    }
-  }
+  const out = await platform().pickVideoOutput(suggestedName).catch(() => null);
+  if (out === null) return; // closed the picker
   const worker = new Worker(new URL('./rawExportWorker.ts', import.meta.url), { type: 'module' });
   const t0 = performance.now();
   const stabilise = wantStab();
@@ -768,7 +756,7 @@ async function exportRaw() {
   };
   worker.onerror = (e) => finish(`Export failed: ${e.message}`);
   cancel.onclick = () => worker.postMessage({ cancel: true });
-  const request: RawExportRequest = { rbraw: r.rbraw, wav: r.wav, grade: { ...grade, input: 3 }, codec: wanted, quality: wantedQuality(), half: rawHalf(), denoise: wantedDenoise(), out, ...range, stabilize: stabilise };
+  const request: RawExportRequest = { rbraw: r.rbraw, wav: r.wav, grade: { ...grade, input: 3 }, codec: wanted, quality: wantedQuality(), half: rawHalf(), denoise: wantedDenoise(), out: out?.handle ?? null, ...range, stabilize: stabilise };
   worker.postMessage(request);
 }
 
@@ -776,23 +764,18 @@ async function exportRaw() {
 let takeList: TakeEntry[] = [];
 
 /** A file name in [dir] that does not exist yet: name.mp4, then name-2.mp4, name-3.mp4… */
-async function freeName(dir: FileSystemDirectoryHandle, base: string): Promise<string> {
-  const exists = (n: string) => dir.getFileHandle(n).then(() => true, () => false);
+async function freeName(dir: Folder, base: string): Promise<string> {
+  const { files } = platform();
   let name = `${base}.mp4`;
-  for (let i = 2; await exists(name); i++) name = `${base}-${i}.mp4`;
+  for (let i = 2; await exists(files, files.paths.join(dir.path, name)); i++) name = `${base}-${i}.mp4`;
   return name;
 }
 
 /** Exports every take of the opened folder, one after another, with the grade and settings now on screen, into a folder chosen once. */
 async function exportAllTakes() {
-  const pick = dirPicker();
-  if (!pick || takeList.length < 2) return;
-  let outDir: FileSystemDirectoryHandle;
-  try {
-    outDir = await pick({ id: 'rawboy-video-export-folder', mode: 'readwrite' });
-  } catch {
-    return; // closed the picker
-  }
+  if (!platform().canPickFolders || takeList.length < 2) return;
+  const outDir = await platform().pickFolder('video-export-folder', { write: true }).catch(() => null);
+  if (!outDir) return; // closed the picker
   stopRaw();
   const wanted = wantedCodec();
   const quality = wantedQuality();
@@ -818,17 +801,17 @@ async function exportAllTakes() {
       const t = takeList[n];
       const label = `Take ${n + 1} of ${takeList.length} (${t.name})`;
       status(`${label}: opening…`);
-      let fileName = '';
+      let out: OutputFile | null = null;
       let finished = false;
       try {
-        const rbraw = await (await t.dir.getFileHandle(t.rbraw)).getFile();
-        const wav = t.wav ? await t.dir.getFileHandle(t.wav).then((h) => h.getFile(), () => null) : null;
+        const { rbraw, wav } = await filesOf(t);
         const header = (await RbrawFile.open(rbraw)).header;
         const [w, h] = rawOutputSize(header, half);
         const res = resolutionSuffix(w, h);
-        fileName = await freeName(outDir, `${t.name}-rawboyvideo${res ? `-${res}` : ''}`);
+        const fileName = await freeName(outDir, `${t.name}-rawboyvideo${res ? `-${res}` : ''}`);
         if (stopped) break;
-        const out = await outDir.getFileHandle(fileName, { create: true });
+        const target = await platform().createOutput(outDir, fileName);
+        out = target;
         await new Promise<void>((resolve, reject) => {
           worker = new Worker(new URL('./rawExportWorker.ts', import.meta.url), { type: 'module' });
           const done = (fn: () => void) => { worker?.terminate(); worker = null; fn(); };
@@ -843,7 +826,7 @@ async function exportAllTakes() {
             else done(() => reject(new Error(m.message)));
           };
           worker.onerror = (e) => done(() => reject(new Error(e.message)));
-          const request: RawExportRequest = { rbraw, wav, grade: gradeNow, codec: wanted, quality, half, denoise, out, stabilize: stabilise };
+          const request: RawExportRequest = { rbraw, wav, grade: gradeNow, codec: wanted, quality, half, denoise, out: target.handle, stabilize: stabilise };
           if (stopped) return done(resolve);
           worker.postMessage(request);
         });
@@ -851,7 +834,7 @@ async function exportAllTakes() {
         failed.push(`${t.name}: ${(e as Error).message}`);
       }
       // A canceled or failed take leaves an empty file behind: take it away.
-      if (fileName && !finished) await outDir.removeEntry(fileName).catch(() => {});
+      if (out && !finished) await out.discard().catch(() => {});
     }
   } finally {
     exportRunning(false);
