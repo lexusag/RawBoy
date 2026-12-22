@@ -8,7 +8,7 @@
 // how long each step took; ends with 1 when one fails. Changes only a temporary folder (and the app's own window state).
 // Needs a debug build: only those open the port.
 import { execFileSync, spawn } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -187,6 +187,17 @@ try {
     })()`));
   };
   await drawn(join(photos, 'b.png'), 'the page');
+  await press(']', 'BracketRight'); // turns the photo
+  await until('the turn is saved beside the photo', () => existsSync(join(photos, 'b.xmp')) && readFileSync(join(photos, 'b.xmp'), 'utf8').includes('rotation'));
+  const arrow = (key) => page.evaluate(`document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '${key}', bubbles: true, cancelable: true }))`);
+  const openName = () => page.evaluate(`document.querySelector('.pro-toolbar [data-command=export]').disabled ? null : document.querySelector('.pro-toolbar .name').textContent`);
+  await until('the filmstrip shows the folder', () => page.evaluate(`document.querySelectorAll('.filmstrip button').length === ${raw ? 3 : 2} && document.querySelector('.filmstrip [aria-current]')?.title === 'b.png'`));
+  await until('  with pictures', () => page.evaluate(`document.querySelectorAll('.filmstrip img').length === ${raw ? 3 : 2}`));
+  await arrow('ArrowRight');
+  await until('the right arrow opens the next photo', async () => ![null, 'b.png'].includes(await openName()));
+  await arrow('ArrowLeft');
+  await until('the left arrow goes back, to the saved turn', async () => (await openName()) === 'b.png'
+    && page.evaluate(`document.querySelector('.toast')?.textContent.includes('b.xmp') ?? false`));
   await choose('130%');
   await sized(1.3);
   await page.evaluate('location.reload()');

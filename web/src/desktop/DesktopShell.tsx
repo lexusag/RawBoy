@@ -5,11 +5,17 @@ import type { DesktopParts } from '../App';
 import { LutRepository } from '../engine/lut/LutRepository';
 import type { PackerStore } from '../packer/PackerStore';
 import type { DesktopPlatform } from '../platform/DesktopPlatform';
+import { PathFile } from '../platform/PathFile';
+import type { ProStore } from '../ui/pro/ProStore';
 import type { TabNames } from '../ui/common/AppNav';
 import { openPhotos } from '../ui/browser/BrowserApp';
+import { jxlViewImageOf, thumbnailOf, viewImageOf } from '../ui/browser/Previews';
 import { PHOTO_ACCEPT, pickFiles } from '../ui/common/files';
+import { isPressedSlider } from '../ui/common/sliderFocus';
 import { versionLabel } from '../ui/common/version';
 import { changesBetween, commandFor, commandOf, keyEventOf, menuBar, menus, statesOf, type CommandActions, type DesktopControls, type Menu } from './commands';
+import { Filmstrip } from './Filmstrip';
+import { FilmstripBar } from './FilmstripBar';
 import { helpOf } from './help';
 import { openActions, type OpenAction } from './openRequest';
 import { rawsIn } from './packFiles';
@@ -28,6 +34,15 @@ const dialogOpen = () => document.querySelector('.dialog, [role="dialog"], [aria
 const isTextEntry = (e: Element | null) =>
   e instanceof HTMLTextAreaElement || (e instanceof HTMLInputElement && !['range', 'checkbox', 'radio', 'button'].includes(e.type));
 
+/** Whether ← and → are for what has the focus: text, or a control reached with Tab. */
+const takesArrows = (target: EventTarget | null) => target instanceof Element && !isPressedSlider(target)
+  && target.closest('textarea, select, input:not([type=checkbox], [type=button]), [role=slider], [role=radiogroup]') != null;
+
+/** Long side of the filmstrip's thumbnails, enough for its largest interface size. */
+const STRIP_THUMBNAIL = 240;
+const stripThumbnail = async (photo: File) =>
+  thumbnailOf((await jxlViewImageOf(photo, STRIP_THUMBNAIL)) ?? (await viewImageOf(photo)), STRIP_THUMBNAIL);
+
 const TABS: TabNames = { pro: 'Pro', auto: 'Auto', browser: 'Browse', pack: 'Pack' };
 
 /** The page as the Windows app shows it. */
@@ -35,28 +50,32 @@ export function desktopParts(shell: ShellHost, platform: DesktopPlatform, packer
   let controls: DesktopControls; // the page's, as last drawn
   const settings = { open: () => {} };
   const updates = new Updates(check, () => whatWouldBeLost(controls));
+  let strip: Filmstrip | undefined;
+  const stripOf = (pro: ProStore) => (strip ??= new Filmstrip(pro, platform.files, stripThumbnail));
   const all = menus(actionsOf(shell, updates, settings, () => controls), versionLabel());
   return {
     tabs: TABS,
     shell(page) {
       controls = { ...page, packer };
-      return <DesktopShell shell={shell} platform={platform} updates={updates} settings={settings} all={all} app={controls} />;
+      return <DesktopShell shell={shell} platform={platform} updates={updates} settings={settings} strip={stripOf(page.stores.pro)} all={all} app={controls} />;
     },
     pack: <PackTab store={packer} shell={shell} platform={platform} />,
+    filmstrip: (pro) => <FilmstripBar strip={stripOf(pro)} />,
     help: (tab) => helpOf(tab, all),
   };
 }
 
 /**
  * What the Windows app adds to the page: the menu bar with its keys, files opened from outside, the question before
- * quitting, progress on the taskbar button, the last folder in Browse, settings, updates.
+ * quitting, progress on the taskbar button, the last folder in Browse, edits saved beside every photo, settings, updates.
  */
-function DesktopShell({ shell, platform, updates, settings, all, app }: {
+function DesktopShell({ shell, platform, updates, settings, strip, all, app }: {
   shell: ShellHost;
   platform: DesktopPlatform;
   updates: Updates;
   /** [open] is set here, for the menu. */
   settings: { open: () => void };
+  strip: Filmstrip;
   all: Menu[];
   app: DesktopControls;
 }) {
@@ -113,6 +132,35 @@ function DesktopShell({ shell, platform, updates, settings, all, app }: {
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
   }, [all]);
+
+  // Pro keeps every photo's edits beside it, and starts none from the edits of the one before.
+  useEffect(() => {
+    const { pro, auto, browser } = latest.current.stores;
+    pro.findSidecar = async (file) => (file instanceof PathFile ? browser.sidecarBeside(file.path) : null);
+    const stop = strip.follow();
+    const leave = () => void Promise.all([pro.flushSidecar(), auto.flushSidecars()]);
+    const back = () => void strip.reload();
+    window.addEventListener('blur', leave);
+    window.addEventListener('focus', back);
+    return () => {
+      stop();
+      window.removeEventListener('blur', leave);
+      window.removeEventListener('focus', back);
+    };
+  }, [strip]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+      if (e.ctrlKey || e.shiftKey || e.altKey || e.metaKey || e.defaultPrevented || latest.current.tab !== 'pro') return;
+      // The look selector turns its pages with them.
+      if (dialogOpen() || takesArrows(e.target) || document.querySelector('.look-selector')) return;
+      e.preventDefault();
+      strip.step(e.key === 'ArrowLeft' ? -1 : 1);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [strip]);
 
   // One at a time, each in the tab the one before it left open.
   useEffect(() => {
@@ -177,7 +225,7 @@ async function whatWouldBeLost({ stores: { pro, auto, browser }, packer }: Deskt
   return quitQuestion({
     proExporting: pro.state.exporting,
     proAutoRunning: pro.state.autoRunning,
-    unsavedEditsOf: pro.hasUnsavedEdits ? pro.state.fileName : null,
+    unsavedEditsOf: pro.unsavedEditsOf,
     autoExporting: auto.state.export != null,
     autoPhotosInProgress: auto.state.photos.filter((p) => p.status === 'queued' || p.status === 'analyzing' || p.status === 'exporting').length,
     packerRunning: packer.getState().running,

@@ -73,6 +73,8 @@ export interface DesktopParts {
   tabs: TabNames;
   /** The Pack tab, there from the first time it is opened. */
   pack: ReactNode;
+  /** The other photos of the folder, under the RawBoy tab's photo. */
+  filmstrip: (pro: ProStore) => ReactNode;
   help: (tab: TabId) => { title: string; sections: HelpSection[] };
 }
 
@@ -193,7 +195,7 @@ export function App({ desktop }: { desktop?: DesktopParts }) {
   const closeHelp = useCallback(() => setShowHelp(false), []);
   const nav = useMemo(() => ({ tabs, tab, setTab, openHelp: () => setShowHelp(true) }), [tabs, tab]);
 
-  // Browser → RawBoy: one photo as shot; Browser → Auto: the chosen photos join Auto's batch.
+  // Browser → RawBoy: one photo; Browser → Auto: the chosen photos join Auto's batch.
   const browserEdit = (file: File, sidecar: EditsSidecar | null) => {
     if (pro.busy) return browser.showMessage('RawBoy is busy; try again when it has finished');
     void pro.open(file, undefined, sidecar);
@@ -239,13 +241,13 @@ export function App({ desktop }: { desktop?: DesktopParts }) {
         {desktop?.shell({ stores, tab, setTab, openHelp: nav.openHelp, showMessage: (text) => storeOf(tab).showMessage(text), sendToAuto })}
         <main>
           <section className={tab === 'pro' ? 'page' : 'page hidden'}>
-            <ProApp store={pro} backToAuto={fromAuto} onSendToAuto={sendToAuto} />
+            <ProApp store={pro} backToAuto={fromAuto} onSendToAuto={sendToAuto} filmstrip={desktop?.filmstrip(pro)} />
           </section>
           <section className={tab === 'auto' ? 'page' : 'page hidden'}>
             <AutoApp store={auto} onEditInRawBoy={editInRawBoy} />
           </section>
           <section className={tab === 'browser' ? 'page' : 'page hidden'}>
-            <BrowserApp store={browser} active={tab === 'browser' && !showHelp && !showLicenses} autoImportMode={autoState.importMode} onEditInRawBoy={browserEdit} onSendToAuto={browserToAuto} />
+            <BrowserApp store={browser} proSavesEdits={desktop != null} active={tab === 'browser' && !showHelp && !showLicenses} autoImportMode={autoState.importMode} onEditInRawBoy={browserEdit} onSendToAuto={browserToAuto} />
           </section>
           {desktop && packOpened.current && <section className={tab === 'pack' ? 'page' : 'page hidden'}>{desktop.pack}</section>}
         </main>

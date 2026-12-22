@@ -56,9 +56,11 @@ const isTextEntry = (t: EventTarget | null) => t instanceof HTMLInputElement || 
  * RawBoy Browser: a folder's photos in a grid and one at a time, for culling: stars, pick and reject, written to XMP
  * sidecars; rejects move to a bin folder. [active]: the tab is shown (keyboard shortcuts only work then).
  */
-export function BrowserApp({ store, active, autoImportMode, onEditInRawBoy, onSendToAuto }: {
+export function BrowserApp({ store, active, proSavesEdits, autoImportMode, onEditInRawBoy, onSendToAuto }: {
   store: BrowserStore;
   active: boolean;
+  /** RawBoy saves every photo's edits in its sidecar (the Windows app): Edits in sidecars is about Auto's only. */
+  proSavesEdits: boolean;
   /** Auto's Import as: what Send to Auto offers until a choice is made here. */
   autoImportMode: ImportMode;
   /** [sidecar]: where RawBoy keeps the photo's edits (Edits in sidecars on), else null. */
@@ -136,6 +138,7 @@ export function BrowserApp({ store, active, autoImportMode, onEditInRawBoy, onSe
           <GridView
             store={store}
             active={active}
+            proSavesEdits={proSavesEdits}
             scroll={gridScroll}
             selection={selection}
             onSelection={setSelection}
@@ -199,9 +202,10 @@ export function BrowserApp({ store, active, autoImportMode, onEditInRawBoy, onSe
   );
 }
 
-function GridView({ store, active, scroll, selection, onSelection, onBin, onSendToAuto, onSendSelection }: {
+function GridView({ store, active, proSavesEdits, scroll, selection, onSelection, onBin, onSendToAuto, onSendSelection }: {
   store: BrowserStore;
   active: boolean;
+  proSavesEdits: boolean;
   scroll: React.MutableRefObject<number>;
   selection: ReadonlySet<string>;
   onSelection: (s: ReadonlySet<string>) => void;
@@ -375,9 +379,9 @@ function GridView({ store, active, scroll, selection, onSelection, onBin, onSend
             Auto-advance
           </label>
           {state.folder?.writable && (
-            <label className="edits-in-sidecars" title="RawBoy and Auto save their edits of photos from here in the photos' XMP sidecars; opening the folder again brings them back">
+            <label className="edits-in-sidecars" title={`${proSavesEdits ? 'Auto saves its' : 'RawBoy and Auto save their'} edits of photos from here in the photos' XMP sidecars; opening the folder again brings them back`}>
               <input type="checkbox" checked={state.editsInSidecars} onChange={(e) => store.setEditsInSidecars(e.target.checked)} />
-              Edits in sidecars
+              {proSavesEdits ? 'Auto’s edits in sidecars' : 'Edits in sidecars'}
             </label>
           )}
           <label className="real-previews" title="Develop raw photos with RawBoy in the viewer instead of showing the camera's embedded preview">

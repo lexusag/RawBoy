@@ -2,6 +2,7 @@ import { autoBase } from '../../engine/auto/AutoAnalysis';
 import { NO_NOISE, applyAuto, autoNoiseSettings } from '../../engine/auto/analysis/AutoTone';
 import { FILM_STOCKS } from '../../engine/auto/looks/FilmLooks';
 import { cropOf, flipped, rotateCrop, rotatePerspective, withCrop, type CropRect } from '../../engine/develop/CropMath';
+import { Orientation } from '@rawboy/viewer/kit';
 import type { EditsSidecar } from '../../engine/browse/XmpSidecar';
 import { developParams, type DevelopParams } from '../../engine/develop/DevelopParams';
 import { decodeEdits, encodeEdits } from '../../engine/develop/Edits';
@@ -74,6 +75,29 @@ function sameNoise(a: DevelopParams, b: DevelopParams): boolean {
   return a.denoise === b.denoise && a.colorDenoise === b.colorDenoise && a.sharpening === b.sharpening;
 }
 
+/** Edits on their way into a sidecar. */
+interface UnwrittenEdits {
+  sidecar: EditsSidecar;
+  fileName: string;
+  params: DevelopParams;
+  edits: string | null;
+  failed: boolean;
+  exported: boolean;
+}
+
+const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+/**
+ * [start] turned as the sidecar's `tiff:Orientation` says (RawBoy Viewer turns photos with it), on top of the file's own
+ * orientation, unless RawBoy's edits turn the photo themselves (the Mac's SidecarEdits.swift).
+ */
+function withSidecarTurn(start: DevelopParams, defaults: DevelopParams, sidecar: number | null, file: number): DevelopParams {
+  const turned = start.rotation !== defaults.rotation || start.flipHorizontal !== defaults.flipHorizontal || start.flipVertical !== defaults.flipVertical;
+  if (sidecar == null || turned) return start;
+  const { quarterTurns, mirrored } = Orientation.delta(file, sidecar);
+  return quarterTurns === 0 && !mirrored ? start : { ...start, rotation: quarterTurns, flipHorizontal: mirrored };
+}
+
 export class ProStore {
   private _state: EditorState = {
     loading: false, exporting: false, autoRunning: false, exportProgress: 0, fileName: null, info: null,
@@ -106,12 +130,18 @@ export class ProStore {
   private openFile: File | null = null;
   /** The photo open before the current one, for "Copy previous edits". */
   private previous: { fileName: string; params: DevelopParams; defaults: DevelopParams } | null = null;
-  /** Where this photo's edits are kept (opened from RawBoy Browser with Edits in sidecars on), else null. */
+  /**
+   * Finds where the edits of a photo opened without a sidecar are kept (the Windows app: beside every photo). With it
+   * a photo starts from its own edits or as shot, and takes none over from the photo before, as in the Mac app.
+   */
+  findSidecar: ((file: File) => Promise<EditsSidecar | null>) | null = null;
+  /** Where this photo's edits are kept (the Windows app, or opened from RawBoy Browser with Edits in sidecars on), else null. */
   private sidecar: EditsSidecar | null = null;
   private sidecarTimer = 0;
   private sidecarDirty = false;
-  /** The last write failed: the latest edits are only here. */
-  private sidecarFailed = false;
+  /** Edits not in their sidecars yet, by the sidecar's path. What can't be written stays, and is tried again with the next write. */
+  private readonly unwritten = new Map<string, UnwrittenEdits>();
+  private writing: Promise<void> = Promise.resolve();
   /** The params the open photo started with or was last exported with; edits past them are unsaved. */
   private savedParams: DevelopParams | null = null;
 
@@ -130,7 +160,13 @@ export class ProStore {
 
   /** True while the photo has edits that no export (or edits sidecar) has kept: closing the tab would lose them. */
   get hasUnsavedEdits() {
-    return this.hasImage && (this.sidecar == null ? this._state.params !== this.savedParams : this.sidecarFailed);
+    return this.unsavedEditsOf != null;
+  }
+
+  /** The photo whose latest edits are kept nowhere, or null: the open one, or one whose sidecar couldn't be written. */
+  get unsavedEditsOf(): string | null {
+    if (this.hasImage && this.sidecar == null && this._state.params !== this.savedParams) return this._state.fileName;
+    return [...this.unwritten.values()].find((e) => e.failed && !e.exported)?.fileName ?? null;
   }
 
   /** True when leaving the page would lose work: an export or Auto running, or edits not exported. */
@@ -157,8 +193,8 @@ export class ProStore {
   showMessage = (message: string) => this.set({ message });
 
   /**
-   * Opens [file]; [params] (e.g. from Auto) replace the usual carry-over as the starting edits. With a [sidecar] the
-   * photo starts from the edits saved there, if any, and every edit is saved to it.
+   * Opens [file]; [params] (e.g. from Auto) replace the usual carry-over as the starting edits. With a [sidecar] (given,
+   * or found by [findSidecar]) the photo starts from the edits saved there, if any, and every edit is saved to it.
    */
   async open(file: File, params?: DevelopParams, sidecar: EditsSidecar | null = null) {
     if (this.busy) return;
@@ -168,29 +204,43 @@ export class ProStore {
     this.set({ loading: true });
     try {
       await this.flushSidecar();
+      let unreadable: string | null = null;
+      if (!sidecar && this.findSidecar) {
+        try {
+          sidecar = await this.findSidecar(file);
+        } catch (e) {
+          unreadable = `Can't save edits next to ${file.name}: ${messageOf(e)}`;
+        }
+      }
       let saved: string | null = null;
-      try {
-        saved = sidecar && !params ? await sidecar.read() : null;
-      } catch {
-        // unreadable: starts as usual, and the first edit rewrites it
+      let orientation: number | null = null;
+      if (sidecar) {
+        try {
+          const unwritten = this.unwritten.get(sidecar.path);
+          saved = unwritten ? unwritten.edits : await sidecar.read();
+          orientation = await sidecar.readOrientation();
+        } catch (e) {
+          // starts as usual, and the first edit rewrites it
+          unreadable = `Couldn't read the edits in ${sidecar.name}: ${messageOf(e)}`;
+        }
       }
       let restored = false;
       const opened = await this.session.open(file, (d) => {
         const fromSidecar = saved != null ? decodeEdits(saved, d) : null;
         restored = fromSidecar != null;
-        return params ?? fromSidecar ?? (prev ? this.mergeCarriedEdits(prev, d, d) : d);
+        const start = fromSidecar ?? params ?? (prev && !this.findSidecar ? this.mergeCarriedEdits(prev, d, d) : d);
+        return withSidecarTurn(start, d, orientation, this.session.state.lensInfo?.orientation ?? 1);
       });
       this.history.clear();
       clearTimeout(this.autoDenoiseTimer);
       this.openFile = file;
       if (prev && prev.fileName !== file.name) this.previous = prev;
       this.sidecar = sidecar;
-      this.sidecarFailed = false;
       this.savedParams = opened.params;
       this.set({
         loading: false, fileName: file.name, info: opened.description, params: opened.params, defaults: opened.defaults,
         canUndo: false, canRedo: false, previousFileName: this.previous?.fileName ?? null, autoDenoise: false,
-        message: restored ? `Edits from ${sidecar!.name}` : this._state.message,
+        message: unreadable ?? (restored ? `Edits from ${sidecar!.name}` : this._state.message),
       });
       this.session.selectLut(opened.params.lut, (m) => this.lutFailed(opened.params.lut, m));
       const meta = this.session.metadata;
@@ -470,20 +520,33 @@ export class ProStore {
     this.sidecarTimer = window.setTimeout(() => void this.flushSidecar(), 800);
   }
 
-  /** Writes edits waiting for the sidecar now. */
-  async flushSidecar() {
+  /** Writes edits waiting for their sidecars now; done once they are written, or can't be. */
+  flushSidecar(): Promise<void> {
     clearTimeout(this.sidecarTimer);
-    const sidecar = this.sidecar;
-    if (!sidecar || !this.sidecarDirty) return;
-    this.sidecarDirty = false;
-    const { params, defaults } = this._state;
-    try {
-      await sidecar.write(encodeEdits(params, defaults));
-      this.sidecarFailed = false;
-    } catch (e) {
-      this.sidecarFailed = true;
-      this.set({ message: `Couldn't save the edits to ${sidecar.name}: ${e instanceof Error ? e.message : String(e)}` });
+    if (this.sidecar && this.sidecarDirty) {
+      const { params, defaults, fileName } = this._state;
+      this.unwritten.set(this.sidecar.path, { sidecar: this.sidecar, fileName: fileName!, params, edits: encodeEdits(params, defaults), failed: false, exported: params === this.savedParams });
     }
+    this.sidecarDirty = false;
+    return (this.writing = this.writing.then(() => this.writeEdits()));
+  }
+
+  private async writeEdits() {
+    for (const [path, entry] of [...this.unwritten]) {
+      try {
+        await entry.sidecar.write(entry.edits);
+        if (this.unwritten.get(path) === entry) this.unwritten.delete(path); // else newer ones came meanwhile
+      } catch (e) {
+        entry.failed = true;
+        this.set({ message: `Couldn't save the edits to ${entry.sidecar.name}: ${messageOf(e)}` });
+      }
+    }
+  }
+
+  /** [params] went into an exported file. */
+  private keptByExport(params: DevelopParams) {
+    this.savedParams = params;
+    for (const entry of this.unwritten.values()) if (entry.params === params) entry.exported = true;
   }
 
   undo = () => {
@@ -1019,12 +1082,12 @@ export class ProStore {
       folder ??= downloads ? localFolder(downloads) : null;
       if (folder) {
         const name = await exportInto(folder, nameFor, run);
-        this.savedParams = exported;
+        this.keptByExport(exported);
         return this.set({ exporting: false, message: `Saved ${name} to ${folder.name}` });
       }
       const name = nameFor(0);
       await saveExports([{ name, blob: await run(blobImage) }], name);
-      this.savedParams = exported;
+      this.keptByExport(exported);
       // On iOS the Save to Photos sheet comes up instead.
       this.set({ exporting: false, message: savesToPhotos() ? null : `Saved ${name}` });
     } catch (e) {

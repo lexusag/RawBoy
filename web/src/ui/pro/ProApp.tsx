@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { filmScanApplies } from '../../engine/gl/ScanScale';
 import { FrameColors } from '../../engine/gl/DevelopRenderer';
 import { anySide, cropAspectRatio, cropFromView, cropOf, cropToView, cropWithin, extendedView, FULL_CROP, NO_SIDES, sameSides, sidesOf, unionSides, withCrop, withoutCrop, cropWithAspect, type CropAspect, type CropRect, type ExtendSides } from '../../engine/develop/CropMath';
@@ -72,7 +72,13 @@ const saveBrush = (b: BrushSettings) => {
  * RawBoy (Pro): every control (port of app-pro's EditorScreen.kt). [onSendToAuto] hands the photo and its edits to the
  * Auto tab; [backToAuto]: the photo came from there.
  */
-export function ProApp({ store, backToAuto, onSendToAuto }: { store: ProStore; backToAuto: boolean; onSendToAuto: () => void }) {
+export function ProApp({ store, backToAuto, onSendToAuto, filmstrip }: {
+  store: ProStore;
+  backToAuto: boolean;
+  onSendToAuto: () => void;
+  /** Goes under the photo (the Windows app's). */
+  filmstrip?: ReactNode;
+}) {
   const state = useSyncExternalStore(store.subscribe, () => store.state);
   const session = useSyncExternalStore(store.session.subscribe, () => store.session.state);
   const aiDenoise = useAiDenoisePreview(session, state.params);
@@ -861,7 +867,7 @@ export function ProApp({ store, backToAuto, onSendToAuto }: { store: ProStore; b
         <button type="button" className="primary" data-command="export" onClick={() => setShowExport(true)} disabled={!hasImage || busy}>Export</button>
         <HelpButton />
       </header>
-      <div className={`workspace${pickingWhite || pickingDepth ? ' picking-white' : ''}`}>
+      <div className={`workspace${pickingWhite || pickingDepth ? ' picking-white' : ''}${filmstrip ? ' with-filmstrip' : ''}`}>
         <Preview
           session={showOriginal && session.unhealedPreview ? { ...session, preview: session.unhealedPreview, detail: null } : aiDenoise.displaySession}
           params={shaderParams}
@@ -1145,6 +1151,7 @@ export function ProApp({ store, backToAuto, onSendToAuto }: { store: ProStore; b
           )}
           {state.exporting && <progress className="export-progress" value={state.exportProgress} max={1} />}
         </Preview>
+        {filmstrip}
         {hasImage ? (
           <aside className="sidebar">
             {geometryMode ? (

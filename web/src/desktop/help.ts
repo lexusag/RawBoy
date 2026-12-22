@@ -16,12 +16,25 @@ const WEB: Record<TabId, { title: string; sections: HelpSection[] }> = {
 /** What the website's help says about being a website, by the line's name: what is true here, or null for nothing. */
 export const OTHERWISE: Record<string, Partial<HelpItem> | null> = {
   'RawBoy · Auto · Browser': { how: 'Pro · Auto · Browse · Pack', text: 'Switch between the modes (top left, or Ctrl+1 to Ctrl+4).' },
+  'Tabs': { text: 'Light, Color, Detail, LUTs and Lens hold the sliders. A photo starts from its own saved edits, or as shot; Copy previous edits takes the last photo\'s.' },
+  'Edits in sidecars': { text: 'About Auto; off at first. When on, Auto saves its edits of photos from here in the photos\' sidecars, and opening the folder again puts them back into Auto. Pro always saves its edits beside the photo.' },
   'Google Drive': null,
   'Safari, Firefox': null,
   'Export all': { text: 'Saves every photo into a folder you pick. While it runs, the elapsed time and an estimate of the time left show under the progress bar. Stop ends it after the current photo; saved ones stay.' },
   'Add, or drop files': { text: 'Repackages camera raws (ARW, RAF, CR3, NEF, ORF…) and DNGs as smaller DNGs. Folders are searched with everything in them; files that are only in the cloud are left out.' },
   'Pack to folder / Downloads': { text: 'Saves into a folder you pick, or into Downloads. Original files are never modified.' },
   'When done': { text: 'Shows a summary pop-up when packing finishes, and a notification when another window is in front.' },
+};
+
+/** What only the app's modes have. */
+const OWN: Partial<Record<TabId, HelpSection[]>> = {
+  pro: [{
+    title: 'Photos and their edits',
+    items: [
+      { keys: ['←', '→'], how: 'or click it in the strip', text: 'The photo before or after in the folder. Photos that are only in the cloud are left out until you click them, which downloads them.' },
+      { how: 'Saved edits', text: 'Written as you work into the photo\'s XMP sidecar (NAME.xmp beside it), so a photo opens again as you left it, here and in RawBoy on the Mac. What other apps keep in that file stays.' },
+    ],
+  }],
 };
 
 /** The help of the mode [tab]: the website's, corrected for the app, after the keys of the app's own [menus]. */
@@ -31,6 +44,7 @@ export function helpOf(tab: TabId, menus: Menu[]): { title: string; sections: He
     title,
     sections: [
       { title: 'Menu and keys', items: menuKeys(menus, sections) },
+      ...(OWN[tab] ?? []),
       ...sections.map((s) => ({ ...s, items: s.items.flatMap(corrected) })).filter((s) => s.items.length > 0),
     ],
   };
