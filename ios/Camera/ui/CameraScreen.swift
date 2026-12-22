@@ -370,6 +370,9 @@ struct CameraScreen: View {
             let tall = !landscape && vm.aspect < Self.zoneAspect - 0.01
             let width = geo.size.width + (landscape ? safe.leading + safe.trailing : 0)
             let height = geo.size.height + (landscape ? safe.top + safe.bottom : 0)
+            // Home-button iPhones: the tall picture starts above the bar's foot, so the bar lies over it.
+            let underBar = tall && CameraGeometry.tallPicture(size: geo.size, barHeight: 44, aspect: vm.aspect,
+                                                              safeTop: safe.top, safeBottom: safe.bottom).minY < 44
             // iPhone SE: a smaller readout and histogram.
             let narrow = width < (landscape ? Self.narrowLandscapeWidth : Self.narrowWidth)
             CameraLayout(landscape: landscape, mirrored: mirrored, zoneAspect: Self.zoneAspect, aspect: vm.aspect,
@@ -380,7 +383,7 @@ struct CameraScreen: View {
                     if landscape {
                         sideColumn()
                     } else {
-                        topBar(narrow: narrow, width: geo.size.width)
+                        topBar(narrow: narrow, width: geo.size.width, onPicture: underBar)
                             // On a short screen the tall picture reaches under the bar.
                             .shadow(color: .black.opacity(tall ? 0.8 : 0), radius: 2)
                     }
@@ -628,11 +631,11 @@ struct CameraScreen: View {
     }
 
     /** Flash and Burst merge (or the status in its place) at the left; RAW and Settings at the right; the info readout at the centre. */
-    private func topBar(narrow: Bool, width: CGFloat) -> some View {
+    private func topBar(narrow: Bool, width: CGFloat, onPicture: Bool) -> some View {
         ZStack {
             HStack(spacing: 0) {
                 flashButton
-                mergeSlot
+                mergeSlot(onPicture: onPicture)
                 Spacer(minLength: 0)
                 rawButton
                 settingsButton
@@ -794,10 +797,18 @@ struct CameraScreen: View {
      stays there while photos merge, save or wait for Retry, or in its place the recording's timer or the frames as they
      are taken ("3/8"). White: amber in the photo modes is the shutter's.
      */
-    @ViewBuilder private var mergeSlot: some View {
+    @ViewBuilder private func mergeSlot(onPicture: Bool = false) -> some View {
         Group {
             if let seconds = vm.recordingSeconds {
-                recordingTimer(seconds)
+                if onPicture {
+                    // The landscape timer's backing, tighter: the slot is only a button wide.
+                    recordingTimer(seconds, onPicture: true)
+                        .fixedSize()
+                        .padding(.horizontal, 4)
+                        .background(Capsule().fill(Color.cameraSurface).frame(height: 24))
+                } else {
+                    recordingTimer(seconds)
+                }
             } else if let progress = vm.stackProgress {
                 if progress.phase == .capturing {
                     Text(progress.counterText)
@@ -2393,7 +2404,7 @@ struct CameraScreen: View {
         VStack(spacing: 0) {
             VStack(spacing: 11) {
                 flashButton
-                mergeSlot
+                mergeSlot()
                 rawButton
             }
             Spacer(minLength: 0)
