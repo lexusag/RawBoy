@@ -1,10 +1,16 @@
 package app.rawboy.camera
 
+import android.Manifest
 import android.app.Application
 import app.rawboy.device.DeviceMemory
 import app.rawboy.camera.i18n.AppLanguage
 import app.rawboy.camera.i18n.Strings
 import app.rawboy.camera.i18n.tr
+import app.rawboy.camera.gimbal.Gimbal
+import app.rawboy.camera.gimbal.ExposureGlide
+import app.rawboy.camera.gimbal.GimbalEvent
+import app.rawboy.camera.gimbal.GimbalSlider
+import app.rawboy.camera.gimbal.ViewAngles
 import android.graphics.Bitmap
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraMetadata
@@ -17,6 +23,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.os.BatteryManager
 import android.os.Build
 import android.os.PowerManager
@@ -558,6 +565,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private val tracker = PatternTracker()
     /** The point the next grey copy starts [tracker] at (a tap since the last copy), or null. */
     private var trackStart: Pair<Float, Float>? = null
+    /** Width of the face at [trackStart] (fraction of the viewfinder's), followed as a whole; 0 = a spot. */
+    private var trackFaceWidth = 0f
     /** Whether [trackStart] came from a double-tap: a spot too plain to follow then says so. */
     private var trackAsked = false
     /** When the tracker last got a grey copy: a long gap is a paused viewfinder, not a subject out of sight. */
@@ -577,6 +586,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     /** The tracker's own thread: a search takes ~0.2 ms, but never on the GL thread or a shot's develop. */
     private val trackExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "RawBoy-track") }
+
+    /** A DJI Osmo Mobile: its buttons work the camera, and it turns after the tracked subject. */
+    val gimbal = Gimbal(application) { event -> viewModelScope.launch { onGimbalEvent(event) } }
 
     /** One event per capture, as the request goes to the camera: the UI's shutter feedback. */
     // ---- Video (prototype: the viewfinder's look recorded as 1080p30 H.264 + stereo AAC) ----
@@ -1365,6 +1377,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch { controller.dualPixelRefused.collect { info?.let { _dualPixelAvailable.value = controller.dualPixelUsable(it) } } }
         // A stabilized copy being rendered waits while a new video records: the recording gets the GPU and encoder.
         viewModelScope.launch { _recordingMs.collect { VideoStabilizer.recording = it != null } }
+        viewModelScope.launch { gimbal.status.collect { if (it == Gimbal.Status.CONNECTED) _message.value = tr("Gimbal connected") } }
     }
 
     /** The recording's motion data ([MotionRecording]), with the recorder it belongs to. */
@@ -2242,10 +2255,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         controller.setRawViewfinder(rawViewfinderOn(_settings.value))
         syncRawRing()
         syncSnapFocus()
-        // Only start eager full multi-camera discovery if we don't have a cached fast-start lens entry.
+        // Only start eager full multi-camera discovery if we don't have a cached fast-start lens entry. Never before the
+        // camera permission: Android leaves the colour matrices out until then, and the raw viewfinder, which needs them,
+        // showed nothing until the app was started again.
         val target = _settings.value
         val maxRes = target.effectiveFor(isStreetActive).maxRes
-        if (FastLensCache.load(app, target.front, target.lens, maxRes, nonRaw) == null) {
+        val mayReadLenses = ContextCompat.checkSelfPermission(app, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        if (mayReadLenses && FastLensCache.load(app, target.front, target.lens, maxRes, nonRaw) == null) {
             lensPrefetch = viewModelScope.async(Dispatchers.Default) { discoverLenses(maxRes) }
         }
         viewModelScope.launch(Dispatchers.Main.immediate) {
@@ -2465,6 +2481,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             _message.value = tr("Geotagging turned off: no location access")
         }
         updateLocation()
+        updateGimbal()
         startIfReady()
         retryUnsaved(quiet = true)
     }
@@ -2488,6 +2505,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun onPause() {
         resumed = false
+        updateGimbal()
         ShotSaver.onScreen = false
         stopIdleWatch()
         stopThermalWatch()
@@ -2968,6 +2986,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (_status.value != CameraStatus.READY) return
         // Easy and Street modes never track (CameraSettings.effective turns the setting off there; a double-tap too).
         val follow = track && trackingAllowed
+        // With a gimbal a face is followed as a whole: a small spot of it is lost sooner when the head turns.
+        val face = if (follow && gimbal.status.value == Gimbal.Status.CONNECTED) shownFaces().firstOrNull { it.contains(x, y) } else null
         synchronized(tracker) {
             stopTracking()
             _focusPoint.value = x to y
@@ -2975,6 +2995,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             if (follow) {
                 trackStart = x to y
                 trackAsked = asked
+                trackedFace = face != null
+                trackFaceWidth = face?.width() ?: 0f
             }
             _trackWanted.value = follow
         }
@@ -3028,6 +3050,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             tracker.stop()
             _tracking.value = false
             _trackSearching.value = false
+            trackedFace = false
+            trackFaceWidth = 0f
+            gimbal.unfollow()
         }
     }
 
@@ -3056,7 +3081,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val start = trackStart
         if (start != null) {
             trackStart = null
-            if (tracker.start(width, height, luma, start.first, start.second, now)) {
+            val scale = max(1f, trackFaceWidth * width / PatternTracker.TEMPLATE_SIZE)
+            val started = tracker.start(width, height, luma, start.first, start.second, now, scale)
+            Log.i(TRACK_TAG, "start at %.2f, %.2f, patch x%.1f, face $trackedFace: ${if (started) "following" else "too plain"}".format(Locale.ROOT, start.first, start.second, scale))
+            if (started) {
                 _tracking.value = true
                 controller.trackFocus(unzoom(start.first), unzoom(start.second))
                 lastFocusMove = now
@@ -3066,11 +3094,17 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             } else {
                 // A plain lock stays; no more copies for it.
                 _trackWanted.value = false
+                _tracking.value = false
                 if (trackAsked) _message.value = tr("Not enough detail to track")
             }
             return
         }
         val r = tracker.update(width, height, luma, now) ?: return
+        if (r.lost || r.found == subjectHidden) {
+            val what = if (r.lost) "lost" else if (r.found) "found again" else "hidden"
+            Log.i(TRACK_TAG, "$what at %.2f, %.2f, score %.2f, patch x%.1f".format(Locale.ROOT, r.x, r.y, r.score, r.scale))
+        }
+        if (r.found) followWithGimbal(r.x, r.y) else if (!r.lost) findFaceAgain(r.x, r.y)
         _trackSearching.value = r.searching && !r.lost
         if (r.lost) {
             val generation = trackGeneration
@@ -3095,6 +3129,229 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             sentFocus = shown
             sentHidden = subjectHidden
             controller.moveFocus(unzoom(shown.first), unzoom(shown.second), meter = !subjectHidden)
+        }
+    }
+
+    // ---- Gimbal ----
+
+    /** The gimbal's trigger started tracking on a face: a face seen while the tracker has lost it is taken up again. */
+    @Volatile
+    private var trackedFace = false
+    private var gimbalZoomJob: Job? = null
+    /** The last press of a shutter button that isn't on the screen (uptime ms), and whether the gimbal sent it. */
+    private var lastRemoteShutter = 0L
+    private var lastRemoteWasGimbal = false
+
+    /** Turning it on needs the Bluetooth permission first: the UI asks for it, then calls this. */
+    fun setGimbal(on: Boolean) {
+        change { it.copy(gimbal = on && gimbal.hasPermission()) }
+        if (on && !gimbal.hasPermission()) _message.value = tr("No Bluetooth access: the gimbal can't connect")
+        updateGimbal()
+    }
+
+    /** Connected only while it is used: switched on and the camera in front (or gone for a moment). */
+    private fun updateGimbal() {
+        when {
+            !_settings.value.gimbal -> gimbal.stop()
+            resumed -> gimbal.start()
+            else -> gimbal.stop(soon = false)
+        }
+    }
+
+    /**
+     * The shutter from a volume key or the gimbal's red button. A gimbal paired in the phone's settings may send both
+     * for one press: the second is dropped.
+     */
+    fun remoteShutter(fromGimbal: Boolean) {
+        val now = SystemClock.uptimeMillis()
+        val same = fromGimbal != lastRemoteWasGimbal && now - lastRemoteShutter < REMOTE_SAME_PRESS_MS
+        lastRemoteShutter = now
+        lastRemoteWasGimbal = fromGimbal
+        if (!same) shutter()
+    }
+
+    private fun onGimbalEvent(event: GimbalEvent) {
+        if (event == GimbalEvent.ZoomHold(0)) {
+            gimbalZoomJob?.cancel()
+            exposureGlide?.hold(0)
+            return
+        }
+        if (!resumed || settingsOpen) return
+        onUserActivity()
+        when (event) {
+            GimbalEvent.Shutter -> remoteShutter(fromGimbal = true)
+            GimbalEvent.Track -> toggleGimbalTracking()
+            GimbalEvent.SwitchCamera -> if (_frontAvailable.value) switchFacing()
+            GimbalEvent.SwitchMode -> setVideoMode(!_videoMode.value)
+            is GimbalEvent.ZoomStep ->
+                if (_settings.value.gimbalSlider == GimbalSlider.EXPOSURE && canGlideExposure()) glideExposure { push(event.direction) }
+                else stepZoom(event.direction)
+            is GimbalEvent.ZoomHold ->
+                if (_settings.value.gimbalSlider != GimbalSlider.ZOOM && canGlideExposure()) glideExposure { hold(event.direction) }
+                else holdZoom(event.direction)
+        }
+    }
+
+    /** Stops tracking, or starts on the largest face in the picture, or without one on what is in the middle. */
+    private fun toggleGimbalTracking() {
+        if (_trackWanted.value) {
+            releaseFocus()
+            return
+        }
+        if (!trackingAllowed) {
+            _message.value = tr("No tracking in Easy and Street modes")
+            return
+        }
+        val face = shownFaces().maxByOrNull { it.width() * it.height() }
+        focusAt(face?.centerX() ?: 0.5f, face?.centerY() ?: 0.5f, track = true, asked = true)
+    }
+
+    /** The faces the camera sees now whose middle is in the zoomed viewfinder, as it shows them. */
+    private fun shownFaces(): List<android.graphics.RectF> {
+        val z = _zoom.value
+        fun shown(v: Float) = 0.5f + (v - 0.5f) * z
+        return controller.frames.value?.faces.orEmpty()
+            .map { android.graphics.RectF(shown(it.left), shown(it.top), shown(it.right), shown(it.bottom)) }
+            .filter { it.centerX() in 0f..1f && it.centerY() in 0f..1f }
+    }
+
+    /**
+     * Under the tracker's lock: a turned head no longer looks as it did, but the camera still finds the face: the only one,
+     * or the one where the subject was last seen, at ([x], [y]).
+     */
+    private fun findFaceAgain(x: Float, y: Float) {
+        if (!trackedFace) return
+        val faces = shownFaces()
+        val face = faces.singleOrNull() ?: faces.minByOrNull { hypot(it.centerX() - x, it.centerY() - y) }
+            ?.takeIf { abs(it.centerX() - x) < it.width() && abs(it.centerY() - y) < it.height() } ?: return
+        trackStart = face.centerX() to face.centerY()
+        trackFaceWidth = face.width()
+    }
+
+    /** The gimbal turns to keep the tracked subject, now at ([x], [y]) of the viewfinder, where it was. */
+    private fun followWithGimbal(x: Float, y: Float) {
+        if (gimbal.status.value != Gimbal.Status.CONNECTED) return
+        val lens = info ?: return
+        // A tracked subject is use of the camera, even if nobody touches it.
+        onUserActivity()
+        val (tanWidth, tanHeight) = ViewAngles.tangents(
+            lens.viewfinderWidth, lens.viewfinderHeight, hypot(lens.rawSize.width.toFloat(), lens.rawSize.height.toFloat()),
+            lens.calibratedFocal, _zoom.value,
+        )
+        val degrees = deviceDegrees
+        gimbal.see(ViewAngles.of(x, y, tanWidth, tanHeight, degrees), System.nanoTime() - TRACK_COPY_AGE_NS, lens.isFront, degrees)
+    }
+
+    private var exposureGlide: ExposureGlide? = null
+    private var exposureGlideJob: Job? = null
+    private val _glidingExposure = MutableStateFlow(false)
+
+    /** The gimbal's slider moves Exposure now, or did a moment ago: the viewfinder shows the ruler. */
+    val glidingExposure = _glidingExposure.asStateFlow()
+
+    fun setGimbalSlider(slider: GimbalSlider) = change { it.copy(gimbalSlider = slider) }
+
+    /** Where a swipe on the picture may change Exposure too; elsewhere the slider zooms. */
+    private fun canGlideExposure() = !current.easy && !isStreetActive && activeManual() == null &&
+        (_recordingMs.value == null || _videoMode.value)
+
+    /** The gimbal's slider moves Exposure gradually ([ExposureGlide]); photos come to rest on thirds, as everywhere. */
+    private fun glideExposure(ask: ExposureGlide.() -> Unit) {
+        exposureGlide?.takeIf { exposureGlideJob?.isActive == true }?.let {
+            it.ask()
+            return
+        }
+        val video = _videoMode.value
+        val glide = ExposureGlide(
+            _settings.value.exposureEv, CameraSettings.EXPOSURE_RANGE_EV, if (video) 0f else 1f / CameraSettings.EXPOSURE_STEPS_PER_EV,
+        )
+        glide.ask()
+        exposureGlide = glide
+        exposureGlideJob?.cancel()
+        exposureGlideJob = viewModelScope.launch {
+            var last = SystemClock.uptimeMillis()
+            var set = _settings.value.exposureEv
+            _glidingExposure.value = true
+            try {
+                while (!glide.done) {
+                    delay(GIMBAL_ZOOM_TICK_MS)
+                    // A finger, a mode change or ISO by hand has taken Exposure over.
+                    if (_settings.value.exposureEv != set || _videoMode.value != video || !resumed || !canGlideExposure()) return@launch
+                    val now = SystemClock.uptimeMillis()
+                    glide.advance(((now - last) / 1000f).coerceAtMost(0.1f))
+                    last = now
+                    set = if (glide.done && !video) CameraSettings.snapExposure(glide.value) else glide.value
+                    if (set != _settings.value.exposureEv) change { it.copy(exposureEv = set) }
+                }
+            } finally {
+                exposureGlide = null
+                // Cut short between two thirds: photos keep to them.
+                if (!_videoMode.value) setExposure(_settings.value.exposureEv)
+                _glidingExposure.value = false
+            }
+        }
+    }
+
+    /** The next zoom button, or in Lens switch mode the next lens, in (1) or out (-1). */
+    private fun stepZoom(direction: Int) {
+        fun next(all: List<Float>, now: Float) =
+            if (direction > 0) all.filter { it > now * 1.04f }.minOrNull() else all.filter { it < now / 1.04f }.maxOrNull()
+        if (_settings.value.zoomMode == ZoomMode.LENS_SWITCH) {
+            val lenses = _lenses.value
+            val focal = next(lenses.map { it.calibratedFocal }, info?.calibratedFocal ?: return) ?: return
+            lenses.firstOrNull { it.calibratedFocal == focal }?.let { selectLens(it.label) }
+            return
+        }
+        val presets = _zoomPresets.value
+        val factor = next(presets.map { it.factor }, _displayZoom.value) ?: return
+        val resume = trackedPlace()
+        presets.firstOrNull { it.factor == factor }?.let(::selectZoomPreset)
+        resume()
+    }
+
+    /** Zooms smoothly while the gimbal's slider is held, slowly at first. */
+    private fun holdZoom(direction: Int) {
+        if (_settings.value.zoomMode != ZoomMode.ZOOM) return
+        gimbalZoomJob?.cancel()
+        val resume = trackedPlace()
+        gimbalZoomJob = viewModelScope.launch {
+            val start = SystemClock.uptimeMillis()
+            var last = start
+            try {
+                while (isActive) {
+                    delay(GIMBAL_ZOOM_TICK_MS)
+                    val now = SystemClock.uptimeMillis()
+                    val pace = 0.35f + 0.65f * ((now - start) / 1500f).coerceAtMost(1f)
+                    setZoom(_displayZoom.value * 2f.pow(direction * pace * (now - last) / 1000f), commitLensSwitch = false)
+                    last = now
+                }
+            } finally {
+                // Let go, as after a pinch: now a better lens may take over.
+                if (resumed) {
+                    setZoom(_displayZoom.value)
+                    resume()
+                }
+            }
+        }
+    }
+
+    /**
+     * Zooming ends a focus lock. Remembers what is tracked now; the answer, called after the zoom, tracks it again
+     * where it has moved to, if it is still in the picture and the lens is the same.
+     */
+    private fun trackedPlace(): () -> Unit {
+        val point = _focusPoint.value?.takeIf { _tracking.value && !subjectHidden } ?: return {}
+        val lens = info
+        val face = trackedFace
+        val x = unzoom(point.first)
+        val y = unzoom(point.second)
+        return resume@{
+            if (info !== lens || _focusPoint.value != null) return@resume
+            val sx = 0.5f + (x - 0.5f) * _zoom.value
+            val sy = 0.5f + (y - 0.5f) * _zoom.value
+            if (sx !in 0.05f..0.95f || sy !in 0.05f..0.95f) return@resume
+            focusAt(sx, sy, track = true)
+            if (face) trackedFace = true
         }
     }
 
@@ -3993,6 +4250,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (prev.geotag != next.geotag) {
             updateLocation()
         }
+        if (prev.gimbal != next.gimbal) {
+            updateGimbal()
+        }
         if ((prev.videoStabilizationMode != next.videoStabilizationMode || prev.videoMotionData != next.videoMotionData) && !recording) {
             applyStabilization()
         }
@@ -4544,6 +4804,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             CameraSettingsStore.save(app, _settings.value) // still pending: save now
         }
         location.stop()
+        gimbal.close()
         thermal.stop()
         shutterSound.release()
         // Normally ended by stopRecording; never leave a take or the sensors running.
@@ -4563,10 +4824,17 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     companion object {
         private const val TAG = "RawBoyCamera"
+        /** A volume key and the gimbal's button closer together than this are one press sent twice. */
+        private const val REMOTE_SAME_PRESS_MS = 400L
+        private const val GIMBAL_ZOOM_TICK_MS = 33L
+        /** Roughly how old a viewfinder copy is when the tracker has searched it (exposure, preview, readback). */
+        private const val TRACK_COPY_AGE_NS = 70_000_000L
         /** How often heat and battery are read while the video torch is on. */
         private const val TORCH_CHECK_MS = 5_000L
         /** Logcat tag of the live noise gate's once-a-second line ([videoNoise]). */
         private const val NOISE_TAG = "RawBoyNoise"
+        /** Subject tracking: starts, hiding, finding again, losses. */
+        private const val TRACK_TAG = "RawBoyTrack"
         private const val NOISE_LOG_MS = 1000L
         internal const val TILT_ALPHA = 0.3f
         internal const val TILT_DEADBAND = 0.4f

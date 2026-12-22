@@ -97,6 +97,31 @@ correctly); **Settings › Mirror selfies** (Android; iOS: *Mirror front camera*
   switched off (it costs power) while the phone is at *serious* heat or hotter and in video mode, and the notice goes
   with it. On by default; **Settings → Viewfinder → Smudged lens warning** turns it off (the row is hidden before
   iOS 26, and on cameras whose format has no detection nothing shows). Android has no equivalent.
+- **Osmo Mobile gimbal** (Android; off by default, Settings › Viewfinder › Osmo Mobile gimbal; written for the DJI Osmo
+  Mobile 7): the camera talks to the gimbal over Bluetooth LE without DJI Mimo, which has to be
+  closed, since only one app can hold the gimbal. The nearest one is found and then remembered (**Forget** looks for
+  another).
+  - Red button: photo, or start and stop of a recording. Trigger once: track, or stop. Zoom slider: a push goes to the next
+    zoom button, a hold changes the exposure gradually (0.35 EV a second, rising to 1.2, and running out softly; photos come
+    to rest on thirds, video anywhere), with the ruler at the right edge. **Gimbal's zoom slider** makes it zoom only (a hold
+    zooms smoothly) or exposure only (a push is a third). Where Exposure can't be changed (ISO and shutter by hand, Easy,
+    Street) it zooms. Switch button once: selfie camera; three times: photo or video. The trigger's double
+    press (recentre) and hold (lock), the switch button's double press and M stay the gimbal's own.
+  - Tracking is the camera's own subject tracking (below): the trigger starts it on the largest face, or without one on
+    what is in the middle, and a double-tap on the picture works as well. The gimbal keeps the subject where it was in the
+    picture when tracking began (not nearer the edge than 60% of the way out); its stick moves that place. In video mode the
+    camera reports no faces, so the trigger takes the middle. With the gimbal connected a face is
+    followed as a whole, not as a spot, and when a turned head loses the tracker, the face nearest there is taken up again
+    (photo mode).
+  - The first time, the gimbal wiggles about 4° to and fro for a second: that shows which way pan and tilt go, whatever
+    the subject does, and is remembered. Then it turns at up to 60° a second. The gimbal stops within 0.4 s of losing the subject,
+    and by itself 0.2 s after the last command. It is let go 5 s after leaving the camera.
+  - Only turning speeds are ever sent, no settings, calibration or firmware commands. Other Osmo Mobile models may follow
+    a subject, but their buttons are ignored (their reports differ).
+  - Code: `camera/gimbal/` (`Duml` framing, `OsmoHandle` buttons, `GimbalFollow` control, `ExposureGlide`, `GimbalLink` Bluetooth,
+    `Gimbal`). DJI doesn't publish the protocol; the frame layout, commands and the OM 7's button codes come from the
+    community's work (github.com/lochan28/om7-tracker and the projects it credits); the code is our own. Logcat `RawBoyGimbal`, and
+    `RawBoyTrack` for tracking's starts and losses.
 - **Subject tracking** (iPhone: Double-tap tracking, on by default): a 320 px greyscale copy of each viewfinder frame
   (Android: drawn on the GPU and read back asynchronously; iPhone: made from the video frame on the CPU, about 15 a
   second, every other frame at 30 fps) is searched for the tapped patch by normalised cross-correlation

@@ -385,7 +385,7 @@ class CameraActivity : ComponentActivity() {
     /** Volume up / down take a photo (one per press; holding doesn't repeat), as in Google Camera. */
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         if (isVolumeKey(keyCode) && !viewModel.settingsOpen) {
-            if (event.repeatCount == 0) viewModel.shutter()
+            if (event.repeatCount == 0) viewModel.remoteShutter(fromGimbal = false)
             return true // consumed: no volume panel
         }
         return super.onKeyDown(keyCode, event)
