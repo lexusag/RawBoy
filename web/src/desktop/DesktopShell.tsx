@@ -1,5 +1,6 @@
+import { check } from '@tauri-apps/plugin-updater';
 import { useEffect, useMemo, useRef } from 'react';
-import type { MenuChanges, ShellHost } from '@rawboy/viewer/host';
+import type { MenuChanges, QuitQuestion, ShellHost } from '@rawboy/viewer/host';
 import type { AppControls } from '../App';
 import { LutRepository } from '../engine/lut/LutRepository';
 import type { DesktopPlatform } from '../platform/DesktopPlatform';
@@ -9,6 +10,7 @@ import { versionLabel } from '../ui/common/version';
 import { changesBetween, commandFor, commandOf, keyEventOf, menuBar, menus, statesOf, type CommandActions } from './commands';
 import { openActions, type OpenAction } from './openRequest';
 import { quitQuestion } from './quitWork';
+import { UpdateOffer, Updates } from './Updates';
 
 /** WebView2's own keys that would leave the page (its edits are only in memory), print it or search in it. */
 const BROWSER_KEYS = /^(F3|F5|F7|(Ctrl\+)(Shift\+)?[FGPR])$/;
@@ -22,12 +24,14 @@ const isTextEntry = (e: Element | null) =>
 
 /**
  * What the Windows app adds to the page: the menu bar with its keys, files opened from outside, the question before
- * quitting, progress on the taskbar button. Shows nothing itself.
+ * quitting, progress on the taskbar button, updates.
  */
 export function DesktopShell({ shell, platform, app }: { shell: ShellHost; platform: DesktopPlatform; app: AppControls }) {
   const latest = useRef(app);
   latest.current = app;
-  const all = useMemo(() => menus(actionsOf(shell, () => latest.current), versionLabel()), [shell]);
+  const updates = useMemo(() => new Updates(check, () => whatWouldBeLost(latest.current)), []);
+  const all = useMemo(() => menus(actionsOf(shell, updates, () => latest.current), versionLabel()), [shell, updates]);
+  useEffect(() => void updates.look(), [updates]);
 
   const refreshMenu = useRef(() => {});
   useEffect(() => {
@@ -82,17 +86,7 @@ export function DesktopShell({ shell, platform, app }: { shell: ShellHost; platf
     });
   }, [shell, platform]);
 
-  useEffect(() => shell.confirmQuit(async () => {
-    const { pro, auto, browser } = latest.current.stores;
-    await Promise.all([pro.flushSidecar(), auto.flushSidecars(), browser.flushWrites()]);
-    return quitQuestion({
-      proExporting: pro.state.exporting,
-      proAutoRunning: pro.state.autoRunning,
-      unsavedEditsOf: pro.hasUnsavedEdits ? pro.state.fileName : null,
-      autoExporting: auto.state.export != null,
-      autoPhotosInProgress: auto.state.photos.filter((p) => p.status === 'queued' || p.status === 'analyzing' || p.status === 'exporting').length,
-    });
-  }), [shell]);
+  useEffect(() => shell.confirmQuit(() => whatWouldBeLost(latest.current)), [shell]);
 
   // Auto's exports: how far on the taskbar button, and a notification when they end behind another window.
   useEffect(() => {
@@ -124,7 +118,19 @@ export function DesktopShell({ shell, platform, app }: { shell: ShellHost; platf
     return () => document.removeEventListener('click', onClick, true);
   }, [shell]);
 
-  return null;
+  return <UpdateOffer updates={updates} />;
+}
+
+/** Writes what is waiting to be written, then says what quitting would still cut short. */
+async function whatWouldBeLost({ stores: { pro, auto, browser } }: AppControls): Promise<QuitQuestion | null> {
+  await Promise.all([pro.flushSidecar(), auto.flushSidecars(), browser.flushWrites()]);
+  return quitQuestion({
+    proExporting: pro.state.exporting,
+    proAutoRunning: pro.state.autoRunning,
+    unsavedEditsOf: pro.hasUnsavedEdits ? pro.state.fileName : null,
+    autoExporting: auto.state.export != null,
+    autoPhotosInProgress: auto.state.photos.filter((p) => p.status === 'queued' || p.status === 'analyzing' || p.status === 'exporting').length,
+  });
 }
 
 async function perform(action: OpenAction, platform: DesktopPlatform, app: AppControls) {
@@ -150,7 +156,7 @@ async function perform(action: OpenAction, platform: DesktopPlatform, app: AppCo
   }
 }
 
-function actionsOf(shell: ShellHost, app: () => AppControls): CommandActions {
+function actionsOf(shell: ShellHost, updates: Updates, app: () => AppControls): CommandActions {
   const press = (button: string) =>
     document.querySelector<HTMLElement>(`.page:not(.hidden) [data-command="${button}"]:not(:disabled)`)?.click();
   const openFolder = () => {
@@ -180,5 +186,6 @@ function actionsOf(shell: ShellHost, app: () => AppControls): CommandActions {
       else await shell.windows.enterFullScreen();
     },
     help: () => app().openHelp(),
+    checkForUpdates: () => void updates.look(true),
   };
 }

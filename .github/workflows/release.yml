@@ -17,6 +17,8 @@
 # (named with the tag they were built for) are attached to this one. "Build the APKs even if unchanged" forces all three.
 # Publishing a release only dispatches this workflow on the default branch: caches saved by a run on a tag
 # can't be restored by later tags, so the builds run on main (sources still come from the tag).
+# RawBoy Desktop for Windows is built only when asked for (input "windows"; secrets WINDOWS_UPDATE_KEY and
+# WINDOWS_UPDATE_KEY_PASSWORD, variable WINDOWS_UPDATE_PUBLIC_KEY: docs/windows-release.md).
 name: Release RawBoy
 
 on:
@@ -43,6 +45,14 @@ on:
         description: Skip building RawBoy Desktop's DMG
         type: boolean
         default: false
+      windows:
+        description: RawBoy Desktop for Windows (not released yet; docs/windows-release.md)
+        type: choice
+        default: skip
+        options:
+          - skip
+          - build only
+          - attach to the release
 
 permissions:
   contents: write
@@ -498,6 +508,84 @@ jobs:
         run: |
           security delete-keychain "$RUNNER_TEMP/build.keychain-db" 2>/dev/null || true
           rm -f "$RUNNER_TEMP/cert.p12" "$RUNNER_TEMP/AuthKey.p8" "$RUNNER_TEMP/notary.json"
+
+  windows-wasm:
+    name: RawBoy Desktop (Windows) WASM decoder
+    if: github.event_name == 'workflow_dispatch' && inputs.windows != 'skip'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/web-wasm-full.yml
+    with:
+      ref: ${{ inputs.tag }}
+
+  windows-version:
+    if: github.event_name == 'workflow_dispatch' && inputs.windows != 'skip'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - id: version
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::$TAG is not vX.Y.Z"; exit 1; }
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+  windows:
+    name: RawBoy Desktop (Windows)
+    needs: [windows-wasm, windows-version]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/windows-installer.yml
+    with:
+      ref: ${{ inputs.tag }}
+      version: ${{ needs.windows-version.outputs.version }}
+    secrets:
+      WINDOWS_UPDATE_KEY: ${{ secrets.WINDOWS_UPDATE_KEY }}
+      WINDOWS_UPDATE_KEY_PASSWORD: ${{ secrets.WINDOWS_UPDATE_KEY_PASSWORD }}
+
+  # The installers on the release, and what installed apps ask about updates on a release of its own: the newest release
+  # doesn't always have a Windows build.
+  windows-attach:
+    name: Attach RawBoy Desktop (Windows)
+    needs: windows
+    if: inputs.windows == 'attach to the release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TAG: ${{ inputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ env.TAG }}
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: rawboy-desktop-installer-*-${{ github.sha }}
+          path: built
+
+      - name: Upload to release
+        run: |
+          mkdir dist
+          for arch in x64 arm64; do
+            name="RawBoy-Desktop-$TAG-$arch-setup.exe"
+            mv built/rawboy-desktop-installer-"$arch"-*/*-setup.exe "dist/$name"
+            for signature in built/rawboy-desktop-installer-"$arch"-*/*-setup.exe.sig; do
+              [ -e "$signature" ] && mv "$signature" "dist/$name.sig"
+            done
+          done
+          gh release upload "$TAG" dist/*-setup.exe --clobber
+
+      - name: Tell installed apps
+        run: |
+          if ! ls dist/*.sig > /dev/null 2>&1; then echo "::warning::No WINDOWS_UPDATE_KEY: installed apps don't get this version"; exit 0; fi
+          node windows/tools/update-manifest.mjs "$TAG" dist > latest.json
+          gh release view windows-updates > /dev/null 2>&1 || gh release create windows-updates --prerelease --latest=false \
+            --title "RawBoy Desktop for Windows: updates" --notes "What installed apps ask about updates. The downloads are on the releases themselves."
+          gh release upload windows-updates latest.json --clobber
 
   # Compares the tag with the commit the live site was built from. No marker on the site (first deploy, or it
   # can't be fetched) counts as changed.

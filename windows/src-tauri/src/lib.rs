@@ -85,6 +85,15 @@ pub fn run() {
 
     #[cfg_attr(not(debug_assertions), allow(unused_mut))]
     let mut context = tauri::generate_context!();
+
+    // Only release builds are told where updates are and whose signature to trust (windows-installer.yml).
+    #[cfg(windows)]
+    let builder = if context.config().plugins.0.contains_key("updater") {
+        builder.plugin(tauri_plugin_updater::Builder::new().build())
+    } else {
+        builder
+    };
+
     #[cfg(debug_assertions)]
     if let Some(port) = std::env::var("RAWBOY_DEVTOOLS_PORT")
         .ok()

@@ -36,6 +36,10 @@ export async function openActions(files: FileHost, tab: TabId, paths: string[], 
     else actions.push({ kind: 'pro', path: rest[0] });
   }
 
+  for (const link of options.link ?? []) {
+    const photos = handOff(link);
+    if (photos) actions.push({ kind: 'auto', paths: await photosIn(files, photos.paths), mode: photos.mode });
+  }
   if (options.open?.length) actions.push({ kind: 'pro', path: options.open[0] });
   if (options.browse?.length) {
     const [path] = options.browse;
@@ -46,6 +50,21 @@ export async function openActions(files: FileHost, tab: TabId, paths: string[], 
     actions.push({ kind: 'auto', paths: await photosIn(files, options.auto), mode });
   }
   return actions;
+}
+
+/**
+ * RawBoy Viewer's "Send to RawBoy Auto", which the installer registers as `--link`:
+ * `rawboy-desktop://auto?as=looks|film|plain&path=<photo or folder>&path=…`. Null for any other link.
+ *
+ * Any website can open such a link, so only paths on a drive are taken: asking about `\\server\share` would already sign
+ * in to that server with the user's Windows account.
+ */
+export function handOff(link: string): { paths: string[]; mode?: ImportMode } | null {
+  if (!URL.canParse(link)) return null;
+  const { protocol, host, searchParams } = new URL(link);
+  if (protocol !== 'rawboy-desktop:' || host !== 'auto') return null;
+  const paths = searchParams.getAll('path').filter((p) => /^[A-Za-z]:[\\/]/.test(p));
+  return paths.length ? { paths, mode: MODES.find((m) => m === searchParams.get('as')) } : null;
 }
 
 const isFolder = async (files: FileHost, path: string) => (await files.stat(path)).kind === 'folder';

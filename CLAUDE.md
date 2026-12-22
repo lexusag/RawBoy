@@ -499,6 +499,9 @@ Gradle modules: `:engine` (Android library, namespace `app.rawboy.engine`; Kotli
   (`openRequest.ts`; HTML drops never fire in the app, Tauri takes them) and the quit question. Photos are `PathFile`s, read only when asked:
   to `createImageBitmap`, object URLs and `postMessage` they are empty, so give those `inMemory(file)`. Rust: `rawboy-host` and
   `rawboy-shell` of the Viewer repository, pinned in `src-tauri/Cargo.toml` to the same release as `web/viewer-source.sh`.
+  Installers: `windows-installer.yml` (called by CI and, only when asked, by the release; `docs/windows-release.md`). What Windows knows
+  about the app is in `src-tauri/installer/hooks.nsh`, whose types a test compares with `PHOTO_ACCEPT`; not `fileAssociations`, which
+  makes the app the default. `Updates.tsx` offers new versions; the updater plugin is only there when the build has its key.
   CI jobs: `Desktop (Windows) build & tests` (`windows`) and `Desktop (Windows) native DLLs` (`windows-native`) in `.github/workflows/ci.yml`, both gated by `pr-check`.
   Workers in WebView2: a worker inside a worker never gets its script from `tauri.localhost` and hangs without an error, so
   the WASM engine's threads start from a blob (`web/src/worker/loadEngine.ts`) and ONNX Runtime uses `onnxThreads()`. A

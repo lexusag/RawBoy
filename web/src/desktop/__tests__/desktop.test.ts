@@ -1,10 +1,14 @@
 import { MemoryFileHost } from '@rawboy/viewer/host';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppControls } from '../../App';
 import { inMemory, PathFile } from '../../platform/PathFile';
 import { changesBetween, commandFor, keyEventOf, menuBar, menus, statesOf, type CommandActions } from '../commands';
-import { openActions } from '../openRequest';
+import { handOff, openActions } from '../openRequest';
+import { PHOTO_ACCEPT } from '../../ui/common/files';
 import { quitQuestion, type QuitWork } from '../quitWork';
+import { Updates, type FoundUpdate } from '../Updates';
 
 const text = (s: string) => new TextEncoder().encode(s);
 
@@ -50,6 +54,89 @@ describe('files opened by path', () => {
     expect(await open('auto', [], { browse: [raw] })).toEqual([{ kind: 'browser', folder }]);
     expect(await open('auto', [], { open: [raw] })).toEqual([{ kind: 'pro', path: raw }]);
     await expect(open('pro', [at('gone.dng')])).rejects.toMatchObject({ code: 'notFound' });
+  });
+
+  it('RawBoy Viewer hands photos over with a link', async () => {
+    const link = (rest: string) => handOff(`rawboy-desktop://${rest}`);
+    expect(link('auto?as=film&path=D%3A%5C%D0%9A%D0%B8%D1%97%D0%B2%5Ca%20%26%201.CR3&path=C:/b')).toEqual({ paths: ['D:\\Київ\\a & 1.CR3', 'C:/b'], mode: 'film' });
+    expect(link('auto/?path=C%3A%5Ca.dng&as=sepia')).toEqual({ paths: ['C:\\a.dng'], mode: undefined });
+    // Any website can send one: nothing that makes Windows talk to a server.
+    expect(link('auto?path=%5C%5Cevil%5Cshare&path=//evil/share&path=%5C%5C%3F%5CUNC%5Cevil%5Cshare&path=a.dng')).toBeNull();
+    for (const other of ['video?path=C:/a.mov', 'auto', 'auto?path=']) expect(link(other)).toBeNull();
+    expect(handOff('C:\\a.dng')).toBeNull();
+
+    const [raw, jpg, folder] = [at('Київ', 'a.CR3'), at('Київ', 'b.jpg'), at('Київ')];
+    const actions = await openActions(files, 'pro', [], { link: [`rawboy-desktop://auto?as=plain&path=${encodeURIComponent(folder)}`, 'nonsense'] });
+    expect(actions).toEqual([{ kind: 'auto', paths: [raw, jpg], mode: 'plain' }]);
+  });
+
+  it('the installer offers the app for the types it opens', () => {
+    const hooks = readFileSync(resolve(__dirname, '../../../../windows/src-tauri/installer/hooks.nsh'), 'utf8');
+    const offered = [...hooks.matchAll(/\$\{DO\} "(\w+)"/g)].map((m) => `.${m[1]}`);
+    expect(offered).toEqual(PHOTO_ACCEPT.split(',').filter((e) => !['.heic', '.heif'].includes(e)));
+  });
+});
+
+describe('updates', () => {
+  const found = () => ({
+    version: '1.40.0',
+    download: vi.fn(async (on?: Parameters<FoundUpdate['download']>[0]) => {
+      on?.({ event: 'Started', data: { contentLength: 200 } });
+      on?.({ event: 'Progress', data: { chunkLength: 50 } });
+      on?.({ event: 'Finished' });
+    }),
+    install: vi.fn(async () => {}),
+  });
+  const watched = (updates: Updates) => {
+    const steps: string[] = [];
+    updates.subscribe(() => steps.push(updates.state.step === 'loading' ? `loading ${updates.state.percent}` : updates.state.step));
+    return steps;
+  };
+
+  it('are quiet at the start, and answer when asked', async () => {
+    const none = new Updates(async () => null, async () => null);
+    await none.look();
+    expect(none.state.step).toBe('none');
+    await none.look(true);
+    expect(none.state).toEqual({ step: 'message', text: 'This is the newest version.' });
+
+    const offline = new Updates(async () => { throw new Error('offline'); }, async () => null);
+    await offline.look();
+    expect(offline.state.step).toBe('none');
+    await offline.look(true);
+    expect(offline.state).toMatchObject({ step: 'message', text: expect.stringContaining('Couldn’t check') });
+  });
+
+  it('are installed when asked, and never over work', async () => {
+    const update = found();
+    let lost: { message: string; confirmLabel: string } | null = { message: 'The photo is still exporting.', confirmLabel: 'Quit Anyway' };
+    const updates = new Updates(async () => update, async () => lost);
+    await updates.look();
+    expect(updates.state).toEqual({ step: 'offered', version: '1.40.0' });
+    expect(update.download).not.toHaveBeenCalled();
+
+    const steps = watched(updates);
+    await updates.install();
+    expect(steps).toEqual(['loading null', 'loading 0', 'loading 25', 'offered']);
+    expect(updates.state).toMatchObject({ problem: 'The photo is still exporting.' });
+    expect(update.install).not.toHaveBeenCalled();
+
+    lost = null;
+    await updates.install();
+    expect(update.download).toHaveBeenCalledTimes(1);
+    expect(update.install).toHaveBeenCalledTimes(1);
+  });
+
+  it('can be tried again after a broken download', async () => {
+    const update = found();
+    update.download.mockRejectedValueOnce(new Error('signature'));
+    const updates = new Updates(async () => update, async () => null);
+    await updates.look();
+    await updates.install();
+    expect(updates.state).toMatchObject({ step: 'offered', problem: expect.stringContaining('couldn’t be installed') });
+    expect(update.install).not.toHaveBeenCalled();
+    await updates.install();
+    expect(update.install).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -1,0 +1,115 @@
+# RawBoy Desktop's installers for Windows (NSIS, for the current user), x64 and ARM64, as the artifacts
+# rawboy-desktop-installer-<arch>-<sha> of the run that calls this (ci.yml, release.yml). The run needs web-wasm-full.yml first.
+#
+# With the secret WINDOWS_UPDATE_KEY (and the variable WINDOWS_UPDATE_PUBLIC_KEY) they are signed for the app's updater, and the
+# app looks for updates; without, it doesn't. See docs/windows-release.md.
+name: Windows installer
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: What to build (default, the commit of the run)
+        type: string
+        default: ''
+      version:
+        description: The version, without the "v" (default, the one in tauri.conf.json)
+        type: string
+        default: ''
+    secrets:
+      WINDOWS_UPDATE_KEY:
+        required: false
+      WINDOWS_UPDATE_KEY_PASSWORD:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  installer:
+    name: ${{ matrix.arch }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    strategy:
+      matrix:
+        include:
+          - arch: x64
+            target: x86_64-pc-windows-msvc
+          - arch: arm64
+            target: aarch64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.ref }}
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: web-wasm-full-${{ github.sha }}
+          path: web/public/wasm
+
+      - name: Build the app's page
+        working-directory: web
+        env:
+          RAWBOY_VERSION: ${{ inputs.version }}
+        run: |
+          npm ci
+          npm run build:desktop
+          if (-not (Test-Path dist/wasm/rawboy-full.wasm)) { throw 'The raw decoder is missing from dist' }
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            windows/src-tauri/target/
+          key: windows-installer-${{ matrix.arch }}-${{ hashFiles('windows/src-tauri/Cargo.lock', 'windows/src-tauri/Cargo.toml') }}
+          restore-keys: windows-installer-${{ matrix.arch }}-
+
+      - name: Settings of this build
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+          SIGNED: ${{ secrets.WINDOWS_UPDATE_KEY != '' }}
+          PUBLIC_KEY: ${{ vars.WINDOWS_UPDATE_PUBLIC_KEY }}
+        run: |
+          jq -n --arg version "$VERSION" --arg key "$PUBLIC_KEY" --argjson signed "$SIGNED" '
+            (if $version == "" then {} else { version: $version } end)
+            + (if $signed and $key != "" then {
+                bundle: { createUpdaterArtifacts: true },
+                plugins: { updater: {
+                  pubkey: $key,
+                  endpoints: ["https://github.com/lexusag/RawBoy/releases/download/windows-updates/latest.json"],
+                  windows: { installMode: "passive" },
+                } },
+              } else {} end)' > "$RUNNER_TEMP/build.json"
+          jq 'del(.plugins)' "$RUNNER_TEMP/build.json"
+
+      - name: Build the installer
+        working-directory: windows/src-tauri
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.WINDOWS_UPDATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.WINDOWS_UPDATE_KEY_PASSWORD }}
+        run: |
+          rm -rf target/${{ matrix.target }}/release/bundle # an older version's, from the cache
+          rustup target add ${{ matrix.target }}
+          npx --yes @tauri-apps/cli@2.13.1 build --ci --target ${{ matrix.target }} --config "$RUNNER_TEMP/build.json"
+          ls -l target/${{ matrix.target }}/release/bundle/nsis
+
+      - name: Install, open and remove it
+        if: matrix.arch == 'x64'
+        run: windows/tools/check-installer.ps1 (Get-Item windows/src-tauri/target/${{ matrix.target }}/release/bundle/nsis/*-setup.exe).FullName
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: rawboy-desktop-installer-${{ matrix.arch }}-${{ github.sha }}
+          path: windows/src-tauri/target/${{ matrix.target }}/release/bundle/nsis/*-setup.exe*
+          if-no-files-found: error
+          retention-days: 14
