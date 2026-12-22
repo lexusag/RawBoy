@@ -817,7 +817,21 @@ let ukrainian: [String: String] = [
     "Film stock, %s":
         "Плівка, %s",
     "Open":
-        "Відкрито",
+        "Відкрити",
+    "Copy password":
+        "Копіювати пароль",
+    "Copy name":
+        "Копіювати назву",
+    "Email":
+        "Написати",
+    "Call":
+        "Подзвонити",
+    "Message":
+        "SMS",
+    "Map":
+        "Карта",
+    "Copy":
+        "Копіювати",
     "Closed":
         "Закрито",
     "All":

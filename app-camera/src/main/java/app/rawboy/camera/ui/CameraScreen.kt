@@ -1609,14 +1609,15 @@ private fun QrChip(code: QrPayload, onOpen: () -> Unit, onDismiss: () -> Unit, m
         Icon(QrCodeIcon, contentDescription = tr("QR code"), modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(8.dp))
         Text(
-            code.label,
+            // A map code's label is our own word, every other one is the code's content.
+            if (code is QrPayload.Action && code.verb == "Map") tr(code.label) else code.label,
             style = MaterialTheme.typography.bodyMedium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f, fill = false),
         )
         Spacer(Modifier.width(10.dp))
-        Text(code.verb, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+        Text(tr(code.verb), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
         Box(
             Modifier
                 .size(44.dp)
@@ -2361,7 +2362,7 @@ private fun StockPillButton(
                 .heightIn(min = 36.dp)
                 .semantics {
                     contentDescription = tr("Film stock, %s", name)
-                    stateDescription = if (open) tr("Open") else tr("Closed")
+                    stateDescription = if (open) tr("Expanded") else tr("Collapsed")
                 },
         ) {
             Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
@@ -2391,7 +2392,7 @@ private fun StockName(name: String, open: Boolean, enabled: Boolean, onClick: ()
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .semantics {
                 contentDescription = tr("Film stock, %s", name)
-                stateDescription = if (open) tr("Open") else tr("Closed")
+                stateDescription = if (open) tr("Expanded") else tr("Collapsed")
             }
             .wrapContentHeight(Alignment.CenterVertically)
             .padding(horizontal = 16.dp),

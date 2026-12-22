@@ -906,9 +906,25 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
     "Film stock, %s" to
         "Плівка, %s",
     "Open" to
-        "Відкрито",
-    "Closed" to
-        "Закрито",
+        "Відкрити",
+    "Join" to
+        "Приєднатися",
+    "Copy password" to
+        "Копіювати пароль",
+    "Copy name" to
+        "Копіювати назву",
+    "Email" to
+        "Написати",
+    "Call" to
+        "Подзвонити",
+    "Message" to
+        "SMS",
+    "Map" to
+        "Карта",
+    "Expanded" to
+        "Розгорнуто",
+    "Collapsed" to
+        "Згорнуто",
     "All" to
         "Усі",
     "Done" to
