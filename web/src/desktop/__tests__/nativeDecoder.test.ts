@@ -2,7 +2,7 @@ import { beforeEach, expect, test, vi } from 'vitest';
 import { invoke } from '@tauri-apps/api/core';
 import type { SharedBuffers } from '@rawboy/viewer/host-tauri';
 import type { Decoder } from '../../engine/raw/RawWorker';
-import { same } from '../compareDecoders';
+import { same, sameButLastBit, sameSpots } from '../compareDecoders';
 import { lanesOf, NativeDecoder } from '../NativeDecoder';
 
 vi.mock('@tauri-apps/api/core', async (original) => ({ ...(await original<object>()), invoke: vi.fn() }));
@@ -121,4 +121,18 @@ test('same compares to the last bit', () => {
   expect(same({ a: 1 }, { a: 1, b: undefined })).toBe(true);
   expect(same([1, 2], [1])).toBe(false);
   expect(same(0, NaN)).toBe(false);
+});
+
+test('spots may change places, not be others', () => {
+  const spots = Float32Array.of(10, 20, 3, 5, 30, 40, 3, 5.00001);
+  expect(sameSpots(spots, Float32Array.of(30, 40, 3, 5, 10, 20, 3, 5))).toBe(true);
+  expect(sameSpots(spots, Float32Array.of(30, 41, 3, 5, 10, 20, 3, 5))).toBe(false);
+  expect(sameSpots(spots, Float32Array.of(30, 40, 3, 5.1, 10, 20, 3, 5))).toBe(false);
+  expect(sameSpots(spots, spots.subarray(0, 4))).toBe(false);
+});
+
+test('healed pixels may be one step apart', () => {
+  expect(sameButLastBit(Uint16Array.of(100, 7), Uint16Array.of(101, 7))).toBe(true);
+  expect(sameButLastBit(Uint16Array.of(100, 7), Uint16Array.of(102, 7))).toBe(false);
+  expect(sameButLastBit(Uint16Array.of(100), Uint16Array.of(100, 7))).toBe(false);
 });

@@ -503,7 +503,7 @@ Gradle modules: `:engine` (Android library, namespace `app.rawboy.engine`; Kotli
   tiles over in shared memory; `web/src/desktop/NativeDecoder.ts` answers the worker protocol with it (negative handles). WASM, started when first
   needed, does HEIC, PNG and exports, and everything without the DLLs beside the exe or with
   `localStorage['rawboy.desktop.nativeEngine'] = 'off'`. Auto's lanes all share it (`Decoder.lanes`). `rawboyCompareDecoders(path)` in the
-  app's console compares it with WASM bit by bit, as `windows/tools/smoke.mjs` does in CI.
+  app's console compares it with WASM (bit by bit; healing and blemishes within the last bit of `log`/`exp`), as `windows/tools/smoke.mjs` does in CI.
   Installers: `windows-installer.yml` (called by CI and, only when asked, by the release; `docs/windows-release.md`). What Windows knows
   about the app is in `src-tauri/installer/hooks.nsh`, whose types a test compares with `PHOTO_ACCEPT`; not `fileAssociations`, which
   makes the app the default. `Updates.tsx` offers new versions; the updater plugin is only there when the build has its key.

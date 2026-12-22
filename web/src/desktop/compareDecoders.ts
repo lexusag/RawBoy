@@ -34,7 +34,7 @@ export async function compareDecoders(platform: Platform, path: string): Promise
   const everything = /\.jxl$/i.test(path) ? jxlOf : photoOf;
   const native = await everything(file, decoder);
   const wasm = await everything(file, worker);
-  return { different: Object.keys(wasm.parts).filter((k) => !same(native.parts[k], wasm.parts[k])), native: native.ms, wasm: wasm.ms };
+  return { different: Object.keys(wasm.parts).filter((k) => !(ALIKE[k] ?? same)(native.parts[k], wasm.parts[k])), native: native.ms, wasm: wasm.ms };
 }
 
 type Everything = { parts: Record<string, unknown>; ms: Times };
@@ -94,6 +94,31 @@ async function opened(file: File, decoder: Decoder, draft: boolean) {
     noise: await image.measureNoise(),
   };
   return { image, parts, ms };
+}
+
+/**
+ * Blemish detection and healing work in logarithms, and Windows' log and exp round the last bit otherwise than WebAssembly's.
+ * Tried with every third log and exp one unit off, on 24 MP of noise: the same spots, their scores up to 3e-5 apart and so now and
+ * then in another order, and healed pixels one step of a half float apart. All the rest has to be equal.
+ */
+const ALIKE: Record<string, (a: unknown, b: unknown) => boolean> = {
+  blemishes: (a, b) => sameSpots(a as Float32Array, b as Float32Array),
+  healed: (a, b) => sameButLastBit(a as Uint16Array, b as Uint16Array),
+};
+
+/** The same spots (x, y, radius, score), whatever their order; radius and score to a thousandth. */
+export function sameSpots(a: Float32Array, b: Float32Array): boolean {
+  const spots = (all: Float32Array) => Array.from({ length: all.length / 4 }, (_, i) => all.subarray(i * 4, i * 4 + 4))
+    .sort((p, q) => p[0] - q[0] || p[1] - q[1] || p[2] - q[2]);
+  const others = spots(b);
+  const close = (p: number, q: number) => Math.abs(p - q) <= 1e-3 * Math.abs(q);
+  return a.length === b.length
+    && spots(a).every((p, i) => p[0] === others[i][0] && p[1] === others[i][1] && close(p[2], others[i][2]) && close(p[3], others[i][3]));
+}
+
+/** Half floats at most one step apart. */
+export function sameButLastBit(a: Uint16Array, b: Uint16Array): boolean {
+  return a.length === b.length && a.every((v, i) => Math.abs(v - b[i]) <= 1);
 }
 
 /** Equal down to the last bit; NaN equals NaN. */

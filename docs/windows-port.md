@@ -735,8 +735,8 @@ port: only to build, bind and wire in.
   lanes Auto gets (`Decoder.lanes`) and all of them use it. WebAssembly starts only when something needs it: HEIC and PNG, which the
   browser decodes (HEIC needs Windows' own codecs, W4.1), exports (WN.5) and the Packer (WN.5), and everything when the DLLs don't load or
   `localStorage['rawboy.desktop.nativeEngine']` is `off`. The DLLs are in the installers (`windows-native.yml` builds them) and bring the
-  Visual C++ runtime with them. `rawboyCompareDecoders` compares both, bit by bit, in CI (`windows/tools/smoke.mjs`), with a 24 MP raw for
-  the times.
+  Visual C++ runtime with them. `rawboyCompareDecoders` compares both in CI (`windows/tools/smoke.mjs`), with a 24 MP raw for the times: equal to the
+  last bit, except blemish scores and healed pixels, where Windows' `log` and `exp` round otherwise (one step of a half float at most).
 
 #### WN.5 Native export, files written by the host (M)
 - **Do**: export bands read back from WebGL into a shared buffer (`readPixels` into the buffer's `ArrayBuffer`), then
