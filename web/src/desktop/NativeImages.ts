@@ -3,9 +3,7 @@ import { exifOf, type ImageSpec, type ImageWriter, type NewImage } from '../engi
 import { tiffHeader, tiffLayout } from '../engine/export/TiffWriter';
 import type { Folder } from '../platform/platform';
 import { call } from './photos';
-
-/** How much of a photo may wait for its encoder: the GPU goes on to the next photo meanwhile. */
-const MAX_WAITING_BYTES = 256 * 2 ** 20;
+import { rowMemory, type HeldRows, type RowMemory } from './RowMemory';
 
 type NameFor = (counter: number) => string;
 
@@ -27,31 +25,25 @@ export async function keep(files: FileHost, folder: Folder, nameFor: NameFor, { 
  * Exports written by the native engine straight into [folder]: the page only sends the rows. The same bytes as [blobImage]'s, except
  * for what rounds otherwise in a JPEG (see compareExports.ts).
  */
-export const nativeImage = (files: FileHost, folder: Folder, nameFor: NameFor): NewImage<string> => async (spec) => {
+export const nativeImage = (files: FileHost, folder: Folder, nameFor: NameFor, memory: RowMemory = rowMemory()): NewImage<string> => async (spec) => {
   const image = await (spec.format === 'tiff' ? beginTiff(folder, spec) : beginJpeg(folder, spec));
   const { file } = image;
-  // Rows go one band after the other, but the page doesn't wait for them.
+  // Rows go one band after the other, but the page doesn't wait for them, only for memory: the GPU goes on to the next photo meanwhile.
   let sent: Promise<void> = Promise.resolve();
   let failure: unknown = null;
-  let waiting = 0;
-  let room = () => {};
-  const send = async (band: Uint16Array<ArrayBuffer>) => {
+  const send = async ({ rows, release }: HeldRows) => {
     try {
-      if (failure == null) image.written(await call<number[]>('write_rows', { file }, bytesOf(band)));
+      if (failure == null) image.written(await call<number[]>('write_rows', { file, rows }));
     } catch (e) {
       failure ??= e;
     }
-    waiting -= band.byteLength;
-    room();
+    release();
   };
   const writer: ImageWriter<string> = {
     async writeRows(rows) {
       if (failure != null) throw failure;
-      const band = rows.slice();
-      waiting += band.byteLength;
-      sent = sent.then(() => send(band));
-      // One band always fits, however large.
-      while (waiting > MAX_WAITING_BYTES && waiting > band.byteLength) await new Promise<void>((ok) => (room = ok));
+      const held = await memory.hold(rows);
+      sent = sent.then(() => send(held));
     },
     async finish() {
       await sent;
@@ -91,5 +83,3 @@ async function beginTiff(folder: Folder, { width, height, tiffBits, metadata }: 
   });
   return { file, written: (sizes) => void strips.push(...sizes), header };
 }
-
-const bytesOf = (band: Uint16Array<ArrayBuffer>) => new Uint8Array(band.buffer, band.byteOffset, band.byteLength);

@@ -1,12 +1,14 @@
-import { beforeEach, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { invoke } from '@tauri-apps/api/core';
 import { windowsPaths, type FileHost } from '@rawboy/viewer/host';
+import type { SharedBuffers, SharedRef } from '@rawboy/viewer/host-tauri';
 import type { ImageSpec } from '../../engine/export/ImageFile';
 import { tiffLayout } from '../../engine/export/TiffWriter';
 import { PathFile } from '../../platform/PathFile';
 import type { Platform } from '../../platform/platform';
 import { nativeImage } from '../NativeImages';
 import { NativePacker } from '../NativePacker';
+import { RowMemory } from '../RowMemory';
 
 vi.mock('@tauri-apps/api/core', async (original) => ({ ...(await original<object>()), invoke: vi.fn() }));
 
@@ -19,19 +21,41 @@ const metadata = {
 };
 const jpeg: ImageSpec = { width: 2, height: 3, format: 'jpeg', jpegQuality: 90, tiffBits: 16, metadata };
 
-/** The commands in order: name, arguments (from the header when there is a body), body. */
+/** The memory both sides see, by number. */
+let blocks: Map<number, ArrayBuffer>;
+const shared = {
+  take: async ({ id }: SharedRef) => blocks.get(id)!,
+  release: (buffer: ArrayBuffer) => void blocks.forEach((b, id) => b === buffer && blocks.delete(id)),
+} as unknown as SharedBuffers;
+const imageOf = (spec: ImageSpec) => nativeImage(files, folder, nameFor, new RowMemory(shared))(spec);
+
+/** The commands in order, without those for memory: name, arguments (from the header when there is a body), body or rows. */
 let calls: [string, Record<string, unknown>, Uint8Array?][];
+let made: number;
+let dropped: number[];
 let answers: Record<string, (args: Record<string, unknown>) => unknown>;
 
+afterEach(() => void vi.useRealTimers());
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   calls = [];
+  blocks = new Map();
+  made = 0;
+  dropped = [];
   answers = { begin_jpeg: () => 5, begin_tiff: () => 6, write_rows: () => [], keep_file: () => true };
   vi.mocked(invoke).mockImplementation(async (command, args, options) => {
     const header = (options?.headers as Record<string, string> | undefined)?.args;
     const name = command.replace('plugin:photos|', '');
     if (header) expect(header).toMatch(/^[\x20-\x7e]*$/);
     const all = header ? JSON.parse(header) : args;
-    calls.push([name, all, header ? (args as Uint8Array).slice() : undefined]);
+    if (name === 'row_memory') {
+      const id = ++made;
+      blocks.set(id, new ArrayBuffer(all.length));
+      return { id, length: all.length };
+    }
+    if (name === 'drop_row_memory') return dropped.push(all.id);
+    const rows = name === 'write_rows' ? new Uint8Array(blocks.get(all.rows.id)!, 0, all.rows.length) : null;
+    calls.push([name, all, (rows ?? (header ? (args as Uint8Array) : undefined))?.slice()]);
     return answers[name]?.(all);
   });
 });
@@ -39,7 +63,7 @@ const names = () => calls.map(([name]) => name);
 
 test('a JPEG goes to disk row by row and takes the first free name', async () => {
   answers.keep_file = ({ path }) => path !== 'C:\\Київ\\a.jpg';
-  const image = await nativeImage(files, folder, nameFor)(jpeg);
+  const image = await imageOf(jpeg);
   const band = Uint16Array.of(1, 2, 3, 4, 5, 6);
   await image.writeRows(band, 1);
   band.fill(9); // the caller's again
@@ -61,7 +85,7 @@ test('a TIFF gets its header last, with the sizes of the strips', async () => {
   expect(rowsPerStrip).toBe(1);
   let size = 1000;
   answers.write_rows = () => [size++, size++];
-  const image = await nativeImage(files, folder, nameFor)(spec);
+  const image = await imageOf(spec);
   await image.writeRows(new Uint16Array(6), 2);
   await image.writeRows(new Uint16Array(6), 2);
   await image.finish();
@@ -75,7 +99,7 @@ test('a TIFF gets its header last, with the sizes of the strips', async () => {
 
 test('a failed write ends the export and leaves nothing', async () => {
   answers.write_rows = () => { throw { code: 'io', message: 'The disk is full' }; };
-  const image = await nativeImage(files, folder, nameFor)(jpeg);
+  const image = await imageOf(jpeg);
   await image.writeRows(new Uint16Array(6), 1);
   await expect(image.finish()).rejects.toThrow('The disk is full');
   await expect(image.writeRows(new Uint16Array(6), 1)).rejects.toThrow('The disk is full');
@@ -86,15 +110,40 @@ test('a failed write ends the export and leaves nothing', async () => {
 test('no more than a few bands wait for the encoder', async () => {
   let release = () => {};
   answers.write_rows = () => new Promise((ok) => (release = () => ok([])));
-  const image = await nativeImage(files, folder, nameFor)(jpeg);
+  const image = await imageOf(jpeg);
   const band = new Uint16Array(75 * 2 ** 20); // 150 MB
   await image.writeRows(band, 1);
   let second = false;
   const more = Promise.resolve(image.writeRows(band, 1)).then(() => (second = true));
-  await new Promise((ok) => setTimeout(ok, 20));
+  await new Promise((ok) => setImmediate(ok));
   expect(second).toBe(false);
   release();
   await more;
+  expect(made).toBe(1); // the first band's memory again
+});
+
+test('memory serves the next bands, and goes when nobody needs it', async () => {
+  const memory = new RowMemory(shared);
+  const [a, b] = [await memory.hold(new Uint16Array(8)), await memory.hold(new Uint16Array(8))];
+  a.release();
+  const small = await memory.hold(Uint16Array.of(7));
+  expect(small.rows).toEqual({ id: a.rows.id, length: 2 });
+  b.release();
+  small.release();
+  vi.advanceTimersByTime(4000);
+  (await memory.hold(new Uint16Array(4))).release();
+  vi.advanceTimersByTime(4000);
+  expect(dropped).toEqual([]);
+  vi.advanceTimersByTime(1000);
+  expect(dropped.sort()).toEqual([1, 2]);
+  expect(blocks.size).toBe(0);
+});
+
+test('one band fits, however large; a failure leaves room', async () => {
+  const memory = new RowMemory({ ...shared, take: async () => { throw new Error('no memory'); } } as unknown as SharedBuffers);
+  const large = new Uint16Array(150 * 2 ** 20);
+  await expect(memory.hold(large)).rejects.toThrow('no memory');
+  await expect(memory.hold(large)).rejects.toThrow('no memory');
 });
 
 test('the Packer packs by path and drops what it cannot name', async () => {

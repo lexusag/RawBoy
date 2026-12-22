@@ -25,7 +25,7 @@ tauri-plugin-updater = { version = "2.14.1", default-features = false, features 
 rawboy-host = { git = "https://github.com/lexusag/RawBoyImageViewer", tag = "v0.7.2", features = ["tauri"] }
 rawboy-shell = { git = "https://github.com/lexusag/RawBoyImageViewer", tag = "v0.7.2" }
 rawboy-native = { path = "../crates/rawboy-native" }
-webview2-com = { version = "0.39", optional = true }
+webview2-com = "0.39"
 windows = { version = "0.62", features = ["Win32_System_SystemInformation"] }
 
 # Debug builds are what CI hands out to try: without this the loops over an export's rows take seconds.
@@ -41,4 +41,4 @@ opt-level = 3
 custom-protocol = ["tauri/custom-protocol"]
 # Debug-only capability probe (W0.2, never shipped): adds `rbprobe://`, range/throughput commands, and the
 # WebView2 shared-buffer handover prototype.
-probe = ["dep:webview2-com", "windows/Win32_Foundation", "windows/Win32_System_Com"]
+probe = ["windows/Win32_Foundation", "windows/Win32_System_Com"]

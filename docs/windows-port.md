@@ -745,8 +745,8 @@ port: only to build, bind and wire in.
   `rb_pack_to_file` per file on its own big-stack thread, files in parallel as on the Mac.
 - **Done when**: exports byte-identical to the WASM path's for the same pixels (jpegli is deterministic); a 300-photo
   Export all timed against the Mac.
-- **As built**: the page sends each developed band as the raw body of a command and doesn't wait for it (up to 256 MB queue up), so the GPU
-  works on while the host encodes; memory from WebView2 would need a buffer per band and a trip to the UI thread for each. The host
+- **As built**: the page copies each developed band into memory it shares with the host (`RowMemory.ts`, `rows.rs`; up to 256 MB, used again for
+  the next bands) and doesn't wait for it, so the GPU works on while the host encodes. As bodies of commands, 24 MP took 1.5 s to get there. The host
   (`windows/src-tauri/src/exports.rs`) writes a `.rawboy-….tmp` file in the target folder and `keep_file` gives it the first free name, so
   nothing is overwritten and nothing half written is left. TIFF strips are compressed in Rust on every core (`TiffWriter.ts`'s bytes), the page
   adds the header. Area downscaling is native too. Export all runs as many photos at once as Auto analyses (`Decoder.lanes`, up to 3), taking

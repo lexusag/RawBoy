@@ -23,6 +23,8 @@ fn main() {
             "downscaler_push",
             "downscaler_finish",
             "downscaler_drop",
+            "row_memory",
+            "drop_row_memory",
             "inspect_raw",
             "pack_raw",
         ])

@@ -1,7 +1,8 @@
-import { SharedBuffers, type SharedRef } from '@rawboy/viewer/host-tauri';
+import type { SharedBuffers, SharedRef } from '@rawboy/viewer/host-tauri';
 import type { Decoder } from '../engine/raw/RawWorker';
 import type { InitResult, JxlPixels, OpenResult, PhotoMetadata, Request } from '../worker/protocol';
-import { call } from './photos';
+import { call, sharedBuffers } from './photos';
+import { rowMemory, type RowMemory } from './RowMemory';
 
 type Known<T> = { [K in keyof T]: T[K] extends number ? number | null : T[K] };
 type Gps = NonNullable<PhotoMetadata['gps']>;
@@ -50,7 +51,7 @@ export class NativeDecoder implements Decoder {
   readonly ready: Promise<InitResult>;
   lanes?: number;
 
-  constructor(private readonly startWasm: () => Decoder, private readonly shared = new SharedBuffers()) {
+  constructor(private readonly startWasm: () => Decoder, private readonly shared: SharedBuffers = sharedBuffers(), private readonly memory: RowMemory = rowMemory()) {
     this.engine = call<{ dngSdk: boolean; memory: number }>('engine').then(
       ({ dngSdk, memory }) => {
         this.lanes = lanesOf(navigator.hardwareConcurrency, memory);
@@ -153,8 +154,14 @@ export class NativeDecoder implements Decoder {
 
   private async downscaler(req: Request, id: number): Promise<unknown> {
     switch (req.op) {
-      case 'downscalerPush':
-        return this.rows(await call('downscaler_push', { id }, new Uint8Array(req.rows.buffer as ArrayBuffer, req.rows.byteOffset, req.rows.byteLength)));
+      case 'downscalerPush': {
+        const { rows, release } = await this.memory.hold(req.rows);
+        try {
+          return await this.rows(await call('downscaler_push', { id, rows }));
+        } finally {
+          release();
+        }
+      }
       case 'downscalerFinish':
         return this.rows(await call('downscaler_finish', { id }));
       case 'release':

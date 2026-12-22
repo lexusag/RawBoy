@@ -17,6 +17,7 @@ use tauri::ipc::Request;
 use tauri::{command, State, Webview};
 
 use crate::photos::{blocking, body, failed, loaded};
+use crate::rows::{RowMemory, SharedRows};
 
 /// What the page is having written, by number. One request at a time works on each.
 #[derive(Default)]
@@ -172,16 +173,15 @@ pub async fn begin_tiff(
     Ok(exports.begin(writing))
 }
 
-#[derive(Deserialize)]
-struct Whose {
-    file: u32,
-}
-
-/// Appends the rows of 16-bit RGB in the body. Returns the sizes of the TIFF strips written with them.
+/// Appends [rows] of 16-bit RGB. Returns the sizes of the TIFF strips written with them.
 #[command]
-pub async fn write_rows(exports: State<'_, Exports>, request: Request<'_>) -> Result<Vec<u32>> {
-    let (Whose { file }, rows) = body(&request)?;
-    let rows = samples(rows)?;
+pub async fn write_rows(
+    exports: State<'_, Exports>,
+    memory: State<'_, RowMemory>,
+    file: u32,
+    rows: SharedRows,
+) -> Result<Vec<u32>> {
+    let rows = memory.read(rows)?;
     let writing = exports.file(file)?;
     blocking(move || match &mut writing.lock().unwrap().writer {
         Some(Writer::Jpeg(jpeg)) => jpeg.write_rows(&rows).map(|()| Vec::new()).map_err(failed),
@@ -191,11 +191,9 @@ pub async fn write_rows(exports: State<'_, Exports>, request: Request<'_>) -> Re
     .await
 }
 
-fn samples(bytes: &[u8]) -> Result<Vec<u16>> {
-    let (samples, []) = bytes.as_chunks() else {
-        return Err(HostError::new(ErrorCode::Invalid, "not 16-bit samples"));
-    };
-    Ok(samples.iter().map(|b| u16::from_le_bytes(*b)).collect())
+#[derive(Deserialize)]
+struct Whose {
+    file: u32,
 }
 
 /// Completes the file, a TIFF with the header in the body. It still needs its name: [`keep_file`].
@@ -262,20 +260,16 @@ pub async fn downscaler(
     Ok(id)
 }
 
-#[derive(Deserialize)]
-struct Which {
-    id: u32,
-}
-
-/// Adds the rows in the body; returns the smaller picture's rows that are finished with them.
+/// Adds [rows]; returns the smaller picture's rows that are finished with them.
 #[command]
 pub async fn downscaler_push(
     webview: Webview,
     exports: State<'_, Exports>,
-    request: Request<'_>,
+    memory: State<'_, RowMemory>,
+    id: u32,
+    rows: SharedRows,
 ) -> Result<Option<SharedRef>> {
-    let (Which { id }, rows) = body(&request)?;
-    let rows = samples(rows)?;
+    let rows = memory.read(rows)?;
     let downscaler = exports.downscaler(id)?;
     blocking(move || {
         let out = downscaler.lock().unwrap().push(&rows).map_err(failed)?;

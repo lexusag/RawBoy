@@ -16,6 +16,7 @@ use tauri::{command, generate_handler, Manager, RunEvent, State, Webview, Wry};
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 
 use crate::exports::{self, Exports};
+use crate::rows::{self, RowMemory};
 
 pub fn init() -> TauriPlugin<Wry> {
     Builder::new("photos")
@@ -39,12 +40,15 @@ pub fn init() -> TauriPlugin<Wry> {
             exports::downscaler_push,
             exports::downscaler_finish,
             exports::downscaler_drop,
+            rows::row_memory,
+            rows::drop_row_memory,
             exports::inspect_raw,
             exports::pack_raw,
         ])
         .setup(|app, _| {
             app.manage(Photos::default());
             app.manage(Exports::default());
+            app.manage(RowMemory::default());
             Ok(())
         })
         .on_event(|app, event| {
@@ -57,6 +61,7 @@ pub fn init() -> TauriPlugin<Wry> {
             if page.event() == PageLoadEvent::Started {
                 webview.state::<Photos>().open.lock().unwrap().clear();
                 webview.state::<Exports>().clear();
+                webview.state::<RowMemory>().clear();
             }
         })
         .build()
