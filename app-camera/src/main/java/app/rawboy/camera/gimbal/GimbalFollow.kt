@@ -59,8 +59,9 @@ data class ViewAngles(val right: Float, val up: Float, val halfWidth: Float, val
  * subject should be now: its own speed plus a share of what is left to turn. Without that the gimbal swings to and fro
  * around the subject.
  *
- * The first turns are slow until the picture is seen to answer the right way; an axis that answers the wrong way is
- * reversed ([Directions], remembered).
+ * Which way an axis turns is found out once ([Directions], remembered) by a small wiggle to and fro: only a movement of
+ * its own tells the camera's turning from the subject's. Judged from ordinary following, a subject that walks faster than
+ * the gimbal turns looks just like an axis turning the wrong way.
  *
  * Angles in degrees, speeds in degrees a second, times in ns of one steady clock. One thread.
  */
@@ -94,11 +95,84 @@ class GimbalFollow(var directions: Directions = Directions()) {
         val seen = ArrayDeque<FloatArray>()
         /** Sightings in a row that say the axis turns the right (above 0) or the wrong way (below). */
         var votes = 0
+        /** When the wiggle under way began (0 = none), and how many said nothing. */
+        var wiggleFrom = 0L
+        var tries = 0
 
         fun forget() {
             seenAt.clear()
             seen.clear()
             votes = 0
+            wiggleFrom = 0L
+        }
+
+        /** The wiggle's speed [now]: there, back past the start, and to the start again. */
+        fun wiggle(now: Long): Float {
+            if (wiggleFrom == 0L) {
+                forget()
+                wiggleFrom = now
+            }
+            val part = (now - wiggleFrom).toFloat() / WIGGLE_NS
+            return when {
+                part < 0.25f -> WIGGLE_SPEED
+                part < 0.75f -> -WIGGLE_SPEED
+                part < 1f -> WIGGLE_SPEED
+                else -> 0f
+            }
+        }
+
+        /**
+         * The subject at [angle] during the wiggle. At its end: 1 the axis turns the right way, -1 the wrong way, 0 not
+         * clear (or not over yet). The subject's own steady movement is taken out first.
+         */
+        fun answer(angle: Float, at: Long): Int {
+            val then = at - ANSWER_NS
+            if (wiggleFrom == 0L || then < wiggleFrom) return 0
+            seenAt.addLast(then)
+            seen.addLast(floatArrayOf(angle, headingAt(then)))
+            if (then - wiggleFrom < WIGGLE_NS) return 0
+            val slope = if (seen.size < WIGGLE_FRAMES) 0f else slope()
+            forget()
+            if (abs(slope) < CLEAR_SLOPE) {
+                tries++
+                return 0
+            }
+            return if (slope < 0f) 1 else -1
+        }
+
+        /**
+         * How far the subject moved in the picture for each degree turned, both without their steady part; 0 when the
+         * turning explains too little of it. -1: the picture went the other way, as it should.
+         */
+        private fun slope(): Float {
+            val n = seen.size
+            val t = FloatArray(n) { (seenAt[it] - seenAt[0]) / 1e9f }
+            val angle = steadied(t, FloatArray(n) { seen[it][0] })
+            val turn = steadied(t, FloatArray(n) { seen[it][1] })
+            var both = 0f
+            var turns = 0f
+            var angles = 0f
+            for (i in 0 until n) {
+                both += angle[i] * turn[i]
+                turns += turn[i] * turn[i]
+                angles += angle[i] * angle[i]
+            }
+            if (turns < 1e-3f || angles < 1e-3f || both * both < CLEAR_SHARE * turns * angles) return 0f
+            return both / turns
+        }
+
+        /** [v] less its straight line over [t]. */
+        private fun steadied(t: FloatArray, v: FloatArray): FloatArray {
+            val mt = t.average().toFloat()
+            val mv = v.average().toFloat()
+            var tv = 0f
+            var tt = 0f
+            for (i in t.indices) {
+                tv += (t[i] - mt) * (v[i] - mv)
+                tt += (t[i] - mt) * (t[i] - mt)
+            }
+            val k = if (tt > 0f) tv / tt else 0f
+            return FloatArray(v.size) { v[it] - mv - k * (t[it] - mt) }
         }
 
         /** What was thought about where the camera points is wrong: starts afresh, for the same [aim]. */
@@ -149,11 +223,10 @@ class GimbalFollow(var directions: Directions = Directions()) {
         }
 
         /**
-         * Judges the axis by the picture: 1 it answers the right way, -1 the wrong way, 0 not clear yet. Turning the
-         * wrong way carries the subject along by as much as was turned; the right way holds it or brings it back. An
-         * axis already [known] is doubted only after a long turn: a subject can outrun a short one.
+         * Whether a known axis seems to turn the wrong way after all (another clamp, a gimbal set differently): a long turn
+         * carried the subject along by as much as was turned. Only a reason to wiggle again: it may have outrun the turn.
          */
-        fun judge(angle: Float, at: Long, known: Boolean): Int {
+        fun doubtful(angle: Float, at: Long): Boolean {
             val turned = headingAt(at - ANSWER_NS)
             seenAt.addLast(at)
             seen.addLast(floatArrayOf(angle, turned))
@@ -162,17 +235,9 @@ class GimbalFollow(var directions: Directions = Directions()) {
                 seen.removeFirst()
             }
             val turn = turned - seen.first()[1]
-            if (abs(turn) < (if (known) DOUBT_TURN else JUDGE_TURN)) {
-                votes = 0
-                return 0
-            }
-            val along = (angle - seen.first()[0]) / turn
-            votes = when {
-                along < 0.4f -> max(votes, 0) + 1
-                along > 0.8f -> min(votes, 0) - 1
-                else -> 0
-            }
-            return if (abs(votes) >= JUDGE_FRAMES) sign(votes.toFloat()).toInt() else 0
+            val along = if (abs(turn) < DOUBT_TURN) 0f else (angle - seen.first()[0]) / turn
+            votes = if (along > 0.8f) votes + 1 else 0
+            return votes >= JUDGE_FRAMES
         }
 
         fun drive(target: Float, dt: Float) {
@@ -222,6 +287,8 @@ class GimbalFollow(var directions: Directions = Directions()) {
             tilt.own = 0f
             pan.forget()
             tilt.forget()
+            pan.tries = 0
+            tilt.tries = 0
         }
         val dt = if (fresh) null else (at - lastSeen) / 1e9f
         pan.see(angles.right, at, dt)
@@ -229,17 +296,27 @@ class GimbalFollow(var directions: Directions = Directions()) {
         started = true
         lastSeen = at
         val d = directions
-        when (pan.judge(angles.right, at, d.panKnown)) {
-            1 -> if (!d.panKnown) directions = directions.copy(panKnown = true)
+        if (d.panKnown) {
+            if (pan.doubtful(angles.right, at)) {
+                directions = directions.copy(panKnown = false)
+                pan.forget()
+            }
+        } else when (pan.answer(angles.right, at)) {
+            1 -> directions = directions.copy(panKnown = true)
             -1 -> {
-                directions = directions.copy(panReversed = !d.panReversed, panKnown = false)
+                directions = directions.copy(panReversed = !d.panReversed, panKnown = true)
                 pan.clear()
             }
         }
-        when (tilt.judge(angles.up, at, d.tiltKnown)) {
-            1 -> if (!d.tiltKnown) directions = directions.copy(tiltKnown = true)
+        if (d.tiltKnown) {
+            if (tilt.doubtful(angles.up, at)) {
+                directions = directions.copy(tiltKnown = false)
+                tilt.forget()
+            }
+        } else when (tilt.answer(angles.up, at)) {
+            1 -> directions = directions.copy(tiltKnown = true)
             -1 -> {
-                directions = directions.copy(tiltReversed = !d.tiltReversed, tiltKnown = false)
+                directions = directions.copy(tiltReversed = !d.tiltReversed, tiltKnown = true)
                 tilt.clear()
             }
         }
@@ -265,14 +342,21 @@ class GimbalFollow(var directions: Directions = Directions()) {
         if (started && now - lastSeen <= LOST_NS) {
             nudge(pan, view * stickX, dt)
             nudge(tilt, view * stickY, dt)
-            pan.drive(pan.wanted(age, SLACK * scale, if (directions.panKnown) MAX else UNSURE_MAX), dt)
-            tilt.drive(tilt.wanted(age, SLACK * scale, if (directions.tiltKnown) MAX else UNSURE_MAX), dt)
+            pan.drive(command(pan, directions.panKnown, now, age), dt)
+            tilt.drive(command(tilt, directions.tiltKnown, now, age), dt)
         } else {
             pan.drive(0f, dt)
             tilt.drive(0f, dt)
         }
         return pan.speed * view * (if (directions.panReversed) -1f else 1f) to
             tilt.speed * view * (if (directions.tiltReversed) -1f else 1f)
+    }
+
+    /** Following at full speed once the axis is [known]; before that the wiggle, or slowly if wiggling told nothing. */
+    private fun command(axis: Axis, known: Boolean, now: Long, age: Float): Float = when {
+        known -> axis.wanted(age, SLACK * scale, MAX)
+        axis.tries < WIGGLES -> axis.wiggle(now)
+        else -> axis.wanted(age, SLACK * scale, UNSURE_MAX)
     }
 
     private fun nudge(axis: Axis, stick: Float, dt: Float) {
@@ -291,7 +375,7 @@ class GimbalFollow(var directions: Directions = Directions()) {
         const val EDGE = 0.6f
         private const val HISTORY = 128
         private const val MAX = 60f
-        /** Until an axis is known to turn the right way. */
+        /** While an axis isn't known to turn the right way. */
         private const val UNSURE_MAX = 15f
         private const val ACCELERATION = 240f
         /** Share of the remaining error turned in a second, and of the subject's own speed taken over. */
@@ -305,7 +389,13 @@ class GimbalFollow(var directions: Directions = Directions()) {
         private const val STICK_SPEED = 15f
         private const val STICK_DEAD = 0.15f
         private const val JUDGE_NS = 2_500_000_000L
-        private const val JUDGE_TURN = 10f
+        /** The wiggle: about 4 degrees to either side. [CLEAR_SHARE]: how much of the movement it must explain. */
+        private const val WIGGLE_NS = 1_200_000_000L
+        private const val WIGGLE_SPEED = 15f
+        private const val WIGGLE_FRAMES = 12
+        private const val WIGGLES = 3
+        private const val CLEAR_SLOPE = 0.5f
+        private const val CLEAR_SHARE = 0.5f
         private const val DOUBT_TURN = 25f
         private const val JUDGE_FRAMES = 4
     }

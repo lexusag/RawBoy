@@ -105,6 +105,18 @@ class GimbalFollowTest {
         }
     }
 
+    /** On the phone the pan flipped six times in 20 s: someone walking faster than the first slow turns. */
+    @Test
+    fun aWalkingSubjectDoesNotConfuseTheDirections() {
+        for (sign in listOf(1f, -1f)) for (speed in listOf(-20f, -10f, 10f, 20f)) {
+            val follow = GimbalFollow()
+            val s = Scene(follow, panSign = sign) { t -> -speed / 2 + speed * t + 0.4f * kotlin.math.sin(t * 9) to 0f }
+            s.run(6f)
+            assertEquals("$sign $speed", Directions(sign < 0, false, true, true), follow.directions)
+            assertTrue("$sign $speed: off by ${s.worstAfter(4f)}", s.worstAfter(4f) < 33f * GimbalFollow.EDGE + 4f)
+        }
+    }
+
     @Test
     fun aFastSubjectDoesNotUnlearnTheDirections() {
         val follow = GimbalFollow(known)

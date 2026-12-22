@@ -563,6 +563,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private val tracker = PatternTracker()
     /** The point the next grey copy starts [tracker] at (a tap since the last copy), or null. */
     private var trackStart: Pair<Float, Float>? = null
+    /** Width of the face at [trackStart] (fraction of the viewfinder's), followed as a whole; 0 = a spot. */
+    private var trackFaceWidth = 0f
     /** Whether [trackStart] came from a double-tap: a spot too plain to follow then says so. */
     private var trackAsked = false
     /** When the tracker last got a grey copy: a long gap is a paused viewfinder, not a subject out of sight. */
@@ -2982,6 +2984,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (_status.value != CameraStatus.READY) return
         // Easy and Street modes never track (CameraSettings.effective turns the setting off there; a double-tap too).
         val follow = track && trackingAllowed
+        // With a gimbal a face is followed as a whole: a small spot of it is lost sooner when the head turns.
+        val face = if (follow && gimbal.status.value == Gimbal.Status.CONNECTED) shownFaces().firstOrNull { it.contains(x, y) } else null
         synchronized(tracker) {
             stopTracking()
             _focusPoint.value = x to y
@@ -2989,6 +2993,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             if (follow) {
                 trackStart = x to y
                 trackAsked = asked
+                trackedFace = face != null
+                trackFaceWidth = face?.width() ?: 0f
             }
             _trackWanted.value = follow
         }
@@ -3043,6 +3049,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             _tracking.value = false
             _trackSearching.value = false
             trackedFace = false
+            trackFaceWidth = 0f
             gimbal.unfollow()
         }
     }
@@ -3072,7 +3079,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val start = trackStart
         if (start != null) {
             trackStart = null
-            if (tracker.start(width, height, luma, start.first, start.second, now)) {
+            val scale = max(1f, trackFaceWidth * width / PatternTracker.TEMPLATE_SIZE)
+            val started = tracker.start(width, height, luma, start.first, start.second, now, scale)
+            Log.i(TRACK_TAG, "start at %.2f, %.2f, patch x%.1f, face $trackedFace: ${if (started) "following" else "too plain"}".format(Locale.ROOT, start.first, start.second, scale))
+            if (started) {
                 _tracking.value = true
                 controller.trackFocus(unzoom(start.first), unzoom(start.second))
                 lastFocusMove = now
@@ -3088,7 +3098,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         val r = tracker.update(width, height, luma, now) ?: return
-        if (r.found) followWithGimbal(r.x, r.y) else findFaceAgain()
+        if (r.lost || r.found == subjectHidden) {
+            val what = if (r.lost) "lost" else if (r.found) "found again" else "hidden"
+            Log.i(TRACK_TAG, "$what at %.2f, %.2f, score %.2f, patch x%.1f".format(Locale.ROOT, r.x, r.y, r.score, r.scale))
+        }
+        if (r.found) followWithGimbal(r.x, r.y) else if (!r.lost) findFaceAgain(r.x, r.y)
         _trackSearching.value = r.searching && !r.lost
         if (r.lost) {
             val generation = trackGeneration
@@ -3183,7 +3197,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
         val face = shownFaces().maxByOrNull { it.width() * it.height() }
         focusAt(face?.centerX() ?: 0.5f, face?.centerY() ?: 0.5f, track = true, asked = true)
-        trackedFace = face != null
     }
 
     /** The faces the camera sees now whose middle is in the zoomed viewfinder, as it shows them. */
@@ -3195,9 +3208,17 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             .filter { it.centerX() in 0f..1f && it.centerY() in 0f..1f }
     }
 
-    /** Under the tracker's lock: a turned head no longer looks as it did, but the camera still finds the only face. */
-    private fun findFaceAgain() {
-        if (trackedFace) shownFaces().singleOrNull()?.let { trackStart = it.centerX() to it.centerY() }
+    /**
+     * Under the tracker's lock: a turned head no longer looks as it did, but the camera still finds the face: the only one,
+     * or the one where the subject was last seen, at ([x], [y]).
+     */
+    private fun findFaceAgain(x: Float, y: Float) {
+        if (!trackedFace) return
+        val faces = shownFaces()
+        val face = faces.singleOrNull() ?: faces.minByOrNull { hypot(it.centerX() - x, it.centerY() - y) }
+            ?.takeIf { abs(it.centerX() - x) < it.width() && abs(it.centerY() - y) < it.height() } ?: return
+        trackStart = face.centerX() to face.centerY()
+        trackFaceWidth = face.width()
     }
 
     /** The gimbal turns to keep the tracked subject, now at ([x], [y]) of the viewfinder, where it was. */
@@ -3273,7 +3294,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             val sy = 0.5f + (y - 0.5f) * _zoom.value
             if (sx !in 0.05f..0.95f || sy !in 0.05f..0.95f) return@resume
             focusAt(sx, sy, track = true)
-            trackedFace = face
+            if (face) trackedFace = true
         }
     }
 
@@ -4755,6 +4776,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         private const val TORCH_CHECK_MS = 5_000L
         /** Logcat tag of the live noise gate's once-a-second line ([videoNoise]). */
         private const val NOISE_TAG = "RawBoyNoise"
+        /** Subject tracking: starts, hiding, finding again, losses. */
+        private const val TRACK_TAG = "RawBoyTrack"
         private const val NOISE_LOG_MS = 1000L
         internal const val TILT_ALPHA = 0.3f
         internal const val TILT_DEADBAND = 0.4f
