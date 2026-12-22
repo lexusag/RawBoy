@@ -165,10 +165,24 @@ fn directml_answers_as_the_processor_does() {
 
     compare(
         "Depth",
-        depth_of(&runtime, Processor::Warp),
-        depth_of(&runtime, Processor::Cpu),
+        near_to_far(depth_of(&runtime, Processor::Warp)),
+        near_to_far(depth_of(&runtime, Processor::Cpu)),
         0.01,
     );
+}
+
+/// The answer stretched over its 2nd..98th percentiles, as the app uses it (`toDepth` in DepthEstimator.ts). DirectML adds up in
+/// 16 bits and the processor in 32, which moves and scales the whole answer by a few per cent, and its shape much less.
+#[cfg(all(windows, feature = "warp"))]
+fn near_to_far(depth: Vec<f32>) -> Vec<f32> {
+    let mut sorted = depth.clone();
+    sorted.sort_by(f32::total_cmp);
+    let at = |share: f32| sorted[(sorted.len() as f32 * share) as usize];
+    let (low, high) = (at(0.02), at(0.98));
+    depth
+        .iter()
+        .map(|v| ((v - low) / (high - low)).clamp(0.0, 1.0))
+        .collect()
 }
 
 /// Their average difference may be [most] of the picture's range.
