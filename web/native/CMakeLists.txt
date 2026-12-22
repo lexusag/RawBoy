@@ -81,4 +81,6 @@ target_link_options(rawboy_web PRIVATE
     -sPTHREAD_POOL_SIZE=8 -sPTHREAD_POOL_SIZE_STRICT=2
     -sSTACK_SIZE=2MB -sDEFAULT_PTHREAD_STACK_SIZE=2MB
     -sEXPORT_EXCEPTION_HANDLING_HELPERS=1
+    # The Windows app starts the threads from a blob (src/worker/loadEngine.ts). Nothing else is passed to createRawBoy().
+    -sINCOMING_MODULE_JS_API=mainScriptUrlOrBlob
     -sEXPORTED_RUNTIME_METHODS=HEAPU8)
