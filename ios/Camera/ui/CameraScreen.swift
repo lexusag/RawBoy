@@ -848,13 +848,13 @@ struct CameraScreen: View {
             .overlay(alignment: .bottomTrailing) {
                 if mode == .auto, !night {
                     // In the corner the layers leave free, inside the icon's height.
-                    Text(verbatim: "A").font(.system(size: 11, weight: .heavy)).offset(x: 5)
+                    Text(verbatim: "A").font(.system(size: 10, weight: .heavy)).offset(x: 5)
                 }
             }
             .foregroundStyle(.white)
             .frame(width: cameraHitSize, height: cameraHitSize)
             .overlay {
-                if busy { BusyRing().frame(width: 38, height: 38) }
+                if busy { BusyRing().frame(width: 42, height: 42) }
             }
     }
 
