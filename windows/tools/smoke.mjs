@@ -116,7 +116,7 @@ try {
   if (raw) {
     const wasm = await drawn(raw, 'WebAssembly');
     await page.evaluate(`localStorage.setItem('rawboy.desktop.nativeEngine', 'on'); location.reload()`);
-    await until('the page is there again', () => page.evaluate(`document.readyState === 'complete' && !document.querySelector('.pro-toolbar .name')?.textContent`));
+    await until('the page is there again', () => page.evaluate(`document.readyState === 'complete' && document.querySelector('.pro-toolbar .name')?.textContent === 'RawBoy'`));
     if (await drawn(raw, 'the native engine') !== wasm) throw new Error('The two pictures differ');
     console.log('ok   and looks the same');
     await page.evaluate(`localStorage.removeItem('rawboy.desktop.nativeEngine')`);
