@@ -145,6 +145,8 @@ jobs:
               - 'shaders/**'
               - 'luts/**'
               - 'licenses/**'
+              - 'engine/src/main/cpp/**'
+              - 'tools/ci/fetch-dng-sdk.sh'
               - '.github/workflows/ci.yml'
             # RawBoy Desktop (Windows) native engine DLLs (rawboy_native.dll, rawboy_jpeg.dll) and harness.
             windows_native:
@@ -574,11 +576,88 @@ jobs:
           source ~/emsdk/emsdk_env.sh > /dev/null
           web/native/build.sh
 
+  # The full WASM decoder (LibRaw + the DNG SDK) for the Windows app below, which decodes raws with it until the native
+  # engine takes over (W2.4). Built on Linux with the same Emscripten as release.yml; kept by the hash of its sources, so
+  # only a change to the C++ builds it again.
+  windows-wasm:
+    name: Desktop (Windows) WASM decoder
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.windows == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      EM_CACHE: ${{ github.workspace }}/.em_cache
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        id: built
+        with:
+          path: web/public/wasm
+          key: web-wasm-full-6.0.12-${{ hashFiles('web/native/**', 'engine/src/main/cpp/**', 'tools/ci/fetch-dng-sdk.sh') }}
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        if: steps.built.outputs.cache-hit != 'true'
+        with:
+          path: third_party/dng_sdk_1_7_1.zip
+          key: dng_sdk_1_7_1.zip
+
+      - name: Download Adobe DNG SDK
+        if: steps.built.outputs.cache-hit != 'true'
+        env:
+          DNG_SDK_URL: ${{ vars.DNG_SDK_URL }}
+        run: tools/ci/fetch-dng-sdk.sh
+
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        if: steps.built.outputs.cache-hit != 'true'
+        with:
+          path: ~/emsdk
+          key: emsdk-6.0.12
+
+      - name: Install Emscripten
+        if: steps.built.outputs.cache-hit != 'true'
+        run: |
+          [ -d ~/emsdk ] || git clone --depth 1 --branch 6.0.12 https://github.com/emscripten-core/emsdk.git ~/emsdk
+          ~/emsdk/emsdk install 6.0.12
+          ~/emsdk/emsdk activate 6.0.12
+
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        if: steps.built.outputs.cache-hit != 'true'
+        with:
+          path: ${{ env.EM_CACHE }}
+          key: em-cache-6.0.12-${{ hashFiles('web/native/CMakeLists.txt') }}
+          restore-keys: em-cache-6.0.12-
+
+      - uses: hendrikmuhs/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af # v1.2
+        if: steps.built.outputs.cache-hit != 'true'
+        with:
+          key: emsdk-6.0.12
+          max-size: 1G
+          save: false
+
+      - name: Build rawboy-full.wasm
+        if: steps.built.outputs.cache-hit != 'true'
+        env:
+          EM_COMPILER_WRAPPER: ccache
+          CCACHE_BASEDIR: ${{ github.workspace }}
+          CCACHE_NOHASHDIR: "true"
+        run: |
+          # shellcheck source=/dev/null
+          source ~/emsdk/emsdk_env.sh > /dev/null
+          web/native/build.sh public
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: web-wasm-full-${{ github.sha }}
+          path: web/public/wasm
+          if-no-files-found: error
+          retention-days: 3
+
   # RawBoy Desktop (Windows): builds the web frontend, checks Rust formatting/lints/tests, and compiles the Tauri host
   # embedding web/dist on windows-latest.
   windows:
     name: Desktop (Windows) build & tests
-    needs: changes
+    needs: [changes, windows-wasm]
     if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.windows == 'true'
     runs-on: windows-latest
     timeout-minutes: 30
@@ -592,11 +671,17 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
 
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: web-wasm-full-${{ github.sha }}
+          path: web/public/wasm
+
       - name: Build web frontend and W0.2 probe
         working-directory: web
         run: |
           npm ci
           npm run build
+          if (-not (Test-Path dist/wasm/rawboy-full.wasm)) { throw 'The raw decoder is missing from dist' }
           npx tsc -p ../windows/probe/tsconfig.json --noEmit
           npx vite build --config ../windows/probe/vite.config.ts
 
@@ -627,7 +712,7 @@ jobs:
           ls -lh target/debug/rawboy-desktop.exe target/debug/rawboy-probe.exe
 
       # The built app, to try on a Windows machine or VM without a toolchain (kept for the whole Windows port; the
-      # installers come from release.yml once W2.6 lands). No WASM decoder in it yet: CI doesn't run `npm run wasm` here.
+      # installers come from release.yml once W2.6 lands).
       - name: Upload the Windows app
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -770,7 +855,7 @@ jobs:
   # it runs on pull requests only.
   pr-check:
     name: pr-check
-    needs: [changes, web, android, android-native, wasm, desktop, ios, windows, windows-native, workflows, changelog]
+    needs: [changes, web, android, android-native, wasm, desktop, ios, windows, windows-wasm, windows-native, workflows, changelog]
     # Only meaningful (and only required) on pull requests; pushes to main run the jobs above without it.
     if: always() && github.event_name == 'pull_request'
     runs-on: ubuntu-latest
