@@ -3,7 +3,7 @@ import SwiftUI
 
 /**
  * The manual panel (the adjust button, design page 09): ISO, shutter speed, white balance and exposure compensation;
- * under them the selected one's dial, and under that a row of its usual values with its lock and AUTO, one stack at the
+ * under them the selected one's dial, and at the dial's ends its lock and AUTO, one stack at the
  * viewfinder's bottom, upright or sideways. The selected value's name and number are yellow;
  * the others are white while held by hand or locked, and gray with a small "A" while automatic. A tap on a name selects
  * it; a tap on the selected one's name puts it back to auto.

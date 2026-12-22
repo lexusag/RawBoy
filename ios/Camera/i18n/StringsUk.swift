@@ -1135,7 +1135,7 @@ let ukrainian: [String: String] = [
     "the phone is too hot":
         "телефон надто нагрівся",
     "the system took the camera":
-        "систему перехопила камеру",
+        "камеру перехопила система",
     "Camera paused: %s":
         "Камеру призупинено: %s",
     "Recording stopped: the camera stopped":
@@ -1194,8 +1194,6 @@ let ukrainian: [String: String] = [
         "EV, ISO, витримка, баланс білого",
     "Tap the values at the top, or the sliders button by the shutter, to set them yourself.":
         "Торкніться значень угорі або кнопки з повзунками біля затвора, щоб задати їх самому.",
-    "Drag the dial, or tap one of the values below it.":
-        "Крутіть шкалу або торкніться одного зі значень під нею.",
     "EV makes the photo brighter (+) or darker (−).":
         "EV робить фото світлішим (+) або темнішим (−).",
     "You set the white values, the camera picks the gray ones marked A. The yellow one is on the dial.":
@@ -1386,11 +1384,11 @@ let ukrainian: [String: String] = [
     "DR (+1 or +2) underexposes the raw to protect bright highlights, then lifts the picture back to normal brightness.":
         "DR (+1 або +2) недоекспонує raw, щоб зберегти яскраві світлі тони, а потім повертає нормальну яскравість кадру.",
     "DR Auto picks Off, +1 or +2 for you, only when bright areas are about to clip.":
-        "DR Авто сам вибирає Вимк., +1 або +2, лише коли яскраві ділянки ось-ось засвітляться.",
+        "DR Авто сам вибирає Вимк., +1 або +2, лише коли яскраві ділянки ось-ось пересвітяться.",
     "DR curve":
         "Крива DR",
     "DR Auto picks Off, +1 or +2 for you, only when bright areas are about to clip. Curve: softer highlights and shadows kept down for DR +1 and +2":
-        "DR Auto сама обирає Off, +1 або +2, лише коли яскраві місця ось-ось пересвітяться. Крива: м’якші світлі тони й не підняті тіні для DR +1 і +2",
+        "DR Авто сам вибирає Вимк., +1 або +2, лише коли яскраві ділянки ось-ось пересвітяться. Крива: м’якші світлі тони й не підняті тіні для DR +1 і +2",
     "Local tone (Experimental)":
         "Локальне тонування (експеримент)",
     "Opens dark regions of wide scenes on DR shots. Skipped when the phone is hot":
@@ -1522,7 +1520,7 @@ let ukrainian: [String: String] = [
     "Finding the person…":
         "Шукаємо людину…",
     "In Water and Night trails, track a person before you press the shutter: Sharp subject keeps their face and still parts crisp, with their motion trail around them.":
-        "У режимах «Вода» та «Нічні сліди» увімкніть стеження за людиною перед натисканням затвора: «Різкий об’єкт» залишить обличчя й нерухоме чіткими, а навколо буде слід руху.",
+        "У режимах «Вода» та «Світлові сліди» увімкніть стеження за людиною перед натисканням затвора: «Різкий об’єкт» залишить обличчя й нерухоме чіткими, а навколо буде слід руху.",
     "Sharp subject works in Water and Trails":
         "Різкий об’єкт працює в режимах «Вода» та «Сліди»",
     "Tap LONG by the shutter for long exposures: Water and Night trails run live at 30 fps and save a 16-bit Linear DNG; Sky, Remove people, and Night steady stack 12 MP Bayer RAW frames.":
@@ -1536,7 +1534,7 @@ let ukrainian: [String: String] = [
     "How strongly the film look is applied":
         "Наскільки сильно діє плівка",
     "How often a leak is added":
-        "Як часто додається засвітка",
+        "Як часто додається засвічення",
     "A film frame around saved photos":
         "Плівкова рамка навколо збережених фото",
     "24 looks like film, 30 is smoother":
