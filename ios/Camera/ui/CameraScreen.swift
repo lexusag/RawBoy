@@ -769,11 +769,23 @@ struct CameraScreen: View {
         tapFocus(Double(x), Double(y))
     }
 
-    /** The recording's timer: red dot, m:ss. */
-    private func recordingTimer(_ seconds: Int) -> some View {
-        Text("● " + String(format: "%d:%02d", seconds / 60, seconds % 60))
+    /** The recording's timer: red dot, m:ss. On the picture the time is white: red digits can't be read there. */
+    private func recordingTimer(_ seconds: Int, onPicture: Bool = false) -> some View {
+        let time = String(format: "%d:%02d", seconds / 60, seconds % 60)
+        return Group {
+            if onPicture {
+                HStack(spacing: 4) {
+                    Text("●")
+                    Text(time).foregroundStyle(.white)
+                }
+                .accessibilityElement(children: .ignore)
+            } else {
+                Text("● " + time)
+            }
+        }
             .font(.caption.monospacedDigit().weight(.semibold)).foregroundStyle(NoticeColors.critical)
             .lineLimit(1).minimumScaleFactor(0.7)
+            .accessibilityElement(children: .ignore)
             .accessibilityLabel(tr("Recording %s seconds", seconds))
     }
 
@@ -1188,8 +1200,14 @@ struct CameraScreen: View {
             .background(Capsule().fill(Color.black.opacity(0.6)).frame(height: 24))
             // Empty when not recording. Not under an `if`: the alignment guide is lost through one.
             .overlay(alignment: .leading) {
-                Group { if let seconds = vm.recordingSeconds { recordingTimer(seconds) } }
-                    .shadow(color: .black.opacity(0.9), radius: 2)
+                Group {
+                    if let seconds = vm.recordingSeconds {
+                        // The readout's own backing: red text straight on a bright picture can't be read.
+                        recordingTimer(seconds, onPicture: true)
+                            .padding(.horizontal, 10)
+                            .background(Capsule().fill(Color.cameraSurface).frame(height: 24))
+                    }
+                }
                     .fixedSize()
                     .alignmentGuide(.leading) { $0[.trailing] + 8 }
             }
