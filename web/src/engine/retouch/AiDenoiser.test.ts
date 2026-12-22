@@ -90,7 +90,8 @@ describe('AiDenoiser', () => {
     for (let i = 0; i < out.length; i++) expect(halfToFloat(out[i])).toBeCloseTo(0.18, 3);
   });
 
-  it('gives a region with its margin the same pixels as the whole image (tiling-invariant)', async () => {
+  // Two real-size runs on the CPU: 2.5-5 s on CI's runners, so the default limit of 5 s failed it now and then.
+  it('gives a region with its margin the same pixels as the whole image (tiling-invariant)', { timeout: 30_000 }, async () => {
     const W = 1300;
     const H = 900;
     const img = noiseImage(W, H);

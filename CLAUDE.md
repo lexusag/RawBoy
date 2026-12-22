@@ -394,7 +394,8 @@ Gradle modules: `:engine` (Android library, namespace `app.rawboy.engine`; Kotli
   fitted (one-off script, not in the repo) to the old HaldCLUT looks' Oklab L std and mean chroma in Auto (Strength
   80 + their old deltas), never below the datasheet-neutral values; the owner found the neutral versions bland.
 - `engine/src/main/assets/models/` — MediaPipe models (stored uncompressed: `noCompress` tflite/task).
-- `web/` — RawBoy Web (Vite + TypeScript + React; see `web/README.md`). `web/native/` builds the engine's C++ to
+- `web/` — RawBoy Web (Vite + TypeScript + React; see `web/README.md`). The Viewer's `@rawboy/viewer` package (MIT; `FileHost`, `ShellHost`)
+  comes from a pinned Viewer release or a sibling checkout: `web/viewer-source.sh git|local` (commit only `git`). `web/native/` builds the engine's C++ to
   WASM with Emscripten, using `engine/src/main/cpp` in place (`wasm_bridge.cpp` = embind counterpart of
   `jni_bridge.cpp`/`band_ops.cpp`/`jpeg_jpegli.cpp`); `rawboy-full` adds the DNG SDK when `third_party/dng_sdk` exists (loaded first; `build:public` requires it).
   `web/src/engine/` is a file-for-file TS port of the Kotlin engine (same names; keep both in step: a change to

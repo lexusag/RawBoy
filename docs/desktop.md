@@ -96,6 +96,11 @@ Run `xcodegen` after switching. The project has been on `git` since v0.2.1 was t
 `VIEWER_REF` beside the repository only if project.yml is `local`. To raise the pin, change `VIEWER_FROM` in the script, run it, commit
 `ios/project.yml`. Develop against a local Viewer with `ios/viewer-source.sh local` (do not commit it).
 
+The web and Windows builds take the Viewer's TypeScript package, `@rawboy/viewer` (file and window hosts), the same way:
+`web/viewer-source.sh git` (the committed default) installs the tarball attached to the Viewer release pinned there
+(`VIEWER_FROM`, apart from the Mac's pin), `web/viewer-source.sh local [path]` builds and links a sibling checkout.
+Do not commit `package.json` and `package-lock.json` while they are on `local`: CI has no checkout beside it.
+
 ## Skin & Portrait retouch
 MediaPipe has no macOS build, so the Mac finds faces and skin with Apple's Vision framework refined by a 3-channel RGB colour guided filter (`Filters.guidedFilterColor`), plus an optional 512×512 Core ML semantic face parser (`FaceParser.swift`, exported via `tools/face_parsing/export_model.py`) that replaces Vision's heuristic mask inside each face with pixel-accurate hairline/glasses/lip boundaries when bundled. The Portrait section provides six live modular controls (**Blemishes**, **Skin even**, **Redness**, **Under-eyes**, **Lines**, **Shine**) composed synchronously (< 5 ms) from a cached per-photo `PortraitBasis` with head-roll-aware anatomical regions, plus **Skin mask**, **Tone** and **Colour** check toggles (also available per layer in the Masks panel). Legacy `skinRetouch` and `blemishRemoval` sidecar values remain supported without cluttering the inspector.
 

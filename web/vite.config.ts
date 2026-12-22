@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import react from '@vitejs/plugin-react';
 import { defineConfig, type Plugin } from 'vite';
@@ -122,7 +122,9 @@ function isolationHeaders(): Plugin {
 export default defineConfig({
   base: './',
   plugins: [react(), copyModels(), seo(), versionFile(), isolationHeaders()],
-  server: { fs: { allow: [repo] } },
+  // The Viewer's package may be a link to a checkout beside this one (viewer-source.sh local), with a React of its own.
+  server: { fs: { allow: [repo, realpathSync(resolve(__dirname, 'node_modules/@rawboy/viewer'))] } },
+  resolve: { dedupe: ['react', 'react-dom'] },
   // The app, the Google Drive window (src/drive/popup.ts), RawBoy Video, RawBoy Montage (src/montage) and RawBoy Packer (src/packer; deployed on its own site as
   // index.html, see .github/workflows/release.yml).
   build: {

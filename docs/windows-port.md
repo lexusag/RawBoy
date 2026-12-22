@@ -321,6 +321,7 @@ following in Phase 4; or after Phase 4 with everything. Owner's decision D6.
   `npm install https://github.com/lexusag/RawBoyImageViewer/releases/download/vX/rawboy-viewer-X.tgz`, so RawBoy's
   build doesn't build the Viewer; or `github:` with `prepare` if tarballs prove awkward); `web/viewer-source.sh
   git|local` mirroring the iOS script; tag the Viewer `v0.7.0`. Add a Viewer release job that packs the tarball.
+- **Decided (2026-12-22)**: a built tarball, attached to each Viewer release by its `release.yml`; `v0.7.0` is the first.
 - **Done when**: RawBoy `npm ci && npm run build` works with the tag and with `local`; documented in both `CLAUDE.md`
   files.
 
