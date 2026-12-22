@@ -305,8 +305,10 @@ final class CameraViewModel: ObservableObject {
     private var leSearch: (snapshots: LongExposureSnapshots, accumulator: LongExposureAccumulator, orientation: Int)?
     private var lePreviewTask: Task<Void, Never>?
     private let leThumbRenderer = ThumbnailRenderer()
-    /** The scene is dark enough for `BurstMode.auto` to merge Bayer frames (`LowLight`); follows the viewfinder exposure. */
-    @Published private(set) var lowLight = false
+    /** The scene's light, by which `BurstMode.auto` picks 1, 4 or Burst frames (`LowLight`); follows the viewfinder exposure. */
+    @Published private(set) var lightLevel = LowLight.Level.none
+    /** The scene is dark enough for `BurstMode.auto` to merge Bayer frames. */
+    var lowLight: Bool { lightLevel.isLowLight }
     /** The followed subject's box for a burst: the tracking frame's middle and size, else the locked point alone. */
     private var currentSubjectSeed: BurstSubject.Seed {
         BurstSubject.Seed(centre: trackMark?.centre ?? lockPoint, size: trackMark?.size)
@@ -339,24 +341,75 @@ final class CameraViewModel: ObservableObject {
     /** The shutter ring shows the merge: the next shot merges frames (amber ring), or frames are being captured. */
     var mergeArmed: Bool { stackProgress != nil || plannedBurstFrames != nil }
     var stabilityAdvice: StabilityAdvice { StabilityAdvisor.advice(for: stabilityState) }
-    /** Frames the next shot will merge, nil when it is a single photo: the top bar's "RAW ×N" and "Hold still". */
+    /** Frames the next shot will merge, nil when it is a single photo: the merge button's note, the shutter's ring and "Hold still". */
     var plannedBurstFrames: Int? {
         #if DEBUG
         if probing, let frames = probeFrames { return frames }
         #endif
         guard status == .ready, bayerBurstActive else { return nil }
-        // DR's tail frames count too (the same choice the shutter makes, see DrBurstPlan).
-        let tail = settings.burstHighlightBracket ? BurstCapturePlan.highlightBracketTailOffsets.count
-            : DrBurstPlan.choose(drEv: activeDrEv, userBracket: false, night: nightActive,
-                                 maxBracket: controller.maxBracketCount, baseFrames: burstBaseFrames,
-                                 availableMB: CameraController.procAvailableMemoryMB(),
-                                 hot: ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue)
-                .tailOffsets.count
-        return max(1, burstBaseFrames) + tail
+        // DR's tail frames count too.
+        return max(1, burstBaseFrames) + (settings.burstHighlightBracket
+            ? BurstCapturePlan.highlightBracketTailOffsets.count : plannedDr.tailOffsets.count)
     }
-    /** Base frames of the next burst: Night's (by the hold), else the Settings count. */
+    /**
+     * Said after a tap on the merge button: how many frames the next photo merges (Night's when Night is on, whatever
+     * Burst merge says), or why it merges none. Nil when Off says it all.
+     */
+    var mergeNote: String? {
+        if let frames = plannedBurstFrames {
+            return nightActive ? tr("Night merges %s", trFrames(frames)) : trFrames(frames)
+        }
+        guard status == .ready, settings.burstMode != .off else { return nil }
+        if controller.shootsJpeg || bayerMissing { return tr("no Bayer RAW on this lens") }
+        if info?.hasFlash == true, settings.flash != .off { return tr("not with flash") }
+        return settings.burstMode == .auto && !lowLight ? tr("enough light, one frame") : nil
+    }
+    /** How DR goes into the next burst: the same choice the shutter makes (see `DrBurstPlan`). */
+    private var plannedDr: DrBurstPlan.Choice {
+        DrBurstPlan.choose(drEv: activeDrEv, userBracket: settings.burstHighlightBracket, night: nightActive,
+                           maxBracket: controller.maxBracketCount, baseFrames: burstBaseFrames,
+                           availableMB: CameraController.procAvailableMemoryMB(),
+                           hot: ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue)
+    }
+    /** Base frames of the next burst: Night's (by the hold), else Burst merge's (by the light when Auto). */
     private var burstBaseFrames: Int {
-        nightActive ? NightPlan.frameCount(mode: nightMode, state: stabilityState, baseFrames: settings.burstFrameCount) : settings.burstFrameCount
+        nightActive ? NightPlan.frameCount(mode: nightMode, state: stabilityState, baseFrames: settings.burstFrameCount)
+            : settings.burstMode.frames(light: lightLevel, burstFrames: settings.burstFrameCount)
+    }
+    /**
+     * How long the next merged shot's frames take, for the shutter's badge: the plan the capture builds,
+     * from the live exposure. Nil for a single photo or before the first frame. Shaky hands make the frames shorter and
+     * more (`BurstMotionMeter`) at the same total, so they don't change it.
+     */
+    func plannedBurstSeconds() -> Double? {
+        #if DEBUG
+        if probing, let frames = probeFrames { return Double(frames) / (frames == 4 ? 30 : 15) }
+        #endif
+        guard plannedBurstFrames != nil else { return nil }
+        let frames = controller.frames
+        guard frames.iso > 0, frames.exposureSeconds > 0, frames.isoRange.upperBound > 0,
+              frames.exposureRangeNs.upperBound > 0 else { return nil }
+        let limits = BurstExposureLimits(minIso: frames.isoRange.lowerBound, maxIso: frames.isoRange.upperBound,
+                                         minDurationNs: frames.exposureRangeNs.lowerBound,
+                                         maxDurationNs: frames.exposureRangeNs.upperBound)
+        var durationNs = manualExposure?.exposureNs ?? Int64((Double(frames.exposureSeconds) * 1e9).rounded())
+        var iso = manualExposure?.iso ?? frames.iso
+        // As in `captureBayerBurst`: ISO and shutter by hand win over Night, and they and AE LOCK over Exposure and DR.
+        if nightActive, manualExposure == nil,
+           let night = NightPlan.make(mode: nightMode, state: stabilityState, meteredDurationNs: durationNs,
+                                      meteredIso: iso, limits: limits, baseFrames: burstBaseFrames) {
+            durationNs = night.frameDurationNs
+            iso = night.iso
+        }
+        let dr = plannedDr
+        return BurstCapturePlan.build(
+            baseFrames: burstBaseFrames, maxBracketCount: controller.maxBracketCount,
+            meteredDurationNs: durationNs, meteredIso: iso,
+            baseEv: manualExposure != nil || aeLock.isShown ? 0
+                : HighlightProtection.captureTargetEv(exposureEv: settings.exposureEv, drEv: dr.baseDrEv),
+            tailEvOffsets: settings.burstHighlightBracket ? BurstCapturePlan.highlightBracketTailOffsets : dr.tailOffsets,
+            limits: limits
+        ).captureSeconds
     }
     private var holdStill = HoldStillHint()
     private static let holdStillKey = "holdStill"
@@ -2156,12 +2209,12 @@ final class CameraViewModel: ObservableObject {
                 #else
                 let fakeDark = false
                 #endif
-                let nextLowLight = fakeDark || LowLight.next(
-                    previous: self.lowLight,
+                let nextLight = fakeDark ? .deep : LowLight.next(
+                    previous: self.lightLevel,
                     iso: state.iso,
                     exposureSeconds: state.exposureSeconds
                 )
-                if nextLowLight != self.lowLight { self.lowLight = nextLowLight }
+                if nextLight != self.lightLevel { self.lightLevel = nextLight }
                 // A new metering area (a tap, a release, a tracked subject hiding) can move the exposure by a stop at
                 // once; the viewfinder eases there over a few updates instead of snapping. A manual exposure's EV isn't
                 // eased (see easedExposure). While the exposure is locked, hold it without re-metering.
@@ -2196,7 +2249,7 @@ final class CameraViewModel: ObservableObject {
                 }
                 self.live = Live(base: base, stats: stats, defaults: defaults, auto: eased, captureEv: captureEv,
                                  blended: blended)
-                self.updateDrAuto(stats: stats, scale: scale, captureEv: captureEv, lowLight: nextLowLight)
+                self.updateDrAuto(stats: stats, scale: scale, captureEv: captureEv, lowLight: nextLight.isLowLight)
                 // Follows the phone's rotation and the lens while DOUBLE mode's first shot is held.
                 self.refreshDoublePreview()
                 self.publish()
@@ -2473,6 +2526,13 @@ final class CameraViewModel: ObservableObject {
 
     /** Read a few times a second by the manual panel and the info readout (nothing here is published). */
     func manualReadout() -> ManualReadout {
+        #if DEBUG
+        if probing, probeFrames != nil, manualExposure == nil {
+            return ManualReadout(exposure: .init(exposureNs: probeFrames == 4 ? 33_333_333 : 66_666_667,
+                                                 iso: probeFrames == 4 ? 400 : 1600),
+                                 kelvin: 4300, isoRange: 0...0, exposureRangeNs: 0...0)
+        }
+        #endif
         let frames = controller.frames
         let kelvin = manualWhite?.kelvin ?? frames.whiteXY.map { WhiteBalance.tempTintFromXY($0[0], $0[1])[0] }
         let exposure = manualExposure.map { m in
@@ -2515,9 +2575,11 @@ final class CameraViewModel: ObservableObject {
         // The top bar's status next to the flash.
         recordingSeconds = what.contains("rec") ? 754 : nil
         unsaved = what.contains("unsaved") ? 2 : 0
+        pending = what.contains("saving") ? 2 : 0
+        if let mode = BurstMode.allCases.first(where: { what.contains("merge" + $0.rawValue) }) { setBurstMode(mode) }
         probeFrames = what.contains("ring4") ? 4 : what.contains("ring8") ? 8 : what.contains("ringdr") ? 10 : nil
         if what.contains("capture") {
-            var progress = StackProgress.start(total: 8)
+            var progress = StackProgress.start(total: 8, plannedSeconds: 8.0 / 15)
             progress.advance(captured: 3, elapsedSeconds: 1.2)
             stackProgress = progress
         }
@@ -4467,18 +4529,18 @@ final class CameraViewModel: ObservableObject {
         let rawFormat = recording
         let setKelvin = manualWhite?.kelvin
         let liveFrames = controller.frames
-        let lowLightNow = LowLight.next(
-            previous: lowLight,
+        let lightNow = LowLight.next(
+            previous: lightLevel,
             iso: liveFrames.iso,
             exposureSeconds: liveFrames.exposureSeconds
         )
-        if lowLightNow != lowLight { lowLight = lowLightNow }
+        if lightNow != lightLevel { lightLevel = lightNow }
         // Night (the capsule beside the film's name) shoots a burst whatever Burst merge says: it is the user's choice.
         let nightOn = nightActive && flash == .off && !jpegLens
         let nightState = stabilityState
-        let useBayerBurst = !jpegLens && !bayerMissing && (s.burstMode.merges(lowLight: lowLightNow) || nightOn)
+        let useBayerBurst = !jpegLens && !bayerMissing && (s.burstMode.merges(lowLight: lightNow.isLowLight) || nightOn)
             && flash == .off
-        ObjectFinder.record("shot merge=\(useBayerBurst ? 1 : 0) mode=\(s.burstMode.rawValue) lowLight=\(lowLightNow ? 1 : 0) tracked=\(tracking && !subjectHidden ? 1 : 0) frames=\(s.burstFrameCount) base=\(rawFormat.rawValue)")
+        ObjectFinder.record("shot merge=\(useBayerBurst ? 1 : 0) mode=\(s.burstMode.rawValue) light=\(lightNow.rawValue) tracked=\(tracking && !subjectHidden ? 1 : 0) frames=\(s.burstFrameCount) base=\(rawFormat.rawValue)")
         // Automatic 48 MP ProRAW sensor crop when digitally zoomed on a 48 MP sensor (>= 1.4x).
         let useHiRes = !useBayerBurst && s.zoomMode == .zoom && rawFormat == .proRaw && !jpegLens
             && (info?.maxPhotoPixels ?? 0) >= ZoomPolicy.hiResMinPixels
@@ -4769,7 +4831,8 @@ final class CameraViewModel: ObservableObject {
         }
 
         if useBayerBurst {
-            let burstFrames = nightOn ? NightPlan.frameCount(mode: nightMode, state: nightState, baseFrames: s.burstFrameCount) : s.burstFrameCount
+            let burstFrames = nightOn ? NightPlan.frameCount(mode: nightMode, state: nightState, baseFrames: s.burstFrameCount)
+                : s.burstMode.frames(light: lightNow, burstFrames: s.burstFrameCount)
             // DR in a burst: two tail frames at -DR EV over normal base frames when the phone can afford them (the
             // highlight bracket's merge), else every frame under. The user's own Highlight bracket already protects
             // highlights with -2 EV tail frames and takes no extra DR underexposure.
@@ -4790,11 +4853,11 @@ final class CameraViewModel: ObservableObject {
             burstStartedAt = started
             burstMotionBoost = true
             updateMotionInterval()
-            stackProgress = StackProgress.start(total: plannedTotal)
+            stackProgress = StackProgress.start(total: plannedTotal, plannedSeconds: plannedBurstSeconds())
             startBurstTimer(started: started)
             let startMsg = String(
-                format: "burst %@ start: mode=%@ lowLight=%d base=%@ frames=%d tail=%d drEv=%.1f avail=%.0fMB",
-                name, s.burstMode.rawValue, lowLightNow ? 1 : 0, rawFormat.rawValue,
+                format: "burst %@ start: mode=%@ light=%@ base=%@ frames=%d tail=%d drEv=%.1f avail=%.0fMB",
+                name, s.burstMode.rawValue, lightNow.rawValue, rawFormat.rawValue,
                 burstFrames, tailOffsets.count, burstDrEv, CameraController.procAvailableMemoryMB()
             )
             Self.log.notice("\(startMsg, privacy: .public)")

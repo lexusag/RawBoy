@@ -19,17 +19,26 @@ struct StackProgress: Equatable, Sendable {
     var total: Int
     var elapsedSeconds: Double
     var phase: StackPhase
+    /** Exposure time of all the frames, known at the shutter for a burst merge; nil for a long exposure. */
+    var plannedSeconds: Double?
 
-    init(captured: Int = 0, total: Int, elapsedSeconds: Double = 0, phase: StackPhase = .capturing) {
+    init(captured: Int = 0, total: Int, elapsedSeconds: Double = 0, phase: StackPhase = .capturing,
+         plannedSeconds: Double? = nil) {
         let safeTotal = max(1, total)
         self.total = safeTotal
         self.captured = min(max(0, captured), safeTotal)
         self.elapsedSeconds = elapsedSeconds.isFinite ? max(0, elapsedSeconds) : 0
         self.phase = phase
+        self.plannedSeconds = plannedSeconds
     }
 
-    static func start(total: Int) -> StackProgress {
-        StackProgress(captured: 0, total: total, elapsedSeconds: 0, phase: .capturing)
+    static func start(total: Int, plannedSeconds: Double? = nil) -> StackProgress {
+        StackProgress(captured: 0, total: total, elapsedSeconds: 0, phase: .capturing, plannedSeconds: plannedSeconds)
+    }
+
+    /** Exposure time still to come, by the frames left (at least one, so the badge never says zero while capturing). */
+    var remainingSeconds: Double? {
+        plannedSeconds.map { $0 * Double(max(total - captured, 1)) / Double(total) }
     }
 
     /** Normalized progress in `0...1` for the radial shutter ring. */
@@ -52,10 +61,13 @@ struct StackProgress: Equatable, Sendable {
         canStopEarly && captured >= 1 && seconds >= Self.tapStopGuardSeconds
     }
 
-    /** Compact frame and elapsed-time counter (e.g. `"3/8"` or `"3/8 · 2s"`). */
+    /**
+     * Compact frame counter, with the elapsed time from the first second (e.g. `"3/8"` or `"30/90 · 2s"`). A burst with
+     * known seconds counts them down on the shutter's badge, so here it is the frames alone.
+     */
     var counterText: String {
         let frames = "\(captured)/\(total)"
-        if elapsedSeconds >= 1.0 {
+        if plannedSeconds == nil, elapsedSeconds >= 1.0 {
             return "\(frames) · \(tr("%ss", Int(elapsedSeconds.rounded(.down))))"
         }
         return frames

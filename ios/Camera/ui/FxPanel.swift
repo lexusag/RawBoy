@@ -236,7 +236,7 @@ struct EffectsPanel: View {
 }
 
 /** A short note over the viewfinder's top that fades by itself: the light leak setting just changed. */
-struct LeakHintPill: View {
+struct HintPill: View {
     let text: String
 
     var body: some View {

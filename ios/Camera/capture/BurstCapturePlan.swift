@@ -65,6 +65,15 @@ struct BurstCapturePlan: Equatable, Sendable {
 
     var totalFrames: Int { chunks.reduce(0) { $0 + $1.count } }
 
+    /**
+     * How long the frames take, for the shutter's badge: short frames can't follow each other faster than the camera's
+     * frame rate, so none counts for less than `minFrameSeconds`. Without the pauses between brackets and the merge.
+     */
+    var captureSeconds: Double { chunks.joined().reduce(0) { $0 + max(Double($1.exposureNs) / 1e9, Self.minFrameSeconds) } }
+
+    /** The camera's pace at 30 fps; an estimate, not measured on an iPhone's brackets. */
+    static let minFrameSeconds = 1.0 / 30
+
     /** Frames a burst asks for with these settings: the base frames, and the highlight bracket's tail when on. */
     static func plannedFrames(base: Int, highlightBracket: Bool) -> Int {
         max(1, base) + (highlightBracket ? highlightBracketTailOffsets.count : 0)
@@ -194,8 +203,8 @@ struct BurstCapturePlan: Equatable, Sendable {
  * Multi-frame Bayer RAW burst merge mode (mirrors Android's `BurstMode`).
  *
  * - `.off`: always shoot a single frame in the user's chosen base RAW format (`ProRAW` or `Bayer RAW`).
- * - `.auto`: automatically switch to Bayer RAW burst merge in low light (`LowLight`), and use the base RAW format
- *   in good light.
+ * - `.auto`: automatically switch to Bayer RAW burst merge in low light (`LowLight`: 4 frames in dim light, Burst
+ *   frames in the dark), and use the base RAW format in good light.
  * - `.on`: always capture a Bayer RAW burst merge (flash off).
  */
 enum BurstMode: String, CaseIterable, Sendable {
@@ -205,6 +214,24 @@ enum BurstMode: String, CaseIterable, Sendable {
 
     func merges(lowLight: Bool) -> Bool {
         self == .on || (self == .auto && lowLight)
+    }
+
+    /** Frames of a shot: `burstFrames` (4 or 8, Settings) when On; Auto takes 1, up to 4 or `burstFrames` by the light. */
+    func frames(light: LowLight.Level, burstFrames: Int) -> Int {
+        switch (self, light) {
+        case (.off, _), (.auto, .none): 1
+        case (.auto, .moderate): min(4, burstFrames)
+        case (.auto, .deep), (.on, _): burstFrames
+        }
+    }
+
+    /** The top bar button's cycle: On, Auto, Off (as Android's). */
+    var next: BurstMode {
+        switch self {
+        case .on: .auto
+        case .auto: .off
+        case .off: .on
+        }
     }
 
     /**
@@ -227,21 +254,39 @@ enum BurstMode: String, CaseIterable, Sendable {
  *
  * Measures the viewfinder's live exposure product `ISO × exposureSeconds` (higher = darker; follows manual
  * ISO/shutter too — switch Burst merge to Off for a single manual frame): sunny day ~0.1, bright indoors ~1–3,
- * dim indoors ~15–200+. A Schmitt trigger avoids flicker at the threshold: enters at `>= enterProduct` (6.0,
- * e.g. ISO 400 at 1/60 s) and exits only below `exitProduct` (4.0).
+ * dim indoors ~10–20, dark indoors and night 24+. Schmitt triggers avoid flicker at both edges: 4 frames from
+ * `enterProduct` (6, e.g. ISO 400 at 1/60 s) until below `exitProduct` (4); Burst frames from `enterDeepProduct`
+ * (24, e.g. ISO 800 at 1/30 s) until below `exitDeepProduct` (16). The deep pair is Android's first guess, not yet
+ * tuned on an iPhone.
  */
 enum LowLight {
+    /** Light tiers: good light (1 frame), dim (4 frames), dark (Burst frames). */
+    enum Level: String, Sendable {
+        case none
+        case moderate
+        case deep
+
+        var isLowLight: Bool { self != .none }
+    }
+
     static let enterProduct: Float = 6.0
     static let exitProduct: Float = 4.0
+    static let enterDeepProduct: Float = 24.0
+    static let exitDeepProduct: Float = 16.0
 
     static func product(iso: Float, exposureSeconds: Float) -> Float {
         iso * exposureSeconds
     }
 
-    /** Next low-light state given the previous one (hysteresis). Unknown exposure keeps `previous`. */
-    static func next(previous: Bool, iso: Float, exposureSeconds: Float) -> Bool {
+    /**
+     * Next tier given the previous one (hysteresis at both edges). A large jump, sunlight straight into a dark room,
+     * crosses both at once. Unknown exposure keeps `previous`.
+     */
+    static func next(previous: Level, iso: Float, exposureSeconds: Float) -> Level {
         guard iso.isFinite, iso > 0, exposureSeconds.isFinite, exposureSeconds > 0 else { return previous }
         let v = product(iso: iso, exposureSeconds: exposureSeconds)
-        return previous ? v >= exitProduct : v >= enterProduct
+        if v >= (previous == .deep ? exitDeepProduct : enterDeepProduct) { return .deep }
+        if v >= (previous.isLowLight ? exitProduct : enterProduct) { return .moderate }
+        return .none
     }
 }
