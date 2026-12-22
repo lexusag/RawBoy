@@ -100,8 +100,8 @@ day, **M** two to five days, **L** one to three weeks.
 
 - Priority: medium. Effort: S-M. Risk: low. Needs phone check: no.
 - iOS source: `ios/Camera/ui/SettingsSheet.swift` (`captioned`), `ios/Camera/ui/Help.swift` (`HowToUsePage`), changelog
-  `2026-12-19-ios-camera-settings-captions.md`, design pages in `design/ios-camera/screens/33-help-in-settings.png` and
-  `34-settings-inline-help-AB.png` (variant A is the one shipped).
+  `2026-12-19-ios-camera-settings-captions.md`, design page
+  `design/ios-camera/screens/16-settings.png`.
 - Android files: `app-camera/.../ui/CameraScreen.kt` (`SettingsPage` ~line 3128, `SettingsPageHeader`),
   `ui/Help.kt` (`CameraHelpTopics` ~line 202), `i18n/StringsUk.kt`.
 - Steps: a grey caption row under each setting (one short sentence); collapse the six Help topics into a single "How to
