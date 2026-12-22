@@ -341,7 +341,7 @@ final class CameraViewModel: ObservableObject {
     /** The shutter ring shows the merge: the next shot merges frames (amber ring), or frames are being captured. */
     var mergeArmed: Bool { stackProgress != nil || plannedBurstFrames != nil }
     var stabilityAdvice: StabilityAdvice { StabilityAdvisor.advice(for: stabilityState) }
-    /** Frames the next shot will merge, nil when it is a single photo: the merge button's colour, the shutter's ring and "Hold still". */
+    /** Frames the next shot will merge, nil when it is a single photo: the merge button's note, the shutter's ring and "Hold still". */
     var plannedBurstFrames: Int? {
         #if DEBUG
         if probing, let frames = probeFrames { return frames }
@@ -377,7 +377,7 @@ final class CameraViewModel: ObservableObject {
             : settings.burstMode.frames(light: lightLevel, burstFrames: settings.burstFrameCount)
     }
     /**
-     * Exposure time of the next merged shot's frames together, for the shutter's badge: the plan the capture builds,
+     * How long the next merged shot's frames take, for the shutter's badge: the plan the capture builds,
      * from the live exposure. Nil for a single photo or before the first frame. Shaky hands make the frames shorter and
      * more (`BurstMotionMeter`) at the same total, so they don't change it.
      */

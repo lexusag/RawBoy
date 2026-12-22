@@ -65,8 +65,14 @@ struct BurstCapturePlan: Equatable, Sendable {
 
     var totalFrames: Int { chunks.reduce(0) { $0 + $1.count } }
 
-    /** Exposure time of all frames together (without the gaps between them and the merge): the shutter's badge. */
-    var captureSeconds: Double { chunks.joined().reduce(0) { $0 + Double($1.exposureNs) / 1e9 } }
+    /**
+     * How long the frames take, for the shutter's badge: short frames can't follow each other faster than the camera's
+     * frame rate, so none counts for less than `minFrameSeconds`. Without the pauses between brackets and the merge.
+     */
+    var captureSeconds: Double { chunks.joined().reduce(0) { $0 + max(Double($1.exposureNs) / 1e9, Self.minFrameSeconds) } }
+
+    /** The camera's pace at 30 fps; an estimate, not measured on an iPhone's brackets. */
+    static let minFrameSeconds = 1.0 / 30
 
     /** Frames a burst asks for with these settings: the base frames, and the highlight bracket's tail when on. */
     static func plannedFrames(base: Int, highlightBracket: Bool) -> Int {

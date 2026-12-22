@@ -778,28 +778,33 @@ struct CameraScreen: View {
     }
 
     /**
-     The one place beside the flash, always as wide as a button, so nothing in the bar moves: the merge button, and
-     over it whatever is going on. The recording's timer, the frames as they are taken ("3/8"), a loader while they
-     merge or a photo saves, or the unsaved photos' Retry.
+     The one place beside the flash, always as wide as a button, so nothing in the bar moves: the merge button, which
+     stays there while photos merge, save or wait for Retry, or in its place the recording's timer or the frames as they
+     are taken ("3/8"). White: amber in the photo modes is the shutter's.
      */
     @ViewBuilder private var mergeSlot: some View {
         Group {
             if let seconds = vm.recordingSeconds {
                 recordingTimer(seconds)
             } else if let progress = vm.stackProgress {
-                if progress.phase == .merging {
-                    loader.tint(Color.cameraAccent).accessibilityLabel(tr("Merging frames"))
-                } else if progress.phase == .stopping {
-                    // The count gives way at once, so the stop is seen to be taken.
-                    loader.tint(Color.cameraAccent).accessibilityLabel(tr("Stopping… %s", progress.counterText))
-                } else {
+                if progress.phase == .capturing {
                     Text(progress.counterText)
                         .font(.caption.monospacedDigit().weight(.semibold))
-                        .foregroundStyle(Color.cameraAccent)
+                        .foregroundStyle(.white)
                         .lineLimit(1).minimumScaleFactor(0.7)
                         .accessibilityLabel(tr("Capturing %s of %s frames", progress.captured, progress.total))
+                } else {
+                    // An early stop shows at once: the count gives way to the ring before the frames merge.
+                    busyMark
+                        .accessibilityElement()
+                        .accessibilityLabel(progress.phase == .stopping
+                            ? tr("Stopping… %s", progress.counterText) : tr("Merging frames"))
                 }
-            } else if vm.pending == 0 && vm.unsaved > 0 {
+            } else if mergeOffered {
+                mergeButton
+            } else if vm.pending > 0 {
+                busyMark.accessibilityElement().accessibilityLabel(tr("Saving %s…", vm.pending))
+            } else if vm.unsaved > 0 {
                 // Photos refused some files (no access, no space): they are kept on the phone, one tap saves them again.
                 Button(action: vm.retryUnsaved) {
                     VStack(spacing: 0) {
@@ -812,10 +817,6 @@ struct CameraScreen: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(tr("%s unsaved · Retry", vm.unsaved))
                 .accessibilityHint(tr("Saves the kept photos to Photos again"))
-            } else if mergeOffered {
-                mergeButton
-            } else if vm.pending > 0 {
-                loader.tint(.white).accessibilityLabel(tr("Saving %s…", vm.pending))
             } else {
                 Color.clear
             }
@@ -823,51 +824,90 @@ struct CameraScreen: View {
         .frame(width: cameraHitSize, height: cameraHitSize)
     }
 
-    private var loader: some View { ProgressView().controlSize(.small) }
+    /** Photos merge or save: the ring round the merge icon, or a plain loader where there is no merge button (video, LONG, DOUBLE). */
+    @ViewBuilder private var busyMark: some View {
+        if mergeOffered {
+            mergeIcon(busy: true)
+        } else {
+            ProgressView().controlSize(.small).tint(.white)
+        }
+    }
 
     /** Burst merge applies to plain photos: not to video, LONG (its own stack) or DOUBLE. */
     private var mergeOffered: Bool { !vm.videoMode && !vm.longExposureMode && !vm.doubleExposureMode }
 
     /**
-     Burst merge: a tap steps On, Auto, Off (the choice in Settings). Amber when the next shot merges, grey when it
-     won't; a small A on Auto, struck through when Off, neither while Night decides. While a photo saves, a loader in the same colour takes the
-     glyph's place; the tap still works, for the next shot.
+     Burst merge's icon: a small A on Auto, struck through when Off, neither while Night decides (it merges whatever
+     Burst merge says). A ring turns round it while photos merge or save.
      */
-    private var mergeButton: some View {
+    private func mergeIcon(busy: Bool) -> some View {
         let mode = vm.settings.burstMode
-        let frames = vm.plannedBurstFrames
-        let colour = frames != nil ? Color.cameraAccent : Color.white.opacity(0.6)
-        // Night merges whatever Burst merge says: an amber icon struck through would contradict itself.
         let night = vm.nightActive
-        var spoken = [mergeModeName(mode)]
-        if let note = vm.mergeNote { spoken.append(note) }
-        if vm.pending > 0 { spoken.append(tr("Saving %s…", vm.pending)) }
-        return Button(action: cycleMerge) {
-            ZStack {
-                if vm.pending > 0 {
-                    loader.tint(colour)
-                } else {
-                    Image(systemName: "photo.stack")
-                        .font(.system(size: 19))
-                        .overlay(alignment: .bottomTrailing) {
-                            if mode == .auto, !night {
-                                Text(verbatim: "A").font(.system(size: 10, weight: .heavy)).offset(x: 8, y: 3)
-                            }
-                        }
-                        .overlay {
-                            if mode == .off, !night {
-                                Capsule().frame(width: 28, height: 2).rotationEffect(.degrees(45))
-                            }
-                        }
+        return Image(systemName: mode == .off && !night ? "square.3.layers.3d.slash" : "square.3.layers.3d")
+            .font(.system(size: 19))
+            .overlay(alignment: .bottomTrailing) {
+                if mode == .auto, !night {
+                    // In the corner the layers leave free, inside the icon's height.
+                    Text(verbatim: "A").font(.system(size: 11, weight: .heavy)).offset(x: 5)
                 }
             }
-            .foregroundStyle(colour)
-            .barHitArea()
+            .foregroundStyle(.white)
+            .frame(width: cameraHitSize, height: cameraHitSize)
+            .overlay {
+                if busy { BusyRing().frame(width: 38, height: 38) }
+            }
+    }
+
+    /**
+     Burst merge: a tap steps On, Auto, Off (the choice in Settings), also while photos save, for the next shot. A red
+     number counts the photos that Photos refused; press and hold saves them again, as the notice's Retry does.
+     */
+    @ViewBuilder private var mergeButton: some View {
+        let saving = vm.pending > 0
+        let unsaved = saving ? 0 : vm.unsaved
+        Group {
+            if unsaved > 0 {
+                Menu {
+                    Button(action: vm.retryUnsaved) {
+                        Label(tr("%s unsaved · Retry", unsaved), systemImage: "arrow.clockwise")
+                    }
+                } label: {
+                    mergeIcon(busy: false)
+                        .overlay(alignment: .topTrailing) {
+                            Text("\(unsaved)")
+                                .font(.system(size: 11, weight: .bold).monospacedDigit())
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 4)
+                                .frame(minWidth: 16, minHeight: 16)
+                                .background(Capsule().fill(NoticeColors.critical))
+                                .offset(x: -2, y: 2)
+                        }
+                        .contentShape(Rectangle())
+                } primaryAction: {
+                    cycleMerge()
+                }
+                .menuIndicator(.hidden)
+                .accessibilityAction(named: tr("%s unsaved · Retry", unsaved), vm.retryUnsaved)
+            } else {
+                Button(action: cycleMerge) { mergeIcon(busy: saving).contentShape(Rectangle()) }
+            }
         }
         .buttonStyle(.plain)
         .accessibilityLabel(tr("Burst merge"))
-        .accessibilityValue(spoken.joined(separator: ", "))
+        .accessibilityValue(mergeSpokenState)
         .accessibilityIdentifier("cam.merge")
+    }
+
+    /** The merge button's state for VoiceOver: the choice, what it means for the next photo, and what is going on. */
+    private var mergeSpokenState: String {
+        var spoken = [mergeModeName(vm.settings.burstMode)]
+        if let note = vm.mergeNote { spoken.append(note) }
+        if vm.pending > 0 {
+            spoken.append(tr("Saving %s…", vm.pending))
+        } else if vm.unsaved > 0 {
+            spoken.append(tr("%s unsaved · Retry", vm.unsaved))
+        }
+        return spoken.joined(separator: ", ")
     }
 
     private func mergeModeName(_ mode: BurstMode) -> String {
@@ -882,7 +922,7 @@ struct CameraScreen: View {
         let mode = vm.settings.burstMode.next
         vm.setBurstMode(mode)
         UISelectionFeedbackGenerator().selectionChanged()
-        // The colour alone doesn't tell why; the words do for a moment.
+        // The icon says the choice; the note, what it means for the next photo and why.
         let name = "\(tr("Burst merge")): \(mergeModeName(mode))"
         showHint(vm.mergeNote.map { "\(name) · \($0)" } ?? name)
     }
@@ -3229,5 +3269,23 @@ private struct FrameShade: View {
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+}
+
+/** A quarter-open white ring that turns while something is under way; whole and still with Reduce Motion. */
+private struct BusyRing: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var turned = false
+
+    var body: some View {
+        Circle()
+            .trim(from: 0, to: reduceMotion ? 1 : 0.75)
+            .stroke(Color.white, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+            .rotationEffect(.degrees(turned ? 360 : 0))
+            .onAppear {
+                guard !reduceMotion else { return }
+                withAnimation(.linear(duration: 0.9).repeatForever(autoreverses: false)) { turned = true }
+            }
+            .accessibilityHidden(true)
     }
 }

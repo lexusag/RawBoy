@@ -1427,8 +1427,8 @@ let ukrainian: [String: String] = [
         "Зйомка %s з %s кадрів",
     "Stopping… %s":
         "Зупинка… %s",
-    "The stacked photos beside the flash are Burst merge: tap for On, Auto (by the light) or Off. Amber means the next photo merges frames; hold still until the shutter's countdown ends.":
-        "Стос фото біля спалаху — це об’єднання серії: торкніться, щоб вибрати «Увімк.», «Авто» (за світлом) або «Вимк.». Бурштиновий колір означає, що наступне фото об’єднає кадри; не рухайтеся, доки не скінчиться відлік на затворі.",
+    "The layers beside the flash are Burst merge: tap for On, Auto (by the light) or Off. When the next photo merges frames, the shutter is amber; hold still until its countdown ends. A red number counts photos not saved yet: press and hold to try again.":
+        "Шари біля спалаху — це об’єднання серії: торкніться, щоб вибрати «Увімк.», «Авто» (за світлом) або «Вимк.». Коли наступне фото об’єднає кадри, затвор бурштиновий; не рухайтеся, доки не скінчиться відлік на ньому. Червоне число — ще не збережені фото: натисніть і потримайте, щоб спробувати знову.",
     "Merging…":
         "Об’єднання…",
     "Merging frames":

@@ -251,13 +251,17 @@ final class BurstCapturePlanTests: XCTestCase {
         let plain = BurstCapturePlan.build(
             baseFrames: 8, maxBracketCount: 4, meteredDurationNs: 62_500_000, meteredIso: 800, limits: limits)
         XCTAssertEqual(plain.captureSeconds, 0.5, accuracy: 1e-6)
-        // Darker tail frames count with their own, shorter time.
+        // Darker tail frames count with their own, shorter time, but no less than the camera's pace.
         let tail = BurstCapturePlan.build(
             baseFrames: 8, maxBracketCount: 4, meteredDurationNs: 62_500_000, meteredIso: 800,
             tailEvOffsets: [-2, -2], limits: limits)
-        let extra = tail.chunks.joined().suffix(2).reduce(0) { $0 + Double($1.exposureNs) / 1e9 }
+        let extra = tail.chunks.joined().suffix(2).reduce(0) { $0 + max(Double($1.exposureNs) / 1e9, 1.0 / 30) }
         XCTAssertEqual(tail.captureSeconds, 0.5 + extra, accuracy: 1e-6)
         XCTAssertLessThanOrEqual(extra, 0.125)
+        // Bright light: eight 1/1000 s frames still take the camera eight frames' time.
+        let bright = BurstCapturePlan.build(
+            baseFrames: 8, maxBracketCount: 4, meteredDurationNs: 1_000_000, meteredIso: 50, limits: limits)
+        XCTAssertEqual(bright.captureSeconds, 8.0 / 30, accuracy: 1e-6)
     }
 
     func testLongFramesGoInChunksOfAtMostTheCap() {
