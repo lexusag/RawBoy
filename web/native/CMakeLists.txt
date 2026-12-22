@@ -81,4 +81,6 @@ target_link_options(rawboy_web PRIVATE
     -sPTHREAD_POOL_SIZE=8 -sPTHREAD_POOL_SIZE_STRICT=2
     -sSTACK_SIZE=2MB -sDEFAULT_PTHREAD_STACK_SIZE=2MB
     -sEXPORT_EXCEPTION_HANDLING_HELPERS=1
-    -sEXPORTED_RUNTIME_METHODS=HEAPU8)
+    -sEXPORTED_RUNTIME_METHODS=HEAPU8
+    # Emscripten's default list plus mainScriptUrlOrBlob (decoder.worker.ts), which it drops silently otherwise.
+    -sINCOMING_MODULE_JS_API=ENVIRONMENT,arguments,canvas,dynamicLibraries,elementPointerLock,instantiateWasm,locateFile,monitorRunDependencies,noExitRuntime,noInitialRun,onAbort,onExit,onRuntimeInitialized,postRun,preInit,preRun,print,printErr,setStatus,statusMessage,stderr,stdin,stdout,thisProgram,wasm,websocket,mainScriptUrlOrBlob)

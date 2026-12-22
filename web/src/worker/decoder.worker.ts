@@ -19,7 +19,10 @@ async function init(wasmBase: string) {
       // The full variant (with the Adobe DNG SDK) is missing from local builds without the SDK; check before importing.
       if (name !== 'rawboy.mjs' && !(await fetch(url, { method: 'HEAD' })).ok) continue;
       const { default: create } = await import(/* @vite-ignore */ url);
-      module = await create();
+      // RawBoy Desktop: WebView2 hangs when a worker starts its pthread workers from tauri.localhost (see
+      // windows/probe/RESULTS.md, seen with ONNX Runtime), so they start from a blob copy of the script instead.
+      const desktop = self.location.hostname === 'tauri.localhost';
+      module = await create(desktop ? { mainScriptUrlOrBlob: await (await fetch(url)).blob() } : {});
       return { dngSdk: module.hasDngSdk() as boolean, threads: typeof SharedArrayBuffer !== 'undefined' };
     } catch (e) {
       lastError = e;
