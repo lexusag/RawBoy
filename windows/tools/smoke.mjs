@@ -2,13 +2,14 @@
 //
 //   node windows/tools/smoke.mjs windows/src-tauri/target/debug/rawboy-desktop.exe
 //
-// Opens a photo from the command line, hands a folder to the running app by starting it again, closes the window. Prints
+// Opens a photo from the command line, compares the native engine with WebAssembly on the photos in SMOKE_PHOTOS (a folder),
+// hands a folder to the running app by starting it again, closes the window. The engine's DLLs have to be beside the app. Prints
 // how long each step took; ends with 1 when one fails. Changes only a temporary folder (and the app's own window state).
 // Needs a debug build: only those open the port.
 import { execFileSync, spawn } from 'node:child_process';
-import { copyFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 const PORT = 9333;
@@ -38,51 +39,100 @@ async function until(what, test) {
   }
 }
 
-/** Evaluates JavaScript in the page at [address]. */
+/** The DevTools protocol of the page at [address]. */
 async function connect(address) {
   const socket = new WebSocket(address);
   await new Promise((ok, no) => Object.assign(socket, { onopen: ok, onerror: () => no(new Error('No answer from the page')) }));
   const waiting = new Map();
   socket.onmessage = ({ data }) => {
-    const { id, result } = JSON.parse(data);
-    waiting.get(id)?.(result);
+    const { id, result, error } = JSON.parse(data);
+    waiting.get(id)?.(result ?? { exceptionDetails: { text: error?.message } });
     waiting.delete(id);
   };
   let id = 0;
-  return async (expression) => {
+  const send = async (method, params) => {
     const result = await new Promise((ok) => {
       waiting.set(++id, ok);
-      socket.send(JSON.stringify({ id, method: 'Runtime.evaluate', params: { expression, awaitPromise: true, returnByValue: true } }));
+      socket.send(JSON.stringify({ id, method, params }));
     });
     if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text);
-    return result.result.value;
+    return result;
+  };
+  return {
+    evaluate: async (expression) => (await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true })).result.value,
+    /** What the window shows of the photo, as a PNG. */
+    async photo() {
+      const clip = await page.evaluate(`(() => {
+        const { x, y, width, height } = document.querySelector('.page:not(.hidden) canvas').getBoundingClientRect();
+        return { x, y, width, height, scale: 1 };
+      })()`);
+      return (await send('Page.captureScreenshot', { clip })).data;
+    },
   };
 }
 
-let evaluate;
+/** Opens [path] in Pro by starting the app again, and gives its picture once that stays the same. */
+async function drawn(path, how) {
+  const name = basename(path);
+  await until(`${name} is open, by ${how}`, async () => {
+    if (await page.evaluate(`document.querySelector('.pro-toolbar .name')?.textContent !== ${JSON.stringify(name)}`)) {
+      const again = start(path);
+      await until('  the app takes it', () => again.exitCode === 0);
+      await sleep(1000);
+    }
+    return page.evaluate(`document.querySelector('.pro-toolbar .name')?.textContent === ${JSON.stringify(name)} && !document.querySelector('.pro-toolbar [data-command=export]').disabled`);
+  });
+  let last;
+  return until('  and drawn', async () => {
+    await sleep(1000);
+    const picture = await page.photo();
+    if (picture === last) return picture;
+    last = picture;
+    return null;
+  });
+}
+
+let page;
 const app = start(join(photos, 'Київ 1.png'));
 const ended = new Promise((ok) => app.on('exit', (code) => ok({ code })));
 try {
-  evaluate = await until('the page is there', async () => {
+  page = await until('the page is there', async () => {
     const pages = await (await fetch(`http://127.0.0.1:${PORT}/json`)).json();
-    const page = pages.find((p) => p.type === 'page' && p.url.endsWith('/desktop.html'));
-    return page && connect(page.webSocketDebuggerUrl);
+    const found = pages.find((p) => p.type === 'page' && p.url.endsWith('/desktop.html'));
+    return found && connect(found.webSocketDebuggerUrl);
   });
-  await until('it is cross-origin isolated', () => evaluate('crossOriginIsolated'));
+  await until('it is cross-origin isolated', () => page.evaluate('crossOriginIsolated'));
   await until('the photo from the command line is open', () =>
-    evaluate(`document.querySelector('.pro-toolbar .name')?.textContent === 'Київ 1.png' && !document.querySelector('.pro-toolbar [data-command=export]').disabled`));
+    page.evaluate(`document.querySelector('.pro-toolbar .name')?.textContent === 'Київ 1.png' && !document.querySelector('.pro-toolbar [data-command=export]').disabled`));
+
+  const folder = process.env.SMOKE_PHOTOS;
+  const compared = folder ? readdirSync(folder).map((name) => join(folder, name)) : [];
+  for (const path of compared) {
+    const { different, native, wasm } = await page.evaluate(`rawboyCompareDecoders(${JSON.stringify(path)})`);
+    if (different.length > 0) throw new Error(`${basename(path)}: native and WebAssembly differ in ${different.join(', ')}`);
+    console.log(`ok   ${basename(path)} decodes the same (native ${native} ms, WebAssembly ${wasm} ms)`);
+  }
+  const raw = compared.find((path) => path.endsWith('.dng'));
+  if (raw) {
+    const wasm = await drawn(raw, 'WebAssembly');
+    await page.evaluate(`localStorage.setItem('rawboy.desktop.nativeEngine', 'on'); location.reload()`);
+    await until('the page is there again', () => page.evaluate(`document.readyState === 'complete' && !document.querySelector('.pro-toolbar .name')?.textContent`));
+    if (await drawn(raw, 'the native engine') !== wasm) throw new Error('The two pictures differ');
+    console.log('ok   and looks the same');
+    await page.evaluate(`localStorage.removeItem('rawboy.desktop.nativeEngine')`);
+  }
 
   const second = start('--auto', photos, '--import-as', 'film');
   await until('a second start ends', () => second.exitCode === 0);
   await until('its folder is developed in Auto', () =>
-    evaluate(`document.body.dataset.tab === 'auto' && document.querySelector('.page:not(.hidden) [data-command=export]')?.textContent.includes('(2)')`));
+    page.evaluate(`document.body.dataset.tab === 'auto' && document.querySelector('.page:not(.hidden) [data-command=export]')?.textContent.includes('(2)')`));
   if (process.env.SMOKE_SCREENSHOT) execFileSync('powershell', ['-NoProfile', '-File', join(import.meta.dirname, 'screenshot.ps1'), process.env.SMOKE_SCREENSHOT]);
 
   execFileSync('powershell', ['-NoProfile', '-Command', `if (-not (Get-Process -Id ${app.pid}).CloseMainWindow()) { exit 1 }`]);
   await until('the window closes without a question', async () => (await Promise.race([ended, sleep(50)]))?.code === 0);
 } catch (e) {
   console.error('FAIL', e);
-  console.error(await evaluate?.('document.body.innerText').catch(() => ''));
+  console.error(await page?.evaluate('document.body.innerText').catch(() => ''));
   app.kill();
   process.exitCode = 1;
 } finally {

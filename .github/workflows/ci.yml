@@ -599,7 +599,7 @@ jobs:
   # embedding web/dist on windows-latest.
   windows:
     name: Desktop (Windows) build & tests
-    needs: [changes, windows-wasm]
+    needs: [changes, windows-wasm, windows-native]
     if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.windows == 'true'
     runs-on: windows-latest
     timeout-minutes: 30
@@ -639,9 +639,17 @@ jobs:
           restore-keys: |
             windows-cargo-${{ runner.os }}-
 
+      # Beside the app, where it looks for them. After the cache, which has older ones.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: rawboy-native-windows-x64-${{ github.sha }}
+          path: windows/src-tauri/target/debug
+
       - name: Check Rust formatting, clippy, tests and build
         working-directory: windows/src-tauri
         shell: bash
+        env:
+          LIBCLANG_PATH: C:\Program Files\LLVM\bin
         run: |
           cargo fmt --check
           cargo clippy --all-targets -- -D warnings
@@ -653,10 +661,13 @@ jobs:
           cargo build --features custom-protocol
           ls -lh target/debug/rawboy-desktop.exe target/debug/rawboy-probe.exe
 
-      - name: Run the app (open a photo, a second start, quit)
+      - name: Run the app (open a photo, native against WebAssembly, a second start, quit)
         env:
           SMOKE_SCREENSHOT: ${{ runner.temp }}\rawboy-desktop.png
-        run: node windows/tools/smoke.mjs windows/src-tauri/target/debug/rawboy-desktop.exe
+          SMOKE_PHOTOS: ${{ runner.temp }}\photos
+        run: |
+          python windows/native/harness/gen_fixtures.py $env:SMOKE_PHOTOS
+          node windows/tools/smoke.mjs windows/src-tauri/target/debug/rawboy-desktop.exe
 
       - name: Upload a picture of the running app
         if: always()
@@ -673,7 +684,10 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: rawboy-desktop-windows-x64-${{ github.sha }}
-          path: windows/src-tauri/target/debug/rawboy-desktop.exe
+          path: |
+            windows/src-tauri/target/debug/rawboy-desktop.exe
+            windows/src-tauri/target/debug/rawboy_native.dll
+            windows/src-tauri/target/debug/rawboy_jpeg.dll
           if-no-files-found: error
           retention-days: 14
 
@@ -691,7 +705,7 @@ jobs:
   windows-native:
     name: Desktop (Windows) native DLLs
     needs: changes
-    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.windows_native == 'true'
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.windows_native == 'true' || needs.changes.outputs.windows == 'true'
     runs-on: windows-latest
     timeout-minutes: 45
     steps:

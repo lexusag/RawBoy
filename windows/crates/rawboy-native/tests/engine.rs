@@ -269,17 +269,19 @@ fn checks_tiles_and_scales() {
     let wrong_buffer = image.copy_tile(rect(0, 0, 8, 8), &mut [0; 191]);
     assert!(matches!(wrong_buffer, Err(Error::Invalid(_))));
 
-    let small = image.downsample(64, 48, false).unwrap();
-    let part = image
-        .downsample_region(64, 48, rect(10, 20, 8, 4), false)
-        .unwrap();
+    let scaled = |region: Rect| {
+        let mut out = vec![0; region.width * region.height * 3];
+        image
+            .downsample(64, 48, region, false, &mut out)
+            .map(|()| out)
+    };
+    let small = scaled(rect(0, 0, 64, 48)).unwrap();
+    let part = scaled(rect(10, 20, 8, 4)).unwrap();
     for (row, got) in part.chunks(8 * 3).enumerate() {
         let start = ((20 + row) * 64 + 10) * 3;
         assert_eq!(got, &small[start..start + 8 * 3]);
     }
-    assert!(image
-        .downsample_region(64, 48, rect(60, 0, 8, 4), false)
-        .is_err());
+    assert!(scaled(rect(60, 0, 8, 4)).is_err());
 }
 
 #[test]

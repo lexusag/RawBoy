@@ -95,6 +95,7 @@ jobs:
         working-directory: windows/src-tauri
         shell: bash
         env:
+          LIBCLANG_PATH: C:\Program Files\LLVM\bin
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.WINDOWS_UPDATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.WINDOWS_UPDATE_KEY_PASSWORD }}
         run: |

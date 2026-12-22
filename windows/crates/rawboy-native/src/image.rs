@@ -345,32 +345,17 @@ impl RawImage {
         })
     }
 
-    /// The whole photo scaled to [width] x [height] by area average, RGB half floats. [boost_highlights] makes it a
-    /// bloom source.
+    /// Copies [region] of the photo scaled to [width] x [height] by area average into [out]: RGB half floats, tightly
+    /// packed, exactly the region's size. [boost_highlights] makes it a bloom source.
     pub fn downsample(
-        &self,
-        width: usize,
-        height: usize,
-        boost_highlights: bool,
-    ) -> Result<Vec<u16>> {
-        let whole = Rect {
-            x: 0,
-            y: 0,
-            width,
-            height,
-        };
-        self.downsample_region(width, height, whole, boost_highlights)
-    }
-
-    /// Only [region] of what [`RawImage::downsample`] would give: to refresh a preview where healing changed it.
-    pub fn downsample_region(
         &self,
         width: usize,
         height: usize,
         region: Rect,
         boost_highlights: bool,
-    ) -> Result<Vec<u16>> {
-        let mut out = vec![0u16; rgb_len(region.width, region.height)?];
+        out: &mut [u16],
+    ) -> Result<()> {
+        check_len(out.len(), rgb_len(region.width, region.height)?)?;
         let ok = unsafe {
             (self.api.native.rb_downsample_region)(
                 self.handle,
@@ -384,7 +369,7 @@ impl RawImage {
                 boost_highlights,
             )
         };
-        ok.then_some(out).ok_or_else(|| {
+        ok.then_some(()).ok_or_else(|| {
             Error::Engine(format!(
                 "cannot scale {region:?} of a {width} x {height} copy"
             ))
