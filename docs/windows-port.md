@@ -204,8 +204,8 @@ owner.
   run (14 days), for the whole port, so 👤 checks need no toolchain. Once Phase N lands, the artifact includes the
   engine DLLs and the WASM fallback; once W2.6 lands, the release jobs add the installers. The standalone Viewer's
   `windows-host` job does the same for its app (W4.11).
-- **End-to-end on CI**: WebView2 accepts `--remote-debugging-port` through `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`, so a
-  debug build can be driven with `playwright-core`'s `connectOverCDP` on the Windows runner (the same approach the repo
+- **End-to-end on CI**: debug builds open WebView2's debugging port with `RAWBOY_DEVTOOLS_PORT` (WebView2's own
+  `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` is ignored in elevated apps, as CI's are), so a debug build can be driven with `playwright-core`'s `connectOverCDP` on the Windows runner (the same approach the repo
   uses for Chrome on Android). Smoke scripts (W2.6, W4.11) open test folders, step through photos and print timings, as
   `tools/smoke.sh` does on the Mac. CI runners have no GPU: WebGL runs on WARP/SwiftShader, so timings from CI are not
   numbers to quote, only pass/fail.
@@ -441,6 +441,10 @@ No DOM, no React, no host calls in `kit/` (pure, as the Swift Kit has no AppKit)
   builds and attaches `RawBoy-Desktop-<tag>-x64-setup.exe`, `…-arm64-setup.exe`, MSIs and the update JSON; code signing
   step that runs only when D4's secrets exist (unsigned otherwise, as the Mac's ad hoc fallback); a CDP smoke script
   `windows/tools/smoke.mjs` (open a folder of test files, open a photo, export, quit; prints timings).
+- **Done as**: `docs/windows-release.md`. NSIS only: an MSI would need all of the registration a second time, for company
+  roll-outs nobody asked for. Links go through the installer's own keys (`--link`), without `tauri-plugin-deep-link`. The
+  update manifest is on a release of its own, `windows-updates`: the newest RawBoy release doesn't always have a Windows build.
+  The release builds Windows only when asked, until D6. Code signing stays with W6.1.
 - **Done when**: a release dry run (workflow_dispatch) produces installers; 👤 install, update from an older build, and
   uninstall on a real machine.
 

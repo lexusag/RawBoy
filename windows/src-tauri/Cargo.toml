@@ -3,7 +3,7 @@ name = "rawboy-desktop"
 version = "0.1.0"
 description = "RawBoy Desktop for Windows"
 edition = "2021"
-rust-version = "1.88"
+rust-version = "1.90"
 
 [lib]
 name = "rawboy_desktop_lib"
@@ -15,16 +15,17 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"], optional = true }
+# tauri::generate_context! uses it for a plugin's settings (the updater's, in release builds).
+serde_json = "1"
 
 [target.'cfg(windows)'.dependencies]
+# With Windows' own TLS: no C or assembler to build for ARM64. Without zip: the installers aren't zipped.
+tauri-plugin-updater = { version = "2.14.1", default-features = false, features = ["native-tls", "system-proxy"] }
 # RawBoy Viewer's: files, and everything around the page. The same release as web/viewer-source.sh pins.
 rawboy-host = { git = "https://github.com/lexusag/RawBoyImageViewer", tag = "v0.7.1", features = ["tauri"] }
 rawboy-shell = { git = "https://github.com/lexusag/RawBoyImageViewer", tag = "v0.7.1" }
 webview2-com = { version = "0.39", optional = true }
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com"], optional = true }
-
-[dev-dependencies]
-serde_json = "1"
 
 [features]
 # Enabled by `tauri build` (or `--features custom-protocol`) so the app loads the bundled `web/dist` assets

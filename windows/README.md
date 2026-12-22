@@ -6,7 +6,7 @@ cross-origin isolation (`COOP: same-origin`, `COEP: require-corp`) and a strict 
 ## Prerequisites (Windows 11)
 
 - Node.js 22+
-- Rust (stable, 1.88+) with the MSVC toolchain (`x86_64-pc-windows-msvc` or `aarch64-pc-windows-msvc`)
+- Rust (stable, 1.90+) with the MSVC toolchain (`x86_64-pc-windows-msvc` or `aarch64-pc-windows-msvc`)
 - Visual Studio Build Tools (Desktop development with C++)
 - WebView2 Runtime (preinstalled on Windows 11)
 - Optional: Tauri CLI (`cargo install tauri-cli --version "^2"`) for `cargo tauri dev`
@@ -53,7 +53,7 @@ cross-origin isolation (`COOP: same-origin`, `COEP: require-corp`) and a strict 
 rawboy-desktop.exe [photo or folder] [--open photo] [--browse folder] [--auto photos and folders [--import-as looks|film|plain]]
 ```
 
-As on the Mac. A second start hands its arguments to the running app. Files and everything around the page come from RawBoy
+As on the Mac; the installer registers `--link` for `rawboy-desktop://` links. A second start hands its arguments to the running app. Files and everything around the page come from RawBoy
 Viewer's crates `rawboy-host` and `rawboy-shell`, pinned in `src-tauri/Cargo.toml` to the release `web/viewer-source.sh` pins:
 change both together.
 

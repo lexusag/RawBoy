@@ -35,6 +35,7 @@ export interface CommandActions {
   flip(vertical: boolean): void;
   fullScreen(): void;
   help(): void;
+  checkForUpdates(): void;
 }
 
 const pro = (a: AppControls) => a.stores.pro;
@@ -111,6 +112,7 @@ export function menus(on: CommandActions, version: string): Menu[] {
       label: '&Help',
       items: [
         { id: 'help', label: '&Help and Shortcuts', keys: 'F1', run: on.help },
+        { id: 'updates', label: 'Check for &Updates…', run: on.checkForUpdates },
         'separator',
         { id: 'version', label: version.replaceAll('&', '&&'), run: () => {}, enabled: () => false },
       ],

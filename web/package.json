@@ -18,6 +18,7 @@
     "@mediapipe/tasks-vision": "1.2.3",
     "@rawboy/viewer": "https://github.com/lexusag/RawBoyImageViewer/releases/download/v0.7.1/rawboy-viewer-0.7.1.tgz",
     "@tauri-apps/api": "2.13.0",
+    "@tauri-apps/plugin-updater": "2.14.1",
     "coi-serviceworker": "^0.1.7",
     "fflate": "0.8.3",
     "mediabunny": "^1.66.5",

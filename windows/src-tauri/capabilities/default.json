@@ -4,5 +4,5 @@
   "description": "Least-privilege capability for the RawBoy Desktop main window.",
   "windows": ["main"],
   "platforms": ["windows"],
-  "permissions": ["rawboy-host:default", "rawboy-shell:default"]
+  "permissions": ["rawboy-host:default", "rawboy-shell:default", "updater:default"]
 }
