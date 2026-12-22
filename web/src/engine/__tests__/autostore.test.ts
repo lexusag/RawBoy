@@ -565,7 +565,10 @@ describe('Auto export', () => {
       }
       return new Blob();
     });
-    (store as unknown as { save: () => Promise<string> }).save = vi.fn().mockResolvedValue('a.jpg');
+    (store as unknown as { save: (...args: unknown[]) => Promise<string> }).save = async (...args) => {
+      await (args[4] as (image: unknown) => Promise<unknown>)(null);
+      return 'a.jpg';
+    };
 
     await store.exportAll(mockFolder);
     expect(firstExportStatus).toEqual(['exporting', 'ready']);
@@ -597,6 +600,51 @@ describe('Auto export', () => {
     await store.exportAll(mockFolder, new Set([p1.id]));
     expect(firstExportStatus).toEqual(['exporting', 'exported']);
     expect(store.state.photos.map((p) => p.status)).toEqual(['exported', 'exported']);
+  });
+});
+
+describe('Auto export straight to disk', () => {
+  it('exports several photos at once, each once, and stops when asked', async () => {
+    vi.stubGlobal('window', { setTimeout: () => 0, clearTimeout: () => {} });
+    const { setRawWorker } = await import('../raw/RawWorker');
+    setRawWorker({ ready: Promise.resolve({ dngSdk: true, threads: true }), lanes: 3, call: vi.fn() });
+    const store = new AutoStore();
+    const files = Array.from({ length: 7 }, (_, i) => new File(['a'], `${i}.CR2`));
+    store.add(files);
+    const s = store as unknown as { _state: { photos: object[] }; exportOne: unknown };
+    const ready = s._state.photos.map((p) => ({ ...p, status: 'ready', analysis: { defaults: {}, lens: {}, stats: {} } }));
+    s._state.photos = ready;
+    const written: string[] = [];
+    const folder = {
+      name: 'out', write: vi.fn(), child: vi.fn(),
+      image: (nameFor: (c: number) => string) => nameFor as never,
+    };
+    let running = 0;
+    let most = 0;
+    const seen: number[] = [];
+    s.exportOne = async (_p: unknown, _s: unknown, onProgress: (f: number) => void, nameFor: (c: number) => string) => {
+      most = Math.max(most, ++running);
+      onProgress(0.5);
+      seen.push(store.state.export!.done + store.state.export!.current);
+      await new Promise((r) => setTimeout(r, 5));
+      running--;
+      written.push(nameFor(0));
+      return nameFor(0);
+    };
+    await store.exportAll(folder);
+    expect(most).toBe(3);
+    expect(new Set(written).size).toBe(7);
+    expect(folder.write).not.toHaveBeenCalled();
+    expect(seen).toEqual([...seen].sort((a, b) => a - b));
+    expect(store.state.message).toBe('Saved 7 photos to out');
+
+    s._state.photos = ready;
+    written.length = 0;
+    const running2 = store.exportAll(folder);
+    store.stopExport();
+    await running2;
+    expect(written).toHaveLength(3);
+    expect(store.state.message).toBe('Stopped · Saved 3 photos to out');
   });
 });
 

@@ -13,6 +13,7 @@ import { applyPreset, chosenLensPreset, decodePresets, hasBrush, isLensPreset, l
 import { PresetStore } from '../pro/PresetStore';
 import { exportImage } from '../../engine/export/Exporter';
 import { EXTENSIONS, ExportSettingsStore, type ExportSettings } from '../../engine/export/ExportSettings';
+import { blobImage, type NewImage } from '../../engine/export/ImageFile';
 import { applyNameTemplate, DEFAULT_NAME_TEMPLATE, templateFileName } from '../../engine/export/NameTemplate';
 import { FilmStocks, type FilmData } from '../../engine/film/FilmStocks';
 import type { LutData } from '../../engine/lut/LutData';
@@ -22,7 +23,8 @@ import { renderThumbnail } from '../../engine/gl/ThumbnailRenderer';
 import { LensTransform } from '../../engine/lens/LensTransform';
 import { loadLutCached } from '../../engine/lut/LutRepository';
 import { RawImage } from '../../engine/raw/RawImage';
-import { analysisLanes, analysisWorker } from '../../engine/raw/RawWorker';
+import { analysisLanes, analysisWorker, rawWorker } from '../../engine/raw/RawWorker';
+import { Lock } from '../../engine/util/Lock';
 import type { SkinMask } from '../../engine/retouch/SkinMask';
 import type { PreviewImage } from '../../engine/gl/PreviewImage';
 import { packHealStrokes } from '../../engine/develop/HealSpots';
@@ -35,7 +37,7 @@ import { segmentSkin } from '../../engine/retouch/SkinSegmenter';
 import type { BrushLookup } from '../../engine/gl/ShaderParams';
 import { quickImageOf, thumbnailOf } from '../browser/Previews';
 import { EditHistory } from '../common/EditHistory';
-import { imageUrl, saveExports, savesToPhotos, type OutputFolder } from '../common/files';
+import { exportInto, imageUrl, saveExports, savesToPhotos, type OutputFolder } from '../common/files';
 import type { EditsSidecar } from '../../engine/browse/XmpSidecar';
 import { findCaptureDate } from '../../engine/browse/CaptureDate';
 import { compareNames, fileDate, saveSort, savedSort, sortPhotos, type PhotoSort } from '../../engine/auto/PhotoOrder';
@@ -456,16 +458,6 @@ function savedImportMode(): ImportMode {
 
 /** Files with the same name, size and date are the same photo. */
 const fileKey = (f: File) => `${f.name}|${f.size}|${f.lastModified}`;
-
-/** A simple async mutex: full-resolution decodes run one at a time. */
-class Lock {
-  private tail: Promise<unknown> = Promise.resolve();
-  run<T>(fn: () => Promise<T>): Promise<T> {
-    const result = this.tail.then(fn);
-    this.tail = result.catch(() => undefined);
-    return result;
-  }
-}
 
 /** RawBoy Auto's batch, look and export logic (port of AutoViewModel.kt). */
 export class AutoStore {
@@ -1613,10 +1605,8 @@ export class AutoStore {
     const settings: ExportSettings = { ...this._state.exportSettings, frameNumber, captureDate: p.date };
     let ok = false;
     try {
-      const blob = await this.decodeLock.run(() =>
-        this.session.export(params, a.defaults, settings, (f) => this.update({ export: { ...this._state.export!, current: f } })),
-      );
-      const name = await this.save(p, blob, folder, settings, 1);
+      const name = await this.save(p, folder, settings, 1, (newImage) => this.decodeLock.run(() =>
+        this.session.export(params, a.defaults, settings, (f) => this.update({ export: { ...this._state.export!, current: f } }), newImage)));
       // On iOS the Save to Photos sheet comes up instead.
       if (folder || !savesToPhotos()) this.update({ message: `Saved ${name}` });
       ok = true;
@@ -1647,32 +1637,46 @@ export class AutoStore {
     const zipped: { name: string; blob: Blob }[] = [];
     let attempted = 0;
     let stopped = false;
-    for (let index = 0; index < todo.length; index++) {
-      // Read through a cast: TypeScript keeps the narrowing to null from the guard at the top across the awaits.
-      if ((this._state.export as BatchExport | null)?.stopping) {
-        stopped = true;
-        break;
+    let next = 0;
+    // Files that go straight to disk: several photos decode and encode at once, and take turns on the GPU.
+    const lanes = folder?.image ? Math.min(rawWorker().lanes ?? 1, todo.length) : 1;
+    /** How far each lane's photo is; together with the photos done, the batch's progress. */
+    const progress = new Array<number>(lanes).fill(0);
+    const progressed = (lane: number, f: number) => {
+      progress[lane] = f;
+      this.update({ export: { ...this._state.export!, current: progress.reduce((sum, v) => sum + v, 0) } });
+    };
+    const exportNext = async (lane: number) => {
+      while (next < todo.length) {
+        if (this._state.export?.stopping) {
+          stopped = true;
+          return;
+        }
+        const index = next++;
+        const p = this.photo(todo[index].id);
+        if (!p) continue; // removed meanwhile
+        this.updatePhoto(p.id, (q) => ({ ...q, status: 'exporting' }));
+        attempted++;
+        let ok = false;
+        try {
+          const itemSettings: ExportSettings = { ...settings, frameNumber: index + 1, captureDate: p.date };
+          const run = <T>(newImage: NewImage<T>) => this.exportOne(p, itemSettings, (f) => progressed(lane, f), newImage);
+          const locked = <T>(newImage: NewImage<T>) => (lane === 0 ? this.decodeLock.run(() => run(newImage)) : run(newImage));
+          if (folder) await this.save(p, folder, itemSettings, index + 1, locked);
+          else zipped.push({ name: uniqueName(zipped, exportStem(p, index + 1, template), EXTENSIONS[settings.format]), blob: await locked(blobImage) });
+          ok = true;
+        } catch (e) {
+          failed++;
+          this.updatePhoto(p.id, (q) => ({ ...q, error: e instanceof Error ? e.message : String(e) }));
+        }
+        this.updatePhoto(p.id, (q) => ({ ...q, status: ok ? 'exported' : 'failed' }));
+        const waiting = new Set(this._state.export!.waiting);
+        waiting.delete(p.id);
+        this.update({ export: { ...this._state.export!, done: this._state.export!.done + 1, failed, waiting } });
+        progressed(lane, 0);
       }
-      const p = this.photo(todo[index].id);
-      if (!p) continue; // removed meanwhile
-      this.updatePhoto(p.id, (q) => ({ ...q, status: 'exporting' }));
-      attempted++;
-      let ok = false;
-      try {
-        const itemSettings: ExportSettings = { ...settings, frameNumber: index + 1, captureDate: p.date };
-        const blob = await this.decodeLock.run(() => this.exportOne(p, itemSettings, (f) => this.update({ export: { ...this._state.export!, current: f } })));
-        if (folder) await this.save(p, blob, folder, itemSettings, index + 1);
-        else zipped.push({ name: uniqueName(zipped, exportStem(p, index + 1, template), EXTENSIONS[settings.format]), blob });
-        ok = true;
-      } catch (e) {
-        failed++;
-        this.updatePhoto(p.id, (q) => ({ ...q, error: e instanceof Error ? e.message : String(e) }));
-      }
-      this.updatePhoto(p.id, (q) => ({ ...q, status: ok ? 'exported' : 'failed' }));
-      const waiting = new Set(this._state.export!.waiting);
-      waiting.delete(p.id);
-      this.update({ export: { ...this._state.export!, done: index + 1, failed, current: 0, waiting } });
-    }
+    };
+    await Promise.all(progress.map((_, lane) => exportNext(lane)));
     const saved = attempted - failed;
     // Photos finished before Stop are kept: written to the folder already, or still zipped.
     if (!folder) await saveExports(zipped, 'RawBoy Auto.zip');
@@ -1691,7 +1695,7 @@ export class AutoStore {
     if (e && e.total > 1 && !e.stopping) this.update({ export: { ...e, stopping: true } });
   }
 
-  private async exportOne(p: AutoPhoto, settings: ExportSettings, onProgress: (f: number) => void): Promise<Blob> {
+  private async exportOne<T>(p: AutoPhoto, settings: ExportSettings, onProgress: (f: number) => void, newImage: NewImage<T>): Promise<T> {
     const a = p.analysis!;
     const params = paramsOf(p)!;
     const lut = params.lut ? await loadLutCached(params.lut) : null;
@@ -1722,19 +1726,21 @@ export class AutoStore {
         params, a.defaults, lut, new LensTransform(img.lens, params), a.base, a.bloom, skin, 1, 1, null, textures.brushFor, film,
         textures.bokehSource, textures.flareSource, retouch, null, textures.censorFor, textures.censorSource,
       );
-      return await exportImage(img, shader, settings, onProgress);
+      return await exportImage(img, shader, settings, onProgress, newImage);
     } finally {
       img.close();
     }
   }
 
-  /** Saves [blob] under the name template gives photo number [index] of this export; a name already taken gets -001, -002... */
-  private async save(p: AutoPhoto, blob: Blob, folder: OutputFolder | null, settings: ExportSettings, index: number): Promise<string> {
+  /** Exports with [run] under the name template gives photo number [index] of this export; a name already taken gets -001, -002... */
+  private async save(
+    p: AutoPhoto, folder: OutputFolder | null, settings: ExportSettings, index: number, run: <T>(newImage: NewImage<T>) => Promise<T>,
+  ): Promise<string> {
     const stem = exportStem(p, index, this._state.nameTemplate);
     const ext = EXTENSIONS[settings.format];
-    if (folder) return folder.write((c) => templateFileName(stem, ext, c), blob);
+    if (folder) return exportInto(folder, (c) => templateFileName(stem, ext, c), run);
     const name = templateFileName(stem, ext, 0);
-    await saveExports([{ name, blob }], name);
+    await saveExports([{ name, blob: await run(blobImage) }], name);
     return name;
   }
 }

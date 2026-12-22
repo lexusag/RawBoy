@@ -15,10 +15,12 @@ import { MAX_LEAKS, newLightLeak, type LeakKind, type LightLeak } from '../../en
 import { copiedEdits, copyEdits } from '../common/EditClipboard';
 import { applyPreset, captureLensPreset, capturePreset, decodePresets, encodePresets, putLensPreset, type Preset, type PresetGroup } from '../../engine/develop/Presets';
 import { EXTENSIONS, ExportSettingsStore, baseNameOf, fileName, type ExportSettings } from '../../engine/export/ExportSettings';
+import { blobImage, type NewImage } from '../../engine/export/ImageFile';
 import { FrameColors } from '../../engine/gl/DevelopRenderer';
 import { PhotoSession } from '../../engine/session/PhotoSession';
 import { EditHistory } from '../common/EditHistory';
-import { saveBlob, saveExports, savesToPhotos, type OutputFolder } from '../common/files';
+import { platform } from '../../platform/platform';
+import { exportInto, localFolder, saveBlob, saveExports, savesToPhotos, type OutputFolder } from '../common/files';
 import { LensfunStore } from './LensfunStore';
 import { PresetStore } from './PresetStore';
 
@@ -1010,15 +1012,18 @@ export class ProStore {
     const exported = current.params;
     this.set({ exporting: true, exportProgress: 0, exportSettings: settings });
     try {
-      const blob = await this.session.export(current.params, current.defaults, settings, (f) => this.set({ exportProgress: f }));
+      const run = <T>(newImage: NewImage<T>) =>
+        this.session.export(current.params, current.defaults, settings, (f) => this.set({ exportProgress: f }), newImage);
       const nameFor = (counter: number) => fileName(baseNameOf(current.fileName ?? 'image'), EXTENSIONS[settings.format], counter, { suffix: 'rawboy' });
+      const downloads = folder ? null : await platform().downloads?.();
+      folder ??= downloads ? localFolder(downloads) : null;
       if (folder) {
-        const name = await folder.write(nameFor, blob);
+        const name = await exportInto(folder, nameFor, run);
         this.savedParams = exported;
         return this.set({ exporting: false, message: `Saved ${name} to ${folder.name}` });
       }
       const name = nameFor(0);
-      await saveExports([{ name, blob }], name);
+      await saveExports([{ name, blob: await run(blobImage) }], name);
       this.savedParams = exported;
       // On iOS the Save to Photos sheet comes up instead.
       this.set({ exporting: false, message: savesToPhotos() ? null : `Saved ${name}` });

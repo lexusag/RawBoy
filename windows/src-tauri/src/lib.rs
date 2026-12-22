@@ -1,7 +1,11 @@
 #[cfg(windows)]
+mod exports;
+#[cfg(windows)]
 mod photos;
 #[cfg(feature = "probe")]
 mod probe;
+#[cfg(windows)]
+mod rows;
 
 #[cfg(debug_assertions)]
 use tauri::webview::PageLoadEvent;

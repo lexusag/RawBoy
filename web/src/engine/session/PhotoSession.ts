@@ -12,6 +12,7 @@ import { healKey, packHealStrokes, type HealSpot } from '../develop/HealSpots';
 import { maxLayerRetouch, type MaskLayer } from '../develop/Masks';
 import { exportImage } from '../export/Exporter';
 import type { ExportSettings } from '../export/ExportSettings';
+import type { NewImage } from '../export/ImageFile';
 import { FilmStocks, type FilmData } from '../film/FilmStocks';
 import { scatterBloomTail } from '../gl/BloomTail';
 import { BOKEH_SOURCE_MAX_DIMENSION } from '../gl/BokehTexture';
@@ -1024,7 +1025,7 @@ export class PhotoSession {
   }
 
   /** Develops the full-resolution photo with [p] and encodes it. */
-  async export(p: DevelopParams, defaults: DevelopParams, settings: ExportSettings, onProgress: (f: number) => void): Promise<Blob> {
+  async export<T>(p: DevelopParams, defaults: DevelopParams, settings: ExportSettings, onProgress: (f: number) => void, newImage: NewImage<T>): Promise<T> {
     const img = this.image;
     if (!img) throw new Error('No photo open');
     p = effectiveParams(p, defaults);
@@ -1037,7 +1038,7 @@ export class PhotoSession {
     await this.bokehJob;
     await this.flareJob;
     const retouch = await this.retouchMapFor(p);
-    return exportImage(img, this.shaderParams(p, defaults, lut, null, film, retouch), settings, onProgress);
+    return exportImage(img, this.shaderParams(p, defaults, lut, null, film, retouch), settings, onProgress, newImage);
   }
 
   close() {

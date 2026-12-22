@@ -34,7 +34,7 @@ fn main() {
             &jpeg,
             "JpegApi",
             "jpeg.rs",
-            "rb_jpeg_(begin|write_rows|finish|abort|encode_preview)",
+            "rb_(jpeg_(begin|write_exif|write_rows|finish|abort|encode_preview)|downscaler_(create|max_output_rows|push|finish|destroy))",
         ),
     ];
     for (header, name, file, functions) in sets {

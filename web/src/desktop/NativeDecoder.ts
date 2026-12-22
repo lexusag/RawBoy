@@ -1,7 +1,8 @@
-import { SharedBuffers, type SharedRef } from '@rawboy/viewer/host-tauri';
-import { invoke } from '@tauri-apps/api/core';
+import type { SharedBuffers, SharedRef } from '@rawboy/viewer/host-tauri';
 import type { Decoder } from '../engine/raw/RawWorker';
 import type { InitResult, JxlPixels, OpenResult, PhotoMetadata, Request } from '../worker/protocol';
+import { call, sharedBuffers } from './photos';
+import { rowMemory, type RowMemory } from './RowMemory';
 
 type Known<T> = { [K in keyof T]: T[K] extends number ? number | null : T[K] };
 type Gps = NonNullable<PhotoMetadata['gps']>;
@@ -24,16 +25,6 @@ interface Opened extends Omit<OpenResult, 'handle' | 'baselineExposure' | 'lensI
 const number = (v: number | null) => v ?? NaN;
 const numbers = (v: (number | null)[]) => Float64Array.from(v, number);
 
-/** [body]: bytes sent as they are, with [args] in a header; else [args] go as JSON. */
-async function call<T>(command: string, args: Record<string, unknown> = {}, body?: ArrayBuffer | Uint8Array<ArrayBuffer>): Promise<T> {
-  const name = `plugin:photos|${command}`;
-  try {
-    return await (body ? invoke<T>(name, body, { headers: { args: JSON.stringify(args) } }) : invoke<T>(name, args));
-  } catch (e) {
-    throw new Error((e as { message?: string }).message ?? String(e));
-  }
-}
-
 /** [lists] one after the other, as bytes. */
 function joined(...lists: Float32Array[]): Uint8Array<ArrayBuffer> {
   const all = new Float32Array(lists.reduce((n, l) => n + l.length, 0));
@@ -51,7 +42,7 @@ export const lanesOf = (cores: number, memory: number) => Math.max(1, Math.min(3
 /**
  * The page's decoder in the Windows app: raws, JPEGs and TIFFs by the native engine (windows/src-tauri/src/photos.rs), which
  * reads the file itself and keeps the photo. Pixels come in shared memory, so they are never copied. HEIC and PNG (the
- * browser decodes them), exports, and everything where the engine can't be loaded, go to [wasm], started when first needed.
+ * browser decodes them), exports kept in memory, and everything where the engine can't be loaded, go to [wasm], started when first needed.
  */
 export class NativeDecoder implements Decoder {
   private worker: Decoder | null = null;
@@ -60,7 +51,7 @@ export class NativeDecoder implements Decoder {
   readonly ready: Promise<InitResult>;
   lanes?: number;
 
-  constructor(private readonly startWasm: () => Decoder, private readonly shared = new SharedBuffers()) {
+  constructor(private readonly startWasm: () => Decoder, private readonly shared: SharedBuffers = sharedBuffers(), private readonly memory: RowMemory = rowMemory()) {
     this.engine = call<{ dngSdk: boolean; memory: number }>('engine').then(
       ({ dngSdk, memory }) => {
         this.lanes = lanesOf(navigator.hardwareConcurrency, memory);
@@ -121,9 +112,11 @@ export class NativeDecoder implements Decoder {
     };
   }
 
-  /** The native engine's photos have negative handles; everything else is the worker's. */
+  /** The native engine's photos and downscalers have negative numbers; everything else is the worker's. */
   async call<T>(req: Request, transfer?: Transferable[]): Promise<T> {
     if (req.op === 'decodeJxl' && (await this.engine)?.dngSdk) return (await this.jxl(req.bytes)) as T;
+    if ((await this.engine) && req.op === 'downscalerCreate') return -(await call<number>('downscaler', { from: [req.inW, req.inH], to: [req.outW, req.outH] })) as T;
+    if ('id' in req && req.id < 0) return (await this.downscaler(req, -req.id)) as T;
     if (!('handle' in req) || req.handle >= 0) return this.wasm.call<T>(req, transfer);
     return (await this.native(req, -req.handle)) as T;
   }
@@ -158,6 +151,28 @@ export class NativeDecoder implements Decoder {
         throw new Error(`The native engine has no ${req.op}`);
     }
   }
+
+  private async downscaler(req: Request, id: number): Promise<unknown> {
+    switch (req.op) {
+      case 'downscalerPush': {
+        const { rows, release } = await this.memory.hold(req.rows);
+        try {
+          return await this.rows(await call('downscaler_push', { id, rows }));
+        } finally {
+          release();
+        }
+      }
+      case 'downscalerFinish':
+        return this.rows(await call('downscaler_finish', { id }));
+      case 'release':
+        return call('downscaler_drop', { id });
+      default:
+        throw new Error(`The native engine has no ${req.op}`);
+    }
+  }
+
+  /** Null: no row is finished yet. */
+  private rows = async (ref: SharedRef | null) => (ref ? new Uint16Array(await this.shared.take(ref)) : new Uint16Array());
 
   private async jxl(bytes: ArrayBuffer): Promise<JxlPixels> {
     const { rgba, ...size } = await call<Omit<JxlPixels, 'rgba'> & { rgba: SharedRef }>('decode_jxl', {}, bytes);

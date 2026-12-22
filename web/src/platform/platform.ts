@@ -1,4 +1,5 @@
 import type { CacheKind, FileHost } from '@rawboy/viewer/host';
+import type { NewImage } from '../engine/export/ImageFile';
 import { BrowserPlatform } from './BrowserPlatform';
 
 /** A folder the user chose: its path in [Platform.files], and what to call it. */
@@ -59,6 +60,11 @@ export interface Platform {
   file(path: string): Promise<File>;
   /** Writes a whole file, replacing one of that name. */
   write(path: string, contents: Blob): Promise<void>;
+
+  /** Makes exports that go into [folder] as they are developed, under the first free name from [nameFor] (counter 0, 1, ...). */
+  newImage?: (folder: Folder, nameFor: (counter: number) => string) => NewImage<string>;
+  /** Where files go when no folder is asked for, if the platform doesn't download them. */
+  downloads?(): Promise<Folder | null>;
 
   /** Keeps [folder] for later visits, or forgets the kept one (null). */
   remember(key: RememberedFolder, folder: Folder | null): Promise<void>;

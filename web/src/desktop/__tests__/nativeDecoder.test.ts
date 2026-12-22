@@ -1,9 +1,10 @@
 import { beforeEach, expect, test, vi } from 'vitest';
 import { invoke } from '@tauri-apps/api/core';
-import type { SharedBuffers } from '@rawboy/viewer/host-tauri';
+import type { SharedBuffers, SharedRef } from '@rawboy/viewer/host-tauri';
 import type { Decoder } from '../../engine/raw/RawWorker';
 import { same, sameButLastBit, sameSpots } from '../compareDecoders';
 import { lanesOf, NativeDecoder } from '../NativeDecoder';
+import type { RowMemory } from '../RowMemory';
 
 vi.mock('@tauri-apps/api/core', async (original) => ({ ...(await original<object>()), invoke: vi.fn() }));
 
@@ -19,8 +20,10 @@ const opened = {
 const answers: Record<string, unknown> = {};
 const wasm = { ready: Promise.resolve({ dngSdk: false, threads: true }), call: vi.fn(async () => 'wasm') };
 const shared = { take: vi.fn(async ({ length }: { length: number }) => new ArrayBuffer(length)) };
+const held = { rows: { id: 3, length: 4 }, release: vi.fn() };
+const memory = { hold: vi.fn(async (_: Uint16Array): Promise<{ rows: SharedRef; release(): void }> => held) };
 const startWasm = vi.fn(() => wasm as unknown as Decoder);
-const decoder = () => new NativeDecoder(startWasm, shared as unknown as SharedBuffers);
+const decoder = () => new NativeDecoder(startWasm, shared as unknown as SharedBuffers, memory as unknown as RowMemory);
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -84,6 +87,25 @@ test('healing sends its lists as bytes and answers as the worker does', async ()
   answers.detect_blemishes = [1, 2, 3, 0.5];
   expect(await d.call({ op: 'detectBlemishes', handle: -7, mask: Float32Array.of(1, 0), maskW: 2, maskH: 1, faceDiameter: 300 })).toEqual(Float32Array.of(1, 2, 3, 0.5));
   expect(sent()).toEqual([[1, 0], { photo: 7, maskWidth: 2, maskHeight: 1, faceDiameter: 300 }]);
+});
+
+test('shrinks bands itself, others stay the worker\'s', async () => {
+  const d = decoder();
+  answers.downscaler = 4;
+  const id = await d.call<number>({ op: 'downscalerCreate', inW: 4, inH: 4, outW: 2, outH: 2 });
+  expect(id).toBe(-4);
+  expect(invoke).toHaveBeenLastCalledWith('plugin:photos|downscaler', { from: [4, 4], to: [2, 2] });
+  answers.downscaler_push = null; // nothing is finished yet
+  const band = Uint16Array.of(0, 0, 1, 2).subarray(2);
+  expect(await d.call({ op: 'downscalerPush', id, rows: band, count: 1 })).toEqual(new Uint16Array());
+  expect(memory.hold).toHaveBeenCalledWith(band);
+  expect(invoke).toHaveBeenLastCalledWith('plugin:photos|downscaler_push', { id: 4, rows: held.rows });
+  expect(held.release).toHaveBeenCalledOnce();
+  answers.downscaler_finish = { id: 9, length: 12 };
+  expect(await d.call({ op: 'downscalerFinish', id })).toHaveLength(6);
+  await d.call({ op: 'release', id });
+  expect(invoke).toHaveBeenLastCalledWith('plugin:photos|downscaler_drop', { id: 4 });
+  expect(await d.call({ op: 'jpegWrite', id: 3, rows: band, count: 1 })).toBe('wasm');
 });
 
 test('JPEG XL is its own with the DNG SDK, else the worker\'s', async () => {

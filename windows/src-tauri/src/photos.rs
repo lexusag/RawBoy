@@ -12,8 +12,11 @@ use serde::{Deserialize, Serialize};
 use tauri::ipc::{InvokeBody, Request};
 use tauri::plugin::{Builder, TauriPlugin};
 use tauri::webview::PageLoadEvent;
-use tauri::{command, generate_handler, Manager, State, Webview, Wry};
+use tauri::{command, generate_handler, Manager, RunEvent, State, Webview, Wry};
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+
+use crate::exports::{self, Exports};
+use crate::rows::{self, RowMemory};
 
 pub fn init() -> TauriPlugin<Wry> {
     Builder::new("photos")
@@ -26,16 +29,39 @@ pub fn init() -> TauriPlugin<Wry> {
             noise_level,
             detect_blemishes,
             sync_heal,
-            decode_jxl
+            decode_jxl,
+            exports::begin_jpeg,
+            exports::begin_tiff,
+            exports::write_rows,
+            exports::finish_image,
+            exports::keep_file,
+            exports::drop_file,
+            exports::downscaler,
+            exports::downscaler_push,
+            exports::downscaler_finish,
+            exports::downscaler_drop,
+            rows::row_memory,
+            rows::drop_row_memory,
+            exports::inspect_raw,
+            exports::pack_raw,
         ])
         .setup(|app, _| {
             app.manage(Photos::default());
+            app.manage(Exports::default());
+            app.manage(RowMemory::default());
             Ok(())
+        })
+        .on_event(|app, event| {
+            if let RunEvent::Exit = event {
+                app.state::<Exports>().remove_unfinished();
+            }
         })
         .on_page_load(|webview, page| {
             // A page that is gone can't close its photos itself.
             if page.event() == PageLoadEvent::Started {
                 webview.state::<Photos>().open.lock().unwrap().clear();
+                webview.state::<Exports>().clear();
+                webview.state::<RowMemory>().clear();
             }
         })
         .build()
@@ -60,11 +86,11 @@ impl Photos {
     }
 }
 
-fn failed(error: impl std::fmt::Display) -> HostError {
+pub fn failed(error: impl std::fmt::Display) -> HostError {
     HostError::new(ErrorCode::Io, error.to_string())
 }
 
-async fn blocking<T: Send + 'static>(
+pub async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T> + Send + 'static,
 ) -> Result<T> {
     tauri::async_runtime::spawn_blocking(work)
@@ -73,7 +99,7 @@ async fn blocking<T: Send + 'static>(
 }
 
 /// The engine, from the DLLs beside the app.
-fn loaded() -> Result<Engine> {
+pub fn loaded() -> Result<Engine> {
     static ENGINE: OnceLock<std::result::Result<Engine, String>> = OnceLock::new();
     let engine = ENGINE.get_or_init(|| {
         let app = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -387,8 +413,21 @@ async fn noise_level(photos: State<'_, Photos>, photo: u32) -> Result<[f64; 2]> 
     .await
 }
 
-/// A request whose body is 32-bit floats, one list after the other, and whose "args" header has the rest: lists this long are
-/// slow as JSON.
+/// A request with bytes for a body, too long for JSON, and the rest in an "args" header.
+pub fn body<'a, T: DeserializeOwned>(request: &'a Request<'_>) -> Result<(T, &'a [u8])> {
+    let invalid = |m: &str| HostError::new(ErrorCode::Invalid, m);
+    let InvokeBody::Raw(bytes) = request.body() else {
+        return Err(invalid("the body has to come as bytes"));
+    };
+    let args = request
+        .headers()
+        .get("args")
+        .and_then(|v| serde_json::from_slice(v.as_bytes()).ok())
+        .ok_or_else(|| invalid("no args"))?;
+    Ok((args, bytes))
+}
+
+/// The same with 32-bit floats, one list after the other.
 struct Floats<T> {
     args: T,
     values: Vec<f32>,
@@ -396,17 +435,9 @@ struct Floats<T> {
 
 impl<T: DeserializeOwned> Floats<T> {
     fn of(request: &Request<'_>) -> Result<Self> {
-        let invalid = |m: &str| HostError::new(ErrorCode::Invalid, m);
-        let InvokeBody::Raw(bytes) = request.body() else {
-            return Err(invalid("the lists have to come as bytes"));
-        };
-        let args = request
-            .headers()
-            .get("args")
-            .and_then(|v| serde_json::from_slice(v.as_bytes()).ok())
-            .ok_or_else(|| invalid("no args"))?;
+        let (args, bytes) = body(request)?;
         let (values, []) = bytes.as_chunks::<4>() else {
-            return Err(invalid("not a list of floats"));
+            return Err(HostError::new(ErrorCode::Invalid, "not a list of floats"));
         };
         let values = values.iter().map(|b| f32::from_le_bytes(*b)).collect();
         Ok(Self { args, values })

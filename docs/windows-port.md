@@ -745,6 +745,17 @@ port: only to build, bind and wire in.
   `rb_pack_to_file` per file on its own big-stack thread, files in parallel as on the Mac.
 - **Done when**: exports byte-identical to the WASM path's for the same pixels (jpegli is deterministic); a 300-photo
   Export all timed against the Mac.
+- **As built**: the page copies each developed band into memory it shares with the host (`RowMemory.ts`, `rows.rs`; up to 256 MB, used again for
+  the next bands) and doesn't wait for it, so the GPU works on while the host encodes. As bodies of commands, 24 MP took 1.5 s to get there. The host
+  (`windows/src-tauri/src/exports.rs`) writes a `.rawboy-….tmp` file in the target folder and `keep_file` gives it the first free name, so
+  nothing is overwritten and nothing half written is left. TIFF strips are compressed in Rust on every core (`TiffWriter.ts`'s bytes), the page
+  adds the header. Area downscaling is native too. Export all runs as many photos at once as Auto analyses (`Decoder.lanes`, up to 3), taking
+  turns on the GPU. Pro's exports without a folder go to Downloads. The Packer's engine (`NativePacker.ts`) waits for its tab (W5.1).
+  `rawboyCompareExports` and `rawboyComparePacked` compare the files in CI: the same bytes for TIFFs, smaller pictures and lossless JPEG packs.
+  jpegli and libjxl round otherwise than in WebAssembly (they use what instructions the processor has), so JPEGs and JPEG XL packs have other
+  bytes: there the pictures are compared, lossless ones have to be equal and lossy ones stay within `APART` in `smoke.mjs`.
+  A developed 24 MP photo on GitHub's 4-core runner, native against WebAssembly: JPEG 0.6 / 0.8 s, 16-bit TIFF 1.5 / 3.3 s, 8-bit TIFF
+  0.7 / 1.2 s; packed as lossless JPEG 0.9 / 2.7 s, small 3.6 / 5.6 s, micro 2.9 / 4.6 s, lossless JPEG XL 13.8 / 16.1 s.
 
 #### WN.6 Native AI on DirectML (M)
 - **Do**: ONNX Runtime (MIT) with the DirectML execution provider in the host for AI denoise, depth and the face parser

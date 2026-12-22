@@ -8,6 +8,8 @@ const folderKey = (key: RememberedFolder) => `rawboy.desktop.${key}`;
 /** The Windows app: files by their paths, with no permission to ask for. */
 export class DesktopPlatform implements Platform {
   readonly canPickFolders = true;
+  /** Set once the native engine is there. */
+  newImage?: Platform['newImage'];
 
   constructor(readonly files: FileHost, private readonly shell: ShellHost) {}
 
@@ -40,6 +42,11 @@ export class DesktopPlatform implements Platform {
 
   async write(path: string, contents: Blob): Promise<void> {
     await this.files.writeFileAtomic(path, new Uint8Array(await contents.arrayBuffer()));
+  }
+
+  async downloads(): Promise<Folder | null> {
+    const place = (await this.files.places()).find((p) => p.kind === 'downloads');
+    return place ? { path: place.path, name: place.name } : null;
   }
 
   async remember(key: RememberedFolder, folder: Folder | null): Promise<void> {

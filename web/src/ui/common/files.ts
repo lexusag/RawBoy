@@ -1,4 +1,5 @@
 import { zipSync } from 'fflate';
+import { blobImage, type NewImage } from '../../engine/export/ImageFile';
 import { exists, platform, type Folder } from '../../platform/platform';
 
 /** Raw extensions the decoders handle (LibRaw's common ones plus DNG); anything else is still tried when picked. */
@@ -224,6 +225,8 @@ export interface OutputFolder {
   name: string;
   /** Writes [blob] under the first free name from [nameFor] (counter 0, 1, ...); returns the name used. */
   write(nameFor: (counter: number) => string, blob: Blob): Promise<string>;
+  /** Makes exports that go straight to disk under such a name, several at once too; only where the platform can. */
+  image?(nameFor: (counter: number) => string): NewImage<string>;
   /** The folder named [name] inside this one, made if missing (one level; [name] is already clean). */
   child(name: string): Promise<OutputFolder>;
 }
@@ -232,9 +235,15 @@ export interface OutputFolder {
 export const intoSubfolder = (folder: OutputFolder, name: string): Promise<OutputFolder> =>
   name ? folder.child(name) : Promise.resolve(folder);
 
+/** Exports with [run] into [folder], under the first free name from [nameFor]; returns the name used. */
+export const exportInto = async (
+  folder: OutputFolder, nameFor: (counter: number) => string, run: <T>(newImage: NewImage<T>) => Promise<T>,
+): Promise<string> => (folder.image ? run(folder.image(nameFor)) : folder.write(nameFor, await run(blobImage)));
+
 /** A folder picked on this device as an OutputFolder. */
 export const localFolder = (folder: Folder): OutputFolder => ({
   name: folder.name,
+  ...(platform().newImage && { image: (nameFor) => platform().newImage!(folder, nameFor) }),
   write: (nameFor, blob) => writeUnique(folder, nameFor, blob),
   child: async (name) => {
     const { files } = platform();
