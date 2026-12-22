@@ -2,7 +2,7 @@ import { SharedBuffers } from '@rawboy/viewer/host-tauri';
 import { invoke } from '@tauri-apps/api/core';
 
 /**
- * Calls a command of windows/src-tauri/src/photos.rs or exports.rs. [body]: bytes sent as they are, with [args] in a header; else
+ * Calls a command of windows/src-tauri/src/photos.rs, exports.rs or ai.rs. [body]: bytes sent as they are, with [args] in a header; else
  * [args] go as JSON.
  */
 export async function call<T>(command: string, args: Record<string, unknown> = {}, body?: ArrayBuffer | Uint8Array<ArrayBuffer>): Promise<T> {

@@ -2,13 +2,13 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { effectiveColorDenoise, type DevelopParams } from '../../engine/develop/DevelopParams';
 import { waveletDenoiseHalfRgb } from '../../engine/gl/WaveletDenoise';
 import type { DetailTile } from '../../engine/gl/Zoom';
-import { aiDenoiseFast, blendHalfRgb, runAiDenoise } from '../../engine/retouch/AiDenoiser';
+import { aiDenoiseFast, blendHalfRgb, runAiDenoise, type AiProvider } from '../../engine/retouch/AiDenoiser';
 import type { SessionState } from '../../engine/session/PhotoSession';
 
 export type AiDenoiseStatus =
   | { kind: 'idle' }
-  | { kind: 'running'; done: number; total: number; provider: 'webgpu' | 'wasm' | 'loading' }
-  | { kind: 'ready'; elapsedMs: number; provider: 'webgpu' | 'wasm'; tiles: number }
+  | { kind: 'running'; done: number; total: number; provider: AiProvider | 'loading' }
+  | { kind: 'ready'; elapsedMs: number; provider: AiProvider; tiles: number }
   | { kind: 'error'; message: string };
 
 export interface AiDenoiseState {
@@ -89,7 +89,7 @@ export function useAiDenoisePreview(session: SessionState, params: DevelopParams
   return { status, displaySession, fitViewOnly: enabled && !detail };
 }
 
-/** Whether to offer the AI denoise slider: browsers with WebGPU (the WASM fallback takes minutes per photo). */
+/** Whether to offer the AI denoise slider: with a graphics card to run it (WASM takes minutes per photo). */
 export function useAiDenoiseOffered(): boolean {
   const [fast, setFast] = useState(false);
   useEffect(() => {

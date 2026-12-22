@@ -2,7 +2,8 @@
 //
 //   node windows/tools/smoke.mjs windows/src-tauri/target/debug/rawboy-desktop.exe
 //
-// Opens a photo from the command line, compares the native engine with WebAssembly on the photos in SMOKE_PHOTOS (a folder),
+// Opens a photo from the command line, compares the native engine with WebAssembly on the photos in SMOKE_PHOTOS (a folder), and
+// the neural networks in the app with those in the page,
 // hands a folder to the running app by starting it again, closes the window. The engine's DLLs have to be beside the app. Prints
 // how long each step took; ends with 1 when one fails. Changes only a temporary folder (and the app's own window state).
 // Needs a debug build: only those open the port.
@@ -19,6 +20,8 @@ const PATIENCE_MS = 60_000;
  * bytes, but their pictures may only be this far apart on average (white = 1). All others have to be the same.
  */
 const APART = { JPEG: 0.0005, losslessJxl: 0, small: 0.002, micro: 0.002 };
+/** The same for the networks, whose arithmetic is each processor's own. */
+const NETWORKS_APART = { 'AI denoise': 0.001, Depth: 0.02 };
 const exe = resolve(process.argv[2]);
 const photos = mkdtempSync(join(tmpdir(), 'rawboy-smoke-'));
 for (const name of ['Київ 1.png', 'b.png']) copyFileSync(resolve(import.meta.dirname, '../../web/public/icon-192.png'), join(photos, name));
@@ -142,6 +145,12 @@ try {
     const left = readdirSync(out).filter((name) => name.endsWith('.tmp'));
     if (left.length > 0) throw new Error(`Left behind: ${left.join(', ')}`);
     rmSync(out, { recursive: true });
+    for (const { network, average, most, native, web, by } of await page.evaluate(`rawboyCompareAi(${JSON.stringify(raw)})`)) {
+      const how = `${average.toFixed(6)} apart on average, ${most.toFixed(4)} at most`;
+      // Not `>`, as above.
+      if (!(average != null && average <= NETWORKS_APART[network])) throw new Error(`${network}: the app and the page are ${how}`);
+      console.log(`ok   ${network} is alike, ${how} (native ${native} ms, page ${web} ms${by ? `; ${by.join(', ')}` : ''})`);
+    }
     const native = await drawn(raw, 'the native engine');
     await reload(`localStorage.setItem('rawboy.desktop.nativeEngine', 'off')`);
     if (await drawn(raw, 'WebAssembly') !== native) throw new Error('The two pictures differ');

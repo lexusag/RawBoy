@@ -503,6 +503,9 @@ Gradle modules: `:engine` (Android library, namespace `app.rawboy.engine`; Kotli
   tiles over in shared memory; `web/src/desktop/NativeDecoder.ts` answers the worker protocol with it (negative handles). WASM, started when first
   needed, does HEIC and PNG, and everything without the DLLs beside the exe or with
   `localStorage['rawboy.desktop.nativeEngine'] = 'off'`. Auto's lanes all share it (`Decoder.lanes`).
+  Neural networks (WN.6): crate `windows/crates/rawboy-ai` (ONNX Runtime + DirectML, else the processor; `denoise.rs` is a port of `denoiseTiled` in `AiDenoiser.ts`: keep in
+  step) → `src/ai.rs` → `web/src/desktop/NativeAi.ts`, which the engine knows as `AiHost`. DLLs: `windows/native/fetch_ai_runtime.py` (versions pinned; the crate `ort` is only
+  the interface). Never link DirectML.dll: Windows would load its own old one first. CI has no graphics card: tests use WARP (feature `warp`), smoke the processor.
   Exports: `exportImage` writes through an `ImageWriter` (`engine/export/ImageFile.ts`): `blobImage` (website) or, where `Platform.newImage` is set, `desktop/NativeImages.ts` →
   `src/exports.rs` (same `photos` plugin): rows as raw IPC bodies, a `.rawboy-….tmp` file in the folder, `keep_file` gives it the first free name. `TiffWriter.ts` and the crate's
   `tiff.rs` have to write the same bytes (one picture and hash in both tests). `Exporter` develops one photo at a time (`developing`), Auto's Export all runs `lanes` photos.

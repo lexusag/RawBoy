@@ -2,6 +2,7 @@
 //! the WebAssembly worker. The decoded photo stays here; the page gets copies of what it draws, in shared memory.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
@@ -15,6 +16,7 @@ use tauri::webview::PageLoadEvent;
 use tauri::{command, generate_handler, Manager, RunEvent, State, Webview, Wry};
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 
+use crate::ai::{self, Ai};
 use crate::exports::{self, Exports};
 use crate::rows::{self, RowMemory};
 
@@ -44,11 +46,16 @@ pub fn init() -> TauriPlugin<Wry> {
             rows::drop_row_memory,
             exports::inspect_raw,
             exports::pack_raw,
+            ai::ai,
+            ai::ai_denoise,
+            ai::ai_cancel,
+            ai::ai_depth,
         ])
         .setup(|app, _| {
             app.manage(Photos::default());
             app.manage(Exports::default());
             app.manage(RowMemory::default());
+            app.manage(Ai::default());
             Ok(())
         })
         .on_event(|app, event| {
@@ -62,6 +69,7 @@ pub fn init() -> TauriPlugin<Wry> {
                 webview.state::<Photos>().open.lock().unwrap().clear();
                 webview.state::<Exports>().clear();
                 webview.state::<RowMemory>().clear();
+                webview.state::<Ai>().clear();
             }
         })
         .build()
@@ -98,13 +106,21 @@ pub async fn blocking<T: Send + 'static>(
         .unwrap_or_else(|e| Err(failed(e)))
 }
 
+/// Where the app is, with its DLLs beside it.
+pub fn app_folder() -> Result<PathBuf> {
+    let app = std::env::current_exe().map_err(failed)?;
+    let folder = app
+        .parent()
+        .ok_or_else(|| failed("the app has no folder"))?;
+    Ok(folder.into())
+}
+
 /// The engine, from the DLLs beside the app.
 pub fn loaded() -> Result<Engine> {
     static ENGINE: OnceLock<std::result::Result<Engine, String>> = OnceLock::new();
     let engine = ENGINE.get_or_init(|| {
-        let app = std::env::current_exe().map_err(|e| e.to_string())?;
-        let folder = app.parent().ok_or("the app has no folder")?;
-        Engine::load(folder).map_err(|e| e.to_string())
+        let folder = app_folder().map_err(|e| e.to_string())?;
+        Engine::load(&folder).map_err(|e| e.to_string())
     });
     engine.clone().map_err(failed)
 }

@@ -1,7 +1,7 @@
 use tauri_build::{Attributes, DefaultPermissionRule, InlinedPlugin};
 
 fn main() {
-    // `src/photos.rs` and `src/exports.rs`; the window's capability names it like any other plugin.
+    // `src/photos.rs` and what it takes in; the window's capability names it like any other plugin.
     let photos = InlinedPlugin::new()
         .commands(&[
             "engine",
@@ -27,6 +27,10 @@ fn main() {
             "drop_row_memory",
             "inspect_raw",
             "pack_raw",
+            "ai",
+            "ai_denoise",
+            "ai_cancel",
+            "ai_depth",
         ])
         .default_permission(DefaultPermissionRule::AllowAllCommands);
     tauri_build::try_build(Attributes::new().plugin("photos", photos)).expect("tauri-build");
