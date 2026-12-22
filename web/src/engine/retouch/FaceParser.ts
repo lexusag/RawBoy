@@ -1,3 +1,4 @@
+import { assetExists, onnxThreads } from '../util/windowsApp';
 import type { SkinMask } from './SkinMask';
 
 /**
@@ -67,14 +68,13 @@ function getSession(assetUrl: (path: string) => string): Promise<import('onnxrun
       const url = assetUrl(MODEL);
       // Probe cheaply first so an absent optional model does not spam ONNX Runtime error logs.
       if (typeof fetch !== 'undefined') {
-        const head = await fetch(url, { method: 'HEAD' });
-        if (!head.ok) {
+        if (!(await assetExists(url))) {
           unavailable = true;
           return null;
         }
       }
       const o = await (ort ??= import('onnxruntime-web/wasm'));
-      o.env.wasm.numThreads = Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1));
+      o.env.wasm.numThreads = onnxThreads();
       return await o.InferenceSession.create(url, {
         executionProviders: ['wasm'],
         graphOptimizationLevel: 'all',

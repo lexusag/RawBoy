@@ -1,5 +1,6 @@
 import type { PreviewImage } from '../gl/PreviewImage';
 import type { DepthMapData } from '../../worker/protocol';
+import { onnxThreads } from '../util/windowsApp';
 import { toDisplayImage } from './DisplayImage';
 
 /**
@@ -31,7 +32,7 @@ const assetUrl = (path: string) => new URL(path, assetBase).href;
 function getSession() {
   return (session ??= (ort ??= import('onnxruntime-web/wasm')).then((o) => {
     // The runtime's own WASM is bundled by Vite (same origin, as cross-origin isolation needs).
-    o.env.wasm.numThreads = Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1));
+    o.env.wasm.numThreads = onnxThreads();
     return o.InferenceSession.create(assetUrl(MODEL), { executionProviders: ['wasm'], graphOptimizationLevel: 'all' });
   }));
 }

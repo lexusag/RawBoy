@@ -1,5 +1,4 @@
-/** The Windows app serves its pages from this host (Tauri); a website never has it. */
-const inWindowsApp = () => self.location.hostname === 'tauri.localhost';
+import { inWindowsApp } from '../engine/util/windowsApp';
 
 /** How long the Windows app's engine may take to start; its files are on the disk, so nothing is downloaded. */
 const START_MS = 20_000;
@@ -12,18 +11,23 @@ const START_MS = 20_000;
  * So there the threads start from a copy of the script already in memory, and a start that takes too long is an error.
  */
 export async function loadEngine(url: string) {
-  const { default: create } = await import(/* @vite-ignore */ url);
-  if (!inWindowsApp()) return create();
-  const script = await (await fetch(url)).blob();
+  if (!inWindowsApp()) return (await import(/* @vite-ignore */ url)).default();
+  let step = 'loading its script';
+  const start = async () => {
+    const { default: create } = await import(/* @vite-ignore */ url);
+    const script = await (await fetch(url)).blob();
+    step = 'starting its threads';
+    return create({ mainScriptUrlOrBlob: new Blob([script], { type: 'text/javascript' }) });
+  };
   const errors: string[] = [];
   const onError = (e: ErrorEvent) => void errors.push(e.message);
   self.addEventListener('error', onError);
   let timer = 0;
   const tooLong = new Promise<never>((_, reject) => {
-    timer = self.setTimeout(() => reject(new Error(`The raw decoder didn’t start (${errors.join('; ') || 'its threads gave no answer'})`)), START_MS);
+    timer = self.setTimeout(() => reject(new Error(`The raw decoder didn’t start: it stopped at ${step}${errors.length ? ` (${errors.join('; ')})` : ''}`)), START_MS);
   });
   try {
-    return await Promise.race([create({ mainScriptUrlOrBlob: new Blob([script], { type: 'text/javascript' }) }), tooLong]);
+    return await Promise.race([start(), tooLong]);
   } finally {
     clearTimeout(timer);
     self.removeEventListener('error', onError);
