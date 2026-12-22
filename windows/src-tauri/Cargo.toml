@@ -3,7 +3,7 @@ name = "rawboy-desktop"
 version = "0.1.0"
 description = "RawBoy Desktop for Windows"
 edition = "2021"
-rust-version = "1.90"
+rust-version = "1.92"
 
 [lib]
 name = "rawboy_desktop_lib"
@@ -25,6 +25,7 @@ tauri-plugin-updater = { version = "2.14.1", default-features = false, features 
 rawboy-host = { git = "https://github.com/lexusag/RawBoyImageViewer", tag = "v0.7.2", features = ["tauri"] }
 rawboy-shell = { git = "https://github.com/lexusag/RawBoyImageViewer", tag = "v0.7.2" }
 rawboy-native = { path = "../crates/rawboy-native" }
+rawboy-ai = { path = "../crates/rawboy-ai" }
 webview2-com = "0.39"
 windows = { version = "0.62", features = ["Win32_System_SystemInformation"] }
 
@@ -33,6 +34,9 @@ windows = { version = "0.62", features = ["Win32_System_SystemInformation"] }
 opt-level = 1
 
 [profile.dev.package.rawboy-native]
+opt-level = 3
+
+[profile.dev.package.rawboy-ai]
 opt-level = 3
 
 [features]

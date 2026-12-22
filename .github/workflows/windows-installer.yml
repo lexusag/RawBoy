@@ -86,12 +86,10 @@ jobs:
           SIGNED: ${{ secrets.WINDOWS_UPDATE_KEY != '' }}
           PUBLIC_KEY: ${{ vars.WINDOWS_UPDATE_PUBLIC_KEY }}
         run: |
-          jq -n --arg version "$VERSION" --arg key "$PUBLIC_KEY" --argjson signed "$SIGNED" '
-            # The native engine beside the app, where it looks for it.
-            { bundle: { resources: {
-                "engine/rawboy_native.dll": "rawboy_native.dll",
-                "engine/rawboy_jpeg.dll": "rawboy_jpeg.dll"
-              } } }
+          # The native engine and the networks' runtime beside the app, where it looks for them.
+          (cd windows/src-tauri && ls engine/*.dll) | jq -Rn '[inputs | { key: ., value: sub(".*/"; "") }] | from_entries' > "$RUNNER_TEMP/dlls.json"
+          jq -n --arg version "$VERSION" --arg key "$PUBLIC_KEY" --argjson signed "$SIGNED" --slurpfile dlls "$RUNNER_TEMP/dlls.json" '
+            { bundle: { resources: $dlls[0] } }
             * (if $version == "" then {} else { version: $version } end)
             * (if $signed and $key != "" then {
                 bundle: { createUpdaterArtifacts: true },

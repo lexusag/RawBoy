@@ -1,0 +1,26 @@
+[package]
+name = "rawboy-ai"
+version = "0.1.0"
+description = "RawBoy's neural networks in Rust: ONNX Runtime with DirectML, and AI denoise's tiles"
+edition = "2021"
+rust-version = "1.92"
+license-file = "../../../LICENSE.md"
+publish = false
+
+[dependencies]
+half = "2.7"
+# Only the interface: the libraries are the ones beside the app (windows/native/fetch_ai_runtime.py has the same version).
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "directml", "api-24"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", optional = true, features = [
+    "Win32_AI_MachineLearning_DirectML",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D12",
+    "Win32_Graphics_Dxgi",
+    "Win32_System_LibraryLoader",
+] }
+
+[features]
+# For tests on Windows: DirectML on the graphics card that Windows imitates in software.
+warp = ["dep:windows"]

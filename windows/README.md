@@ -64,7 +64,7 @@ cd windows/src-tauri
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
-# On Windows, with the app built and the engine's two DLLs beside it: opens a photo, starts it again with a folder, closes it.
+# On Windows, with the app built and the engine's DLLs beside it: opens a photo, starts it again with a folder, closes it.
 # SMOKE_PHOTOS=<folder of raws, JPEGs, TIFFs or JPEG XLs>: compares the native engine with WebAssembly on them.
 node ../tools/smoke.mjs target/debug/rawboy-desktop.exe
 ```
@@ -164,4 +164,16 @@ It never overwrites a file; to replace one, write beside it and rename. The app 
 cd windows/crates/rawboy-native
 cargo test                                                                    # without the DLLs
 RAWBOY_NATIVE_DIR=../../native/build/x64 cargo test -- --include-ignored      # against the built DLLs
+```
+
+### Neural networks (WN.6)
+
+`windows/crates/rawboy-ai` runs AI denoise and the depth estimate in ONNX Runtime: on the graphics card with DirectML, else on the
+processor. The app looks for its DLLs beside itself, as for the engine's; without them the page runs the networks.
+
+```sh
+python windows/native/fetch_ai_runtime.py x64 windows/native/build/x64        # ONNX Runtime, DirectML, Visual C++ libraries
+cd windows/crates/rawboy-ai
+cargo test                                                                    # without them
+RAWBOY_AI_DIR=../../native/build/x64 cargo test --release --features warp -- --include-ignored --nocapture
 ```

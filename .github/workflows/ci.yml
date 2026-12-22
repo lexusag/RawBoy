@@ -690,8 +690,7 @@ jobs:
           name: rawboy-desktop-windows-x64-${{ github.sha }}
           path: |
             windows/src-tauri/target/debug/rawboy-desktop.exe
-            windows/src-tauri/target/debug/rawboy_native.dll
-            windows/src-tauri/target/debug/rawboy_jpeg.dll
+            windows/src-tauri/target/debug/*.dll
           if-no-files-found: error
           retention-days: 14
 

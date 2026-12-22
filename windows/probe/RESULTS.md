@@ -63,7 +63,7 @@ Note: the CI-built `rawboy-probe.exe` does not include `web/public/wasm/` (the W
     - WebGPU, on the page (`onnxruntime-web/webgpu`, `proxy = false`): create 1007 ms, run 322 ms, total 1.71 s.
     - **WebGPU, 1 thread, in a worker** (`onnxruntime-web/jspi`, `numThreads = 1`): create **579 ms**, run **198 ms**, total **1.14 s** (fastest row measured, off the main thread).
   - **Conclusion for Phase 3:** keep `AiDenoiser` in its worker and set `ort.env.wasm.numThreads = 1` there under Tauri
-    so WebGPU runs off the main thread without nested pthread workers, until WN.6 replaces it with native DirectML.
+    so WebGPU runs off the main thread without nested pthread workers, until WN.6 replaces it with native DirectML (done: `windows/crates/rawboy-ai`).
 - **CSP & app console check (from W0.1 review):**
   - Note: the probe page's `securitypolicyviolation` listener observes the main document only; violations raised inside
     workers do not bubble to `document` and are reported via worker errors / DevTools console.

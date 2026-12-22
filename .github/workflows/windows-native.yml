@@ -1,7 +1,7 @@
 # RawBoy Desktop's native engine for Windows (windows/native: rawboy_native.dll and rawboy_jpeg.dll), x64 (SSE4.2) and ARM64, with
-# clang-cl and the Adobe DNG SDK, as the artifacts rawboy-native-windows-<arch>-<sha> of the run that calls this (ci.yml,
+# clang-cl and the Adobe DNG SDK, and the DLLs its neural networks run on (fetch_ai_runtime.py), as the artifacts rawboy-native-windows-<arch>-<sha> of the run that calls this (ci.yml,
 # release.yml). The x64 one is tested: only rb_* exported, decodes bit-identical to the WebAssembly build's
-# (windows/native/harness), and the Rust binding (windows/crates/rawboy-native). Kept by its sources' hash; the tests always run.
+# (windows/native/harness), and the Rust crates on top (windows/crates). Kept by its sources' hash; the tests always run.
 name: Windows native engine
 
 on:
@@ -75,6 +75,10 @@ jobs:
           cmake --build %BUILD% -- -k 0 || exit /b 1
           python windows/native/check_exports.py %BUILD%/rawboy_native.dll %BUILD%/rawboy_jpeg.dll || exit /b 1
 
+      - name: Add ONNX Runtime with DirectML
+        if: steps.built.outputs.cache-hit != 'true'
+        run: python windows/native/fetch_ai_runtime.py ${{ matrix.arch }} $env:BUILD
+
       - name: Decode the fixtures, with the hashes of the other platforms
         if: matrix.arch == 'x64'
         run: python windows/native/harness/check_hashes.py "$env:BUILD/rawboy_harness.exe"
@@ -85,7 +89,7 @@ jobs:
           path: |
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
-            windows/crates/rawboy-native/target/
+            windows/crates/*/target/
           key: windows-crates-${{ runner.os }}-${{ hashFiles('windows/crates/*/Cargo.lock') }}
           restore-keys: |
             windows-crates-${{ runner.os }}-
@@ -102,6 +106,18 @@ jobs:
           cargo fmt --check
           cargo clippy --locked --all-targets -- -D warnings
           cargo test --locked -- --include-ignored
+
+      # DirectML runs on the graphics card that Windows imitates: the runner has no other.
+      - name: Neural networks (rawboy-ai) formatting, clippy and tests
+        if: matrix.arch == 'x64'
+        working-directory: windows/crates/rawboy-ai
+        shell: bash
+        env:
+          RAWBOY_AI_DIR: ${{ github.workspace }}\windows\native\build\x64
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets --all-features -- -D warnings
+          cargo test --locked --release --features warp -- --include-ignored --nocapture --test-threads 1
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:

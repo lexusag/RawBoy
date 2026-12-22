@@ -1,9 +1,11 @@
 import { floatToHalf, halfToFloat } from '../util/half';
 import { onnxThreads } from '../util/windowsApp';
+import { aiHost, hasAiHost, type AiDenoiseRun } from './AiHost';
 
 /**
  * AI denoise for RawBoy Web: the RawNIND Linear Rec.2020 U-Net (CC-BY-4.0 weights, FP16-stored weights with FP32
- * compute, 15 MB) run by ONNX Runtime Web (WebGPU preferred, WASM fallback) in `worker/denoise.worker.ts`.
+ * compute, 15 MB) run by ONNX Runtime Web (WebGPU preferred, WASM fallback) in `worker/denoise.worker.ts`. The Windows app
+ * runs it itself (`AiHost`), with a port of [denoiseTiled]: windows/crates/rawboy-ai/src/denoise.rs, keep it in step.
  *
  * It runs on a region's pixels after RawBoy's wavelet (Luma/Colour) denoise (alone, on the raw decode, it looked bad):
  * the 100% view's detail tile or an export tile, each fetched with the wavelet's and `AI_DENOISE_MARGIN` more source
@@ -33,16 +35,19 @@ export const AI_DENOISE_MARGIN = 96;
 export const AI_DENOISE_OUT_SCALE: readonly [number, number, number] = [-3.15272e9, -3.16258e9, -3.18667e9];
 export const AI_DENOISE_OUT_BIAS: readonly [number, number, number] = [-2.93917e5, -2.67516e5, -1.36206e5];
 
+/** What ran the network: the page's WebGPU or WASM, the Windows app's graphics card or processor. */
+export type AiProvider = 'webgpu' | 'wasm' | 'directml' | 'cpu';
+
 export interface AiDenoiseProgress {
   done: number;
   total: number;
-  provider: 'webgpu' | 'wasm' | 'loading';
+  provider: AiProvider | 'loading';
 }
 
 export interface AiDenoiseResult {
   pixels: Uint16Array;
   elapsedMs: number;
-  provider: 'webgpu' | 'wasm';
+  provider: AiProvider;
   tiles: number;
 }
 
@@ -294,10 +299,12 @@ export function aiDenoiseSupported(): boolean {
   return typeof (WebAssembly as unknown as { Suspending?: unknown }).Suspending === 'function';
 }
 
-/** Whether this browser can run AI denoise at a usable speed (JSPI, and WebGPU with an adapter); cached. */
+/** Whether AI denoise runs at a usable speed: with a graphics card in the Windows app, else with JSPI and WebGPU; cached. */
 export function aiDenoiseFast(): Promise<boolean> {
   return (gpuCheck ??= (async () => {
     try {
+      const app = await (await aiHost())?.ready;
+      if (app) return app.graphics;
       if (!aiDenoiseSupported()) return false;
       const gpu = (navigator as Navigator & { gpu?: { requestAdapter(): Promise<unknown> } }).gpu;
       return gpu != null && (await gpu.requestAdapter()) != null;
@@ -393,12 +400,7 @@ class DenoiseWorkerClient {
     this.worker.terminate();
   }
 
-  run(
-    pixels: Uint16Array,
-    width: number,
-    height: number,
-    onProgress?: (p: AiDenoiseProgress) => void,
-  ): { promise: Promise<AiDenoiseResult>; cancel: () => void } {
+  run(pixels: Uint16Array, width: number, height: number, onProgress?: (p: AiDenoiseProgress) => void): AiDenoiseRun {
     this.clearIdleTimer();
     const id = this.nextId++;
     const copy = pixels.slice();
@@ -427,13 +429,29 @@ function getClient(): DenoiseWorkerClient | null {
   return (client ??= new DenoiseWorkerClient());
 }
 
-/** Runs RawNIND AI denoise off the main thread in the dedicated denoise worker; returns a cancelable handle. */
-export function runAiDenoise(
-  pixels: Uint16Array,
-  width: number,
-  height: number,
-  onProgress?: (p: AiDenoiseProgress) => void,
-): { promise: Promise<AiDenoiseResult>; cancel: () => void } {
+/** Runs RawNIND AI denoise off the main thread, in the Windows app or in the page's worker; returns a cancelable handle. */
+export function runAiDenoise(pixels: Uint16Array, width: number, height: number, onProgress?: (p: AiDenoiseProgress) => void): AiDenoiseRun {
+  if (!hasAiHost()) return runAiDenoiseInPage(pixels, width, height, onProgress);
+  let run: AiDenoiseRun | null = null;
+  let cancelled = false;
+  const promise = (async () => {
+    const host = await aiHost();
+    if (cancelled) throw new Error('cancelled');
+    if (host) {
+      try {
+        return await (run = host.denoise(pixels, width, height, onProgress)).promise;
+      } catch (e) {
+        if (cancelled) throw e;
+        console.warn('AI denoise: the app failed, the page does it:', e);
+      }
+    }
+    return (run = runAiDenoiseInPage(pixels, width, height, onProgress)).promise;
+  })();
+  return { promise, cancel: () => { cancelled = true; run?.cancel(); } };
+}
+
+/** With ONNX Runtime Web, in the dedicated denoise worker. */
+export function runAiDenoiseInPage(pixels: Uint16Array, width: number, height: number, onProgress?: (p: AiDenoiseProgress) => void): AiDenoiseRun {
   const c = getClient();
   if (c) return c.run(pixels, width, height, onProgress);
   let cancelled = false;

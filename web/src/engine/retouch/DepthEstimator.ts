@@ -1,13 +1,15 @@
 import type { PreviewImage } from '../gl/PreviewImage';
 import type { DepthMapData } from '../../worker/protocol';
 import { onnxThreads } from '../util/windowsApp';
+import { aiHost } from './AiHost';
 import { toDisplayImage } from './DisplayImage';
 
 /**
  * Portrait blur's depth map for photos without one (port of RawBoy Camera's depth/AiDepth.kt): Depth Anything V2
  * Small (Apache 2.0; onnx-community's export with 4-bit weights, the same file Camera bundles) run by ONNX Runtime
  * Web (WASM) in its own worker (worker/depth.worker.ts), from the session's 512 px copy. A few seconds of CPU; the
- * model (19 MB) and runtime are fetched the first time Portrait blur is raised on such a photo.
+ * model (19 MB) and runtime are fetched the first time Portrait blur is raised on such a photo. The Windows app runs the
+ * network itself (`AiHost`).
  *
  * The model gives relative inverse depth. It sees through glasses, so inside the person mask (the skin segmentation's
  * not-background) nothing reads farther than a little behind the person, and with a person the focus is on them.
@@ -37,8 +39,21 @@ function getSession() {
   }));
 }
 
-/** [base]: the small linear Rec.2020 copy; [person]: its person mask (same size) or null. Runs in the depth worker. */
-export function estimateDepth(base: PreviewImage, person: Float32Array | null): Promise<DepthMapData> {
+/** [base]: the small linear Rec.2020 copy; [person]: its person mask (same size) or null. */
+export async function estimateDepth(base: PreviewImage, person: Float32Array | null): Promise<DepthMapData> {
+  const host = await aiHost();
+  if (host) {
+    try {
+      return await estimate(base, person, (input, w, h) => host.depth(input, w, h));
+    } catch (e) {
+      console.warn('AI depth: the app failed, the page does it:', e);
+    }
+  }
+  return estimateInPage(base, person);
+}
+
+/** With ONNX Runtime Web, in the depth worker. */
+export function estimateInPage(base: PreviewImage, person: Float32Array | null): Promise<DepthMapData> {
   const worker = depthWorker();
   if (worker) return worker.estimate(base, person);
   return estimateHere(base, person);
@@ -47,16 +62,28 @@ export function estimateDepth(base: PreviewImage, person: Float32Array | null): 
 /** Estimates on this thread (the depth worker's, or the page's without workers); [baseUrl]: the assets' URL. */
 export function estimateHere(base: PreviewImage, person: Float32Array | null, baseUrl?: string): Promise<DepthMapData> {
   if (baseUrl) assetBase = baseUrl;
-  const run = queue.then(() => estimate(base, person));
+  const run = queue.then(() => estimate(base, person, runHere));
   queue = run.catch(() => undefined);
   return run;
 }
 
-async function estimate(base: PreviewImage, person: Float32Array | null): Promise<DepthMapData> {
-  const t0 = performance.now();
+/** One network call: planes of normalised RGB in, inverse depth out. */
+type DepthRunner = (input: Float32Array<ArrayBuffer>, width: number, height: number) => Promise<{ width: number; height: number; data: Float32Array }>;
+
+const runHere: DepthRunner = async (chw, w, h) => {
   const o = await (ort ??= import('onnxruntime-web/wasm'));
   const s = await getSession();
-  const t1 = performance.now();
+  const input = new o.Tensor('float32', chw, [1, 3, h, w]);
+  const out = (await s.run({ [s.inputNames[0]]: input }))[s.outputNames[0]];
+  const data = Float32Array.from(out.data as Float32Array);
+  const [height, width] = out.dims.slice(-2);
+  out.dispose();
+  input.dispose();
+  return { width, height, data };
+};
+
+async function estimate(base: PreviewImage, person: Float32Array | null, run: DepthRunner): Promise<DepthMapData> {
+  const t0 = performance.now();
   const scale = INPUT_LONG / Math.max(base.width, base.height);
   const w = Math.max(PATCH, Math.round((base.width * scale) / PATCH) * PATCH);
   const h = Math.max(PATCH, Math.round((base.height * scale) / PATCH) * PATCH);
@@ -65,17 +92,11 @@ async function estimate(base: PreviewImage, person: Float32Array | null): Promis
   for (let i = 0; i < w * h; i++) {
     for (let c = 0; c < 3; c++) chw[c * w * h + i] = (rgba[i * 4 + c] / 255 - MEAN[c]) / STD[c];
   }
-  const input = new o.Tensor('float32', chw, [1, 3, h, w]);
-  const out = (await s.run({ [s.inputNames[0]]: input }))[s.outputNames[0]];
-  const dims = out.dims;
-  const ow = dims[dims.length - 1];
-  const oh = dims[dims.length - 2];
-  const depth = toDepth(out.data as Float32Array);
-  out.dispose();
-  input.dispose();
+  const { width: ow, height: oh, data: inverse } = await run(chw, w, h);
+  const depth = toDepth(inverse);
   const mask = person ? resample(person, base.width, base.height, ow, oh) : null;
   const [subject, focus] = mask ? applyPerson(depth, mask) : [false, depth[(oh >> 1) * ow + (ow >> 1)]];
-  console.debug(`AI depth ${ow}x${oh}: load ${Math.round(t1 - t0)} ms, model ${Math.round(performance.now() - t1)} ms, person ${subject}, focus ${focus.toFixed(2)}`);
+  console.debug(`AI depth ${ow}x${oh}: ${Math.round(performance.now() - t0)} ms, person ${subject}, focus ${focus.toFixed(2)}`);
   const data = new Uint8Array(depth.length);
   for (let i = 0; i < depth.length; i++) data[i] = Math.round(depth[i] * 255);
   return { width: ow, height: oh, hardware: false, subjectDetected: subject, focusDepth: focus, data };

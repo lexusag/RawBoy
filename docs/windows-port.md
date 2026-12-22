@@ -756,6 +756,7 @@ port: only to build, bind and wire in.
   bytes: there the pictures are compared, lossless ones have to be equal and lossy ones stay within `APART` in `smoke.mjs`.
   A developed 24 MP photo on GitHub's 4-core runner, native against WebAssembly: JPEG 0.6 / 0.8 s, 16-bit TIFF 1.5 / 3.3 s, 8-bit TIFF
   0.7 / 1.2 s; packed as lossless JPEG 0.9 / 2.7 s, small 3.6 / 5.6 s, micro 2.9 / 4.6 s, lossless JPEG XL 13.8 / 16.1 s.
+  Export all of a real batch on the owner's PC (20 threads, RTX 3080 Ti): about 1.5 times the Mac's time, which they accept.
 
 #### WN.6 Native AI on DirectML (M)
 - **Do**: ONNX Runtime (MIT) with the DirectML execution provider in the host for AI denoise, depth and the face parser
@@ -763,6 +764,15 @@ port: only to build, bind and wire in.
   CPU provider fallback; MediaPipe skin stays in the webview (GPU) for now.
 - **Done when**: AI denoise tiles match the WebGPU path within its tolerance; per-tile time printed against WebGPU and
   the Mac's Core ML.
+- **As built**: the crate `windows/crates/rawboy-ai` runs the web's two network files in ONNX Runtime 1.24.4 with DirectML 1.15.4, whose DLLs
+  come with the app (`windows/native/fetch_ai_runtime.py`; Windows' own are older), with the four Visual C++ libraries Microsoft's build needs.
+  It takes the fastest graphics card, or the processor when there is none or the card fails, and frees a network after 30 s without work.
+  AI denoise's tiles are cut and blended in Rust (`denoise.rs`, a port of `denoiseTiled`; both have the same tests); depth's picture is still
+  prepared by the page. `windows/src-tauri/src/ai.rs` has the commands, `web/src/desktop/NativeAi.ts` the page's side behind `AiHost`: when the app
+  can't, the page runs the networks as before. ONNX Runtime's telemetry is off.
+  The face parser stays in the page: its network isn't shipped anywhere (`tools/face_parsing`), so there is nothing to run yet.
+  CI has no graphics card. The crate's tests compare DirectML on WARP (Windows' graphics card in software) with the processor, and
+  `rawboyCompareAi` in `smoke.mjs` the app on the processor with the page. The time per tile on a real card is in the page's console (`[ai] denoise`).
 
 ### Phase 7: Video mode (optional, last)
 
