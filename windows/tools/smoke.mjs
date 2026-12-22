@@ -90,6 +90,8 @@ async function drawn(path, how) {
   let last;
   return until('  and drawn', async () => {
     await sleep(1000);
+    // Over the photo for its first seconds.
+    if (await page.evaluate(`document.querySelector('.page:not(.hidden) .zoom-hint.show') !== null`)) return null;
     const picture = await page.photo();
     if (picture === last) return picture;
     last = picture;
