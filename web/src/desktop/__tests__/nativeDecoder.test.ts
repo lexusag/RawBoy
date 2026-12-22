@@ -2,8 +2,8 @@ import { beforeEach, expect, test, vi } from 'vitest';
 import { invoke } from '@tauri-apps/api/core';
 import type { SharedBuffers } from '@rawboy/viewer/host-tauri';
 import type { Decoder } from '../../engine/raw/RawWorker';
-import { same } from '../compareDecoders';
-import { NativeDecoder } from '../NativeDecoder';
+import { same, sameButLastBit, sameSpots } from '../compareDecoders';
+import { lanesOf, NativeDecoder } from '../NativeDecoder';
 
 vi.mock('@tauri-apps/api/core', async (original) => ({ ...(await original<object>()), invoke: vi.fn() }));
 
@@ -12,19 +12,20 @@ const metadata = {
   offsetTimeOriginal: '', exposureTime: 0.01, fNumber: null, exposureBias: null, focalLength: null, focalLength35mm: null, iso: 100, gps: null,
 };
 const opened = {
-  photo: 7, width: 60, height: 40, description: 'd', camera: 'c', iso: 100, baselineExposure: null, clipLevel: 1, displayReferred: false,
+  photo: 7, width: 60, height: 40, fullWidth: 120, fullHeight: 80, description: 'd', camera: 'c', iso: 100, baselineExposure: null, clipLevel: 1, displayReferred: false,
   asShotWhite: [0.3, 0.3], lensName: '', lensInfo: [1, null], lensShading: [1.5], metadata, depthMap: null,
 };
 
 const answers: Record<string, unknown> = {};
 const wasm = { ready: Promise.resolve({ dngSdk: false, threads: true }), call: vi.fn(async () => 'wasm') };
 const shared = { take: vi.fn(async ({ length }: { length: number }) => new ArrayBuffer(length)) };
-const decoder = () => new NativeDecoder(wasm as unknown as Decoder, shared as unknown as SharedBuffers);
+const startWasm = vi.fn(() => wasm as unknown as Decoder);
+const decoder = () => new NativeDecoder(startWasm, shared as unknown as SharedBuffers);
 
 beforeEach(() => {
   vi.clearAllMocks();
   for (const k of Object.keys(answers)) delete answers[k];
-  Object.assign(answers, { engine: { dngSdk: true }, open: opened, downsample: { id: 1, length: 36 }, copy_tile: { id: 2, length: 24 } });
+  Object.assign(answers, { engine: { dngSdk: true, memory: 16 * 2 ** 30 }, open: opened, downsample: { id: 1, length: 36 }, copy_tile: { id: 2, length: 24 } });
   vi.mocked(invoke).mockImplementation(async (command) => {
     const answer = answers[command.replace('plugin:photos|', '')];
     if (answer instanceof Error) throw { code: 'io', message: answer.message };
@@ -36,18 +37,19 @@ const full = { extraBlack: 0, draft: false };
 
 test('opens by path, with NaN where Rust sent null', async () => {
   const r = (await decoder().openPath('C:\\a.arw', full))!;
-  expect(r).toMatchObject({ handle: -7, fullWidth: 60, fullHeight: 40, baselineExposure: NaN, depthMap: null });
+  expect(r).toMatchObject({ handle: -7, fullWidth: 120, fullHeight: 80, baselineExposure: NaN, depthMap: null });
   expect(r.lensInfo).toEqual(Float64Array.of(1, NaN));
   expect(r.lensShading).toEqual(Float32Array.of(1.5));
   expect(r.metadata).toMatchObject({ exposureTime: 0.01, fNumber: NaN, gps: null });
   expect(r).not.toHaveProperty('photo');
+  expect(invoke).toHaveBeenLastCalledWith('plugin:photos|open', { path: 'C:\\a.arw', ...full });
+  expect(startWasm).not.toHaveBeenCalled();
 });
 
 test('leaves the worker what the engine does not do', async () => {
   const d = decoder();
   expect(await d.openPath('C:\\a.HEIC', full)).toBe(null);
   expect(await d.openPath('C:\\a.png', full)).toBe(null);
-  expect(await d.openPath('C:\\a.arw', { extraBlack: 0, draft: true })).toBe(null);
   expect(await d.call({ op: 'noiseLevel', handle: 7 })).toBe('wasm');
   expect(await d.call({ op: 'release', id: 1 })).toBe('wasm');
 });
@@ -64,6 +66,42 @@ test('pixels of its own photos come in shared memory', async () => {
   expect(wasm.call).not.toHaveBeenCalled();
 });
 
+/** The floats of the last request's body, and its header. */
+function sent() {
+  const [, body, options] = vi.mocked(invoke).mock.lastCall!;
+  return [[...new Float32Array((body as Uint8Array).buffer)], JSON.parse((options!.headers as Record<string, string>).args)];
+}
+
+test('healing sends its lists as bytes and answers as the worker does', async () => {
+  const d = decoder();
+  const heal = { op: 'syncHeal', handle: -7, spots: Float32Array.of(1, 2, 3, 4), packedStrokes: Float32Array.of(5), mask: Float32Array.of(6, 7), maskW: 2, maskH: 1 } as const;
+  answers.sync_heal = { dirty: [10, 20, 30, 40], sources: [[1.5, 2.5]] };
+  expect(await d.call(heal)).toEqual(Float32Array.of(10, 20, 30, 40, 1.5, 2.5));
+  expect(sent()).toEqual([[1, 2, 3, 4, 5, 6, 7], { photo: 7, spots: 4, strokes: 1, maskWidth: 2, maskHeight: 1 }]);
+  answers.sync_heal = { dirty: null, sources: [] };
+  expect(await d.call(heal)).toEqual(new Float32Array(4));
+
+  answers.detect_blemishes = [1, 2, 3, 0.5];
+  expect(await d.call({ op: 'detectBlemishes', handle: -7, mask: Float32Array.of(1, 0), maskW: 2, maskH: 1, faceDiameter: 300 })).toEqual(Float32Array.of(1, 2, 3, 0.5));
+  expect(sent()).toEqual([[1, 0], { photo: 7, maskWidth: 2, maskHeight: 1, faceDiameter: 300 }]);
+});
+
+test('JPEG XL is its own with the DNG SDK, else the worker\'s', async () => {
+  answers.decode_jxl = { width: 2, height: 1, rgba: { id: 3, length: 8 } };
+  const jxl = { op: 'decodeJxl', bytes: new ArrayBuffer(4) } as const;
+  expect(await decoder().call(jxl)).toEqual({ width: 2, height: 1, rgba: new Uint8Array(8) });
+  answers.engine = { dngSdk: false, memory: 0 };
+  expect(await decoder().call(jxl)).toBe('wasm');
+});
+
+test('Auto gets as many lanes as on the Mac', () => {
+  const GB = 2 ** 30;
+  expect(lanesOf(20, 31.7 * GB)).toBe(3);
+  expect(lanesOf(20, 15.8 * GB)).toBe(2);
+  expect(lanesOf(8, 64 * GB)).toBe(2);
+  expect(lanesOf(2, 4 * GB)).toBe(1);
+});
+
 test('without the engine everything is the worker\'s; a photo it cannot read is an error', async () => {
   const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
   answers.engine = new Error('no DLL');
@@ -71,7 +109,8 @@ test('without the engine everything is the worker\'s; a photo it cannot read is 
   expect(await without.ready).toEqual({ dngSdk: false, threads: true });
   expect(await without.openPath('C:\\a.arw', full)).toBe(null);
   expect(warned).toHaveBeenCalled();
-  answers.engine = { dngSdk: true };
+  expect(without.lanes).toBe(undefined);
+  answers.engine = { dngSdk: true, memory: 0 };
   answers.open = new Error('Cannot decode file');
   await expect(decoder().openPath('C:\\a.arw', full)).rejects.toThrow('Cannot decode file');
 });
@@ -82,4 +121,18 @@ test('same compares to the last bit', () => {
   expect(same({ a: 1 }, { a: 1, b: undefined })).toBe(true);
   expect(same([1, 2], [1])).toBe(false);
   expect(same(0, NaN)).toBe(false);
+});
+
+test('spots may change places, not be others', () => {
+  const spots = Float32Array.of(10, 20, 3, 5, 30, 40, 3, 5.00001);
+  expect(sameSpots(spots, Float32Array.of(30, 40, 3, 5, 10, 20, 3, 5))).toBe(true);
+  expect(sameSpots(spots, Float32Array.of(30, 41, 3, 5, 10, 20, 3, 5))).toBe(false);
+  expect(sameSpots(spots, Float32Array.of(30, 40, 3, 5.1, 10, 20, 3, 5))).toBe(false);
+  expect(sameSpots(spots, spots.subarray(0, 4))).toBe(false);
+});
+
+test('healed pixels may be one step apart', () => {
+  expect(sameButLastBit(Uint16Array.of(100, 7), Uint16Array.of(101, 7))).toBe(true);
+  expect(sameButLastBit(Uint16Array.of(100, 7), Uint16Array.of(102, 7))).toBe(false);
+  expect(sameButLastBit(Uint16Array.of(100), Uint16Array.of(100, 7))).toBe(false);
 });

@@ -500,13 +500,14 @@ Gradle modules: `:engine` (Android library, namespace `app.rawboy.engine`; Kotli
   to `createImageBitmap`, object URLs and `postMessage` they are empty, so give those `inMemory(file)`. Rust: `rawboy-host` and
   `rawboy-shell` of the Viewer repository, pinned in `src-tauri/Cargo.toml` to the same release as `web/viewer-source.sh`.
   Native engine: `src/photos.rs` (an inline plugin, `photos:default`; commands in `build.rs` too) keeps decoded photos and hands previews and
-  tiles over in shared memory; `web/src/desktop/NativeDecoder.ts` answers the worker protocol with it (negative handles), WASM does the rest.
-  Off until WN.4: `localStorage['rawboy.desktop.nativeEngine'] = 'on'`, with both DLLs beside the exe. `rawboyCompareDecoders(path)` in the
-  app's console compares it with WASM bit by bit, as `windows/tools/smoke.mjs` does in CI.
+  tiles over in shared memory; `web/src/desktop/NativeDecoder.ts` answers the worker protocol with it (negative handles). WASM, started when first
+  needed, does HEIC, PNG and exports, and everything without the DLLs beside the exe or with
+  `localStorage['rawboy.desktop.nativeEngine'] = 'off'`. Auto's lanes all share it (`Decoder.lanes`). `rawboyCompareDecoders(path)` in the
+  app's console compares it with WASM (bit by bit; healing and blemishes within the last bit of `log`/`exp`), as `windows/tools/smoke.mjs` does in CI.
   Installers: `windows-installer.yml` (called by CI and, only when asked, by the release; `docs/windows-release.md`). What Windows knows
   about the app is in `src-tauri/installer/hooks.nsh`, whose types a test compares with `PHOTO_ACCEPT`; not `fileAssociations`, which
   makes the app the default. `Updates.tsx` offers new versions; the updater plugin is only there when the build has its key.
-  CI jobs: `Desktop (Windows) build & tests` (`windows`) and `Desktop (Windows) native DLLs` (`windows-native`) in `.github/workflows/ci.yml`, both gated by `pr-check`.
+  CI jobs: `Desktop (Windows) build & tests` (`windows`) and `Desktop (Windows) native DLLs` (`windows-native`, `windows-native.yml`, which the release calls too) in `.github/workflows/ci.yml`, both gated by `pr-check`.
   Workers in WebView2: a worker inside a worker never gets its script from `tauri.localhost` and hangs without an error, so
   the WASM engine's threads start from a blob (`web/src/worker/loadEngine.ts`) and ONNX Runtime uses `onnxThreads()`. A
   missing file is answered with the start page and status 200: check with `assetExists` (both in `engine/util/windowsApp.ts`).

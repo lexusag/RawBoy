@@ -65,7 +65,7 @@ cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
 # On Windows, with the app built and the engine's two DLLs beside it: opens a photo, starts it again with a folder, closes it.
-# SMOKE_PHOTOS=<folder of raws, JPEGs or TIFFs>: compares the native engine with WebAssembly on them.
+# SMOKE_PHOTOS=<folder of raws, JPEGs, TIFFs or JPEG XLs>: compares the native engine with WebAssembly on them.
 node ../tools/smoke.mjs target/debug/rawboy-desktop.exe
 ```
 
@@ -110,7 +110,7 @@ so Vite's `copyModels()` populates `web/public/models/` and `web/public/mediapip
 
 `windows/native/CMakeLists.txt` builds the shared C++ engine as two DLLs using `clang-cl` (`-O3`, x64 baseline
 SSE4.2 with AVX2 runtime-dispatched only inside Highway, uncapped logical core threads via `RAWBOY_MAX_THREADS=0`,
-exporting only `rb_*`):
+exporting only `rb_*`, with the Visual C++ runtime inside: a new Windows has none):
 
 - `rawboy_native.dll` — LibRaw 0.21.3 (unmodified), display sources, lens opcodes, noise, blemish/heal, and (when
   `third_party/dng_sdk` is present) Adobe DNG SDK (`qWinOS=1`) + libjxl + Packer.
@@ -158,7 +158,7 @@ Recommended sample coverage for manual verification (exercising paths beyond the
 `rawboy_jpeg.h` at build time (needs libclang: set `LIBCLANG_PATH` to LLVM's `bin`), the DLLs loaded at run time, and safe
 types on top (`Engine`, `RawImage`, `JpegWriter`, `Engine::pack_to_file`). Its calls block: run them on a blocking pool.
 It never overwrites a file; to replace one, write beside it and rename. The app uses it in
-`src-tauri/src/photos.rs`, when switched on (WN.3; for good from WN.4), and needs libclang to build because of it.
+`src-tauri/src/photos.rs` (Help shows "native" after the decoder's name when it does), and needs libclang to build because of it.
 
 ```sh
 cd windows/crates/rawboy-native

@@ -1,0 +1,113 @@
+# RawBoy Desktop's native engine for Windows (windows/native: rawboy_native.dll and rawboy_jpeg.dll), x64 (SSE4.2) and ARM64, with
+# clang-cl and the Adobe DNG SDK, as the artifacts rawboy-native-windows-<arch>-<sha> of the run that calls this (ci.yml,
+# release.yml). The x64 one is tested: only rb_* exported, decodes bit-identical to the WebAssembly build's
+# (windows/native/harness), and the Rust binding (windows/crates/rawboy-native). Kept by its sources' hash; the tests always run.
+name: Windows native engine
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: What to build it from (default, the commit of the run)
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.arch }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    strategy:
+      matrix:
+        include:
+          - arch: x64
+            vcvars: amd64
+            options: ''
+          - arch: arm64
+            vcvars: amd64_arm64
+            options: >-
+              -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_SYSTEM_PROCESSOR=ARM64 -DCMAKE_C_COMPILER_TARGET=aarch64-pc-windows-msvc
+              -DCMAKE_CXX_COMPILER_TARGET=aarch64-pc-windows-msvc -DRAWBOY_BUILD_HARNESS=OFF
+    env:
+      BUILD: windows/native/build/${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.ref }}
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        id: built
+        with:
+          path: |
+            ${{ env.BUILD }}/*.dll
+            ${{ env.BUILD }}/rawboy_harness.exe
+          key: windows-native-${{ matrix.arch }}-${{ hashFiles('windows/native/**', 'engine/src/main/cpp/**', 'ios/native/*.h', 'ios/native/*.cpp', 'tools/ci/fetch-dng-sdk.sh') }}
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        if: steps.built.outputs.cache-hit != 'true'
+        with:
+          path: third_party/dng_sdk_1_7_1.zip
+          key: dng_sdk_1_7_1.zip
+
+      - name: Download Adobe DNG SDK
+        if: steps.built.outputs.cache-hit != 'true'
+        shell: bash
+        env:
+          DNG_SDK_URL: ${{ vars.DNG_SDK_URL }}
+        run: bash tools/ci/fetch-dng-sdk.sh
+
+      - name: Build the DLLs (clang-cl)
+        if: steps.built.outputs.cache-hit != 'true'
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do set "VSINSTALL=%%i"
+          call "%VSINSTALL%\VC\Auxiliary\Build\vcvarsall.bat" ${{ matrix.vcvars }} || exit /b 1
+          rem The VS 2026 STL refuses clang-cl older than 22 (STL1000); the runner's standalone LLVM lags behind, so use
+          rem the clang-cl that ships with Visual Studio when it is there.
+          set "LLVMBIN=C:\Program Files\LLVM\bin"
+          if exist "%VSINSTALL%\VC\Tools\Llvm\x64\bin\clang-cl.exe" set "LLVMBIN=%VSINSTALL%\VC\Tools\Llvm\x64\bin"
+          set "PATH=%LLVMBIN%;%PATH%"
+          clang-cl --version || exit /b 1
+          cmake -S windows/native -B %BUILD% -G Ninja -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl -DCMAKE_BUILD_TYPE=Release ${{ matrix.options }} || (if exist %BUILD%\CMakeFiles\CMakeConfigureLog.yaml type "%BUILD%\CMakeFiles\CMakeConfigureLog.yaml" & exit /b 1)
+          cmake --build %BUILD% -- -k 0 || exit /b 1
+          python windows/native/check_exports.py %BUILD%/rawboy_native.dll %BUILD%/rawboy_jpeg.dll || exit /b 1
+
+      - name: Decode the fixtures, with the hashes of the other platforms
+        if: matrix.arch == 'x64'
+        run: python windows/native/harness/check_hashes.py "$env:BUILD/rawboy_harness.exe"
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        if: matrix.arch == 'x64'
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            windows/crates/rawboy-native/target/
+          key: windows-crates-${{ runner.os }}-${{ hashFiles('windows/crates/*/Cargo.lock') }}
+          restore-keys: |
+            windows-crates-${{ runner.os }}-
+
+      # The ignored tests are the ones that need the DLLs.
+      - name: Rust binding (rawboy-native) formatting, clippy and tests
+        if: matrix.arch == 'x64'
+        working-directory: windows/crates/rawboy-native
+        shell: bash
+        env:
+          LIBCLANG_PATH: C:\Program Files\LLVM\bin
+          RAWBOY_NATIVE_DIR: ${{ github.workspace }}\windows\native\build\x64
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked -- --include-ignored
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: rawboy-native-windows-${{ matrix.arch }}-${{ github.sha }}
+          path: |
+            ${{ env.BUILD }}/*.dll
+            ${{ env.BUILD }}/rawboy_harness.exe
+          if-no-files-found: error
+          retention-days: 14

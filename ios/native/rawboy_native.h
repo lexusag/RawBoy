@@ -63,6 +63,11 @@ RB_API bool rb_has_dng_sdk(void);
  */
 RB_API RBImage* rb_open(const uint8_t* data, size_t size, float extraBlack, char* error, size_t errorSize);
 /**
+ * rb_open at half size without demosaic, 2-4x faster, for small copies and the noise level only (raws with a CFA; others
+ * decode in full). rb_width and rb_height give the decoded pixels' size, rb_full_width and rb_full_height the photo's.
+ */
+RB_API RBImage* rb_open_draft(const uint8_t* data, size_t size, float extraBlack, char* error, size_t errorSize);
+/**
  * rb_open with a black-level fix for Bayer DNGs with a per-site BlackLevel (see rawboy::BlackFix): [exactBlack] takes
  * the file's fractional black off exactly, [pedestal] keeps that many DN of noise below black instead of clipping it
  * (< 0 = sized from the file's range, 0 = LibRaw's clip). Other raws decode as with rb_open.
@@ -81,6 +86,9 @@ RB_API bool rb_display_referred(const RBImage* image);
 
 RB_API int rb_width(const RBImage* image);
 RB_API int rb_height(const RBImage* image);
+/** The photo's size at full resolution: rb_width and rb_height unless it was opened with rb_open_draft. */
+RB_API int rb_full_width(const RBImage* image);
+RB_API int rb_full_height(const RBImage* image);
 /** As-shot white chromaticity (CIE xy) into out[2]. */
 RB_API void rb_as_shot_white(const RBImage* image, double* out);
 RB_API float rb_iso(const RBImage* image);
@@ -195,6 +203,15 @@ RB_API bool rb_pack_to_file(const uint8_t* data, size_t size, const RBPackOption
                             void* context, const char* path, RBPackInfo* info, char* error, size_t errorSize);
 
 RB_API void rb_pack_free(uint8_t* buffer);
+
+// ---- JPEG XL previews of DNG 1.7 files (Windows builds only: needs the Adobe DNG SDK's libjxl) ----
+
+/**
+ * Decodes a JPEG XL image into 8-bit sRGB RGBA: width x height x 4 bytes, malloc'd (free with rb_jxl_free). NULL with
+ * [error] when it can't.
+ */
+RB_API uint8_t* rb_jxl_decode(const uint8_t* data, size_t size, int* width, int* height, char* error, size_t errorSize);
+RB_API void rb_jxl_free(uint8_t* rgba);
 
 // ---- DNG rewriting & preview embedding (RawBoy Camera; needs Adobe DNG SDK) ----
 

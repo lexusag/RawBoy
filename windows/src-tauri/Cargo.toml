@@ -26,7 +26,7 @@ rawboy-host = { git = "https://github.com/lexusag/RawBoyImageViewer", tag = "v0.
 rawboy-shell = { git = "https://github.com/lexusag/RawBoyImageViewer", tag = "v0.7.2" }
 rawboy-native = { path = "../crates/rawboy-native" }
 webview2-com = { version = "0.39", optional = true }
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com"], optional = true }
+windows = { version = "0.62", features = ["Win32_System_SystemInformation"] }
 
 [features]
 # Enabled by `tauri build` (or `--features custom-protocol`) so the app loads the bundled `web/dist` assets
@@ -34,4 +34,4 @@ windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com"
 custom-protocol = ["tauri/custom-protocol"]
 # Debug-only capability probe (W0.2, never shipped): adds `rbprobe://`, range/throughput commands, and the
 # WebView2 shared-buffer handover prototype.
-probe = ["dep:webview2-com", "dep:windows"]
+probe = ["dep:webview2-com", "windows/Win32_Foundation", "windows/Win32_System_Com"]

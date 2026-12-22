@@ -16,6 +16,16 @@ pub struct RawImage {
 unsafe impl Send for RawImage {}
 unsafe impl Sync for RawImage {}
 
+/// How to decode a photo.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct OpenOptions {
+    /// Black to take off beyond the file's, as a fraction of the white range.
+    pub extra_black: f32,
+    /// Half size without demosaic, 2-4x faster, for small copies and the noise only. Raws without a colour filter array decode
+    /// in full.
+    pub draft: bool,
+}
+
 /// Noise in the denoise domain (the shader's square root), zero when it wasn't measured (small or not a raw).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Noise {
@@ -69,6 +79,37 @@ pub struct HealStroke {
     /// 0..1
     pub opacity: f32,
     pub mode: HealMode,
+}
+
+impl HealStroke {
+    /// Reads strokes laid out one after the other, as the page keeps them: eight numbers each (points, radius, whether it has
+    /// a source, source x and y, feather, opacity, mode), then the points.
+    pub fn unpack(mut packed: &[f32]) -> Result<Vec<HealStroke>> {
+        let broken = || Error::Invalid("the strokes are cut short".into());
+        let mut strokes = Vec::new();
+        while !packed.is_empty() {
+            let (head, rest) = packed.split_first_chunk::<8>().ok_or_else(broken)?;
+            let [count, radius, has_source, x, y, feather, opacity, mode] = *head;
+            // A cast ends at 0 and at the largest number: no points are refused when healing, too many by the split.
+            let floats = (count as usize).saturating_mul(2);
+            let (points, rest) = rest.split_at_checked(floats).ok_or_else(broken)?;
+            packed = rest;
+            strokes.push(HealStroke {
+                points: points.as_chunks::<2>().0.to_vec(),
+                radius,
+                source: (has_source > 0.5).then_some([x, y]),
+                feather,
+                opacity,
+                mode: match mode as i32 {
+                    1 => HealMode::Clone,
+                    2 => HealMode::Spot,
+                    3 => HealMode::Relief,
+                    _ => HealMode::Heal,
+                },
+            });
+        }
+        Ok(strokes)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -173,14 +214,23 @@ unsafe fn borrowed<'a, T>(data: *const T, count: usize) -> &'a [T] {
 impl Engine {
     /// Decodes a raw, JPEG or TIFF from its bytes. Seconds of work: see the crate's note on threads.
     pub fn open(&self, bytes: &[u8]) -> Result<RawImage> {
+        self.open_with(bytes, OpenOptions::default())
+    }
+
+    pub fn open_with(&self, bytes: &[u8], options: OpenOptions) -> Result<RawImage> {
         let api = self.api;
+        let open = if options.draft {
+            api.native.rb_open_draft
+        } else {
+            api.native.rb_open
+        };
         on_big_stack(move || {
             let mut message = Message::new();
             let handle = unsafe {
-                (api.native.rb_open)(
+                open(
                     bytes.as_ptr(),
                     bytes.len(),
-                    0.0,
+                    options.extra_black,
                     message.ptr(),
                     message.len(),
                 )
@@ -200,6 +250,15 @@ impl RawImage {
 
     pub fn height(&self) -> usize {
         unsafe { (self.api.native.rb_height)(self.handle) as usize }
+    }
+
+    /// The photo's width at full resolution: [`RawImage::width`] unless this is a draft.
+    pub fn full_width(&self) -> usize {
+        unsafe { (self.api.native.rb_full_width)(self.handle) as usize }
+    }
+
+    pub fn full_height(&self) -> usize {
+        unsafe { (self.api.native.rb_full_height)(self.handle) as usize }
     }
 
     /// A JPEG or TIFF taken back to scene light, not a raw.
@@ -531,13 +590,27 @@ mod tests {
         auto.points.truncate(1);
         auto.source = None;
         auto.mode = HealMode::Relief;
+        let packed = pack_strokes(&[stroke(), auto.clone()]).unwrap();
         assert_eq!(
-            pack_strokes(&[stroke(), auto]).unwrap(),
+            packed,
             [
                 2.0, 5.0, 1.0, 7.0, 8.0, 0.5, 0.75, 1.0, 10.0, 20.0, 30.0, 40.0, //
                 1.0, 5.0, 0.0, 0.0, 0.0, 0.5, 0.75, 3.0, 10.0, 20.0,
             ]
         );
+        assert_eq!(HealStroke::unpack(&packed).unwrap(), [stroke(), auto]);
+    }
+
+    #[test]
+    fn strokes_cut_short_are_refused() {
+        let packed = pack_strokes(&[stroke()]).unwrap();
+        assert_eq!(HealStroke::unpack(&[]).unwrap(), []);
+        for len in [1, 7, 8, packed.len() - 1] {
+            assert!(HealStroke::unpack(&packed[..len]).is_err(), "{len}");
+        }
+        let mut endless = packed;
+        endless[0] = f32::INFINITY;
+        assert!(HealStroke::unpack(&endless).is_err());
     }
 
     #[test]

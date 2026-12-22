@@ -104,7 +104,7 @@ export function App({ desktop }: { desktop?: (controls: AppControls) => ReactNod
 
   useEffect(() => {
     rawWorker().ready.then(
-      (r) => setEngine(`LibRaw${r.dngSdk ? ' + Adobe DNG SDK (JPEG XL)' : ''}${r.threads ? '' : ' · single-threaded'}`),
+      (r) => setEngine(`LibRaw${r.dngSdk ? ' + Adobe DNG SDK (JPEG XL)' : ''}${r.native ? ' · native' : ''}${r.threads ? '' : ' · single-threaded'}`),
       (e: unknown) => setEngine(`Decoder failed to load: ${e instanceof Error ? e.message : String(e)}`),
     );
   }, []);

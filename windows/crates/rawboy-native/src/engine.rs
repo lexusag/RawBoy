@@ -7,7 +7,7 @@ use std::{ffi::CString, panic, thread};
 use libloading::Library;
 
 use crate::error::{Error, Result};
-use crate::sys::{jpeg::JpegApi, native::NativeApi, pack::PackApi};
+use crate::sys::{jpeg::JpegApi, native::NativeApi, sdk::SdkApi};
 
 /// The stack for decoding and packing: LibRaw and the DNG SDK recurse and keep big arrays there. The Mac app uses the
 /// same (a raw crashed it on a small thread's guard page). Address space only: pages are committed as they are touched.
@@ -23,7 +23,7 @@ pub(crate) struct Api {
     pub native: NativeApi,
     pub jpeg: JpegApi,
     /// Only in builds with the Adobe DNG SDK.
-    pub pack: Option<PackApi>,
+    pub sdk: Option<SdkApi>,
 }
 
 impl Engine {
@@ -37,20 +37,25 @@ impl Engine {
         // SAFETY: the types come from the headers the DLLs are built from.
         let native = unsafe { NativeApi::from_library(native) }.map_err(missing)?;
         let jpeg = unsafe { JpegApi::from_library(jpeg) }.map_err(missing)?;
-        let pack = if unsafe { (native.rb_has_dng_sdk)() } {
+        let sdk = if unsafe { (native.rb_has_dng_sdk)() } {
             let library = open(dir, "rawboy_native")?;
-            Some(unsafe { PackApi::from_library(library) }.map_err(missing)?)
+            Some(unsafe { SdkApi::from_library(library) }.map_err(missing)?)
         } else {
             None
         };
         Ok(Engine {
-            api: Box::leak(Box::new(Api { native, jpeg, pack })),
+            api: Box::leak(Box::new(Api { native, jpeg, sdk })),
         })
     }
 
     /// Whether DNG 1.7 (JPEG XL) opens and the Packer works: the DLLs were built with the Adobe DNG SDK.
     pub fn has_dng_sdk(&self) -> bool {
-        self.api.pack.is_some()
+        self.api.sdk.is_some()
+    }
+
+    pub(crate) fn sdk(&self) -> Result<&'static SdkApi> {
+        let missing = || Error::Engine("this build has no Adobe DNG SDK".into());
+        self.api.sdk.as_ref().ok_or_else(missing)
     }
 }
 

@@ -12,14 +12,16 @@ mod engine;
 mod error;
 mod image;
 mod jpeg;
+mod jxl;
 mod pack;
 mod sys;
 
 pub use engine::Engine;
 pub use error::{Error, Result};
 pub use image::{
-    DepthMap, Gps, HealMode, HealResult, HealStroke, Metadata, Noise, RawImage, Rect, SkinMask,
-    Spot,
+    DepthMap, Gps, HealMode, HealResult, HealStroke, Metadata, Noise, OpenOptions, RawImage, Rect,
+    SkinMask, Spot,
 };
 pub use jpeg::JpegWriter;
+pub use jxl::JxlImage;
 pub use pack::{CancelToken, PackInfo, PackMode, PackOptions};

@@ -92,6 +92,12 @@ async function drawn(path, how) {
   });
 }
 
+/** Runs [script] and loads the page again. */
+async function reload(script) {
+  await page.evaluate(`${script}; location.reload()`);
+  await until('the page is there again', () => page.evaluate(`document.readyState === 'complete' && document.querySelector('.pro-toolbar .name')?.textContent === 'RawBoy'`));
+}
+
 let page;
 const app = start(join(photos, 'Київ 1.png'));
 const ended = new Promise((ok) => app.on('exit', (code) => ok({ code })));
@@ -110,22 +116,23 @@ try {
   for (const path of compared) {
     const { different, native, wasm } = await page.evaluate(`rawboyCompareDecoders(${JSON.stringify(path)})`);
     if (different.length > 0) throw new Error(`${basename(path)}: native and WebAssembly differ in ${different.join(', ')}`);
-    console.log(`ok   ${basename(path)} decodes the same (native ${native} ms, WebAssembly ${wasm} ms)`);
+    const ms = ({ open, draft }) => `${open} ms${draft ? `, draft ${draft} ms` : ''}`;
+    console.log(`ok   ${basename(path)} decodes the same (native ${ms(native)}; WebAssembly ${ms(wasm)})`);
   }
   const raw = compared.find((path) => path.endsWith('.dng'));
   if (raw) {
-    const wasm = await drawn(raw, 'WebAssembly');
-    await page.evaluate(`localStorage.setItem('rawboy.desktop.nativeEngine', 'on'); location.reload()`);
-    await until('the page is there again', () => page.evaluate(`document.readyState === 'complete' && document.querySelector('.pro-toolbar .name')?.textContent === 'RawBoy'`));
-    if (await drawn(raw, 'the native engine') !== wasm) throw new Error('The two pictures differ');
+    const native = await drawn(raw, 'the native engine');
+    await reload(`localStorage.setItem('rawboy.desktop.nativeEngine', 'off')`);
+    if (await drawn(raw, 'WebAssembly') !== native) throw new Error('The two pictures differ');
     console.log('ok   and looks the same');
-    await page.evaluate(`localStorage.removeItem('rawboy.desktop.nativeEngine')`);
+    await reload(`localStorage.removeItem('rawboy.desktop.nativeEngine')`);
+    copyFileSync(raw, join(photos, basename(raw))); // for Auto: the pictures there are WebAssembly's
   }
 
   const second = start('--auto', photos, '--import-as', 'film');
   await until('a second start ends', () => second.exitCode === 0);
   await until('its folder is developed in Auto', () =>
-    page.evaluate(`document.body.dataset.tab === 'auto' && document.querySelector('.page:not(.hidden) [data-command=export]')?.textContent.includes('(2)')`));
+    page.evaluate(`document.body.dataset.tab === 'auto' && document.querySelector('.page:not(.hidden) [data-command=export]')?.textContent.includes('(${raw ? 3 : 2})')`));
   if (process.env.SMOKE_SCREENSHOT) execFileSync('powershell', ['-NoProfile', '-File', join(import.meta.dirname, 'screenshot.ps1'), process.env.SMOKE_SCREENSHOT]);
 
   execFileSync('powershell', ['-NoProfile', '-Command', `if (-not (Get-Process -Id ${app.pid}).CloseMainWindow()) { exit 1 }`]);
