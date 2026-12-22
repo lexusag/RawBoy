@@ -10,6 +10,9 @@ fn main() {
             "downsample",
             "copy_tile",
             "noise_level",
+            "detect_blemishes",
+            "sync_heal",
+            "decode_jxl",
         ])
         .default_permission(DefaultPermissionRule::AllowAllCommands);
     tauri_build::try_build(Attributes::new().plugin("photos", photos)).expect("tauri-build");

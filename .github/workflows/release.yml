@@ -518,6 +518,15 @@ jobs:
     with:
       ref: ${{ inputs.tag }}
 
+  windows-native:
+    name: RawBoy Desktop (Windows) native engine
+    if: github.event_name == 'workflow_dispatch' && inputs.windows != 'skip'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/windows-native.yml
+    with:
+      ref: ${{ inputs.tag }}
+
   windows-version:
     if: github.event_name == 'workflow_dispatch' && inputs.windows != 'skip'
     runs-on: ubuntu-latest
@@ -535,7 +544,7 @@ jobs:
 
   windows:
     name: RawBoy Desktop (Windows)
-    needs: [windows-wasm, windows-version]
+    needs: [windows-wasm, windows-native, windows-version]
     permissions:
       contents: read
     uses: ./.github/workflows/windows-installer.yml

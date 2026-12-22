@@ -1,4 +1,6 @@
 /src-tauri/target/
+# The engine's DLLs, put there for an installer.
+/src-tauri/engine/
 /src-tauri/gen/
 /probe/dist/
 /native/build/

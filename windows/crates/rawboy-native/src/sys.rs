@@ -16,5 +16,5 @@ macro_rules! bindings {
 }
 
 bindings!(native, "native.rs");
-bindings!(pack, "pack.rs");
+bindings!(sdk, "sdk.rs");
 bindings!(jpeg, "jpeg.rs");

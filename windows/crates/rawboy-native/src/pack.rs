@@ -4,8 +4,8 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::Arc;
 
 use crate::engine::{no_unwind, on_big_stack, Engine, NewFile};
-use crate::error::{text, Error, Message, Result};
-use crate::sys::pack as sys;
+use crate::error::{text, Message, Result};
+use crate::sys::sdk as sys;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PackMode {
@@ -92,16 +92,9 @@ unsafe extern "C" fn report(fraction: f64, context: *mut c_void) {
 }
 
 impl Engine {
-    fn pack_api(&self) -> Result<&'static sys::PackApi> {
-        self.api
-            .pack
-            .as_ref()
-            .ok_or_else(|| Error::Engine("this build can't pack: no Adobe DNG SDK".into()))
-    }
-
     /// What a raw or DNG is, without decoding the picture.
     pub fn inspect_for_packing(&self, bytes: &[u8]) -> Result<PackInfo> {
-        let api = self.pack_api()?;
+        let api = self.sdk()?;
         on_big_stack(move || {
             // SAFETY: a C struct of numbers and characters.
             let mut info: sys::RBPackInfo = unsafe { std::mem::zeroed() };
@@ -130,7 +123,7 @@ impl Engine {
         cancel: &CancelToken,
         progress: Progress<'_>,
     ) -> Result<PackInfo> {
-        let api = self.pack_api()?;
+        let api = self.sdk()?;
         let jpeg = &self.api.jpeg;
         let threads = c_int::try_from(options.threads.max(1)).unwrap_or(c_int::MAX);
         let (file, utf8) = NewFile::create(path)?;

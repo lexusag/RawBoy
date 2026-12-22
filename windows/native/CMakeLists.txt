@@ -5,7 +5,17 @@
 # Two DLLs, as on Android and macOS/iOS: jpegli and the DNG SDK's libjxl bundle different Highway versions.
 # Export only `rb_*` (__declspec(dllexport) on Windows; exports.version on Linux).
 cmake_minimum_required(VERSION 3.22.1)
+
+# The DLLs bring the Visual C++ runtime with them (a new Windows has none), but share Windows' own C runtime, so that memory one
+# of them allocates can be freed by the other. The policy makes the fetched projects follow too.
+set(CMAKE_POLICY_DEFAULT_CMP0091 NEW)
+set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreaded)
+
 project(rawboy_windows_native LANGUAGES C CXX)
+
+if(MSVC)
+    add_link_options(/NODEFAULTLIB:libucrt.lib /DEFAULTLIB:ucrt.lib)
+endif()
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -173,6 +183,8 @@ if(RAWBOY_WITH_DNG_SDK)
         ${ENGINE_CPP}/dng_cfa_write.cpp
         ${ENGINE_CPP}/dng_linear_write.cpp
         ${IOS_NATIVE}/rawboy_pack.cpp
+        ${IOS_NATIVE}/rawboy_jxl.cpp
+        ${ENGINE_CPP}/jxl_preview.cpp
         ${ENGINE_CPP}/dng_pack.cpp
         ${ENGINE_CPP}/camera_lens_data.cpp)
 endif()

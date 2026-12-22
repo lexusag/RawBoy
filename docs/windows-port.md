@@ -717,7 +717,7 @@ port: only to build, bind and wire in.
   shared memory. Details travel in the command's own answer, not in a header. The host lets go as it posts, so nothing has to be
   released on a reload; memory the page only forgets was collected in time (60 x 64 MB: at most 141 MB more in use). 300 MB took 20 to
   45 ms on a CI runner, nearly all of it Windows making the memory. `src-tauri/src/photos.rs` and `web/src/desktop/NativeDecoder.ts`
-  are the engine's part, off until WN.4 (`localStorage['rawboy.desktop.nativeEngine'] = 'on'`); the installers don't have the DLLs yet.
+  are the engine's part.
 
 #### WN.4 Native decoder behind the worker protocol (L)
 - **Read**: `web/src/worker/protocol.ts`, `decoder.worker.ts`, `engine/raw/RawImage.ts`, `session/PhotoSession.ts`,
@@ -730,6 +730,13 @@ port: only to build, bind and wire in.
 - **Tests**: the web's engine tests that decode run once against WASM and once against native on Windows CI; outputs
   equal.
 - **Done when**: Pro and Auto run end to end on native decoding; timings against WASM printed (expect ≥ 1.5× faster).
+- **As built**: `NativeDecoder.ts` answers for raws, JPEGs and TIFFs: open, draft, previews, tiles, noise, blemishes, healing (its lists
+  travel as bytes, not JSON) and `decodeJxl`. Healing writes while tiles may be read, so each photo is behind a lock. It says how many
+  lanes Auto gets (`Decoder.lanes`) and all of them use it. WebAssembly starts only when something needs it: HEIC and PNG, which the
+  browser decodes (HEIC needs Windows' own codecs, W4.1), exports (WN.5) and the Packer (WN.5), and everything when the DLLs don't load or
+  `localStorage['rawboy.desktop.nativeEngine']` is `off`. The DLLs are in the installers (`windows-native.yml` builds them) and bring the
+  Visual C++ runtime with them. `rawboyCompareDecoders` compares both, bit by bit, in CI (`windows/tools/smoke.mjs`), with a 24 MP raw for
+  the times.
 
 #### WN.5 Native export, files written by the host (M)
 - **Do**: export bands read back from WebGL into a shared buffer (`readPixels` into the buffer's `ArrayBuffer`), then

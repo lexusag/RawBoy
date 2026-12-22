@@ -1,67 +1,99 @@
 import { RawImage } from '../engine/raw/RawImage';
 import { RawWorker, type Decoder } from '../engine/raw/RawWorker';
 import type { Platform } from '../platform/platform';
-import type { OpenResult } from '../worker/protocol';
+import type { SkinMask } from '../engine/retouch/SkinMask';
+import type { JxlPixels, OpenResult } from '../worker/protocol';
 import { NativeDecoder } from './NativeDecoder';
 
 export interface Comparison {
   /** What the two decoders gave differently; empty when nothing. */
   different: string[];
-  /** Milliseconds from the file on disk to the photo's preview. */
-  native: number;
-  wasm: number;
+  /** Milliseconds from the file on disk to the photo's preview: a full decode, and a draft as RawBoy Auto's analysis opens it. */
+  native: Times;
+  wasm: Times;
+}
+
+interface Times {
+  open: number;
+  draft: number;
 }
 
 /** The largest tile that is compared, from the middle of the photo. */
 const TILE = 2048;
 
-/** Decodes the photo at [path] with the native engine and with WebAssembly, and compares everything the page gets. */
+/**
+ * Decodes the photo (or JPEG XL image) at [path] with the native engine and with WebAssembly, and compares everything the page
+ * gets: previews, a tile, noise, blemishes found, a healed stroke, and the same photo as a draft.
+ */
 export async function compareDecoders(platform: Platform, path: string): Promise<Comparison> {
   const worker = new RawWorker();
-  const decoder = new NativeDecoder(worker);
-  await Promise.all([worker.ready, decoder.ready]);
-  const native = await everything(platform, path, decoder);
-  if (native.handle >= 0) throw new Error('The native engine did not decode it');
-  const wasm = await everything(platform, path, worker);
-  const different = Object.keys(wasm.parts).filter((k) => !same(native.parts[k], wasm.parts[k]));
-  return { different, native: Math.round(native.ms), wasm: Math.round(wasm.ms) };
+  const decoder = new NativeDecoder(() => worker);
+  if (!(await decoder.ready).native) throw new Error('No native engine');
+  await worker.ready; // or its start would count as decoding
+  const file = await platform.file(path);
+  const everything = /\.jxl$/i.test(path) ? jxlOf : photoOf;
+  const native = await everything(file, decoder);
+  const wasm = await everything(file, worker);
+  return { different: Object.keys(wasm.parts).filter((k) => !same(native.parts[k], wasm.parts[k])), native: native.ms, wasm: wasm.ms };
 }
 
-async function everything(platform: Platform, path: string, decoder: Decoder) {
-  const file = await platform.file(path);
-  let opened!: OpenResult;
+type Everything = { parts: Record<string, unknown>; ms: Times };
+
+async function jxlOf(file: File, decoder: Decoder): Promise<Everything> {
+  const bytes = await file.arrayBuffer();
+  const t0 = performance.now();
+  const image = await decoder.call<JxlPixels>({ op: 'decodeJxl', bytes }, [bytes]);
+  return { parts: { image }, ms: { open: Math.round(performance.now() - t0), draft: 0 } };
+}
+
+async function photoOf(file: File, decoder: Decoder): Promise<Everything> {
+  const full = await opened(file, decoder, false);
+  const { image, parts } = full;
+  try {
+    const { width, height } = image;
+    const middle = { width: Math.min(TILE, width), height: Math.min(TILE, height) };
+    const rect = { x: (width - middle.width) >> 1, y: (height - middle.height) >> 1, ...middle };
+    parts.tile = await image.copyTile(rect);
+    const skin = { data: new Float32Array(64 * 48).fill(1), width: 64, height: 48, faceDiameterPx: Math.min(width, height) / 2 } as SkinMask;
+    parts.blemishes = await image.detectBlemishes(skin);
+    // One stroke of one point: no source, feather 0.5, opacity 1, heal.
+    const stroke = Float32Array.of(1, Math.max(3, Math.min(width, height) / 40), 0, 0, 0, 0.5, 1, 0, width / 2, height / 2);
+    parts.heal = await image.syncHeal(new Float32Array(0), stroke, skin);
+    parts.healed = await image.copyTile(rect);
+  } finally {
+    image.close();
+  }
+  const draft = await opened(file, decoder, true);
+  draft.image.close();
+  parts.draft = draft.parts;
+  return { parts, ms: { open: full.ms, draft: draft.ms } };
+}
+
+async function opened(file: File, decoder: Decoder, draft: boolean) {
+  let answer: OpenResult | null = null;
   // Notes what the decoder answered, which RawImage keeps only a part of.
   const noting: Decoder = {
     ready: decoder.ready,
     call: async <T>(...args: Parameters<Decoder['call']>) => {
-      const answer = await decoder.call<T>(...args);
-      if (args[0].op === 'open') opened = answer as OpenResult;
-      return answer;
+      const result = await decoder.call<T>(...args);
+      if (args[0].op === 'open') answer = result as OpenResult;
+      return result;
     },
-    openPath: async (...args) => {
-      const answer = await decoder.openPath?.(...args);
-      if (answer) opened = answer;
-      return answer ?? null;
-    },
+    openPath: async (...args) => (answer = (await decoder.openPath?.(...args)) ?? null),
   };
   const t0 = performance.now();
-  const image = await RawImage.open(file, 0, false, noting);
-  try {
-    const preview = await image.createPreview(2560);
-    const ms = performance.now() - t0;
-    const [width, height] = [Math.min(TILE, image.width), Math.min(TILE, image.height)];
-    const { handle, ...details } = opened;
-    const parts: Record<string, unknown> = {
-      ...details,
-      preview: preview.pixels,
-      halo: (await image.createPreview(512, true)).pixels,
-      tile: await image.copyTile({ x: (image.width - width) >> 1, y: (image.height - height) >> 1, width, height }),
-      noise: await image.measureNoise(),
-    };
-    return { handle, parts, ms };
-  } finally {
-    image.close();
-  }
+  const image = await RawImage.open(file, 0, draft, noting);
+  const preview = await image.createPreview(2560);
+  const ms = Math.round(performance.now() - t0);
+  const { handle, ...details } = answer!;
+  if (decoder.openPath && handle >= 0) throw new Error('The native engine did not decode it');
+  const parts: Record<string, unknown> = {
+    ...details,
+    preview: preview.pixels,
+    halo: (await image.createPreview(512, true)).pixels,
+    noise: await image.measureNoise(),
+  };
+  return { image, parts, ms };
 }
 
 /** Equal down to the last bit; NaN equals NaN. */

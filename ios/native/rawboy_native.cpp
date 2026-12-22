@@ -53,29 +53,16 @@ void setError(char* error, size_t size, const std::string& message) {
     if (error && size) std::snprintf(error, size, "%s", message.c_str());
 }
 
-}  // namespace
-
-extern "C" {
-
-bool rb_has_dng_sdk(void) { return RAWBOY_WITH_DNG_SDK != 0; }
-
-RBImage* rb_open_black(const uint8_t* data, size_t size, float extraBlack, bool exactBlack, float pedestal, char* error,
-                       size_t errorSize) {
+RBImage* openWith(const uint8_t* data, size_t size, float extraBlack, bool draft, const rawboy::BlackFix& black, char* error,
+                  size_t errorSize) {
     if (!data || size == 0) {
         setError(error, errorSize, "file is empty");
         return nullptr;
     }
-    rawboy::BlackFix black;
-    black.exact = exactBlack;
-    black.pedestal = pedestal;
-    // RawBoy Camera's shots (the only caller that takes the black exactly and sizes the pedestal from the file) clip
-    // below the white level after burst merges and DR tail frames: find each channel's real clip so blown white stays
-    // neutral instead of magenta. Pro, Auto and Desktop decode as before.
-    black.clipPlateau = exactBlack && pedestal < 0.0f;
     try {
         auto handle = std::make_unique<RBImage>();
         std::string reason;
-        if (!rawboy::decodeAny(data, size, handle->image, reason, extraBlack, false, black)) {
+        if (!rawboy::decodeAny(data, size, handle->image, reason, extraBlack, draft, black)) {
             setError(error, errorSize, "Cannot decode file: " + reason);
             return nullptr;
         }
@@ -88,8 +75,30 @@ RBImage* rb_open_black(const uint8_t* data, size_t size, float extraBlack, bool 
     return nullptr;
 }
 
+}  // namespace
+
+extern "C" {
+
+bool rb_has_dng_sdk(void) { return RAWBOY_WITH_DNG_SDK != 0; }
+
+RBImage* rb_open_black(const uint8_t* data, size_t size, float extraBlack, bool exactBlack, float pedestal, char* error,
+                       size_t errorSize) {
+    rawboy::BlackFix black;
+    black.exact = exactBlack;
+    black.pedestal = pedestal;
+    // RawBoy Camera's shots (the only caller that takes the black exactly and sizes the pedestal from the file) clip
+    // below the white level after burst merges and DR tail frames: find each channel's real clip so blown white stays
+    // neutral instead of magenta. Pro, Auto and Desktop decode as before.
+    black.clipPlateau = exactBlack && pedestal < 0.0f;
+    return openWith(data, size, extraBlack, false, black, error, errorSize);
+}
+
 RBImage* rb_open(const uint8_t* data, size_t size, float extraBlack, char* error, size_t errorSize) {
     return rb_open_black(data, size, extraBlack, false, 0.0f, error, errorSize);
+}
+
+RBImage* rb_open_draft(const uint8_t* data, size_t size, float extraBlack, char* error, size_t errorSize) {
+    return openWith(data, size, extraBlack, true, {}, error, errorSize);
 }
 
 RBImage* rb_open_pixels(const uint16_t* rgba, int width, int height, size_t rowBytes, int orientation,
@@ -116,6 +125,8 @@ bool rb_display_referred(const RBImage* image) { return image->image.displayRefe
 
 int rb_width(const RBImage* image) { return image->image.width; }
 int rb_height(const RBImage* image) { return image->image.height; }
+int rb_full_width(const RBImage* image) { return image->image.fullWidth ? image->image.fullWidth : image->image.width; }
+int rb_full_height(const RBImage* image) { return image->image.fullHeight ? image->image.fullHeight : image->image.height; }
 
 void rb_as_shot_white(const RBImage* image, double* out) {
     out[0] = image->image.whiteX;

@@ -34,6 +34,12 @@ function Install([string[]]$Options) {
 $jpgBefore = Value "$classes\.jpg"
 Install '/S'
 Check 'the app is there' (Test-Path $exe)
+Check 'and its native engine' ((Test-Path "$folder\rawboy_native.dll") -and (Test-Path "$folder\rawboy_jpeg.dll"))
+foreach ($file in Get-ChildItem $folder -Include *.exe, *.dll -Recurse) {
+  # A new Windows doesn't have Visual C++'s libraries; the names of the DLLs a program needs are plain text in it.
+  $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($file.FullName))
+  Check "$($file.Name) needs no Visual C++ runtime" ($text -notmatch '(?i)(vcruntime|msvcp)140\w*\.dll')
+}
 Check 'raws can be opened with it' ($null -ne (Value "$classes\.cr3\OpenWithProgids" 'RawBoy.Photo'))
 Check 'the command takes the photo' ((Value "$classes\RawBoy.Photo\shell\open\command") -eq "`"$exe`" `"%1`"")
 Check 'it is listed in Default apps' ($null -ne (Value (Join-Path 'HKCU:\' (Value 'HKCU:\Software\RegisteredApplications' 'RawBoy Desktop')) 'ApplicationName'))

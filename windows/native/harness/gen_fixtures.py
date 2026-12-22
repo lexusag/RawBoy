@@ -2,13 +2,13 @@
 """Generates deterministic small test fixtures (Bayer DNG, RGB JPEG, RGB TIFF) for WN.1 hash verification."""
 
 import base64
+import random
 import struct
 import sys
 from pathlib import Path
 
 
-def write_bayer_dng(path: Path, width: int = 64, height: int = 48) -> None:
-    """Writes a minimal valid 16-bit uncompressed RGGB Bayer DNG (DNG 1.4) that LibRaw decodes."""
+def gradient(width: int, height: int) -> bytearray:
     # Synthetic smooth RGGB Bayer mosaic (values in [512, 14000], black=512, white=16383).
     pixels = bytearray(width * height * 2)
     for y in range(height):
@@ -22,6 +22,18 @@ def write_bayer_dng(path: Path, width: int = 64, height: int = 48) -> None:
             else:  # G
                 val = base + 800
             struct.pack_into("<H", pixels, (y * width + x) * 2, min(16000, val))
+    return pixels
+
+
+def noise(width: int, height: int) -> bytes:
+    """A mid-grey wall with noise for a photo of real size: 256 rows, repeated."""
+    values = random.Random(1).choices(range(4000, 4512), k=width * 256)
+    return (struct.pack(f"<{len(values)}H", *values) * (height // 256 + 1))[: width * height * 2]
+
+
+def write_bayer_dng(path: Path, width: int = 64, height: int = 48, pixels_of=gradient) -> None:
+    """Writes a minimal valid 16-bit uncompressed RGGB Bayer DNG (DNG 1.4) that LibRaw decodes."""
+    pixels = pixels_of(width, height)
 
     # Build a single-IFD little-endian TIFF/DNG.
     # Tags must be sorted in ascending tag-ID order.
@@ -163,14 +175,17 @@ def write_rgb_jpeg(path: Path) -> None:
 
 
 def main() -> int:
-    if len(sys.argv) != 2:
-        print(f"Usage: {sys.argv[0]} <output-dir>", file=sys.stderr)
+    large = "--large" in sys.argv[2:]
+    if len(sys.argv) != 2 + large:
+        print(f"Usage: {sys.argv[0]} <output-dir> [--large: also a 24 MP DNG, for timing]", file=sys.stderr)
         return 2
     out_dir = Path(sys.argv[1])
     out_dir.mkdir(parents=True, exist_ok=True)
     write_bayer_dng(out_dir / "01_bayer.dng")
     write_rgb_jpeg(out_dir / "02_display.jpg")
     write_rgb_tiff(out_dir / "03_rgb.tiff")
+    if large:
+        write_bayer_dng(out_dir / "04_large.dng", 6000, 4000, noise)
     print(f"Generated fixtures in {out_dir}")
     return 0
 

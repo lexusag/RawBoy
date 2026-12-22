@@ -7,6 +7,8 @@ const SLOW_MS = 15_000;
 /** What decodes photos and answers the requests of protocol.ts about them. */
 export interface Decoder {
   readonly ready: Promise<InitResult>;
+  /** How many photos it decodes at once by itself, once [ready]: RawBoy Auto then needs no workers beside it. */
+  readonly lanes?: number;
   call<T>(req: Request, transfer?: Transferable[]): Promise<T>;
   /**
    * Decodes a file on disk without the page reading it; null when [call] has to open it. Only the Windows app's native
@@ -76,6 +78,7 @@ export function setRawWorker(decoder: Decoder) {
  * memory doesn't shrink), so phones and devices reporting under 8 GB keep the one page worker.
  */
 export function analysisLanes(): number {
+  if (instance?.lanes) return instance.lanes;
   const cores = navigator.hardwareConcurrency || 2;
   const memory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
   const phone = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches && !matchMedia('(any-pointer: fine)').matches;
@@ -85,10 +88,10 @@ export function analysisLanes(): number {
 
 const analysisPool: RawWorker[] = [];
 /**
- * Lane [lane]'s decoder worker ([analysisLanes]): undefined (the page worker) when there's one lane, else workers of
- * their own, so analyses run beside each other and beside the open photo's decode.
+ * Lane [lane]'s decoder worker ([analysisLanes]): undefined (the page's decoder) when there's one lane or it takes several
+ * photos at once itself, else workers of their own, so analyses run beside each other and beside the open photo's decode.
  */
 export function analysisWorker(lane: number, lanes: number): RawWorker | undefined {
-  if (lanes <= 1) return undefined;
+  if (lanes <= 1 || instance?.lanes) return undefined;
   return (analysisPool[lane] ??= new RawWorker());
 }

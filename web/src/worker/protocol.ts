@@ -106,4 +106,6 @@ export interface JxlPixels {
 export interface InitResult {
   dngSdk: boolean;
   threads: boolean;
+  /** The Windows app's native engine, not WebAssembly. */
+  native?: boolean;
 }

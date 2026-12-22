@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use rawboy_native::{
-    CancelToken, Engine, Error, HealMode, HealStroke, PackMode, PackOptions, RawImage, Rect,
-    SkinMask, Spot,
+    CancelToken, Engine, Error, HealMode, HealStroke, OpenOptions, PackMode, PackOptions, RawImage,
+    Rect, SkinMask, Spot,
 };
 
 const WIDTH: usize = 640;
@@ -239,6 +239,58 @@ fn decodes_a_raw() {
     // (5000 - 512) of (16383 - 512).
     let wall = green_at(&image, (100, 100));
     assert!((wall - 0.283).abs() < 0.02, "{wall}");
+}
+
+#[test]
+#[ignore = "needs the engine's DLLs (RAWBOY_NATIVE_DIR)"]
+fn a_draft_is_half_the_photo() {
+    let engine = engine();
+    let options = OpenOptions {
+        draft: true,
+        ..Default::default()
+    };
+    let draft = engine.open_with(&bayer_dng(), options).unwrap();
+    assert_eq!((draft.width(), draft.height()), (WIDTH / 2, HEIGHT / 2));
+    assert_eq!((draft.full_width(), draft.full_height()), (WIDTH, HEIGHT));
+    assert!(draft.noise().luma > 0.0);
+
+    let full = engine.open(&bayer_dng()).unwrap();
+    assert_eq!((full.full_width(), full.full_height()), (WIDTH, HEIGHT));
+    let (wall, was) = (green_at(&draft, (50, 50)), green_at(&full, (100, 100)));
+    assert!((wall / was - 1.0).abs() < 0.1, "{wall} {was}");
+
+    let darker = OpenOptions {
+        extra_black: 0.1,
+        ..Default::default()
+    };
+    let darker = green_at(&engine.open_with(&bayer_dng(), darker).unwrap(), (100, 100));
+    assert!(darker < was - 0.05, "{darker} {was}");
+}
+
+#[test]
+#[ignore = "needs the engine's DLLs with the Adobe DNG SDK (RAWBOY_NATIVE_DIR)"]
+fn decodes_jpeg_xl() {
+    // 48 x 32, lossy, made with libjxl: red grows to the right, green down.
+    let file = include_bytes!("../../../native/harness/preview.jxl");
+    let engine = engine();
+    let image = engine.decode_jxl(file).unwrap();
+    assert_eq!((image.width(), image.height()), (48, 32));
+    let at = |x: usize, y: usize| &image.rgba()[(y * 48 + x) * 4..][..4];
+    assert!(
+        at(40, 4)[0] > at(4, 4)[0] + 100,
+        "{:?} {:?}",
+        at(4, 4),
+        at(40, 4)
+    );
+    assert!(
+        at(4, 28)[1] > at(4, 4)[1] + 100,
+        "{:?} {:?}",
+        at(4, 4),
+        at(4, 28)
+    );
+    assert_eq!(at(4, 4)[3], 255);
+    assert!(engine.decode_jxl(&file[..file.len() / 2]).is_err());
+    assert!(engine.decode_jxl(b"").is_err());
 }
 
 #[test]

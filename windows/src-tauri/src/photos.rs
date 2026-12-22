@@ -3,14 +3,17 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use rawboy_host::{ErrorCode, HostError, HostPath, Result, SharedBytes, SharedRef};
-use rawboy_native::{Engine, RawImage, Rect};
+use rawboy_native::{Engine, HealStroke, OpenOptions, RawImage, Rect, SkinMask, Spot};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use tauri::ipc::{InvokeBody, Request};
 use tauri::plugin::{Builder, TauriPlugin};
 use tauri::webview::PageLoadEvent;
 use tauri::{command, generate_handler, Manager, State, Webview, Wry};
+use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 
 pub fn init() -> TauriPlugin<Wry> {
     Builder::new("photos")
@@ -20,7 +23,10 @@ pub fn init() -> TauriPlugin<Wry> {
             close,
             downsample,
             copy_tile,
-            noise_level
+            noise_level,
+            detect_blemishes,
+            sync_heal,
+            decode_jxl
         ])
         .setup(|app, _| {
             app.manage(Photos::default());
@@ -35,15 +41,18 @@ pub fn init() -> TauriPlugin<Wry> {
         .build()
 }
 
+/// Healing writes into a photo while the page may still be asking for its tiles.
+type Photo = Arc<RwLock<RawImage>>;
+
 /// The photos the page has open, by number.
 #[derive(Default)]
 struct Photos {
     last: AtomicU32,
-    open: Mutex<HashMap<u32, Arc<RawImage>>>,
+    open: Mutex<HashMap<u32, Photo>>,
 }
 
 impl Photos {
-    fn get(&self, photo: u32) -> Result<Arc<RawImage>> {
+    fn get(&self, photo: u32) -> Result<Photo> {
         let open = self.open.lock().unwrap();
         open.get(&photo)
             .cloned()
@@ -78,6 +87,20 @@ fn loaded() -> Result<Engine> {
 #[serde(rename_all = "camelCase")]
 struct EngineInfo {
     dng_sdk: bool,
+    /// Bytes of RAM in the machine, 0 when Windows doesn't say.
+    memory: u64,
+}
+
+fn memory() -> u64 {
+    let mut status = MEMORYSTATUSEX {
+        dwLength: size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: a struct of numbers with its size filled in, as the call wants it.
+    match unsafe { GlobalMemoryStatusEx(&mut status) } {
+        Ok(()) => status.ullTotalPhys,
+        Err(_) => 0,
+    }
 }
 
 /// Loads the engine. An error means that the page has to decode by itself.
@@ -87,6 +110,7 @@ async fn engine() -> Result<EngineInfo> {
         let engine = loaded()?;
         Ok(EngineInfo {
             dng_sdk: engine.has_dng_sdk(),
+            memory: memory(),
         })
     })
     .await
@@ -99,6 +123,8 @@ struct Opened {
     photo: u32,
     width: usize,
     height: usize,
+    full_width: usize,
+    full_height: usize,
     description: String,
     camera: String,
     // As f64, whose text gives the page the same number the f32 has; its own shortest text wouldn't.
@@ -194,13 +220,20 @@ impl Metadata {
     }
 }
 
-/// Reads and decodes the photo at [path]: a raw, JPEG or TIFF. [`close`] frees it.
+/// Reads and decodes the photo at [path]: a raw, JPEG or TIFF. [`close`] frees it. [draft] and [extra_black]: `OpenOptions`.
 #[command]
-async fn open(webview: Webview, photos: State<'_, Photos>, path: String) -> Result<Opened> {
+async fn open(
+    webview: Webview,
+    photos: State<'_, Photos>,
+    path: String,
+    draft: bool,
+    extra_black: f32,
+) -> Result<Opened> {
     let photo = photos.last.fetch_add(1, Ordering::Relaxed) + 1;
+    let options = OpenOptions { extra_black, draft };
     let (image, opened) = blocking(move || {
         let bytes = rawboy_host::read_file(&HostPath::parse(&path)?)?;
-        let image = loaded()?.open(&bytes).map_err(failed)?;
+        let image = loaded()?.open_with(&bytes, options).map_err(failed)?;
         let share = |bytes: &[u8]| {
             let mut shared = SharedBytes::new(&webview, bytes.len())?;
             shared.bytes_mut().copy_from_slice(bytes);
@@ -224,12 +257,18 @@ async fn open(webview: Webview, photos: State<'_, Photos>, path: String) -> Resu
                 },
             }),
         };
-        let (width, height, camera) = (image.width(), image.height(), image.camera());
+        let (full_width, full_height) = (image.full_width(), image.full_height());
+        let camera = image.camera();
         let opened = Opened {
             photo,
-            width,
-            height,
-            description: format!("{camera} · {width}×{height} · {}", image.decoder()),
+            width: image.width(),
+            height: image.height(),
+            full_width,
+            full_height,
+            description: format!(
+                "{camera} · {full_width}×{full_height} · {}",
+                image.decoder()
+            ),
             camera,
             iso: image.iso().into(),
             baseline_exposure: image.baseline_exposure().map(f64::from),
@@ -242,7 +281,7 @@ async fn open(webview: Webview, photos: State<'_, Photos>, path: String) -> Resu
             metadata: Metadata::of(&image),
             depth_map,
         };
-        Ok((Arc::new(image), opened))
+        Ok((Arc::new(RwLock::new(image)), opened))
     })
     .await?;
     photos.open.lock().unwrap().insert(photo, image);
@@ -310,7 +349,10 @@ async fn downsample(
     blocking(move || {
         let region = region.into();
         pixels(&webview, region, |out| {
-            image.downsample(width, height, region, boost, out)
+            image
+                .read()
+                .unwrap()
+                .downsample(width, height, region, boost, out)
         })
     })
     .await
@@ -327,7 +369,9 @@ async fn copy_tile(
     let image = photos.get(photo)?;
     blocking(move || {
         let region = region.into();
-        pixels(&webview, region, |out| image.copy_tile(region, out))
+        pixels(&webview, region, |out| {
+            image.read().unwrap().copy_tile(region, out)
+        })
     })
     .await
 }
@@ -337,8 +381,158 @@ async fn copy_tile(
 async fn noise_level(photos: State<'_, Photos>, photo: u32) -> Result<[f64; 2]> {
     let image = photos.get(photo)?;
     blocking(move || {
-        let noise = image.noise();
+        let noise = image.read().unwrap().noise();
         Ok([noise.luma.into(), noise.chroma.into()])
+    })
+    .await
+}
+
+/// A request whose body is 32-bit floats, one list after the other, and whose "args" header has the rest: lists this long are
+/// slow as JSON.
+struct Floats<T> {
+    args: T,
+    values: Vec<f32>,
+}
+
+impl<T: DeserializeOwned> Floats<T> {
+    fn of(request: &Request<'_>) -> Result<Self> {
+        let invalid = |m: &str| HostError::new(ErrorCode::Invalid, m);
+        let InvokeBody::Raw(bytes) = request.body() else {
+            return Err(invalid("the lists have to come as bytes"));
+        };
+        let args = request
+            .headers()
+            .get("args")
+            .and_then(|v| serde_json::from_slice(v.as_bytes()).ok())
+            .ok_or_else(|| invalid("no args"))?;
+        let (values, []) = bytes.as_chunks::<4>() else {
+            return Err(invalid("not a list of floats"));
+        };
+        let values = values.iter().map(|b| f32::from_le_bytes(*b)).collect();
+        Ok(Self { args, values })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Detect {
+    photo: u32,
+    mask_width: usize,
+    mask_height: usize,
+    face_diameter: f32,
+}
+
+/// Blemish candidates on the skin mask in the body: x, y, radius and score of each.
+#[command]
+async fn detect_blemishes(photos: State<'_, Photos>, request: Request<'_>) -> Result<Vec<f32>> {
+    let Floats { args, values } = Floats::<Detect>::of(&request)?;
+    let image = photos.get(args.photo)?;
+    blocking(move || {
+        let skin = SkinMask {
+            data: &values,
+            width: args.mask_width,
+            height: args.mask_height,
+        };
+        let image = image.read().unwrap();
+        let spots = image
+            .detect_blemishes(skin, args.face_diameter)
+            .map_err(failed)?;
+        Ok(spots
+            .iter()
+            .flat_map(|s| [s.x, s.y, s.radius, s.score])
+            .collect())
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Heal {
+    photo: u32,
+    /// How many of the body's floats are spots (four each) and how many strokes; the rest is the skin mask.
+    spots: usize,
+    strokes: usize,
+    mask_width: usize,
+    mask_height: usize,
+}
+
+#[derive(Serialize)]
+struct Healed {
+    /// x, y, width and height of what changed.
+    dirty: Option<[usize; 4]>,
+    /// The source used for each stroke.
+    sources: Vec<[f32; 2]>,
+}
+
+/// Makes the photo's healed pixels match the body's spots and strokes: `RawImage::sync_heal`.
+#[command]
+async fn sync_heal(photos: State<'_, Photos>, request: Request<'_>) -> Result<Healed> {
+    let Floats { args, values } = Floats::<Heal>::of(&request)?;
+    let image = photos.get(args.photo)?;
+    blocking(move || {
+        let lists = values
+            .split_at_checked(args.spots)
+            .and_then(|(spots, rest)| Some((spots, rest.split_at_checked(args.strokes)?)));
+        let Some((spots, (strokes, mask))) = lists else {
+            return Err(HostError::new(
+                ErrorCode::Invalid,
+                "the lists are cut short",
+            ));
+        };
+        let spots: Vec<Spot> = spots
+            .as_chunks()
+            .0
+            .iter()
+            .map(|&[x, y, radius, score]| Spot {
+                x,
+                y,
+                radius,
+                score,
+            })
+            .collect();
+        let strokes = HealStroke::unpack(strokes).map_err(failed)?;
+        let skin = (!mask.is_empty()).then_some(SkinMask {
+            data: mask,
+            width: args.mask_width,
+            height: args.mask_height,
+        });
+        let mut image = image.write().unwrap();
+        let healed = image.sync_heal(&spots, &strokes, skin).map_err(failed)?;
+        Ok(Healed {
+            dirty: healed.dirty.map(|r| [r.x, r.y, r.width, r.height]),
+            sources: healed.sources,
+        })
+    })
+    .await
+}
+
+#[derive(Serialize)]
+struct Jxl {
+    width: usize,
+    height: usize,
+    /// 8-bit sRGB.
+    rgba: SharedRef,
+}
+
+/// Decodes the JPEG XL image in the body: a DNG's preview.
+#[command]
+async fn decode_jxl(webview: Webview, request: Request<'_>) -> Result<Jxl> {
+    let InvokeBody::Raw(bytes) = request.body() else {
+        return Err(HostError::new(
+            ErrorCode::Invalid,
+            "the image has to come as bytes",
+        ));
+    };
+    let bytes = bytes.clone();
+    blocking(move || {
+        let image = loaded()?.decode_jxl(&bytes).map_err(failed)?;
+        let mut shared = SharedBytes::new(&webview, image.rgba().len())?;
+        shared.bytes_mut().copy_from_slice(image.rgba());
+        Ok(Jxl {
+            width: image.width(),
+            height: image.height(),
+            rgba: shared.post()?,
+        })
     })
     .await
 }
