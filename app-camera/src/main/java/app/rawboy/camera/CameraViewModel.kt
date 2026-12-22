@@ -1,5 +1,6 @@
 package app.rawboy.camera
 
+import android.Manifest
 import android.app.Application
 import app.rawboy.device.DeviceMemory
 import app.rawboy.camera.i18n.AppLanguage
@@ -20,6 +21,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.os.BatteryManager
 import android.os.Build
 import android.os.PowerManager
@@ -2249,10 +2251,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         controller.setRawViewfinder(rawViewfinderOn(_settings.value))
         syncRawRing()
         syncSnapFocus()
-        // Only start eager full multi-camera discovery if we don't have a cached fast-start lens entry.
+        // Only start eager full multi-camera discovery if we don't have a cached fast-start lens entry. Never before the
+        // camera permission: Android leaves the colour matrices out until then, and the raw viewfinder, which needs them,
+        // showed nothing until the app was started again.
         val target = _settings.value
         val maxRes = target.effectiveFor(isStreetActive).maxRes
-        if (FastLensCache.load(app, target.front, target.lens, maxRes, nonRaw) == null) {
+        val mayReadLenses = ContextCompat.checkSelfPermission(app, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        if (mayReadLenses && FastLensCache.load(app, target.front, target.lens, maxRes, nonRaw) == null) {
             lensPrefetch = viewModelScope.async(Dispatchers.Default) { discoverLenses(maxRes) }
         }
         viewModelScope.launch(Dispatchers.Main.immediate) {

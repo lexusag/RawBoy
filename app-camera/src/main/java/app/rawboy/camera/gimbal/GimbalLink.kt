@@ -42,6 +42,8 @@ class GimbalLink(private val context: Context, private val handler: Handler) {
     private var name = ""
     private var gatt: BluetoothGatt? = null
     private var out: BluetoothGattCharacteristic? = null
+    /** The services were asked for: once per connection, though the phone reports the MTU twice (its own request and ours). */
+    private var discovering = false
     private var scanning = false
     /** The likeliest gimbal heard in this search. */
     private var nearest: ScanResult? = null
@@ -168,6 +170,7 @@ class GimbalLink(private val context: Context, private val handler: Handler) {
         handler.removeCallbacks(timeout)
         ready = false
         out = null
+        discovering = false
         writing = false
         val g = gatt ?: return
         gatt = null
@@ -183,18 +186,25 @@ class GimbalLink(private val context: Context, private val handler: Handler) {
                 handler.removeCallbacks(timeout)
                 handler.postDelayed(timeout, TIMEOUT_MS)
                 // Long enough for the gimbal's reports in one piece.
-                if (!g.requestMtu(MTU)) g.discoverServices()
+                if (!g.requestMtu(MTU)) discover(g)
             } else if (state == BluetoothProfile.STATE_DISCONNECTED) {
                 failed()
             }
         }
 
         override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {
-            if (g === gatt && out == null) g.discoverServices()
+            if (g === gatt) discover(g)
+        }
+
+        private fun discover(g: BluetoothGatt) {
+            if (discovering) return
+            discovering = true
+            if (!g.discoverServices()) failed()
         }
 
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
-            if (g !== gatt) return
+            // A second report would switch the notifications on while the first switch is still on its way, which is refused.
+            if (g !== gatt || out != null) return
             val service = g.getService(SERVICE)
             val reports = service?.getCharacteristic(REPORTS)
             val commands = service?.getCharacteristic(COMMANDS)
