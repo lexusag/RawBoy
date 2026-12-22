@@ -745,6 +745,13 @@ port: only to build, bind and wire in.
   `rb_pack_to_file` per file on its own big-stack thread, files in parallel as on the Mac.
 - **Done when**: exports byte-identical to the WASM path's for the same pixels (jpegli is deterministic); a 300-photo
   Export all timed against the Mac.
+- **As built**: the page sends each developed band as the raw body of a command and doesn't wait for it (up to 256 MB queue up), so the GPU
+  works on while the host encodes; memory from WebView2 would need a buffer per band and a trip to the UI thread for each. The host
+  (`windows/src-tauri/src/exports.rs`) writes a `.rawboy-….tmp` file in the target folder and `keep_file` gives it the first free name, so
+  nothing is overwritten and nothing half written is left. TIFF strips are compressed in Rust on every core (`TiffWriter.ts`'s bytes), the page
+  adds the header. Area downscaling is native too. Export all runs as many photos at once as Auto analyses (`Decoder.lanes`, up to 3), taking
+  turns on the GPU. Pro's exports without a folder go to Downloads. The Packer's engine (`NativePacker.ts`) waits for its tab (W5.1).
+  `rawboyCompareExports` and `rawboyComparePacked` compare the files in CI.
 
 #### WN.6 Native AI on DirectML (M)
 - **Do**: ONNX Runtime (MIT) with the DirectML execution provider in the host for AI denoise, depth and the face parser

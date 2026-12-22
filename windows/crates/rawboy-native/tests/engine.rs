@@ -424,6 +424,56 @@ fn writes_a_jpeg_the_engine_reads_back() {
 
 #[test]
 #[ignore = "needs the engine's DLLs (RAWBOY_NATIVE_DIR)"]
+fn a_jpeg_has_its_exif_after_the_header() {
+    let engine = engine();
+    let folder = Folder::new();
+    let write = |name: &str, exif: Option<&[u8]>| {
+        let path = folder.0.join(name);
+        let mut writer = engine.jpeg_writer(&path, 64, 48, 95).unwrap();
+        if let Some(exif) = exif {
+            writer.write_exif(exif).unwrap();
+        }
+        writer.write_rows(&[20000; 64 * 48 * 3]).unwrap();
+        writer.finish().unwrap();
+        std::fs::read(path).unwrap()
+    };
+    let exif = b"Exif\0\0some";
+    let (without, with) = (write("a.jpg", None), write("b.jpg", Some(exif)));
+    // Behind SOI: the engine's JPEGs have no JFIF header.
+    let marker = [&[0xff, 0xe1, 0, 12], &exif[..]].concat();
+    assert_eq!(with, [&without[..2], &marker, &without[2..]].concat());
+
+    let mut writer = engine
+        .jpeg_writer(&folder.0.join("c.jpg"), 64, 48, 95)
+        .unwrap();
+    assert!(writer.write_exif(&[0; 65534]).is_err(), "too long");
+}
+
+#[test]
+#[ignore = "needs the engine's DLLs (RAWBOY_NATIVE_DIR)"]
+fn downscales_in_bands() {
+    let engine = engine();
+    // A ramp from left to right, twice as large as wanted.
+    let row: Vec<u16> = (0..64u16).flat_map(|x| [x * 100, 500, 65535]).collect();
+    let mut downscaler = engine.downscaler((64, 48), (32, 24)).unwrap();
+    let mut out = Vec::new();
+    for rows in [1, 20, 27] {
+        out.extend(downscaler.push(&row.repeat(rows)).unwrap());
+    }
+    assert!(downscaler.push(&row).is_err(), "more rows than there are");
+    out.extend(downscaler.finish().unwrap());
+    let small: Vec<u16> = (0..32u16)
+        .flat_map(|x| [x * 200 + 50, 500, 65535])
+        .collect();
+    assert_eq!(out, small.repeat(24));
+
+    assert!(engine.downscaler((64, 48), (65, 48)).is_err());
+    let unfinished = engine.downscaler((64, 48), (32, 24)).unwrap();
+    assert!(unfinished.finish().is_err());
+}
+
+#[test]
+#[ignore = "needs the engine's DLLs (RAWBOY_NATIVE_DIR)"]
 fn an_unfinished_jpeg_is_removed() {
     let engine = engine();
     let folder = Folder::new();

@@ -7,13 +7,15 @@
 // how long each step took; ends with 1 when one fails. Changes only a temporary folder (and the app's own window state).
 // Needs a debug build: only those open the port.
 import { execFileSync, spawn } from 'node:child_process';
-import { copyFileSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 const PORT = 9333;
 const PATIENCE_MS = 60_000;
+/** Lossy files: jpegli and libjxl calculate with whatever instructions the processor has, which round otherwise. */
+const ROUNDED = ['JPEG', 'small', 'micro'];
 const exe = resolve(process.argv[2]);
 const photos = mkdtempSync(join(tmpdir(), 'rawboy-smoke-'));
 for (const name of ['Київ 1.png', 'b.png']) copyFileSync(resolve(import.meta.dirname, '../../web/public/icon-192.png'), join(photos, name));
@@ -119,8 +121,21 @@ try {
     const ms = ({ open, draft }) => `${open} ms${draft ? `, draft ${draft} ms` : ''}`;
     console.log(`ok   ${basename(path)} decodes the same (native ${ms(native)}; WebAssembly ${ms(wasm)})`);
   }
-  const raw = compared.find((path) => path.endsWith('.dng'));
+  const raw = compared.findLast((path) => path.endsWith('.dng'));
   if (raw) {
+    // Written files, compared byte by byte. What has to be the same is; the rest is only printed.
+    const out = join(photos, 'written');
+    mkdirSync(out);
+    for (const what of ['Exports', 'Packed']) {
+      const files = await page.evaluate(`rawboyCompare${what}(${JSON.stringify(raw)}, ${JSON.stringify(out)})`);
+      for (const { file, difference, native, wasm } of files) {
+        if (difference && !ROUNDED.includes(file)) throw new Error(`${file} of ${basename(raw)}: native and WebAssembly differ: ${difference}`);
+        console.log(`ok   ${file} is written ${difference ? `with ${difference}` : 'the same'} (native ${native} ms, WebAssembly ${wasm} ms)`);
+      }
+    }
+    const left = readdirSync(out).filter((name) => name.endsWith('.tmp'));
+    if (left.length > 0) throw new Error(`Left behind: ${left.join(', ')}`);
+    rmSync(out, { recursive: true });
     const native = await drawn(raw, 'the native engine');
     await reload(`localStorage.setItem('rawboy.desktop.nativeEngine', 'off')`);
     if (await drawn(raw, 'WebAssembly') !== native) throw new Error('The two pictures differ');

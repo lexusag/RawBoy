@@ -1,54 +1,8 @@
-import type { Folder } from '../platform/platform';
-import { localFolder, saveBlob, type OutputFolder } from '../ui/common/files';
 import { fileDate, saveSort, savedSort, sortPhotos, type PhotoSort } from '../engine/auto/PhotoOrder';
 import { findCaptureDate } from '../engine/browse/CaptureDate';
-import type { PackInfo, PackerRequest } from './protocol';
+import { PackerWorker, type EngineInitResult, type Output, type PackerEngine } from './PackerEngine';
+import type { PackInfo } from './protocol';
 import { autoFilesAtOnce, outputName, packOptions, settingsSuffix, threadsPerFile, type PackRun, type PackSettings } from './settings';
-
-export interface EngineInitResult {
-  dngSdk: boolean;
-  threads: boolean;
-}
-
-/** One packer worker (WASM engine with the DNG SDK) and a promise-based call into it. */
-class PackerWorker {
-  private readonly worker = new Worker(new URL('../worker/packer.worker.ts', import.meta.url), { type: 'module' });
-  private nextId = 1;
-  private readonly pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
-  readonly ready: Promise<EngineInitResult>;
-
-  constructor() {
-    this.worker.onmessage = (ev: MessageEvent<{ id: number; ok: boolean; result?: unknown; error?: string }>) => {
-      const p = this.pending.get(ev.data.id);
-      if (!p) return;
-      this.pending.delete(ev.data.id);
-      if (ev.data.ok) p.resolve(ev.data.result);
-      else p.reject(new Error(ev.data.error));
-    };
-    this.worker.onerror = (ev) => {
-      for (const p of this.pending.values()) p.reject(new Error(ev.message || 'The packer stopped (out of memory?)'));
-      this.pending.clear();
-    };
-    this.ready = this.send<EngineInitResult>({ op: 'init', wasmBase: new URL('wasm/', document.baseURI).href });
-  }
-
-  private send<T>(req: PackerRequest, transfer: Transferable[] = []): Promise<T> {
-    const id = this.nextId++;
-    return new Promise<T>((resolve, reject) => {
-      this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject });
-      this.worker.postMessage({ id, req }, transfer);
-    });
-  }
-
-  async call<T>(req: PackerRequest, transfer: Transferable[] = []): Promise<T> {
-    await this.ready;
-    return this.send<T>(req, transfer);
-  }
-
-  terminate() {
-    this.worker.terminate();
-  }
-}
 
 export type ItemStatus = 'inspecting' | 'ready' | 'waiting' | 'packing' | 'done' | 'error';
 
@@ -158,9 +112,6 @@ export function folderStatusSummary(items: PackItem[]): FolderStatusSummary | nu
   return null;
 }
 
-/** Where packed files go: a folder (where the browser can write to one) or the browser's downloads. */
-export type Output = { kind: 'folder'; folder: Folder } | { kind: 'downloads' };
-
 export interface PackerState {
   items: PackItem[];
   running: boolean;
@@ -188,10 +139,12 @@ export class PackerStore {
   };
   private readonly listeners = new Set<() => void>();
   private nextId = 1;
-  private workers: PackerWorker[] = [];
-  private inspector: PackerWorker | null = null;
+  private workers: PackerEngine[] = [];
+  private inspector: PackerEngine | null = null;
   private inspecting: Promise<void> = Promise.resolve();
   private cancelled = false;
+
+  constructor(private readonly newEngine: () => PackerEngine = () => new PackerWorker()) {}
 
   readonly subscribe = (l: () => void) => {
     this.listeners.add(l);
@@ -213,8 +166,8 @@ export class PackerStore {
     this.set({ items: this.state.items.map((it) => (it.id === id ? { ...it, ...patch } : it)) });
   }
 
-  private worker(i: number): PackerWorker {
-    while (this.workers.length <= i) this.workers.push(new PackerWorker());
+  private worker(i: number): PackerEngine {
+    while (this.workers.length <= i) this.workers.push(this.newEngine());
     return this.workers[i];
   }
 
@@ -278,8 +231,7 @@ export class PackerStore {
       const item = this.state.items.find((it) => it.id === id);
       if (item?.status !== 'inspecting') return;
       try {
-        const bytes = await item.file.arrayBuffer();
-        const info = await this.inspector!.call<PackInfo>({ op: 'inspect', bytes }, [bytes]);
+        const info = await this.inspector!.inspect(item.file);
         const now = this.state.items.find((it) => it.id === id);
         if (now?.status === 'inspecting') this.update(id, { status: 'ready', info });
         else if (now && !now.info) this.update(id, { info });
@@ -330,7 +282,6 @@ export class PackerStore {
     for (const it of queue) this.update(it.id, { status: 'waiting', error: undefined, outSize: undefined, outName: undefined });
     this.cancelled = false;
     this.set({ running: true, runIds: queue.map((it) => it.id), stopping: false });
-    const folder: OutputFolder | null = output.kind === 'folder' ? localFolder(output.folder) : null;
     const lanes = Math.min(settings.filesAtOnce || autoFilesAtOnce(), queue.length);
     const options = packOptions(settings, threadsPerFile(lanes));
     let next = 0;
@@ -341,20 +292,15 @@ export class PackerStore {
         if (!this.state.items.some((it) => it.id === item.id)) continue;
         this.update(item.id, { status: 'packing' });
         try {
-          const bytes = await item.file.arrayBuffer();
-          const { dng, info } = await worker.call<{ dng: Uint8Array; info: PackInfo }>({ op: 'pack', bytes, options }, [bytes]);
-          const blob = new Blob([dng as BlobPart], { type: 'image/x-adobe-dng' });
           const suffix = settings.nameSuffix ? settingsSuffix(settings) : '';
-          let name = outputName(item.file.name, 0, suffix);
-          if (folder) name = await folder.write((c) => outputName(item.file.name, c, suffix), blob);
-          else saveBlob(name, blob);
-          this.update(item.id, { status: 'done', outSize: dng.byteLength, outName: name, result: info, info: this.state.items.find((it) => it.id === item.id)?.info ?? info });
+          const { name, size, info } = await worker.pack(item.file, options, output, (c) => outputName(item.file.name, c, suffix));
+          this.update(item.id, { status: 'done', outSize: size, outName: name, result: info, info: this.state.items.find((it) => it.id === item.id)?.info ?? info });
         } catch (e) {
           this.update(item.id, { status: 'error', error: e instanceof Error ? e.message : String(e) });
           // A worker that ran out of memory is unusable: start a fresh one for the next file.
           if (/memory|stopped/i.test(String(e))) {
             this.workers[i]?.terminate();
-            this.workers[i] = new PackerWorker();
+            this.workers[i] = this.newEngine();
             if (i === 0) this.inspector = this.workers[0];
           }
         }

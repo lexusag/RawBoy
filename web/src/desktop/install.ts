@@ -3,7 +3,9 @@ import { DesktopPlatform } from '../platform/DesktopPlatform';
 import { setPlatform } from '../platform/platform';
 import { RawWorker, setRawWorker } from '../engine/raw/RawWorker';
 import { compareDecoders } from './compareDecoders';
+import { compareExports, comparePacked } from './compareExports';
 import { NativeDecoder } from './NativeDecoder';
+import { nativeImage } from './NativeImages';
 
 // Imported before App, whose stores use the platform as they are made.
 export const shell = new TauriShellHost();
@@ -12,7 +14,17 @@ setPlatform(platform);
 
 /** 'off' decodes in WebAssembly, to tell whether a problem is the native engine's. */
 export const NATIVE_ENGINE_KEY = 'rawboy.desktop.nativeEngine';
-if (localStorage.getItem(NATIVE_ENGINE_KEY) !== 'off') setRawWorker(new NativeDecoder(() => new RawWorker()));
+if (localStorage.getItem(NATIVE_ENGINE_KEY) !== 'off') {
+  const decoder = new NativeDecoder(() => new RawWorker());
+  setRawWorker(decoder);
+  void decoder.ready.then(({ native }) => {
+    if (native) platform.newImage = (folder, nameFor) => nativeImage(platform.files, folder, nameFor);
+  });
+}
 
-// For the console and windows/tools/smoke.mjs: await rawboyCompareDecoders('C:\\Photos\\IMG_1.CR3')
-Object.assign(globalThis, { rawboyCompareDecoders: (path: string) => compareDecoders(platform, path) });
+// For the console and windows/tools/smoke.mjs: await rawboyCompareDecoders('C:\\Photos\\IMG_1.CR3'); the other two write files into a folder
+Object.assign(globalThis, {
+  rawboyCompareDecoders: (path: string) => compareDecoders(platform, path),
+  rawboyCompareExports: (path: string, folder: string) => compareExports(platform, path, platform.folder(folder)),
+  rawboyComparePacked: (path: string, folder: string) => comparePacked(platform, path, platform.folder(folder)),
+});

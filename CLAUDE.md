@@ -501,9 +501,13 @@ Gradle modules: `:engine` (Android library, namespace `app.rawboy.engine`; Kotli
   `rawboy-shell` of the Viewer repository, pinned in `src-tauri/Cargo.toml` to the same release as `web/viewer-source.sh`.
   Native engine: `src/photos.rs` (an inline plugin, `photos:default`; commands in `build.rs` too) keeps decoded photos and hands previews and
   tiles over in shared memory; `web/src/desktop/NativeDecoder.ts` answers the worker protocol with it (negative handles). WASM, started when first
-  needed, does HEIC, PNG and exports, and everything without the DLLs beside the exe or with
-  `localStorage['rawboy.desktop.nativeEngine'] = 'off'`. Auto's lanes all share it (`Decoder.lanes`). `rawboyCompareDecoders(path)` in the
-  app's console compares it with WASM (bit by bit; healing and blemishes within the last bit of `log`/`exp`), as `windows/tools/smoke.mjs` does in CI.
+  needed, does HEIC and PNG, and everything without the DLLs beside the exe or with
+  `localStorage['rawboy.desktop.nativeEngine'] = 'off'`. Auto's lanes all share it (`Decoder.lanes`).
+  Exports: `exportImage` writes through an `ImageWriter` (`engine/export/ImageFile.ts`): `blobImage` (website) or, where `Platform.newImage` is set, `desktop/NativeImages.ts` →
+  `src/exports.rs` (same `photos` plugin): rows as raw IPC bodies, a `.rawboy-….tmp` file in the folder, `keep_file` gives it the first free name. `TiffWriter.ts` and the crate's
+  `tiff.rs` have to write the same bytes (one picture and hash in both tests). `Exporter` develops one photo at a time (`developing`), Auto's Export all runs `lanes` photos.
+  `desktop/NativePacker.ts` is the Packer's `PackerEngine` there (its tab is W5.1). `rawboyCompareDecoders(path)` in the
+  app's console compares it with WASM (bit by bit; healing and blemishes within the last bit of `log`/`exp`), `rawboyCompareExports(path, folder)` and `rawboyComparePacked(path, folder)` the written files, as `windows/tools/smoke.mjs` does in CI.
   Installers: `windows-installer.yml` (called by CI and, only when asked, by the release; `docs/windows-release.md`). What Windows knows
   about the app is in `src-tauri/installer/hooks.nsh`, whose types a test compares with `PHOTO_ACCEPT`; not `fileAssociations`, which
   makes the app the default. `Updates.tsx` offers new versions; the updater plugin is only there when the build has its key.

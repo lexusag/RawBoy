@@ -49,6 +49,12 @@ typedef struct RBJpegEncoder RBJpegEncoder;
 
 RB_JPEG_API RBJpegEncoder* rb_jpeg_begin(const char* path, int width, int height, int quality, char* error,
                                          size_t errorSize);
+/**
+ * Writes [payload] ("Exif\0\0" + a TIFF block, at most 65533 bytes) as the APP1 segment right after SOI, in front of the tables,
+ * so the file needs no rewrite for its EXIF. Call before the first rb_jpeg_write_rows.
+ */
+RB_JPEG_API bool rb_jpeg_write_exif(RBJpegEncoder* encoder, const uint8_t* payload, size_t size, char* error,
+                                    size_t errorSize);
 /** Appends [rows] rows of interleaved RGB unsigned 16-bit (0..65535, display-encoded) samples. */
 RB_JPEG_API bool rb_jpeg_write_rows(RBJpegEncoder* encoder, const uint16_t* samples, int rows, char* error,
                                     size_t errorSize);

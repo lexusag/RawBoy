@@ -1,20 +1,70 @@
 import type { PhotoMetadata } from '../../worker/protocol';
 import { ascii, long, rationals, short, tiffIfds, type Entry } from './ExifWriter';
 
+const STRIP_TARGET_BYTES = 256 * 1024;
+const SHORT = 3;
+const LONG = 4;
+
+/** What a TIFF's picture is, and how it is cut into strips. */
+export interface TiffLayout {
+  width: number;
+  height: number;
+  bitsPerSample: 8 | 16;
+  rowsPerStrip: number;
+  stripCount: number;
+}
+
+export function tiffLayout(width: number, height: number, bitsPerSample: 8 | 16): TiffLayout {
+  const bytesPerRow = (width * 3 * bitsPerSample) / 8;
+  if (bytesPerRow * height >= 2 ** 31 - 1) throw new Error('Image too large for classic TIFF');
+  const rowsPerStrip = Math.min(height, Math.max(1, Math.floor(STRIP_TARGET_BYTES / bytesPerRow)));
+  return { width, height, bitsPerSample, rowsPerStrip, stripCount: Math.ceil(height / rowsPerStrip) };
+}
+
+/** Everything in front of the strips, whose compressed sizes are [stripSizes]; its length doesn't depend on them. */
+export function tiffHeader(layout: TiffLayout, stripSizes: number[], metadata: PhotoMetadata | null): Uint8Array<ArrayBuffer> {
+  const { width, height, bitsPerSample, rowsPerStrip, stripCount } = layout;
+  const longs = (tag: number, values: () => number[]): Entry => ({
+    tag, type: LONG, count: stripCount, write: (v, at) => values().forEach((n, i) => v.setUint32(at + i * 4, n, true)),
+  });
+  let dataOffset = 0;
+  const offsets = () => {
+    let at = dataOffset;
+    return stripSizes.map((size) => (at += size) - size);
+  };
+  const own: Entry[] = [
+    long(256, width), // ImageWidth
+    long(257, height), // ImageLength
+    { tag: 258, type: SHORT, count: 3, write: (v, at) => [0, 1, 2].forEach((i) => v.setUint16(at + i * 2, bitsPerSample, true)) }, // BitsPerSample
+    short(259, 5), // Compression: LZW
+    short(262, 2), // Photometric: RGB
+    longs(273, offsets), // StripOffsets
+    short(274, 1), // Orientation: top-left
+    short(277, 3), // SamplesPerPixel
+    long(278, rowsPerStrip), // RowsPerStrip
+    longs(279, () => stripSizes), // StripByteCounts
+    rationals(282, [[300, 1]]), // XResolution
+    rationals(283, [[300, 1]]), // YResolution
+    short(284, 1), // PlanarConfiguration: chunky
+    short(296, 2), // ResolutionUnit: inch
+    ascii(305, 'RawBoy'), // Software
+    short(317, 2), // Predictor: horizontal differencing
+  ];
+  const tiff = tiffIfds(metadata, own);
+  dataOffset = tiff.size;
+  const buf = new ArrayBuffer(dataOffset);
+  tiff.write(new DataView(buf), 0);
+  return new Uint8Array(buf);
+}
+
 /**
  * Builds an LZW-compressed RGB TIFF (8 or 16 bits per sample, little endian, horizontal differencing predictor),
  * port of TiffWriter.kt. Rows are compressed strip by strip as they arrive; the header, which needs the
  * compressed strip sizes, is put in front when the file is finished. With [metadata] the header carries the
  * photo's EXIF (ExifWriter's tags, in IFD0 and its Exif and GPS IFDs).
  */
-const STRIP_TARGET_BYTES = 256 * 1024;
-const SHORT = 3;
-const LONG = 4;
-
 export class TiffWriter {
-  private readonly bytesPerRow: number;
-  private readonly rowsPerStrip: number;
-  private readonly stripCount: number;
+  private readonly layout: TiffLayout;
   private readonly parts: BlobPart[] = [];
   private readonly stripSizes: number[] = [];
   private readonly strip: Uint8Array;
@@ -28,42 +78,8 @@ export class TiffWriter {
     private readonly bitsPerSample: 8 | 16,
     private readonly metadata: PhotoMetadata | null = null,
   ) {
-    this.bytesPerRow = (width * 3 * bitsPerSample) / 8;
-    this.rowsPerStrip = Math.min(height, Math.max(1, Math.floor(STRIP_TARGET_BYTES / this.bytesPerRow)));
-    this.stripCount = Math.ceil(height / this.rowsPerStrip);
-    if (this.bytesPerRow * height >= 2 ** 31 - 1) throw new Error('Image too large for classic TIFF');
-    this.strip = new Uint8Array(this.rowsPerStrip * this.bytesPerRow);
-  }
-
-  private header(): ArrayBuffer {
-    const { width, height, bitsPerSample, rowsPerStrip, stripCount, stripSizes } = this;
-    const longs = (tag: number, values: () => number[]): Entry => ({
-      tag, type: LONG, count: stripCount, write: (v, at) => values().forEach((n, i) => v.setUint32(at + i * 4, n, true)),
-    });
-    let dataOffset = 0;
-    const own: Entry[] = [
-      long(256, width), // ImageWidth
-      long(257, height), // ImageLength
-      { tag: 258, type: SHORT, count: 3, write: (v, at) => [0, 1, 2].forEach((i) => v.setUint16(at + i * 2, bitsPerSample, true)) }, // BitsPerSample
-      short(259, 5), // Compression: LZW
-      short(262, 2), // Photometric: RGB
-      longs(273, () => stripSizes.map((_, i) => dataOffset + stripSizes.slice(0, i).reduce((a, b) => a + b, 0))), // StripOffsets
-      short(274, 1), // Orientation: top-left
-      short(277, 3), // SamplesPerPixel
-      long(278, rowsPerStrip), // RowsPerStrip
-      longs(279, () => stripSizes), // StripByteCounts
-      rationals(282, [[300, 1]]), // XResolution
-      rationals(283, [[300, 1]]), // YResolution
-      short(284, 1), // PlanarConfiguration: chunky
-      short(296, 2), // ResolutionUnit: inch
-      ascii(305, 'RawBoy'), // Software
-      short(317, 2), // Predictor: horizontal differencing
-    ];
-    const tiff = tiffIfds(this.metadata, own);
-    dataOffset = tiff.size;
-    const buf = new ArrayBuffer(dataOffset);
-    tiff.write(new DataView(buf), 0);
-    return buf;
+    this.layout = tiffLayout(width, height, bitsPerSample);
+    this.strip = new Uint8Array((this.layout.rowsPerStrip * width * 3 * bitsPerSample) / 8);
   }
 
   /**
@@ -105,7 +121,7 @@ export class TiffWriter {
 
   finish(): Blob {
     if (this.rowsWritten !== this.height) throw new Error(`TIFF size mismatch: wrote ${this.rowsWritten} rows`);
-    return new Blob([this.header(), ...this.parts], { type: 'image/tiff' });
+    return new Blob([tiffHeader(this.layout, this.stripSizes, this.metadata), ...this.parts], { type: 'image/tiff' });
   }
 }
 

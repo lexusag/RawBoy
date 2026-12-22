@@ -101,6 +101,20 @@ RBJpegEncoder* rb_jpeg_begin(const char* path, int width, int height, int qualit
     }
 }
 
+bool rb_jpeg_write_exif(RBJpegEncoder* enc, const uint8_t* payload, size_t size, char* error, size_t errorSize) {
+    if (size == 0 || size > 65533) {
+        setError(error, errorSize, "JPEG encoder: EXIF too large");
+        return false;
+    }
+    try {
+        jpegli_write_marker(&enc->cinfo, JPEG_APP0 + 1, payload, static_cast<unsigned int>(size));
+        return true;
+    } catch (const std::exception& e) {
+        setError(error, errorSize, std::string("JPEG encoder: ") + e.what());
+        return false;
+    }
+}
+
 bool rb_jpeg_write_rows(RBJpegEncoder* enc, const uint16_t* samples, int rows, char* error, size_t errorSize) {
     try {
         std::vector<JSAMPROW> pointers(static_cast<size_t>(rows));

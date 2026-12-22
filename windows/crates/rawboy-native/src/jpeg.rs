@@ -64,6 +64,21 @@ impl Engine {
 }
 
 impl JpegWriter {
+    /// Adds the photo's EXIF ("Exif\0\0" and a TIFF block). Call before the first [`JpegWriter::write_rows`].
+    pub fn write_exif(&mut self, payload: &[u8]) -> Result<()> {
+        let mut message = Message::new();
+        let ok = unsafe {
+            (self.api.jpeg.rb_jpeg_write_exif)(
+                self.encoder,
+                payload.as_ptr(),
+                payload.len(),
+                message.ptr(),
+                message.len(),
+            )
+        };
+        ok.then_some(()).ok_or_else(|| message.into_error())
+    }
+
     /// Appends whole rows of interleaved, display-encoded RGB (0..65535).
     pub fn write_rows(&mut self, samples: &[u16]) -> Result<()> {
         let rows = samples.len() / self.row_len;

@@ -123,6 +123,24 @@ describe('TiffWriter', () => {
     });
   }
 
+  // The Windows app's writer (windows/crates/rawboy-native/tests/tiff.rs) has the same numbers: its files are the same.
+  it('writes the bytes the native writer does', async () => {
+    const w = 700, h = 333;
+    const img = Uint16Array.from({ length: w * h * 3 }, (_, i) => ((i * 977) ^ (i >> 5)) & 0xffff);
+    const seen: unknown[] = [];
+    for (const bits of [8, 16] as const) {
+      const writer = new TiffWriter(w, h, bits);
+      writer.writeRows(img, h);
+      const { tags, buf } = await decode(writer.finish());
+      const strips = buf.subarray(tags.get(273)![0]);
+      seen.push([tags.get(278)![0], tags.get(279)!, strips.reduce((sum, b) => Math.imul(sum ^ b, 0x01000193) >>> 0, 0x811c9dc5)]);
+    }
+    expect(seen).toEqual([
+      [124, [108247, 121995, 80179], 3636428142],
+      [62, [169830, 191452, 203754, 188469, 188559, 75000], 3536116895],
+    ]);
+  });
+
   it('carries the EXIF of the photo', async () => {
     const w = 64, h = 40;
     const writer = new TiffWriter(w, h, 16, meta);

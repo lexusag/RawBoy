@@ -6,25 +6,26 @@ import { rect, type PixelRect } from '../gl/Zoom';
 import { waveletDenoiseHalfRgb } from '../gl/WaveletDenoise';
 import { aiDenoiseSupported, blendHalfRgb, runAiDenoise } from '../retouch/AiDenoiser';
 import type { RawImage } from '../raw/RawImage';
-import { rawWorker } from '../raw/RawWorker';
+import { Lock } from '../util/Lock';
 import { BandDownscaler } from './BandDownscaler';
 import { DateStamp, type DateStampStyle } from './DateStamp';
 import { pickFrameColor } from './FrameColorPicker';
-import { exifSegment, insertExif } from './ExifWriter';
-import { MIME_TYPES, resolveExportFrame, type ExportSettings } from './ExportSettings';
+import { resolveExportFrame, type ExportSettings } from './ExportSettings';
+import type { NewImage } from './ImageFile';
 import { Pentax645Frame, type Pentax645Info } from './Pentax645Frame';
-import { TiffWriter } from './TiffWriter';
 
 const TILE_WIDTH = 1024;
 const TILE_HEIGHT = 512;
 
 type Consume = (y: number, rows: number, band: Uint16Array) => Promise<void> | void;
 
-/**
- * Develops the full-resolution image on the GPU in tiles and encodes JPEG (jpegli, in the decoder worker, with the
- * main EXIF fields) or TIFF (port of export/Exporter.kt). Returns the file's bytes; the caller saves or zips them.
- */
-export async function exportImage(image: RawImage, params: ShaderParams, settings: ExportSettings, onProgress: (f: number) => void): Promise<Blob> {
+/** One photo at a time on the GPU: they share a developer. Files are finished beside the next photo. */
+const developing = new Lock();
+
+/** Develops the full-resolution image on the GPU in tiles and writes it as [newImage] does (port of export/Exporter.kt). */
+export async function exportImage<T>(
+  image: RawImage, params: ShaderParams, settings: ExportSettings, onProgress: (f: number) => void, newImage: NewImage<T>,
+): Promise<T> {
   // Film scan: Film mode rendered 1.5x larger (the size setting doesn't apply to it).
   const scan = settings.filmScan && filmScanApplies(params);
   const size = scan
@@ -33,56 +34,26 @@ export async function exportImage(image: RawImage, params: ShaderParams, setting
   const isMono = params.saturation <= -100 || (params.lutAmount >= 100 && isMonochromeLut(params.lut?.id));
   const resolved = resolveExportFrame(settings, image, isMono);
   // The frame covers the photo's edges: the file has the photo's size.
-  const outSize: [number, number] = size;
-  const dateStamp = resolved.pentax645 == null ? (resolved.dateStamp ?? '') : '';
-  const dateStampStyle: DateStampStyle = resolved.dateStampStyle ?? 'CLASSIC';
-  const mono = Boolean(resolved.monochromeImprint);
-  if (resolved.format === 'tiff') {
-    const writer = new TiffWriter(outSize[0], outSize[1], resolved.tiffBits, image.metadata);
-    await renderOutput(
-      image,
-      params,
-      size,
-      scan,
-      dateStamp,
-      dateStampStyle,
-      resolved.pentax645 ?? null,
-      mono,
-      onProgress,
-      (_, rows, band) => writer.writeRows(band, rows),
-    );
-    return writer.finish();
-  }
-  const id = await rawWorker().call<number>({ op: 'jpegBegin', width: outSize[0], height: outSize[1], quality: resolved.jpegQuality });
+  const { format, jpegQuality, tiffBits } = resolved;
+  const file = await newImage({ width: size[0], height: size[1], format, jpegQuality, tiffBits, metadata: image.metadata });
   try {
-    // jpegli streams each band as it is developed, at full 16-bit precision.
-    await renderOutput(
+    await developing.run(() => renderOutput(
       image,
       params,
       size,
       scan,
-      dateStamp,
-      dateStampStyle,
+      resolved.pentax645 == null ? (resolved.dateStamp ?? '') : '',
+      resolved.dateStampStyle ?? 'CLASSIC',
       resolved.pentax645 ?? null,
-      mono,
+      Boolean(resolved.monochromeImprint),
       onProgress,
-      async (_, rows, band) => {
-        await rawWorker().call({ op: 'jpegWrite', id, rows: band.slice(0, outSize[0] * rows * 3), count: rows });
-      },
-    );
+      (_, rows, band) => file.writeRows(band.subarray(0, size[0] * rows * 3), rows),
+    ));
+    return await file.finish();
   } catch (e) {
-    await rawWorker().call({ op: 'release', id });
+    await file.abort();
     throw e;
   }
-  const bytes = await rawWorker().call<Uint8Array>({ op: 'jpegFinish', id });
-  // Metadata is best effort, as on Android: the image is already encoded.
-  let withExif = bytes;
-  try {
-    withExif = insertExif(bytes, exifSegment(image.metadata));
-  } catch (e) {
-    console.warn('EXIF not written', e);
-  }
-  return new Blob([withExif as BlobPart], { type: MIME_TYPES.jpeg });
 }
 
 /**

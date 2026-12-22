@@ -86,6 +86,23 @@ test('healing sends its lists as bytes and answers as the worker does', async ()
   expect(sent()).toEqual([[1, 0], { photo: 7, maskWidth: 2, maskHeight: 1, faceDiameter: 300 }]);
 });
 
+test('shrinks bands itself, others stay the worker\'s', async () => {
+  const d = decoder();
+  answers.downscaler = 4;
+  const id = await d.call<number>({ op: 'downscalerCreate', inW: 4, inH: 4, outW: 2, outH: 2 });
+  expect(id).toBe(-4);
+  expect(invoke).toHaveBeenLastCalledWith('plugin:photos|downscaler', { from: [4, 4], to: [2, 2] });
+  answers.downscaler_push = null; // nothing is finished yet
+  const band = Uint16Array.of(0, 0, 1, 2).subarray(2);
+  expect(await d.call({ op: 'downscalerPush', id, rows: band, count: 1 })).toEqual(new Uint16Array());
+  expect(vi.mocked(invoke).mock.lastCall![1]).toEqual(Uint8Array.of(1, 0, 2, 0));
+  answers.downscaler_finish = { id: 9, length: 12 };
+  expect(await d.call({ op: 'downscalerFinish', id })).toHaveLength(6);
+  await d.call({ op: 'release', id });
+  expect(invoke).toHaveBeenLastCalledWith('plugin:photos|downscaler_drop', { id: 4 });
+  expect(await d.call({ op: 'jpegWrite', id: 3, rows: band, count: 1 })).toBe('wasm');
+});
+
 test('JPEG XL is its own with the DNG SDK, else the worker\'s', async () => {
   answers.decode_jxl = { width: 2, height: 1, rgba: { id: 3, length: 8 } };
   const jxl = { op: 'decodeJxl', bytes: new ArrayBuffer(4) } as const;

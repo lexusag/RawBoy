@@ -8,6 +8,7 @@
 //! (`tauri::async_runtime::spawn_blocking`), never from the UI thread. Decoding and packing move to a thread with a big
 //! stack by themselves, so the caller's stack size doesn't matter.
 
+mod downscale;
 mod engine;
 mod error;
 mod image;
@@ -15,7 +16,9 @@ mod jpeg;
 mod jxl;
 mod pack;
 mod sys;
+mod tiff;
 
+pub use downscale::Downscaler;
 pub use engine::Engine;
 pub use error::{Error, Result};
 pub use image::{
@@ -25,3 +28,4 @@ pub use image::{
 pub use jpeg::JpegWriter;
 pub use jxl::JxlImage;
 pub use pack::{CancelToken, PackInfo, PackMode, PackOptions};
+pub use tiff::TiffWriter;
