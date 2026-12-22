@@ -1,38 +1,39 @@
 import { createContext, useContext } from 'react';
 import { HELP_SHORTCUT } from './HelpDialog';
 import type { TabId } from './tabs';
-import { PHONE_SCREEN, useMediaQuery } from './useMediaQuery';
 
-export const TAB_NAMES: Record<TabId, string> = { pro: 'RawBoy', auto: 'Auto', browser: 'Browser' };
+/** The apps in the order of their switcher, by name. */
+export type TabNames = Partial<Record<TabId, string>>;
+export const TAB_NAMES: TabNames = { pro: 'RawBoy', auto: 'Auto', browser: 'Browser' };
 
 interface AppNav {
+  tabs: TabNames;
   tab: TabId;
   setTab: (tab: TabId) => void;
   openHelp: () => void;
 }
 
 /** App's tab and help, for the switcher and "?" each tab puts in its own tool bar (one bar instead of two). */
-export const AppNavContext = createContext<AppNav>({ tab: 'pro', setTab: () => {}, openHelp: () => {} });
+export const AppNavContext = createContext<AppNav>({ tabs: TAB_NAMES, tab: 'pro', setTab: () => {}, openHelp: () => {} });
 
 /**
  * Every app by name in one segmented control, so it's plain the page holds three apps (a "RawBoy ▾" menu went
  * unnoticed). Phones give it a line of its own at the top of the tool bar.
  */
 export function AppSwitcher() {
-  const { tab, setTab } = useContext(AppNavContext);
-  const phone = useMediaQuery(PHONE_SCREEN);
+  const { tabs, tab, setTab } = useContext(AppNavContext);
   return (
     <nav className="app-switcher" aria-label="Apps">
-      {(Object.keys(TAB_NAMES) as TabId[]).filter((t) => t !== 'browser' || !phone).map((t) => (
+      {(Object.keys(tabs) as TabId[]).map((t) => (
         <button
           key={t}
           type="button"
           className={t === tab ? 'active' : ''}
           aria-current={t === tab ? 'page' : undefined}
-          title={t === 'pro' ? 'RawBoy: develop one photo' : `RawBoy ${TAB_NAMES[t]}`}
+          title={t === 'pro' ? 'RawBoy: develop one photo' : `RawBoy ${tabs[t]}`}
           onClick={() => setTab(t)}
         >
-          {TAB_NAMES[t]}
+          {tabs[t]}
         </button>
       ))}
     </nav>

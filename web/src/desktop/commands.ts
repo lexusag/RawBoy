@@ -1,7 +1,13 @@
 import type { MenuChanges, MenuEntry } from '@rawboy/viewer/host';
 import type { AppControls } from '../App';
+import type { PackerStore } from '../packer/PackerStore';
 import { shortcutKey } from '../ui/common/shortcutKey';
 import type { TabId } from '../ui/common/tabs';
+
+/** The page, with what only the app has. */
+export interface DesktopControls extends AppControls {
+  packer: PackerStore;
+}
 
 /** What a line of the menu does, and whether it can now. */
 interface Command {
@@ -11,12 +17,12 @@ interface Command {
   keys?: string;
   /** Without it, choosing the line presses [keys] on the page. */
   run?: () => void;
-  enabled?: (app: AppControls) => boolean;
-  checked?: (app: AppControls) => boolean;
+  enabled?: (app: DesktopControls) => boolean;
+  checked?: (app: DesktopControls) => boolean;
 }
 
 type Entry = Command | 'separator';
-interface Menu {
+export interface Menu {
   label: string;
   items: Entry[];
 }
@@ -24,6 +30,8 @@ interface Menu {
 export interface CommandActions {
   open(): void;
   openFolder(): void;
+  packRaws(): void;
+  settings(): void;
   export(): void;
   sendToAuto(): void;
   goTo(tab: TabId): void;
@@ -38,11 +46,16 @@ export interface CommandActions {
   checkForUpdates(): void;
 }
 
-const pro = (a: AppControls) => a.stores.pro;
+const pro = (a: DesktopControls) => a.stores.pro;
 /** RawBoy shows a photo that can be worked on. */
-const editing = (a: AppControls) => a.tab === 'pro' && pro(a).hasImage && !pro(a).busy;
-const autoPhoto = (a: AppControls) => (a.tab === 'auto' && a.stores.auto.state.export == null ? a.stores.auto.state.selected : null);
-const developing = (a: AppControls) => editing(a) || autoPhoto(a) != null;
+const editing = (a: DesktopControls) => a.tab === 'pro' && pro(a).hasImage && !pro(a).busy;
+const autoPhoto = (a: DesktopControls) => (a.tab === 'auto' && a.stores.auto.state.export == null ? a.stores.auto.state.selected : null);
+const developing = (a: DesktopControls) => editing(a) || autoPhoto(a) != null;
+
+function canOpen(a: DesktopControls): boolean {
+  if (a.tab === 'pack') return !a.packer.getState().running;
+  return a.tab === 'auto' ? a.stores.auto.state.export == null : !pro(a).busy;
+}
 
 /** The menu bar and its keys, in one place. A key that only this table knows has a [Command.run]. */
 export function menus(on: CommandActions, version: string): Menu[] {
@@ -50,11 +63,15 @@ export function menus(on: CommandActions, version: string): Menu[] {
     {
       label: '&File',
       items: [
-        { id: 'open', label: '&Open…', keys: 'Ctrl+O', run: on.open, enabled: (a) => (a.tab === 'auto' ? a.stores.auto.state.export == null : !pro(a).busy) },
-        { id: 'openFolder', label: 'Open &Folder in Browser…', keys: 'Ctrl+Shift+O', run: on.openFolder },
+        { id: 'open', label: '&Open…', keys: 'Ctrl+O', run: on.open, enabled: canOpen },
+        { id: 'openFolder', label: 'Open &Folder in Browse…', keys: 'Ctrl+Shift+O', run: on.openFolder },
         'separator',
         { id: 'export', label: '&Export…', keys: 'Ctrl+E', run: on.export, enabled: canExport },
         { id: 'sendToAuto', label: 'Send to &Auto', keys: 'Ctrl+Shift+A', run: on.sendToAuto, enabled: editing },
+        'separator',
+        { id: 'packRaws', label: '&Pack Raws…', keys: 'Ctrl+Shift+P', run: on.packRaws },
+        'separator',
+        { id: 'settings', label: '&Settings…', keys: 'Ctrl+,', run: on.settings },
       ],
     },
     {
@@ -100,12 +117,14 @@ export function menus(on: CommandActions, version: string): Menu[] {
     },
     {
       label: '&Mode',
-      items: (['pro', 'auto', 'browser'] as const).map((tab, i) => ({
+      items: (['pro', 'auto', 'browser', 'pack'] as const).map((tab, i) => ({
         id: tab,
-        label: { pro: '&RawBoy: One Photo', auto: '&Auto: a Batch Developed Automatically', browser: '&Browser: Folders, Ratings and Culling' }[tab],
+        label: {
+          pro: '&Pro: One Photo', auto: '&Auto: a Batch Developed Automatically', browser: '&Browse: Folders, Ratings and Culling', pack: 'Pac&k: Raws as Smaller DNGs',
+        }[tab],
         keys: `Ctrl+${i + 1}`,
         run: () => on.goTo(tab),
-        checked: (a: AppControls) => a.tab === tab,
+        checked: (a: DesktopControls) => a.tab === tab,
       })),
     },
     {
@@ -120,13 +139,13 @@ export function menus(on: CommandActions, version: string): Menu[] {
   ];
 }
 
-function canExport(a: AppControls): boolean {
+function canExport(a: DesktopControls): boolean {
   if (a.tab === 'pro') return editing(a);
   const { export: running, photos } = a.stores.auto.state;
   return a.tab === 'auto' && running == null && photos.some((p) => p.analysis);
 }
 
-function canUndo(a: AppControls, redo: boolean): boolean {
+function canUndo(a: DesktopControls, redo: boolean): boolean {
   if (a.tab === 'browser') return !redo;
   if (a.tab === 'pro') return editing(a) && (redo ? pro(a).state.canRedo : pro(a).state.canUndo);
   const id = autoPhoto(a);
@@ -136,7 +155,7 @@ function canUndo(a: AppControls, redo: boolean): boolean {
 const commandsIn = (all: Menu[]) => all.flatMap((m) => m.items).filter((i): i is Command => i !== 'separator');
 
 /** The menu bar as the shell takes it. */
-export function menuBar(all: Menu[], app: AppControls): MenuEntry[] {
+export function menuBar(all: Menu[], app: DesktopControls): MenuEntry[] {
   const now = statesOf(all, app);
   return all.map(({ label, items }) => ({
     label,
@@ -145,7 +164,7 @@ export function menuBar(all: Menu[], app: AppControls): MenuEntry[] {
 }
 
 /** Every command's state. */
-export function statesOf(all: Menu[], app: AppControls): MenuChanges {
+export function statesOf(all: Menu[], app: DesktopControls): MenuChanges {
   return Object.fromEntries(commandsIn(all).map((c) => [c.id, {
     enabled: c.enabled?.(app) ?? true,
     ...(c.checked && { checked: c.checked(app) }),

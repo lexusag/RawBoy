@@ -102,6 +102,8 @@ Settings are remembered in the browser (localStorage).
 
 ## RawBoy Desktop's Packer
 
+On Windows the Packer is the app's Pack tab (Ctrl+4, in progress): this page with files opened by path and packed natively.
+
 The Mac app's Packer (⇧⌘P, [desktop.md](desktop.md)) is the same C++ (`dng_pack.cpp`) with a few things the browser can't do:
 
 - **Safe output.** The output's name is reserved (created exclusively) when a file starts, so parallel files never pick the

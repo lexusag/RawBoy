@@ -1,0 +1,21 @@
+/* What only the Windows app shows. */
+.pack-space {
+  flex: 1;
+}
+
+.pack-scroller {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.settings-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.settings-row .hint {
+  color: var(--muted);
+  font-size: 13px;
+}

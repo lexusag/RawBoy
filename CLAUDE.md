@@ -404,7 +404,7 @@ Gradle modules: `:engine` (Android library, namespace `app.rawboy.engine`; Kotli
   SEO: `index.html` (meta, JSON-LD, static text in `#root` that React replaces) + the `seo` plugin in `vite.config.ts`
   (`SITE_URL` → canonical/OG URLs, `robots.txt`, `sitemap.xml`); hosting and Search Console in `docs/cloudflare.md`.
   `src/platform/` is the only place that touches File System Access, pickers and OPFS (`platformBoundary.test.ts` checks it): `platform()`
-  = `BrowserPlatform` on the website (over the Viewer's `BrowserFileHost`), the Windows app's own from W3.1. Pages hold a
+  = `BrowserPlatform` on the website (over the Viewer's `BrowserFileHost`), `DesktopPlatform` (`src/desktop`) in the Windows app. Pages hold a
   `Folder` (path + name), never a handle; what `FileHost` lacks (a `File` for the engine, remembered folders, streamed video
   output, a cache that deletes) is on `Platform`. Tests: `MemoryPlatform`; in Chrome `node tools/browser_files/check.mjs`.
   `src/ui/browser` is web-only (no Kotlin/Swift counterpart): RawBoy Browser, culling a folder. Previews come from
@@ -496,7 +496,9 @@ Gradle modules: `:engine` (Android library, namespace `app.rawboy.engine`; Kotli
   The app's page is `web/desktop.html` → `web/src/desktop/` (`install.ts` sets `DesktopPlatform` before App's stores are made; only in
   `npm run build:desktop`). `DesktopShell` adds the menu bar (`commands.ts`: menu, keys and what they do in one table; a line without
   `run` presses its keys on the page, one with a tool bar button clicks its `data-command`), files opened from outside
-  (`openRequest.ts`; HTML drops never fire in the app, Tauri takes them) and the quit question. Photos are `PathFile`s, read only when asked:
+  (`openRequest.ts`; HTML drops never fire in the app, Tauri takes them) and the quit question. What only the app shows goes into `App` as
+  `DesktopParts` (Pack tab, Help, tabs), Settings beside it; `help.ts` corrects the website's help lines by name (`OTHERWISE`): a new line that is only
+  true in a browser needs one there. Photos are `PathFile`s, read only when asked:
   to `createImageBitmap`, object URLs and `postMessage` they are empty, so give those `inMemory(file)`. Rust: `rawboy-host` and
   `rawboy-shell` of the Viewer repository, pinned in `src-tauri/Cargo.toml` to the same release as `web/viewer-source.sh`.
   Native engine: `src/photos.rs` (an inline plugin, `photos:default`; commands in `build.rs` too) keeps decoded photos and hands previews and
@@ -509,7 +511,7 @@ Gradle modules: `:engine` (Android library, namespace `app.rawboy.engine`; Kotli
   Exports: `exportImage` writes through an `ImageWriter` (`engine/export/ImageFile.ts`): `blobImage` (website) or, where `Platform.newImage` is set, `desktop/NativeImages.ts` →
   `src/exports.rs` (same `photos` plugin): rows as raw IPC bodies, a `.rawboy-….tmp` file in the folder, `keep_file` gives it the first free name. `TiffWriter.ts` and the crate's
   `tiff.rs` have to write the same bytes (one picture and hash in both tests). `Exporter` develops one photo at a time (`developing`), Auto's Export all runs `lanes` photos.
-  `desktop/NativePacker.ts` is the Packer's `PackerEngine` there (its tab is W5.1). `rawboyCompareDecoders(path)` in the
+  `desktop/NativePacker.ts` is the Packer's `PackerEngine` there (shown by `PackTab.tsx`). `rawboyCompareDecoders(path)` in the
   app's console compares it with WASM (bit by bit; healing and blemishes within the last bit of `log`/`exp`), `rawboyCompareExports(path, folder)` and `rawboyComparePacked(path, folder)` the written files, as `windows/tools/smoke.mjs` does in CI.
   Installers: `windows-installer.yml` (called by CI and, only when asked, by the release; `docs/windows-release.md`). What Windows knows
   about the app is in `src-tauri/installer/hooks.nsh`, whose types a test compares with `PHOTO_ACCEPT`; not `fileAssociations`, which

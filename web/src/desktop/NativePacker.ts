@@ -1,4 +1,4 @@
-import type { Output, Packed, PackerEngine } from '../packer/PackerEngine';
+import { PackerWorker, type Output, type Packed, type PackerEngine } from '../packer/PackerEngine';
 import type { PackInfo, PackOptions } from '../packer/protocol';
 import { PathFile } from '../platform/PathFile';
 import type { Platform } from '../platform/platform';
@@ -33,6 +33,17 @@ export class NativePacker implements PackerEngine {
   }
 
   terminate() {}
+}
+
+/** The native engine once [native] says it is there, else the website's. */
+export function packerEngine(native: Promise<boolean>, platform: Platform): PackerEngine {
+  const engine = native.then((is): PackerEngine => (is ? new NativePacker(platform) : new PackerWorker()));
+  return {
+    ready: engine.then((e) => e.ready),
+    inspect: async (file) => (await engine).inspect(file),
+    pack: async (...args) => (await engine).pack(...args),
+    terminate: () => void engine.then((e) => e.terminate()),
+  };
 }
 
 function pathOf(file: File): string {
