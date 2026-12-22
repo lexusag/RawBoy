@@ -180,6 +180,8 @@ data class CameraSettings(
     val grain: Boolean = true,
     /** After a tap, keep focus on what was tapped as it moves (CameraViewModel's tracker); off = the focus stays put. */
     val trackFocus: Boolean = false,
+    /** Connect to a DJI Osmo Mobile gimbal ([app.rawboy.camera.gimbal.Gimbal]): its buttons, and turning after a tracked subject. */
+    val gimbal: Boolean = false,
     /** Features still in testing (self-timer and long exposure today); hidden until switched on in Settings. */
     val experimental: Boolean = false,
     /**
@@ -720,6 +722,7 @@ object CameraSettingsStore {
             scanQr = p.getBoolean("scanQr", d.scanQr),
             grain = p.getBoolean("grain", d.grain),
             trackFocus = p.getBoolean("trackFocus", d.trackFocus),
+            gimbal = p.getBoolean("gimbal", d.gimbal),
             experimental = p.getBoolean("experimental", d.experimental),
             easy = p.getBoolean("easy", d.easy),
             easyMono = p.getBoolean("easyMono", d.easyMono),
@@ -878,6 +881,7 @@ object CameraSettingsStore {
             .putBoolean("scanQr", s.scanQr)
             .putBoolean("grain", s.grain)
             .putBoolean("trackFocus", s.trackFocus)
+            .putBoolean("gimbal", s.gimbal)
             .putBoolean("experimental", s.experimental)
             .putBoolean("easy", s.easy)
             .putBoolean("easyMono", s.easyMono)

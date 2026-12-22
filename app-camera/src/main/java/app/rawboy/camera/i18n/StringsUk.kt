@@ -352,6 +352,24 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "Позиція GPS у JPEG і DNG",
     "Track subject after tap" to
         "Стежити за об’єктом після дотику",
+    "Osmo Mobile gimbal" to
+        "Стабілізатор Osmo Mobile",
+    "Its buttons work the camera, and it follows a tracked subject" to
+        "Його кнопки керують камерою, і він стежить за об’єктом",
+    "Connected" to
+        "Під’єднано",
+    "Searching… Switch the gimbal on and close DJI Mimo" to
+        "Пошук… Увімкніть стабілізатор і закрийте DJI Mimo",
+    "Settings › Viewfinder › Osmo Mobile gimbal connects a DJI Osmo Mobile 7 over Bluetooth (close DJI Mimo first). Red button: photo or recording. Trigger once: track the largest face, or what is in the middle, and the gimbal turns to keep it where it was in the picture; once more stops. Its stick moves the subject in the picture meanwhile. Zoom slider: push for the next zoom button, hold to zoom smoothly. Switch button once: selfie camera, three times: photo or video. A subject you double-tap is followed too." to
+        "Налаштування › Видошукач › Стабілізатор Osmo Mobile під’єднує DJI Osmo Mobile 7 через Bluetooth (спершу закрийте DJI Mimo). Червона кнопка: фото або запис. Курок один раз: стежити за найбільшим обличчям або за тим, що посередині, і стабілізатор повертається, щоб об’єкт лишався на своєму місці в кадрі; ще раз: зупинити. Джойстик тим часом пересуває об’єкт у кадрі. Повзунок масштабу: поштовх перемикає на наступну кнопку масштабу, утримання змінює масштаб плавно. Кнопка перемикання один раз: селфі-камера, тричі: фото або відео. За об’єктом, якого ви двічі торкнулися, він теж стежить.",
+    "Gimbal connected" to
+        "Стабілізатор під’єднано",
+    "Forget %s" to
+        "Забути %s",
+    "No Bluetooth access: the gimbal can't connect" to
+        "Немає доступу до Bluetooth: стабілізатор не під’єднати",
+    "No tracking in Easy and Street modes" to
+        "У простому та вуличному режимах стеження немає",
     "Focus follows what you tapped" to
         "Фокус іде за тим, чого ви торкнулися",
     "Grain" to

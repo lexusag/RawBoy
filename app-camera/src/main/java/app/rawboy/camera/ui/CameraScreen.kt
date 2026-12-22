@@ -1,6 +1,9 @@
 package app.rawboy.camera.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import app.rawboy.camera.gimbal.Gimbal
 import app.rawboy.device.DeviceMemory
 import app.rawboy.camera.RawPreview
 import app.rawboy.camera.i18n.AppLanguage
@@ -3152,6 +3155,7 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
                 checked = settings.trackFocus,
                 onChange = vm::setTrackFocus,
             )
+            GimbalSetting(settings, vm)
             SettingSwitch(
                 title = "QR codes",
                 subtitle = "Tap to open a link, join Wi-Fi or copy",
@@ -3596,6 +3600,28 @@ private fun ShutterSoundSetting(settings: CameraSettings, vm: CameraViewModel) {
         enabled = !vm.shutterSoundRequired,
         onChange = vm::setShutterSound,
     )
+}
+
+/** Turning it on asks for Bluetooth access first ("Nearby devices"; before Android 12 it is location access). */
+@Composable
+private fun GimbalSetting(settings: CameraSettings, vm: CameraViewModel) {
+    val status by vm.gimbal.status.collectAsStateWithLifecycle()
+    val known by vm.gimbal.known.collectAsStateWithLifecycle()
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { vm.setGimbal(true) }
+    SettingSwitch(
+        title = "Osmo Mobile gimbal",
+        subtitle = when {
+            !settings.gimbal -> "Its buttons work the camera, and it follows a tracked subject"
+            status == Gimbal.Status.CONNECTED -> "Connected"
+            else -> "Searching… Switch the gimbal on and close DJI Mimo"
+        },
+        checked = settings.gimbal,
+        onChange = { on -> if (on && !vm.gimbal.hasPermission()) ask.launch(Gimbal.PERMISSIONS.toTypedArray()) else vm.setGimbal(on) },
+    )
+    val name = known
+    if (settings.gimbal && name != null) {
+        TextButton(onClick = vm.gimbal::forget, contentPadding = PaddingValues(0.dp)) { Text(tr("Forget %s", name)) }
+    }
 }
 
 /** Turning it on asks for location access first. */
