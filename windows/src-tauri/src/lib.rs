@@ -1,3 +1,5 @@
+#[cfg(windows)]
+mod photos;
 #[cfg(feature = "probe")]
 mod probe;
 
@@ -49,6 +51,9 @@ pub fn run() {
     #[cfg(feature = "probe")]
     let builder = builder
         .register_uri_scheme_protocol("rbprobe", |_ctx, req| probe::handle_probe_protocol(req));
+
+    #[cfg(windows)]
+    let builder = builder.plugin(photos::init());
 
     #[cfg(all(debug_assertions, feature = "probe"))]
     let builder = builder.invoke_handler(tauri::generate_handler![

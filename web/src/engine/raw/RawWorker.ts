@@ -1,11 +1,22 @@
-import type { InitResult, Request } from '../../worker/protocol';
+import type { InitResult, OpenResult, Request } from '../../worker/protocol';
 import { inWindowsApp } from '../util/windowsApp';
 
 /** The Windows app notes a decoder request with no answer after this long in the console: the only trace of a hang. */
 const SLOW_MS = 15_000;
 
+/** What decodes photos and answers the requests of protocol.ts about them. */
+export interface Decoder {
+  readonly ready: Promise<InitResult>;
+  call<T>(req: Request, transfer?: Transferable[]): Promise<T>;
+  /**
+   * Decodes a file on disk without the page reading it; null when [call] has to open it. Only the Windows app's native
+   * engine has it.
+   */
+  openPath?(path: string, options: { extraBlack: number; draft: boolean }): Promise<OpenResult | null>;
+}
+
 /** A decoder worker (WASM engine) and a promise-based call into it. */
-export class RawWorker {
+export class RawWorker implements Decoder {
   private readonly worker = new Worker(new URL('../../worker/decoder.worker.ts', import.meta.url), { type: 'module' });
   private nextId = 1;
   private readonly pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
@@ -50,9 +61,14 @@ export class RawWorker {
   }
 }
 
-let instance: RawWorker | null = null;
-/** The page's decoder worker: open photos, export, previews. */
-export const rawWorker = (): RawWorker => (instance ??= new RawWorker());
+let instance: Decoder | null = null;
+/** The page's decoder: open photos, export, previews. */
+export const rawWorker = (): Decoder => (instance ??= new RawWorker());
+
+/** Puts another decoder in the place of the page's worker, before anything uses it: the Windows app. */
+export function setRawWorker(decoder: Decoder) {
+  instance = decoder;
+}
 
 /**
  * How many photos RawBoy Auto analyses at once, each on its own decoder worker ([analysisWorker]): about one per three

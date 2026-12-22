@@ -1,14 +1,14 @@
 import { type NoiseLevel } from '../auto/analysis/AutoTone';
 import type { PreviewImage } from '../gl/PreviewImage';
 import type { DetailTile, PixelRect } from '../gl/Zoom';
-import { inMemory } from '../../platform/PathFile';
+import { inMemory, PathFile } from '../../platform/PathFile';
 import { LensInfo } from '../lens/LensInfo';
 import type { SkinMask } from '../retouch/SkinMask';
 import type { DepthMapData, OpenResult, PhotoMetadata } from '../../worker/protocol';
-import { rawWorker, type RawWorker } from './RawWorker';
+import { rawWorker, type Decoder } from './RawWorker';
 
 /**
- * A decoded raw file held in the decoder worker as linear Rec.2020 half floats, white balanced for the as-shot
+ * A decoded raw file held in the decoder as linear Rec.2020 half floats, white balanced for the as-shot
  * illuminant and oriented for display (port of raw/RawImage.kt).
  */
 export class RawImage {
@@ -41,7 +41,7 @@ export class RawImage {
   /** Embedded RawBoy Camera depth map ("RBDP" trailer), or null when the file has none. */
   readonly depthMap: DepthMapData | null;
 
-  private constructor(private readonly worker: RawWorker, private readonly handle: number, r: OpenResult) {
+  private constructor(private readonly worker: Decoder, private readonly handle: number, r: OpenResult) {
     this.width = r.fullWidth;
     this.height = r.fullHeight;
     this.pixelWidth = r.width;
@@ -63,7 +63,11 @@ export class RawImage {
    * half-size decode without demosaic, 2-4x faster, for RawBoy Auto's analysis (raws with a CFA; others decode in full).
    * [worker]: the decoder worker that holds the image (the page's by default).
    */
-  static async open(file: Blob, extraBlack = 0, draft = false, worker: RawWorker = rawWorker()): Promise<RawImage> {
+  static async open(file: Blob, extraBlack = 0, draft = false, worker: Decoder = rawWorker()): Promise<RawImage> {
+    if (file instanceof PathFile && worker.openPath) {
+      const r = await worker.openPath(file.path, { extraBlack, draft });
+      if (r) return new RawImage(worker, r.handle, r);
+    }
     const bytes = await file.arrayBuffer();
     if (isHeif(bytes) || isPng(bytes)) return RawImage.openWithBrowser(file, bytes, isHeif(bytes) ? 'HEIC' : 'PNG', worker);
     const r = await worker.call<OpenResult>({ op: 'open', bytes, extraBlack, draft }, [bytes]);
@@ -74,7 +78,7 @@ export class RawImage {
    * HEIC and PNG through the browser's own decoder (HEIC: Safari has one; there is no HEVC decoder of our own), read
    * back from a canvas in Display P3 where the browser supports it. createImageBitmap already applies the orientation.
    */
-  private static async openWithBrowser(file: Blob, bytes: ArrayBuffer, kind: string, worker: RawWorker): Promise<RawImage> {
+  private static async openWithBrowser(file: Blob, bytes: ArrayBuffer, kind: string, worker: Decoder): Promise<RawImage> {
     let bitmap: ImageBitmap;
     try {
       bitmap = await createImageBitmap(await inMemory(file));

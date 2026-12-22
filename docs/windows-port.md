@@ -72,7 +72,7 @@ repository under MIT, and RawBoy depends on a tagged version of it.**
 | RawBoy Desktop for Windows (Tauri app) | RawBoy | `windows/` (`src-tauri/` + `desktop.html` entry in `web/`) | PolyForm Shield |
 | Desktop-only React UI (one-row bar, inspector, filmstrip, Pack extras, Video) | RawBoy | `web/src/desktop/` | PolyForm Shield |
 
-RawBoy pulls `@rawboy/viewer` as a git dependency pinned to a tag (`"@rawboy/viewer": "github:lexusag/RawBoyImageViewer#v0.7.1"`
+RawBoy pulls `@rawboy/viewer` as a git dependency pinned to a tag (`"@rawboy/viewer": "github:lexusag/RawBoyImageViewer#v0.7.2"`
 with a `prepare` build, or a tarball attached to the release: decided in W1.2) and `rawboy-host` as a Cargo git
 dependency pinned to the same tag. A `local` switch for development mirrors `ios/viewer-source.sh` (W1.2).
 
@@ -712,6 +712,12 @@ port: only to build, bind and wire in.
   turns the buffer into the same shape `PhotoSession` gets from `decoder.worker.ts`.
 - **Tests**: a 300 MB buffer round trip timed (< 10 ms target), no leak after 200 opens (process private bytes flat).
 - **Done when**: Pro can draw a natively decoded photo with the same pixels as the WASM path (readback diff 0).
+- **As built**: the transport is `SharedBytes` (`rawboy-host`) and `SharedBuffers` (`@rawboy/viewer/host-tauri`). The decoded photo
+  stays in the engine, as the WASM worker keeps it; the page gets the previews and tiles it asks for, each written straight into
+  shared memory. Details travel in the command's own answer, not in a header. The host lets go as it posts, so nothing has to be
+  released on a reload; memory the page only forgets was collected in time (60 x 64 MB: at most 141 MB more in use). 300 MB took 20 to
+  45 ms on a CI runner, nearly all of it Windows making the memory. `src-tauri/src/photos.rs` and `web/src/desktop/NativeDecoder.ts`
+  are the engine's part, off until WN.4 (`localStorage['rawboy.desktop.nativeEngine'] = 'on'`); the installers don't have the DLLs yet.
 
 #### WN.4 Native decoder behind the worker protocol (L)
 - **Read**: `web/src/worker/protocol.ts`, `decoder.worker.ts`, `engine/raw/RawImage.ts`, `session/PhotoSession.ts`,

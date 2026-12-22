@@ -5,7 +5,7 @@ import type { LensInfo } from '../lens/LensInfo';
 import { RawImage } from '../raw/RawImage';
 import { segmentSkin } from '../retouch/SkinSegmenter';
 import type { SkinMask } from '../retouch/SkinMask';
-import type { RawWorker } from '../raw/RawWorker';
+import type { Decoder } from '../raw/RawWorker';
 import { BASE_MAX_DIMENSION, PREVIEW_MAX_DIMENSION, asShotDefaultsOf, bloomSourcesOf } from '../session/PhotoSession';
 import { NO_NOISE, autoDevelop, cameraMetered, type NoiseLevel } from './analysis/AutoTone';
 import { analyzeScene, type SceneStats } from './analysis/SceneAnalyzer';
@@ -66,7 +66,7 @@ export interface DecodedForAnalysis {
  * small and the noise level is measured as the full decode would read it.
  */
 export async function decodeForAnalysis(
-  file: Blob, onPreview?: (preview: PreviewImage) => void, plain = false, worker?: RawWorker,
+  file: Blob, onPreview?: (preview: PreviewImage) => void, plain = false, worker?: Decoder,
 ): Promise<DecodedForAnalysis> {
   const img = await RawImage.open(file, 0, true, worker);
   try {
