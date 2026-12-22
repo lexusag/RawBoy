@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import app.rawboy.camera.gimbal.Gimbal
+import app.rawboy.camera.gimbal.GimbalSlider
 import app.rawboy.device.DeviceMemory
 import app.rawboy.camera.RawPreview
 import app.rawboy.camera.i18n.AppLanguage
@@ -1107,6 +1108,15 @@ fun CameraScreen(
                     ) {
                         // The value stays set while it fades out.
                         ruler?.let { SwipeRuler(it) }
+                    }
+                    // The same while the gimbal's slider moves Exposure.
+                    if (!rulerShown) {
+                        GimbalExposureRuler(
+                            vm, videoMode,
+                            Modifier
+                                .align(Alignment.CenterEnd)
+                                .padding(top = 64.dp, bottom = 88.dp, end = 4.dp),
+                        )
                     }
                     // Transient HUD over the frame when swiping stocks or toggling Film/B&W.
                     AnimatedVisibility(
@@ -3602,6 +3612,23 @@ private fun ShutterSoundSetting(settings: CameraSettings, vm: CameraViewModel) {
     )
 }
 
+/** Exposure's ruler while the gimbal's slider moves it, and a moment after. */
+@Composable
+private fun GimbalExposureRuler(vm: CameraViewModel, video: Boolean, modifier: Modifier) {
+    val gliding by vm.glidingExposure.collectAsStateWithLifecycle()
+    var shown by remember { mutableStateOf(false) }
+    LaunchedEffect(gliding) {
+        if (!gliding && shown) delay(RULER_LINGER_MS)
+        shown = gliding
+    }
+    AnimatedVisibility(shown, modifier, enter = fadeIn(tween(120)), exit = fadeOut(tween(250))) {
+        val settings by vm.settings.collectAsStateWithLifecycle()
+        val end = EXPOSURE_SLIDER_RANGE.endInclusive.toInt()
+        val position = settings.exposureEv * EXPOSURE_THIRDS
+        SwipeRuler(SwipeValue(index = position.roundToInt().coerceIn(-end, end), range = -end..end, position = position, video = video))
+    }
+}
+
 /** Turning it on asks for Bluetooth access first ("Nearby devices"; before Android 12 it is location access). */
 @Composable
 private fun GimbalSetting(settings: CameraSettings, vm: CameraViewModel) {
@@ -3618,6 +3645,26 @@ private fun GimbalSetting(settings: CameraSettings, vm: CameraViewModel) {
         checked = settings.gimbal,
         onChange = { on -> if (on && !vm.gimbal.hasPermission()) ask.launch(Gimbal.PERMISSIONS.toTypedArray()) else vm.setGimbal(on) },
     )
+    if (settings.gimbal) {
+        SettingChoice(
+            title = "Gimbal's zoom slider",
+            subtitle = when (settings.gimbalSlider) {
+                GimbalSlider.BOTH -> "Push: next zoom button. Hold: exposure, gradually"
+                GimbalSlider.ZOOM -> "Push: next zoom button. Hold: smooth zoom"
+                GimbalSlider.EXPOSURE -> "Push: a third of a stop. Hold: exposure, gradually"
+            },
+            options = GimbalSlider.entries,
+            selected = settings.gimbalSlider,
+            label = {
+                when (it) {
+                    GimbalSlider.BOTH -> tr("Both")
+                    GimbalSlider.ZOOM -> tr("Zoom")
+                    GimbalSlider.EXPOSURE -> tr("Exposure")
+                }
+            },
+            onSelect = vm::setGimbalSlider,
+        )
+    }
     val name = known
     if (settings.gimbal && name != null) {
         TextButton(onClick = vm.gimbal::forget, contentPadding = PaddingValues(0.dp)) { Text(tr("Forget %s", name)) }

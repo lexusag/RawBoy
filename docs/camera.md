@@ -102,7 +102,10 @@ correctly); **Settings › Mirror selfies** (Android; iOS: *Mirror front camera*
   closed, since only one app can hold the gimbal. The nearest one is found and then remembered (**Forget** looks for
   another).
   - Red button: photo, or start and stop of a recording. Trigger once: track, or stop. Zoom slider: a push goes to the next
-    zoom button, a hold zooms smoothly. Switch button once: selfie camera; three times: photo or video. The trigger's double
+    zoom button, a hold changes the exposure gradually (0.35 EV a second, rising to 1.2, and running out softly; photos come
+    to rest on thirds, video anywhere), with the ruler at the right edge. **Gimbal's zoom slider** makes it zoom only (a hold
+    zooms smoothly) or exposure only (a push is a third). Where Exposure can't be changed (ISO and shutter by hand, Easy,
+    Street) it zooms. Switch button once: selfie camera; three times: photo or video. The trigger's double
     press (recentre) and hold (lock), the switch button's double press and M stay the gimbal's own.
   - Tracking is the camera's own subject tracking (below): the trigger starts it on the largest face, or without one on
     what is in the middle, and a double-tap on the picture works as well. The gimbal keeps the subject where it was in the
@@ -115,7 +118,7 @@ correctly); **Settings › Mirror selfies** (Android; iOS: *Mirror front camera*
     and by itself 0.2 s after the last command. It is let go 5 s after leaving the camera.
   - Only turning speeds are ever sent, no settings, calibration or firmware commands. Other Osmo Mobile models may follow
     a subject, but their buttons are ignored (their reports differ).
-  - Code: `camera/gimbal/` (`Duml` framing, `OsmoHandle` buttons, `GimbalFollow` control, `GimbalLink` Bluetooth,
+  - Code: `camera/gimbal/` (`Duml` framing, `OsmoHandle` buttons, `GimbalFollow` control, `ExposureGlide`, `GimbalLink` Bluetooth,
     `Gimbal`). DJI doesn't publish the protocol; the frame layout, commands and the OM 7's button codes come from the
     community's work (github.com/lochan28/om7-tracker and the projects it credits); the code is our own. Logcat `RawBoyGimbal`, and
     `RawBoyTrack` for tracking's starts and losses.

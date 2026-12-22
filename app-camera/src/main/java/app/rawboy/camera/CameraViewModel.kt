@@ -7,7 +7,9 @@ import app.rawboy.camera.i18n.AppLanguage
 import app.rawboy.camera.i18n.Strings
 import app.rawboy.camera.i18n.tr
 import app.rawboy.camera.gimbal.Gimbal
+import app.rawboy.camera.gimbal.ExposureGlide
 import app.rawboy.camera.gimbal.GimbalEvent
+import app.rawboy.camera.gimbal.GimbalSlider
 import app.rawboy.camera.gimbal.ViewAngles
 import android.graphics.Bitmap
 import android.graphics.SurfaceTexture
@@ -3171,6 +3173,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private fun onGimbalEvent(event: GimbalEvent) {
         if (event == GimbalEvent.ZoomHold(0)) {
             gimbalZoomJob?.cancel()
+            exposureGlide?.hold(0)
             return
         }
         if (!resumed || settingsOpen) return
@@ -3180,8 +3183,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             GimbalEvent.Track -> toggleGimbalTracking()
             GimbalEvent.SwitchCamera -> if (_frontAvailable.value) switchFacing()
             GimbalEvent.SwitchMode -> setVideoMode(!_videoMode.value)
-            is GimbalEvent.ZoomStep -> stepZoom(event.direction)
-            is GimbalEvent.ZoomHold -> holdZoom(event.direction)
+            is GimbalEvent.ZoomStep ->
+                if (_settings.value.gimbalSlider == GimbalSlider.EXPOSURE && canGlideExposure()) glideExposure { push(event.direction) }
+                else stepZoom(event.direction)
+            is GimbalEvent.ZoomHold ->
+                if (_settings.value.gimbalSlider != GimbalSlider.ZOOM && canGlideExposure()) glideExposure { hold(event.direction) }
+                else holdZoom(event.direction)
         }
     }
 
@@ -3233,6 +3240,56 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         )
         val degrees = deviceDegrees
         gimbal.see(ViewAngles.of(x, y, tanWidth, tanHeight, degrees), System.nanoTime() - TRACK_COPY_AGE_NS, lens.isFront, degrees)
+    }
+
+    private var exposureGlide: ExposureGlide? = null
+    private var exposureGlideJob: Job? = null
+    private val _glidingExposure = MutableStateFlow(false)
+
+    /** The gimbal's slider moves Exposure now, or did a moment ago: the viewfinder shows the ruler. */
+    val glidingExposure = _glidingExposure.asStateFlow()
+
+    fun setGimbalSlider(slider: GimbalSlider) = change { it.copy(gimbalSlider = slider) }
+
+    /** Where a swipe on the picture may change Exposure too; elsewhere the slider zooms. */
+    private fun canGlideExposure() = !current.easy && !isStreetActive && activeManual() == null &&
+        (_recordingMs.value == null || _videoMode.value)
+
+    /** The gimbal's slider moves Exposure gradually ([ExposureGlide]); photos come to rest on thirds, as everywhere. */
+    private fun glideExposure(ask: ExposureGlide.() -> Unit) {
+        exposureGlide?.takeIf { exposureGlideJob?.isActive == true }?.let {
+            it.ask()
+            return
+        }
+        val video = _videoMode.value
+        val glide = ExposureGlide(
+            _settings.value.exposureEv, CameraSettings.EXPOSURE_RANGE_EV, if (video) 0f else 1f / CameraSettings.EXPOSURE_STEPS_PER_EV,
+        )
+        glide.ask()
+        exposureGlide = glide
+        exposureGlideJob?.cancel()
+        exposureGlideJob = viewModelScope.launch {
+            var last = SystemClock.uptimeMillis()
+            var set = _settings.value.exposureEv
+            _glidingExposure.value = true
+            try {
+                while (!glide.done) {
+                    delay(GIMBAL_ZOOM_TICK_MS)
+                    // A finger, a mode change or ISO by hand has taken Exposure over.
+                    if (_settings.value.exposureEv != set || _videoMode.value != video || !resumed || !canGlideExposure()) return@launch
+                    val now = SystemClock.uptimeMillis()
+                    glide.advance(((now - last) / 1000f).coerceAtMost(0.1f))
+                    last = now
+                    set = if (glide.done && !video) CameraSettings.snapExposure(glide.value) else glide.value
+                    if (set != _settings.value.exposureEv) change { it.copy(exposureEv = set) }
+                }
+            } finally {
+                exposureGlide = null
+                // Cut short between two thirds: photos keep to them.
+                if (!_videoMode.value) setExposure(_settings.value.exposureEv)
+                _glidingExposure.value = false
+            }
+        }
     }
 
     /** The next zoom button, or in Lens switch mode the next lens, in (1) or out (-1). */

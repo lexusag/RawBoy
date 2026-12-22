@@ -1,5 +1,6 @@
 package app.rawboy.camera
 
+import app.rawboy.camera.gimbal.GimbalSlider
 import android.content.Context
 import android.content.SharedPreferences
 import app.rawboy.device.DeviceMemory
@@ -182,6 +183,8 @@ data class CameraSettings(
     val trackFocus: Boolean = false,
     /** Connect to a DJI Osmo Mobile gimbal ([app.rawboy.camera.gimbal.Gimbal]): its buttons, and turning after a tracked subject. */
     val gimbal: Boolean = false,
+    /** What the gimbal's zoom slider does. */
+    val gimbalSlider: GimbalSlider = GimbalSlider.BOTH,
     /** Features still in testing (self-timer and long exposure today); hidden until switched on in Settings. */
     val experimental: Boolean = false,
     /**
@@ -723,6 +726,9 @@ object CameraSettingsStore {
             grain = p.getBoolean("grain", d.grain),
             trackFocus = p.getBoolean("trackFocus", d.trackFocus),
             gimbal = p.getBoolean("gimbal", d.gimbal),
+            gimbalSlider = p.getString("gimbalSlider", null)
+                ?.let { runCatching { GimbalSlider.valueOf(it) }.getOrNull() }
+                ?: d.gimbalSlider,
             experimental = p.getBoolean("experimental", d.experimental),
             easy = p.getBoolean("easy", d.easy),
             easyMono = p.getBoolean("easyMono", d.easyMono),
@@ -882,6 +888,7 @@ object CameraSettingsStore {
             .putBoolean("grain", s.grain)
             .putBoolean("trackFocus", s.trackFocus)
             .putBoolean("gimbal", s.gimbal)
+            .putString("gimbalSlider", s.gimbalSlider.name)
             .putBoolean("experimental", s.experimental)
             .putBoolean("easy", s.easy)
             .putBoolean("easyMono", s.easyMono)
