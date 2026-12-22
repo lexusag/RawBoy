@@ -8,7 +8,7 @@
 # It changes package.json and package-lock.json: commit them only for `git`. ios/viewer-source.sh is the Mac's twin, with a
 # pin of its own.
 set -e
-VIEWER_FROM="${VIEWER_FROM:-0.7.0}"
+VIEWER_FROM="${VIEWER_FROM:-0.7.1}"
 case "$1" in
 local) path=$(cd "${2:-$(dirname "$0")/../../RawBoyImageViewer}" && pwd)/web ;;
 git) ;;

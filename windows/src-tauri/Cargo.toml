@@ -18,8 +18,8 @@ serde = { version = "1", features = ["derive"], optional = true }
 
 [target.'cfg(windows)'.dependencies]
 # RawBoy Viewer's: files, and everything around the page. The same release as web/viewer-source.sh pins.
-rawboy-host = { git = "https://github.com/lexusag/RawBoyImageViewer", rev = "faf6c8529d5c5870702c2b105b349649a91daa0d", features = ["tauri"] }
-rawboy-shell = { git = "https://github.com/lexusag/RawBoyImageViewer", rev = "faf6c8529d5c5870702c2b105b349649a91daa0d" }
+rawboy-host = { git = "https://github.com/lexusag/RawBoyImageViewer", tag = "v0.7.1", features = ["tauri"] }
+rawboy-shell = { git = "https://github.com/lexusag/RawBoyImageViewer", tag = "v0.7.1" }
 webview2-com = { version = "0.39", optional = true }
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com"], optional = true }
 
