@@ -638,11 +638,10 @@ struct CameraScreen: View {
                 settingsButton
             }
             .font(.title3)
-            // Two buttons on each side, so the text stays centred and clear of them. Held values add the ✕, which on all
-            // but the widest phones needs the empty place beside the flash button (video), or else tighter targets.
+            // Two buttons on each side, so the text stays centred and clear of them. Three values and the ✕ fit between
+            // them in 44 pt targets; a held EV is one more, which on all but the widest phones needs tighter ones.
             readout(infoState, narrow: narrow,
-                    tight: width < Self.centredHeldWidth && (infoState.evHeld || mergeSlotUsed && infoState.held
-                        || vm.recordingSeconds != nil))
+                    tight: width < Self.centredHeldWidth && (infoState.evHeld || vm.recordingSeconds != nil))
                 .padding(.leading, width < Self.centredHeldWidth && infoState.held && !mergeSlotUsed
                     ? cameraHitSize : 2 * cameraHitSize)
                 .padding(.trailing, 2 * cameraHitSize)
@@ -790,14 +789,15 @@ struct CameraScreen: View {
             } else if let progress = vm.stackProgress {
                 if progress.phase == .merging {
                     loader.tint(Color.cameraAccent).accessibilityLabel(tr("Merging frames"))
+                } else if progress.phase == .stopping {
+                    // The count gives way at once, so the stop is seen to be taken.
+                    loader.tint(Color.cameraAccent).accessibilityLabel(tr("Stopping… %s", progress.counterText))
                 } else {
                     Text(progress.counterText)
                         .font(.caption.monospacedDigit().weight(.semibold))
                         .foregroundStyle(Color.cameraAccent)
                         .lineLimit(1).minimumScaleFactor(0.7)
-                        .accessibilityLabel(progress.phase == .stopping
-                            ? tr("Stopping… %s", progress.counterText)
-                            : tr("Capturing %s of %s frames", progress.captured, progress.total))
+                        .accessibilityLabel(tr("Capturing %s of %s frames", progress.captured, progress.total))
                 }
             } else if vm.pending == 0 && vm.unsaved > 0 {
                 // Photos refused some files (no access, no space): they are kept on the phone, one tap saves them again.
@@ -830,15 +830,17 @@ struct CameraScreen: View {
 
     /**
      Burst merge: a tap steps On, Auto, Off (the choice in Settings). Amber when the next shot merges, grey when it
-     won't; a small A on Auto, struck through when Off. While a photo saves, a loader in the same colour takes the
+     won't; a small A on Auto, struck through when Off, neither while Night decides. While a photo saves, a loader in the same colour takes the
      glyph's place; the tap still works, for the next shot.
      */
     private var mergeButton: some View {
         let mode = vm.settings.burstMode
         let frames = vm.plannedBurstFrames
         let colour = frames != nil ? Color.cameraAccent : Color.white.opacity(0.6)
+        // Night merges whatever Burst merge says: an amber icon struck through would contradict itself.
+        let night = vm.nightActive
         var spoken = [mergeModeName(mode)]
-        if let frames { spoken.append(tr("merges %s", trFrames(frames))) }
+        if let note = vm.mergeNote { spoken.append(note) }
         if vm.pending > 0 { spoken.append(tr("Saving %s…", vm.pending)) }
         return Button(action: cycleMerge) {
             ZStack {
@@ -848,12 +850,12 @@ struct CameraScreen: View {
                     Image(systemName: "photo.stack")
                         .font(.system(size: 19))
                         .overlay(alignment: .bottomTrailing) {
-                            if mode == .auto {
+                            if mode == .auto, !night {
                                 Text(verbatim: "A").font(.system(size: 10, weight: .heavy)).offset(x: 8, y: 3)
                             }
                         }
                         .overlay {
-                            if mode == .off {
+                            if mode == .off, !night {
                                 Capsule().frame(width: 28, height: 2).rotationEffect(.degrees(45))
                             }
                         }
@@ -882,7 +884,7 @@ struct CameraScreen: View {
         UISelectionFeedbackGenerator().selectionChanged()
         // The colour alone doesn't tell why; the words do for a moment.
         let name = "\(tr("Burst merge")): \(mergeModeName(mode))"
-        showHint(vm.plannedBurstFrames.map { "\(name) · \(trFrames($0))" } ?? name)
+        showHint(vm.mergeNote.map { "\(name) · \($0)" } ?? name)
     }
 
     /** A recording's red is the critical notices' red (the design system's one red). */
@@ -2051,6 +2053,13 @@ struct CameraScreen: View {
         return vm.plannedBurstSeconds().map(seconds) ?? "×\(n)"
     }
 
+    /** What the shutter's badge says, for VoiceOver: the frames and their seconds. */
+    private var mergeSpoken: String {
+        guard let frames = vm.plannedBurstFrames else { return "" }
+        let merges = tr("merges %s", trFrames(frames))
+        return vm.plannedBurstSeconds().map { "\(merges), \(tr("%ss", CaptureDuration.formatSeconds($0)))" } ?? merges
+    }
+
     private var shutterButton: some View {
         let ready = vm.status == .ready && !vm.switchingLens
         let progress = vm.stackProgress
@@ -2118,7 +2127,7 @@ struct CameraScreen: View {
                     .accessibilityLabel(tr("The phone is hot"))
             }
         }
-        // How long a merged shot takes: hold still that long. A number, so it isn't colour alone.
+        // The frames' exposure time together, counted down while they are taken. A number, so it isn't colour alone.
         .overlay(alignment: .bottomTrailing) {
             if progress != nil || vm.plannedBurstFrames != nil {
                 // The live exposure isn't published: read a few times a second, as the readout does.
@@ -2144,7 +2153,7 @@ struct CameraScreen: View {
         .scaleEffect(shutterScale)
         .accessibilityLabel(accessibilityLabelText)
         .accessibilityValue(progress.map { tr("%s of %s frames", $0.captured, $0.total) }
-            ?? (ready && !vm.videoMode ? vm.plannedBurstFrames.map { tr("merges %s", trFrames($0)) } ?? "" : ""))
+            ?? (ready && !vm.videoMode ? mergeSpoken : ""))
         .accessibilityIdentifier("cam.shutter")
     }
 

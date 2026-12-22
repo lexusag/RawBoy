@@ -351,6 +351,19 @@ final class CameraViewModel: ObservableObject {
         return max(1, burstBaseFrames) + (settings.burstHighlightBracket
             ? BurstCapturePlan.highlightBracketTailOffsets.count : plannedDr.tailOffsets.count)
     }
+    /**
+     * Said after a tap on the merge button: how many frames the next photo merges (Night's when Night is on, whatever
+     * Burst merge says), or why it merges none. Nil when Off says it all.
+     */
+    var mergeNote: String? {
+        if let frames = plannedBurstFrames {
+            return nightActive ? tr("Night merges %s", trFrames(frames)) : trFrames(frames)
+        }
+        guard status == .ready, settings.burstMode != .off else { return nil }
+        if controller.shootsJpeg || bayerMissing { return tr("no Bayer RAW on this lens") }
+        if info?.hasFlash == true, settings.flash != .off { return tr("not with flash") }
+        return settings.burstMode == .auto && !lowLight ? tr("enough light, one frame") : nil
+    }
     /** How DR goes into the next burst: the same choice the shutter makes (see `DrBurstPlan`). */
     private var plannedDr: DrBurstPlan.Choice {
         DrBurstPlan.choose(drEv: activeDrEv, userBracket: settings.burstHighlightBracket, night: nightActive,

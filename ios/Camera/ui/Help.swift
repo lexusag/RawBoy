@@ -13,7 +13,7 @@ struct HowToUsePage: View {
             tr("Tap the picture to focus; press and hold to lock focus and brightness. Double-tap a subject to follow it, again to let it go. Swipe up or down for brighter or darker."),
             tr("Tap the film name, or swipe the picture sideways, to change the film. B&W and FX are beside the shutter."),
             tr("VIDEO and LONG are beside the shutter too. Tap the values at the top to set EV, ISO, shutter and white balance by hand."),
-            tr("The stacked photos beside the flash are Burst merge: tap for On, Auto (by the light) or Off. Amber means the next photo merges frames; hold still for the seconds on the shutter."),
+            tr("The stacked photos beside the flash are Burst merge: tap for On, Auto (by the light) or Off. Amber means the next photo merges frames; hold still until the shutter's countdown ends."),
             tr("Double exposure (Mix, Lighten, Screen or Darken) lays PHOTO's next two shots in one photo: the first is blended into the picture as the photo will be while you frame the second, with any lens. Hold the chip to pick a blend; ✕ starts over."),
         ]
     }
