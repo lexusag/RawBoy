@@ -2444,12 +2444,18 @@ private struct QrBar: View {
     let onOpen: () -> Void
     let onDismiss: () -> Void
 
+    /** A map code's label is our own word, every other one is the code's content. */
+    private var label: String {
+        if case .action(_, _, _, "Map", _) = code { return tr(code.label) }
+        return code.label
+    }
+
     var body: some View {
         HStack(spacing: 0) {
             Button(action: onOpen) {
                 HStack(spacing: 8) {
                     Image(systemName: "qrcode").font(.subheadline)
-                    Text(code.label).font(.subheadline).lineLimit(1).truncationMode(.tail)
+                    Text(label).font(.subheadline).lineLimit(1).truncationMode(.tail)
                     Text(tr(code.verb)).font(.subheadline.weight(.semibold)).foregroundStyle(Color.accentColor)
                 }
                 .padding(.leading, 14)
@@ -2457,7 +2463,7 @@ private struct QrBar: View {
                 .frame(minHeight: cameraHitSize)
                 .contentShape(Rectangle())
             }
-            .accessibilityLabel(tr("QR code: %s, %s", code.label, tr(code.verb)))
+            .accessibilityLabel(tr("QR code: %s, %s", label, tr(code.verb)))
             Button(action: onDismiss) {
                 Text("✕").font(.subheadline).foregroundStyle(.white.opacity(0.7))
                     .frame(width: 44, height: cameraHitSize)
