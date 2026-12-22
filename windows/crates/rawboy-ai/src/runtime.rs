@@ -61,7 +61,8 @@ impl Runtime {
             .with_no_environment_execution_providers()?
             .with_optimization_level(GraphOptimizationLevel::All)?;
         if processor == Processor::Cpu {
-            return Ok(options);
+            // ONNX Runtime 1.24 can't load the depth network with it ("a name which does not exist").
+            return Ok(options.with_disabled_optimizers("SimplifiedLayerNormFusion")?);
         }
         // DirectML works only without these two.
         let options = options

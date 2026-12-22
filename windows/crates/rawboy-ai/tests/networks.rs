@@ -20,7 +20,6 @@ fn denoiser() -> Vec<u8> {
     file("web/models/rawnind_linear_fp16.onnx")
 }
 
-#[cfg(all(windows, feature = "warp"))]
 fn depth() -> Vec<u8> {
     file("app-camera/src/main/assets/models/depth_anything_v2_small_q4f16.onnx")
 }
@@ -64,6 +63,28 @@ fn denoises_a_noisy_ramp() {
     let (before, after) = (error_of(&noisy, &clean), error_of(&out, &clean));
     println!("on the processor: {time:?} a tile, noise {before:.4} -> {after:.4}");
     assert!(after < before / 3.0, "noise {before} -> {after}");
+}
+
+/// What the depth network makes of a picture of waves.
+fn depth_of(runtime: &Runtime, processor: Processor) -> Vec<f32> {
+    let (width, height) = (518, 350);
+    let picture: Vec<f32> = (0..3 * width * height)
+        .map(|i| ((i % width) as f32 / 40.0).sin() + ((i / width % height) as f32 / 60.0).cos())
+        .collect();
+    let mut model = Model::load(runtime, &depth(), processor).unwrap();
+    let start = Instant::now();
+    let out = model.run([1, 3, height, width], &picture).unwrap();
+    println!("Depth, {processor:?}: {:?}", start.elapsed());
+    assert_eq!(out.shape, [1, height, width]);
+    out.data
+}
+
+#[test]
+#[ignore]
+fn estimates_depth_on_the_processor() {
+    let depth = depth_of(&runtime(), Processor::Cpu);
+    assert!(depth.iter().all(|v| v.is_finite()));
+    assert!(depth.iter().any(|&v| v != depth[0]));
 }
 
 #[test]
@@ -142,22 +163,10 @@ fn directml_answers_as_the_processor_does() {
         0.002,
     );
 
-    let (width, height) = (518, 350);
-    let picture: Vec<f32> = (0..3 * width * height)
-        .map(|i| ((i % width) as f32 / 40.0).sin() + ((i / width % height) as f32 / 60.0).cos())
-        .collect();
-    let depth_of = |processor| {
-        let mut model = Model::load(&runtime, &depth(), processor).unwrap();
-        let start = Instant::now();
-        let out = model.run([1, 3, height, width], &picture).unwrap();
-        println!("Depth, {processor:?}: {:?}", start.elapsed());
-        assert_eq!(out.shape, [1, height, width]);
-        out.data
-    };
     compare(
         "Depth",
-        depth_of(Processor::Warp),
-        depth_of(Processor::Cpu),
+        depth_of(&runtime, Processor::Warp),
+        depth_of(&runtime, Processor::Cpu),
         0.01,
     );
 }
