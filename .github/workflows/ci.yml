@@ -680,7 +680,7 @@ jobs:
         working-directory: web
         run: |
           npm ci
-          npm run build
+          npm run build:desktop
           if (-not (Test-Path dist/wasm/rawboy-full.wasm)) { throw 'The raw decoder is missing from dist' }
           npx tsc -p ../windows/probe/tsconfig.json --noEmit
           npx vite build --config ../windows/probe/vite.config.ts
@@ -710,6 +710,20 @@ jobs:
           cp target/debug/rawboy-desktop.exe target/debug/rawboy-probe.exe
           cargo build --features custom-protocol
           ls -lh target/debug/rawboy-desktop.exe target/debug/rawboy-probe.exe
+
+      - name: Run the app (open a photo, a second start, quit)
+        env:
+          SMOKE_SCREENSHOT: ${{ runner.temp }}\rawboy-desktop.png
+        run: node windows/tools/smoke.mjs windows/src-tauri/target/debug/rawboy-desktop.exe
+
+      - name: Upload a picture of the running app
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: rawboy-desktop-screenshot-${{ github.sha }}
+          path: ${{ runner.temp }}\rawboy-desktop.png
+          if-no-files-found: ignore
+          retention-days: 14
 
       # The built app, to try on a Windows machine or VM without a toolchain (kept for the whole Windows port; the
       # installers come from release.yml once W2.6 lands).

@@ -9,13 +9,15 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "build:public": "native/build.sh public && tsc --noEmit && vite build",
+    "build:desktop": "tsc --noEmit && vite build --mode desktop",
     "preview": "vite preview",
     "test": "vitest run"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.20.0",
     "@mediapipe/tasks-vision": "1.2.3",
-    "@rawboy/viewer": "https://github.com/lexusag/RawBoyImageViewer/releases/download/v0.7.0/rawboy-viewer-0.7.0.tgz",
+    "@rawboy/viewer": "https://github.com/lexusag/RawBoyImageViewer/releases/download/v0.7.1/rawboy-viewer-0.7.1.tgz",
+    "@tauri-apps/api": "2.13.0",
     "coi-serviceworker": "^0.1.7",
     "fflate": "0.8.3",
     "mediabunny": "^1.66.5",

@@ -3,6 +3,6 @@
   "identifier": "default",
   "description": "Least-privilege capability for the RawBoy Desktop main window.",
   "windows": ["main"],
-  "platforms": ["windows", "linux", "macOS"],
-  "permissions": []
+  "platforms": ["windows"],
+  "permissions": ["rawboy-host:default", "rawboy-shell:default"]
 }

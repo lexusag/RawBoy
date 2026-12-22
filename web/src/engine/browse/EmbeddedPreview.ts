@@ -13,6 +13,7 @@
  * DNG 1.7 files can keep their previews as JPEG XL instead (Adobe DNG Converter with JPEG XL compression: only a
  * 256 px JPEG thumbnail, the real previews in JXL): [findJxlPreview] finds those, for the worker to decode.
  */
+import { inMemory } from '../../platform/PathFile';
 
 export interface EmbeddedPreview {
   /** The JPEG, with an EXIF orientation added when the raw's orientation applies, so browsers show it upright. */
@@ -69,7 +70,7 @@ export async function findEmbeddedPreview(file: Blob): Promise<EmbeddedPreview |
   let best = await largest(file, candidates);
   if (!best) best = await largest(file, scanForJpegs(new Uint8Array(await file.slice(0, SCAN_BYTES).arrayBuffer())));
   if (!best) return null;
-  const jpeg = file.slice(best.offset, best.offset + best.length, 'image/jpeg');
+  const jpeg = await inMemory(file.slice(best.offset, best.offset + best.length, 'image/jpeg'));
   // The JPEG's own orientation wins (Fujifilm's carries one); else the raw's, added as an EXIF segment.
   const oriented = !best.info.orientation && orientation > 1 ? withOrientation(jpeg, orientation) : jpeg;
   return { jpeg: oriented, width: best.info.width, height: best.info.height };

@@ -11,6 +11,7 @@
     "windows": [
       {
         "label": "main",
+        "url": "desktop.html",
         "title": "RawBoy Desktop",
         "width": 1280,
         "height": 840,

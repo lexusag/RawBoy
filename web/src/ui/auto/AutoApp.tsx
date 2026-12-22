@@ -247,6 +247,7 @@ function GridView({ store, scroll, lastViewed }: {
             <button
               type="button"
               className="primary"
+              data-command="export"
               disabled={exporting || exportableSelected === 0}
               title={exportableSelected < selection.size ? 'Photos still being analysed are left out' : undefined}
               onClick={() => setExportSheet(new Set(selection))}
@@ -262,6 +263,7 @@ function GridView({ store, scroll, lastViewed }: {
             <button
               type="button"
               className="primary"
+              data-command="export"
               disabled={exporting || exportable === 0}
               onClick={() => setExportSheet('all')}
             >
@@ -1159,6 +1161,7 @@ function DetailView({ store, id, onEditInRawBoy }: { store: AutoStore; id: strin
         <button
           type="button"
           className="primary"
+          data-command="export"
           disabled={!loaded || state.export != null}
           onClick={() => setExportOpen(true)}
         >

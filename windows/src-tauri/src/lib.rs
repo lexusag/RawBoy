@@ -27,9 +27,24 @@ const STARTUP_CHECK_SCRIPT: &str = r#"
 })();
 "#;
 
+/// Lets `windows/tools/smoke.mjs` watch the page. WebView2 has a variable for its arguments, but ignores it in an app run
+/// as administrator (since 150), which is how CI runs everything. The features are the ones wry turns off by itself, which
+/// arguments of our own replace.
+#[cfg(debug_assertions)]
+fn open_devtools_port(config: &mut tauri::Config, port: u16) {
+    for window in &mut config.app.windows {
+        window.additional_browser_args = Some(format!(
+            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --remote-debugging-port={port}"
+        ));
+    }
+}
+
 /// Launches the RawBoy Desktop Tauri application.
 pub fn run() {
     let builder = tauri::Builder::default();
+    // First of all plugins: a second start of the app ends in it.
+    #[cfg(windows)]
+    let builder = rawboy_shell::add(builder).plugin(rawboy_host::init());
 
     #[cfg(feature = "probe")]
     let builder = builder
@@ -68,8 +83,18 @@ pub fn run() {
         }
     });
 
+    #[cfg_attr(not(debug_assertions), allow(unused_mut))]
+    let mut context = tauri::generate_context!();
+    #[cfg(debug_assertions)]
+    if let Some(port) = std::env::var("RAWBOY_DEVTOOLS_PORT")
+        .ok()
+        .and_then(|port| port.parse().ok())
+    {
+        open_devtools_port(context.config_mut(), port);
+    }
+
     builder
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running RawBoy Desktop");
 }
 
@@ -92,6 +117,14 @@ mod tests {
         let headers = &cfg["app"]["security"]["headers"];
         assert_eq!(headers["Cross-Origin-Opener-Policy"], "same-origin");
         assert_eq!(headers["Cross-Origin-Embedder-Policy"], "require-corp");
+    }
+
+    #[test]
+    fn opens_the_desktop_page_in_the_window_the_shell_knows() {
+        let cfg = parsed_config();
+        let window = &cfg["app"]["windows"][0];
+        assert_eq!(window["label"], "main");
+        assert_eq!(window["url"], "desktop.html");
     }
 
     #[test]

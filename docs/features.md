@@ -315,6 +315,7 @@ each table above).
 | Tauri 2 shell (`windows/src-tauri`) embedding `web/dist` with COOP/COEP headers, strict CSP and least-privilege capabilities | W0.1 | ✓ unreleased | Debug startup check logs `self.crossOriginIsolated`; `Desktop (Windows) build & tests` CI job on `windows-latest` |
 | Capability probe and measurements | W0.2 | ✓ unreleased | Debug-only probe in `windows/probe/` + `rbprobe://` Range, IPC binary, SSD read and WebView2 shared-buffer prototype (`--features probe`); RTX 3080 Ti WebView2 AI denoise verified (WebGPU 1t worker: 198 ms run / 1.14 s total; carry `numThreads = 1` to Phase 3) |
 | Native C++ engine DLLs (`rawboy_native`, `rawboy_jpeg`), zero-copy hand-over, DirectML AI | Phase N | ◐ unreleased | **WN.1**: `rawboy_native.dll` + `rawboy_jpeg.dll` built for Windows x64 (SSE4.2) & ARM64 with `clang-cl`, DNG SDK (`qWinOS=1`), all logical cores, `rb_*`-only exports, and bit-identical hash harness (`windows/native/`); WN.2–WN.6 next |
+| Files by path (Recycle Bin, watching, places), one window that comes back where it was, single instance, Open with and drops, command line, menu bar, quit question, taskbar progress, notifications | Phase 2 | ◐ unreleased | W2.1–W2.5: the crates `rawboy-host` and `rawboy-shell` from RawBoy Viewer, `web/src/desktop`; installer, file associations and updates (W2.6) next |
 | Desktop Pro, Auto, modes, sidecars, batch export | Phase 3 | — | Planned |
 | Browse mode and standalone RawBoy Viewer for Windows | Phase 4 | — | Planned |
 | Pack mode extras | Phase 5 | — | Planned |

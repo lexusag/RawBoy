@@ -72,7 +72,7 @@ repository under MIT, and RawBoy depends on a tagged version of it.**
 | RawBoy Desktop for Windows (Tauri app) | RawBoy | `windows/` (`src-tauri/` + `desktop.html` entry in `web/`) | PolyForm Shield |
 | Desktop-only React UI (one-row bar, inspector, filmstrip, Pack extras, Video) | RawBoy | `web/src/desktop/` | PolyForm Shield |
 
-RawBoy pulls `@rawboy/viewer` as a git dependency pinned to a tag (`"@rawboy/viewer": "github:lexusag/RawBoyImageViewer#v0.7.0"`
+RawBoy pulls `@rawboy/viewer` as a git dependency pinned to a tag (`"@rawboy/viewer": "github:lexusag/RawBoyImageViewer#v0.7.1"`
 with a `prepare` build, or a tarball attached to the release: decided in W1.2) and `rawboy-host` as a Cargo git
 dependency pinned to the same tag. A `local` switch for development mirrors `ios/viewer-source.sh` (W1.2).
 
@@ -376,6 +376,8 @@ No DOM, no React, no host calls in `kit/` (pure, as the Swift Kit has no AppKit)
   roots, network locations).
 - **Tests**: Rust unit tests on a temp folder (names, sidecars, `_bin`, hidden, long paths, Unicode names); a test that
   `scan` never opens a file (counts handles or uses a file locked with no sharing, which must still be listed).
+- **Done as**: `list_folder`, `stat`, `read_file`, `read_range`, `places`. The listing returns everything; what is a photo stays
+  the Kit's decision.
 - **Done when**: tests pass on `windows-latest`; 10,000-file folder scanned in < 300 ms on CI (printed).
 
 #### W2.2 `rawboy-host`: writes, moves, Recycle Bin (M) — RawBoyImageViewer
@@ -390,6 +392,8 @@ No DOM, no React, no host calls in `kit/` (pure, as the Swift Kit has no AppKit)
 - **Tests**: temp-folder tests for every path, including a file held open by another handle while writing a sidecar.
 - **Done when**: tests pass; restore-from-bin covered by a test (or, if the bin can't be driven on CI, a 👤 check with
   steps).
+
+- **Done as**: names for copies and `_bin` come from the Kit; Rust only refuses to overwrite.
 
 #### W2.3 `rawboy-host`: folder watching (S) — RawBoyImageViewer
 - **Read**: `ViewerFiles/FolderWatcher.swift`; `CLAUDE.md` traps on watching (own changes, `isBusy`, temporary names).
@@ -406,6 +410,8 @@ No DOM, no React, no host calls in `kit/` (pure, as the Swift Kit has no AppKit)
   `Cross-Origin-Resource-Policy: same-origin` (so COEP pages can load it); the TS side: `TauriFileHost` in
   `@rawboy/viewer/host-tauri` implementing `FileHost` over the commands; run W1.1's contract suite against it in a
   Windows CI job (a small Tauri test harness or the commands called directly).
+- **Done as**: the plugin, `TauriFileHost`, and the harness app `windows/contract` in the Viewer repository. `rbfile` answers
+  `Cross-Origin-Resource-Policy: cross-origin`: the pages are another origin (`tauri.localhost`).
 - **Done when**: contract suite green against the real host on `windows-latest`; capabilities file grants only these
   commands.
 
@@ -418,6 +424,11 @@ No DOM, no React, no host calls in `kit/` (pure, as the Swift Kit has no AppKit)
   Help) with Alt access keys, built from a TS description so menus and key handling stay one table; close request →
   `confirmQuit` (pending sidecar writes are flushed synchronously first; running exports/packs ask Cancel / Quit
   Anyway, as `QuitWork`); taskbar progress (`ITaskbarList3`); notifications.
+- **Done as**: the crate `rawboy-shell` + `TauriShellHost` in the Viewer repository, for both apps; here `web/desktop.html` +
+  `web/src/desktop/` (menu table and keys `commands.ts`, what to open where `openRequest.ts`, `quitWork.ts`) and
+  `DesktopPlatform`, which W3.1 was to add: a dropped folder needs files by path. The website's build leaves the page out
+  (`npm run build:desktop` has it). Until Browse is here, a photo opens in Pro and a folder in Browser; with Auto open, both join
+  its batch. `windows/tools/smoke.mjs` runs the app in CI.
 - **Done when**: 👤 open a raw from Explorer's Open with, drop a folder, start a second instance with a path (goes to
   the first), unplug a monitor with the window on it (window comes back), quit during an export (asks).
 
@@ -442,6 +453,7 @@ Everything here is React/TypeScript in RawBoy `web/src/desktop/` plus small host
 `PackerStore`) and components.
 
 #### W3.1 Desktop entry and mode switcher (M)
+- **There already** (W2.5): the page, the Tauri host as its platform, Ctrl+1..3, F1.
 - **Do**: `web/desktop.html` + `src/desktop/main.tsx` (no SEO, Drive, service worker or update banner); install the
   Tauri host from W2.4 as the active host; mode tabs Pro | Auto | Browse | Pack (Ctrl+1..4; Video Ctrl+5 later),
   starting in Browse once Phase 4 lands (Pro until then); last folder reopened at launch; Help (F1, Ctrl+/) with the

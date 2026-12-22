@@ -1,3 +1,4 @@
+import { inMemory } from '../../platform/PathFile';
 import type { LutData } from './LutData';
 
 /** Parses .cube and HaldCLUT .png files into [LutData], resampled to at most 64^3 (port of LutLoader.kt). */
@@ -41,7 +42,7 @@ export function parseCube(id: string, text: string): LutData {
  * Decoded without colour management, so the 8-bit values are read exactly as stored.
  */
 export async function parseHald(id: string, blob: Blob): Promise<LutData> {
-  const bitmap = await createImageBitmap(blob, { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
+  const bitmap = await createImageBitmap(await inMemory(blob), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
   const w = bitmap.width;
   const level = Math.round(Math.cbrt(w));
   if (bitmap.height !== w || level * level * level !== w) {
