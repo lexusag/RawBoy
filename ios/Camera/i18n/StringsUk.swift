@@ -1389,8 +1389,8 @@ let ukrainian: [String: String] = [
         "Об’єднання серії",
     "Uses the selected RAW format for every shot":
         "Використовує обраний формат RAW для кожного кадру",
-    "Merges Bayer RAW frames in low light; uses your RAW format in good light":
-        "Об’єднує кадри Bayer RAW при слабкому світлі; у хорошому світлі використовує обраний RAW",
+    "Merges 4 Bayer RAW frames in dim light and up to Burst frames in the dark; uses your RAW format in good light":
+        "Об’єднує 4 кадри Bayer RAW при слабкому світлі й до «Кадри в серії» в темряві; у хорошому світлі використовує обраний RAW",
     "Always merges Bayer RAW frames for cleaner shadows (flash off)":
         "Завжди об’єднує кадри Bayer RAW для чистіших тіней (без спалаху)",
     "Burst frames":
@@ -1419,6 +1419,8 @@ let ukrainian: [String: String] = [
         "Зйомка %s з %s кадрів",
     "Stopping… %s":
         "Зупинка… %s",
+    "The stacked photos beside the flash are Burst merge: tap for On, Auto (by the light) or Off. Amber means the next photo merges frames; hold still for the seconds on the shutter.":
+        "Стос фото біля спалаху — це об’єднання серії: торкніться, щоб вибрати «Увімк.», «Авто» (за світлом) або «Вимк.». Бурштиновий колір означає, що наступне фото об’єднає кадри; не рухайтеся стільки секунд, скільки показано на затворі.",
     "Merging…":
         "Об’єднання…",
     "Merging frames":
@@ -1433,10 +1435,6 @@ let ukrainian: [String: String] = [
         "Зйомку зупинено: телефон занадто гарячий",
     "Saved %s of %s frames":
         "Збережено %s з %s кадрів",
-    "Burst merge in Settings (Off, Auto, or On) combines 4 or 8 12 MP Bayer RAW frames for cleaner shadows; Auto turns it on in low light and uses your base RAW format (ProRAW or Bayer RAW) in good light. Tap the shutter again mid-burst to stop after the current bracket chunk and keep the frames captured so far.":
-        "«Об’єднання серії» в Налаштуваннях (Вимк., Авто або Увімк.) поєднує 4 або 8 12-МП кадрів Bayer RAW для чистіших тіней; у режимі «Авто» воно вмикається при слабкому світлі, а в хорошому світлі використовує базовий формат RAW (ProRAW або Bayer RAW). Торкніться затвора ще раз під час серії, щоб зупинити після поточного блоку брекетингу й зберегти вже зняті кадри.",
-    "RAW ×N at the top means the next photo merges N frames; if the phone shakes then, a Hold still note shows now and then, and a tap puts it away until the app is started again.":
-        "RAW ×N угорі означає, що наступне фото об’єднає N кадрів; якщо телефон тоді тремтить, інколи з’являється підказка «Не рухайтеся», а дотик ховає її до наступного запуску застосунку.",
     "Highlight bracket (Experimental) adds two −2 EV frames to recover bright highlights.":
         "«Брекетинг світлих тонів (експериментально)» додає два кадри −2 EV для відновлення яскравих світлих тонів.",
     "LONG":

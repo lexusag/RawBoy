@@ -206,23 +206,58 @@ final class BurstCapturePlanTests: XCTestCase {
         XCTAssertEqual(BurstMode.migrate(storedRawValue: nil, legacyMergeBurst: nil, baseIsBayer: true), .auto)
     }
 
-    func testLowLightHysteresis() {
-        // Sunny day / bright indoors stays false.
-        XCTAssertFalse(LowLight.next(previous: false, iso: 50, exposureSeconds: 0.008))
-        XCTAssertFalse(LowLight.next(previous: false, iso: 200, exposureSeconds: 1.0 / 60.0)) // 3.33
-        // Inside hysteresis band (4.0..6.0): stays off when previously off.
-        XCTAssertFalse(LowLight.next(previous: false, iso: 300, exposureSeconds: 1.0 / 60.0)) // 5.0
-        // Enters at >= 6.0 (e.g. ISO 400 at 1/60 s = 6.67).
-        XCTAssertTrue(LowLight.next(previous: false, iso: 400, exposureSeconds: 1.0 / 60.0))
-        // Stays on inside hysteresis band (4.0..6.0).
-        XCTAssertTrue(LowLight.next(previous: true, iso: 300, exposureSeconds: 1.0 / 60.0)) // 5.0
-        XCTAssertTrue(LowLight.next(previous: true, iso: 240, exposureSeconds: 1.0 / 60.0)) // 4.0
-        // Exits below 4.0.
-        XCTAssertFalse(LowLight.next(previous: true, iso: 200, exposureSeconds: 1.0 / 60.0)) // 3.33
-        // Invalid / unknown exposure preserves previous state.
-        XCTAssertTrue(LowLight.next(previous: true, iso: 0, exposureSeconds: 0.05))
-        XCTAssertFalse(LowLight.next(previous: false, iso: 800, exposureSeconds: 0))
-        XCTAssertTrue(LowLight.next(previous: true, iso: .nan, exposureSeconds: 0.05))
+    /** The next light tier for an exposure product (ISO × s). */
+    private func tier(_ previous: LowLight.Level, _ product: Float) -> LowLight.Level {
+        LowLight.next(previous: previous, iso: product * 100, exposureSeconds: 0.01)
+    }
+
+    func testLowLightTiersAndHysteresis() {
+        // Good light, then the band 4..6, where the previous tier stays.
+        XCTAssertEqual(tier(.none, 0.4), .none)
+        XCTAssertEqual(tier(.none, 5), .none)
+        XCTAssertEqual(tier(.none, 6.5), .moderate)
+        XCTAssertEqual(tier(.moderate, 5), .moderate)
+        XCTAssertEqual(tier(.moderate, 3.5), .none)
+        // The band 16..24 between 4 frames and Burst frames.
+        XCTAssertEqual(tier(.moderate, 20), .moderate)
+        XCTAssertEqual(tier(.moderate, 25), .deep)
+        XCTAssertEqual(tier(.deep, 20), .deep)
+        XCTAssertEqual(tier(.deep, 15), .moderate)
+        // A jump crosses both edges at once; the lower hysteresis band still holds from the dark.
+        XCTAssertEqual(tier(.none, 60), .deep)
+        XCTAssertEqual(tier(.none, 20), .moderate)
+        XCTAssertEqual(tier(.deep, 5), .moderate)
+        XCTAssertEqual(tier(.deep, 1), .none)
+        // Unknown exposure keeps the previous tier.
+        XCTAssertEqual(LowLight.next(previous: .deep, iso: 0, exposureSeconds: 0.05), .deep)
+        XCTAssertEqual(LowLight.next(previous: .none, iso: 800, exposureSeconds: 0), .none)
+        XCTAssertEqual(LowLight.next(previous: .moderate, iso: .nan, exposureSeconds: 0.05), .moderate)
+    }
+
+    func testBurstModeFramesByLightAndCycle() {
+        for light in [LowLight.Level.none, .moderate, .deep] {
+            XCTAssertEqual(BurstMode.off.frames(light: light, burstFrames: 8), 1)
+            XCTAssertEqual(BurstMode.on.frames(light: light, burstFrames: 8), 8)
+            XCTAssertEqual(BurstMode.on.frames(light: light, burstFrames: 4), 4)
+        }
+        XCTAssertEqual(BurstMode.auto.frames(light: .none, burstFrames: 8), 1)
+        XCTAssertEqual(BurstMode.auto.frames(light: .moderate, burstFrames: 8), 4)
+        XCTAssertEqual(BurstMode.auto.frames(light: .deep, burstFrames: 8), 8)
+        XCTAssertEqual(BurstMode.auto.frames(light: .deep, burstFrames: 4), 4)
+        XCTAssertEqual([BurstMode.on, .auto, .off].map(\.next), [.auto, .off, .on])
+    }
+
+    func testCaptureSecondsSumsTheFrames() {
+        let plain = BurstCapturePlan.build(
+            baseFrames: 8, maxBracketCount: 4, meteredDurationNs: 62_500_000, meteredIso: 800, limits: limits)
+        XCTAssertEqual(plain.captureSeconds, 0.5, accuracy: 1e-6)
+        // Darker tail frames count with their own, shorter time.
+        let tail = BurstCapturePlan.build(
+            baseFrames: 8, maxBracketCount: 4, meteredDurationNs: 62_500_000, meteredIso: 800,
+            tailEvOffsets: [-2, -2], limits: limits)
+        let extra = tail.chunks.joined().suffix(2).reduce(0) { $0 + Double($1.exposureNs) / 1e9 }
+        XCTAssertEqual(tail.captureSeconds, 0.5 + extra, accuracy: 1e-6)
+        XCTAssertLessThanOrEqual(extra, 0.125)
     }
 
     func testLongFramesGoInChunksOfAtMostTheCap() {

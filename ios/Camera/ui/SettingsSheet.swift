@@ -354,7 +354,7 @@ private struct SavingSettingsPage: View {
         case .off:
             return tr("Uses the selected RAW format for every shot")
         case .auto:
-            return tr("Merges Bayer RAW frames in low light; uses your RAW format in good light")
+            return tr("Merges 4 Bayer RAW frames in dim light and up to Burst frames in the dark; uses your RAW format in good light")
         case .on:
             return tr("Always merges Bayer RAW frames for cleaner shadows (flash off)")
         }

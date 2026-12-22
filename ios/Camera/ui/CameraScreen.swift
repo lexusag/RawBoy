@@ -56,9 +56,9 @@ struct CameraScreen: View {
     @State private var longMenu: LongExposureStep?
     /** The Night capsule's choices are open (upright, in the place of the film's name). */
     @State private var nightMenu = false
-    /** The note over the viewfinder's top after the light leak setting changed, and the task that takes it away. */
-    @State private var leakHint: String?
-    @State private var leakHintTask: Task<Void, Never>?
+    /** The note over the viewfinder's top after the light leak or Burst merge setting changed, and the task that takes it away. */
+    @State private var hint: String?
+    @State private var hintTask: Task<Void, Never>?
     /** The manual panel (the adjust button), and which of its values the scale stands under. */
     @State private var panelOpen = false
     @State private var manual = ManualControl.ev
@@ -122,7 +122,7 @@ struct CameraScreen: View {
     private static let stockHudDurationNs: UInt64 = 1_350_000_000
     /** How long the swipe's ruler stays after the finger lifts. */
     private static let rulerLingerNs: UInt64 = 1_000_000_000
-    private static let leakHintNs: UInt64 = 2_000_000_000
+    private static let hintNs: UInt64 = 2_000_000_000
     /**
      * The viewfinder zone's upright width over height (design page 18): the photo frame's, whatever the frame is now, so
      * nothing over the viewfinder moves between photo and video. The picture letterboxes inside.
@@ -186,13 +186,13 @@ struct CameraScreen: View {
     }
 
     /** The note over the viewfinder's top for two seconds. */
-    private func showLeakHint(on: Bool, rate: Int) {
-        leakHintTask?.cancel()
-        withAnimation(.easeOut(duration: 0.12)) { leakHint = FxText.leakHint(on: on, rate: rate) }
-        leakHintTask = Task {
-            try? await Task.sleep(nanoseconds: Self.leakHintNs)
+    private func showHint(_ text: String) {
+        hintTask?.cancel()
+        withAnimation(.easeOut(duration: 0.12)) { hint = text }
+        hintTask = Task {
+            try? await Task.sleep(nanoseconds: Self.hintNs)
             guard !Task.isCancelled else { return }
-            withAnimation(.easeOut(duration: 0.25)) { leakHint = nil }
+            withAnimation(.easeOut(duration: 0.25)) { hint = nil }
         }
     }
 
@@ -326,7 +326,7 @@ struct CameraScreen: View {
 
     #if DEBUG
     /**
-     * RAWBOY_PROBE=video,ev,manual,ruler,film,tray,panel,fx,frame,iso,shutter,wb,rec,unsaved,nostab,pill,notice: the Simulator's screenshots of states a camera
+     * RAWBOY_PROBE=video,ev,manual,ruler,film,tray,panel,fx,frame,iso,shutter,wb,rec,unsaved,saving,ring4,ring8,capture,mergeon,mergeauto,mergeoff,nostab,pill,notice: the Simulator's screenshots of states a camera
      * would make. `panel` opens the manual panel, on the value named (EV without one).
      */
     private func probe() async {
@@ -429,7 +429,7 @@ struct CameraScreen: View {
         // 0 = off; a rate change while off says nothing (its chips are dimmed then). Not for the Settings sheet's own changes.
         .onChange(of: vm.settings.randomLightLeak ? vm.settings.randomLightLeakRate : 0) { _, value in
             guard !showSettings else { return }
-            showLeakHint(on: value != 0, rate: value)
+            showHint(FxText.leakHint(on: value != 0, rate: value))
         }
         #if DEBUG
         .task { await probe() }
@@ -627,24 +627,23 @@ struct CameraScreen: View {
         .transition(.opacity)
     }
 
-    /** Flash, with the status next to it, at the left; RAW and Settings at the right; the info readout at the centre. */
+    /** Flash and Burst merge (or the status in its place) at the left; RAW and Settings at the right; the info readout at the centre. */
     private func topBar(narrow: Bool, width: CGFloat) -> some View {
         ZStack {
             HStack(spacing: 0) {
                 flashButton
-                if statusShown {
-                    statusLabel(compact: true).frame(width: cameraHitSize)
-                }
+                mergeSlot
                 Spacer(minLength: 0)
                 rawButton
                 settingsButton
             }
             .font(.title3)
-            // The wider side's two buttons on both sides, so the text stays centred and clear of them. Held values add
-            // the ✕, which needs the room beside the flash button (when no status is there) on all but the widest phones.
+            // Two buttons on each side, so the text stays centred and clear of them. Held values add the ✕, which on all
+            // but the widest phones needs the empty place beside the flash button (video), or else tighter targets.
             readout(infoState, narrow: narrow,
-                    tight: width < Self.centredHeldWidth && (statusShown || infoState.evHeld))
-                .padding(.leading, width < Self.centredHeldWidth && infoState.held && !statusShown
+                    tight: width < Self.centredHeldWidth && (infoState.evHeld || mergeSlotUsed && infoState.held
+                        || vm.recordingSeconds != nil))
+                .padding(.leading, width < Self.centredHeldWidth && infoState.held && !mergeSlotUsed
                     ? cameraHitSize : 2 * cameraHitSize)
                 .padding(.trailing, 2 * cameraHitSize)
         }
@@ -661,8 +660,10 @@ struct CameraScreen: View {
             exposureEv: vm.settings.exposureEv)
     }
 
-    /** The bar has a status to show next to the flash: the recording timer, Retry or Saving. */
-    private var statusShown: Bool { vm.recordingSeconds != nil || vm.stackProgress != nil || vm.pending > 0 || vm.unsaved > 0 }
+    /** The place beside the flash holds something: the merge button or a status. */
+    private var mergeSlotUsed: Bool {
+        mergeOffered || vm.recordingSeconds != nil || vm.stackProgress != nil || vm.pending > 0 || vm.unsaved > 0
+    }
 
     /**
      * Shutter speed, ISO and white balance of the next photo, one line: in the top bar, or over the picture in
@@ -769,61 +770,119 @@ struct CameraScreen: View {
         tapFocus(Double(x), Double(y))
     }
 
-    private var statusText: String { vm.pending > 0 ? tr("Saving %s…", vm.pending) : "" }
+    /** The recording's timer: red dot, m:ss. */
+    private func recordingTimer(_ seconds: Int) -> some View {
+        Text("● " + String(format: "%d:%02d", seconds / 60, seconds % 60))
+            .font(.caption.monospacedDigit().weight(.semibold)).foregroundStyle(NoticeColors.critical)
+            .lineLimit(1).minimumScaleFactor(0.7)
+            .accessibilityLabel(tr("Recording %s seconds", seconds))
+    }
 
     /**
-     The recording's timer (red dot, m:ss) while recording, else the unsaved photos' Retry, else the saving count: the
-     top bar's status. `compact` (next to the flash, and the landscape column): the Retry button is its icon over the
-     count, and the text shrinks to the place.
+     The one place beside the flash, always as wide as a button, so nothing in the bar moves: the merge button, and
+     over it whatever is going on. The recording's timer, the frames as they are taken ("3/8"), a loader while they
+     merge or a photo saves, or the unsaved photos' Retry.
      */
-    @ViewBuilder private func statusLabel(compact: Bool = false) -> some View {
-        if let seconds = vm.recordingSeconds {
-            Text("● " + String(format: "%d:%02d", seconds / 60, seconds % 60))
-                .font(.caption.monospacedDigit().weight(.semibold)).foregroundStyle(NoticeColors.critical)
-                .lineLimit(1).minimumScaleFactor(0.7)
-                .accessibilityLabel(tr("Recording %s seconds", seconds))
-        } else if let progress = vm.stackProgress {
-            let label: String = {
-                switch progress.phase {
-                case .capturing: return progress.counterText
-                case .stopping: return tr("Stopping… %s", progress.counterText)
-                case .merging: return tr("Merging…")
+    @ViewBuilder private var mergeSlot: some View {
+        Group {
+            if let seconds = vm.recordingSeconds {
+                recordingTimer(seconds)
+            } else if let progress = vm.stackProgress {
+                if progress.phase == .merging {
+                    loader.tint(Color.cameraAccent).accessibilityLabel(tr("Merging frames"))
+                } else {
+                    Text(progress.counterText)
+                        .font(.caption.monospacedDigit().weight(.semibold))
+                        .foregroundStyle(Color.cameraAccent)
+                        .lineLimit(1).minimumScaleFactor(0.7)
+                        .accessibilityLabel(progress.phase == .stopping
+                            ? tr("Stopping… %s", progress.counterText)
+                            : tr("Capturing %s of %s frames", progress.captured, progress.total))
                 }
-            }()
-            Text(label)
-                .font(.caption.monospacedDigit().weight(.semibold))
-                .foregroundStyle(Color.cameraAccent)
-                .lineLimit(1).minimumScaleFactor(0.7)
-                .accessibilityLabel(progress.phase == .merging
-                    ? tr("Merging frames")
-                    : tr("Capturing %s of %s frames", progress.captured, progress.total))
-        } else if vm.pending == 0 && vm.unsaved > 0 {
-            // Photos refused some files (no access, no space): they are kept on the phone, one tap saves them again.
-            Button(action: vm.retryUnsaved) {
-                if compact {
+            } else if vm.pending == 0 && vm.unsaved > 0 {
+                // Photos refused some files (no access, no space): they are kept on the phone, one tap saves them again.
+                Button(action: vm.retryUnsaved) {
                     VStack(spacing: 0) {
                         Image(systemName: "arrow.clockwise")
                         Text("\(vm.unsaved)").font(.caption2.monospacedDigit())
                     }
                     .font(.caption.weight(.semibold)).foregroundStyle(NoticeColors.critical)
-                    .frame(minWidth: 44, minHeight: 44)
-                    .contentShape(Rectangle())
+                    .barHitArea()
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(tr("%s unsaved · Retry", vm.unsaved))
+                .accessibilityHint(tr("Saves the kept photos to Photos again"))
+            } else if mergeOffered {
+                mergeButton
+            } else if vm.pending > 0 {
+                loader.tint(.white).accessibilityLabel(tr("Saving %s…", vm.pending))
+            } else {
+                Color.clear
+            }
+        }
+        .frame(width: cameraHitSize, height: cameraHitSize)
+    }
+
+    private var loader: some View { ProgressView().controlSize(.small) }
+
+    /** Burst merge applies to plain photos: not to video, LONG (its own stack) or DOUBLE. */
+    private var mergeOffered: Bool { !vm.videoMode && !vm.longExposureMode && !vm.doubleExposureMode }
+
+    /**
+     Burst merge: a tap steps On, Auto, Off (the choice in Settings). Amber when the next shot merges, grey when it
+     won't; a small A on Auto, struck through when Off. While a photo saves, a loader in the same colour takes the
+     glyph's place; the tap still works, for the next shot.
+     */
+    private var mergeButton: some View {
+        let mode = vm.settings.burstMode
+        let frames = vm.plannedBurstFrames
+        let colour = frames != nil ? Color.cameraAccent : Color.white.opacity(0.6)
+        var spoken = [mergeModeName(mode)]
+        if let frames { spoken.append(tr("merges %s", trFrames(frames))) }
+        if vm.pending > 0 { spoken.append(tr("Saving %s…", vm.pending)) }
+        return Button(action: cycleMerge) {
+            ZStack {
+                if vm.pending > 0 {
+                    loader.tint(colour)
                 } else {
-                    Label(tr("%s unsaved · Retry", vm.unsaved), systemImage: "arrow.clockwise")
-                        .font(.caption.weight(.semibold)).foregroundStyle(NoticeColors.critical)
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
+                    Image(systemName: "photo.stack")
+                        .font(.system(size: 19))
+                        .overlay(alignment: .bottomTrailing) {
+                            if mode == .auto {
+                                Text(verbatim: "A").font(.system(size: 10, weight: .heavy)).offset(x: 8, y: 3)
+                            }
+                        }
+                        .overlay {
+                            if mode == .off {
+                                Capsule().frame(width: 28, height: 2).rotationEffect(.degrees(45))
+                            }
+                        }
                 }
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(tr("%s unsaved · Retry", vm.unsaved))
-            .accessibilityHint(tr("Saves the kept photos to Photos again"))
-        } else {
-            Text(statusText).font(compact ? .caption2 : .caption).foregroundStyle(.white.opacity(0.8))
-                .multilineTextAlignment(.center)
-                .lineLimit(compact ? 2 : 1)
-                .minimumScaleFactor(compact ? 0.7 : 1)
+            .foregroundStyle(colour)
+            .barHitArea()
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel(tr("Burst merge"))
+        .accessibilityValue(spoken.joined(separator: ", "))
+        .accessibilityIdentifier("cam.merge")
+    }
+
+    private func mergeModeName(_ mode: BurstMode) -> String {
+        switch mode {
+        case .off: tr("Off")
+        case .auto: tr("Auto")
+        case .on: tr("On")
+        }
+    }
+
+    private func cycleMerge() {
+        let mode = vm.settings.burstMode.next
+        vm.setBurstMode(mode)
+        UISelectionFeedbackGenerator().selectionChanged()
+        // The colour alone doesn't tell why; the words do for a moment.
+        let name = "\(tr("Burst merge")): \(mergeModeName(mode))"
+        showHint(vm.plannedBurstFrames.map { "\(name) · \(trFrames($0))" } ?? name)
     }
 
     /** A recording's red is the critical notices' red (the design system's one red). */
@@ -838,9 +897,8 @@ struct CameraScreen: View {
             Button { vm.setKeepDng(!vm.settings.keepDng) } label: {
                 // Orange where the format being recorded isn't the chosen one (the lens has no ProRAW, or no Bayer RAW),
                 // whichever way round. Off records none, so it is only dim.
-                // "×N" while the next shot merges N frames; the strike is about the DNG, so it stays on the name.
-                let name = Text(rawMismatch && vm.recording == .proRaw ? "ProRAW" : "RAW").strikethrough(!vm.settings.keepDng)
-                (vm.plannedBurstFrames.map { Text("\(name) ×\($0)") } ?? name)
+                // The merge button and the shutter's badge say when the next shot merges frames.
+                Text(rawMismatch && vm.recording == .proRaw ? "ProRAW" : "RAW").strikethrough(!vm.settings.keepDng)
                     .font(.caption.bold())
                     .lineLimit(1).minimumScaleFactor(0.6)
                     .foregroundStyle((rawMismatch && vm.settings.keepDng ? NoticeColors.warning : Color.white).opacity(vm.settings.keepDng ? 1 : 0.45))
@@ -849,8 +907,7 @@ struct CameraScreen: View {
             .buttonStyle(.plain)
             .accessibilityLabel(tr("Keep RAW (DNG)"))
             .accessibilityValue((vm.settings.keepDng ? tr("On") : tr("Off"))
-                + (rawMismatch ? ", " + (vm.recording == .proRaw ? "ProRAW" : "RAW") : "")
-                + (vm.plannedBurstFrames.map { ", " + tr("merges %s", trFrames($0)) } ?? ""))
+                + (rawMismatch ? ", " + (vm.recording == .proRaw ? "ProRAW" : "RAW") : ""))
         } else {
             Color.clear.frame(width: cameraHitSize, height: cameraHitSize)
         }
@@ -1080,16 +1137,16 @@ struct CameraScreen: View {
     }
 
     /**
-     Sideways, at the top centre of the picture: the readout in its pill, and left of it the bar's status (recording
-     timer, Retry, Saving…).
+     Sideways, at the top centre of the picture: the readout in its pill, and left of it the recording's timer (the
+     column with the merge button's place is hidden while recording).
      */
     private func readoutPill(narrow: Bool) -> some View {
         readout(infoState, narrow: narrow)
             .padding(.horizontal, 10)
             .background(Capsule().fill(Color.black.opacity(0.6)).frame(height: 24))
-            // Empty without a status. Not under an `if`: the alignment guide is lost through one.
+            // Empty when not recording. Not under an `if`: the alignment guide is lost through one.
             .overlay(alignment: .leading) {
-                statusLabel(compact: true)
+                Group { if let seconds = vm.recordingSeconds { recordingTimer(seconds) } }
                     .shadow(color: .black.opacity(0.9), radius: 2)
                     .fixedSize()
                     .alignmentGuide(.leading) { $0[.trailing] + 8 }
@@ -1585,8 +1642,8 @@ struct CameraScreen: View {
                 freeSpaceWidget(landscape: landscape)
                 if landscape { readoutPill(narrow: narrow) }
                 topStack(landscape: landscape)
-                if let leakHint {
-                    LeakHintPill(text: leakHint)
+                if let hint {
+                    HintPill(text: hint)
                         // Under the top row (eye, lock chip, histogram), or under the readout sideways.
                         .padding(.top, landscape ? 66 : Self.rulerTop)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -1980,11 +2037,18 @@ struct CameraScreen: View {
         .frame(width: 56, height: 56)
     }
 
-    /** The shutter's count badge: "×N" while the next shot merges N frames, "3/8" while they are taken, else nil. */
-    private func shutterCount(progress: StackProgress?, ready: Bool) -> String? {
-        if let progress { return progress.canStopEarly ? "\(progress.captured)/\(progress.total)" : nil }
-        guard !vm.videoMode, ready, vm.mergeArmed, let n = vm.plannedBurstFrames else { return nil }
-        return "×\(n)"
+    /**
+     * The shutter's badge, only for a merged shot: how long its frames take together ("0.5s"), then the seconds left
+     * while they are taken. The number of frames where the seconds aren't known (no exposure yet, a long exposure).
+     */
+    private func shutterBadge(progress: StackProgress?, ready: Bool) -> String? {
+        func seconds(_ s: Double) -> String { tr("%ss", CaptureDuration.formatSeconds(s)) }
+        if let progress {
+            guard progress.canStopEarly else { return nil }
+            return progress.remainingSeconds.map(seconds) ?? "\(progress.captured)/\(progress.total)"
+        }
+        guard !vm.videoMode, ready, let n = vm.plannedBurstFrames else { return nil }
+        return vm.plannedBurstSeconds().map(seconds) ?? "×\(n)"
     }
 
     private var shutterButton: some View {
@@ -2054,27 +2118,33 @@ struct CameraScreen: View {
                     .accessibilityLabel(tr("The phone is hot"))
             }
         }
-        // How many frames the shot merges: "×8" before it, "3/8" while it is taken. A number, so it isn't colour alone.
+        // How long a merged shot takes: hold still that long. A number, so it isn't colour alone.
         .overlay(alignment: .bottomTrailing) {
-            if let text = shutterCount(progress: progress, ready: ready) {
-                Text(text)
-                    .font(.system(size: 13, weight: .bold).monospacedDigit())
-                    .foregroundStyle(Color.black)
-                    .lineLimit(1)
-                    .padding(.horizontal, 8)
-                    .frame(minWidth: 28, minHeight: 28)
-                    .background(Capsule().fill(Color.cameraAccent))
-                    .overlay(Capsule().stroke(Color.black, lineWidth: 2))
-                    .offset(x: 3, y: 12)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
+            if progress != nil || vm.plannedBurstFrames != nil {
+                // The live exposure isn't published: read a few times a second, as the readout does.
+                TimelineView(.periodic(from: .now, by: 0.25)) { _ in
+                    if let text = shutterBadge(progress: progress, ready: ready) {
+                        Text(text)
+                            .font(.system(size: 13, weight: .bold).monospacedDigit())
+                            .foregroundStyle(Color.black)
+                            .lineLimit(1)
+                            .fixedSize()
+                            .padding(.horizontal, 8)
+                            .frame(minWidth: 28, minHeight: 28)
+                            .background(Capsule().fill(Color.cameraAccent))
+                            .overlay(Capsule().stroke(Color.black, lineWidth: 2))
+                    }
+                }
+                .offset(x: 3, y: 12)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
             }
         }
         .disabled(!shutterEnabled)
         .scaleEffect(shutterScale)
         .accessibilityLabel(accessibilityLabelText)
         .accessibilityValue(progress.map { tr("%s of %s frames", $0.captured, $0.total) }
-            ?? (shutterCount(progress: nil, ready: ready) != nil ? vm.plannedBurstFrames.map { tr("merges %s", trFrames($0)) } ?? "" : ""))
+            ?? (ready && !vm.videoMode ? vm.plannedBurstFrames.map { tr("merges %s", trFrames($0)) } ?? "" : ""))
         .accessibilityIdentifier("cam.shutter")
     }
 
@@ -2251,11 +2321,12 @@ struct CameraScreen: View {
         .frame(width: 56, height: 56)
     }
 
-    /** Landscape's narrow column (the island's side): flash and RAW at the top, the camera flip and Settings at the bottom. Film, B&W and FX are chips under the lenses. */
+    /** Landscape's narrow column (the island's side): flash, Burst merge and RAW at the top, the camera flip and Settings at the bottom. Film, B&W and FX are chips under the lenses. */
     private func sideColumn() -> some View {
         VStack(spacing: 0) {
             VStack(spacing: 11) {
                 flashButton
+                mergeSlot
                 rawButton
             }
             Spacer(minLength: 0)
