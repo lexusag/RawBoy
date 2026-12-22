@@ -574,11 +574,74 @@ jobs:
           source ~/emsdk/emsdk_env.sh > /dev/null
           web/native/build.sh
 
+  # RawBoy Desktop (Windows) embeds web/dist, which needs the WASM decoder (web/public/wasm, git-ignored). Built here
+  # because web/native/build.sh needs Emscripten on a Unix runner. Restores release.yml's caches; doesn't save them.
+  windows-wasm:
+    name: Desktop (Windows) WASM decoder
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.windows == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      EM_CACHE: ${{ github.workspace }}/.em_cache
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: third_party/dng_sdk_1_7_1.zip
+          key: dng_sdk_1_7_1.zip
+
+      - name: Download Adobe DNG SDK
+        env:
+          DNG_SDK_URL: ${{ vars.DNG_SDK_URL }}
+        run: tools/ci/fetch-dng-sdk.sh
+
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/emsdk
+          key: emsdk-6.0.12
+
+      - name: Install Emscripten
+        run: |
+          [ -d ~/emsdk ] || git clone --depth 1 --branch 6.0.12 https://github.com/emscripten-core/emsdk.git ~/emsdk
+          ~/emsdk/emsdk install 6.0.12
+          ~/emsdk/emsdk activate 6.0.12
+
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ env.EM_CACHE }}
+          key: em-cache-6.0.12-${{ hashFiles('web/native/CMakeLists.txt') }}
+          restore-keys: em-cache-6.0.12-
+
+      - uses: hendrikmuhs/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af # v1.2
+        with:
+          key: emsdk-6.0.12
+          max-size: 1G
+          save: false
+
+      - name: Build rawboy.wasm and rawboy-full.wasm
+        env:
+          EM_COMPILER_WRAPPER: ccache
+          CCACHE_BASEDIR: ${{ github.workspace }}
+          CCACHE_NOHASHDIR: "true"
+        run: |
+          # shellcheck source=/dev/null
+          source ~/emsdk/emsdk_env.sh > /dev/null
+          web/native/build.sh public
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: windows-web-wasm-${{ github.sha }}
+          path: web/public/wasm/
+          if-no-files-found: error
+          retention-days: 1
+
   # RawBoy Desktop (Windows): builds the web frontend, checks Rust formatting/lints/tests, and compiles the Tauri host
   # embedding web/dist on windows-latest.
   windows:
     name: Desktop (Windows) build & tests
-    needs: changes
+    needs: [changes, windows-wasm]
     if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.windows == 'true'
     runs-on: windows-latest
     timeout-minutes: 30
@@ -591,6 +654,11 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: web/package-lock.json
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-web-wasm-${{ github.sha }}
+          path: web/public/wasm
 
       - name: Build web frontend and W0.2 probe
         working-directory: web
@@ -627,7 +695,7 @@ jobs:
           ls -lh target/debug/rawboy-desktop.exe target/debug/rawboy-probe.exe
 
       # The built app, to try on a Windows machine or VM without a toolchain (kept for the whole Windows port; the
-      # installers come from release.yml once W2.6 lands). No WASM decoder in it yet: CI doesn't run `npm run wasm` here.
+      # installers come from release.yml once W2.6 lands).
       - name: Upload the Windows app
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -770,7 +838,7 @@ jobs:
   # it runs on pull requests only.
   pr-check:
     name: pr-check
-    needs: [changes, web, android, android-native, wasm, desktop, ios, windows, windows-native, workflows, changelog]
+    needs: [changes, web, android, android-native, wasm, desktop, ios, windows-wasm, windows, windows-native, workflows, changelog]
     # Only meaningful (and only required) on pull requests; pushes to main run the jobs above without it.
     if: always() && github.event_name == 'pull_request'
     runs-on: ubuntu-latest
