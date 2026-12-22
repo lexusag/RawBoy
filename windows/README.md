@@ -64,7 +64,8 @@ cd windows/src-tauri
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
-# On Windows, with the app built: opens a photo, starts it again with a folder, closes it.
+# On Windows, with the app built and the engine's two DLLs beside it: opens a photo, starts it again with a folder, closes it.
+# SMOKE_PHOTOS=<folder of raws, JPEGs or TIFFs>: compares the native engine with WebAssembly on them.
 node ../tools/smoke.mjs target/debug/rawboy-desktop.exe
 ```
 
@@ -156,7 +157,8 @@ Recommended sample coverage for manual verification (exercising paths beyond the
 `windows/crates/rawboy-native` wraps the two DLLs for the host: bindings generated from `ios/native/rawboy_native.h` and
 `rawboy_jpeg.h` at build time (needs libclang: set `LIBCLANG_PATH` to LLVM's `bin`), the DLLs loaded at run time, and safe
 types on top (`Engine`, `RawImage`, `JpegWriter`, `Engine::pack_to_file`). Its calls block: run them on a blocking pool.
-It never overwrites a file; to replace one, write beside it and rename. The app doesn't use it yet (WN.3, WN.4).
+It never overwrites a file; to replace one, write beside it and rename. The app uses it in
+`src-tauri/src/photos.rs`, when switched on (WN.3; for good from WN.4), and needs libclang to build because of it.
 
 ```sh
 cd windows/crates/rawboy-native

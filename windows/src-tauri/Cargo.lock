@@ -2642,14 +2642,16 @@ dependencies = [
 [[package]]
 name = "rawboy-host"
 version = "0.1.0"
-source = "git+https://github.com/lexusag/RawBoyImageViewer?tag=v0.7.1#faf6c8529d5c5870702c2b105b349649a91daa0d"
+source = "git+https://github.com/lexusag/RawBoyImageViewer?tag=v0.7.2#f9aafe57b1dc8d99dd6fbc02b242dbfd7ae4dbf2"
 dependencies = [
  "percent-encoding",
  "serde",
  "tauri",
  "tauri-plugin",
+ "webview2-com",
  "windows 0.101.0",
  "windows-core 0.101.0",
+ "windows-core 0.62.2",
  "windows-registry",
 ]
 
@@ -2664,7 +2666,7 @@ dependencies = [
 [[package]]
 name = "rawboy-shell"
 version = "0.1.0"
-source = "git+https://github.com/lexusag/RawBoyImageViewer?tag=v0.7.1#faf6c8529d5c5870702c2b105b349649a91daa0d"
+source = "git+https://github.com/lexusag/RawBoyImageViewer?tag=v0.7.2#f9aafe57b1dc8d99dd6fbc02b242dbfd7ae4dbf2"
 dependencies = [
  "rawboy-host",
  "serde",

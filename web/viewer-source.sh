@@ -8,7 +8,7 @@
 # It changes package.json and package-lock.json: commit them only for `git`. ios/viewer-source.sh is the Mac's twin: raise
 # both pins and windows/src-tauri/Cargo.toml's tags together.
 set -e
-VIEWER_FROM="${VIEWER_FROM:-0.7.1}"
+VIEWER_FROM="${VIEWER_FROM:-0.7.2}"
 case "$1" in
 local) path=$(cd "${2:-$(dirname "$0")/../../RawBoyImageViewer}" && pwd)/web ;;
 git) ;;

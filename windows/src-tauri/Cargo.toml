@@ -22,8 +22,8 @@ serde_json = "1"
 # With Windows' own TLS: no C or assembler to build for ARM64. Without zip: the installers aren't zipped.
 tauri-plugin-updater = { version = "2.14.1", default-features = false, features = ["native-tls", "system-proxy"] }
 # RawBoy Viewer's: files, and everything around the page. The same release as web/viewer-source.sh pins.
-rawboy-host = { git = "https://github.com/lexusag/RawBoyImageViewer", tag = "v0.7.1", features = ["tauri"] }
-rawboy-shell = { git = "https://github.com/lexusag/RawBoyImageViewer", tag = "v0.7.1" }
+rawboy-host = { git = "https://github.com/lexusag/RawBoyImageViewer", tag = "v0.7.2", features = ["tauri"] }
+rawboy-shell = { git = "https://github.com/lexusag/RawBoyImageViewer", tag = "v0.7.2" }
 rawboy-native = { path = "../crates/rawboy-native" }
 webview2-com = { version = "0.39", optional = true }
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com"], optional = true }

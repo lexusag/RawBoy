@@ -499,6 +499,10 @@ Gradle modules: `:engine` (Android library, namespace `app.rawboy.engine`; Kotli
   (`openRequest.ts`; HTML drops never fire in the app, Tauri takes them) and the quit question. Photos are `PathFile`s, read only when asked:
   to `createImageBitmap`, object URLs and `postMessage` they are empty, so give those `inMemory(file)`. Rust: `rawboy-host` and
   `rawboy-shell` of the Viewer repository, pinned in `src-tauri/Cargo.toml` to the same release as `web/viewer-source.sh`.
+  Native engine: `src/photos.rs` (an inline plugin, `photos:default`; commands in `build.rs` too) keeps decoded photos and hands previews and
+  tiles over in shared memory; `web/src/desktop/NativeDecoder.ts` answers the worker protocol with it (negative handles), WASM does the rest.
+  Off until WN.4: `localStorage['rawboy.desktop.nativeEngine'] = 'on'`, with both DLLs beside the exe. `rawboyCompareDecoders(path)` in the
+  app's console compares it with WASM bit by bit, as `windows/tools/smoke.mjs` does in CI.
   Installers: `windows-installer.yml` (called by CI and, only when asked, by the release; `docs/windows-release.md`). What Windows knows
   about the app is in `src-tauri/installer/hooks.nsh`, whose types a test compares with `PHOTO_ACCEPT`; not `fileAssociations`, which
   makes the app the default. `Updates.tsx` offers new versions; the updater plugin is only there when the build has its key.
