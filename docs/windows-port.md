@@ -72,7 +72,7 @@ repository under MIT, and RawBoy depends on a tagged version of it.**
 | RawBoy Desktop for Windows (Tauri app) | RawBoy | `windows/` (`src-tauri/` + `desktop.html` entry in `web/`) | PolyForm Shield |
 | Desktop-only React UI (one-row bar, inspector, filmstrip, Pack extras, Video) | RawBoy | `web/src/desktop/` | PolyForm Shield |
 
-RawBoy pulls `@rawboy/viewer` as a git dependency pinned to a tag (`"@rawboy/viewer": "github:lexusag/RawBoyImageViewer#v0.7.0"`
+RawBoy pulls `@rawboy/viewer` as a git dependency pinned to a tag (`"@rawboy/viewer": "github:lexusag/RawBoyImageViewer#v0.7.1"`
 with a `prepare` build, or a tarball attached to the release: decided in W1.2) and `rawboy-host` as a Cargo git
 dependency pinned to the same tag. A `local` switch for development mirrors `ios/viewer-source.sh` (W1.2).
 

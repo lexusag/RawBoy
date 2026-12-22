@@ -5,8 +5,8 @@
 #                                       change there run its `npm run build` again.
 #   web/viewer-source.sh git            the package attached to the Viewer release pinned below: CI and releases
 #
-# It changes package.json and package-lock.json: commit them only for `git`. ios/viewer-source.sh is the Mac's twin, with a
-# pin of its own.
+# It changes package.json and package-lock.json: commit them only for `git`. ios/viewer-source.sh is the Mac's twin: raise
+# both pins and windows/src-tauri/Cargo.toml's tags together.
 set -e
 VIEWER_FROM="${VIEWER_FROM:-0.7.1}"
 case "$1" in

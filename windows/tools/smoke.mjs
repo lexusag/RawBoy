@@ -4,6 +4,7 @@
 //
 // Opens a photo from the command line, hands a folder to the running app by starting it again, closes the window. Prints
 // how long each step took; ends with 1 when one fails. Changes only a temporary folder (and the app's own window state).
+// Needs a debug build: only those open the port.
 import { execFileSync, spawn } from 'node:child_process';
 import { copyFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -17,7 +18,7 @@ const photos = mkdtempSync(join(tmpdir(), 'rawboy-smoke-'));
 for (const name of ['Київ 1.png', 'b.png']) copyFileSync(resolve(import.meta.dirname, '../../web/public/icon-192.png'), join(photos, name));
 
 const start = (...args) => spawn(exe, args, {
-  stdio: 'inherit', env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT}` },
+  stdio: 'inherit', env: { ...process.env, RAWBOY_DEVTOOLS_PORT: String(PORT) },
 });
 
 /** Waits until [test] gives something, and gives that. */

@@ -86,7 +86,7 @@ only) selects all, rates, and exercises both hand-offs. The Kit also replaced th
 
 - `ios/viewer-source.sh local [path]`: a sibling checkout, `../../RawBoyImageViewer/Packages`. For
   development, with the Viewer branch you are working on; the libraries are built with `-O` even in Debug.
-- `ios/viewer-source.sh git` (**the committed default**): `https://github.com/lexusag/RawBoyImageViewer` `exactVersion: 0.6.15` (the pin is `VIEWER_FROM` in the script; exact, so a new Viewer tag never changes a RawBoy build by itself). SwiftPM
+- `ios/viewer-source.sh git` (**the committed default**): `https://github.com/lexusag/RawBoyImageViewer` `exactVersion: 0.7.1` (the pin is `VIEWER_FROM` in the script; exact, so a new Viewer tag never changes a RawBoy build by itself). SwiftPM
   needs a `Package.swift` at the root of the repository: v0.2.0 has none, **v0.2.1 is the first tag that has**. A git checkout cannot use
   `unsafeFlags`, so Debug builds run the Viewer's libraries unoptimised (Release is optimised; measured). To try the git route before a
   tag: `VIEWER_URL=file:///path/to/RawBoyImageViewer VIEWER_BRANCH=<branch> ios/viewer-source.sh git` (done once: the Desktop build resolves it).
@@ -98,7 +98,8 @@ Run `xcodegen` after switching. The project has been on `git` since v0.2.1 was t
 
 The web and Windows builds take the Viewer's TypeScript package, `@rawboy/viewer` (file and window hosts), the same way:
 `web/viewer-source.sh git` (the committed default) installs the tarball attached to the Viewer release pinned there
-(`VIEWER_FROM`, apart from the Mac's pin), `web/viewer-source.sh local [path]` builds and links a sibling checkout.
+(`VIEWER_FROM`), `windows/src-tauri/Cargo.toml` its Rust crates by the same tag, `web/viewer-source.sh local [path]` builds and links a sibling checkout.
+**Raise all the pins together** (both scripts and `Cargo.toml`), so the apps have the same Viewer.
 Do not commit `package.json` and `package-lock.json` while they are on `local`: CI has no checkout beside it.
 
 ## Skin & Portrait retouch
