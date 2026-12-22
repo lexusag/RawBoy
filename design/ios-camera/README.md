@@ -8,7 +8,7 @@ Pages:
 
 | Page | Content |
 |---|---|
-| 00 Design System | colours, type, components; Merge Button (2026-12-22): On, Auto, Off, capturing, saving, unsaved. White: amber in the photo modes is the shutter's (ring and seconds badge) |
+| 00 Design System | colours, type, components |
 | 01 Viewfinder | photo, film list, video recording, manual controls |
 | 03 Screens | frames, licences, about, gallery, info |
 | 04 Flow | flow between screens |
@@ -45,5 +45,4 @@ Not committed: local backup copies of the file and `ref/` (reference screenshots
 - Checked against the code and fixed: 16 Settings (all five pages), 07 notices (catalogue frames), 36 Overlays (grid, loupe), gallery empty state and the Timelapse chip.
 - Pages 01–27 are mostly drawn from plain shapes. Rebuild them from page 00 components, in this order: 01, 09, 15, 16, 17, 14, 03, 07, then the rest.
 - Known gap: the mode switch in the code has four items (PHOTO, LONG, VIDEO, TIMELAPSE, a scrolling strip with the active one centred, yellow active text). Viewfinder frames still draw PHOTO and VIDEO only.
-- Merge button (2026-12-22): export `00-design-system.png` again from FigCraft (the component was added to the file outside the app), put instances of Merge Button on page 01, and redraw the frames of pages 31, 32 and the shutter badge page that still show “RAW ×N” or a ×N badge: the button and the seconds badge replaced both.
 - Page 00 must match the code: components for the LONG result card, the manual panel, full notices and the timelapse editor parts are still missing.
