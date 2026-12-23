@@ -7,7 +7,7 @@ import { DEFAULT_EXPORT } from '../engine/export/ExportSettings';
 import type { NewImage } from '../engine/export/ImageFile';
 import type { PreviewImage } from '../engine/gl/PreviewImage';
 import { ShaderParams } from '../engine/gl/ShaderParams';
-import { renderRegion } from '../engine/gl/ThumbnailRenderer';
+import { renderRegionWhenBack } from '../engine/gl/ThumbnailRenderer';
 import { rect } from '../engine/gl/Zoom';
 import { LensTransform } from '../engine/lens/LensTransform';
 import { RawImage } from '../engine/raw/RawImage';
@@ -19,8 +19,10 @@ type Request = { maxPixels?: number; orientation?: number };
 /** Up to this size a picture is for the grid; larger ones are for the screen, and come first. */
 const THUMBNAIL_SIZE = 1024;
 
-/** The page is held up for as long as this many pixels take to develop and read back. */
-const BAND_PIXELS = 1_000_000;
+/** The first band's pixels, and the most of any: the page is held up while one is developed and read back. */
+const BAND_PIXELS = { first: 200_000, most: 1_000_000 };
+/** How long (ms) a band should take. Where nothing but the processor draws, Windows may stop one that takes seconds. */
+const BAND_MS = 200;
 
 /** The as-shot [defaults] of a photo that is upright as [own] says, turned to be so as [wanted] says (EXIF orientations). */
 export function turnedTo(defaults: DevelopParams, own: number, wanted = own): DevelopParams {
@@ -168,13 +170,16 @@ async function inBands(shader: ShaderParams, preview: PreviewImage, maxPixels: n
   const scale = Math.min(maxPixels, Math.max(preview.width, preview.height)) / Math.max(outputWidth, outputHeight);
   const [width, height] = [outputWidth, outputHeight].map((edge) => Math.max(1, Math.round(edge * scale)));
   const pixels = new Uint8Array(width * height * 4);
-  const rows = Math.max(1, Math.floor(BAND_PIXELS / width));
-  for (let y = 0; y < height; y += rows) {
+  let budget = BAND_PIXELS.first;
+  for (let y = 0; y < height;) {
     if (y > 0) await new Promise((resolve) => setTimeout(resolve));
     signal?.throwIfAborted();
-    const n = Math.min(rows, height - y);
-    const { data } = renderRegion(shader, preview, rect(0, (y / height) * outputHeight, outputWidth, (n / height) * outputHeight), width, n);
+    const n = Math.min(Math.max(1, Math.floor(budget / width)), height - y);
+    const start = performance.now();
+    const { data } = await renderRegionWhenBack(shader, preview, rect(0, (y / height) * outputHeight, outputWidth, (n / height) * outputHeight), width, n);
     pixels.set(data, y * width * 4);
+    y += n;
+    budget = Math.min(BAND_PIXELS.most, budget * Math.min(4, Math.max(0.25, BAND_MS / (performance.now() - start))));
   }
   return { width, height, pixels };
 }

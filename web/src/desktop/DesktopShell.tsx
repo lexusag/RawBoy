@@ -18,6 +18,7 @@ import { changesBetween, commandFor, commandOf, keyEventOf, menuBar, menus, stat
 import { Filmstrip } from './Filmstrip';
 import { BrowsePage, browseModel, toggleImmersive } from './browse';
 import { FilmstripBar } from './FilmstripBar';
+import { onGraphicsStopped } from './graphics';
 import { browseHelp, helpOf } from './help';
 import { openActions, photosIn, type OpenAction } from './openRequest';
 import { rawsIn } from './packFiles';
@@ -215,6 +216,8 @@ function DesktopShell({ shell, platform, updates, settings, strip, all, app }: {
     if (app.tab === 'browser') return;
     return shell.onFileDrag((drag) => drag.kind === 'drop' && open(app.tab, [...drag.paths]));
   }, [shell, open, app.tab]);
+
+  useEffect(() => onGraphicsStopped((text) => latest.current.showMessage(text)), []);
 
   useEffect(() => shell.confirmQuit(() => whatWouldBeLost(latest.current)), [shell]);
 

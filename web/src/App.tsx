@@ -160,7 +160,7 @@ export function App({ desktop }: { desktop?: DesktopParts }) {
   // Messages disappear after a few seconds, like Android's snackbar.
   useEffect(() => {
     if (!message) return;
-    const t = setTimeout(() => storeOf(tab).consumeMessage(), 4000);
+    const t = setTimeout(() => storeOf(tab).consumeMessage(), Math.max(4000, message.length * 80)); // time to read it
     return () => clearTimeout(t);
   }, [message, tab]);
 

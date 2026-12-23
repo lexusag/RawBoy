@@ -524,6 +524,11 @@ Gradle modules: `:engine` (Android library, namespace `app.rawboy.engine`; Kotli
   about the app is in `src-tauri/installer/hooks.nsh`, whose types a test compares with `PHOTO_ACCEPT`; not `fileAssociations`, which
   makes the app the default. `Updates.tsx` offers new versions; the updater plugin is only there when the build has its key.
   CI jobs: `Desktop (Windows) build & tests` (`windows`) and `Desktop (Windows) native DLLs` (`windows-native`, `windows-native.yml`, which the release calls too) in `.github/workflows/ci.yml`, both gated by `pr-check`.
+  Lost WebGL contexts (driver reset, a frame that takes seconds; `Browser.crashGpuProcess` over CDP does it on purpose): a dead context answers
+  `checkFramebufferStatus` with 0x8CDD, for a while before `isContextLost()` is true. Draw off screen only through `withDeveloper` /
+  `withDeveloperWhenBack` (`ThumbnailRenderer.ts`), which make a new one; `DevelopRenderer.start()` makes everything of the canvas's again. Right after a
+  second loss there is no new context for a second, and none at all without `--disable-domain-blocking-for-3d-apis` (`tauri.conf.json`); after the third
+  Chrome gives up until the app restarts. `graphics.rs` tells the page WebView2's reason and exit code, `desktop/graphics.ts` the user.
   Workers in WebView2: a worker inside a worker never gets its script from `tauri.localhost` and hangs without an error, so
   the WASM engine's threads start from a blob (`web/src/worker/loadEngine.ts`) and ONNX Runtime uses `onnxThreads()`. A
   missing file is answered with the start page and status 200: check with `assetExists` (both in `engine/util/windowsApp.ts`).

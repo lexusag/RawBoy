@@ -4,10 +4,48 @@ import type { ShaderParams } from './ShaderParams';
 import type { PixelRect } from './Zoom';
 
 let developer: OffscreenDeveloper | null = null;
+/** The context was lost and none has drawn since. */
+let isLost = false;
 
-/** The off-screen developer shared by thumbnails and export (one WebGL2 context). */
-export function sharedDeveloper(): OffscreenDeveloper {
-  return (developer ??= new OffscreenDeveloper());
+function attempt<T>(render: (developer: OffscreenDeveloper) => T): T {
+  const current = (developer ??= new OffscreenDeveloper());
+  try {
+    const result = render(current);
+    isLost = false;
+    return result;
+  } catch (e) {
+    if (current.isLost) {
+      developer = null;
+      isLost = true;
+    }
+    throw e;
+  }
+}
+
+/**
+ * Runs [render] with the off-screen developer shared by thumbnails and export (one WebGL2 context). When its context was
+ * lost, before or during [render], a new developer does it again.
+ */
+export function withDeveloper<T>(render: (developer: OffscreenDeveloper) => T): T {
+  try {
+    return attempt(render);
+  } catch (e) {
+    if (!isLost || developer) throw e;
+    return attempt(render);
+  }
+}
+
+/** [withDeveloper], waiting some seconds for the graphics to come back: right after a second loss there is no new context yet. */
+export async function withDeveloperWhenBack<T>(render: (developer: OffscreenDeveloper) => T): Promise<T> {
+  for (const wait of [500, 1000, 2000, 4000]) {
+    try {
+      return withDeveloper(render);
+    } catch (e) {
+      if (!isLost) throw e;
+    }
+    await new Promise((resolve) => setTimeout(resolve, wait));
+  }
+  return withDeveloper(render);
 }
 
 const to8 = (v: number) => Math.trunc((v * 255 + 32767) / 65535);
@@ -17,13 +55,22 @@ const to8 = (v: number) => Math.trunc((v * 255 + 32767) / 65535);
  * than the preview). Port of gl/ThumbnailRenderer.kt.
  */
 export function renderThumbnail(params: ShaderParams, preview: PreviewImage, maxDimension: number): ImageData {
+  return withDeveloper((d) => thumbnailOf(d, params, preview, maxDimension));
+}
+
+/** [renderThumbnail] that waits for graphics that were lost. */
+export function renderThumbnailWhenBack(params: ShaderParams, preview: PreviewImage, maxDimension: number): Promise<ImageData> {
+  return withDeveloperWhenBack((d) => thumbnailOf(d, params, preview, maxDimension));
+}
+
+function thumbnailOf(developer: OffscreenDeveloper, params: ShaderParams, preview: PreviewImage, maxDimension: number): ImageData {
   const outW = params.lens.outputWidth;
   const outH = params.lens.outputHeight;
   const longEdge = Math.min(maxDimension, Math.max(preview.width, preview.height));
   const scale = longEdge / Math.max(outW, outH);
   const w = Math.max(1, Math.round(outW * scale));
   const h = Math.max(1, Math.round(outH * scale));
-  const samples = sharedDeveloper().renderPreview(params, preview, w, h);
+  const samples = developer.renderPreview(params, preview, w, h);
   const rgba = new Uint8ClampedArray(w * h * 4);
   for (let i = 0; i < w * h; i++) {
     rgba[i * 4] = to8(samples[i * 4]);
@@ -40,7 +87,16 @@ export function renderThumbnail(params: ShaderParams, preview: PreviewImage, max
  * upload it once.
  */
 export function renderRegion(params: ShaderParams, preview: PreviewImage, region: PixelRect, width: number, height: number): ImageData {
-  const samples = sharedDeveloper().renderPreviewRegion(params, preview, region, width, height);
+  return withDeveloper((d) => regionOf(d, params, preview, region, width, height));
+}
+
+/** [renderRegion] that waits for graphics that were lost. */
+export function renderRegionWhenBack(params: ShaderParams, preview: PreviewImage, region: PixelRect, width: number, height: number): Promise<ImageData> {
+  return withDeveloperWhenBack((d) => regionOf(d, params, preview, region, width, height));
+}
+
+function regionOf(developer: OffscreenDeveloper, params: ShaderParams, preview: PreviewImage, region: PixelRect, width: number, height: number): ImageData {
+  const samples = developer.renderPreviewRegion(params, preview, region, width, height);
   const rgba = new Uint8ClampedArray(width * height * 4);
   for (let i = 0; i < width * height; i++) {
     rgba[i * 4] = to8(samples[i * 4]);

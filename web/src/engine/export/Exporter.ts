@@ -1,6 +1,6 @@
 import { isMonochromeLut } from '../auto/looks/Look';
 import type { ShaderParams } from '../gl/ShaderParams';
-import { sharedDeveloper } from '../gl/ThumbnailRenderer';
+import { withDeveloperWhenBack } from '../gl/ThumbnailRenderer';
 import { SCAN_MARGIN, SCAN_SCALE, filmScanApplies, scanSize } from '../gl/ScanScale';
 import { rect, type PixelRect } from '../gl/Zoom';
 import { waveletDenoiseHalfRgb } from '../gl/WaveletDenoise';
@@ -129,9 +129,10 @@ async function autoLed(image: RawImage, params: ShaderParams, match: boolean): P
     const w = Math.max(1, Math.round(outW * scale));
     const h = Math.max(1, Math.round(outH * scale));
     const preview = await image.createPreview(512);
-    const developer = sharedDeveloper();
-    developer.setImageSize(image.width, image.height);
-    const samples = developer.renderPreview(params, preview, w, h);
+    const samples = await withDeveloperWhenBack((developer) => {
+      developer.setImageSize(image.width, image.height);
+      return developer.renderPreview(params, preview, w, h);
+    });
     const rgb = new Float32Array(w * h * 3);
     for (let i = 0; i < w * h; i++) for (let c = 0; c < 3; c++) rgb[i * 3 + c] = Math.min(65535, samples[i * 4 + c]) / 65535;
     return pickFrameColor(rgb, w, h, match);
@@ -149,11 +150,6 @@ async function renderBands(image: RawImage, params: ShaderParams, minGrainPx: nu
   const band = new Uint16Array(w * TILE_HEIGHT * 3);
   let done = 0;
 
-  // The shader's image size is the source image's (display orientation), not the output's: whole-image
-  // textures (high-pass base, bloom, skin mask) are sampled in source pixels.
-  const developer = sharedDeveloper();
-  developer.setImageSize(image.width, image.height);
-  developer.minGrainPx = minGrainPx;
   const margin = params.spatialMargin + (scale > 1 ? SCAN_MARGIN : 0);
   // Fetch the next tile's source pixels while the GPU develops this one.
   const tiles: { out: ReturnType<typeof rect> }[] = [];
@@ -186,7 +182,13 @@ async function renderBands(image: RawImage, params: ShaderParams, minGrainPx: nu
       const { pixels: aiPixels } = await runAiDenoise(base, src.width, src.height).promise;
       tilePixels = blendHalfRgb(base, aiPixels, params.aiDenoise * 100);
     }
-    const developed = developer.render(params, tilePixels, src, out, scale, preDenoised);
+    const developed = await withDeveloperWhenBack((developer) => {
+      // The shader's image size is the source image's (display orientation), not the output's: whole-image
+      // textures (high-pass base, bloom, skin mask) are sampled in source pixels.
+      developer.setImageSize(image.width, image.height);
+      developer.minGrainPx = minGrainPx;
+      return developer.render(params, tilePixels, src, out, scale, preDenoised);
+    });
     pack(developed, out.width, out.height, band, w, out.x);
     done++;
     onProgress(done / tiles.length);

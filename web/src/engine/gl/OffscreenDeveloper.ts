@@ -6,6 +6,9 @@ import { WaveletDenoise } from './WaveletDenoise';
 import { placementOf, type InputPlacement } from './CensorPass';
 import { rect, type PixelRect } from './Zoom';
 
+/** OpenGL's own code for it, which a call can still return before WebGL has noticed. */
+const GL_CONTEXT_LOST = 0x507;
+
 /**
  * Develops off screen into a 16-bit integer target and reads the result back (port of gl/OffscreenDeveloper.kt):
  * full-resolution export tiles, and small whole-photo renders (thumbnails).
@@ -24,6 +27,7 @@ export class OffscreenDeveloper {
   /** The preview [renderPreviewRegion] left in the input texture; any other render replaces it. */
   private regionSource: PreviewImage | null = null;
   private denoisedInput = false;
+  private lost = false;
   imageWidth = 1;
   imageHeight = 1;
   /** Smallest grain cell for [render] (see SampleGeometry.minGrainPx). */
@@ -46,6 +50,11 @@ export class OffscreenDeveloper {
 
   get maxTextureSize(): number {
     return this.gl.getParameter(this.gl.MAX_TEXTURE_SIZE) as number;
+  }
+
+  /** The system took the WebGL context away (the graphics driver was reset, a frame took too long): only a new developer draws again. */
+  get isLost(): boolean {
+    return this.lost || this.gl.isContextLost();
   }
 
   setImageSize(width: number, height: number) {
@@ -137,6 +146,8 @@ export class OffscreenDeveloper {
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.framebuffer);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.outputTexture, 0);
     const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+    // What a lost context says, for a while before isContextLost() does.
+    this.lost ||= status === gl.FRAMEBUFFER_UNSUPPORTED;
     if (status !== gl.FRAMEBUFFER_COMPLETE) throw new Error(`Framebuffer incomplete: 0x${status.toString(16)}`);
 
     gl.viewport(0, 0, width, height);
@@ -156,6 +167,7 @@ export class OffscreenDeveloper {
       error = gl.getError();
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    this.lost ||= error === gl.CONTEXT_LOST_WEBGL || error === GL_CONTEXT_LOST;
     if (error !== gl.NO_ERROR || !out) throw new Error(`GL error 0x${error.toString(16)} during develop`);
     return out;
   }

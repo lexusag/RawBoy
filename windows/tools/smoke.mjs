@@ -68,6 +68,7 @@ async function connect(address) {
     return result;
   };
   return {
+    send,
     evaluate: async (expression) => (await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true })).result.value,
     /** What the window shows of the photo, as a PNG. */
     async photo() {
@@ -113,6 +114,17 @@ async function drawn(path, how) {
     return null;
   });
 }
+
+/** How far apart two pictures from `page.photo` are on average, white = 1: WebView2 may draw with other means after a crash. */
+const apart = (a, b) => page.evaluate(`(async () => {
+  const [a, b] = await Promise.all(${JSON.stringify([a, b])}.map(async (png) => {
+    const picture = await createImageBitmap(new Blob([Uint8Array.from(atob(png), (c) => c.charCodeAt(0))]));
+    const context = new OffscreenCanvas(picture.width, picture.height).getContext('2d');
+    context.drawImage(picture, 0, 0);
+    return context.getImageData(0, 0, picture.width, picture.height).data;
+  }));
+  return a.length === b.length ? a.reduce((sum, value, i) => sum + Math.abs(value - b[i]), 0) / a.length / 255 : 1;
+})()`);
 
 /** Runs [script] and loads the page again. */
 async function reload(script) {
@@ -292,6 +304,20 @@ try {
   await until('  still at 130 %', () => page.evaluate(`Math.abs(devicePixelRatio / ${screen} - 1.3) < 0.01`));
   await choose('100%');
   await until('  and back at 100 %', () => page.evaluate(`Math.abs(devicePixelRatio / ${screen} - 1) < 0.01`));
+
+  // As when the graphics driver is reset, or a frame takes too long. After a third time WebView2 draws no WebGL any more.
+  const browser = await connect((await (await fetch(`http://127.0.0.1:${PORT}/json/version`)).json()).webSocketDebuggerUrl);
+  const crashGraphics = () => browser.send('Browser.crashGpuProcess');
+  const picture = await drawn(join(photos, 'b.png'), 'the page');
+  await crashGraphics();
+  await until('after its graphics crashed Pro shows the same', async () => (await apart(await page.photo(), picture)) < 0.01);
+  await until('  and says so', () => page.evaluate(`document.body.innerText.includes('Windows stopped the graphics and started them again')`));
+  if (raw) {
+    const developed = join(photos, 'raws', '1.dng');
+    await crashGraphics();
+    start(developed);
+    await until('after they crashed again Browse develops a raw', () => viewing(basename(developed)));
+  }
 
   execFileSync('powershell', ['-NoProfile', '-Command', `if (-not (Get-Process -Id ${app.pid}).CloseMainWindow()) { exit 1 }`]);
   await until('the window closes without a question', async () => (await Promise.race([ended, sleep(50)]))?.code === 0);

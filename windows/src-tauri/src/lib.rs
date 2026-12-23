@@ -3,6 +3,8 @@ mod ai;
 #[cfg(windows)]
 mod exports;
 #[cfg(windows)]
+mod graphics;
+#[cfg(windows)]
 mod photos;
 #[cfg(feature = "probe")]
 mod probe;
@@ -36,14 +38,12 @@ const STARTUP_CHECK_SCRIPT: &str = r#"
 "#;
 
 /// Lets `windows/tools/smoke.mjs` watch the page. WebView2 has a variable for its arguments, but ignores it in an app run
-/// as administrator (since 150), which is how CI runs everything. The features are the ones wry turns off by itself, which
-/// arguments of our own replace.
+/// as administrator (since 150), which is how CI runs everything.
 #[cfg(debug_assertions)]
 fn open_devtools_port(config: &mut tauri::Config, port: u16) {
     for window in &mut config.app.windows {
-        window.additional_browser_args = Some(format!(
-            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --remote-debugging-port={port}"
-        ));
+        let args = window.additional_browser_args.get_or_insert_default();
+        args.push_str(&format!(" --remote-debugging-port={port}"));
     }
 }
 
@@ -59,7 +59,7 @@ pub fn run() {
         .register_uri_scheme_protocol("rbprobe", |_ctx, req| probe::handle_probe_protocol(req));
 
     #[cfg(windows)]
-    let builder = builder.plugin(photos::init());
+    let builder = builder.plugin(photos::init()).plugin(graphics::init());
 
     #[cfg(all(debug_assertions, feature = "probe"))]
     let builder = builder.invoke_handler(tauri::generate_handler![
@@ -145,6 +145,18 @@ mod tests {
         let window = &cfg["app"]["windows"][0];
         assert_eq!(window["label"], "main");
         assert_eq!(window["url"], "desktop.html");
+    }
+
+    #[test]
+    fn webview2_gets_wrys_arguments_and_graphics_again_after_every_failure() {
+        let cfg = parsed_config();
+        let args = cfg["app"]["windows"][0]["additionalBrowserArgs"]
+            .as_str()
+            .unwrap();
+        // Arguments of our own replace wry's, which turn off what doesn't belong in an app.
+        assert!(args.contains("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection"));
+        // Else the page gets no WebGL after its graphics failed twice. That protects from websites; this page is ours.
+        assert!(args.contains("--disable-domain-blocking-for-3d-apis"));
     }
 
     #[test]
