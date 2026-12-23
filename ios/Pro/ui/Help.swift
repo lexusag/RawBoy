@@ -10,6 +10,7 @@ let proHelp = [
         HelpItem("Top bar", "The photo's name and exposure on the left; Crop, Masks, Light (leaks and effects), Heal, Presets and Looks in the middle; Auto Dev, To Auto, Reset, Undo, Redo and Export on the right. Hover a button for its name and key."),
         HelpItem("Export", "⌘E: JPEG or TIFF, into the folder next to the photo or one you choose. The file is called NAME-rawboy.jpg (or .tif)."),
         HelpItem("Export several photos", "Pick photos in the filmstrip with ⌘-click (one at a time) or ⇧-click (a run), or ⌘A for the whole folder, then ⌘E: each is exported with its own saved edits (the open photo as it is on screen), with the same options, one after another. A bar over the filmstrip shows the progress and the time left; Stop finishes the photo being written. A plain click on a photo, or Deselect, clears the pick."),
+        HelpItem("Several at once (⇧⌘N)", "File › New Instance, also in the Dock icon's menu, starts another RawBoy Desktop with its own window, photo and batch. Don't edit the same photo in two: the edits saved last win."),
     ]),
     HelpSection("Photo", [
         HelpItem("Z, or double-click", "100% view at the pointer; again to go back to the whole photo. Drag to pan."),

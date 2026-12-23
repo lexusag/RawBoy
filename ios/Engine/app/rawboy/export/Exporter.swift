@@ -67,7 +67,7 @@ public final class Exporter {
      * [gpu] reuses a developer across exports made one after another.
      */
     public func export(_ image: RawImage, sourceName: String, params: ShaderParams, settings: ExportSettings,
-                       naming: OutputNaming = OutputNaming(), directory: URL = FileManager.default.temporaryDirectory,
+                       naming: OutputNaming = OutputNaming(), directory: URL = ProcessScratch.temporary,
                        gpu: ExportGpu? = nil, onProgress: (Float) -> Void = { _ in }) throws -> URL {
         self.gpu = gpu
         let name = naming.fileName(OutputNaming.baseNameOf(sourceName), settings.format.fileExtension)

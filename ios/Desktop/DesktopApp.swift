@@ -53,6 +53,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let model = DesktopModel.shared
         keyboard = KeyboardShortcuts(model: model)
         keyboard?.start()
+        ProcessScratch.removeEnded(in: FileManager.default.temporaryDirectory)
         NSApp.appearance = NSAppearance(named: .darkAqua)
         // The photo's pointer position (Z, the wheel) needs mouse-moved events.
         for window in NSApp.windows { window.acceptsMouseMovedEvents = true }
@@ -85,6 +86,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @MainActor
     func applicationDidBecomeActive(_ notification: Notification) {
         for window in NSApp.windows { window.acceptsMouseMovedEvents = true }
+        // Another instance may have saved presets meanwhile: reload, so saving here doesn't drop them.
+        NotificationCenter.default.post(name: PresetStore.changed, object: nil)
+    }
+
+    /** The Dock icon's menu. */
+    func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+        let menu = NSMenu()
+        let item = NSMenuItem(title: "New Instance", action: #selector(openNewInstance), keyEquivalent: "")
+        item.target = self
+        menu.addItem(item)
+        return menu
+    }
+
+    @MainActor
+    @objc private func openNewInstance() { Self.launchNewInstance() }
+
+    /**
+     * Another copy of RawBoy Desktop in a process of its own, with its own window, Dock icon, photo and batch. Settings,
+     * presets and caches are shared; a photo edited in two instances keeps the edits saved last.
+     */
+    @MainActor
+    static func launchNewInstance() {
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.createsNewApplicationInstance = true
+        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration) { _, error in
+            guard let error else { return }
+            Task { @MainActor in NSApp.presentError(error) }
+        }
     }
 
     /** Finder's Open With, a file dropped on the Dock icon, `open -a`. */
@@ -166,6 +195,7 @@ struct DesktopCommands: Commands {
             .keyboardShortcut("o")
             Button("Add a Folder to Auto…") { model.addFolderPanel() }.keyboardShortcut("o", modifiers: [.command, .shift])
             Button("Pack Raws…") { model.mode = .packer }.keyboardShortcut("p", modifiers: [.command, .shift])
+            Button("New Instance") { AppDelegate.launchNewInstance() }.keyboardShortcut("n", modifiers: [.command, .shift])
             Divider()
             Button(proMode ? (proBatch > 1 ? "Export \(proBatch) Photos…" : "Export…") : videoMode ? "Export Video…" : "Export All…") {
                 if proMode { model.commands.send(.export) } else if videoMode { video.showingExport = true } else { auto.requestExport() }

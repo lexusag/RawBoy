@@ -24,6 +24,8 @@ struct WindowSetup: NSViewRepresentable {
             observers = []
             guard let window else { return }
             window.acceptsMouseMovedEvents = true
+            // After SwiftUI has put the saved frame back.
+            DispatchQueue.main.async { [weak self] in self?.stepAside() }
             rescue()
             let center = NotificationCenter.default
             observers.append(center.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
@@ -32,6 +34,14 @@ struct WindowSetup: NSViewRepresentable {
             observers.append(center.addObserver(forName: NSWindow.didChangeScreenNotification, object: window, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.rescue() }
             })
+        }
+
+        /** A second instance restores the same frame as the first: cascade it, so it doesn't open exactly on top. */
+        private func stepAside() {
+            guard let window, !window.styleMask.contains(.fullScreen), let id = Bundle.main.bundleIdentifier,
+                  NSRunningApplication.runningApplications(withBundleIdentifier: id).count > 1 else { return }
+            let topLeft = NSPoint(x: window.frame.minX, y: window.frame.maxY)
+            window.setFrameTopLeftPoint(window.cascadeTopLeft(from: topLeft))
         }
 
         deinit { observers.forEach(NotificationCenter.default.removeObserver) }
