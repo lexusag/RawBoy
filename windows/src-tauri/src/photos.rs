@@ -112,6 +112,12 @@ pub async fn blocking<T: Send + 'static>(
         .unwrap_or_else(|e| Err(failed(e)))
 }
 
+/// Remembers for a crash report what is done with the photo at [path]: decoders crash without a word.
+pub fn note(webview: &Webview, what: &str, path: &str) {
+    let name = path.rsplit(['\\', '/']).next().unwrap_or_default();
+    rawboy_shell::note(webview.app_handle(), &format!("{what} {name}"));
+}
+
 /// Where the app is, with its DLLs beside it.
 pub fn app_folder() -> Result<PathBuf> {
     let app = std::env::current_exe().map_err(failed)?;
@@ -291,6 +297,15 @@ async fn open(
     draft: bool,
     extra_black: f32,
 ) -> Result<Opened> {
+    note(
+        &webview,
+        if draft {
+            "Decoding a draft of"
+        } else {
+            "Decoding"
+        },
+        &path,
+    );
     let photo = photos.last.fetch_add(1, Ordering::Relaxed) + 1;
     let options = OpenOptions { extra_black, draft };
     let (image, opened) = blocking(move || {

@@ -136,11 +136,12 @@ let page;
 const app = start(join(photos, 'Київ 1.png'));
 const ended = new Promise((ok) => app.on('exit', (code) => ok({ code })));
 try {
-  page = await until('the page is there', async () => {
+  const findPage = async () => {
     const pages = await (await fetch(`http://127.0.0.1:${PORT}/json`)).json();
     const found = pages.find((p) => p.type === 'page' && p.url.endsWith('/desktop.html'));
     return found && connect(found.webSocketDebuggerUrl);
-  });
+  };
+  page = await until('the page is there', findPage);
   await until('it is cross-origin isolated', () => page.evaluate('crossOriginIsolated'));
   await until('the photo from the command line is open in Browse', () => viewing('Київ 1.png'));
   await tap('e', 'KeyE');
@@ -333,6 +334,23 @@ try {
   await until('  still at 130 %', () => page.evaluate(`Math.abs(devicePixelRatio / ${screen} - 1.3) < 0.01`));
   await choose('100%');
   await until('  and back at 100 %', () => page.evaluate(`Math.abs(devicePixelRatio / ${screen} - 1) < 0.01`));
+
+  // Answers nothing, as there is no page any more.
+  void page.send('Page.crash').catch(() => {});
+  await sleep(2000);
+  await until('the page comes back after a crash, and says so', async () => {
+    page = await findPage();
+    return page.evaluate(`document.querySelector('.rbv-notice')?.textContent.includes('stopped unexpectedly')`);
+  });
+  await page.evaluate(`[...document.querySelectorAll('.rbv-notice button')].find((button) => button.textContent === 'Show Report').click()`);
+  const report = await until('  with a report of what happened', () => page.evaluate(`(() => {
+    const text = document.querySelector('.rbv-report')?.textContent;
+    return text?.includes('The page stopped') && text;
+  })()`));
+  if (!/ UTC (Viewer:|Decoding|Packing) /.test(report)) throw new Error(`The report has no steps: ${report}`);
+  console.log(report.split('\n').slice(0, 9).map((line) => `     ${line}`).join('\n'));
+  await page.evaluate(`[...document.querySelectorAll('.rbv-dialog button')].find((button) => button.textContent === 'Close').click()`);
+  await until('  which closes', () => page.evaluate(`document.querySelector('.rbv-report') === null`));
 
   // As when the graphics driver is reset, or a frame takes too long. After a third time WebView2 draws no WebGL any more.
   const browser = await connect((await (await fetch(`http://127.0.0.1:${PORT}/json/version`)).json()).webSocketDebuggerUrl);

@@ -742,6 +742,15 @@ All in RawBoyImageViewer `web/packages/viewer/src/` (MIT), as React components a
 - **W6.2 Hardening**: crash reports to a local file with a Share action (as Android's `CrashLog`), WebView2 process
   failure handling (reload the view, keep sidecar writes), low-memory behaviour (`ImageStore` and Auto lanes scale to
   RAM), antivirus/sync-client sharing violations, very long paths, network drives, a folder of 20,000 photos.
+  - **As built**: nearly all of it is in the Viewer's `rawboy-shell` (0.7.6), so both apps have it. `crash.rs` keeps reports in
+    `%LOCALAPPDATA%\<app>\crash`: the page's crashes and uncaught errors, panics, the last steps, and Windows' own event log, which knows
+    about crashes in the DLLs. The Share action is copying the text or showing the file in Explorer. `processes.rs` loads a crashed page
+    again (twice in two minutes at most) and starts the app again when all of WebView2 is gone.
+  - Taskbar progress also keeps the computer awake and makes signing out show a reason. `memory.rs` tells when little memory is left:
+    `ImageStore` halves, and Auto's extra lanes rest for a minute.
+  - Sharing violations: reads are tried again for half a second, as writes were. Long paths and network drives were handled in W1 already.
+  - 20,000 photos open in 0.6 s in Chrome. Rating all of them took 80 s, as the screen was drawn after every sidecar; now 0.6 s.
+  - Not done: memory dumps (they hold parts of photos), and ejecting a drive while its folder is watched.
 - **W6.3 Docs**: `docs/windows.md` final, Viewer `README.md` Windows section, `PLAN.md` §8 row "Windows" updated,
   features matrix Windows column complete, changelog fragments.
 - **Done when**: 👤 the owner's acceptance pass on a real Windows machine using the checklist in `docs/windows.md`.

@@ -1,5 +1,6 @@
-import { TauriFileHost, TauriShellHost } from '@rawboy/viewer/host-tauri';
+import { TauriCrashReports, TauriFileHost, TauriShellHost } from '@rawboy/viewer/host-tauri';
 import { DesktopPlatform } from '../platform/DesktopPlatform';
+import { noteLowMemory } from '../engine/util/lowMemory';
 import { setPlatform } from '../platform/platform';
 import { RawWorker, setRawWorker } from '../engine/raw/RawWorker';
 import { setAiHost } from '../engine/retouch/AiHost';
@@ -13,10 +14,14 @@ import { NativeDecoder } from './NativeDecoder';
 import { nativeImage } from './NativeImages';
 import { packerEngine } from './NativePacker';
 
+/** What went wrong, for a report the user can hand on. */
+export const crashes = new TauriCrashReports();
+crashes.catchErrors();
 // Imported before App, whose stores use the platform as they are made.
 export const shell = new TauriShellHost();
 export const platform = new DesktopPlatform(new TauriFileHost(), shell);
 setPlatform(platform);
+shell.onLowMemory(noteLowMemory);
 // Before anything is drawn. WebView2 starts at 100 % every time.
 if (interfaceSize() !== 1) void setInterfaceSize(interfaceSize());
 

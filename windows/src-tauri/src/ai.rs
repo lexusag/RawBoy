@@ -126,6 +126,7 @@ pub async fn ai_denoise(
     height: usize,
     progress: Channel<Progress>,
 ) -> Result<Denoised> {
+    rawboy_shell::note(&app, &format!("AI denoise of {width} × {height}"));
     let pixels = memory.read(rows)?;
     let stopped = ai.job(job);
     let network = ai.denoiser.clone();
@@ -195,6 +196,7 @@ pub async fn ai_depth(
     width: usize,
     height: usize,
 ) -> Result<DepthMap> {
+    rawboy_shell::note(&app, "Depth estimate");
     let halves = memory.read(rows)?;
     let network = ai.depth.clone();
     ai.tidy();

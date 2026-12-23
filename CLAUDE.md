@@ -528,7 +528,9 @@ Gradle modules: `:engine` (Android library, namespace `app.rawboy.engine`; Kotli
   `checkFramebufferStatus` with 0x8CDD, for a while before `isContextLost()` is true. Draw off screen only through `withDeveloper` /
   `withDeveloperWhenBack` (`ThumbnailRenderer.ts`), which make a new one; `DevelopRenderer.start()` makes everything of the canvas's again. Right after a
   second loss there is no new context for a second, and none at all without `--disable-domain-blocking-for-3d-apis` (`tauri.conf.json`); after the third
-  Chrome gives up until the app restarts. `graphics.rs` tells the page WebView2's reason and exit code, `desktop/graphics.ts` the user.
+  Chrome gives up until the app restarts. The shell (`onGraphicsStopped`) tells the page WebView2's reason and exit code, `desktop/graphics.ts` the user.
+  Crash reports, the page loaded again after a crash, staying awake while `setProgress` has a fraction, and `onLowMemory` are the Viewer's `rawboy-shell` too. Native
+  work on a photo starts with `photos::note` (the last steps are all that is left of a crash in a DLL); `engine/util/lowMemory.ts` rests Auto's extra lanes.
   Workers in WebView2: a worker inside a worker never gets its script from `tauri.localhost` and hangs without an error, so
   the WASM engine's threads start from a blob (`web/src/worker/loadEngine.ts`) and ONNX Runtime uses `onnxThreads()`. A
   missing file is answered with the start page and status 200: check with `assetExists` (both in `engine/util/windowsApp.ts`).

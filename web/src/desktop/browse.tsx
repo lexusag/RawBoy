@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { LocalStorageSettings, type ShellHost } from '@rawboy/viewer/host';
+import { LocalStorageSettings, type CrashReports, type ShellHost } from '@rawboy/viewer/host';
 import { TauriPictures } from '@rawboy/viewer/host-tauri';
 import { AppModel, BrowserRoot, type HelpSection, type PhotoHandOff } from '@rawboy/viewer/ui';
 import type { DesktopPlatform } from '../platform/DesktopPlatform';
@@ -24,13 +24,13 @@ export function toggleImmersive(browse: AppModel): void {
 
 /** Browse mode's model: RawBoy Viewer, with Pro and Auto beside it and RawBoy's own decoder. */
 export function browseModel(
-  { shell, platform, handOff, version, help }:
-  { shell: ShellHost; platform: DesktopPlatform; handOff: PhotoHandOff; version: string; help: readonly HelpSection[] },
+  { shell, platform, handOff, crashes, version, help }:
+  { shell: ShellHost; crashes: CrashReports; platform: DesktopPlatform; handOff: PhotoHandOff; version: string; help: readonly HelpSection[] },
 ): AppModel {
   const settings = new LocalStorageSettings('desktop.browse.');
   const pictures = new TauriPictures(sharedBuffers());
   const raws = new RawPictures((path) => platform.file(path));
-  return new AppModel({ files: platform.files, pictures, settings, shell, raws, handOff, version, help }, optionsOf(settings.bool(IMMERSIVE)));
+  return new AppModel({ files: platform.files, pictures, settings, shell, raws, handOff, crashes, version, help }, optionsOf(settings.bool(IMMERSIVE)));
 }
 
 /** Browse mode. [isShown]: it is the mode on screen; [isActive]: and nothing of RawBoy's is over it. */

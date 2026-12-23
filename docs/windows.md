@@ -92,12 +92,23 @@ In Browse:
 Exports and packed files never replace an existing one. Pack lists raws that are only in the cloud, but doesn't read them. Elsewhere, photos that are only in the cloud (OneDrive and the like) are left out of folders,
 as opening them would download them; click one in the filmstrip, or pick it with Open, to get it.
 
+While RawBoy exports a batch or packs, the computer doesn't go to sleep by itself, and signing out or shutting down first shows what it would
+interrupt. When memory runs low, RawBoy keeps fewer pictures ready and Auto works on one photo at a time.
+
+## If something goes wrong
+
+If RawBoy stops by itself it starts again and says so. Edits are saved beside the photos as you work, so at most the last second is lost; a
+batch in Auto has to be added again and comes back with its settings.
+
+**Help › Crash Report…** shows what is known: the last errors and steps, what Windows noted down, and this computer's version of Windows and
+memory. It has names of photos in it, but no pictures, and folders are written without your user name. Nothing is sent by itself: **Copy Text**, or
+**Show File in Explorer** to attach the file to an [issue](https://github.com/lexusag/RawBoy/issues). The reports are in
+`%LOCALAPPDATA%\app.rawboy.desktop\crash`.
+
 ## What is missing
 
 - **HEIC** photos don't open: Windows' web view can't decode them.
 - **Browse** doesn't show videos.
-- The computer may go to sleep during a long export or pack: set Windows' power options for it.
-- Signing out of Windows or shutting it down closes RawBoy without asking. Edits are saved as you work, but an export under way is lost.
 - Compared with the Mac: no video mode, no HEIC export, and only one window at a time.
 
 [Feature matrix](features.md) has the whole comparison. Something wrong? Open an
