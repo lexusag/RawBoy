@@ -517,7 +517,7 @@ Gradle modules: `:engine` (Android library, namespace `app.rawboy.engine`; Kotli
   Exports: `exportImage` writes through an `ImageWriter` (`engine/export/ImageFile.ts`): `blobImage` (website) or, where `Platform.newImage` is set, `desktop/NativeImages.ts` →
   `src/exports.rs` (same `photos` plugin): rows as raw IPC bodies, a `.rawboy-….tmp` file in the folder, `keep_file` gives it the first free name. `TiffWriter.ts` and the crate's
   `tiff.rs` have to write the same bytes (one picture and hash in both tests). `Exporter` develops one photo at a time (`developing`), Auto's Export all runs `lanes` photos.
-  `desktop/NativePacker.ts` is the Packer's `PackerEngine` there (shown by `PackTab.tsx`). `rawboyCompareDecoders(path)` in the
+  `desktop/NativePacker.ts` is the Packer's `PackerEngine` there (shown by `PackTab.tsx`), inside `PlacedPacker.ts`, which decides folders, sidecars and the Recycle Bin. `PackerStore`'s `asApp` is the app's queue; what only its list has goes through `PackerHost`. `rawboyCompareDecoders(path)` in the
   app's console compares it with WASM (bit by bit; healing and blemishes within the last bit of `log`/`exp`), `rawboyCompareExports(path, folder)` and `rawboyComparePacked(path, folder)` the written files, as `windows/tools/smoke.mjs` does in CI.
   Users' page: `docs/windows.md` (keep it in step). Rust crates' licences come from `windows/tools/rust-notices.mjs` in the installer's build, not from `licenses/`.
   Installers: `windows-installer.yml` (called by CI and, only when asked, by the release; `docs/windows-release.md`). What Windows knows
