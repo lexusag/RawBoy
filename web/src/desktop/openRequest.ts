@@ -6,7 +6,7 @@ import type { TabId } from '../ui/common/tabs';
 /** What the app does with paths it is given: "Open with", a drop, a second start, the command line. */
 export type OpenAction =
   | { kind: 'pro'; path: string }
-  | { kind: 'auto'; paths: string[]; mode?: ImportMode }
+  | { kind: 'auto'; paths: string[]; mode?: ImportMode; onlineOnly?: number }
   | { kind: 'browser'; folder: string }
   | { kind: 'pack'; paths: string[] }
   | { kind: 'luts'; paths: string[] };
@@ -29,8 +29,7 @@ export async function openActions(files: FileHost, tab: TabId, paths: string[], 
 
   const rest = paths.filter((p) => !luts.includes(p));
   if (tab === 'auto') {
-    const photos = await photosIn(files, rest);
-    if (photos.length) actions.push({ kind: 'auto', paths: photos });
+    if (rest.length) actions.push({ kind: 'auto', ...(await photosIn(files, rest)) });
   } else if (tab === 'pack') {
     if (rest.length) actions.push({ kind: 'pack', paths: rest });
   } else if (rest.length) {
@@ -41,7 +40,7 @@ export async function openActions(files: FileHost, tab: TabId, paths: string[], 
 
   for (const link of options.link ?? []) {
     const photos = handOff(link);
-    if (photos) actions.push({ kind: 'auto', paths: await photosIn(files, photos.paths), mode: photos.mode });
+    if (photos) actions.push({ kind: 'auto', ...(await photosIn(files, photos.paths)), mode: photos.mode });
   }
   if (options.open?.length) actions.push({ kind: 'pro', path: options.open[0] });
   if (options.browse?.length) {
@@ -50,7 +49,7 @@ export async function openActions(files: FileHost, tab: TabId, paths: string[], 
   }
   if (options.auto) {
     const mode = MODES.find((m) => m === options['import-as']?.[0]);
-    actions.push({ kind: 'auto', paths: await photosIn(files, options.auto), mode });
+    actions.push({ kind: 'auto', ...(await photosIn(files, options.auto)), mode });
   }
   return actions;
 }
@@ -77,15 +76,20 @@ async function first(paths: string[], test: (path: string) => Promise<boolean>):
   return null;
 }
 
-/** The photos among [paths] and directly in the folders among them. */
-async function photosIn(files: FileHost, paths: string[]): Promise<string[]> {
+/**
+ * The photos among [paths] and directly in the folders among them; in a folder, those that are only in the cloud are counted
+ * instead: developing them would download them all.
+ */
+export async function photosIn(files: FileHost, paths: string[]): Promise<{ paths: string[]; onlineOnly?: number }> {
   const photos: string[] = [];
+  let onlineOnly = 0;
   for (const path of paths) {
     if (!(await isFolder(files, path))) photos.push(path);
     else {
       const inside = (await files.listFolder(path)).filter((e) => e.kind === 'file' && !e.hidden && isRawFileName(e.name, PHOTO_ACCEPT));
-      photos.push(...inside.map((e) => files.paths.join(path, e.name)));
+      photos.push(...inside.filter((e) => !e.onlineOnly).map((e) => files.paths.join(path, e.name)));
+      onlineOnly += inside.filter((e) => e.onlineOnly).length;
     }
   }
-  return photos;
+  return { paths: photos, ...(onlineOnly && { onlineOnly }) };
 }

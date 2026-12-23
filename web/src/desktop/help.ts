@@ -19,10 +19,14 @@ export const OTHERWISE: Record<string, Partial<HelpItem> | null> = {
   'Tabs': { how: 'Sections', text: 'Light, Curve, Colour, Primaries, Detail, Portrait, Effects, LUT and Lens hold the sliders; click a name to open or close it. In a narrow window they are tabs: Light, Color, Detail, LUTs and Lens. A photo starts from its own saved edits, or as shot; Copy previous edits takes the last photo\'s.' },
   'Tab switch': { how: 'Dot, switch and Reset', text: 'A section with edits has an amber dot. Its switch turns them off and on again: the values are kept and the photo shows the defaults, to compare. Reset puts back this section only.' },
   'Histogram': { text: 'Above the sections: red, green and blue levels of the developed photo, with the share of crushed shadows (left) and clipped highlights (right). Click it to mark them blue and red on the photo.' },
-  'Edits in sidecars': { text: 'About Auto; off at first. When on, Auto saves its edits of photos from here in the photos\' sidecars, and opening the folder again puts them back into Auto. Pro always saves its edits beside the photo.' },
+  'Edits in sidecars': null,
   'Google Drive': null,
   'Safari, Firefox': null,
-  'Export all': { text: 'Saves every photo into a folder you pick. While it runs, the elapsed time and an estimate of the time left show under the progress bar. Stop ends it after the current photo; saved ones stay.' },
+  'Add photos, or drop files': { text: 'Each photo is developed automatically and gets a film look. JPEG, PNG and TIFF work too, at lower quality. Add folder… takes the photos of a folder, without those that are only in the cloud.' },
+  'Import as': { how: 'New photos as' },
+  'Sort': { how: 'Order', text: 'Photos are in the order they were shot (one without a date in it by its file\'s date), or by file name; remembered.' },
+  'Look, Adjust': { how: 'Sections', text: 'Look, Light, Colour, Detail and Retouch; click a name to open or close it. An amber dot tells that a section has changes, and Reset takes back this section only. In a narrow window they are two tabs, Look and Adjust.' },
+  'Export all': { text: 'Saves every photo beside the original or in another folder; both choices are remembered. While it runs, the elapsed time and an estimate of the time left show under the progress bar. Stop ends it after the current photo; saved ones stay.' },
   'Add, or drop files': { text: 'Repackages camera raws (ARW, RAF, CR3, NEF, ORF…) and DNGs as smaller DNGs. Folders are searched with everything in them; files that are only in the cloud are left out.' },
   'Pack to folder / Downloads': { text: 'Saves into a folder you pick, or into Downloads. Original files are never modified.' },
   'When done': { text: 'Shows a summary pop-up when packing finishes, and a notification when another window is in front.' },
@@ -50,6 +54,21 @@ const OWN: Partial<Record<TabId, HelpSection[]>> = {
     items: [
       { keys: ['←', '→'], how: 'or click it in the strip', text: 'The photo before or after in the folder. Photos that are only in the cloud are left out until you click them, which downloads them.' },
       { how: 'Saved edits', text: 'Written as you work into the photo\'s XMP sidecar (NAME.xmp beside it), so a photo opens again as you left it, here and in RawBoy on the Mac. What other apps keep in that file stays.' },
+    ],
+  }],
+  auto: [{
+    title: 'More keys',
+    items: [
+      { keys: ['←', '→', '↑', '↓'], text: 'In the grid: from photo to photo; Enter opens it.' },
+      { keys: ['=', '-', '0'], text: 'Brightness of the open photo or the selected ones up or down by 0.1 EV (with Shift 1/3 EV), or back to none.' },
+    ],
+  }, {
+    title: 'The batch and its settings',
+    items: [
+      { how: 'Saved settings', text: 'Written as you work into each photo\'s XMP sidecar (NAME.xmp beside it). Add the photo again, here or in RawBoy on the Mac, and it comes back as you left it.' },
+      { how: 'Reset all photos…', text: 'Puts every photo back to one look, one film stock or As is, without its adjustments, preset, crop and edits. Undo in a photo\'s view brings that photo\'s back.' },
+      { how: 'Clear batch…', text: 'Takes every photo out of the batch. The files and their saved settings stay.' },
+      { how: 'Replace the RawBoy edits?', text: 'Asked before a look or preset takes the place of what you did to a photo in Pro.' },
     ],
   }],
   browser: [{

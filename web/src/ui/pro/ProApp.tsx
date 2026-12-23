@@ -35,7 +35,7 @@ import { useAiDenoiseOffered, useAiDenoisePreview } from './useAiDenoisePreview'
 import type { ProStore } from './ProStore';
 import { UndoIcon } from '../common/UndoIcon';
 import { AppSwitcher, HelpButton } from '../common/AppNav';
-import { useMediaQuery } from '../common/useMediaQuery';
+import { useMediaQuery, WIDE_WINDOW } from '../common/useMediaQuery';
 import { HistogramView } from '../common/HistogramView';
 import { PresetsIcon } from '../common/PresetsIcon';
 import { histogramFromRgba, type Histogram } from '../../engine/develop/Histogram';
@@ -71,9 +71,6 @@ const saveBrush = (b: BrushSettings) => {
     // not remembered
   }
 };
-
-/** Room for the Windows app's one-row bar, and for its panel beside the photo. */
-const WIDE_WINDOW = '(min-width: 1100px) and (orientation: landscape)';
 
 /** Several photos exported in one go: those picked in the Windows app's strip. */
 export interface PickedPhotos {
@@ -1715,7 +1712,7 @@ function ToAutoIcon() {
 }
 
 /** Copy the previous photo's edits: two sheets. */
-function CopyIcon() {
+export function CopyIcon() {
   return (
     <svg width={20} height={20} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinejoin="round" style={{ display: 'block' }} aria-hidden="true">
       <rect x={8} y={8} width={12} height={13} rx={1.5} />

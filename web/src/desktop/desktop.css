@@ -237,3 +237,137 @@
   gap: 8px;
   overflow-wrap: anywhere;
 }
+
+/* Auto's grid in a wide window: the batch's settings beside it. */
+.batch-page {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+}
+
+.batch-main {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.batch-side {
+  flex: none;
+  width: 236px;
+  padding: 4px 16px 16px;
+  border-right: 1px solid var(--border);
+  background: var(--surface);
+  overflow-y: auto;
+}
+
+.batch-side h3 {
+  margin: 14px 0 6px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.batch-side .note {
+  margin: 6px 0 0;
+}
+
+.batch-side > button.text,
+.batch-side > div > button.text,
+.batch-lens button.text {
+  display: block;
+  padding: 0;
+  min-height: 32px;
+  text-align: left;
+}
+
+.batch-side select,
+.batch-side .auto-filters select {
+  width: 100%;
+  max-width: none;
+}
+
+.batch-side .auto-filters {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  overflow: visible;
+}
+
+.batch-side .auto-filters-label {
+  display: none;
+}
+
+/* Camera, lens and date over the whole width; the least and most ISO and focal length in pairs. */
+.batch-side .auto-filters select:nth-of-type(-n + 2),
+.batch-side .auto-filters select:nth-of-type(7) {
+  grid-column: 1 / -1;
+}
+
+/* Even cells, each photo whole in a 3:2 tile with its name and look under it. */
+.grid.even-grid {
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 14px 12px;
+  padding: 14px;
+}
+
+.even-grid .cell:disabled {
+  opacity: 1;
+}
+
+.even-grid .cell .thumb {
+  aspect-ratio: 3 / 2;
+}
+
+.even-grid .cell .thumb img {
+  transition: filter 0.6s ease-out;
+}
+
+.even-grid .cell .thumb img.export-waiting {
+  filter: grayscale(1) contrast(0.75) brightness(0.8);
+}
+
+.even-grid .cell-caption {
+  position: static;
+  min-height: 38px;
+  padding: 4px 3px 0;
+  background: none;
+}
+
+.even-grid .cell:focus-visible,
+.auto-grid .cell:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .even-grid .cell .thumb img {
+    transition: none;
+  }
+}
+
+/* Auto's photo view: what the look section holds, without the margins of the website's panel. */
+.auto-controls .inspector .look-mode,
+.auto-controls .inspector .look-strip,
+.auto-controls .inspector .preset-group,
+.auto-controls .inspector .photo-lens,
+.auto-controls .inspector .photo-preset {
+  margin: 8px 0 0;
+  padding-inline: 0;
+  border-bottom: 0;
+}
+
+.auto-controls .inspector .photo-preset {
+  flex-wrap: wrap;
+  border: 0;
+}
+
+.auto-controls .inspector .photo-preset .title {
+  flex-basis: 100%;
+}
+
+.auto-controls .inspector > .note {
+  padding: 12px 16px;
+}

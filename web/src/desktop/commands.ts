@@ -54,6 +54,11 @@ const pro = (a: DesktopControls) => a.stores.pro;
 /** RawBoy shows a photo that can be worked on. */
 const editing = (a: DesktopControls) => a.tab === 'pro' && pro(a).hasImage && !pro(a).busy;
 const autoPhoto = (a: DesktopControls) => (a.tab === 'auto' && a.stores.auto.state.export == null ? a.stores.auto.state.selected : null);
+/** Auto's grid shows, with photos that can be changed. */
+const batchInGrid = (a: DesktopControls) => {
+  const { selected, photos, export: running } = a.stores.auto.state;
+  return a.tab === 'auto' && selected == null && photos.length > 0 && running == null;
+};
 const developing = (a: DesktopControls) => editing(a) || autoPhoto(a) != null;
 
 function canOpen(a: DesktopControls): boolean {
@@ -68,7 +73,7 @@ export function menus(on: CommandActions, version: string): Menu[] {
       label: '&File',
       items: [
         { id: 'open', label: '&Open…', keys: 'Ctrl+O', run: on.open, enabled: canOpen },
-        { id: 'openFolder', label: 'Open &Folder in Browse…', keys: 'Ctrl+Shift+O', run: on.openFolder },
+        { id: 'openFolder', label: 'Open &Folder…', keys: 'Ctrl+Shift+O', run: on.openFolder },
         { id: 'showInExplorer', label: 'Show in E&xplorer', keys: 'Ctrl+R', run: on.showInExplorer, enabled: (a) => a.tab === 'browser' && a.stores.browser.state.folder?.path != null },
         'separator',
         { id: 'export', label: '&Export…', keys: 'Ctrl+E', run: on.export, enabled: canExport },
@@ -92,6 +97,9 @@ export function menus(on: CommandActions, version: string): Menu[] {
         'separator',
         { id: 'autoDev', label: 'Auto &Dev', run: on.autoDev, enabled: editing },
         { id: 'reset', label: 'Re&set All', run: on.reset, enabled: editing },
+        'separator',
+        { id: 'resetPhotos', label: 'Reset All P&hotos…', run: () => on.press('resetAll'), enabled: batchInGrid },
+        { id: 'clearBatch', label: 'Clear &Batch…', run: () => on.press('clearBatch'), enabled: batchInGrid },
       ],
     },
     {

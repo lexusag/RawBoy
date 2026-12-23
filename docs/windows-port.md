@@ -489,7 +489,6 @@ Everything here is React/TypeScript in RawBoy `web/src/desktop/` plus small host
   which asks, and tried again with every later write. No sidecar is made where the photo no longer is.
   The strip is `Filmstrip.ts` + `FilmstripBar.tsx`: names only, thumbnails (as Browse's, not kept on disk before W4.2) for what is in view. Presses
   while a photo loads move the strip, and only the last one opens. A slider pressed with the mouse leaves ← / → to the photos; one reached with Tab keeps them.
-  Browse's switch is about Auto's edits only, until W3.5 saves those always.
   Asked for by the owner in the same build: Browse shows the folder's whole path (a click opens it in Explorer), and Show in Explorer for a photo
   (right-click, Ctrl+R, File menu). `BrowserState.folder.path` is only set where `files.can.reveal`, so the website has neither. W4.4's menus take
   this over (`ContextMenu.tsx`).
@@ -537,6 +536,14 @@ Everything here is React/TypeScript in RawBoy `web/src/desktop/` plus small host
   keys with Ctrl for ⌘; analysis cache moved from IndexedDB to `cacheDir('analysis')` on disk when running on the
   desktop host (same key and `VERSION`, 1 GB LRU).
 - **Done when**: 👤 a 50-photo batch: add, edit, quit, re-add (settings restored), export all.
+- **As built**: `AutoApp`'s `desktop` prop, in the same windows as Pro's layout: the grid of even cells beside the batch's settings, and the photo view with the
+  one-row bar and Look, Light, Colour, Detail and Retouch as sections (`InspectorSection.tsx`, shared with Pro). `AutoStore.findSidecars` gives every photo
+  added its sidecar, one listing per folder (`BrowserStore.sidecarsBeside`); what is in it comes back before the photo is developed, unless it was changed
+  meanwhile. Browse's Edits in sidecars switch is gone in the app, as opening a folder there would have sent all its edited photos to Auto. Photos of the same
+  name, size and date in two folders are two photos. Export has Pro's Save to row, and "beside each photo" goes by each photo's own folder. Folders are
+  searched with their subfolders, without what is only in the cloud (the message counts it); cloud photos picked one by one are downloaded.
+  Reset all photos and Clear batch ask first (`AutoReset.ts`, the Mac's rules), as does a look that would replace photos' RawBoy edits. The analysis cache
+  stayed in IndexedDB: WebView2 keeps that in the app's folder on this disk already, with the same key, `VERSION` and 1 GB.
 
 #### W3.6 Hand-offs between modes (S)
 - **Do**: Auto → Pro (Edit in Pro, E, Ctrl+Enter) and Pro → Auto (To Auto, E outside Masks, Ctrl+Shift+A) as the Mac;

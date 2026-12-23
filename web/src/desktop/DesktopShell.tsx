@@ -18,7 +18,7 @@ import { changesBetween, commandFor, commandOf, keyEventOf, menuBar, menus, stat
 import { Filmstrip } from './Filmstrip';
 import { FilmstripBar } from './FilmstripBar';
 import { helpOf } from './help';
-import { openActions, type OpenAction } from './openRequest';
+import { openActions, photosIn, type OpenAction } from './openRequest';
 import { rawsIn } from './packFiles';
 import { PackTab } from './PackTab';
 import { ProBatchExport } from './ProBatchExport';
@@ -56,7 +56,11 @@ export function desktopParts(shell: ShellHost, platform: DesktopPlatform, packer
   const stripOf = (pro: ProStore) => (strip ??= new Filmstrip(pro, platform.files, stripThumbnail));
   let batch: ProBatchExport | undefined;
   const batchOf = (pro: ProStore) => (batch ??= new ProBatchExport(pro, stripOf(pro), platform));
-  const all = menus(actionsOf(shell, updates, settings, () => controls), versionLabel());
+  const addFolder = async () => {
+    const folder = await platform.pickFolder('browse');
+    if (folder) await perform({ kind: 'auto', ...(await photosIn(platform.files, [folder.path])) }, platform, controls);
+  };
+  const all = menus(actionsOf(shell, updates, settings, () => controls, () => void addFolder()), versionLabel());
   return {
     tabs: TABS,
     shell(page) {
@@ -66,6 +70,7 @@ export function desktopParts(shell: ShellHost, platform: DesktopPlatform, packer
     pack: <PackTab store={packer} shell={shell} platform={platform} />,
     filmstrip: (pro) => <FilmstripBar strip={stripOf(pro)} batch={batchOf(pro)} />,
     picked: batchOf,
+    auto: { addFolder: () => void addFolder() },
     help: (tab) => helpOf(tab, all),
   };
 }
@@ -138,10 +143,12 @@ function DesktopShell({ shell, platform, updates, settings, strip, all, app }: {
     return () => window.removeEventListener('keydown', onKey, true);
   }, [all]);
 
-  // Pro keeps every photo's edits beside it, and starts none from the edits of the one before.
+  // Pro and Auto keep every photo's edits beside it, and Pro starts none from the edits of the one before.
   useEffect(() => {
     const { pro, auto, browser } = latest.current.stores;
     pro.findSidecar = async (file) => (file instanceof PathFile ? browser.sidecarBeside(file.path) : null);
+    browser.setEditsInSidecars(false); // the website's switch: it would also send every folder's photos to Auto
+    auto.findSidecars = (files) => browser.sidecarsBeside(files.map((f) => (f as PathFile).path));
     const stop = strip.follow();
     const leave = () => void Promise.all([pro.flushSidecar(), auto.flushSidecars()]);
     const back = () => void strip.reload();
@@ -258,7 +265,10 @@ async function perform(action: OpenAction, platform: DesktopPlatform, app: Deskt
       break;
     case 'auto':
       app.setTab('auto');
-      auto.add(await Promise.all(action.paths.map((p) => platform.file(p))), [], action.mode);
+      if (action.paths.length) auto.add(await Promise.all(action.paths.map((p) => platform.file(p))), [], action.mode);
+      if (action.onlineOnly) {
+        app.showMessage(`${action.onlineOnly === 1 ? '1 photo is' : `${action.onlineOnly} photos are`} only in the cloud and left out`);
+      } else if (!action.paths.length) app.showMessage('No photos there');
       break;
     case 'browser':
       app.setTab('browser');
@@ -274,10 +284,11 @@ async function perform(action: OpenAction, platform: DesktopPlatform, app: Deskt
   }
 }
 
-function actionsOf(shell: ShellHost, updates: Updates, settings: { open: () => void }, app: () => DesktopControls): CommandActions {
+function actionsOf(shell: ShellHost, updates: Updates, settings: { open: () => void }, app: () => DesktopControls, addFolder: () => void): CommandActions {
   const press = (button: string) =>
     document.querySelector<HTMLElement>(`.page:not(.hidden) [data-command="${button}"]:not(:disabled)`)?.click();
   const openFolder = () => {
+    if (app().tab === 'auto') return app().stores.auto.state.export == null ? addFolder() : undefined;
     app().setTab('browser');
     void openPhotos(app().stores.browser);
   };

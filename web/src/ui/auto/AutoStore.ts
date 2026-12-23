@@ -1,3 +1,4 @@
+import { resetName, resetTo, type ResetTarget } from '../../engine/auto/AutoReset';
 import { decodeForAnalysis, finishAnalysis, type Analysis, type DecodedForAnalysis } from '../../engine/auto/AutoAnalysis';
 import { ALL_LOOKS, Looks, type Look } from '../../engine/auto/looks/Look';
 import { isFullCrop, rotateCrop, type CropRect } from '../../engine/develop/CropMath';
@@ -45,6 +46,7 @@ import { compareNames, fileDate, saveSort, savedSort, sortPhotos, type PhotoSort
 import { decodeAuto, encodeAuto } from './AutoSidecar';
 import { AnalysisCache } from './AnalysisCache';
 import { PreviewCache } from './PreviewCache';
+import { platform } from '../../platform/platform';
 import { NeighbourPreloader } from './NeighbourPreload';
 
 /** Where a photo is in the batch. */
@@ -453,6 +455,9 @@ function savedImportMode(): ImportMode {
 /** Files with the same name, size and date are the same photo. */
 const fileKey = (f: File) => `${f.name}|${f.size}|${f.lastModified}`;
 
+/** The same photo in the batch: the same file, in the same folder where that is known (a copy elsewhere has edits of its own). */
+const photoKey = (f: File) => `${fileKey(f)}|${platform().folderOf?.(f)?.path.toLowerCase() ?? ''}`;
+
 /** RawBoy Auto's batch, look and export logic (port of AutoViewModel.kt). */
 export class AutoStore {
   private _state: AutoState = { photos: [], filter: NO_FILTER, export: null, message: null, selected: null, sessionReady: null, cachedPreview: null, importMode: savedImportMode(), sort: savedSort(SORT_KEY),
@@ -465,6 +470,8 @@ export class AutoStore {
   saveLensPresets: ((presets: Preset[]) => void) | null = null;
   /** Deletes a lens preset from the RawBoy tab's presets (set by the page; null: from this browser's preset store). */
   deleteLensPreset: ((id: string) => void) | null = null;
+  /** Finds the sidecars of photos added without one, in their order (the Windows app, which keeps every photo's settings). */
+  findSidecars: ((files: File[]) => Promise<(EditsSidecar | null)[]>) | null = null;
   private readonly listeners = new Set<() => void>();
   /** The detail view's photo, decoded at full resolution (preview, 100% view, single export). */
   readonly session = new PhotoSession((m) => this.update({ message: m }));
@@ -549,14 +556,14 @@ export class AutoStore {
   }
 
   /**
-   * Adds photos; files already listed (same name, size and date) are skipped. Returns how many were added. [sidecars]
+   * Adds photos; files already listed (same name, size and date, in the same folder) are skipped. Returns how many were added. [sidecars]
    * (same order as [files]; RawBoy Browser's): photos come back with the Auto settings kept there, and keep them there.
    * [importMode]: how they're added (RawBoy Browser's Send to Auto asks), else the batch's Import as.
    * [sidecarOnly] (RawBoy Browser's Send to Auto › As is): only what their sidecars hold (`rawboy:Auto`, else
    * `rawboy:Develop` once analysed), no measured denoise, batch preset or lens preset added.
    */
   add(files: File[], sidecars: readonly (EditsSidecar | null)[] = [], importMode: ImportMode = this._state.importMode, sidecarOnly = false): number {
-    const known = new Set(this._state.photos.map((p) => fileKey(p.file)));
+    const known = new Set(this._state.photos.map((p) => photoKey(p.file)));
     const fresh: AutoPhoto[] = [];
     const effectiveMode: ImportMode = sidecarOnly ? 'plain' : importMode;
     const plain = effectiveMode === 'plain';
@@ -564,8 +571,8 @@ export class AutoStore {
     const preset = sidecarOnly ? null : this._state.preset;
     const lensChoice = sidecarOnly ? NO_LENS_PRESET : this._state.lensChoice;
     for (const [i, file] of files.entries()) {
-      if (known.has(fileKey(file))) continue;
-      known.add(fileKey(file));
+      if (known.has(photoKey(file))) continue;
+      known.add(photoKey(file));
       fresh.push({ sidecar: sidecars[i] ?? null,
         id: String(this.nextId++), file, name: file.name, date: fileDate(file.lastModified), status: 'queued', error: null, analysis: null,
         look: Looks.NATURAL, suggested: Looks.NATURAL, mode, plain, filmLook: FilmLooks.PORTRA_400,
@@ -582,7 +589,7 @@ export class AutoStore {
     this.update({ photos: sortPhotos([...this._state.photos, ...fresh], this._state.sort), ...(note ? { message: note } : {}) });
     void this.readDates(fresh);
     for (const p of fresh) this.quickThumbs = this.quickThumbs.then(() => this.quickThumbnail(p.id)).catch(() => undefined);
-    const restore = Promise.all(fresh.filter((p) => p.sidecar).map((p) => this.restoreSaved(p.id, p.sidecar!, sidecarOnly)));
+    const restore = this.sidecarsOf(fresh).then((found) => Promise.all(found.map(([id, sidecar]) => this.restoreSaved(id, sidecar, sidecarOnly))));
     this.restoring = Promise.all([this.restoring, restore]);
     void this.processQueue();
     return fresh.length;
@@ -663,6 +670,19 @@ export class AutoStore {
     this.update({ filter: NO_FILTER });
   }
 
+  /** The sidecars of the just added [photos], by photo; those that came without one get theirs from [findSidecars]. */
+  private async sidecarsOf(photos: AutoPhoto[]): Promise<[string, EditsSidecar][]> {
+    const without = photos.filter((p) => !p.sidecar);
+    if (this.findSidecars && without.length) {
+      const found = await this.findSidecars(without.map((p) => p.file)).catch(() => []);
+      for (const [i, { id }] of without.entries()) if (found[i]) this.updatePhoto(id, (p) => ({ ...p, sidecar: found[i] }));
+    }
+    return photos.flatMap(({ id }) => {
+      const sidecar = this.photo(id)?.sidecar;
+      return sidecar ? [[id, sidecar] as [string, EditsSidecar]] : [];
+    });
+  }
+
   /** Gives photo [id] the settings kept in its sidecar, if any (they count as given, so analysis keeps the look). */
   private async restoreSaved(id: string, sidecar: EditsSidecar, sidecarOnly = false) {
     let text: string | null = null;
@@ -671,6 +691,7 @@ export class AutoStore {
     } catch {
       return; // unreadable: starts as a new photo, and the first change rewrites it
     }
+    if (this.histories.has(id)) return this.scheduleSave(id); // changed before its sidecar was found: that is newer
     const saved = text != null ? decodeAuto(text) : null;
     if (!saved) {
       if (!sidecarOnly) return;
@@ -936,7 +957,7 @@ export class AutoStore {
    */
   receiveEdits(file: File, params: DevelopParams, id: string | null): boolean {
     if (this._state.export) return false;
-    const find = () => (id && this.photo(id)?.file === file ? this.photo(id) : this._state.photos.find((p) => fileKey(p.file) === fileKey(file)));
+    const find = () => (id && this.photo(id)?.file === file ? this.photo(id) : this._state.photos.find((p) => photoKey(p.file) === photoKey(file)));
     let p = find();
     if (!p) {
       this.add([file]);
@@ -1166,6 +1187,16 @@ export class AutoStore {
   setAdjust = (id: string, change: Partial<Adjustments>, force = false) =>
     this.changeDevelop(id, (p) => ({ ...p, adjust: { ...p.adjust, ...change } }), force);
 
+  /** Brightness of the analysed photos among [ids] up or down by [ev] (100 is 3 EV), or back to 0 (null). Not while exporting. */
+  nudgeBrightness(ids: Iterable<string>, ev: number | null) {
+    if (this._state.export) return;
+    for (const id of ids) {
+      const p = this.photo(id);
+      if (!p?.analysis) continue;
+      this.setAdjust(id, { brightness: ev == null ? 0 : Math.min(100, Math.max(-100, Math.round((p.adjust.brightness + (ev * 100) / 3) * 10) / 10)) });
+    }
+  }
+
   /** White balance picker: sets warmth and tint so the clicked spot of the preview (fit or 100% view) renders neutral grey. */
   pickWhite = async (id: string, x: number, y: number) => {
     const p = this.photo(id);
@@ -1243,6 +1274,17 @@ export class AutoStore {
       if (p.id !== id) this.changeDevelop(p.id, (q) => this.withLensChoiceOf(withLookOf(q, source), source), true);
     }
     this.update({ message: `${lookName(source)} applied to all photos` });
+  }
+
+  /**
+   * "Reset all photos": puts every photo of the batch back to [target] (see resetTo), those still being analysed
+   * included, as one undo step for each. Not while exporting.
+   */
+  resetAll(target: ResetTarget) {
+    if (this._state.export) return;
+    const { photos } = this._state;
+    for (const p of photos) this.changeDevelop(p.id, (q) => resetTo(q, target), true);
+    this.update({ message: `${photos.length === 1 ? 'Photo' : `${photos.length} photos`} reset to ${resetName(target)}` });
   }
 
   /**
@@ -1732,7 +1774,7 @@ export class AutoStore {
   ): Promise<string> {
     const stem = exportStem(p, index, this._state.nameTemplate);
     const ext = EXTENSIONS[settings.format];
-    if (folder) return exportInto(folder, (c) => templateFileName(stem, ext, c), run);
+    if (folder) return exportInto((await folder.forPhoto?.(p.file)) ?? folder, (c) => templateFileName(stem, ext, c), run);
     const name = templateFileName(stem, ext, 0);
     await saveExports([{ name, blob: await run(blobImage) }], name);
     return name;

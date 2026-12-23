@@ -57,11 +57,11 @@ const isTextEntry = (t: EventTarget | null) => t instanceof HTMLInputElement || 
  * RawBoy Browser: a folder's photos in a grid and one at a time, for culling: stars, pick and reject, written to XMP
  * sidecars; rejects move to a bin folder. [active]: the tab is shown (keyboard shortcuts only work then).
  */
-export function BrowserApp({ store, active, proSavesEdits, autoImportMode, onEditInRawBoy, onSendToAuto }: {
+export function BrowserApp({ store, active, savesAllEdits, autoImportMode, onEditInRawBoy, onSendToAuto }: {
   store: BrowserStore;
   active: boolean;
-  /** RawBoy saves every photo's edits in its sidecar (the Windows app): Edits in sidecars is about Auto's only. */
-  proSavesEdits: boolean;
+  /** RawBoy saves every photo's edits in its sidecar (the Windows app), so there is nothing to choose. */
+  savesAllEdits: boolean;
   /** Auto's Import as: what Send to Auto offers until a choice is made here. */
   autoImportMode: ImportMode;
   /** [sidecar]: where RawBoy keeps the photo's edits (Edits in sidecars on), else null. */
@@ -149,7 +149,7 @@ export function BrowserApp({ store, active, proSavesEdits, autoImportMode, onEdi
           <GridView
             store={store}
             active={active}
-            proSavesEdits={proSavesEdits}
+            savesAllEdits={savesAllEdits}
             scroll={gridScroll}
             selection={selection}
             onSelection={setSelection}
@@ -215,10 +215,10 @@ export function BrowserApp({ store, active, proSavesEdits, autoImportMode, onEdi
   );
 }
 
-function GridView({ store, active, proSavesEdits, scroll, selection, onSelection, onMenu, onBin, onSendToAuto, onSendSelection }: {
+function GridView({ store, active, savesAllEdits, scroll, selection, onSelection, onMenu, onBin, onSendToAuto, onSendSelection }: {
   store: BrowserStore;
   active: boolean;
-  proSavesEdits: boolean;
+  savesAllEdits: boolean;
   scroll: React.MutableRefObject<number>;
   selection: ReadonlySet<string>;
   onSelection: (s: ReadonlySet<string>) => void;
@@ -394,10 +394,10 @@ function GridView({ store, active, proSavesEdits, scroll, selection, onSelection
             <input type="checkbox" checked={state.autoAdvance} onChange={(e) => store.setAutoAdvance(e.target.checked)} />
             Auto-advance
           </label>
-          {state.folder?.writable && (
-            <label className="edits-in-sidecars" title={`${proSavesEdits ? 'Auto saves its' : 'RawBoy and Auto save their'} edits of photos from here in the photos' XMP sidecars; opening the folder again brings them back`}>
+          {state.folder?.writable && !savesAllEdits && (
+            <label className="edits-in-sidecars" title="RawBoy and Auto save their edits of photos from here in the photos' XMP sidecars; opening the folder again brings them back">
               <input type="checkbox" checked={state.editsInSidecars} onChange={(e) => store.setEditsInSidecars(e.target.checked)} />
-              {proSavesEdits ? 'Auto’s edits in sidecars' : 'Edits in sidecars'}
+              Edits in sidecars
             </label>
           )}
           <label className="real-previews" title="Develop raw photos with RawBoy in the viewer instead of showing the camera's embedded preview">

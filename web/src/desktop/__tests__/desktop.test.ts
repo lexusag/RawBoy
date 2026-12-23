@@ -84,6 +84,12 @@ describe('files opened by path', () => {
     const [raw, jpg, folder] = [at('Київ', 'a.CR3'), at('Київ', 'b.jpg'), at('Київ')];
     const actions = await openActions(files, 'pro', [], { link: [`rawboy-desktop://auto?as=plain&path=${encodeURIComponent(folder)}`, 'nonsense'] });
     expect(actions).toEqual([{ kind: 'auto', paths: [raw, jpg], mode: 'plain' }]);
+
+    // Developing a whole folder must not download what is only in the cloud; a photo named by itself may.
+    const list = files.listFolder.bind(files);
+    files.listFolder = async (p) => (await list(p)).map((e) => ({ ...e, onlineOnly: e.name === 'b.jpg' }));
+    expect(await openActions(files, 'auto', [folder], {})).toEqual([{ kind: 'auto', paths: [raw], onlineOnly: 1 }]);
+    expect(await openActions(files, 'auto', [jpg], {})).toEqual([{ kind: 'auto', paths: [jpg] }]);
   });
 
   it('the installer offers the app for the types it opens', () => {

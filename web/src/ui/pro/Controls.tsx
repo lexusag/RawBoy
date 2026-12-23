@@ -99,7 +99,7 @@ export function ControlsPanel({
   const tab: Tab = filmOn && chosenTab === 'LUTs' ? 'Light' : chosenTab;
   const shownTabs = TABS.filter((t) => !(filmOn && t === 'LUTs'));
   const scroll = useTabScroll(inspector ? null : tab);
-  const [closed, setClosed] = useClosedSections();
+  const [closed, toggleSection] = useClosedSections();
   const lutsShown = inspector ? !filmOn && !closed.has('lut') : tab === 'LUTs';
   const lightShown = inspector ? !closed.has('light') : tab === 'Light';
   useEffect(() => {
@@ -478,7 +478,7 @@ export function ControlsPanel({
         defaults={defaults}
         onChange={onChange}
         closed={closed}
-        onClosed={setClosed}
+        onToggle={toggleSection}
         sections={{ ...sections, detail: () => <>{sections.detail()}{fullSizeNote}</>, lut: filmOn ? null : sections.lut }}
       />
     );

@@ -1,14 +1,19 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { ALL_LOOKS, LOOK_GROUP_LABELS, lookSections, type Look } from '../../engine/auto/looks/Look';
-import { DEFAULT_STRENGTH, type Adjustments } from '../../engine/auto/looks/LookApplier';
+import { DEFAULT_STRENGTH, NO_ADJUSTMENTS, type Adjustments } from '../../engine/auto/looks/LookApplier';
 import { FrameColors } from '../../engine/gl/DevelopRenderer';
 import type { PreviewImage } from '../../engine/gl/PreviewImage';
 import type { ShaderParams } from '../../engine/gl/ShaderParams';
-import { canPickOutputFolder, intoSubfolder, localFolder, PHOTO_ACCEPT, pickFiles, pickOutputFolder, savesToPhotos, type OutputFolder } from '../common/files';
+import { besidePhotos, canPickOutputFolder, intoSubfolder, localFolder, PHOTO_ACCEPT, pickFiles, pickOutputFolder, savesToPhotos, type OutputFolder } from '../common/files';
 import { SourceMenu } from '../common/SourceMenu';
 import { BatchProgress } from '../common/BatchProgress';
 import { useExportDestination, type ExportDestination } from '../common/ExportDestination';
 import { useAiDenoiseOffered, useAiDenoisePreview } from '../pro/useAiDenoisePreview';
+import { useExportPlace, type ExportPlace } from '../common/ExportPlace';
+import { InspectorSection, useKeptClosed } from '../common/InspectorSection';
+import { platform } from '../../platform/platform';
+import { RESET_FILM, RESET_LOOK, type ResetTarget } from '../../engine/auto/AutoReset';
+import { gridStep } from './gridStep';
 import { canUseSubfolder, useExportSubfolder } from '../common/ExportSubfolder';
 import { cleanSubfolder } from '../../engine/export/Subfolder';
 import { driveConfigured, openFromDrive, pickDriveFolder } from '../../drive/Drive';
@@ -17,11 +22,11 @@ import { ParamSlider, formatPlain, formatSigned } from '../common/ParamSlider';
 import { isPressedSlider } from '../common/sliderFocus';
 import { Preview, PreviewLabel, zoomLabel } from '../common/Preview';
 import { CropOverlay } from '../pro/CropOverlay';
-import { CropRotateIcon } from '../pro/ProApp';
+import { CopyIcon, CropRotateIcon } from '../pro/ProApp';
 import { CropPanel } from './CropPanel';
 import { anySide, cropAspectRatio, cropFromView, cropToView, cropWithAspect, cropWithin, extendedView, FULL_CROP, NO_SIDES, sameSides, sidesOf, unionSides, withCrop, withoutCrop, type CropAspect, type ExtendSides } from '../../engine/develop/CropMath';
 import { useTabScroll } from '../common/useTabScroll';
-import { PHONE_WIDTH, SHORT_SCREEN, useMediaQuery } from '../common/useMediaQuery';
+import { PHONE_WIDTH, SHORT_SCREEN, useMediaQuery, WIDE_WINDOW } from '../common/useMediaQuery';
 import { ALL_FILM_LOOKS } from '../../engine/auto/looks/FilmLooks';
 import { isLensPreset, NO_LENS_PRESET, presetSections, replacesLook, type Preset } from '../../engine/develop/Presets';
 import { groupSummary } from '../pro/PresetsPanel';
@@ -35,7 +40,7 @@ import { EXTENSIONS } from '../../engine/export/ExportSettings';
 import { LongSideSelect } from '../common/LongSideSelect';
 import { ExportFrameControls } from '../common/ExportFrameControls';
 import { DEFAULT_NAME_TEMPLATE, NAME_KEYWORDS } from '../../engine/export/NameTemplate';
-import { activeLook, availableFilterOptions, EDITS_NAME, EXPORT_SIZES, hasFilmLeak, isFilterActive, lookName, paramsOf, SETTINGS, type AutoPhoto, type AutoStore, type ImportMode, type LookMode } from './AutoStore';
+import { activeLook, availableFilterOptions, EDITS_NAME, EXPORT_SIZES, hasFilmLeak, isFilterActive, lookName, paramsOf, SETTINGS, type AutoPhoto, type AutoStore, withPreset, type ImportMode, type LookMode } from './AutoStore';
 import { shortcutKey } from '../common/shortcutKey';
 import { useEditClipboardKeys } from '../common/EditClipboardKeys';
 
@@ -43,24 +48,87 @@ import { useEditClipboardKeys } from '../common/EditClipboardKeys';
 const FRAME_WIDTH = 12;
 
 /** RawBoy Auto: grid of the batch, or one photo in detail (port of app-auto's AutoApp/GridScreen/DetailScreen). */
-export function AutoApp({ store, onEditInRawBoy }: { store: AutoStore; onEditInRawBoy: (id: string) => void }) {
+export function AutoApp({ store, onEditInRawBoy, desktop = null }: {
+  store: AutoStore;
+  onEditInRawBoy: (id: string) => void;
+  /** What only the Windows app has here. */
+  desktop?: AutoDesktop | null;
+}) {
   const state = useSyncExternalStore(store.subscribe, () => store.state);
   // The grid unmounts while a photo is open: it comes back at the same scroll position, with the last photo viewed in view.
   const gridScroll = useRef(0);
   const lastViewed = useRef<string | null>(null);
   if (state.selected) lastViewed.current = state.selected;
   return state.selected
-    ? <DetailView store={store} id={state.selected} onEditInRawBoy={onEditInRawBoy} />
-    : <GridView store={store} scroll={gridScroll} lastViewed={lastViewed} />;
+    ? <DetailView store={store} id={state.selected} onEditInRawBoy={onEditInRawBoy} desktop={desktop} />
+    : <GridView store={store} scroll={gridScroll} lastViewed={lastViewed} desktop={desktop} />;
 }
+
+export interface AutoDesktop {
+  /** Asks for a folder and adds the photos in it. */
+  addFolder: () => void;
+}
+
+/**
+ * The Windows app's brightness keys: = and - by 0.1 EV (with Shift 1/3 EV), 0 back to none, for the photos [ids] gives. By key
+ * position, so they work on any layout.
+ */
+function useBrightnessKeys(store: AutoStore, on: boolean, ids: () => Iterable<string>) {
+  const latest = useRef(ids);
+  latest.current = ids;
+  useEffect(() => {
+    if (!on) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (!isTabShown('auto') || e.ctrlKey || e.metaKey || e.altKey || isTextEntry(e.target) || document.querySelector('.dialog')) return;
+      const step = e.shiftKey ? 1 / 3 : 0.1;
+      const ev = { Equal: step, Minus: -step, Digit0: e.shiftKey ? undefined : null }[e.code];
+      if (ev === undefined) return;
+      e.preventDefault();
+      store.nudgeBrightness(latest.current(), ev);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [store, on]);
+}
+
+/** Before the Windows app gives photos a look or preset that takes the place of their RawBoy edits: the question, and what a yes does. */
+interface Replacing {
+  count: number;
+  what: string;
+  proceed: () => void;
+}
+
+/** Runs [proceed] at once if none of [photos] would lose RawBoy edits by it, else asks. */
+function useReplacing(on: boolean): [(photos: AutoPhoto[], what: string, proceed: () => void) => void, React.ReactElement | null] {
+  const [asked, setAsked] = useState<Replacing | null>(null);
+  const dialog = asked && (
+    <ConfirmDialog
+      title={asked.count === 1 ? 'Replace this photo’s RawBoy edits?' : `Replace the RawBoy edits of ${asked.count} photos?`}
+      note="Edits made in Pro, such as heal strokes, masks and crops, give way to the look or preset. Undo in the photo’s view brings them back."
+      action={`Replace with ${asked.what}`}
+      onConfirm={() => {
+        setAsked(null);
+        asked.proceed();
+      }}
+      onDismiss={() => setAsked(null)}
+    />
+  );
+  return [(photos, what, proceed) => (on && photos.length ? setAsked({ count: photos.length, what, proceed }) : proceed()), dialog];
+}
+
+/** Those of [photos] whose RawBoy edits [preset] would replace. */
+const losingEditsTo = (preset: Preset, photos: readonly AutoPhoto[]) => photos.filter((p) => p.edits && !withPreset(p, preset).edits);
+const withEdits = (photos: readonly AutoPhoto[]) => photos.filter((p) => p.edits);
 
 /**
  * Asks for a Google Drive folder, or where to save when the browser can write to a folder; null = downloads / ZIP,
  * undefined = cancelled. Call from the Export click: the Drive window is opened before the first await.
  */
-async function outputFolder(store: AutoStore, destination: ExportDestination, subfolder: string): Promise<OutputFolder | null | undefined> {
+async function outputFolder(store: AutoStore, destination: ExportDestination, subfolder: string, place: ExportPlace | null): Promise<OutputFolder | null | undefined> {
+  if (place && !place.folder) return besidePhotos(place.beside, subfolder);
   let folder: OutputFolder | null;
-  if (destination === 'drive') {
+  if (place?.folder) folder = localFolder(place.folder);
+  else if (destination === 'drive') {
     try {
       folder = (await pickDriveFolder()) ?? null;
       if (!folder) return undefined;
@@ -97,11 +165,17 @@ async function addFromDrive(store: AutoStore) {
   }
 }
 
-function GridView({ store, scroll, lastViewed }: {
+const AUTO_DENOISE_ALL = 'Give every photo the denoise and sharpening measured on it (its noise and ISO), in place of what presets, RawBoy edits or the Denoise slider set. Looks, presets, lens corrections and other settings stay.';
+const SORTS: readonly ['date' | 'name', string][] = [['date', 'Shoot date'], ['name', 'File name']];
+
+function GridView({ store, scroll, lastViewed, desktop }: {
   store: AutoStore;
   scroll: React.MutableRefObject<number>;
   lastViewed: React.MutableRefObject<string | null>;
+  desktop: AutoDesktop | null;
 }) {
+  // The Mac app's layout: the batch's settings beside a grid of even cells.
+  const wide = useMediaQuery(WIDE_WINDOW) && desktop != null;
   const state = useSyncExternalStore(store.subscribe, () => store.state);
   const gridRef = useRef<HTMLDivElement>(null);
   // Before paint, so the top of the grid never flashes. Arrow keys / swipes may have moved on in the detail view.
@@ -113,6 +187,7 @@ function GridView({ store, scroll, lastViewed }: {
     lastViewed.current = null;
     const cell = id ? el.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]`) : null;
     if (!cell) return;
+    if (desktop) cell.focus({ preventScroll: true }); // the arrow keys go on from it
     // Scrolled by hand rather than scrollIntoView, which would also move the page's hidden-overflow ancestors.
     const g = el.getBoundingClientRect();
     const c = cell.getBoundingClientRect();
@@ -138,6 +213,9 @@ function GridView({ store, scroll, lastViewed }: {
   const [exportSheet, setExportSheet] = useState<'all' | ReadonlySet<string> | null>(null);
   // Confirmation before taking selected photos out of the batch (Delete/Backspace or the selection bar's Remove button).
   const [confirmRemove, setConfirmRemove] = useState<ReadonlySet<string> | null>(null);
+  const [resetting, setResetting] = useState(false);
+  const [clearing, setClearing] = useState(false);
+  const [replacing, replacingDialog] = useReplacing(desktop != null);
   const selecting = selection.size > 0;
   const exportableSelected = photos.filter((p) => p.analysis && selection.has(p.id)).length;
   const selectionRef = useRef(selection);
@@ -164,6 +242,26 @@ function GridView({ store, scroll, lastViewed }: {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, []);
+  useBrightnessKeys(store, desktop != null, () => selectionRef.current);
+  // Arrows from photo to photo, Enter opens the one with the focus, also while selecting.
+  useEffect(() => {
+    if (!desktop) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (!isTabShown('auto') || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || isTextEntry(e.target) || document.querySelector('.dialog')) return;
+      const cells = [...(gridRef.current?.querySelectorAll<HTMLElement>('.cell') ?? [])];
+      const at = cells.findIndex((c) => c === document.activeElement);
+      if (e.key === 'Enter') {
+        if (at < 0 || e.repeat || exportingRef.current) return;
+        e.preventDefault();
+        store.openFromGrid(cells[at].dataset.id!);
+      } else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowDown') && cells.length) {
+        e.preventDefault();
+        cells[gridStep(cells.map((c) => c.offsetTop), at, e.key)].focus();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [desktop, store]);
   const add = async () => store.add(await pickFiles(true, PHOTO_ACCEPT));
   const toggle = (id: string) => {
     const s = new Set(selection);
@@ -183,6 +281,245 @@ function GridView({ store, scroll, lastViewed }: {
     window.getSelection()?.removeAllRanges(); // Shift-click also extends the page's text selection
   };
 
+  const modeSwitch = <ModeSwitch modes={IMPORT_MODES} mode={state.importMode} onChange={(m) => store.setImportMode(m)} disabled={exporting} title={importModeHint(state.importMode)} />;
+  const presetControl = state.preset ? (
+    <span
+      className="preset-chip"
+      title={replacesLook(state.preset)
+        ? `${groupSummary(state.preset)}. Every photo, and those you add next, is developed with this preset (lens corrections included) instead of its look.`
+        : `${groupSummary(state.preset)}. Every photo you add next gets only these settings from the preset, on top of its look.`}
+    >
+      <span className="batch-preset">Preset: {state.preset.name}</span>
+      <button type="button" className="icon" title="Remove preset" aria-label="Remove preset" disabled={exporting} onClick={() => store.removePreset()}>✕</button>
+    </span>
+  ) : (
+    <button type="button" className="text" disabled={exporting} onClick={() => setChoosingPreset('all')}>Apply RawBoy preset…</button>
+  );
+  const lensControl = (
+    <>
+      {state.lensPresets.length > 0 && (
+        // Lens presets saved in the RawBoy tab's Lens tab: by lens they correct every photo taken with their lens,
+        // whatever its look; a named one (manual lenses) is picked for the batch here or for a selection.
+        <LensPresetSelect
+          presets={state.lensPresets}
+          choice={state.lensChoice}
+          disabled={exporting}
+          title="Lens preset for every photo and those you add next: by lens, none, or a named one (manual lenses). Manage them in the RawBoy tab's presets."
+          onChange={(c) => store.chooseLensPreset(c)}
+        />
+      )}
+      {state.lensPresets.length > 0 && (
+        <button type="button" className="text" disabled={exporting} onClick={() => setManagingLensPresets(true)}>Manage…</button>
+      )}
+    </>
+  );
+  const filters = (
+    <div className="auto-filters">
+      <span className="auto-filters-label">Filter</span>
+      <select
+        aria-label="Filter by camera"
+        title="Filter by camera"
+        className={state.filter.camera ? 'active' : ''}
+        value={state.filter.camera ?? ''}
+        disabled={exporting || (filterOptions.cameras.length === 0 && !state.filter.camera)}
+        onChange={(e) => store.setFilter({ camera: e.target.value || null })}
+      >
+        <option value="">All cameras</option>
+        {filterOptions.cameras.map((c) => (
+          <option key={c.value} value={c.value}>{c.label} ({c.count})</option>
+        ))}
+      </select>
+      <select
+        aria-label="Filter by lens"
+        title="Filter by lens"
+        className={state.filter.lens ? 'active' : ''}
+        value={state.filter.lens ?? ''}
+        disabled={exporting || (filterOptions.lenses.length === 0 && !state.filter.lens)}
+        onChange={(e) => store.setFilter({ lens: e.target.value || null })}
+      >
+        <option value="">All lenses</option>
+        {filterOptions.lenses.map((l) => (
+          <option key={l.value} value={l.value}>{l.label} ({l.count})</option>
+        ))}
+      </select>
+      <select
+        aria-label="Filter by minimum ISO"
+        title="Filter by minimum ISO"
+        className={state.filter.isoMin != null ? 'active' : ''}
+        value={state.filter.isoMin != null ? String(state.filter.isoMin) : ''}
+        disabled={exporting || (filterOptions.isos.length === 0 && state.filter.isoMin == null)}
+        onChange={(e) => store.setFilter({ isoMin: e.target.value ? Number(e.target.value) : null })}
+      >
+        <option value="">Min ISO</option>
+        {filterOptions.isos.map((i) => (
+          <option key={i.value} value={String(i.value)}>{i.label} ({i.count})</option>
+        ))}
+      </select>
+      <select
+        aria-label="Filter by maximum ISO"
+        title="Filter by maximum ISO"
+        className={state.filter.isoMax != null ? 'active' : ''}
+        value={state.filter.isoMax != null ? String(state.filter.isoMax) : ''}
+        disabled={exporting || (filterOptions.isos.length === 0 && state.filter.isoMax == null)}
+        onChange={(e) => store.setFilter({ isoMax: e.target.value ? Number(e.target.value) : null })}
+      >
+        <option value="">Max ISO</option>
+        {filterOptions.isos.map((i) => (
+          <option key={i.value} value={String(i.value)}>{i.label} ({i.count})</option>
+        ))}
+      </select>
+      <select
+        aria-label="Filter by minimum focal length"
+        title="Filter by minimum focal length"
+        className={state.filter.focalMin != null ? 'active' : ''}
+        value={state.filter.focalMin != null ? String(state.filter.focalMin) : ''}
+        disabled={exporting || (filterOptions.focalLengths.length === 0 && state.filter.focalMin == null)}
+        onChange={(e) => store.setFilter({ focalMin: e.target.value ? Number(e.target.value) : null })}
+      >
+        <option value="">Min mm</option>
+        {filterOptions.focalLengths.map((f) => (
+          <option key={f.value} value={String(f.value)}>{f.label} ({f.count})</option>
+        ))}
+      </select>
+      <select
+        aria-label="Filter by maximum focal length"
+        title="Filter by maximum focal length"
+        className={state.filter.focalMax != null ? 'active' : ''}
+        value={state.filter.focalMax != null ? String(state.filter.focalMax) : ''}
+        disabled={exporting || (filterOptions.focalLengths.length === 0 && state.filter.focalMax == null)}
+        onChange={(e) => store.setFilter({ focalMax: e.target.value ? Number(e.target.value) : null })}
+      >
+        <option value="">Max mm</option>
+        {filterOptions.focalLengths.map((f) => (
+          <option key={f.value} value={String(f.value)}>{f.label} ({f.count})</option>
+        ))}
+      </select>
+      <select
+        aria-label="Filter by date"
+        title="Filter by shoot date"
+        className={state.filter.date ? 'active' : ''}
+        value={state.filter.date ?? ''}
+        disabled={exporting || (filterOptions.dates.length === 0 && !state.filter.date)}
+        onChange={(e) => store.setFilter({ date: e.target.value || null })}
+      >
+        <option value="">All dates</option>
+        {filterOptions.dates.map((d) => (
+          <option key={d.value} value={d.value}>{d.label} ({d.count})</option>
+        ))}
+      </select>
+      <button
+        type="button"
+        className={`text filter-toggle${state.filter.unedited ? ' active' : ''}`}
+        aria-pressed={state.filter.unedited}
+        title="Show only photos As is: no look, preset, edits or adjustments"
+        disabled={exporting}
+        onClick={() => store.setFilter({ unedited: !state.filter.unedited })}
+      >
+        Unedited
+      </button>
+      {filtered && (
+        <>
+          <button
+            type="button"
+            className="text clear-filter"
+            title="Clear all filters"
+            disabled={exporting}
+            onClick={() => store.clearFilter()}
+          >
+            Clear filter
+          </button>
+          <span className="filter-count">{photos.length} of {state.photos.length}</span>
+        </>
+      )}
+    </div>
+  );
+  const resetAndClear = (
+    <>
+      <button type="button" className="text" data-command="resetAll" disabled={exporting} title="Every photo back to one look, film stock or As is, without its adjustments" onClick={() => setResetting(true)}>
+        Reset all photos…
+      </button>
+      <button type="button" className="text" data-command="clearBatch" disabled={exporting} title="Takes every photo out of the batch; the files stay" onClick={() => setClearing(true)}>
+        Clear batch…
+      </button>
+    </>
+  );
+  const sidebar = (
+    <>
+      <h3>New photos as</h3>
+      {modeSwitch}
+      <p className="note">{importModeHint(state.importMode)}</p>
+      <h3>Order</h3>
+      <ModeSwitch modes={SORTS} mode={state.sort} onChange={(sort) => store.setSort(sort)} />
+      <h3>Preset</h3>
+      <div>{presetControl}</div>
+      {state.lensPresets.length > 0 && (
+        <>
+          <h3>Lens preset</h3>
+          <div className="batch-lens">{lensControl}</div>
+        </>
+      )}
+      {state.photos.length > 0 && (
+        <>
+          <h3>Filter</h3>
+          {filters}
+          <h3>Batch</h3>
+          <p className="note">{state.photos.length === 1 ? '1 photo' : `${state.photos.length} photos`}{selecting && ` · ${selection.size} selected`}</p>
+          <button type="button" className="text" disabled={exporting} title={AUTO_DENOISE_ALL} onClick={() => store.autoDenoiseAll()}>Auto denoise all</button>
+          {resetAndClear}
+        </>
+      )}
+    </>
+  );
+  const main = (
+    <>
+      {state.export && <BatchProgress batch={state.export} onStop={() => store.stopExport()} />}
+      {photos.length === 0 ? (
+        <div className="center empty">
+          {state.photos.length === 0 ? (
+            <>
+              <p>
+                {state.importMode === 'plain'
+                  ? 'Pick photos, e.g. TIFFs finished elsewhere. Each is added as it is, with no automatic edits: apply a preset (just grain, say) or a look yourself.'
+                  : state.importMode === 'film'
+                    ? 'Pick RAW photos. Each is developed automatically as film, on a suggested stock.'
+                    : 'Pick RAW photos. Each is developed automatically and gets a suggested film look.'}
+                {state.importMode !== 'plain' && ' JPEG, HEIC, PNG and TIFF work too, at lower quality.'}
+              </p>
+              <button type="button" className="primary" onClick={add}>Choose photos</button>
+              {desktop && <button type="button" className="text" onClick={desktop.addFolder}>Choose a folder</button>}
+              {driveConfigured() && <button type="button" className="text" onClick={() => void addFromDrive(store)}>Choose from Google Drive</button>}
+              <p>or drop them here.</p>
+            </>
+          ) : (
+            <>
+              <p>No photos match this filter.</p>
+              <button type="button" className="text" onClick={() => store.clearFilter()}>Clear filter</button>
+            </>
+          )}
+        </div>
+      ) : (
+        <div className={`grid ${wide ? 'even-grid' : 'auto-grid'}`} ref={gridRef} onScroll={(e) => (scroll.current = e.currentTarget.scrollTop)}>
+          {photos.map((p) => (
+            <PhotoCell
+              key={p.id}
+              photo={p}
+              captionUnder={wide}
+              next={state.opening === p.id}
+              waiting={state.export?.waiting?.has(p.id) ?? false}
+              selected={selection.has(p.id)}
+              disabled={exporting}
+              onClick={(e) => {
+                if (e.shiftKey) selectRange(p.id);
+                else if (selecting || e.metaKey || e.ctrlKey) toggle(p.id);
+                else store.openFromGrid(p.id);
+              }}
+              onLongPress={() => toggle(p.id)}
+            />
+          ))}
+        </div>
+      )}
+    </>
+  );
   // Cmd/Ctrl+C on one selected photo copies its edits, Cmd/Ctrl+V gives them to the selected photos.
   const copySource = selection.size === 1 ? [...selection][0] : null;
   const copyDialog = useEditClipboardKeys(
@@ -260,7 +597,8 @@ function GridView({ store, scroll, lastViewed }: {
           <>
             <AppSwitcher />
             <div className="title" />
-            <SourceMenu className="text" onDevice={add} onDrive={() => void addFromDrive(store)} disabled={exporting}>Add</SourceMenu>
+            <SourceMenu className="text" onDevice={add} onDrive={() => void addFromDrive(store)} disabled={exporting}>{desktop ? 'Add photos…' : 'Add'}</SourceMenu>
+            {desktop && <button type="button" className="text" disabled={exporting} onClick={desktop.addFolder}>Add folder…</button>}
             <button
               type="button"
               className="primary"
@@ -274,26 +612,14 @@ function GridView({ store, scroll, lastViewed }: {
           </>
         )}
       </header>
-      {!selecting && (
+      {!wide && !selecting && (
         // One line: the mode for photos added next (each can switch in its detail view) and the batch's RawBoy
         // preset. Export format and size are asked for when exporting, so the grid keeps the screen.
         <div className="import-mode">
           <div className="import-mode-row batch-bar">
             <span className="import-mode-label">Import as</span>
-            <ModeSwitch modes={IMPORT_MODES} mode={state.importMode} onChange={(m) => store.setImportMode(m)} disabled={exporting} title={importModeHint(state.importMode)} />
-            {state.preset ? (
-              <span
-                className="preset-chip"
-                title={replacesLook(state.preset)
-                  ? `${groupSummary(state.preset)}. Every photo, and those you add next, is developed with this preset (lens corrections included) instead of its look.`
-                  : `${groupSummary(state.preset)}. Every photo you add next gets only these settings from the preset, on top of its look.`}
-              >
-                <span className="batch-preset">Preset: {state.preset.name}</span>
-                <button type="button" className="icon" title="Remove preset" aria-label="Remove preset" disabled={exporting} onClick={() => store.removePreset()}>✕</button>
-              </span>
-            ) : (
-              <button type="button" className="text" disabled={exporting} onClick={() => setChoosingPreset('all')}>Apply RawBoy preset…</button>
-            )}
+            {modeSwitch}
+            {presetControl}
             {state.photos.length > 0 && (
               // The batch's order: by shoot date (photos without one by their file's date), or by file name.
               <button
@@ -311,205 +637,36 @@ function GridView({ store, scroll, lastViewed }: {
                 type="button"
                 className="text"
                 disabled={exporting}
-                title="Give every photo the denoise and sharpening measured on it (its noise and ISO), in place of what presets, RawBoy edits or the Denoise slider set. Looks, presets, lens corrections and other settings stay."
+                title={AUTO_DENOISE_ALL}
                 onClick={() => store.autoDenoiseAll()}
               >
                 Auto denoise all
               </button>
             )}
-            {state.lensPresets.length > 0 && (
-              // Lens presets saved in the RawBoy tab's Lens tab: by lens they correct every photo taken with their lens,
-              // whatever its look; a named one (manual lenses) is picked for the batch here or for a selection.
-              <LensPresetSelect
-                presets={state.lensPresets}
-                choice={state.lensChoice}
-                disabled={exporting}
-                title="Lens preset for every photo and those you add next: by lens, none, or a named one (manual lenses). Manage them in the RawBoy tab's presets."
-                onChange={(c) => store.chooseLensPreset(c)}
-              />
-            )}
-            {state.lensPresets.length > 0 && (
-              <button type="button" className="text" disabled={exporting} onClick={() => setManagingLensPresets(true)}>Manage…</button>
-            )}
+            {lensControl}
+            {desktop && state.photos.length > 0 && resetAndClear}
           </div>
         </div>
       )}
-      {!selecting && state.photos.length > 0 && (
-        <div className="auto-filters">
-          <span className="auto-filters-label">Filter</span>
-          <select
-            aria-label="Filter by camera"
-            title="Filter by camera"
-            className={state.filter.camera ? 'active' : ''}
-            value={state.filter.camera ?? ''}
-            disabled={exporting || (filterOptions.cameras.length === 0 && !state.filter.camera)}
-            onChange={(e) => store.setFilter({ camera: e.target.value || null })}
-          >
-            <option value="">All cameras</option>
-            {filterOptions.cameras.map((c) => (
-              <option key={c.value} value={c.value}>{c.label} ({c.count})</option>
-            ))}
-          </select>
-          <select
-            aria-label="Filter by lens"
-            title="Filter by lens"
-            className={state.filter.lens ? 'active' : ''}
-            value={state.filter.lens ?? ''}
-            disabled={exporting || (filterOptions.lenses.length === 0 && !state.filter.lens)}
-            onChange={(e) => store.setFilter({ lens: e.target.value || null })}
-          >
-            <option value="">All lenses</option>
-            {filterOptions.lenses.map((l) => (
-              <option key={l.value} value={l.value}>{l.label} ({l.count})</option>
-            ))}
-          </select>
-          <select
-            aria-label="Filter by minimum ISO"
-            title="Filter by minimum ISO"
-            className={state.filter.isoMin != null ? 'active' : ''}
-            value={state.filter.isoMin != null ? String(state.filter.isoMin) : ''}
-            disabled={exporting || (filterOptions.isos.length === 0 && state.filter.isoMin == null)}
-            onChange={(e) => store.setFilter({ isoMin: e.target.value ? Number(e.target.value) : null })}
-          >
-            <option value="">Min ISO</option>
-            {filterOptions.isos.map((i) => (
-              <option key={i.value} value={String(i.value)}>{i.label} ({i.count})</option>
-            ))}
-          </select>
-          <select
-            aria-label="Filter by maximum ISO"
-            title="Filter by maximum ISO"
-            className={state.filter.isoMax != null ? 'active' : ''}
-            value={state.filter.isoMax != null ? String(state.filter.isoMax) : ''}
-            disabled={exporting || (filterOptions.isos.length === 0 && state.filter.isoMax == null)}
-            onChange={(e) => store.setFilter({ isoMax: e.target.value ? Number(e.target.value) : null })}
-          >
-            <option value="">Max ISO</option>
-            {filterOptions.isos.map((i) => (
-              <option key={i.value} value={String(i.value)}>{i.label} ({i.count})</option>
-            ))}
-          </select>
-          <select
-            aria-label="Filter by minimum focal length"
-            title="Filter by minimum focal length"
-            className={state.filter.focalMin != null ? 'active' : ''}
-            value={state.filter.focalMin != null ? String(state.filter.focalMin) : ''}
-            disabled={exporting || (filterOptions.focalLengths.length === 0 && state.filter.focalMin == null)}
-            onChange={(e) => store.setFilter({ focalMin: e.target.value ? Number(e.target.value) : null })}
-          >
-            <option value="">Min mm</option>
-            {filterOptions.focalLengths.map((f) => (
-              <option key={f.value} value={String(f.value)}>{f.label} ({f.count})</option>
-            ))}
-          </select>
-          <select
-            aria-label="Filter by maximum focal length"
-            title="Filter by maximum focal length"
-            className={state.filter.focalMax != null ? 'active' : ''}
-            value={state.filter.focalMax != null ? String(state.filter.focalMax) : ''}
-            disabled={exporting || (filterOptions.focalLengths.length === 0 && state.filter.focalMax == null)}
-            onChange={(e) => store.setFilter({ focalMax: e.target.value ? Number(e.target.value) : null })}
-          >
-            <option value="">Max mm</option>
-            {filterOptions.focalLengths.map((f) => (
-              <option key={f.value} value={String(f.value)}>{f.label} ({f.count})</option>
-            ))}
-          </select>
-          <select
-            aria-label="Filter by date"
-            title="Filter by shoot date"
-            className={state.filter.date ? 'active' : ''}
-            value={state.filter.date ?? ''}
-            disabled={exporting || (filterOptions.dates.length === 0 && !state.filter.date)}
-            onChange={(e) => store.setFilter({ date: e.target.value || null })}
-          >
-            <option value="">All dates</option>
-            {filterOptions.dates.map((d) => (
-              <option key={d.value} value={d.value}>{d.label} ({d.count})</option>
-            ))}
-          </select>
-          <button
-            type="button"
-            className={`text filter-toggle${state.filter.unedited ? ' active' : ''}`}
-            aria-pressed={state.filter.unedited}
-            title="Show only photos As is: no look, preset, edits or adjustments"
-            disabled={exporting}
-            onClick={() => store.setFilter({ unedited: !state.filter.unedited })}
-          >
-            Unedited
-          </button>
-          {filtered && (
-            <>
-              <button
-                type="button"
-                className="text clear-filter"
-                title="Clear all filters"
-                disabled={exporting}
-                onClick={() => store.clearFilter()}
-              >
-                Clear filter
-              </button>
-              <span className="filter-count">{photos.length} of {state.photos.length}</span>
-            </>
-          )}
+      {!wide && !selecting && state.photos.length > 0 && filters}
+      {wide ? (
+        <div className="batch-page">
+          <aside className="batch-side">{sidebar}</aside>
+          <div className="batch-main">{main}</div>
         </div>
-      )}
-      {state.export && <BatchProgress batch={state.export} onStop={() => store.stopExport()} />}
-      {photos.length === 0 ? (
-        <div className="center empty">
-          {state.photos.length === 0 ? (
-            <>
-              <p>
-                {state.importMode === 'plain'
-                  ? 'Pick photos, e.g. TIFFs finished elsewhere. Each is added as it is, with no automatic edits: apply a preset (just grain, say) or a look yourself.'
-                  : state.importMode === 'film'
-                    ? 'Pick RAW photos. Each is developed automatically as film, on a suggested stock.'
-                    : 'Pick RAW photos. Each is developed automatically and gets a suggested film look.'}
-                {state.importMode !== 'plain' && ' JPEG, HEIC, PNG and TIFF work too, at lower quality.'}
-              </p>
-              <button type="button" className="primary" onClick={add}>Choose photos</button>
-              {driveConfigured() && <button type="button" className="text" onClick={() => void addFromDrive(store)}>Choose from Google Drive</button>}
-              <p>or drop them here.</p>
-            </>
-          ) : (
-            <>
-              <p>No photos match this filter.</p>
-              <button type="button" className="text" onClick={() => store.clearFilter()}>Clear filter</button>
-            </>
-          )}
-        </div>
-      ) : (
-        <div className="grid auto-grid" ref={gridRef} onScroll={(e) => (scroll.current = e.currentTarget.scrollTop)}>
-          {photos.map((p) => (
-            <PhotoCell
-              key={p.id}
-              photo={p}
-              next={state.opening === p.id}
-              waiting={state.export?.waiting?.has(p.id) ?? false}
-              selected={selection.has(p.id)}
-              disabled={exporting}
-              onClick={(e) => {
-                if (e.shiftKey) selectRange(p.id);
-                else if (selecting || e.metaKey || e.ctrlKey) toggle(p.id);
-                else store.openFromGrid(p.id);
-              }}
-              onLongPress={() => toggle(p.id)}
-            />
-          ))}
-        </div>
-      )}
+      ) : main}
       {exportSheet && (
         <ExportSheet
           store={store}
           count={exportSheet === 'all' ? exportable : state.photos.filter((p) => p.analysis && exportSheet.has(p.id)).length}
           sample={(exportSheet === 'all' ? photos : state.photos.filter((p) => exportSheet.has(p.id))).find((p) => p.analysis)}
           onDismiss={() => setExportSheet(null)}
-          onExport={async (destination, subfolder) => {
+          onExport={async (destination, subfolder, place) => {
             const ids = exportSheet === 'all'
               ? (filtered ? new Set(photos.map((p) => p.id)) : undefined)
               : exportSheet;
             setExportSheet(null);
-            const folder = await outputFolder(store, destination, subfolder);
+            const folder = await outputFolder(store, destination, subfolder, place);
             if (folder === undefined) return;
             if (ids) setSelection(new Set()); // the grid's badges then show each photo's export
             void store.exportAll(folder, ids);
@@ -526,18 +683,22 @@ function GridView({ store, scroll, lastViewed }: {
           onPick={(p) => {
             const ids = choosingPreset;
             setChoosingPreset(null);
-            if (ids === 'all') store.applyPresetToAll(p);
-            else {
-              store.applyPresetTo(p, ids);
-              setSelection(new Set());
-            }
+            replacing(losingEditsTo(p, ids === 'all' ? state.photos : state.photos.filter((q) => ids.has(q.id))), p.name, () => {
+              if (ids === 'all') store.applyPresetToAll(p);
+              else {
+                store.applyPresetTo(p, ids);
+                setSelection(new Set());
+              }
+            });
           }}
           onDismiss={() => setChoosingPreset(null)}
         />
       )}
       {confirmRemove && (
-        <RemoveSelectionDialog
-          count={confirmRemove.size}
+        <ConfirmDialog
+          title={confirmRemove.size === 1 ? 'Remove the selected photo from the batch?' : `Remove ${confirmRemove.size} selected photos from the batch?`}
+          note={leavesTheBatch(confirmRemove.size)}
+          action={confirmRemove.size === 1 ? 'Remove 1 photo' : `Remove ${confirmRemove.size} photos`}
           onConfirm={() => {
             const ids = confirmRemove;
             setConfirmRemove(null);
@@ -548,6 +709,30 @@ function GridView({ store, scroll, lastViewed }: {
           onDismiss={() => setConfirmRemove(null)}
         />
       )}
+      {clearing && (
+        <ConfirmDialog
+          title={state.photos.length === 1 ? 'Remove the photo from the batch?' : `Remove all ${state.photos.length} photos from the batch?`}
+          note={leavesTheBatch(state.photos.length)}
+          action={state.photos.length === 1 ? 'Remove 1 photo' : `Remove ${state.photos.length} photos`}
+          onConfirm={() => {
+            setClearing(false);
+            store.clearFilter();
+            store.remove(new Set(state.photos.map((p) => p.id)));
+          }}
+          onDismiss={() => setClearing(false)}
+        />
+      )}
+      {resetting && (
+        <ResetAllDialog
+          count={state.photos.length}
+          onConfirm={(target) => {
+            setResetting(false);
+            store.resetAll(target);
+          }}
+          onDismiss={() => setResetting(false)}
+        />
+      )}
+      {replacingDialog}
     </div>
   );
 }
@@ -657,27 +842,62 @@ function LensPresetsDialog({ store, presets, onDismiss }: { store: AutoStore; pr
   );
 }
 
-/** Confirmation before removing selected photos from the batch (Delete/Backspace or the selection bar's Remove button). */
-function RemoveSelectionDialog({ count, onConfirm, onDismiss }: {
-  count: number;
+const leavesTheBatch = (count: number) =>
+  (count === 1 ? 'It only leaves the batch: the file stays where it is.' : 'They only leave the batch: the files stay where they are.');
+
+/** Asks before [action], which is also what its button says. */
+function ConfirmDialog({ title, note, action, onConfirm, onDismiss }: {
+  title: string;
+  note: string;
+  action: string;
   onConfirm: () => void;
   onDismiss: () => void;
 }) {
   useEscToDismiss(onDismiss);
-  const title = count === 1 ? 'Remove the selected photo from the batch?' : `Remove ${count} selected photos from the batch?`;
   return (
     <div className="dialog-backdrop" onClick={onDismiss}>
       <div className="dialog" onClick={(e) => e.stopPropagation()} role="dialog" aria-label={title}>
         <h2>{title}</h2>
+        <div className="note">{note}</div>
+        <div className="dialog-actions">
+          <button type="button" className="text" autoFocus onClick={onDismiss}>Cancel</button>
+          <button type="button" className="primary" onClick={onConfirm}>{action}</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const RESET_KINDS: readonly [ResetTarget['kind'], string][] = [['look', 'Look'], ['film', 'Film stock'], ['asIs', 'As is']];
+
+/** The Windows app's "Reset all photos": what every photo goes back to, and the confirmation. */
+function ResetAllDialog({ count, onConfirm, onDismiss }: { count: number; onConfirm: (target: ResetTarget) => void; onDismiss: () => void }) {
+  const [kind, setKind] = useState<ResetTarget['kind']>('look');
+  const [look, setLook] = useState(RESET_LOOK);
+  const [film, setFilm] = useState(RESET_FILM);
+  useEscToDismiss(onDismiss);
+  const pick = (name: string, value: Look, all: readonly Look[], set: (l: Look) => void) => (
+    <select aria-label={name} value={value.id} onChange={(e) => set(all.find((l) => l.id === e.target.value)!)}>
+      {all.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
+    </select>
+  );
+  const title = count === 1 ? 'Reset the photo?' : `Reset all ${count} photos?`;
+  return (
+    <div className="dialog-backdrop" onClick={onDismiss}>
+      <div className="dialog" onClick={(e) => e.stopPropagation()} role="dialog" aria-label={title}>
+        <h2>{title}</h2>
+        <ModeSwitch modes={RESET_KINDS} mode={kind} onChange={setKind} />
+        {kind === 'look' && pick('Look', look, ALL_LOOKS, setLook)}
+        {kind === 'film' && pick('Film stock', film, ALL_FILM_LOOKS, setFilm)}
+        {kind === 'asIs' && <div>No look: just the automatic exposure and tone.</div>}
         <div className="note">
-          {count === 1
-            ? 'It only leaves the batch: the file stays where it is.'
-            : 'They only leave the batch: the files stay where they are.'}
+          This clears each photo’s Strength, adjustments, rotation and crop, its film leak, and any RawBoy preset or edits. The photos stay in the batch, and
+          their saved settings are updated. Undo in a photo’s view brings its edits back.
         </div>
         <div className="dialog-actions">
           <button type="button" className="text" autoFocus onClick={onDismiss}>Cancel</button>
-          <button type="button" className="primary" onClick={onConfirm}>
-            {count === 1 ? 'Remove 1 photo' : `Remove ${count} photos`}
+          <button type="button" className="primary" onClick={() => onConfirm(kind === 'asIs' ? { kind } : { kind, look: kind === 'film' ? film : look })}>
+            {count === 1 ? 'Reset 1 photo' : `Reset ${count} photos`}
           </button>
         </div>
       </div>
@@ -728,8 +948,10 @@ function isTextEntry(target: EventTarget | null): boolean {
   return target instanceof HTMLInputElement && !['button', 'checkbox', 'radio', 'range', 'submit', 'reset', 'file', 'color'].includes(target.type);
 }
 
-function PhotoCell({ photo, next, waiting, selected, disabled, onClick, onLongPress }: {
+function PhotoCell({ photo, captionUnder, next, waiting, selected, disabled, onClick, onLongPress }: {
   photo: AutoPhoto;
+  /** The name and look under the photo instead of over its foot. */
+  captionUnder: boolean;
   /** Clicked while waiting: analysed next, then opened. */
   next: boolean;
   /** Still to be saved by the running "Export all": shown desaturated. */
@@ -744,6 +966,15 @@ function PhotoCell({ photo, next, waiting, selected, disabled, onClick, onLongPr
   // The thumbnail's own width / height: rows are justified, each photo at its aspect (3:2 until it has loaded).
   const [aspect, setAspect] = useState(1.5);
   const iso = isoLabel(photo);
+  const caption = (
+    <div className="cell-caption">
+      <div className="cell-name-row">
+        <div className="cell-name">{photo.name}</div>
+        {iso && <span className="cell-iso">{iso}</span>}
+      </div>
+      {photo.analysis && <div className="cell-look">{lookName(photo)}</div>}
+    </div>
+  );
   return (
     <button
       type="button"
@@ -782,14 +1013,9 @@ function PhotoCell({ photo, next, waiting, selected, disabled, onClick, onLongPr
         {photo.status === 'failed' && <span className="badge error">{photo.error ?? 'Failed'}</span>}
         {photo.status === 'exported' && <span className="badge corner">Saved</span>}
         {selected && <span className="check">✓</span>}
-        <div className="cell-caption">
-          <div className="cell-name-row">
-            <div className="cell-name">{photo.name}</div>
-            {iso && <span className="cell-iso">{iso}</span>}
-          </div>
-          {photo.analysis && <div className="cell-look">{lookName(photo)}</div>}
-        </div>
+        {!captionUnder && caption}
       </div>
+      {captionUnder && caption}
     </button>
   );
 }
@@ -800,11 +1026,51 @@ function isoLabel(photo: AutoPhoto): string | null {
   return iso > 0 ? `ISO ${Math.round(iso)}` : null;
 }
 
+/** A button of the Windows app's one-row bar: an icon with its name, or the icon alone where the names don't fit. */
+function BarTool({ label, title, icon, active, disabled, onClick }: {
+  label: string;
+  title: string;
+  icon: React.ReactNode;
+  active?: boolean;
+  disabled?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button type="button" className={`icon${active ? ' active' : ''}`} title={title} aria-label={label} disabled={disabled} onClick={onClick}>
+      {icon}
+      <span className="tool-label">{label}</span>
+    </button>
+  );
+}
+
+const barIcon = (d: string) => (
+  <svg width={20} height={20} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" style={{ display: 'block' }} aria-hidden="true">
+    <path d={d} />
+  </svg>
+);
+const GridIcon = () => barIcon('M4 4h6.5v6.5H4zM13.5 4H20v6.5h-6.5zM4 13.5h6.5V20H4zM13.5 13.5H20V20h-6.5z');
+const ChevronIcon = ({ right }: { right?: boolean }) => barIcon(right ? 'M9 5l7 7-7 7' : 'M15 5l-7 7 7 7');
+/** Pro's sliders. */
+const EditIcon = () => barIcon('M3 7h9M18 7h3M15 4.5v5M3 17h3M12 17h9M9 14.5v5');
+/** One photo's settings on all the others. */
+const ToAllIcon = () => barIcon('M3 6h7v7H3zM14 4h7v5h-7zM14 15h7v5h-7zM6.5 16v2.5H11');
+
 /** Crop & rotate starts on the photo's own shape; the last one chosen is kept until the page is closed. */
 const DEFAULT_CROP_ASPECT: CropAspect = 'original';
 let sessionCropAspect: CropAspect = DEFAULT_CROP_ASPECT;
 
-function DetailView({ store, id, onEditInRawBoy }: { store: AutoStore; id: string; onEditInRawBoy: (id: string) => void }) {
+const DETAIL_SECTIONS = ['look', 'light', 'colour', 'detail', 'retouch'] as const;
+
+function DetailView({ store, id, onEditInRawBoy, desktop }: {
+  store: AutoStore;
+  id: string;
+  onEditInRawBoy: (id: string) => void;
+  desktop: AutoDesktop | null;
+}) {
+  // The Mac app's layout: one bar, and a panel of sections in place of the tabs.
+  const wide = useMediaQuery(WIDE_WINDOW) && desktop != null;
+  const [closed, toggleSection] = useKeptClosed('rawboy.auto.closedSections', DETAIL_SECTIONS);
+  const [replacing, replacingDialog] = useReplacing(desktop != null);
   const state = useSyncExternalStore(store.subscribe, () => store.state);
   const session = useSyncExternalStore(store.session.subscribe, () => store.session.state);
   const [showAuto, setShowAuto] = useState(false);
@@ -908,6 +1174,14 @@ function DetailView({ store, id, onEditInRawBoy }: { store: AutoStore; id: strin
     const next = pages[index + delta];
     if (next) store.openDetail(next.id);
   };
+  useBrightnessKeys(store, desktop != null && !cropMode, () => [id]);
+  const copyPrevious = () => {
+    const previous = store.previousPhoto(id);
+    if (photo && previous) replacing(withEdits([photo]), lookName(previous), () => store.copyPrevious(id));
+  };
+  const applyToAll = () => {
+    if (photo) replacing(withEdits(state.photos.filter((p) => p.id !== id)), lookName(photo), () => store.applyLookToAll(id));
+  };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!isTabShown('auto')) return;
@@ -952,7 +1226,7 @@ function DetailView({ store, id, onEditInRawBoy }: { store: AutoStore; id: strin
       // Shift+C: Copy previous. By key position (code), so it works on any layout (e.g. Ukrainian).
       if (e.code === 'KeyC' && e.shiftKey) {
         e.preventDefault();
-        store.copyPrevious(id);
+        copyPrevious();
         return;
       }
       if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
@@ -976,13 +1250,66 @@ function DetailView({ store, id, onEditInRawBoy }: { store: AutoStore; id: strin
     <ParamSlider label={label} value={photo.adjust[key]} min={-range} max={range} defaultValue={0} format={formatSigned} onChange={(v) => store.setAdjust(id, { [key]: v })} />
   );
 
+  const strength = !(photo.preset && replacesLook(photo.preset)) && !photo.edits
+    && <ParamSlider label="Strength" value={photo.strength} min={0} max={100} defaultValue={DEFAULT_STRENGTH} format={formatPlain} onChange={(v) => store.setStrength(id, v)} />;
+  const lightSliders = (
+    <>
+      {adjustSlider('Brightness', 'brightness', 100)}
+      {adjustSlider('Contrast', 'contrast', 50)}
+      {adjustSlider('Luma contrast', 'lumaContrast', 50)}
+    </>
+  );
+  const colourSliders = (
+    <>
+      <div className="chips">
+        <button type="button" className={pickingWhite ? 'active' : ''} onClick={() => setPickingWhite(!pickingWhite)}>
+          {pickingWhite ? 'Click something neutral grey' : 'Pick white balance'}
+        </button>
+      </div>
+      {adjustSlider('Warmth', 'warmth', 100)}
+      {adjustSlider('Tint', 'tint', 50)}
+      {adjustSlider('Saturation', 'saturation', 100)}
+    </>
+  );
+  const denoiseSliders = (
+    <>
+      {adjustSlider('Grain', 'grain', 50)}
+      {adjustSlider('Denoise', 'denoise', 100)}
+      {(aiDenoiseOffered || photo.adjust.aiDenoise > 0) && (
+        <ParamSlider label="AI denoise (experimental)" value={photo.adjust.aiDenoise} min={0} max={100} defaultValue={0} format={formatPlain} onChange={(v) => store.setAdjust(id, { aiDenoise: v })} />
+      )}
+      {photo.adjust.aiDenoise > 0 && aiDenoise.status.kind === 'running' && (
+        <div className="note">
+          {aiDenoise.status.provider === 'loading'
+            ? 'Loading AI denoise model…'
+            : `AI denoise (${aiDenoise.status.provider}): ${aiDenoise.status.done}/${aiDenoise.status.total} tiles…`}
+        </div>
+      )}
+      {photo.adjust.aiDenoise > 0 && aiDenoise.fitViewOnly && <div className="note">AI denoise shows at 100% and in exports.</div>}
+    </>
+  );
+  const retouchSlider = (
+    <>
+      <ParamSlider label="Retouch" value={photo.adjust.retouch} min={0} max={100} defaultValue={0} format={formatPlain} onChange={(v) => store.setAdjust(id, { retouch: v })} />
+      {photo.adjust.retouch > 0 && session.retouchWorking && <div className="note">Retouching…</div>}
+    </>
+  );
+  const leakButton = (
+    <LeakRollButton
+      active={hasFilmLeak(photo)}
+      disabled={state.export != null}
+      onRoll={() => store.rollFilmLeak(id, Math.random(), shortSideSprockets)}
+      onClear={() => store.clearFilmLeak(id)}
+    />
+  );
+
   const lookControls = (
     <>
       {photo.edits ? (
         <div className="photo-preset">
           <div className="title">
             <div className="name">{EDITS_NAME}</div>
-            <div className="info">From the RawBoy tab · the sliders below adjust on top</div>
+            <div className="info">From {desktop ? 'Pro' : 'the RawBoy tab'} · the sliders below adjust on top</div>
           </div>
           <button type="button" className="text" disabled={state.export != null} onClick={() => setChoosingPreset(true)}>Apply preset…</button>
           <button type="button" className="text" disabled={state.export != null} onClick={() => store.removeEdits(photo.id)}>
@@ -1036,6 +1363,41 @@ function DetailView({ store, id, onEditInRawBoy }: { store: AutoStore; id: strin
       </label>
     </>
   );
+  const exporting = state.export != null;
+  const exportButton = (
+    <button
+      type="button"
+      className="primary"
+      data-command="export"
+      disabled={!loaded || state.export != null}
+      onClick={() => setExportOpen(true)}
+    >
+      Export
+    </button>
+  );
+  const hint = <div className="note">Double-click the photo for 100%. Press and hold it to see it without the {develop}. Space / Backspace (or ← / →) move through the batch.</div>;
+  const cleared = (keys: (keyof Adjustments)[]) => Object.fromEntries(keys.map((k) => [k, NO_ADJUSTMENTS[k]]));
+  const section = (name: (typeof DETAIL_SECTIONS)[number], title: string, keys: (keyof Adjustments)[], content: React.ReactNode) => (
+    <InspectorSection
+      title={title}
+      open={!closed.has(name)}
+      onToggle={() => toggleSection(name)}
+      edited={keys.some((k) => photo.adjust[k] !== NO_ADJUSTMENTS[k])}
+      onReset={() => store.setAdjust(id, cleared(keys), true)}
+    >
+      {content}
+    </InspectorSection>
+  );
+  const sections = (
+    <div className="controls-body inspector" ref={scroll.ref} onScroll={scroll.onScroll}>
+      {section('look', photo.edits ? 'Edits' : photo.preset ? 'Preset' : photo.mode === 'film' ? 'Film' : 'Look', [], <>{strength}{lookControls}{leakButton}</>)}
+      {section('light', 'Light', ['brightness', 'contrast', 'lumaContrast'], lightSliders)}
+      {section('colour', 'Colour', ['warmth', 'tint', 'saturation'], colourSliders)}
+      {section('detail', 'Detail', ['grain', 'denoise', 'aiDenoise'], denoiseSliders)}
+      {section('retouch', 'Retouch', ['retouch'], retouchSlider)}
+      {hint}
+    </div>
+  );
   const tabs = (
     <nav className="tabs small">
       {(['Look', 'Adjust'] as const).map((t) => (
@@ -1043,25 +1405,20 @@ function DetailView({ store, id, onEditInRawBoy }: { store: AutoStore; id: strin
           {t}
         </button>
       ))}
-      <LeakRollButton
-        active={hasFilmLeak(photo)}
-        disabled={state.export != null}
-        onRoll={() => store.rollFilmLeak(id, Math.random(), shortSideSprockets)}
-        onClear={() => store.clearFilmLeak(id)}
-      />
+      {leakButton}
       {/* By the controls it changes; the top bar is full on phones. */}
       <button
         type="button"
         className="text copy-previous"
         disabled={state.export != null || index < 1}
         title={index > 0 ? `Copy the look and settings of ${pages[index - 1].name} (Shift+C)` : 'Copy the look and settings of the photo before this one (Shift+C)'}
-        onClick={() => store.copyPrevious(id)}
+        onClick={copyPrevious}
       >
         Copy previous
       </button>
       {/* The top bar has no room for it on short phones (phones upright have it in the ⋯ menu). */}
       {!phone && (
-        <button type="button" className="text short-only" disabled={state.export != null || state.photos.length < 2} onClick={() => store.applyLookToAll(id)}>
+        <button type="button" className="text short-only" disabled={state.export != null || state.photos.length < 2} onClick={applyToAll}>
           Apply to all
         </button>
       )}
@@ -1071,72 +1428,93 @@ function DetailView({ store, id, onEditInRawBoy }: { store: AutoStore; id: strin
   return (
     <div className="editor">
       {copyDialog}
-      <header className="toolbar">
-        <AppSwitcher />
-        <button type="button" className="icon" title="Back" onClick={() => store.closeDetail()}>←</button>
-        <div className="title">
-          <div className="name">{photo.name}</div>
-          {pages.length > 1 && index >= 0 && <div className="info">{index + 1} / {pages.length}</div>}
-        </div>
-        <button type="button" className="icon" title="Undo (Ctrl/⌘ Z)" aria-label="Undo" disabled={state.export != null || !store.canUndo(id)} onClick={() => store.undo(id)}>
-          <UndoIcon />
-        </button>
-        <button type="button" className="icon" title="Redo (Shift Ctrl/⌘ Z)" aria-label="Redo" disabled={state.export != null || !store.canRedo(id)} onClick={() => store.redo(id)}>
-          <UndoIcon redo />
-        </button>
-        {phone ? (
-          <MoreMenu
-            disabled={state.export != null}
-            items={[
-              { label: 'Crop & rotate', disabled: !loaded, onClick: startCrop },
-              { label: 'Apply RawBoy preset…', onClick: () => setChoosingPreset(true) },
-              { label: 'Apply to all', disabled: state.photos.length < 2, onClick: () => store.applyLookToAll(id) },
-              { label: 'Edit in RawBoy', onClick: () => onEditInRawBoy(id) },
-              { label: 'Remove from batch', onClick: () => store.removeOpened(id) },
-            ]}
-          />
-        ) : (
-          <>
-            <button type="button" className={`icon${cropMode ? ' active' : ''}`} title="Crop & rotate (C)" aria-label="Crop" disabled={!loaded || state.export != null} onClick={() => (cropMode ? setCropMode(false) : startCrop())}>
-              <CropRotateIcon />
-            </button>
-            <button
-              type="button"
-              className="icon"
-              title="Apply RawBoy preset to this photo"
-              aria-label="Preset"
+      {wide ? (
+        <header className="toolbar desktop-bar">
+          <AppSwitcher />
+          <BarTool label="Grid" title="Back to the grid (Esc)" icon={<GridIcon />} onClick={() => store.closeDetail()} />
+          <div className="title">
+            <div className="name" title={photo.name}>{photo.name}</div>
+            {index >= 0 && <div className="info">Photo {index + 1} of {pages.length}</div>}
+          </div>
+          <div className="bar-group">
+            <BarTool label="Previous" title="Previous photo (← or Backspace)" icon={<ChevronIcon />} disabled={exporting || cropMode || index < 1} onClick={() => go(-1)} />
+            <BarTool label="Next" title="Next photo (→ or Space)" icon={<ChevronIcon right />} disabled={exporting || cropMode || index >= pages.length - 1} onClick={() => go(1)} />
+          </div>
+          <div className="bar-group">
+            <BarTool label="Crop" title="Crop & rotate (C)" icon={<CropRotateIcon />} active={cropMode} disabled={!loaded || exporting} onClick={() => (cropMode ? setCropMode(false) : startCrop())} />
+            <BarTool label="Preset" title="Apply a RawBoy preset to this photo" icon={<PresetsIcon />} disabled={exporting} onClick={() => setChoosingPreset(true)} />
+          </div>
+          <div className="bar-group">
+            <BarTool label="Edit in Pro" title="Open this photo in Pro with these settings" icon={<EditIcon />} disabled={exporting} onClick={() => onEditInRawBoy(id)} />
+            <BarTool label="Copy" title={index > 0 ? `Copy the look and settings of ${pages[index - 1].name} (Shift+C)` : 'Copy the look and settings of the photo before this one (Shift+C)'} icon={<CopyIcon />} disabled={exporting || index < 1} onClick={copyPrevious} />
+            <BarTool label="Apply to all" title="Give every photo of the batch this look and settings" icon={<ToAllIcon />} disabled={exporting || state.photos.length < 2} onClick={applyToAll} />
+            <BarTool label="Remove" title="Remove from the batch (Delete); the file stays" icon={<DeleteIcon />} disabled={exporting} onClick={() => store.removeOpened(id)} />
+            <BarTool label="Undo" title="Undo (Ctrl+Z)" icon={<UndoIcon />} disabled={exporting || !store.canUndo(id)} onClick={() => store.undo(id)} />
+            <BarTool label="Redo" title="Redo (Ctrl+Shift+Z)" icon={<UndoIcon redo />} disabled={exporting || !store.canRedo(id)} onClick={() => store.redo(id)} />
+          </div>
+          {exportButton}
+          <HelpButton />
+        </header>
+      ) : (
+        <header className="toolbar">
+          <AppSwitcher />
+          <button type="button" className="icon" title="Back" onClick={() => store.closeDetail()}>←</button>
+          <div className="title">
+            <div className="name">{photo.name}</div>
+            {pages.length > 1 && index >= 0 && <div className="info">{index + 1} / {pages.length}</div>}
+          </div>
+          <button type="button" className="icon" title="Undo (Ctrl/⌘ Z)" aria-label="Undo" disabled={state.export != null || !store.canUndo(id)} onClick={() => store.undo(id)}>
+            <UndoIcon />
+          </button>
+          <button type="button" className="icon" title="Redo (Shift Ctrl/⌘ Z)" aria-label="Redo" disabled={state.export != null || !store.canRedo(id)} onClick={() => store.redo(id)}>
+            <UndoIcon redo />
+          </button>
+          {phone ? (
+            <MoreMenu
               disabled={state.export != null}
-              onClick={() => setChoosingPreset(true)}
-            >
-              <PresetsIcon />
-            </button>
-            <button type="button" className="icon" title="Remove from the batch (Delete); the file stays" aria-label="Remove from batch" disabled={state.export != null} onClick={() => store.removeOpened(id)}>
-              <DeleteIcon />
-            </button>
-            <button type="button" className="text short-hide" disabled={state.export != null || state.photos.length < 2} onClick={() => store.applyLookToAll(id)}>Apply to all</button>
-            <button type="button" className="text" disabled={state.export != null} title="Open in the RawBoy tab with these settings" onClick={() => onEditInRawBoy(id)}>Edit<span className="wide-only"> in RawBoy</span></button>
-          </>
-        )}
-        <button
-          type="button"
-          className="primary"
-          data-command="export"
-          disabled={!loaded || state.export != null}
-          onClick={() => setExportOpen(true)}
-        >
-          Export
-        </button>
-        <HelpButton wideOnly />
-      </header>
+              items={[
+                { label: 'Crop & rotate', disabled: !loaded, onClick: startCrop },
+                { label: 'Apply RawBoy preset…', onClick: () => setChoosingPreset(true) },
+                { label: 'Apply to all', disabled: state.photos.length < 2, onClick: applyToAll },
+                { label: 'Edit in RawBoy', onClick: () => onEditInRawBoy(id) },
+                { label: 'Remove from batch', onClick: () => store.removeOpened(id) },
+              ]}
+            />
+          ) : (
+            <>
+              <button type="button" className={`icon${cropMode ? ' active' : ''}`} title="Crop & rotate (C)" aria-label="Crop" disabled={!loaded || state.export != null} onClick={() => (cropMode ? setCropMode(false) : startCrop())}>
+                <CropRotateIcon />
+              </button>
+              <button
+                type="button"
+                className="icon"
+                title="Apply RawBoy preset to this photo"
+                aria-label="Preset"
+                disabled={state.export != null}
+                onClick={() => setChoosingPreset(true)}
+              >
+                <PresetsIcon />
+              </button>
+              <button type="button" className="icon" title="Remove from the batch (Delete); the file stays" aria-label="Remove from batch" disabled={state.export != null} onClick={() => store.removeOpened(id)}>
+                <DeleteIcon />
+              </button>
+              <button type="button" className="text short-hide" disabled={state.export != null || state.photos.length < 2} onClick={applyToAll}>Apply to all</button>
+              <button type="button" className="text" disabled={state.export != null} title="Open in the RawBoy tab with these settings" onClick={() => onEditInRawBoy(id)}>Edit<span className="wide-only"> in RawBoy</span></button>
+            </>
+          )}
+          {exportButton}
+          <HelpButton wideOnly />
+        </header>
+      )}
       {exportOpen && (
         <ExportSheet
           store={store}
           count={1}
           sample={state.photos.find((p) => p.id === state.selected)}
           onDismiss={() => setExportOpen(false)}
-          onExport={async (destination, subfolder) => {
+          onExport={async (destination, subfolder, place) => {
             setExportOpen(false);
-            const folder = await outputFolder(store, destination, subfolder);
+            const folder = await outputFolder(store, destination, subfolder, place);
             if (folder !== undefined) void store.exportSelected(folder);
           }}
         />
@@ -1147,11 +1525,12 @@ function DetailView({ store, id, onEditInRawBoy }: { store: AutoStore; id: strin
           count={1}
           onPick={(p) => {
             setChoosingPreset(false);
-            store.applyPresetTo(p, new Set([id]));
+            replacing(losingEditsTo(p, [photo]), p.name, () => store.applyPresetTo(p, new Set([id])));
           }}
           onDismiss={() => setChoosingPreset(false)}
         />
       )}
+      {replacingDialog}
       <div className={`workspace auto${pickingWhite ? ' picking-white' : ''}`}>
         <div
           className="preview-wrap"
@@ -1248,7 +1627,7 @@ function DetailView({ store, id, onEditInRawBoy }: { store: AutoStore; id: strin
               }}
               onDone={() => setCropMode(false)}
             />
-          ) : (
+          ) : wide ? sections : (
           <>
           {short ? tabs : lookControls}
           <div className="controls-body" ref={scroll.ref} onScroll={scroll.onScroll}>
@@ -1256,41 +1635,19 @@ function DetailView({ store, id, onEditInRawBoy }: { store: AutoStore; id: strin
             {short && tab === 'Look' && <div className="look-controls">{lookControls}</div>}
             {tab === 'Look' ? (
               <>
-                {!(photo.preset && replacesLook(photo.preset)) && !photo.edits && <ParamSlider label="Strength" value={photo.strength} min={0} max={100} defaultValue={DEFAULT_STRENGTH} format={formatPlain} onChange={(v) => store.setStrength(id, v)} />}
+                {strength}
                 {adjustSlider('Brightness', 'brightness', 100)}
                 {adjustSlider('Warmth', 'warmth', 100)}
               </>
             ) : (
               <>
-                {adjustSlider('Brightness', 'brightness', 100)}
-                {adjustSlider('Contrast', 'contrast', 50)}
-                {adjustSlider('Luma contrast', 'lumaContrast', 50)}
-                <div className="chips">
-                  <button type="button" className={pickingWhite ? 'active' : ''} onClick={() => setPickingWhite(!pickingWhite)}>
-                    {pickingWhite ? 'Click something neutral grey' : 'Pick white balance'}
-                  </button>
-                </div>
-                {adjustSlider('Warmth', 'warmth', 100)}
-                {adjustSlider('Tint', 'tint', 50)}
-                {adjustSlider('Saturation', 'saturation', 100)}
-                {adjustSlider('Grain', 'grain', 50)}
-                {adjustSlider('Denoise', 'denoise', 100)}
-                {(aiDenoiseOffered || photo.adjust.aiDenoise > 0) && (
-                  <ParamSlider label="AI denoise (experimental)" value={photo.adjust.aiDenoise} min={0} max={100} defaultValue={0} format={formatPlain} onChange={(v) => store.setAdjust(id, { aiDenoise: v })} />
-                )}
-                {photo.adjust.aiDenoise > 0 && aiDenoise.status.kind === 'running' && (
-                  <div className="note">
-                    {aiDenoise.status.provider === 'loading'
-                      ? 'Loading AI denoise model…'
-                      : `AI denoise (${aiDenoise.status.provider}): ${aiDenoise.status.done}/${aiDenoise.status.total} tiles…`}
-                  </div>
-                )}
-                {photo.adjust.aiDenoise > 0 && aiDenoise.fitViewOnly && <div className="note">AI denoise shows at 100% and in exports.</div>}
-                <ParamSlider label="Retouch" value={photo.adjust.retouch} min={0} max={100} defaultValue={0} format={formatPlain} onChange={(v) => store.setAdjust(id, { retouch: v })} />
-                {photo.adjust.retouch > 0 && session.retouchWorking && <div className="note">Retouching…</div>}
+                {lightSliders}
+                {colourSliders}
+                {denoiseSliders}
+                {retouchSlider}
               </>
             )}
-            <div className="note">Double-click the photo for 100%. Press and hold it to see it without the {develop}. Space / Backspace (or ← / →) move through the batch.</div>
+            {hint}
           </div>
           </>
           )}
@@ -1438,10 +1795,11 @@ function ExportSheet({ store, count, sample, onDismiss, onExport }: {
   sample: AutoPhoto | undefined;
   onDismiss: () => void;
   /** Called from the Export click (Google Drive opens its folder picker from it). */
-  onExport: (destination: ExportDestination, subfolder: string) => void;
+  onExport: (destination: ExportDestination, subfolder: string, place: ExportPlace | null) => void;
 }) {
+  const [place, placeRow] = useExportPlace((sample && platform().folderOf?.(sample.file)) ?? null, count);
   const [destination, destinationRow] = useExportDestination(false);
-  const [subfolder, subfolderRow] = useExportSubfolder('rawboy.auto.exportSubfolder', canUseSubfolder(destination), false);
+  const [subfolder, subfolderRow] = useExportSubfolder('rawboy.auto.exportSubfolder', canUseSubfolder(destination), false, place ? (place.folder ? 'that folder' : 'the photo’s own folder') : undefined);
   const where = destination === 'drive'
     ? 'You pick the Google Drive folder next.'
     : canPickOutputFolder()
@@ -1458,12 +1816,12 @@ function ExportSheet({ store, count, sample, onDismiss, onExport }: {
         <h2>{count > 1 ? `Export ${count} photos` : 'Export'}</h2>
         <ExportOptions store={store} disabled={false} />
         <FileNameRow store={store} sample={sample} count={count} />
-        {destinationRow}
+        {placeRow ?? destinationRow}
         {subfolderRow}
-        <small className="muted">{where}</small>
+        {!place && <small className="muted">{where}</small>}
         <div className="dialog-actions">
           <button type="button" className="text" onClick={onDismiss}>Cancel</button>
-          <button type="button" className="primary" onClick={() => onExport(destination, canUseSubfolder(destination) ? cleanSubfolder(subfolder) : '')}>Export</button>
+          <button type="button" className="primary" onClick={() => onExport(destination, canUseSubfolder(destination) ? cleanSubfolder(subfolder) : '', place)}>Export</button>
         </div>
       </div>
     </div>

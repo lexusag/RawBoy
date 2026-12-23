@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { rawWorker } from './engine/raw/RawWorker';
 import { LutRepository } from './engine/lut/LutRepository';
-import { AutoApp } from './ui/auto/AutoApp';
+import { AutoApp, type AutoDesktop } from './ui/auto/AutoApp';
 import { AutoStore, type ImportMode } from './ui/auto/AutoStore';
 import { ProApp, type PickedPhotos } from './ui/pro/ProApp';
 import { ProStore } from './ui/pro/ProStore';
@@ -77,6 +77,7 @@ export interface DesktopParts {
   filmstrip: (pro: ProStore) => ReactNode;
   /** Those picked there, to export in one go. */
   picked: (pro: ProStore) => PickedPhotos;
+  auto: AutoDesktop;
   help: (tab: TabId) => { title: string; sections: HelpSection[] };
 }
 
@@ -246,10 +247,10 @@ export function App({ desktop }: { desktop?: DesktopParts }) {
             <ProApp store={pro} backToAuto={fromAuto} onSendToAuto={sendToAuto} desktop={desktop != null} filmstrip={desktop?.filmstrip(pro)} picked={desktop?.picked(pro)} />
           </section>
           <section className={tab === 'auto' ? 'page' : 'page hidden'}>
-            <AutoApp store={auto} onEditInRawBoy={editInRawBoy} />
+            <AutoApp store={auto} onEditInRawBoy={editInRawBoy} desktop={desktop?.auto} />
           </section>
           <section className={tab === 'browser' ? 'page' : 'page hidden'}>
-            <BrowserApp store={browser} proSavesEdits={desktop != null} active={tab === 'browser' && !showHelp && !showLicenses} autoImportMode={autoState.importMode} onEditInRawBoy={browserEdit} onSendToAuto={browserToAuto} />
+            <BrowserApp store={browser} savesAllEdits={desktop != null} active={tab === 'browser' && !showHelp && !showLicenses} autoImportMode={autoState.importMode} onEditInRawBoy={browserEdit} onSendToAuto={browserToAuto} />
           </section>
           {desktop && packOpened.current && <section className={tab === 'pack' ? 'page' : 'page hidden'}>{desktop.pack}</section>}
         </main>
