@@ -356,9 +356,13 @@ try {
   const browser = await connect((await (await fetch(`http://127.0.0.1:${PORT}/json/version`)).json()).webSocketDebuggerUrl);
   const crashGraphics = () => browser.send('Browser.crashGpuProcess');
   const picture = await drawn(join(photos, 'b.png'), 'the page');
+  // The message goes away again after some seconds, perhaps before the photo is back.
+  await page.evaluate(`new MutationObserver(() => {
+    window.toldOfGraphics ||= document.body.textContent.includes('Windows stopped the graphics and started them again');
+  }).observe(document.body, { childList: true, subtree: true, characterData: true })`);
   await crashGraphics();
   await until('after its graphics crashed Pro shows the same', async () => (await apart(await page.photo(), picture)) < 0.01);
-  await until('  and says so', () => page.evaluate(`document.body.innerText.includes('Windows stopped the graphics and started them again')`));
+  await until('  and says so', () => page.evaluate('window.toldOfGraphics === true'));
   if (raw) {
     const developed = join(photos, 'raws', '1.dng');
     await crashGraphics();
