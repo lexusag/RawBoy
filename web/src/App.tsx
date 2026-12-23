@@ -241,7 +241,7 @@ export function App({ desktop }: { desktop?: DesktopParts }) {
         {desktop?.shell({ stores, tab, setTab, openHelp: nav.openHelp, showMessage: (text) => storeOf(tab).showMessage(text), sendToAuto })}
         <main>
           <section className={tab === 'pro' ? 'page' : 'page hidden'}>
-            <ProApp store={pro} backToAuto={fromAuto} onSendToAuto={sendToAuto} filmstrip={desktop?.filmstrip(pro)} />
+            <ProApp store={pro} backToAuto={fromAuto} onSendToAuto={sendToAuto} desktop={desktop != null} filmstrip={desktop?.filmstrip(pro)} />
           </section>
           <section className={tab === 'auto' ? 'page' : 'page hidden'}>
             <AutoApp store={auto} onEditInRawBoy={editInRawBoy} />

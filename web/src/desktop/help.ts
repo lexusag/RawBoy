@@ -16,7 +16,9 @@ const WEB: Record<TabId, { title: string; sections: HelpSection[] }> = {
 /** What the website's help says about being a website, by the line's name: what is true here, or null for nothing. */
 export const OTHERWISE: Record<string, Partial<HelpItem> | null> = {
   'RawBoy · Auto · Browser': { how: 'Pro · Auto · Browse · Pack', text: 'Switch between the modes (top left, or Ctrl+1 to Ctrl+4).' },
-  'Tabs': { text: 'Light, Color, Detail, LUTs and Lens hold the sliders. A photo starts from its own saved edits, or as shot; Copy previous edits takes the last photo\'s.' },
+  'Tabs': { how: 'Sections', text: 'Light, Curve, Colour, Primaries, Detail, Portrait, Effects, LUT and Lens hold the sliders; click a name to open or close it. In a narrow window they are tabs: Light, Color, Detail, LUTs and Lens. A photo starts from its own saved edits, or as shot; Copy previous edits takes the last photo\'s.' },
+  'Tab switch': { how: 'Dot, switch and Reset', text: 'A section with edits has an amber dot. Its switch turns them off and on again: the values are kept and the photo shows the defaults, to compare. Reset puts back this section only.' },
+  'Histogram': { text: 'Above the sections: red, green and blue levels of the developed photo, with the share of crushed shadows (left) and clipped highlights (right). Click it to mark them blue and red on the photo.' },
   'Edits in sidecars': { text: 'About Auto; off at first. When on, Auto saves its edits of photos from here in the photos\' sidecars, and opening the folder again puts them back into Auto. Pro always saves its edits beside the photo.' },
   'Google Drive': null,
   'Safari, Firefox': null,
@@ -29,6 +31,15 @@ export const OTHERWISE: Record<string, Partial<HelpItem> | null> = {
 /** What only the app's modes have. */
 const OWN: Partial<Record<TabId, HelpSection[]>> = {
   pro: [{
+    title: 'More keys',
+    items: [
+      { keys: ['F', 'Tab'], text: 'Photo only: hides the bar, the panel and the filmstrip, and brings them back; so does Esc. With the keyboard in a control, Tab moves to the next one.' },
+      { keys: ['=', '-', '0'], text: 'Exposure up or down by 0.1 EV (with Shift 1/3 EV), or back to the photo\'s own.' },
+      { keys: ['V'], text: 'Opens Masks.' },
+      { keys: ['E'], text: 'Sends the photo to Auto with its edits (inside Masks: the eraser).' },
+      { keys: ['Enter', 'Esc'], text: 'Closes the open tool.' },
+    ],
+  }, {
     title: 'Photos and their edits',
     items: [
       { keys: ['←', '→'], how: 'or click it in the strip', text: 'The photo before or after in the folder. Photos that are only in the cloud are left out until you click them, which downloads them.' },
@@ -57,10 +68,13 @@ export function helpOf(tab: TabId, menus: Menu[]): { title: string; sections: He
   };
 }
 
+/** The website's tabs whose section has another name. */
+const SECTION_OF: Record<string, string> = { Color: 'Colour', LUTs: 'LUT' };
+
 function corrected(item: HelpItem): HelpItem[] {
   const own = item.how == null ? undefined : OTHERWISE[item.how];
   if (own === null) return [];
-  const text = item.text.replace('; remembered in this browser', '; remembered').replace(' (in the folder, Google Drive or the ZIP)', '');
+  const text = item.text.replace('; remembered in this browser', '; remembered').replace(' (in the folder, Google Drive or the ZIP)', '').replace(/\b(Light|Color|Detail|LUTs|Lens) tab\b/g, (_, tab: string) => `${SECTION_OF[tab] ?? tab} section`);
   return [{ ...item, text, ...own }];
 }
 

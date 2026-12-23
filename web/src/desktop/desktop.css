@@ -20,6 +20,126 @@
   font-size: 13px;
 }
 
+/* Pro's one-row bar (wide windows): an icon with its name, or the icon alone where the names don't fit. */
+.desktop-bar {
+  gap: 4px;
+}
+
+.desktop-bar .title {
+  padding: 0 8px;
+}
+
+.desktop-bar .bar-group {
+  display: flex;
+  flex: none;
+}
+
+.desktop-bar .bar-group + .bar-group {
+  padding-left: 4px;
+  border-left: 1px solid var(--border);
+}
+
+.desktop-bar button.icon {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-width: 36px;
+  padding: 3px 6px;
+}
+
+@media (min-width: 1400px) {
+  .desktop-bar .tool-label {
+    display: block;
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 13px;
+    white-space: nowrap;
+  }
+
+  .desktop-bar .open .tool-label {
+    display: none;
+  }
+}
+
+/* Photo only: nothing but the photo. */
+.photo-only > .toolbar,
+.photo-only > .workspace > .sidebar,
+.photo-only > .workspace > .filmstrip {
+  display: none;
+}
+
+/* Pro's panel as sections that open and close. */
+.controls-body.inspector {
+  padding: 0;
+}
+
+.inspector-section {
+  border-bottom: 1px solid var(--border);
+}
+
+.inspector-section h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding-right: 16px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.inspector-title {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 0 0 0 12px;
+  border: 0;
+  background: none;
+  font: inherit;
+  text-align: left;
+}
+
+.inspector-title svg {
+  color: var(--muted);
+}
+
+.inspector-title[aria-expanded='true'] svg {
+  transform: rotate(90deg);
+}
+
+.inspector-title .edited {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.edits-off .inspector-title .edited {
+  background: var(--muted);
+}
+
+.inspector-section h3 input {
+  accent-color: var(--accent);
+}
+
+.inspector-section h3 button.text {
+  min-height: 28px;
+  padding: 0 4px;
+  font-size: 12px;
+}
+
+.inspector-content {
+  padding: 0 16px 14px;
+}
+
+.inspector-section.edits-off .inspector-content {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
 .workspace.with-filmstrip {
   display: grid;
   grid-template: 'photo side' minmax(0, 1fr) 'strip side' auto / minmax(0, 1fr) auto;

@@ -198,6 +198,14 @@ try {
   await arrow('ArrowLeft');
   await until('the left arrow goes back, to the saved turn', async () => (await openName()) === 'b.png'
     && page.evaluate(`document.querySelector('.toast')?.textContent.includes('b.xmp') ?? false`));
+  const parts = (shown) => page.evaluate(`['.pro-toolbar', '.sidebar', '.filmstrip'].every((s) => (document.querySelector('.page:not(.hidden) ' + s).offsetHeight > 0) === ${shown})`);
+  await until('the panel has its sections, or tabs in a narrow window', () => page.evaluate(`matchMedia('(min-width: 1100px) and (orientation: landscape)').matches
+    ? document.querySelectorAll('.inspector-title').length === 9 && document.querySelector('.desktop-bar').scrollWidth <= document.querySelector('.desktop-bar').clientWidth
+    : document.querySelector('.controls .tabs') !== null`));
+  await page.evaluate(`document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', code: 'KeyF', bubbles: true, cancelable: true }))`);
+  await until('F shows the photo only', () => parts(false));
+  await arrow('Escape');
+  await until('  and Esc brings the rest back', () => parts(true));
   const third = start(photos);
   await until('a folder opens in Browse, with its path at the top', () => third.exitCode === 0
     && page.evaluate(`document.querySelector('.page:not(.hidden) .folder-path')?.textContent === ${JSON.stringify(photos)}`));

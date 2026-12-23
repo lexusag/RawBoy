@@ -113,6 +113,7 @@ export function menus(on: CommandActions, version: string): Menu[] {
         { id: 'compare', label: '&Compare with As Shot', keys: '\\', enabled: editing },
         { id: 'split', label: '&Before/After Slider', keys: 'Y', enabled: editing },
         { id: 'frame', label: 'Frame C&olour', keys: 'D', enabled: editing },
+        { id: 'photoOnly', label: '&Photo Only', keys: 'F', enabled: editing },
         'separator',
         { id: 'fullScreen', label: '&Full Screen', keys: 'F11', run: on.fullScreen },
       ],

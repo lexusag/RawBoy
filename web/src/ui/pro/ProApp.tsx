@@ -39,6 +39,8 @@ import { PresetsIcon } from '../common/PresetsIcon';
 import { histogramFromRgba, type Histogram } from '../../engine/develop/Histogram';
 import { renderThumbnail } from '../../engine/gl/ThumbnailRenderer';
 import { shortcutKey } from '../common/shortcutKey';
+import { isPressedSlider } from '../common/sliderFocus';
+import { desktopAction, nudgedExposure, type EditorTool } from './desktopKeys';
 import { useEditClipboardKeys } from '../common/EditClipboardKeys';
 
 /** Frame around the photo in the fit view, CSS pixels (click outside the photo to change its colour). */
@@ -68,18 +70,24 @@ const saveBrush = (b: BrushSettings) => {
   }
 };
 
+/** Room for the Windows app's one-row bar, and for its panel beside the photo. */
+const WIDE_WINDOW = '(min-width: 1100px) and (orientation: landscape)';
+
 /**
  * RawBoy (Pro): every control (port of app-pro's EditorScreen.kt). [onSendToAuto] hands the photo and its edits to the
  * Auto tab; [backToAuto]: the photo came from there.
  */
-export function ProApp({ store, backToAuto, onSendToAuto, filmstrip }: {
+export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, filmstrip }: {
   store: ProStore;
   backToAuto: boolean;
   onSendToAuto: () => void;
+  /** The Windows app: its layout where the window is wide enough, and keys the website doesn't have. */
+  desktop?: boolean;
   /** Goes under the photo (the Windows app's). */
   filmstrip?: ReactNode;
 }) {
   const state = useSyncExternalStore(store.subscribe, () => store.state);
+  const wide = useMediaQuery(WIDE_WINDOW) && desktop;
   const session = useSyncExternalStore(store.session.subscribe, () => store.session.state);
   const aiDenoise = useAiDenoisePreview(session, state.params);
   const aiDenoiseOffered = useAiDenoiseOffered();
@@ -300,6 +308,71 @@ export function ProApp({ store, backToAuto, onSendToAuto, filmstrip }: {
     window.addEventListener('keydown', down);
     return () => window.removeEventListener('keydown', down);
   }, [store, hasImage, busy, geometryMode]);
+  // The Windows app's own keys, and photo only: the photo without the bar, the panel and the filmstrip.
+  const [photoOnly, setPhotoOnly] = useState(false);
+  const photoOnlyExplained = useRef(false);
+  const tool: EditorTool | null = geometryMode ? 'geometry' : masksMode ? 'masks' : leaksMode ? 'leaks' : fxMode ? 'fx' : healMode ? 'heal' : censorMode ? 'censor' : presetsMode ? 'presets' : null;
+  useEffect(() => {
+    if (tool || !hasImage) setPhotoOnly(false); // tools need their panel
+  }, [tool, hasImage]);
+  const desktopKeys = useRef<(e: KeyboardEvent) => void>(() => {});
+  desktopKeys.current = (e) => {
+    if (!isTabShown('pro') || e.defaultPrevented || !hasImage) return;
+    if (document.querySelector('[role="dialog"], [aria-modal="true"], dialog[open]')) return;
+    const t = e.target;
+    if (t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement || (t instanceof HTMLInputElement && t.type !== 'range' && t.type !== 'checkbox')) return;
+    const focus = t instanceof HTMLButtonElement || t instanceof HTMLAnchorElement ? 'button' : 'none';
+    const byKeyboard = t instanceof Element && t !== document.body && t.matches(':focus-visible') && !isPressedSlider(t);
+    const action = desktopAction(e, { tool, photoOnly, focus: byKeyboard && focus === 'none' ? 'keyboard' : e.key === 'Tab' && !byKeyboard ? 'none' : focus });
+    if (!action || (busy && action !== 'togglePhotoOnly' && action !== 'leavePhotoOnly')) return;
+    e.preventDefault();
+    if (action === 'togglePhotoOnly') {
+      if (tool) return; // its panel is needed
+      if (!photoOnly && !photoOnlyExplained.current) {
+        photoOnlyExplained.current = true;
+        store.showMessage('Tab, F or Esc brings the panels back');
+      }
+      setPhotoOnly(!photoOnly);
+    } else if (action === 'leavePhotoOnly') setPhotoOnly(false);
+    else if (action === 'sendToAuto') onSendToAuto();
+    else if (action === 'masks' || action === 'closeTool') {
+      setGeometryMode(false);
+      setPresetsMode(false);
+      setLeaksMode(false);
+      setFxMode(false);
+      setCensorMode(false);
+      setMasksMode(action === 'masks');
+    } else {
+      const { params, defaults } = store.state;
+      store.update({ ...params, exposure: action.exposure == null ? defaults.exposure : nudgedExposure(params.exposure, action.exposure) });
+    }
+  };
+  useEffect(() => {
+    if (!desktop) return;
+    const down = (e: KeyboardEvent) => desktopKeys.current(e);
+    window.addEventListener('keydown', down);
+    return () => window.removeEventListener('keydown', down);
+  }, [desktop]);
+  // Space pans under the light tools too (Masks, Healing and Censor see to it themselves).
+  const lightTool = desktop && (leaksMode || fxMode);
+  useEffect(() => {
+    if (!lightTool) return;
+    const down = (e: KeyboardEvent) => {
+      if (e.key !== ' ' || !isTabShown('pro') || e.target instanceof HTMLButtonElement || e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
+      e.preventDefault();
+      setSpaceHeld(true);
+    };
+    const up = () => setSpaceHeld(false);
+    window.addEventListener('keydown', down);
+    window.addEventListener('keyup', up);
+    window.addEventListener('blur', up);
+    return () => {
+      window.removeEventListener('keydown', down);
+      window.removeEventListener('keyup', up);
+      window.removeEventListener('blur', up);
+      setSpaceHeld(false);
+    };
+  }, [lightTool]);
   const skinMask = session.skin.kind === 'ready' ? session.skin.mask : null;
 
   // Compare keeps the current rotation, flips and crop so the frame doesn't jump; the crop tool shows the whole frame.
@@ -681,192 +754,260 @@ export function ProApp({ store, backToAuto, onSendToAuto, filmstrip }: {
   };
 
   const copyDialog = useEditClipboardKeys('pro', hasImage && !busy, store.copyEdits, store.pasteEdits);
+  // The tool bar's parts, which the website and the Windows app's wide window put in an order of their own.
+  const bar = {
+    title: (
+      <div className="title">
+        <div className="name">{state.fileName ?? 'RawBoy'}</div>
+        {state.info && <div className="info">{state.info}</div>}
+      </div>
+    ),
+    open: (
+      <SourceMenu className="text open" title="Open" label="Open" onDevice={open} onDrive={openFromGoogleDrive} disabled={busy} alignLeft>
+        <span className="label-wide">Open</span>
+        <span className="icon-narrow"><OpenIcon /></span>
+        <span className="tool-label">Open</span>
+      </SourceMenu>
+    ),
+    crop: (
+      <button type="button" className={`icon${geometryMode ? ' active' : ''}`} title="Crop & rotate"
+        onClick={() => {
+          if (!geometryMode && session.zoomCenter) store.session.exitZoom(); // the crop tool works on the fit view
+          setGeometryMode(!geometryMode);
+          setHealMode(false);
+          setCensorMode(false);
+          setPresetsMode(false);
+          setMasksMode(false);
+          setLeaksMode(false);
+          setFxMode(false);
+        }} disabled={!hasImage || busy}>
+        <CropRotateIcon />
+        <span className="tool-label">Crop</span>
+      </button>
+    ),
+    presets: (
+      <button
+        type="button"
+        className={`icon${presetsMode ? ' active' : ''}`}
+        title="Presets"
+        data-command="presets"
+        onClick={() => {
+          setPresetsMode(!presetsMode);
+          setHealMode(false);
+          setCensorMode(false);
+          setGeometryMode(false);
+          setMasksMode(false);
+          setLeaksMode(false);
+          setFxMode(false);
+        }}
+        disabled={busy}
+      >
+        <PresetsIcon />
+        <span className="tool-label">Presets</span>
+      </button>
+    ),
+    masks: (
+      <button
+        type="button"
+        className={`icon${masksMode ? ' active' : ''}`}
+        title="Masks"
+        data-command="masks"
+        onClick={() => {
+          setMasksMode(!masksMode);
+          setHealMode(false);
+          setCensorMode(false);
+          setGeometryMode(false);
+          setPresetsMode(false);
+          setLeaksMode(false);
+          setFxMode(false);
+        }}
+        disabled={!hasImage || busy}
+      >
+        <MasksIcon />
+        <span className="tool-label">Masks</span>
+      </button>
+    ),
+    leaks: (
+      <button
+        type="button"
+        className={`icon${leaksMode ? ' active' : ''}`}
+        title="Light leaks"
+        data-command="leaks"
+        onClick={() => {
+          setLeaksMode(!leaksMode);
+          setHealMode(false);
+          setCensorMode(false);
+          setFxMode(false);
+          setGeometryMode(false);
+          setPresetsMode(false);
+          setMasksMode(false);
+        }}
+        disabled={!hasImage || busy}
+      >
+        <LeakIcon />
+        <span className="tool-label">Leaks</span>
+      </button>
+    ),
+    fx: (
+      <button
+        type="button"
+        className={`icon${fxMode ? ' active' : ''}`}
+        title="Light effects: lightning, sparks, trails, swirls"
+        data-command="effects"
+        onClick={() => {
+          setFxMode(!fxMode);
+          setHealMode(false);
+          setCensorMode(false);
+          setGeometryMode(false);
+          setPresetsMode(false);
+          setMasksMode(false);
+          setLeaksMode(false);
+        }}
+        disabled={!hasImage || busy}
+      >
+        <FxIcon />
+        <span className="tool-label">Effects</span>
+      </button>
+    ),
+    heal: (
+      <button
+        type="button"
+        className={`icon${healMode ? ' active' : ''}`}
+        title="Healing brush (B): remove dust, blemishes and small objects"
+        data-command="heal"
+        onClick={() => {
+          setHealMode(!healMode);
+          setCensorMode(false);
+          setFxMode(false);
+          setGeometryMode(false);
+          setPresetsMode(false);
+          setMasksMode(false);
+          setLeaksMode(false);
+        }}
+        disabled={!hasImage || busy}
+      >
+        <HealIcon />
+        <span className="tool-label">Heal</span>
+      </button>
+    ),
+    censor: (
+      <button
+        type="button"
+        className={`icon${censorMode ? ' active' : ''}`}
+        title="Censor (X): cover parts of the photo with paint, mosaic, smear, frosted glass or ink"
+        onClick={() => openCensor(!censorMode)}
+        disabled={!hasImage || busy}
+      >
+        <CensorIcon />
+        <span className="tool-label">Censor</span>
+      </button>
+    ),
+    undo: (
+      <button type="button" className="icon" title="Undo (Ctrl/⌘ Z)" aria-label="Undo" onClick={store.undo} disabled={!state.canUndo || busy}>
+        <UndoIcon />
+        <span className="tool-label">Undo</span>
+      </button>
+    ),
+    redo: (
+      <button type="button" className="icon" title="Redo (Shift Ctrl/⌘ Z)" aria-label="Redo" onClick={store.redo} disabled={!state.canRedo || busy}>
+        <UndoIcon redo />
+        <span className="tool-label">Redo</span>
+      </button>
+    ),
+    reset: (
+      <button type="button" className="icon" title="Reset all" aria-label="Reset all" onClick={store.reset} disabled={!hasImage || busy}>
+        <ResetIcon />
+        <span className="tool-label">Reset</span>
+      </button>
+    ),
+    looks: (
+      <button
+        type="button"
+        className={`icon${looksArmed ? ' active' : ''}`}
+        title="Looks: click the photo to see that area in every LUT and film stock"
+        aria-pressed={looksArmed}
+        onClick={() => {
+          if (looksArmed) closeLooks();
+          else {
+            setLooksArmed(true);
+            setPickingWhite(false);
+            setPickingDepth(false);
+          }
+        }}
+        disabled={!hasImage || busy || geometryMode || shapesMode || presetsMode || autoWb}
+      >
+        <LooksIcon />
+        <span className="tool-label">Looks</span>
+      </button>
+    ),
+    autoDev: (
+      <button type="button" className={wide ? 'icon' : 'auto-button'} title="Auto light and colour (keeps the LUT)" onClick={store.applyAuto} disabled={!hasImage || busy}>{wide ? <><AutoIcon /><span className="tool-label">Auto Dev</span></> : 'Auto Dev'}</button>
+    ),
+    copyPrevious: (
+      <button
+        type="button"
+        className={wide ? 'icon' : 'text copy-previous-edits'}
+        title={state.previousFileName ? `Copy edits from ${state.previousFileName} (Shift+C)` : 'Copy edits from the previous photo (Shift+C)'}
+        onClick={store.copyPreviousEdits}
+        disabled={!hasImage || busy || state.previousFileName == null}
+      >
+        {wide ? <><CopyIcon /><span className="tool-label">Copy</span></> : 'Copy previous edits'}
+      </button>
+    ),
+    toAuto: (
+      <button
+        type="button"
+        className={wide ? 'icon' : 'text to-auto'}
+        title={backToAuto ? 'Back to the Auto tab with these edits' : 'Add to the Auto tab with these edits'}
+        onClick={onSendToAuto}
+        disabled={!hasImage || busy}
+      >
+        {wide
+          ? <><ToAutoIcon /><span className="tool-label">To Auto</span></>
+          : <><span className="wide-only">{backToAuto ? 'Back to' : 'Send to'}</span><span className="narrow-only">To</span> Auto</>}
+      </button>
+    ),
+    export: (
+      <button type="button" className="primary" data-command="export" onClick={() => setShowExport(true)} disabled={!hasImage || busy}>Export</button>
+    ),
+  };
   return (
-    <div className="editor">
+    <div className={`editor${photoOnly ? ' photo-only' : ''}`}>
       {copyDialog}
-      <header className="toolbar pro-toolbar">
-        <AppSwitcher />
-        <div className="title">
-          <div className="name">{state.fileName ?? 'RawBoy'}</div>
-          {state.info && <div className="info">{state.info}</div>}
-        </div>
-        <SourceMenu className="text open" title="Open" label="Open" onDevice={open} onDrive={openFromGoogleDrive} disabled={busy} alignLeft>
-          <span className="label-wide">Open</span>
-          <span className="icon-narrow"><OpenIcon /></span>
-          <span className="tool-label">Open</span>
-        </SourceMenu>
-        <button type="button" className={`icon${geometryMode ? ' active' : ''}`} title="Crop & rotate"
-          onClick={() => {
-            if (!geometryMode && session.zoomCenter) store.session.exitZoom(); // the crop tool works on the fit view
-            setGeometryMode(!geometryMode);
-            setHealMode(false);
-            setCensorMode(false);
-            setPresetsMode(false);
-            setMasksMode(false);
-            setLeaksMode(false);
-            setFxMode(false);
-          }} disabled={!hasImage || busy}>
-          <CropRotateIcon />
-          <span className="tool-label">Crop</span>
-        </button>
-        <button
-          type="button"
-          className={`icon${presetsMode ? ' active' : ''}`}
-          title="Presets"
-          data-command="presets"
-          onClick={() => {
-            setPresetsMode(!presetsMode);
-            setHealMode(false);
-            setCensorMode(false);
-            setGeometryMode(false);
-            setMasksMode(false);
-            setLeaksMode(false);
-            setFxMode(false);
-          }}
-          disabled={busy}
-        >
-          <PresetsIcon />
-          <span className="tool-label">Presets</span>
-        </button>
-        <button
-          type="button"
-          className={`icon${masksMode ? ' active' : ''}`}
-          title="Masks"
-          data-command="masks"
-          onClick={() => {
-            setMasksMode(!masksMode);
-            setHealMode(false);
-            setCensorMode(false);
-            setGeometryMode(false);
-            setPresetsMode(false);
-            setLeaksMode(false);
-            setFxMode(false);
-          }}
-          disabled={!hasImage || busy}
-        >
-          <MasksIcon />
-          <span className="tool-label">Masks</span>
-        </button>
-        <button
-          type="button"
-          className={`icon${leaksMode ? ' active' : ''}`}
-          title="Light leaks"
-          data-command="leaks"
-          onClick={() => {
-            setLeaksMode(!leaksMode);
-            setHealMode(false);
-            setCensorMode(false);
-            setFxMode(false);
-            setGeometryMode(false);
-            setPresetsMode(false);
-            setMasksMode(false);
-          }}
-          disabled={!hasImage || busy}
-        >
-          <LeakIcon />
-          <span className="tool-label">Leaks</span>
-        </button>
-        <button
-          type="button"
-          className={`icon${fxMode ? ' active' : ''}`}
-          title="Light effects: lightning, sparks, trails, swirls"
-          data-command="effects"
-          onClick={() => {
-            setFxMode(!fxMode);
-            setHealMode(false);
-            setCensorMode(false);
-            setGeometryMode(false);
-            setPresetsMode(false);
-            setMasksMode(false);
-            setLeaksMode(false);
-          }}
-          disabled={!hasImage || busy}
-        >
-          <FxIcon />
-          <span className="tool-label">Effects</span>
-        </button>
-        <button
-          type="button"
-          className={`icon${healMode ? ' active' : ''}`}
-          title="Healing brush (B): remove dust, blemishes and small objects"
-          data-command="heal"
-          onClick={() => {
-            setHealMode(!healMode);
-            setCensorMode(false);
-            setFxMode(false);
-            setGeometryMode(false);
-            setPresetsMode(false);
-            setMasksMode(false);
-            setLeaksMode(false);
-          }}
-          disabled={!hasImage || busy}
-        >
-          <HealIcon />
-          <span className="tool-label">Heal</span>
-        </button>
-        <button
-          type="button"
-          className={`icon${censorMode ? ' active' : ''}`}
-          title="Censor (X): cover parts of the photo with paint, mosaic, smear, frosted glass or ink"
-          onClick={() => openCensor(!censorMode)}
-          disabled={!hasImage || busy}
-        >
-          <CensorIcon />
-          <span className="tool-label">Censor</span>
-        </button>
-        <button type="button" className="icon" title="Undo (Ctrl/⌘ Z)" aria-label="Undo" onClick={store.undo} disabled={!state.canUndo || busy}>
-          <UndoIcon />
-          <span className="tool-label">Undo</span>
-        </button>
-        <button type="button" className="icon" title="Redo (Shift Ctrl/⌘ Z)" aria-label="Redo" onClick={store.redo} disabled={!state.canRedo || busy}>
-          <UndoIcon redo />
-          <span className="tool-label">Redo</span>
-        </button>
-        <button type="button" className="icon" title="Reset all" aria-label="Reset all" onClick={store.reset} disabled={!hasImage || busy}>
-          <ResetIcon />
-          <span className="tool-label">Reset</span>
-        </button>
-        <button
-          type="button"
-          className={`icon${looksArmed ? ' active' : ''}`}
-          title="Looks: click the photo to see that area in every LUT and film stock"
-          aria-pressed={looksArmed}
-          onClick={() => {
-            if (looksArmed) closeLooks();
-            else {
-              setLooksArmed(true);
-              setPickingWhite(false);
-              setPickingDepth(false);
-            }
-          }}
-          disabled={!hasImage || busy || geometryMode || shapesMode || presetsMode || autoWb}
-        >
-          <LooksIcon />
-          <span className="tool-label">Looks</span>
-        </button>
-        <button type="button" className="auto-button" title="Auto light and colour (keeps the LUT)" onClick={store.applyAuto} disabled={!hasImage || busy}>Auto Dev</button>
-        <button
-          type="button"
-          className="text copy-previous-edits"
-          title={state.previousFileName ? `Copy edits from ${state.previousFileName} (Shift+C)` : 'Copy edits from the previous photo (Shift+C)'}
-          onClick={store.copyPreviousEdits}
-          disabled={!hasImage || busy || state.previousFileName == null}
-        >
-          Copy previous edits
-        </button>
-        <span className="row-break" />
-        <button
-          type="button"
-          className="text to-auto"
-          title={backToAuto ? 'Back to the Auto tab with these edits' : 'Add to the Auto tab with these edits'}
-          onClick={onSendToAuto}
-          disabled={!hasImage || busy}
-        >
-          <span className="wide-only">{backToAuto ? 'Back to' : 'Send to'}</span><span className="narrow-only">To</span> Auto
-        </button>
-        <button type="button" className="primary" data-command="export" onClick={() => setShowExport(true)} disabled={!hasImage || busy}>Export</button>
-        <HelpButton />
-      </header>
+      {wide ? (
+        <header className="toolbar pro-toolbar desktop-bar">
+          <AppSwitcher />
+          {bar.open}
+          {bar.title}
+          <div className="bar-group">{bar.crop}{bar.masks}{bar.leaks}{bar.fx}{bar.heal}{bar.censor}{bar.presets}{bar.looks}</div>
+          <div className="bar-group">{bar.autoDev}{bar.toAuto}{bar.copyPrevious}{bar.reset}{bar.undo}{bar.redo}</div>
+          {bar.export}
+          <HelpButton />
+        </header>
+      ) : (
+        <header className="toolbar pro-toolbar">
+          <AppSwitcher />
+          {bar.title}
+          {bar.open}
+          {bar.crop}
+          {bar.presets}
+          {bar.masks}
+          {bar.leaks}
+          {bar.fx}
+          {bar.heal}
+          {bar.censor}
+          {bar.undo}
+          {bar.redo}
+          {bar.reset}
+          {bar.looks}
+          {bar.autoDev}
+          {bar.copyPrevious}
+          <span className="row-break" />
+          {bar.toAuto}
+          {bar.export}
+          <HelpButton />
+        </header>
+      )}
       <div className={`workspace${pickingWhite || pickingDepth ? ' picking-white' : ''}${filmstrip ? ' with-filmstrip' : ''}`}>
         <Preview
           session={showOriginal && session.unhealedPreview ? { ...session, preview: session.unhealedPreview, detail: null } : aiDenoise.displaySession}
@@ -1365,6 +1506,7 @@ export function ProApp({ store, backToAuto, onSendToAuto, filmstrip }: {
                   onSaveLensPreset={store.saveLensPreset}
                   chosenTab={state.controlsTab}
                   onTab={store.setControlsTab}
+                  inspector={wide}
                 />
               </>
             )}
@@ -1524,6 +1666,37 @@ function CensorIcon() {
       <path d="M8.5 3v11M3 8.5h11" strokeWidth={1.2} strokeOpacity={0.6} />
       <path d="M20.5 9.5l-7.5 7.5" />
       <path d="M13 17c-1.5 0-3 1.2-3 3.5 2.3 0 3.5-1.5 3.5-3" fill="currentColor" />
+    </svg>
+  );
+}
+
+/** Auto Dev: a wand with sparks. */
+function AutoIcon() {
+  return (
+    <svg width={20} height={20} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" style={{ display: 'block' }} aria-hidden="true">
+      <path d="M4 20L14.5 9.5" strokeWidth={3} />
+      <path d="M17.5 2.5v5M15 5h5M20.5 11.5v3M19 13h3M9.5 3v3M8 4.5h3" strokeWidth={1.6} />
+    </svg>
+  );
+}
+
+/** To Auto: this photo onto a stack of them. */
+function ToAutoIcon() {
+  return (
+    <svg width={20} height={20} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinejoin="round" style={{ display: 'block' }} aria-hidden="true">
+      <rect x={4} y={10} width={16} height={11} rx={1.5} />
+      <path d="M6.5 6.5h11" strokeLinecap="round" />
+      <path d="M9 3h6" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+/** Copy the previous photo's edits: two sheets. */
+function CopyIcon() {
+  return (
+    <svg width={20} height={20} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinejoin="round" style={{ display: 'block' }} aria-hidden="true">
+      <rect x={8} y={8} width={12} height={13} rx={1.5} />
+      <path d="M16 4.5V4a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h.5" strokeLinecap="round" />
     </svg>
   );
 }

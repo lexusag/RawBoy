@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { Fragment, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { PrimariesTrack, type PrimariesSlider } from '../../engine/color/PrimariesTrack';
 import { WhiteBalance } from '../../engine/color/WhiteBalance';
 import { anySide, CROP_ASPECTS, cropAspectLabel, cropOf, isFullCrop, type CropAspect, type ExtendSides } from '../../engine/develop/CropMath';
@@ -6,7 +6,7 @@ import { ExtendChips } from '../common/ExtendChips';
 import { FILM_STOCKS } from '../../engine/auto/looks/FilmLooks';
 import { LOOK_GROUP_LABELS, LOOK_GROUPS, lutGroup } from '../../engine/auto/looks/Look';
 import { ANAMORPHIC_COLORS, TONE_MAPPERS, effectiveColorDenoise, type DevelopParams, type SliderKey } from '../../engine/develop/DevelopParams';
-import { TAB_SECTIONS, sectionHasEdits, withSectionsEnabled } from '../../engine/develop/EditSections';
+import { TAB_SECTIONS, sectionHasEdits, withSectionsEnabled, type EditSectionId } from '../../engine/develop/EditSections';
 import type { LensInfo } from '../../engine/lens/LensInfo';
 import type { LutEntry } from '../../engine/lut/LutData';
 import { LutRepository } from '../../engine/lut/LutRepository';
@@ -25,6 +25,7 @@ import {
 } from '../common/ParamSlider';
 import { useTabScroll } from '../common/useTabScroll';
 import { CurvesPanel } from './CurvesPanel';
+import { Inspector, useClosedSections } from './Inspector';
 import { LensfunPanel } from './LensfunPanel';
 import type { AiDenoiseStatus } from './useAiDenoisePreview';
 import type { LensfunStore } from './LensfunStore';
@@ -81,6 +82,8 @@ interface Props {
   /** The tab the user chose, kept by the store so it survives this panel leaving (Auto, Presets, a photo loading). */
   chosenTab: Tab;
   onTab: (tab: Tab) => void;
+  /** Sections that open and close, all in one column, in place of the tabs (the Windows app's wide window). */
+  inspector?: boolean;
 }
 
 /** The editor's tabs Light, Color, Detail, LUTs, Lens (port of app-pro's Controls.kt). */
@@ -89,16 +92,19 @@ export function ControlsPanel({
   lens, lensfun, skin, blemish, retouch, depthMap = null, depthSource = 'none', pickingDepth = false, onPickDepth,
   pickingWhite, onPickWhite, autoWb, onAutoWb, onResetWb, onSaveLensPreset,
   autoDenoise = false, onToggleAutoDenoise, aiDenoiseStatus, aiDenoiseFitOnly = false, aiDenoiseOffered = false, onEnableAutoDenoise,
-  portraitCheckView = 0, onPortraitCheckView, chosenTab, onTab: setTab,
+  portraitCheckView = 0, onPortraitCheckView, chosenTab, onTab: setTab, inspector = false,
 }: Props) {
   // Film replaces the tone mapper and the user LUT (kept, but not rendered), so the LUTs tab hides while Film is on.
   const filmOn = params.film != null;
   const tab: Tab = filmOn && chosenTab === 'LUTs' ? 'Light' : chosenTab;
   const shownTabs = TABS.filter((t) => !(filmOn && t === 'LUTs'));
-  const scroll = useTabScroll(tab);
+  const scroll = useTabScroll(inspector ? null : tab);
+  const [closed, setClosed] = useClosedSections();
+  const lutsShown = inspector ? !filmOn && !closed.has('lut') : tab === 'LUTs';
+  const lightShown = inspector ? !closed.has('light') : tab === 'Light';
   useEffect(() => {
-    if (tab === 'LUTs') void LutRepository.rescan(); // pick up changes in the user's folder
-  }, [tab]);
+    if (lutsShown) void LutRepository.rescan(); // pick up changes in the user's folder
+  }, [lutsShown]);
 
   const filmButtonRef = useRef<HTMLButtonElement | null>(null);
   const stockRef = useRef<HTMLLabelElement | null>(null);
@@ -158,7 +164,7 @@ export function ControlsPanel({
         el.removeEventListener('mouseleave', onLeave);
       }
     };
-  }, [tab, filmOn, scroll.ref, onStepFilm]);
+  }, [inspector, lightShown, filmOn, scroll.ref, onStepFilm]);
 
   const slider = (label: string, key: SliderKey, min: number, max: number, format?: (v: number) => string, def = defaults[key]) => (
     <ParamSlider key={key} label={label} value={params[key]} min={min} max={max} defaultValue={def} format={format} onChange={(v) => onChange({ ...params, [key]: v })} />
@@ -210,6 +216,274 @@ export function ControlsPanel({
   const tabOff = tabSections.length > 0 && tabSections.every((s) => params.disabledSections?.includes(s));
   const tabEdited = tabSections.some((s) => sectionHasEdits(params, defaults, s));
 
+  const sections: Record<EditSectionId, () => ReactNode> = {
+    light: () => (
+      <>
+        <SectionLabel>Tone mapper</SectionLabel>
+        <div className="chips">
+          {TONE_MAPPERS.map((m) => (
+            <button key={m.key} type="button" className={!params.film && m.key === params.toneMapper ? 'active' : ''} onClick={() => onToneMapper(m.key)}>
+              {m.label}
+            </button>
+          ))}
+          <button
+            ref={filmButtonRef}
+            type="button"
+            className={params.film ? 'active' : ''}
+            onClick={onFilm}
+            title="Film tone mapper (mouse wheel scrolls stocks)"
+          >
+            Film
+          </button>
+        </div>
+        {params.film && (
+          <>
+            <label ref={stockRef} className="film-stock" title="Film stock (mouse wheel scrolls stocks)">
+              <span>Stock</span>
+              <select value={params.film} onChange={(e) => onSelectFilm(e.target.value)}>
+                {FILM_STOCKS.map((l) => (
+                  <option key={l.id} value={l.id}>{l.name}</option>
+                ))}
+              </select>
+              {filmLoading && <span className="note">Loading…</span>}
+            </label>
+            {params.lut && <Note>Your LUT is off while Film is on; it returns with another tone mapper.</Note>}
+            {slider('Film strength', 'filmAmount', 0, 100, formatPlain, 100)}
+            {slider('Film grain', 'filmGrain', 0, 200, formatPlain, 75)}
+            {slider('Halation', 'halation', 0, 200, formatPlain, 100)}
+          </>
+        )}
+        {slider('Exposure', 'exposure', -5, 5, formatEv)}
+        {slider('Contrast', 'contrast', -100, 100)}
+        {slider('Luma contrast', 'lumaContrast', -100, 100)}
+        {slider('Highlights', 'highlights', -100, 100)}
+        {slider('Shadows', 'shadows', -100, 100)}
+        {slider('Whites', 'whites', -100, 100)}
+        {slider('Blacks', 'blacks', -100, 100)}
+      </>
+    ),
+    curve: () => <CurvesPanel curves={params.curves} onChange={(curves) => onChange({ ...params, curves })} />,
+    colour: () => (
+      <>
+        <div className="chips">
+          <button type="button" className={pickingWhite ? 'active' : ''} onClick={onPickWhite}>
+            {pickingWhite ? 'Click something neutral grey' : 'Pick white balance'}
+          </button>
+          <button type="button" className={autoWb ? 'active' : ''} onClick={onAutoWb}>
+            Auto WB
+          </button>
+          <button
+            type="button"
+            onClick={onResetWb}
+            disabled={params.temperature === defaults.temperature && params.tint === defaults.tint}
+          >
+            Reset WB
+          </button>
+        </div>
+        <TemperatureSlider kelvin={params.temperature} defaultKelvin={defaults.temperature} onChange={(t) => onChange({ ...params, temperature: t })} />
+        {slider('Tint', 'tint', -WhiteBalance.MAX_TINT, WhiteBalance.MAX_TINT)}
+        {slider('Saturation', 'saturation', -100, 100)}
+      </>
+    ),
+    primaries: () => (
+      <>
+        {primaries('Red hue', 'redHue', -45, 45, formatDegrees)}
+        {primaries('Red purity', 'redPurity', -200, 200)}
+        {primaries('Green hue', 'greenHue', -45, 45, formatDegrees)}
+        {primaries('Green purity', 'greenPurity', -200, 200)}
+        {primaries('Blue hue', 'blueHue', -45, 45, formatDegrees)}
+        {primaries('Blue purity', 'bluePurity', -200, 200)}
+        {primaries('Tint hue', 'tintHue', -180, 180, formatDegrees)}
+        {primaries('Tint purity', 'tintPurity', 0, 100, formatPlain)}
+        <Note>Hue: red → yellow, green → cyan, blue → magenta for positive values.</Note>
+      </>
+    ),
+    detail: () => (
+      <>
+        {/* Colour denoise follows luma until set (edits and presets from before the split); moving luma pins it. */}
+        <div className="slider-with-action">
+          <ParamSlider
+            key="denoise"
+            label="Luma denoise"
+            value={params.denoise}
+            min={0}
+            max={100}
+            defaultValue={defaults.denoise}
+            format={formatPlain}
+            onChange={(v) => onChange({ ...params, denoise: v, colorDenoise: effectiveColorDenoise(params) })}
+          />
+          {onToggleAutoDenoise && (
+            <button
+              type="button"
+              className={`slider-action${autoDenoise ? ' active' : ''}`}
+              aria-pressed={autoDenoise}
+              disabled={defaults.displaySource}
+              title={defaults.displaySource ? 'Auto denoise is for RAW files' : 'Auto denoise (follows Exposure and Shadows)'}
+              onClick={onToggleAutoDenoise}
+            >
+              Auto
+            </button>
+          )}
+        </div>
+        <ParamSlider
+          key="colorDenoise"
+          label="Color denoise"
+          value={effectiveColorDenoise(params)}
+          min={0}
+          max={100}
+          defaultValue={effectiveColorDenoise(defaults)}
+          format={formatPlain}
+          onChange={(v) => onChange({ ...params, colorDenoise: v })}
+        />
+        {(aiDenoiseOffered || (params.aiDenoise ?? 0) > 0) && (
+          <ParamSlider
+            key="aiDenoise"
+            label="AI denoise (experimental)"
+            value={params.aiDenoise ?? 0}
+            min={0}
+            max={100}
+            defaultValue={defaults.aiDenoise ?? 0}
+            format={formatPlain}
+            onChange={(v) => {
+              // AI denoise looks right only on top of RawBoy's own denoise: switching it on with Luma and Colour
+              // both at 0 turns Auto denoise on (once, when it goes from 0; moving it later never touches them).
+              const turningOn = v > 0 && (params.aiDenoise ?? 0) === 0;
+              const none = params.denoise === 0 && effectiveColorDenoise(params) === 0;
+              onChange({ ...params, aiDenoise: v });
+              if (turningOn && none && !autoDenoise && !defaults.displaySource) onEnableAutoDenoise?.();
+            }}
+          />
+        )}
+        {(params.aiDenoise ?? 0) > 0 && aiDenoiseStatus?.kind === 'running' && (
+          <Note>
+            {aiDenoiseStatus.provider === 'loading'
+              ? 'Loading AI denoise model…'
+              : `AI denoise (${aiDenoiseStatus.provider}): ${aiDenoiseStatus.done}/${aiDenoiseStatus.total} tiles…`}
+          </Note>
+        )}
+        {(params.aiDenoise ?? 0) > 0 && aiDenoiseStatus?.kind === 'error' && <Note>AI denoise failed: {aiDenoiseStatus.message}</Note>}
+        {aiDenoiseFitOnly && <Note>AI denoise shows at 100% (double-click the photo) and in exports.</Note>}
+        {slider('Sharpening', 'sharpening', 0, 100, formatPlain)}
+        {slider('Local contrast', 'localContrast', -100, 100)}
+        {slider('High-pass contrast', 'highpassContrast', -100, 100)}
+      </>
+    ),
+    portrait: () => (
+      <>
+        {params.skinRetouch > 0 && slider('Skin retouch (legacy)', 'skinRetouch', 0, 100, formatPlain)}
+        {params.skinRetouch > 0 && skinNote(true) && <Note>{skinNote(true)}</Note>}
+        <SectionLabel>Auto healing</SectionLabel>
+        {slider('Auto spots', 'blemishRemoval', 0, 100, formatPlain)}
+        {slider('Auto bumps', 'bumpRemoval', 0, 100, formatPlain)}
+        {blemishNote && <Note>{blemishNote}</Note>}
+        <SectionLabel>Portrait retouch</SectionLabel>
+        {onPortraitCheckView && (
+          <div className="chips">
+            <button
+              type="button"
+              className={portraitCheckView === -1 ? 'active' : ''}
+              onClick={() => onPortraitCheckView(portraitCheckView === -1 ? 0 : -1)}
+              title="Overlay detected skin mask in red"
+            >
+              Skin mask
+            </button>
+            <button
+              type="button"
+              className={portraitCheckView === -2 ? 'active' : ''}
+              onClick={() => onPortraitCheckView(portraitCheckView === -2 ? 0 : -2)}
+              title="High-contrast luminance check view for spotting blotchy tone"
+            >
+              Tone check
+            </button>
+            <button
+              type="button"
+              className={portraitCheckView === -3 ? 'active' : ''}
+              onClick={() => onPortraitCheckView(portraitCheckView === -3 ? 0 : -3)}
+              title="Amplified colour check view for spotting redness and colour casts"
+            >
+              Colour check
+            </button>
+          </div>
+        )}
+        {slider('Blemishes', 'retouchBlemishes', 0, 100, formatPlain)}
+        {slider('Skin even', 'retouchSkinEven', 0, 100, formatPlain)}
+        {slider('Redness', 'retouchRedness', 0, 100, formatPlain)}
+        {slider('Under-eyes', 'retouchUnderEye', 0, 100, formatPlain)}
+        {slider('Lines', 'retouchLines', 0, 100, formatPlain)}
+        {slider('Shine', 'retouchShine', 0, 100, formatPlain)}
+        {(params.portraitRetouch ?? 0) > 0 && slider('Portrait (legacy)', 'portraitRetouch', 0, 100, formatPlain)}
+        {retouchNote && <Note>{retouchNote}</Note>}
+        <DepthBlurSliders
+          params={params}
+          defaults={defaults}
+          onChange={onChange}
+          depthMap={depthMap}
+          depthSource={depthSource}
+          pickingDepth={pickingDepth}
+          onPickDepth={onPickDepth}
+        />
+      </>
+    ),
+    effects: () => (
+      <>
+        {slider('Bloom', 'bloom', 0, 100, formatPlain)}
+        <AnamorphicSliders params={params} defaults={defaults} onChange={onChange} />
+        <GrainSliders params={params} defaults={defaults} onChange={onChange} />
+      </>
+    ),
+    lut: () => <LutPanel params={params} loading={lutLoading} onChange={onChange} onSelect={onSelectLut} />,
+    lens: () => (
+      <>
+        <SectionLabel>Lens profile</SectionLabel>
+        <div>{lens.lensName.trim() || 'Unknown lens'}</div>
+        <Note>
+          {lens.lensfunLabel
+            ? `Lensfun: ${lens.lensfunLabel}`
+            : lens.profileSummary ? `Embedded in file: ${lens.profileSummary}` : 'No lens correction data in this file'}
+        </Note>
+        <label className="switch-row">
+          <span>{lens.lensfunLabel ? 'Use Lensfun / embedded profile' : 'Use embedded profile'}</span>
+          <input
+            type="checkbox"
+            checked={params.lensProfile && lens.hasProfile}
+            disabled={!lens.hasProfile}
+            onChange={(e) => onChange({ ...params, lensProfile: e.target.checked })}
+          />
+        </label>
+        <LensfunPanel store={lensfun} params={params} onChange={onChange} hasFileProfile={lens.lensfunLabel != null && lens.profileSummary != null && lens.profileSummary !== ''} />
+        <SectionLabel>Manual</SectionLabel>
+        {slider('Distortion', 'lensDistortion', -100, 100)}
+        {slider('Horizontal distortion', 'lensAnamorphic', -100, 100)}
+        {slider('Crop', 'lensCrop', -100, 100)}
+        <FisheyeSliders params={params} defaults={defaults} onChange={onChange} lens={lens} />
+        {slider('Vignetting', 'vignetteAmount', -100, 100)}
+        {slider('Vignette radius', 'vignetteMidpoint', 0, 100, formatPlain)}
+        <Note>At Crop 0, distortion crops automatically so no empty edges show; negative shows the curved edges, positive crops tighter.</Note>
+        <SectionLabel>Chromatic aberration</SectionLabel>
+        {slider('Red/Cyan', 'caRed', -100, 100)}
+        {slider('Blue/Yellow', 'caBlue', -100, 100)}
+        <Note>Line up the colour fringes on edges near the corners, in the 100% view (double-click the photo).</Note>
+        <SectionLabel>Lens preset</SectionLabel>
+        <LensPresetSave key={lens.lensName} lensName={lens.lensName} onSave={onSaveLensPreset} />
+      </>
+    ),
+  };
+  const fullSizeNote = <Note>Denoise and grain are sized in full-resolution pixels: judge them in the 100% view (double-click the photo).</Note>;
+
+  if (inspector) {
+    return (
+      <Inspector
+        scroll={scroll.ref}
+        params={params}
+        defaults={defaults}
+        onChange={onChange}
+        closed={closed}
+        onClosed={setClosed}
+        sections={{ ...sections, detail: () => <>{sections.detail()}{fullSizeNote}</>, lut: filmOn ? null : sections.lut }}
+      />
+    );
+  }
+
   return (
     <div className="controls">
       <nav className="tabs small">
@@ -234,245 +508,28 @@ export function ControlsPanel({
         )}
         {tab === 'Light' && (
           <>
-            <SectionLabel>Tone mapper</SectionLabel>
-            <div className="chips">
-              {TONE_MAPPERS.map((m) => (
-                <button key={m.key} type="button" className={!params.film && m.key === params.toneMapper ? 'active' : ''} onClick={() => onToneMapper(m.key)}>
-                  {m.label}
-                </button>
-              ))}
-              <button
-                ref={filmButtonRef}
-                type="button"
-                className={params.film ? 'active' : ''}
-                onClick={onFilm}
-                title="Film tone mapper (mouse wheel scrolls stocks)"
-              >
-                Film
-              </button>
-            </div>
-            {params.film && (
-              <>
-                <label ref={stockRef} className="film-stock" title="Film stock (mouse wheel scrolls stocks)">
-                  <span>Stock</span>
-                  <select value={params.film} onChange={(e) => onSelectFilm(e.target.value)}>
-                    {FILM_STOCKS.map((l) => (
-                      <option key={l.id} value={l.id}>{l.name}</option>
-                    ))}
-                  </select>
-                  {filmLoading && <span className="note">Loading…</span>}
-                </label>
-                {params.lut && <Note>Your LUT is off while Film is on; it returns with another tone mapper.</Note>}
-                {slider('Film strength', 'filmAmount', 0, 100, formatPlain, 100)}
-                {slider('Film grain', 'filmGrain', 0, 200, formatPlain, 75)}
-                {slider('Halation', 'halation', 0, 200, formatPlain, 100)}
-              </>
-            )}
-            {slider('Exposure', 'exposure', -5, 5, formatEv)}
-            {slider('Contrast', 'contrast', -100, 100)}
-            {slider('Luma contrast', 'lumaContrast', -100, 100)}
-            {slider('Highlights', 'highlights', -100, 100)}
-            {slider('Shadows', 'shadows', -100, 100)}
-            {slider('Whites', 'whites', -100, 100)}
-            {slider('Blacks', 'blacks', -100, 100)}
+            {sections.light()}
             <SectionLabel>Curves</SectionLabel>
-            <CurvesPanel curves={params.curves} onChange={(curves) => onChange({ ...params, curves })} />
+            {sections.curve()}
           </>
         )}
         {tab === 'Color' && (
           <>
-            <div className="chips">
-              <button type="button" className={pickingWhite ? 'active' : ''} onClick={onPickWhite}>
-                {pickingWhite ? 'Click something neutral grey' : 'Pick white balance'}
-              </button>
-              <button type="button" className={autoWb ? 'active' : ''} onClick={onAutoWb}>
-                Auto WB
-              </button>
-              <button
-                type="button"
-                onClick={onResetWb}
-                disabled={params.temperature === defaults.temperature && params.tint === defaults.tint}
-              >
-                Reset WB
-              </button>
-            </div>
-            <TemperatureSlider kelvin={params.temperature} defaultKelvin={defaults.temperature} onChange={(t) => onChange({ ...params, temperature: t })} />
-            {slider('Tint', 'tint', -WhiteBalance.MAX_TINT, WhiteBalance.MAX_TINT)}
-            {slider('Saturation', 'saturation', -100, 100)}
+            {sections.colour()}
             <SectionLabel>RGB primaries</SectionLabel>
-            {primaries('Red hue', 'redHue', -45, 45, formatDegrees)}
-            {primaries('Red purity', 'redPurity', -200, 200)}
-            {primaries('Green hue', 'greenHue', -45, 45, formatDegrees)}
-            {primaries('Green purity', 'greenPurity', -200, 200)}
-            {primaries('Blue hue', 'blueHue', -45, 45, formatDegrees)}
-            {primaries('Blue purity', 'bluePurity', -200, 200)}
-            {primaries('Tint hue', 'tintHue', -180, 180, formatDegrees)}
-            {primaries('Tint purity', 'tintPurity', 0, 100, formatPlain)}
-            <Note>Hue: red → yellow, green → cyan, blue → magenta for positive values.</Note>
+            {sections.primaries()}
           </>
         )}
         {tab === 'Detail' && (
           <>
-            {/* Colour denoise follows luma until set (edits and presets from before the split); moving luma pins it. */}
-            <div className="slider-with-action">
-              <ParamSlider
-                key="denoise"
-                label="Luma denoise"
-                value={params.denoise}
-                min={0}
-                max={100}
-                defaultValue={defaults.denoise}
-                format={formatPlain}
-                onChange={(v) => onChange({ ...params, denoise: v, colorDenoise: effectiveColorDenoise(params) })}
-              />
-              {onToggleAutoDenoise && (
-                <button
-                  type="button"
-                  className={`slider-action${autoDenoise ? ' active' : ''}`}
-                  aria-pressed={autoDenoise}
-                  disabled={defaults.displaySource}
-                  title={defaults.displaySource ? 'Auto denoise is for RAW files' : 'Auto denoise (follows Exposure and Shadows)'}
-                  onClick={onToggleAutoDenoise}
-                >
-                  Auto
-                </button>
-              )}
-            </div>
-            <ParamSlider
-              key="colorDenoise"
-              label="Color denoise"
-              value={effectiveColorDenoise(params)}
-              min={0}
-              max={100}
-              defaultValue={effectiveColorDenoise(defaults)}
-              format={formatPlain}
-              onChange={(v) => onChange({ ...params, colorDenoise: v })}
-            />
-            {(aiDenoiseOffered || (params.aiDenoise ?? 0) > 0) && (
-              <ParamSlider
-                key="aiDenoise"
-                label="AI denoise (experimental)"
-                value={params.aiDenoise ?? 0}
-                min={0}
-                max={100}
-                defaultValue={defaults.aiDenoise ?? 0}
-                format={formatPlain}
-                onChange={(v) => {
-                  // AI denoise looks right only on top of RawBoy's own denoise: switching it on with Luma and Colour
-                  // both at 0 turns Auto denoise on (once, when it goes from 0; moving it later never touches them).
-                  const turningOn = v > 0 && (params.aiDenoise ?? 0) === 0;
-                  const none = params.denoise === 0 && effectiveColorDenoise(params) === 0;
-                  onChange({ ...params, aiDenoise: v });
-                  if (turningOn && none && !autoDenoise && !defaults.displaySource) onEnableAutoDenoise?.();
-                }}
-              />
-            )}
-            {(params.aiDenoise ?? 0) > 0 && aiDenoiseStatus?.kind === 'running' && (
-              <Note>
-                {aiDenoiseStatus.provider === 'loading'
-                  ? 'Loading AI denoise model…'
-                  : `AI denoise (${aiDenoiseStatus.provider}): ${aiDenoiseStatus.done}/${aiDenoiseStatus.total} tiles…`}
-              </Note>
-            )}
-            {(params.aiDenoise ?? 0) > 0 && aiDenoiseStatus?.kind === 'error' && <Note>AI denoise failed: {aiDenoiseStatus.message}</Note>}
-            {aiDenoiseFitOnly && <Note>AI denoise shows at 100% (double-click the photo) and in exports.</Note>}
-            {slider('Sharpening', 'sharpening', 0, 100, formatPlain)}
-            {slider('Local contrast', 'localContrast', -100, 100)}
-            {slider('High-pass contrast', 'highpassContrast', -100, 100)}
-            {params.skinRetouch > 0 && slider('Skin retouch (legacy)', 'skinRetouch', 0, 100, formatPlain)}
-            {params.skinRetouch > 0 && skinNote(true) && <Note>{skinNote(true)}</Note>}
-            <SectionLabel>Auto healing</SectionLabel>
-            {slider('Auto spots', 'blemishRemoval', 0, 100, formatPlain)}
-            {slider('Auto bumps', 'bumpRemoval', 0, 100, formatPlain)}
-            {blemishNote && <Note>{blemishNote}</Note>}
-            <SectionLabel>Portrait retouch</SectionLabel>
-            {onPortraitCheckView && (
-              <div className="chips">
-                <button
-                  type="button"
-                  className={portraitCheckView === -1 ? 'active' : ''}
-                  onClick={() => onPortraitCheckView(portraitCheckView === -1 ? 0 : -1)}
-                  title="Overlay detected skin mask in red"
-                >
-                  Skin mask
-                </button>
-                <button
-                  type="button"
-                  className={portraitCheckView === -2 ? 'active' : ''}
-                  onClick={() => onPortraitCheckView(portraitCheckView === -2 ? 0 : -2)}
-                  title="High-contrast luminance check view for spotting blotchy tone"
-                >
-                  Tone check
-                </button>
-                <button
-                  type="button"
-                  className={portraitCheckView === -3 ? 'active' : ''}
-                  onClick={() => onPortraitCheckView(portraitCheckView === -3 ? 0 : -3)}
-                  title="Amplified colour check view for spotting redness and colour casts"
-                >
-                  Colour check
-                </button>
-              </div>
-            )}
-            {slider('Blemishes', 'retouchBlemishes', 0, 100, formatPlain)}
-            {slider('Skin even', 'retouchSkinEven', 0, 100, formatPlain)}
-            {slider('Redness', 'retouchRedness', 0, 100, formatPlain)}
-            {slider('Under-eyes', 'retouchUnderEye', 0, 100, formatPlain)}
-            {slider('Lines', 'retouchLines', 0, 100, formatPlain)}
-            {slider('Shine', 'retouchShine', 0, 100, formatPlain)}
-            {(params.portraitRetouch ?? 0) > 0 && slider('Portrait (legacy)', 'portraitRetouch', 0, 100, formatPlain)}
-            {retouchNote && <Note>{retouchNote}</Note>}
-            <DepthBlurSliders
-              params={params}
-              defaults={defaults}
-              onChange={onChange}
-              depthMap={depthMap}
-              depthSource={depthSource}
-              pickingDepth={pickingDepth}
-              onPickDepth={onPickDepth}
-            />
-            {slider('Bloom', 'bloom', 0, 100, formatPlain)}
-            <AnamorphicSliders params={params} defaults={defaults} onChange={onChange} />
-            <GrainSliders params={params} defaults={defaults} onChange={onChange} />
-            <Note>Denoise and grain are sized in full-resolution pixels: judge them in the 100% view (double-click the photo).</Note>
+            {sections.detail()}
+            {sections.portrait()}
+            {sections.effects()}
+            {fullSizeNote}
           </>
         )}
-        {tab === 'LUTs' && <LutPanel params={params} loading={lutLoading} onChange={onChange} onSelect={onSelectLut} />}
-        {tab === 'Lens' && (
-          <>
-            <SectionLabel>Lens profile</SectionLabel>
-            <div>{lens.lensName.trim() || 'Unknown lens'}</div>
-            <Note>
-              {lens.lensfunLabel
-                ? `Lensfun: ${lens.lensfunLabel}`
-                : lens.profileSummary ? `Embedded in file: ${lens.profileSummary}` : 'No lens correction data in this file'}
-            </Note>
-            <label className="switch-row">
-              <span>{lens.lensfunLabel ? 'Use Lensfun / embedded profile' : 'Use embedded profile'}</span>
-              <input
-                type="checkbox"
-                checked={params.lensProfile && lens.hasProfile}
-                disabled={!lens.hasProfile}
-                onChange={(e) => onChange({ ...params, lensProfile: e.target.checked })}
-              />
-            </label>
-            <LensfunPanel store={lensfun} params={params} onChange={onChange} hasFileProfile={lens.lensfunLabel != null && lens.profileSummary != null && lens.profileSummary !== ''} />
-            <SectionLabel>Manual</SectionLabel>
-            {slider('Distortion', 'lensDistortion', -100, 100)}
-            {slider('Horizontal distortion', 'lensAnamorphic', -100, 100)}
-            {slider('Crop', 'lensCrop', -100, 100)}
-            <FisheyeSliders params={params} defaults={defaults} onChange={onChange} lens={lens} />
-            {slider('Vignetting', 'vignetteAmount', -100, 100)}
-            {slider('Vignette radius', 'vignetteMidpoint', 0, 100, formatPlain)}
-            <Note>At Crop 0, distortion crops automatically so no empty edges show; negative shows the curved edges, positive crops tighter.</Note>
-            <SectionLabel>Chromatic aberration</SectionLabel>
-            {slider('Red/Cyan', 'caRed', -100, 100)}
-            {slider('Blue/Yellow', 'caBlue', -100, 100)}
-            <Note>Line up the colour fringes on edges near the corners, in the 100% view (double-click the photo).</Note>
-            <SectionLabel>Lens preset</SectionLabel>
-            <LensPresetSave key={lens.lensName} lensName={lens.lensName} onSave={onSaveLensPreset} />
-          </>
-        )}
+        {tab === 'LUTs' && sections.lut()}
+        {tab === 'Lens' && sections.lens()}
       </div>
     </div>
   );

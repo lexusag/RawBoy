@@ -506,6 +506,13 @@ Everything here is React/TypeScript in RawBoy `web/src/desktop/` plus small host
   site later as a separate decision).
 - **Done when**: every key in `docs/desktop.md`'s table works or is listed as not applicable; 👤 a walk through each
   section.
+- **As built**: `ProApp`'s `desktop` prop turns it on, in windows from 1100 px that are wider than tall; narrower ones, and the website, keep the tabs
+  and the bar they had. The bar's buttons are made once (`bar` in `ProApp.tsx`) and laid out twice; they have their names from 1400 px, only icons below.
+  Leaks, Effects and Censor stay buttons of their own instead of the Mac's Light menu, as the menu bar presses them. `ControlsPanel` makes each section's
+  controls once (`sections`), for the tabs and for `Inspector.tsx`; closed ones are in `localStorage` (`rawboy.closedSections`). The keys the website doesn't
+  have are in `desktopKeys.ts`; the before/after slider, wheel over sliders, Z, D, C, \, B, [ ], Delete and undo were the website's already. Tab shows the photo
+  only unless a control was reached with the keyboard, which then keeps Tab (the Mac asks Full Keyboard Access). Not applicable: ⌥ with `=` / `-` (Alt opens
+  the menu bar) and ⌥ + scroll (Ctrl and Shift do it).
 
 #### W3.4 Pro: export to folders, batch export from the filmstrip (M)
 - **Read**: `docs/desktop.md` Export, `ios/Desktop/ProBatchExport.swift`, `FilmstripSelection.swift` (+ tests).
