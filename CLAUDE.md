@@ -520,7 +520,7 @@ Gradle modules: `:engine` (Android library, namespace `app.rawboy.engine`; Kotli
   `desktop/NativePacker.ts` is the Packer's `PackerEngine` there (shown by `PackTab.tsx`), inside `PlacedPacker.ts`, which decides folders, sidecars and the Recycle Bin. `PackerStore`'s `asApp` is the app's queue; what only its list has goes through `PackerHost`. `rawboyCompareDecoders(path)` in the
   app's console compares it with WASM (bit by bit; healing and blemishes within the last bit of `log`/`exp`), `rawboyCompareExports(path, folder)` and `rawboyComparePacked(path, folder)` the written files, as `windows/tools/smoke.mjs` does in CI.
   Users' page: `docs/windows.md` (keep it in step). Rust crates' licences come from `windows/tools/rust-notices.mjs` in the installer's build, not from `licenses/`.
-  Installers: `windows-installer.yml` (called by CI and, only when asked, by the release; `docs/windows-release.md`). What Windows knows
+  Installers: `windows-installer.yml` (called by every release, and by hand for a branch through `windows-test-installer.yml`; `docs/windows-release.md`). What Windows knows
   about the app is in `src-tauri/installer/hooks.nsh`, whose types a test compares with `PHOTO_ACCEPT`; not `fileAssociations`, which
   makes the app the default. `Updates.tsx` offers new versions; the updater plugin is only there when the build has its key.
   CI jobs: `Desktop (Windows) build & tests` (`windows`) and `Desktop (Windows) native DLLs` (`windows-native`, `windows-native.yml`, which the release calls too) in `.github/workflows/ci.yml`, both gated by `pr-check`.
@@ -528,7 +528,9 @@ Gradle modules: `:engine` (Android library, namespace `app.rawboy.engine`; Kotli
   `checkFramebufferStatus` with 0x8CDD, for a while before `isContextLost()` is true. Draw off screen only through `withDeveloper` /
   `withDeveloperWhenBack` (`ThumbnailRenderer.ts`), which make a new one; `DevelopRenderer.start()` makes everything of the canvas's again. Right after a
   second loss there is no new context for a second, and none at all without `--disable-domain-blocking-for-3d-apis` (`tauri.conf.json`); after the third
-  Chrome gives up until the app restarts. `graphics.rs` tells the page WebView2's reason and exit code, `desktop/graphics.ts` the user.
+  Chrome gives up until the app restarts. The shell (`onGraphicsStopped`) tells the page WebView2's reason and exit code, `desktop/graphics.ts` the user.
+  Crash reports, the page loaded again after a crash, staying awake while `setProgress` has a fraction, and `onLowMemory` are the Viewer's `rawboy-shell` too. Native
+  work on a photo starts with `photos::note` (the last steps are all that is left of a crash in a DLL); `engine/util/lowMemory.ts` rests Auto's extra lanes.
   Workers in WebView2: a worker inside a worker never gets its script from `tauri.localhost` and hangs without an error, so
   the WASM engine's threads start from a blob (`web/src/worker/loadEngine.ts`) and ONNX Runtime uses `onnxThreads()`. A
   missing file is answered with the start page and status 200: check with `assetExists` (both in `engine/util/windowsApp.ts`).

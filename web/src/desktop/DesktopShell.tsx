@@ -1,6 +1,7 @@
 import { check } from '@tauri-apps/plugin-updater';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { MenuChanges, QuitQuestion, ShellHost } from '@rawboy/viewer/host';
+import { CrashReport } from '@rawboy/viewer/ui';
+import type { CrashReports, MenuChanges, QuitQuestion, ShellHost } from '@rawboy/viewer/host';
 import type { DesktopParts } from '../App';
 import { LutRepository } from '../engine/lut/LutRepository';
 import { runProgress, type PackerStore } from '../packer/PackerStore';
@@ -50,9 +51,10 @@ const stripThumbnail = async (photo: File) =>
 const TABS: TabNames = { pro: 'Pro', auto: 'Auto', browser: 'Browse', pack: 'Pack' };
 
 /** The page as the Windows app shows it. */
-export function desktopParts(shell: ShellHost, platform: DesktopPlatform, packer: PackerStore): DesktopParts {
+export function desktopParts(shell: ShellHost, platform: DesktopPlatform, packer: PackerStore, crashes: CrashReports): DesktopParts {
   let controls: DesktopControls; // the page's, as last drawn
   const settings = { open: () => {} };
+  const report = { open: () => {} };
   const updates = new Updates(check, async () => (await browse.saveBeforeQuit()) ?? whatWouldBeLost(controls));
   let strip: Filmstrip | undefined;
   const stripOf = (pro: ProStore) => (strip ??= new Filmstrip(pro, platform.files, stripThumbnail));
@@ -62,9 +64,9 @@ export function desktopParts(shell: ShellHost, platform: DesktopPlatform, packer
     const folder = await platform.pickFolder('browse');
     if (folder) await perform({ kind: 'auto', ...(await photosIn(platform.files, [folder.path])) }, platform, controls);
   };
-  const all = menus(actionsOf(shell, updates, settings, () => controls, () => void addFolder()), versionLabel());
+  const all = menus(actionsOf(shell, updates, settings, report, () => controls, () => void addFolder()), versionLabel());
   const browse = browseModel({
-    shell, platform, version: versionLabel(), help: browseHelp(all),
+    shell, platform, crashes, version: versionLabel(), help: browseHelp(all),
     handOff: {
       isAvailable: true,
       async openInEditor(path) {
@@ -82,7 +84,7 @@ export function desktopParts(shell: ShellHost, platform: DesktopPlatform, packer
     tabs: TABS,
     shell(page) {
       controls = { ...page, packer, batch: batchOf(page.stores.pro), browse };
-      return <DesktopShell shell={shell} platform={platform} updates={updates} settings={settings} strip={stripOf(page.stores.pro)} all={all} app={controls} />;
+      return <DesktopShell shell={shell} platform={platform} crashes={crashes} updates={updates} settings={settings} report={report} strip={stripOf(page.stores.pro)} all={all} app={controls} />;
     },
     pack: <PackTab store={packer} shell={shell} platform={platform} showMessage={(text) => controls.showMessage(text)} />,
     filmstrip: (pro) => <FilmstripBar strip={stripOf(pro)} batch={batchOf(pro)} />,
@@ -98,12 +100,14 @@ export function desktopParts(shell: ShellHost, platform: DesktopPlatform, packer
  * What the Windows app adds to the page: the menu bar with its keys, files opened from outside, the question before
  * quitting, progress on the taskbar button, edits saved beside every photo, settings, updates.
  */
-function DesktopShell({ shell, platform, updates, settings, strip, all, app }: {
+function DesktopShell({ shell, platform, crashes, updates, settings, report, strip, all, app }: {
   shell: ShellHost;
   platform: DesktopPlatform;
+  crashes: CrashReports;
   updates: Updates;
-  /** [open] is set here, for the menu. */
+  /** [open] of these is set here, for the menu. */
   settings: { open: () => void };
+  report: { open: () => void };
   strip: Filmstrip;
   all: Menu[];
   app: DesktopControls;
@@ -113,6 +117,8 @@ function DesktopShell({ shell, platform, updates, settings, strip, all, app }: {
   const [showSettings, setShowSettings] = useState(false);
   useEffect(() => void (settings.open = () => setShowSettings(true)), [settings]);
   const closeSettings = useCallback(() => setShowSettings(false), []);
+  const [showReport, setShowReport] = useState(false);
+  useEffect(() => void (report.open = () => setShowReport(true)), [report]);
   useEffect(() => void updates.look(), [updates]);
 
   const refreshMenu = useRef(() => {});
@@ -218,7 +224,7 @@ function DesktopShell({ shell, platform, updates, settings, strip, all, app }: {
     return shell.onFileDrag((drag) => drag.kind === 'drop' && open(app.tab, [...drag.paths]));
   }, [shell, open, app.tab]);
 
-  useEffect(() => onGraphicsStopped((text) => latest.current.showMessage(text)), []);
+  useEffect(() => onGraphicsStopped(shell, (text) => latest.current.showMessage(text)), [shell]);
 
   useEffect(() => shell.confirmQuit(() => whatWouldBeLost(latest.current)), [shell]);
 
@@ -259,6 +265,10 @@ function DesktopShell({ shell, platform, updates, settings, strip, all, app }: {
   return (
     <>
       <UpdateOffer updates={updates} />
+      <CrashReport
+        crashes={crashes} appName="RawBoy Desktop" reveal={(path) => platform.files.reveal(path)}
+        isOpen={showReport} onOpen={() => setShowReport(true)} onClose={() => setShowReport(false)}
+      />
       {showSettings && <SettingsDialog browse={app.browse} onDismiss={closeSettings} />}
     </>
   );
@@ -312,7 +322,7 @@ async function perform(action: OpenAction, platform: DesktopPlatform, app: Deskt
   }
 }
 
-function actionsOf(shell: ShellHost, updates: Updates, settings: { open: () => void }, app: () => DesktopControls, addFolder: () => void): CommandActions {
+function actionsOf(shell: ShellHost, updates: Updates, settings: { open: () => void }, report: { open: () => void }, app: () => DesktopControls, addFolder: () => void): CommandActions {
   const press = (button: string) =>
     document.querySelector<HTMLElement>(`.page:not(.hidden) [data-command="${button}"]:not(:disabled)`)?.click();
   const openFolder = () => {
@@ -366,5 +376,6 @@ function actionsOf(shell: ShellHost, updates: Updates, settings: { open: () => v
     },
     help: () => app().openHelp(),
     checkForUpdates: () => void updates.look(true),
+    crashReport: () => report.open(),
   };
 }

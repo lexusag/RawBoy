@@ -42,6 +42,7 @@ import type { BatchState } from '../common/BatchProgress';
 import { exportInto, imageUrl, saveExports, savesToPhotos, type OutputFolder } from '../common/files';
 import type { EditsSidecar } from '../../engine/browse/XmpSidecar';
 import { findCaptureDate } from '../../engine/browse/CaptureDate';
+import { isMemoryLow } from '../../engine/util/lowMemory';
 import { compareNames, fileDate, saveSort, savedSort, sortPhotos, type PhotoSort } from '../../engine/auto/PhotoOrder';
 import { decodeAuto, encodeAuto } from './AutoSidecar';
 import { AnalysisCache } from './AnalysisCache';
@@ -1107,7 +1108,7 @@ export class AutoStore {
     for (;;) {
       await this.restoring;
       const next = this.nextQueued();
-      if (!next) break;
+      if (!next || (lane > 0 && isMemoryLow())) break;
       this.updatePhoto(next.id, (p) => ({ ...p, status: 'analyzing' }));
       const key = `${fileKey(next.file)}|${next.plain ? 'plain' : 'auto'}`;
       const kept = await this.analyses.get(key);
@@ -1695,6 +1696,7 @@ export class AutoStore {
     };
     const exportNext = async (lane: number) => {
       while (next < todo.length) {
+        if (lane > 0 && isMemoryLow()) return;
         if (this._state.export?.stopping) {
           stopped = true;
           return;

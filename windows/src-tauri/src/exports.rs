@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use tauri::ipc::{Channel, Request};
 use tauri::{command, State, Webview};
 
-use crate::photos::{blocking, body, failed, loaded};
+use crate::photos::{blocking, body, failed, loaded, note};
 use crate::rows::{RowMemory, SharedRows};
 
 /// What the page is having written, by number. One request at a time works on each.
@@ -482,6 +482,7 @@ pub struct Packed {
 /// [progress] each percent; [`stop_packing`] with the same [id] stops it, and nothing is left.
 #[command]
 pub async fn pack_raw(
+    webview: Webview,
     exports: State<'_, Exports>,
     id: String,
     path: String,
@@ -489,6 +490,7 @@ pub async fn pack_raw(
     options: Options,
     progress: Channel<u32>,
 ) -> Result<Packed> {
+    note(&webview, "Packing", &path);
     let packing = exports.packs.begin(id);
     let cancel = packing.token.clone();
     let (temporary, size, info) = blocking(move || {

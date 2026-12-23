@@ -1,0 +1,27 @@
+# RawBoy Desktop's installers of any branch, to try it on a Windows computer before it is merged: Actions, "Windows test installer", Run
+# workflow. They are in the run, unsigned and without updates. Pull requests don't build them; releases do (release.yml).
+name: Windows test installer
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-test-installer-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  wasm:
+    name: WASM decoder
+    uses: ./.github/workflows/web-wasm-full.yml
+
+  native:
+    name: Native engine
+    uses: ./.github/workflows/windows-native.yml
+
+  installer:
+    name: Installer
+    needs: [wasm, native]
+    uses: ./.github/workflows/windows-installer.yml

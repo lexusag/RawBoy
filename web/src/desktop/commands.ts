@@ -54,6 +54,7 @@ export interface CommandActions {
   openTheOtherWay(): void;
   help(): void;
   checkForUpdates(): void;
+  crashReport(): void;
 }
 
 const pro = (a: DesktopControls) => a.stores.pro;
@@ -164,6 +165,7 @@ export function menus(on: CommandActions, version: string): Menu[] {
       items: [
         { id: 'help', label: '&Help and Shortcuts', keys: 'F1', run: on.help },
         { id: 'updates', label: 'Check for &Updates…', run: on.checkForUpdates },
+        { id: 'crashReport', label: '&Crash Report…', run: on.crashReport },
         'separator',
         { id: 'version', label: version.replaceAll('&', '&&'), run: () => {}, enabled: () => false },
       ],
