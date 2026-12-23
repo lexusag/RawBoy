@@ -877,7 +877,7 @@ never bundled). Steps to be written when Phases 3-4 are done.
 | D1 | Stack | **Tauri 2 + RawBoy Web**, with Electron as the fallback if Phase 0 fails a must-have. |
 | D2 | Where the Viewer's Windows code lives | **Viewer repo, MIT** (`web/` package + `rawboy-host` crate + standalone app); RawBoy depends on a tag. |
 | D3 | Minimum Windows | **Windows 11 23H2+, x64 and ARM64**; Windows 10 untested. |
-| D4 | Code signing | **Azure Artifact Signing** if eligible (about $10 a month), else an OV certificate; unsigned pre-releases until then. |
+| D4 | Code signing | Open. Azure Artifact Signing (about $10 a month) takes individuals from the USA and Canada only, and organisations from there, the EU, the UK and a few more (checked 2026-12-23). What is left for an individual elsewhere: the **Microsoft Store** (an MSIX package, free, Microsoft signs it, no SmartScreen warning), or a certificate for a person from a CA with cloud signing ($129 a year and a signing subscription at SSL.com; SmartScreen still warns until the app has a reputation). |
 | D5 | A Windows machine for 👤 checks | A Windows 11 ARM64 VM on the Mac covers most checks; touch, pen, a second monitor and an x64 GPU need a real PC (or a Surface) for W4.5, W4.6 and W6. |
 | D6 | First Windows pre-release | **After Phase 3** (Pro, Auto, Pack: web parity with desktop file handling), Browse in a later pre-release. |
 | D7 | Video mode on Windows | **Later** (Phase 7), after 1.0. |
