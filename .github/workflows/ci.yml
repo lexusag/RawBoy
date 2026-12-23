@@ -588,14 +588,6 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.windows == 'true'
     uses: ./.github/workflows/web-wasm-full.yml
 
-  # The installers release.yml makes, unsigned and without updates: installed, opened and removed on the runner, and kept to
-  # try on a Windows machine.
-  windows-installer:
-    name: Desktop (Windows) installer
-    needs: [changes, windows-wasm, windows-native]
-    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.windows == 'true'
-    uses: ./.github/workflows/windows-installer.yml
-
   # RawBoy Desktop (Windows): builds the web frontend, checks Rust formatting/lints/tests, and compiles the Tauri host
   # embedding web/dist on windows-latest.
   windows:
@@ -659,10 +651,8 @@ jobs:
           cargo clippy --all-targets --features probe -- -D warnings
           cargo test
           cargo test --features probe
-          TAURI_CONFIG="$(cat ../probe/tauri.probe.conf.json)" cargo build --features "custom-protocol,probe"
-          cp target/debug/rawboy-desktop.exe target/debug/rawboy-probe.exe
           cargo build --features custom-protocol
-          ls -lh target/debug/rawboy-desktop.exe target/debug/rawboy-probe.exe
+          ls -lh target/debug/rawboy-desktop.exe
 
       - name: Run the app (open a photo, native against WebAssembly, a second start, quit)
         env:
@@ -673,33 +663,13 @@ jobs:
           Copy-Item windows/native/harness/preview.jxl $env:SMOKE_PHOTOS
           node windows/tools/smoke.mjs windows/src-tauri/target/debug/rawboy-desktop.exe
 
-      - name: Upload a picture of the running app
-        if: always()
+      - name: Upload a picture of the app that failed
+        if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: rawboy-desktop-screenshot-${{ github.sha }}
           path: ${{ runner.temp }}\rawboy-desktop.png
           if-no-files-found: ignore
-          retention-days: 14
-
-      # The debug build, to try on a Windows machine or VM without a toolchain (kept for the whole Windows port). The
-      # installers come from windows-installer.
-      - name: Upload the Windows app
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: rawboy-desktop-windows-x64-${{ github.sha }}
-          path: |
-            windows/src-tauri/target/debug/rawboy-desktop.exe
-            windows/src-tauri/target/debug/*.dll
-          if-no-files-found: error
-          retention-days: 14
-
-      - name: Upload the W0.2 capability probe
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: rawboy-probe-windows-x64-${{ github.sha }}
-          path: windows/src-tauri/target/debug/rawboy-probe.exe
-          if-no-files-found: error
           retention-days: 14
 
   # RawBoy Desktop (Windows): the native engine, rawboy_native.dll and rawboy_jpeg.dll, for x64 and ARM64.
@@ -748,7 +718,7 @@ jobs:
   # it runs on pull requests only.
   pr-check:
     name: pr-check
-    needs: [changes, web, android, android-native, wasm, desktop, ios, windows, windows-wasm, windows-installer, windows-native, workflows, changelog]
+    needs: [changes, web, android, android-native, wasm, desktop, ios, windows, windows-wasm, windows-native, workflows, changelog]
     # Only meaningful (and only required) on pull requests; pushes to main run the jobs above without it.
     if: always() && github.event_name == 'pull_request'
     runs-on: ubuntu-latest
