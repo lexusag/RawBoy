@@ -2,7 +2,7 @@
 //
 //   node windows/tools/smoke.mjs windows/src-tauri/target/debug/rawboy-desktop.exe
 //
-// Opens a photo from the command line, compares the native engine with WebAssembly on the photos in SMOKE_PHOTOS (a folder), and
+// Opens a photo from the command line in Browse and from there in Pro, compares the native engine with WebAssembly on the photos in SMOKE_PHOTOS (a folder), and
 // the neural networks in the app with those in the page,
 // hands a folder to the running app by starting it again, closes the window. The engine's DLLs have to be beside the app. Prints
 // how long each step took; ends with 1 when one fails. Changes only a temporary folder (and the app's own window state).
@@ -68,6 +68,7 @@ async function connect(address) {
     return result;
   };
   return {
+    send,
     evaluate: async (expression) => (await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true })).result.value,
     /** What the window shows of the photo, as a PNG. */
     async photo() {
@@ -80,12 +81,23 @@ async function connect(address) {
   };
 }
 
+/** Whether Browse shows the photo [name] over its folder, with nothing left to load. */
+const viewing = (name) => page.evaluate(`(() => {
+  const viewer = document.querySelector('.page:not(.hidden) .rbv-viewer');
+  const problem = viewer?.querySelector('[role=alert]')?.textContent;
+  if (problem) throw new Error(problem);
+  return viewer?.querySelector('canvas').ariaLabel.startsWith(${JSON.stringify(name)}) && !viewer.querySelector('.rbv-spinner');
+})()`);
+
+/** Presses a key without Ctrl on the page. */
+const tap = (key, code = key) => page.evaluate(`document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '${key}', code: '${code}', bubbles: true, cancelable: true }))`);
+
 /** Opens [path] in Pro by starting the app again, and gives its picture once that stays the same. */
 async function drawn(path, how) {
   const name = basename(path);
   await until(`${name} is open, by ${how}`, async () => {
     if (await page.evaluate(`document.querySelector('.pro-toolbar .name')?.textContent !== ${JSON.stringify(name)}`)) {
-      const again = start(path);
+      const again = start('--open', path);
       await until('  the app takes it', () => again.exitCode === 0);
       await sleep(1000);
     }
@@ -103,6 +115,17 @@ async function drawn(path, how) {
   });
 }
 
+/** How far apart two pictures from `page.photo` are on average, white = 1: WebView2 may draw with other means after a crash. */
+const apart = (a, b) => page.evaluate(`(async () => {
+  const [a, b] = await Promise.all(${JSON.stringify([a, b])}.map(async (png) => {
+    const picture = await createImageBitmap(new Blob([Uint8Array.from(atob(png), (c) => c.charCodeAt(0))]));
+    const context = new OffscreenCanvas(picture.width, picture.height).getContext('2d');
+    context.drawImage(picture, 0, 0);
+    return context.getImageData(0, 0, picture.width, picture.height).data;
+  }));
+  return a.length === b.length ? a.reduce((sum, value, i) => sum + Math.abs(value - b[i]), 0) / a.length / 255 : 1;
+})()`);
+
 /** Runs [script] and loads the page again. */
 async function reload(script) {
   await page.evaluate(`${script}; location.reload()`);
@@ -119,7 +142,9 @@ try {
     return found && connect(found.webSocketDebuggerUrl);
   });
   await until('it is cross-origin isolated', () => page.evaluate('crossOriginIsolated'));
-  await until('the photo from the command line is open', () =>
+  await until('the photo from the command line is open in Browse', () => viewing('Київ 1.png'));
+  await tap('e', 'KeyE');
+  await until('  and E opens it in Pro', () =>
     page.evaluate(`document.querySelector('.pro-toolbar .name')?.textContent === 'Київ 1.png' && !document.querySelector('.pro-toolbar [data-command=export]').disabled`));
 
   const folder = process.env.SMOKE_PHOTOS;
@@ -185,7 +210,7 @@ try {
     const canvas = document.querySelector('.page:not(.hidden) .preview canvas');
     return Math.abs(devicePixelRatio / ${screen} - ${size}) < 0.01 && Math.abs(canvas.width - canvas.clientWidth * devicePixelRatio) < 2;
   })()`));
-  const press = (key, code) => page.evaluate(`document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '${key}', code: '${code}', ctrlKey: true, bubbles: true, cancelable: true }))`);
+  const press = (key, code, shiftKey = false) => page.evaluate(`document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '${key}', code: '${code}', ctrlKey: true, shiftKey: ${shiftKey}, bubbles: true, cancelable: true }))`);
   const screen = await page.evaluate('devicePixelRatio');
   const choose = async (size) => {
     if (!(await page.evaluate(`document.querySelector('.dialog[aria-label=Settings]') !== null`))) await press(',', 'Comma');
@@ -198,22 +223,21 @@ try {
   await drawn(join(photos, 'b.png'), 'the page');
   await press(']', 'BracketRight'); // turns the photo
   await until('the turn is saved beside the photo', () => existsSync(join(photos, 'b.xmp')) && readFileSync(join(photos, 'b.xmp'), 'utf8').includes('rotation'));
-  const arrow = (key) => page.evaluate(`document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '${key}', bubbles: true, cancelable: true }))`);
   const openName = () => page.evaluate(`document.querySelector('.pro-toolbar [data-command=export]').disabled ? null : document.querySelector('.pro-toolbar .name').textContent`);
   await until('the filmstrip shows the folder', () => page.evaluate(`document.querySelectorAll('.filmstrip button').length === ${raw ? 3 : 2} && document.querySelector('.filmstrip [aria-current]')?.title === 'b.png'`));
   await until('  with pictures', () => page.evaluate(`document.querySelectorAll('.filmstrip img').length === ${raw ? 3 : 2}`));
-  await arrow('ArrowRight');
+  await tap('ArrowRight');
   await until('the right arrow opens the next photo', async () => ![null, 'b.png'].includes(await openName()));
-  await arrow('ArrowLeft');
+  await tap('ArrowLeft');
   await until('the left arrow goes back, to the saved turn', async () => (await openName()) === 'b.png'
     && page.evaluate(`document.querySelector('.toast')?.textContent.includes('b.xmp') ?? false`));
   const parts = (shown) => page.evaluate(`['.pro-toolbar', '.sidebar', '.filmstrip'].every((s) => (document.querySelector('.page:not(.hidden) ' + s).offsetHeight > 0) === ${shown})`);
   await until('the panel has its sections, or tabs in a narrow window', () => page.evaluate(`matchMedia('(min-width: 1100px) and (orientation: landscape)').matches
     ? document.querySelectorAll('.inspector-title').length === 9 && document.querySelector('.desktop-bar').scrollWidth <= document.querySelector('.desktop-bar').clientWidth
     : document.querySelector('.controls .tabs') !== null`));
-  await page.evaluate(`document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', code: 'KeyF', bubbles: true, cancelable: true }))`);
+  await tap('f', 'KeyF');
   await until('F shows the photo only', () => parts(false));
-  await arrow('Escape');
+  await tap('Escape');
   await until('  and Esc brings the rest back', () => parts(true));
   await press('a', 'KeyA');
   await until('Ctrl+A picks the photos for an export', () => page.evaluate(`document.querySelector('.pro-toolbar [data-command=export]').textContent === 'Export ${raw ? 3 : 2}'`));
@@ -225,7 +249,52 @@ try {
     .then((over) => over && ['Київ 1.png', 'b.png', ...(raw ? [basename(raw)] : [])].every((name) => existsSync(join(photos, name.replace(/\.[^.]+$/, '-rawboy.jpg'))))), 2 * PATIENCE_MS);
   const third = start(photos);
   await until('a folder opens in Browse, with its path at the top', () => third.exitCode === 0
-    && page.evaluate(`document.querySelector('.page:not(.hidden) .folder-path')?.textContent === ${JSON.stringify(photos)}`));
+    && page.evaluate(`[...document.querySelectorAll('.page:not(.hidden) .rbv-toolbar [title]')].some((e) => e.textContent === ${JSON.stringify(photos)})`));
+  await until('  with pictures', () => page.evaluate(`(() => {
+    const tiles = [...document.querySelectorAll('.page:not(.hidden) [role=option]')];
+    return tiles.length > 2 && tiles.every((tile) => tile.querySelector('img')?.naturalWidth > 0);
+  })()`));
+  const shown = raw ? basename(raw) : 'b.png';
+  const sidecar = join(photos, shown.replace(/\.[^.]+$/, '.xmp'));
+  const fourth = start(join(photos, shown));
+  await until(`${shown} opens over it`, async () => fourth.exitCode === 0 && viewing(shown));
+  if (raw) {
+    await tap('r', 'KeyR');
+    await until('  developed by RawBoy', () => viewing(shown));
+  }
+  await tap('4', 'Digit4');
+  await until('  and its rating is saved beside it', () => existsSync(sidecar) && /Rating(="|>)4/.test(readFileSync(sidecar, 'utf8')));
+  await tap('Escape');
+  await until('  and Esc closes it', () => page.evaluate(`document.querySelector('.rbv-viewer') === null`));
+  if (raw) {
+    // The next one before the last is developed, back and forth between R and the camera's pictures, and off to Auto.
+    const raws = join(photos, 'raws');
+    mkdirSync(raws);
+    const names = ['1', '2', '3', '4'].map((name) => `${name}.dng`);
+    for (const name of names) copyFileSync(raw, join(raws, name));
+    const fifth = start(join(raws, names[0]));
+    await until('one of four raws opens', async () => fifth.exitCode === 0 && viewing(names[0]));
+    await page.evaluate(`{
+      let last = performance.now();
+      window.held = 0;
+      setInterval(() => { held = Math.max(held, performance.now() - last); last = performance.now(); }, 20);
+    }`);
+    for (let i = 1; i < names.length; i++) {
+      await tap('ArrowRight');
+      await sleep(150);
+    }
+    await until('  three keys later the last is there', () => viewing(names.at(-1)));
+    await tap('r', 'KeyR');
+    await tap('ArrowLeft');
+    await until('  and the one before, with the camera’s pictures again', () => viewing(names.at(-2)));
+    await tap('r', 'KeyR');
+    await tap('Escape');
+    await press('a', 'KeyA');
+    await press('A', 'KeyA', true);
+    await until('  while a raw is developed, all go to Auto', () =>
+      page.evaluate(`document.body.dataset.tab === 'auto' && document.querySelector('.page:not(.hidden) [data-command=export]')?.textContent.includes('(7)')`));
+    console.log(`     the page was held up for ${Math.round(await page.evaluate('held'))} ms at most`);
+  }
   await press('1', 'Digit1');
   await until('  and Pro is back with its photo', async () => (await page.evaluate(`document.body.dataset.tab === 'pro'`)) && (await openName()) === 'b.png');
   await choose('130%');
@@ -235,6 +304,20 @@ try {
   await until('  still at 130 %', () => page.evaluate(`Math.abs(devicePixelRatio / ${screen} - 1.3) < 0.01`));
   await choose('100%');
   await until('  and back at 100 %', () => page.evaluate(`Math.abs(devicePixelRatio / ${screen} - 1) < 0.01`));
+
+  // As when the graphics driver is reset, or a frame takes too long. After a third time WebView2 draws no WebGL any more.
+  const browser = await connect((await (await fetch(`http://127.0.0.1:${PORT}/json/version`)).json()).webSocketDebuggerUrl);
+  const crashGraphics = () => browser.send('Browser.crashGpuProcess');
+  const picture = await drawn(join(photos, 'b.png'), 'the page');
+  await crashGraphics();
+  await until('after its graphics crashed Pro shows the same', async () => (await apart(await page.photo(), picture)) < 0.01);
+  await until('  and says so', () => page.evaluate(`document.body.innerText.includes('Windows stopped the graphics and started them again')`));
+  if (raw) {
+    const developed = join(photos, 'raws', '1.dng');
+    await crashGraphics();
+    start(developed);
+    await until('after they crashed again Browse develops a raw', () => viewing(basename(developed)));
+  }
 
   execFileSync('powershell', ['-NoProfile', '-Command', `if (-not (Get-Process -Id ${app.pid}).CloseMainWindow()) { exit 1 }`]);
   await until('the window closes without a question', async () => (await Promise.race([ended, sleep(50)]))?.code === 0);

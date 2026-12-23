@@ -20,7 +20,7 @@ import { FilmStocks, type FilmData } from '../../engine/film/FilmStocks';
 import type { LutData } from '../../engine/lut/LutData';
 import { FrameColors } from '../../engine/gl/DevelopRenderer';
 import { ShaderParams } from '../../engine/gl/ShaderParams';
-import { renderThumbnail } from '../../engine/gl/ThumbnailRenderer';
+import { renderThumbnailWhenBack } from '../../engine/gl/ThumbnailRenderer';
 import { LensTransform } from '../../engine/lens/LensTransform';
 import { loadLutCached } from '../../engine/lut/LutRepository';
 import { RawImage } from '../../engine/raw/RawImage';
@@ -1434,7 +1434,7 @@ export class AutoStore {
     if (!a) throw new Error('not analysed');
     const lut = params.lut ? await loadLutCached(params.lut) : null;
     const film = params.film ? await FilmStocks.load(params.film) : null;
-    return renderThumbnail(this.smallShader(a, params, lut, film), a.base, size);
+    return renderThumbnailWhenBack(this.smallShader(a, params, lut, film), a.base, size);
   }
 
   /**

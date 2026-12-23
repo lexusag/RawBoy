@@ -2223,65 +2223,6 @@ line.curve-grid,
   background: var(--surface-2);
 }
 
-.context-menu {
-  position: fixed;
-  inset: 0;
-  z-index: 40;
-}
-
-.context-menu .menu {
-  position: absolute;
-  display: flex;
-  flex-direction: column;
-  min-width: 180px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 4px;
-}
-
-.context-menu .menu button {
-  background: none;
-  border: none;
-  text-align: left;
-  white-space: nowrap;
-}
-
-.context-menu .menu button:hover,
-.context-menu .menu button:focus-visible {
-  background: var(--surface-2);
-}
-
-.toolbar .folder-path {
-  display: flex;
-  max-width: 100%;
-  min-height: 0;
-  padding: 0;
-  border: none;
-  background: none;
-}
-
-.folder-path .parent,
-.folder-path .own {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: pre;
-}
-
-.folder-path .parent {
-  flex: 0 1000 auto;
-  color: var(--muted);
-}
-
-.folder-path .own {
-  flex: none;
-  max-width: 100%;
-}
-
-.folder-path:hover .own {
-  text-decoration: underline;
-}
-
 .preset-include {
   display: flex;
   align-items: center;

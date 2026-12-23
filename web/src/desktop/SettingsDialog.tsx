@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
+import { SettingsPanel, type AppModel } from '@rawboy/viewer/ui';
 import { INTERFACE_SIZES, interfaceSize, setInterfaceSize } from './interfaceSize';
 import './desktop.css';
 
 /** File › Settings: applied as they are chosen. */
-export function SettingsDialog({ onDismiss }: { onDismiss: () => void }) {
+export function SettingsDialog({ browse, onDismiss }: { browse: AppModel; onDismiss: () => void }) {
   const [size, setSize] = useState(interfaceSize);
   useEffect(() => {
     // Before the page's own keys, which shouldn't work behind it.
@@ -21,7 +22,7 @@ export function SettingsDialog({ onDismiss }: { onDismiss: () => void }) {
   };
   return (
     <div className="dialog-backdrop" onClick={onDismiss}>
-      <div className="dialog" role="dialog" aria-label="Settings" onClick={(e) => e.stopPropagation()}>
+      <div className="dialog settings" role="dialog" aria-label="Settings" onClick={(e) => e.stopPropagation()}>
         <h2>Settings</h2>
         <div className="settings-row">
           <span id="interface-size">Interface size</span>
@@ -34,6 +35,8 @@ export function SettingsDialog({ onDismiss }: { onDismiss: () => void }) {
           </div>
           <span className="hint">Sizes text and controls in every mode. Photos stay sharp.</span>
         </div>
+        <h3>Browse</h3>
+        <SettingsPanel app={browse} sizesItself={false} />
         <div className="dialog-actions">
           <button type="button" className="primary" onClick={onDismiss}>Done</button>
         </div>

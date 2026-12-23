@@ -27,12 +27,20 @@ app's own data, which includes presets: export the ones to keep first.
 |---|---|---|
 | **Pro** | Ctrl+1 | One photo with every control ([what they do](rawboy.md)), and a filmstrip of its folder |
 | **Auto** | Ctrl+2 | A batch developed automatically, with film looks ([RawBoy Auto](auto.md)) |
-| **Browse** | Ctrl+3 | A folder's photos from the cameras' previews: stars, picks, rejects |
+| **Browse** | Ctrl+3 | RawBoy Viewer: look through folders, rate, sort out, compare, crop, rename, export |
 | **Pack** | Ctrl+4 | Raws saved again as smaller DNGs ([RawBoy Packer](packer.md)) |
 
-Open photos with Ctrl+O, a folder with Ctrl+Shift+O, by dropping them on the window or from Explorer. With Auto open they join its
-batch, with Pack open its list; otherwise a photo opens in Pro and a folder in Browse. A second start hands its files to the window that
-is already open.
+RawBoy starts in Browse, with the last folder. Photos and folders opened from Explorer open there too, in the window that is already open.
+From Browse, **E** edits a photo in Pro, and **Ctrl+Shift+A** or a right-click sends the selected ones to Auto. As is brings them with
+only the edits already saved beside them.
+
+Ctrl+O opens photos in Pro and Auto and a folder in Browse, Ctrl+Shift+O always a folder. What you drop on the window goes to the mode
+on screen: the editor, Auto's batch, Pack's list or Browse.
+
+In Browse a photo opens inside the window. **Mode › Full-Screen Viewer in Browse** makes it fill the display; Ctrl+Alt+Enter opens a
+single photo the other way, F11 switches while one is open. **R** develops a raw with RawBoy instead of showing the camera's preview; pressed again, the camera's is back. Where that is small, it is
+a little soft until you zoom in. Raws without a preview inside, such as a Pixel's, are always developed by RawBoy. Browse develops nothing
+while another mode is on screen, and only the photo you are on and the next one while you look through a folder.
 
 In windows from 1100 pixels that are wider than tall, Pro and Auto have a one-row bar and a panel of sections. An amber dot marks a
 section with edits; its Reset takes back that section only. Narrower windows have tabs. Settings (Ctrl+,) has the interface's size, 85 to
@@ -58,6 +66,17 @@ section with edits; its Reset takes back that section only. Narrower windows hav
 
 The wheel over a slider moves it (Shift: larger steps, Ctrl: finer), and a double-click resets it. Letters work on any keyboard layout.
 
+In Browse:
+
+| Key | |
+|---|---|
+| Enter or double-click, Esc | Open a photo, back to the folder |
+| 1 to 5, 0 | Stars, none |
+| P, X, U | Pick, reject, neither |
+| Ctrl+Enter or E | Edit in Pro |
+| Ctrl+Shift+E | Export |
+| Delete | Move to the Recycle Bin, after asking |
+
 ## Where things are
 
 | What | Where |
@@ -66,7 +85,7 @@ The wheel over a slider moves it (Shift: larger steps, Ctrl: finer), and a doubl
 | Exports from Pro | `NAME-rawboy.jpg` or `.tif`, beside the photo or in a folder you choose |
 | Exports from Auto | `NAME-auto.jpg` or `.tif`, or your own file name template, beside each photo or in a folder |
 | Packed DNGs | a folder you choose, or Downloads |
-| Photos moved to the bin in Browse | the folder `_bin` inside theirs |
+| Photos deleted in Browse | the Recycle Bin, or with the bin the folder `_bin` inside theirs |
 | Your LUTs | the folder you chose in the LUT section; RawBoy only reads it |
 | Presets, settings, Auto's analysis cache (up to 1 GB) | `%LOCALAPPDATA%\app.rawboy.desktop` |
 
@@ -76,7 +95,7 @@ as opening them would download them; click one in the filmstrip, or pick it with
 ## What is missing
 
 - **HEIC** photos don't open: Windows' web view can't decode them.
-- **Browse** is the website's Browser for now. The full viewer, comparing photos side by side, slideshows, renaming and moving files come next.
+- **Browse** doesn't show videos, and can't send raws to Pack yet.
 - **Pack** can't stop in the middle of a file, and doesn't show its progress on the taskbar button.
 - The computer may go to sleep during a long export or pack: set Windows' power options for it.
 - Signing out of Windows or shutting it down closes RawBoy without asking. Edits are saved as you work, but an export under way is lost.

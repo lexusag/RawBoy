@@ -504,6 +504,9 @@ Gradle modules: `:engine` (Android library, namespace `app.rawboy.engine`; Kotli
   Auto has the same (`AutoApp`'s `desktop`: `.batch-page`, `InspectorSection.tsx`), and its sidecars from `AutoStore.findSidecars`. A photo of the batch opens in Pro as Auto has it (`ProStore.startingEdits`) unless Pro saved edits; Edit in Pro replaces those, and Undo brings them back. Photos are `PathFile`s, read only when asked:
   to `createImageBitmap`, object URLs and `postMessage` they are empty, so give those `inMemory(file)`. Rust: `rawboy-host` and
   `rawboy-shell` of the Viewer repository, pinned in `src-tauri/Cargo.toml` to the same release as `web/viewer-source.sh`.
+  Browse there is RawBoy Viewer's TypeScript UI, not `ui/browser` (which is the website's alone): `browse.tsx` makes its `AppModel` (settings under `desktop.browse.`, hand-offs to Pro and
+  Auto in-process) and `BrowsePage`; the app starts in it, and Explorer's files open there. Leaving the page closes a screen-filling viewer, frees its pictures, pauses developing and writes what is pending. `RawPictures.ts`
+  decodes and develops raws for it (one at a time, orientation applied once). What Browse does or shows is changed in the Viewer's repository, then released and pinned here.
   Native engine: `src/photos.rs` (an inline plugin, `photos:default`; commands in `build.rs` too) keeps decoded photos and hands previews and
   tiles over in shared memory; `web/src/desktop/NativeDecoder.ts` answers the worker protocol with it (negative handles). WASM, started when first
   needed, does HEIC and PNG, and everything without the DLLs beside the exe or with
@@ -521,6 +524,11 @@ Gradle modules: `:engine` (Android library, namespace `app.rawboy.engine`; Kotli
   about the app is in `src-tauri/installer/hooks.nsh`, whose types a test compares with `PHOTO_ACCEPT`; not `fileAssociations`, which
   makes the app the default. `Updates.tsx` offers new versions; the updater plugin is only there when the build has its key.
   CI jobs: `Desktop (Windows) build & tests` (`windows`) and `Desktop (Windows) native DLLs` (`windows-native`, `windows-native.yml`, which the release calls too) in `.github/workflows/ci.yml`, both gated by `pr-check`.
+  Lost WebGL contexts (driver reset, a frame that takes seconds; `Browser.crashGpuProcess` over CDP does it on purpose): a dead context answers
+  `checkFramebufferStatus` with 0x8CDD, for a while before `isContextLost()` is true. Draw off screen only through `withDeveloper` /
+  `withDeveloperWhenBack` (`ThumbnailRenderer.ts`), which make a new one; `DevelopRenderer.start()` makes everything of the canvas's again. Right after a
+  second loss there is no new context for a second, and none at all without `--disable-domain-blocking-for-3d-apis` (`tauri.conf.json`); after the third
+  Chrome gives up until the app restarts. `graphics.rs` tells the page WebView2's reason and exit code, `desktop/graphics.ts` the user.
   Workers in WebView2: a worker inside a worker never gets its script from `tauri.localhost` and hangs without an error, so
   the WASM engine's threads start from a blob (`web/src/worker/loadEngine.ts`) and ONNX Runtime uses `onnxThreads()`. A
   missing file is answered with the start page and status 200: check with `assetExists` (both in `engine/util/windowsApp.ts`).

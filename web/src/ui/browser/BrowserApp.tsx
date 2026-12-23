@@ -1,10 +1,9 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { PhotoSort } from '../../engine/auto/PhotoOrder';
 import { PHOTO_ACCEPT, pickFiles, saveBlob } from '../common/files';
 import { platform } from '../../platform/platform';
 import { isApple } from '../common/HelpDialog';
 import { AppSwitcher, HelpButton, useProName } from '../common/AppNav';
-import { ContextMenu, menuPlaceOf, type MenuPlace } from '../common/ContextMenu';
 import { UndoIcon } from '../common/UndoIcon';
 import { BIN, isArc, photosToSend, type BrowsePhoto, type BrowserStore, type Filter, type SendCriteria } from './BrowserStore';
 import { isRawName } from './PhotoGroups';
@@ -57,11 +56,9 @@ const isTextEntry = (t: EventTarget | null) => t instanceof HTMLInputElement || 
  * RawBoy Browser: a folder's photos in a grid and one at a time, for culling: stars, pick and reject, written to XMP
  * sidecars; rejects move to a bin folder. [active]: the tab is shown (keyboard shortcuts only work then).
  */
-export function BrowserApp({ store, active, savesAllEdits, autoImportMode, onEditInRawBoy, onSendToAuto }: {
+export function BrowserApp({ store, active, autoImportMode, onEditInRawBoy, onSendToAuto }: {
   store: BrowserStore;
   active: boolean;
-  /** RawBoy saves every photo's edits in its sidecar (the Windows app), so there is nothing to choose. */
-  savesAllEdits: boolean;
   /** Auto's Import as: what Send to Auto offers until a choice is made here. */
   autoImportMode: ImportMode;
   /** [sidecar]: where RawBoy keeps the photo's edits (Edits in sidecars on), else null. */
@@ -82,16 +79,6 @@ export function BrowserApp({ store, active, savesAllEdits, autoImportMode, onEdi
   const [criteria, setCriteria] = useState<SendCriteria | null>(null);
   const [mode, setMode] = useState<ImportMode | null>(null);
   const gridScroll = useRef(0);
-  // The photo right-clicked. Only where files can be shown in Explorer: that is all the menu has.
-  const [menu, setMenu] = useState<{ id: string; at: MenuPlace } | null>(null);
-  const closeMenu = useCallback(() => setMenu(null), []);
-  const openMenu = (e: React.MouseEvent, id: string) => {
-    const at = state.folder?.path ? menuPlaceOf(e) : null;
-    if (at) {
-      e.preventDefault();
-      setMenu({ id, at });
-    }
-  };
   const current = state.photos.find((p) => p.id === state.current) ?? null;
 
   const edit = async (id: string) => onEditInRawBoy(await store.file(id), store.editsSidecar(id));
@@ -144,22 +131,19 @@ export function BrowserApp({ store, active, savesAllEdits, autoImportMode, onEdi
   return (
     <>
       {state.viewing && current
-        ? <Viewer store={store} photo={current} active={active} onEdit={() => edit(current.id)} onMenu={openMenu} />
+        ? <Viewer store={store} photo={current} active={active} onEdit={() => edit(current.id)} />
         : (
           <GridView
             store={store}
             active={active}
-            savesAllEdits={savesAllEdits}
             scroll={gridScroll}
             selection={selection}
             onSelection={setSelection}
-            onMenu={openMenu}
             onBin={setConfirmBin}
             onSendToAuto={() => setSending('criteria')}
             onSendSelection={() => setSending('selection')}
           />
         )}
-      {menu && <ContextMenu at={menu.at} onClose={closeMenu} items={[{ label: 'Show in Explorer', run: () => void store.reveal(menu.id) }]} />}
       {sending && (
         <SendToAutoDialog
           store={store}
@@ -215,14 +199,12 @@ export function BrowserApp({ store, active, savesAllEdits, autoImportMode, onEdi
   );
 }
 
-function GridView({ store, active, savesAllEdits, scroll, selection, onSelection, onMenu, onBin, onSendToAuto, onSendSelection }: {
+function GridView({ store, active, scroll, selection, onSelection, onBin, onSendToAuto, onSendSelection }: {
   store: BrowserStore;
   active: boolean;
-  savesAllEdits: boolean;
   scroll: React.MutableRefObject<number>;
   selection: ReadonlySet<string>;
   onSelection: (s: ReadonlySet<string>) => void;
-  onMenu: (e: React.MouseEvent, id: string) => void;
   onBin: (what: 'move' | 'restore') => void;
   onSendToAuto: () => void;
   onSendSelection: () => void;
@@ -338,9 +320,7 @@ function GridView({ store, active, savesAllEdits, scroll, selection, onSelection
       <header className="toolbar">
         <AppSwitcher />
         <div className="title">
-          {state.folder?.path
-            ? <FolderPath path={state.folder.path} name={state.folder.name} onShow={() => void store.reveal(null)} />
-            : <div className="name">{state.folder?.name}</div>}
+          <div className="name">{state.folder?.name}</div>
           {state.folder && <div className="info">{counts.all} photo{counts.all === 1 ? '' : 's'}{!writable && ' · read-only'}</div>}
         </div>
         <button type="button" className="icon" title={`Undo (${isApple ? '⌘' : 'Ctrl+'}Z)`} aria-label="Undo" disabled={!state.canUndo || state.busy} onClick={() => void store.undo()}>
@@ -394,7 +374,7 @@ function GridView({ store, active, savesAllEdits, scroll, selection, onSelection
             <input type="checkbox" checked={state.autoAdvance} onChange={(e) => store.setAutoAdvance(e.target.checked)} />
             Auto-advance
           </label>
-          {state.folder?.writable && !savesAllEdits && (
+          {state.folder?.writable && (
             <label className="edits-in-sidecars" title="RawBoy and Auto save their edits of photos from here in the photos' XMP sidecars; opening the folder again brings them back">
               <input type="checkbox" checked={state.editsInSidecars} onChange={(e) => store.setEditsInSidecars(e.target.checked)} />
               Edits in sidecars
@@ -439,7 +419,6 @@ function GridView({ store, active, savesAllEdits, scroll, selection, onSelection
                 else store.open(p.id);
               }}
               onLongPress={() => toggle(p.id)}
-              onMenu={(e) => onMenu(e, p.id)}
             />
           ))}
         </div>
@@ -452,17 +431,6 @@ function GridView({ store, active, savesAllEdits, scroll, selection, onSelection
         />
       )}
     </div>
-  );
-}
-
-/** The whole path of the open folder; where there is no room, the folder's own name stays and the way to it is cut short. */
-function FolderPath({ path, name, onShow }: { path: string; name: string; onShow: () => void }) {
-  const parent = path.endsWith(name) ? path.slice(0, -name.length) : '';
-  return (
-    <button type="button" className="folder-path" title={`${path}\nShow in Explorer`} onClick={onShow}>
-      {parent && <span className="parent">{parent}</span>}
-      <span className="own">{parent ? name : path}</span>
-    </button>
   );
 }
 
@@ -608,13 +576,12 @@ function FlagBadge({ photo }: { photo: BrowsePhoto }) {
   return null;
 }
 
-function Cell({ photo, current, selected, onClick, onLongPress, onMenu }: {
+function Cell({ photo, current, selected, onClick, onLongPress }: {
   photo: BrowsePhoto;
   current: boolean;
   selected: boolean;
   onClick: (e: React.MouseEvent) => void;
   onLongPress: () => void;
-  onMenu: (e: React.MouseEvent) => void;
 }) {
   const timer = useRef(0);
   const longPressed = useRef(false);
@@ -637,7 +604,6 @@ function Cell({ photo, current, selected, onClick, onLongPress, onMenu }: {
       onContextMenu={(e) => {
         e.preventDefault();
         clearTimeout(timer.current); // Ctrl-click on a Mac
-        onMenu(e);
       }}
       onClick={(e) => {
         if (!longPressed.current) onClick(e);
@@ -659,12 +625,11 @@ function Cell({ photo, current, selected, onClick, onLongPress, onMenu }: {
   );
 }
 
-function Viewer({ store, photo, active, onEdit, onMenu }: {
+function Viewer({ store, photo, active, onEdit }: {
   store: BrowserStore;
   photo: BrowsePhoto;
   active: boolean;
   onEdit: () => void;
-  onMenu: (e: React.MouseEvent, id: string) => void;
 }) {
   const proName = useProName();
   const state = useSyncExternalStore(store.subscribe, () => store.state); // the filtered list below follows the store
@@ -731,7 +696,6 @@ function Viewer({ store, photo, active, onEdit, onMenu }: {
             {index >= 0 ? `${index + 1} / ${shown.length}` : 'Not in the filter'}
             {current?.image.size && ` · ${current.image.size}`}
             {sourceLabel && ` · ${sourceLabel}`}
-            {state.folder?.path && ` · ${state.folder.path}`}
           </div>
         </div>
         {isRaw && (
@@ -749,7 +713,6 @@ function Viewer({ store, photo, active, onEdit, onMenu }: {
       </header>
       <div
         className="viewer"
-        onContextMenu={(e) => onMenu(e, photo.id)}
         onTouchStart={(e) => (swipe.current = { x: e.touches[0].clientX, y: e.touches[0].clientY })}
         onTouchEnd={(e) => {
           const s = swipe.current;

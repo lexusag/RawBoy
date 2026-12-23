@@ -33,6 +33,8 @@ export const LiveRender = {
   TILE_UPLOAD_PIXELS: 500_000,
   /** Fewest device pixels drawn while editing (about 1100 x 730). */
   MIN_PIXELS: 800_000,
+  /** Device pixels of a strip, on a GPU that hung or was reset before. */
+  STRIP_PIXELS: 200_000,
   /** Budget steps: down fast when behind, back up slowly. */
   DOWN: 0.6,
   UP: 1.15,
@@ -51,11 +53,11 @@ export const FrameColors = [
  */
 export class DevelopRenderer {
   private readonly gl: WebGL2RenderingContext;
-  private readonly program: DevelopProgram;
-  private readonly quad: FullscreenQuad;
-  private readonly inputs: DevelopInputs;
-  private readonly previewTexture: WebGLTexture;
-  private detailTexture: WebGLTexture;
+  private program!: DevelopProgram;
+  private quad!: FullscreenQuad;
+  private inputs!: DevelopInputs;
+  private previewTexture!: WebGLTexture;
+  private detailTexture!: WebGLTexture;
   /** A tile being uploaded band by band (see [LiveRender.TILE_UPLOAD_PIXELS]), swapped in once complete. */
   private staging: { tile: DetailTile; texture: WebGLTexture; rows: number } | null = null;
   private image: PreviewImage | null = null;
@@ -63,7 +65,7 @@ export class DevelopRenderer {
   private detail: DetailTile | null = null;
   private uploadedDetail: DetailTile | null = null;
   private frameRequest = 0;
-  private readonly denoiser: WaveletDenoise;
+  private denoiser!: WaveletDenoise;
   /** Upload counters: the denoise pre-pass caches by them. */
   private previewVersion = 0;
   private detailVersion = 0;
@@ -88,6 +90,9 @@ export class DevelopRenderer {
    * slow GPU starts the next drag light). Infinity = the whole canvas, as on any GPU that keeps up.
    */
   private livePixels = Infinity;
+  /** The WebGL context was lost before: draw in strips, so that no single one holds the GPU for long. */
+  private inStrips = false;
+  private readonly listening = new AbortController();
 
   params: ShaderParams | null = null;
   /** Frame around the photo in the fit and zoomed views: width in device pixels and its grey level. */
@@ -113,6 +118,33 @@ export class DevelopRenderer {
     const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, preserveDrawingBuffer: false });
     if (!gl) throw new Error('WebGL2 is not available in this browser');
     this.gl = gl;
+    this.start();
+    const { signal } = this.listening;
+    canvas.addEventListener('webglcontextlost', (e) => {
+      e.preventDefault(); // or it never comes back
+      cancelAnimationFrame(this.frameRequest);
+      this.frameRequest = 0;
+    }, { signal });
+    canvas.addEventListener('webglcontextrestored', () => {
+      this.inStrips = true;
+      try {
+        this.start();
+      } catch (e) {
+        if (!gl.isContextLost()) throw e;
+        return; // lost again; there will be another of these events
+      }
+      this.invalidate();
+    }, { signal });
+  }
+
+  /** Makes everything that lives in the WebGL context, which starts empty and is empty again after it was lost. */
+  private start() {
+    const { gl } = this;
+    this.uploadedImage = null;
+    this.uploadedDetail = null;
+    this.staging = null;
+    this.live = null;
+    this.inFlight = null;
     this.program = new DevelopProgram(gl, false);
     this.quad = new FullscreenQuad(gl);
     this.inputs = new DevelopInputs(gl);
@@ -158,7 +190,7 @@ export class DevelopRenderer {
 
   /** Schedules a redraw on the next animation frame. */
   invalidate() {
-    if (this.frameRequest) return;
+    if (this.frameRequest || this.gl.isContextLost()) return;
     this.requestedAt = performance.now();
     this.behind = false;
     this.frameRequest = requestAnimationFrame(this.onFrame);
@@ -288,8 +320,21 @@ export class DevelopRenderer {
     else this.drawFit(p, img);
     this.program.setClipWarning(this.clipWarning);
     this.program.setDenoisePre(this.denoisedInput);
-    this.quad.draw();
+    this.drawPhoto();
     this.present();
+  }
+
+  private drawPhoto() {
+    if (!this.inStrips) return this.quad.draw();
+    const { gl, target: { width, height } } = this;
+    const rows = Math.max(1, Math.ceil(LiveRender.STRIP_PIXELS / width));
+    gl.enable(gl.SCISSOR_TEST);
+    for (let y = 0; y < height; y += rows) {
+      gl.scissor(0, y, width, rows);
+      this.quad.draw();
+      gl.flush();
+    }
+    gl.disable(gl.SCISSOR_TEST);
   }
 
   private drawFit(p: ShaderParams, img: PreviewImage) {
@@ -447,6 +492,7 @@ export class DevelopRenderer {
   }
 
   release() {
+    this.listening.abort();
     cancelAnimationFrame(this.frameRequest);
     clearTimeout(this.settleTimer);
     const gl = this.gl;

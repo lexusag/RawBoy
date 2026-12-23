@@ -1,5 +1,7 @@
 import type { MenuChanges, MenuEntry } from '@rawboy/viewer/host';
+import type { AppModel } from '@rawboy/viewer/ui';
 import type { AppControls } from '../App';
+import { isImmersive } from './browse';
 import type { ProBatchExport } from './ProBatchExport';
 import type { PackerStore } from '../packer/PackerStore';
 import { shortcutKey } from '../ui/common/shortcutKey';
@@ -10,6 +12,8 @@ export interface DesktopControls extends AppControls {
   packer: PackerStore;
   /** The export of the photos picked in Pro's strip. */
   batch: ProBatchExport;
+  /** Browse mode, RawBoy Viewer. */
+  browse: AppModel;
 }
 
 /** What a line of the menu does, and whether it can now. */
@@ -46,6 +50,8 @@ export interface CommandActions {
   rotate(quarterTurns: number): void;
   flip(vertical: boolean): void;
   fullScreen(): void;
+  immersive(): void;
+  openTheOtherWay(): void;
   help(): void;
   checkForUpdates(): void;
 }
@@ -60,9 +66,13 @@ const batchInGrid = (a: DesktopControls) => {
   return a.tab === 'auto' && selected == null && photos.length > 0 && running == null;
 };
 const developing = (a: DesktopControls) => editing(a) || autoPhoto(a) != null;
+const browsing = (a: DesktopControls) => a.tab === 'browser' && a.browse.browser.folder != null;
+/** Photos are selected in Browse, or one is open there. */
+const browsed = (a: DesktopControls) => browsing(a) && a.browse.actions.targets.photos.length > 0;
 
 function canOpen(a: DesktopControls): boolean {
   if (a.tab === 'pack') return !a.packer.getState().running;
+  if (a.tab === 'browser') return true;
   return a.tab === 'auto' ? a.stores.auto.state.export == null : !pro(a).busy;
 }
 
@@ -74,11 +84,14 @@ export function menus(on: CommandActions, version: string): Menu[] {
       items: [
         { id: 'open', label: '&Open…', keys: 'Ctrl+O', run: on.open, enabled: canOpen },
         { id: 'openFolder', label: 'Open &Folder…', keys: 'Ctrl+Shift+O', run: on.openFolder },
-        { id: 'showInExplorer', label: 'Show in E&xplorer', keys: 'Ctrl+R', run: on.showInExplorer, enabled: (a) => a.tab === 'browser' && a.stores.browser.state.folder?.path != null },
+        { id: 'showInExplorer', label: 'Show in E&xplorer', keys: 'Ctrl+R', run: on.showInExplorer, enabled: browsing },
+        { id: 'newFolder', label: '&New Folder…', keys: 'Ctrl+Shift+N', enabled: browsing },
+        { id: 'rename', label: '&Rename…', keys: 'F2', enabled: browsing },
         'separator',
         { id: 'export', label: '&Export…', keys: 'Ctrl+E', run: on.export, enabled: canExport },
-        { id: 'editInPro', label: 'Edit &in Pro', keys: 'Ctrl+Enter', enabled: (a) => a.tab === 'auto' && a.stores.auto.state.export == null && a.stores.auto.state.photos.length > 0 },
-        { id: 'sendToAuto', label: 'Send to &Auto', keys: 'Ctrl+Shift+A', run: on.sendToAuto, enabled: editing },
+        { id: 'collage', label: 'Co&llage…', keys: 'Ctrl+Shift+K', enabled: browsed },
+        { id: 'editInPro', label: 'Edit &in Pro', keys: 'Ctrl+Enter', enabled: (a) => browsed(a) || (a.tab === 'auto' && a.stores.auto.state.export == null && a.stores.auto.state.photos.length > 0) },
+        { id: 'sendToAuto', label: 'Send to &Auto', keys: 'Ctrl+Shift+A', run: on.sendToAuto, enabled: (a) => editing(a) || browsed(a) },
         'separator',
         { id: 'packRaws', label: '&Pack Raws…', keys: 'Ctrl+Shift+P', run: on.packRaws },
         'separator',
@@ -113,8 +126,8 @@ export function menus(on: CommandActions, version: string): Menu[] {
         { id: 'effects', label: 'Light &Effects', run: () => on.press('effects'), enabled: editing },
         { id: 'presets', label: '&Presets', run: () => on.press('presets'), enabled: (a) => a.tab === 'pro' && !pro(a).busy },
         'separator',
-        { id: 'rotateLeft', label: 'Rotate Le&ft', keys: 'Ctrl+[', run: () => on.rotate(-1), enabled: editing },
-        { id: 'rotateRight', label: 'Rotate &Right', keys: 'Ctrl+]', run: () => on.rotate(1), enabled: editing },
+        { id: 'rotateLeft', label: 'Rotate Le&ft', keys: 'Ctrl+[', run: () => on.rotate(-1), enabled: (a) => editing(a) || browsed(a) },
+        { id: 'rotateRight', label: 'Rotate &Right', keys: 'Ctrl+]', run: () => on.rotate(1), enabled: (a) => editing(a) || browsed(a) },
         { id: 'flipHorizontal', label: 'Flip H&orizontal', run: () => on.flip(false), enabled: editing },
         { id: 'flipVertical', label: 'Flip &Vertical', run: () => on.flip(true), enabled: editing },
       ],
@@ -133,7 +146,7 @@ export function menus(on: CommandActions, version: string): Menu[] {
     },
     {
       label: '&Mode',
-      items: (['pro', 'auto', 'browser', 'pack'] as const).map((tab, i) => ({
+      items: [...(['pro', 'auto', 'browser', 'pack'] as const).map((tab, i) => ({
         id: tab,
         label: {
           pro: '&Pro: One Photo', auto: '&Auto: a Batch Developed Automatically', browser: '&Browse: Folders, Ratings and Culling', pack: 'Pac&k: Raws as Smaller DNGs',
@@ -142,6 +155,10 @@ export function menus(on: CommandActions, version: string): Menu[] {
         run: () => on.goTo(tab),
         checked: (a: DesktopControls) => a.tab === tab,
       })),
+      'separator',
+      { id: 'immersive', label: '&Full-Screen Viewer in Browse', run: on.immersive, checked: (a) => isImmersive(a.browse) },
+      { id: 'otherWay', label: 'Open Photo the &Other Way', keys: 'Ctrl+Alt+Enter', run: on.openTheOtherWay, enabled: (a) => browsing(a) && !a.browse.viewer.isOpen && !a.browse.compare.isOpen },
+      ],
     },
     {
       label: '&Help',
@@ -157,12 +174,13 @@ export function menus(on: CommandActions, version: string): Menu[] {
 
 function canExport(a: DesktopControls): boolean {
   if (a.tab === 'pro') return editing(a) && !a.batch.exporting;
+  if (a.tab === 'browser') return a.browse.actions.canExport;
   const { export: running, photos } = a.stores.auto.state;
   return a.tab === 'auto' && running == null && photos.some((p) => p.analysis);
 }
 
 function canUndo(a: DesktopControls, redo: boolean): boolean {
-  if (a.tab === 'browser') return !redo;
+  if (a.tab === 'browser') return !redo && a.browse.culling.canUndo;
   if (a.tab === 'pro') return editing(a) && (redo ? pro(a).state.canRedo : pro(a).state.canUndo);
   const id = autoPhoto(a);
   return id != null && (redo ? a.stores.auto.canRedo(id) : a.stores.auto.canUndo(id));

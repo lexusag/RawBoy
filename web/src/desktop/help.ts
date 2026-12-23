@@ -1,15 +1,17 @@
+import type { HelpSection as BrowseSection } from '@rawboy/viewer/ui';
 import type { HelpItem, HelpSection } from '../ui/common/HelpDialog';
 import type { TabId } from '../ui/common/tabs';
 import { PACKER_HELP } from '../packer/help';
 import { AUTO_HELP } from '../ui/auto/help';
-import { BROWSER_HELP } from '../ui/browser/help';
 import { PRO_HELP } from '../ui/pro/help';
 import type { Menu } from './commands';
 
-const WEB: Record<TabId, { title: string; sections: HelpSection[] }> = {
+/** The modes that have the website's help; Browse has RawBoy Viewer's. */
+type WebTab = Exclude<TabId, 'browser'>;
+
+const WEB: Record<WebTab, { title: string; sections: HelpSection[] }> = {
   pro: { title: 'RawBoy Desktop: Pro', sections: PRO_HELP },
   auto: { title: 'RawBoy Desktop: Auto', sections: AUTO_HELP },
-  browser: { title: 'RawBoy Desktop: Browse', sections: BROWSER_HELP },
   pack: { title: 'RawBoy Desktop: Pack', sections: PACKER_HELP },
 };
 
@@ -19,9 +21,7 @@ export const OTHERWISE: Record<string, Partial<HelpItem> | null> = {
   'Tabs': { how: 'Sections', text: 'Light, Curve, Colour, Primaries, Detail, Portrait, Effects, LUT and Lens hold the sliders; click a name to open or close it. In a narrow window they are tabs: Light, Color, Detail, LUTs and Lens. A photo starts from its own saved edits, or as shot; Copy previous edits takes the last photo\'s.' },
   'Tab switch': { how: 'Dot, switch and Reset', text: 'A section with edits has an amber dot. Its switch turns them off and on again: the values are kept and the photo shows the defaults, to compare. Reset puts back this section only.' },
   'Histogram': { text: 'Above the sections: red, green and blue levels of the developed photo, with the share of crushed shadows (left) and clipped highlights (right). Click it to mark them blue and red on the photo.' },
-  'Edits in sidecars': null,
   'Google Drive': null,
-  'Safari, Firefox': null,
   'Add photos, or drop files': { text: 'Each photo is developed automatically and gets a film look. JPEG, PNG and TIFF work too, at lower quality. Add folder… takes the photos of a folder, without those that are only in the cloud.' },
   'Import as': { how: 'New photos as' },
   'Sort': { how: 'Order', text: 'Photos are in the order they were shot (one without a date in it by its file\'s date), or by file name; remembered.' },
@@ -35,7 +35,7 @@ export const OTHERWISE: Record<string, Partial<HelpItem> | null> = {
 };
 
 /** What only the app's modes have. */
-const OWN: Partial<Record<TabId, HelpSection[]>> = {
+const OWN: Partial<Record<WebTab, HelpSection[]>> = {
   pro: [{
     title: 'More keys',
     items: [
@@ -73,17 +73,10 @@ const OWN: Partial<Record<TabId, HelpSection[]>> = {
       { how: 'Replace the RawBoy edits?', text: 'Asked before a look or preset takes the place of what you did to a photo in Pro.' },
     ],
   }],
-  browser: [{
-    title: 'Where the photos are',
-    items: [
-      { how: 'The path at the top', text: 'The folder shown. Click it to open the folder in Explorer.' },
-      { how: 'Right-click a photo', text: 'Show in Explorer: opens its folder with the photo selected (Ctrl+R for the current photo).' },
-    ],
-  }],
 };
 
 /** The help of the mode [tab]: the website's, corrected for the app, after the keys of the app's own [menus]. */
-export function helpOf(tab: TabId, menus: Menu[]): { title: string; sections: HelpSection[] } {
+export function helpOf(tab: WebTab, menus: Menu[]): { title: string; sections: HelpSection[] } {
   const { title, sections } = WEB[tab];
   return {
     title,
@@ -93,6 +86,17 @@ export function helpOf(tab: TabId, menus: Menu[]): { title: string; sections: He
       ...sections.map((s) => ({ ...s, items: s.items.flatMap(corrected) })).filter((s) => s.items.length > 0),
     ],
   };
+}
+
+/** What RawBoy adds to the Viewer's help in Browse. */
+export function browseHelp(menus: Menu[]): BrowseSection[] {
+  return [{
+    title: 'RawBoy Desktop',
+    items: [
+      { keys: 'Ctrl+Enter', text: 'Edit in RawBoy Pro, as E' },
+      ...menuKeys(menus, []).map(({ keys, text }) => ({ keys: keys![0], text })),
+    ],
+  }];
 }
 
 /** The website's tabs whose section has another name. */
