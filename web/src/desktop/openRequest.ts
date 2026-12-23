@@ -82,8 +82,9 @@ async function first(paths: string[], test: (path: string) => Promise<boolean>):
 export async function photosIn(files: FileHost, paths: string[]): Promise<{ paths: string[]; onlineOnly?: number }> {
   const photos: string[] = [];
   let onlineOnly = 0;
-  for (const path of paths) {
-    if (!(await isFolder(files, path))) photos.push(path);
+  const folders = await Promise.all(paths.map((path) => isFolder(files, path)));
+  for (const [i, path] of paths.entries()) {
+    if (!folders[i]) photos.push(path);
     else {
       const inside = (await files.listFolder(path)).filter((e) => e.kind === 'file' && !e.hidden && isRawFileName(e.name, PHOTO_ACCEPT));
       photos.push(...inside.filter((e) => !e.onlineOnly).map((e) => files.paths.join(path, e.name)));

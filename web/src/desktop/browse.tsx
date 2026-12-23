@@ -36,8 +36,11 @@ export function browseModel(
 /** Browse mode. [isShown]: it is the mode on screen; [isActive]: and nothing of RawBoy's is over it. */
 export function BrowsePage({ browse, isShown, isActive }: { browse: AppModel; isShown: boolean; isActive: boolean }) {
   useEffect(() => {
+    // Pro and Auto need the processor and the memory for themselves.
+    if (browse.hosts.raws instanceof RawPictures) browse.hosts.raws.queue.isPaused = !isShown;
     if (isShown) return;
     if (browse.fillsScreen) browse.closeViews();
+    browse.images.clear();
     // Pro and Auto write into the same sidecars.
     void browse.culling.finishWrites();
   }, [browse, isShown]);

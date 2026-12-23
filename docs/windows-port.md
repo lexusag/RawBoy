@@ -707,7 +707,9 @@ All in RawBoyImageViewer `web/packages/viewer/src/` (MIT), as React components a
 - **Done when**: every Browse row in `docs/features.md` is ✓ or explained in the Windows column.
 - **As built**: `web/src/desktop/browse.tsx` makes the Viewer's `AppModel` and shows it as the Browse page; the website keeps its own Browser. The app starts in Browse with the
   last folder; what Explorer or a second start hands over opens there, drops go to the mode on screen. `RawPictures.ts` is the Viewer's `RawDeveloper`: JPEG XL
-  previews, thumbnails and Real preview from the engine the rest of the app uses (native, or WebAssembly), one photo at a time. As is from Browse, or through a
+  previews, thumbnails and Real preview from the engine the rest of the app uses (native, or WebAssembly), one photo at a time:
+  the newest first, none that was passed (its signal is aborted), none while another mode is on screen. A half-size decode is used where it has the screen's pixels, and the
+  develop runs in bands so that the page goes on. The app's process runs below normal priority (`photos.rs`), as decoding takes every core. As is from Browse, or through a
   `rawboy-desktop:` link, brings only what the sidecars hold, as on the Mac. Send to Packer is left for W5.1, video for Phase 7.
 
 ---

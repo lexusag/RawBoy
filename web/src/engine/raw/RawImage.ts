@@ -22,7 +22,7 @@ export class RawImage {
    */
   readonly draft: boolean;
   /** Width of the decoded pixels. */
-  private readonly pixelWidth: number;
+  readonly pixelWidth: number;
   readonly description: string;
   readonly camera: string;
   /** ISO speed from the file's metadata, 0 if unknown. */

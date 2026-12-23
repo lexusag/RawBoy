@@ -27,7 +27,7 @@ rawboy-shell = { git = "https://github.com/lexusag/RawBoyImageViewer", tag = "v0
 rawboy-native = { path = "../crates/rawboy-native" }
 rawboy-ai = { path = "../crates/rawboy-ai" }
 webview2-com = "0.39"
-windows = { version = "0.62", features = ["Win32_System_SystemInformation"] }
+windows = { version = "0.62", features = ["Win32_System_SystemInformation", "Win32_System_Threading"] }
 
 # Debug builds are what CI hands out to try: without this the loops over an export's rows take seconds.
 [profile.dev]

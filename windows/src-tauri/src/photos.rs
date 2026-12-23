@@ -15,6 +15,10 @@ use tauri::plugin::{Builder, TauriPlugin};
 use tauri::webview::PageLoadEvent;
 use tauri::{command, generate_handler, Manager, RunEvent, State, Webview, Wry};
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+use windows::Win32::System::Threading::{
+    GetCurrentProcess, GetCurrentThread, SetPriorityClass, SetThreadPriority,
+    BELOW_NORMAL_PRIORITY_CLASS, THREAD_PRIORITY_HIGHEST,
+};
 
 use crate::ai::{self, Ai};
 use crate::exports::{self, Exports};
@@ -52,6 +56,7 @@ pub fn init() -> TauriPlugin<Wry> {
             ai::ai_depth,
         ])
         .setup(|app, _| {
+            keep_window_first();
             app.manage(Photos::default());
             app.manage(Exports::default());
             app.manage(RowMemory::default());
@@ -115,6 +120,19 @@ pub fn app_folder() -> Result<PathBuf> {
     Ok(folder.into())
 }
 
+/// Decoding takes every core. The app's threads step back for all other programs, the page's processes among them: these
+/// are up by the time the page asks for the engine, and keep their own priority.
+fn give_way() {
+    // SAFETY: the handle is this process's own, and needs no closing.
+    let _ = unsafe { SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS) };
+}
+
+/// The calling thread, the window's, stays at the others' priority after [`give_way`].
+fn keep_window_first() {
+    // SAFETY: the handle is this thread's own, and needs no closing.
+    let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
+}
+
 /// The engine, from the DLLs beside the app.
 pub fn loaded() -> Result<Engine> {
     static ENGINE: OnceLock<std::result::Result<Engine, String>> = OnceLock::new();
@@ -150,6 +168,7 @@ fn memory() -> u64 {
 async fn engine() -> Result<EngineInfo> {
     blocking(|| {
         let engine = loaded()?;
+        give_way();
         Ok(EngineInfo {
             dng_sdk: engine.has_dng_sdk(),
             memory: memory(),

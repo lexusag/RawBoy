@@ -198,7 +198,7 @@ try {
     const canvas = document.querySelector('.page:not(.hidden) .preview canvas');
     return Math.abs(devicePixelRatio / ${screen} - ${size}) < 0.01 && Math.abs(canvas.width - canvas.clientWidth * devicePixelRatio) < 2;
   })()`));
-  const press = (key, code) => page.evaluate(`document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '${key}', code: '${code}', ctrlKey: true, bubbles: true, cancelable: true }))`);
+  const press = (key, code, shiftKey = false) => page.evaluate(`document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '${key}', code: '${code}', ctrlKey: true, shiftKey: ${shiftKey}, bubbles: true, cancelable: true }))`);
   const screen = await page.evaluate('devicePixelRatio');
   const choose = async (size) => {
     if (!(await page.evaluate(`document.querySelector('.dialog[aria-label=Settings]') !== null`))) await press(',', 'Comma');
@@ -254,6 +254,35 @@ try {
   await until('  and its rating is saved beside it', () => existsSync(sidecar) && /Rating(="|>)4/.test(readFileSync(sidecar, 'utf8')));
   await tap('Escape');
   await until('  and Esc closes it', () => page.evaluate(`document.querySelector('.rbv-viewer') === null`));
+  if (raw) {
+    // The next one before the last is developed, back and forth between R and the camera's pictures, and off to Auto.
+    const raws = join(photos, 'raws');
+    mkdirSync(raws);
+    const names = ['1', '2', '3', '4'].map((name) => `${name}.dng`);
+    for (const name of names) copyFileSync(raw, join(raws, name));
+    const fifth = start(join(raws, names[0]));
+    await until('one of four raws opens', async () => fifth.exitCode === 0 && viewing(names[0]));
+    await page.evaluate(`{
+      let last = performance.now();
+      window.held = 0;
+      setInterval(() => { held = Math.max(held, performance.now() - last); last = performance.now(); }, 20);
+    }`);
+    for (let i = 1; i < names.length; i++) {
+      await tap('ArrowRight');
+      await sleep(150);
+    }
+    await until('  three keys later the last is there', () => viewing(names.at(-1)));
+    await tap('r', 'KeyR');
+    await tap('ArrowLeft');
+    await until('  and the one before, with the camera’s pictures again', () => viewing(names.at(-2)));
+    await tap('r', 'KeyR');
+    await tap('Escape');
+    await press('a', 'KeyA');
+    await press('A', 'KeyA', true);
+    await until('  while a raw is developed, all go to Auto', () =>
+      page.evaluate(`document.body.dataset.tab === 'auto' && document.querySelector('.page:not(.hidden) [data-command=export]')?.textContent.includes('(7)')`));
+    console.log(`     the page was held up for ${Math.round(await page.evaluate('held'))} ms at most`);
+  }
   await press('1', 'Digit1');
   await until('  and Pro is back with its photo', async () => (await page.evaluate(`document.body.dataset.tab === 'pro'`)) && (await openName()) === 'b.png');
   await choose('130%');

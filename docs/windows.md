@@ -38,7 +38,9 @@ Ctrl+O opens photos in Pro and Auto and a folder in Browse, Ctrl+Shift+O always 
 on screen: the editor, Auto's batch, Pack's list or Browse.
 
 In Browse a photo opens inside the window. **Mode › Full-Screen Viewer in Browse** makes it fill the display; Ctrl+Alt+Enter opens a
-single photo the other way, F11 switches while one is open. **R** develops a raw with RawBoy instead of showing the camera's preview.
+single photo the other way, F11 switches while one is open. **R** develops a raw with RawBoy instead of showing the camera's preview; pressed again, the camera's is back. Where that is small, it is
+a little soft until you zoom in. Raws without a preview inside, such as a Pixel's, are always developed by RawBoy. Browse develops nothing
+while another mode is on screen, and only the photo you are on and the next one while you look through a folder.
 
 In windows from 1100 pixels that are wider than tall, Pro and Auto have a one-row bar and a panel of sections. An amber dot marks a
 section with edits; its Reset takes back that section only. Narrower windows have tabs. Settings (Ctrl+,) has the interface's size, 85 to

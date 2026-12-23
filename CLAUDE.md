@@ -505,7 +505,7 @@ Gradle modules: `:engine` (Android library, namespace `app.rawboy.engine`; Kotli
   to `createImageBitmap`, object URLs and `postMessage` they are empty, so give those `inMemory(file)`. Rust: `rawboy-host` and
   `rawboy-shell` of the Viewer repository, pinned in `src-tauri/Cargo.toml` to the same release as `web/viewer-source.sh`.
   Browse there is RawBoy Viewer's TypeScript UI, not `ui/browser` (which is the website's alone): `browse.tsx` makes its `AppModel` (settings under `desktop.browse.`, hand-offs to Pro and
-  Auto in-process) and `BrowsePage`; the app starts in it, and Explorer's files open there. Leaving the page closes a screen-filling viewer and writes what is pending. `RawPictures.ts`
+  Auto in-process) and `BrowsePage`; the app starts in it, and Explorer's files open there. Leaving the page closes a screen-filling viewer, frees its pictures, pauses developing and writes what is pending. `RawPictures.ts`
   decodes and develops raws for it (one at a time, orientation applied once). What Browse does or shows is changed in the Viewer's repository, then released and pinned here.
   Native engine: `src/photos.rs` (an inline plugin, `photos:default`; commands in `build.rs` too) keeps decoded photos and hands previews and
   tiles over in shared memory; `web/src/desktop/NativeDecoder.ts` answers the worker protocol with it (negative handles). WASM, started when first
