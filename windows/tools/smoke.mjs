@@ -31,7 +31,7 @@ const start = (...args) => spawn(exe, args, {
 });
 
 /** Waits until [test] gives something, and gives that. */
-async function until(what, test) {
+async function until(what, test, patience = PATIENCE_MS) {
   const from = performance.now();
   for (let last; ; await sleep(100)) {
     try {
@@ -43,7 +43,7 @@ async function until(what, test) {
     } catch (e) {
       last = e;
     }
-    if (performance.now() - from > PATIENCE_MS) throw new Error(`${what}: not within ${PATIENCE_MS / 1000} s`, { cause: last });
+    if (performance.now() - from > patience) throw new Error(`${what}: not within ${patience / 1000} s`, { cause: last });
   }
 }
 
@@ -219,8 +219,9 @@ try {
   await press('e', 'KeyE');
   await until('  which has their folder', () => page.evaluate(`document.querySelector('.dialog .export-place')?.textContent === ${JSON.stringify(photos)}`));
   await page.evaluate(`document.querySelector('.dialog .primary').click()`);
+  // At full size, 24 MP of it: over a minute where there is no graphics card.
   await until('  and saves each beside its photo', () => page.evaluate(`document.querySelector('.batch-progress') === null`)
-    .then((over) => over && ['Київ 1.png', 'b.png', ...(raw ? [basename(raw)] : [])].every((name) => existsSync(join(photos, name.replace(/\.[^.]+$/, '-rawboy.jpg'))))));
+    .then((over) => over && ['Київ 1.png', 'b.png', ...(raw ? [basename(raw)] : [])].every((name) => existsSync(join(photos, name.replace(/\.[^.]+$/, '-rawboy.jpg'))))), 5 * PATIENCE_MS);
   const third = start(photos);
   await until('a folder opens in Browse, with its path at the top', () => third.exitCode === 0
     && page.evaluate(`document.querySelector('.page:not(.hidden) .folder-path')?.textContent === ${JSON.stringify(photos)}`));
