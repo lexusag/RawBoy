@@ -27,6 +27,7 @@ fn main() {
             "drop_row_memory",
             "inspect_raw",
             "pack_raw",
+            "stop_packing",
             "ai",
             "ai_denoise",
             "ai_cancel",

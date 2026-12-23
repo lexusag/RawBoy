@@ -10,7 +10,11 @@ import { nativeImage } from '../NativeImages';
 import { NativePacker } from '../NativePacker';
 import { RowMemory } from '../RowMemory';
 
-vi.mock('@tauri-apps/api/core', async (original) => ({ ...(await original<object>()), invoke: vi.fn() }));
+vi.mock('@tauri-apps/api/core', async (original) => ({
+  ...(await original<object>()),
+  invoke: vi.fn(),
+  Channel: class { constructor(readonly told: (message: unknown) => void) {} },
+}));
 
 const files = { paths: windowsPaths, stat: async () => ({ kind: 'file', size: 3, modified: 0, onlineOnly: false }) } as unknown as FileHost;
 const folder = { path: 'C:\\Київ', name: 'Київ' };
@@ -155,10 +159,33 @@ test('the Packer packs by path and drops what it cannot name', async () => {
   const options = { mode: 'small' } as never;
   expect(await packer.pack(raw, options, { kind: 'downloads' }, nameFor)).toEqual({ name: 'a.jpg', size: 123, info: { make: 'Sony' } });
   expect(calls.slice(-2)).toEqual([
-    ['pack_raw', { path: 'D:\\a.ARW', folder: 'C:\\Київ', options }, undefined],
+    ['pack_raw', { id: expect.any(String), path: 'D:\\a.ARW', folder: 'C:\\Київ', options, progress: expect.anything() }, undefined],
     ['keep_file', { file: 8, path: 'C:\\Київ\\a.jpg' }, undefined],
   ]);
   answers.keep_file = () => { throw { message: 'Access denied' }; };
   await expect(packer.pack(raw, options, { kind: 'folder', folder }, nameFor)).rejects.toThrow('Access denied');
   expect(calls.at(-1)).toEqual(['drop_file', { file: 8 }, undefined]);
+});
+
+test('the Packer tells how far it is, and stops when asked', async () => {
+  answers.engine = () => ({ dngSdk: true });
+  let stop = () => {};
+  answers.pack_raw = ({ progress }) => {
+    (progress as { told(percent: number): void }).told(40);
+    return new Promise((_, failed) => (stop = () => failed({ message: 'Cancelled' })));
+  };
+  answers.stop_packing = () => stop();
+  const packer = new NativePacker({ files } as unknown as Platform);
+  const told: number[] = [];
+  const stopping = new AbortController();
+  const packed = packer.pack(await PathFile.open(files, 'D:\\a.ARW'), {} as never, { kind: 'folder', folder }, nameFor, { signal: stopping.signal, onProgress: (f) => told.push(f) });
+  await vi.waitFor(() => expect(told).toEqual([0.4]));
+  stopping.abort();
+  await expect(packed).rejects.toMatchObject({ name: 'AbortError' });
+  const [pack, stopped] = calls.slice(-2);
+  expect([pack[0], stopped]).toEqual(['pack_raw', ['stop_packing', { id: pack[1].id }, undefined]]);
+  // One that was stopped before it began never starts.
+  const before = calls.length;
+  await expect(packer.pack(await PathFile.open(files, 'D:\\a.ARW'), {} as never, { kind: 'folder', folder }, nameFor, { signal: stopping.signal })).rejects.toMatchObject({ name: 'AbortError' });
+  expect(calls.slice(before).map(([name]) => name)).not.toContain('pack_raw');
 });

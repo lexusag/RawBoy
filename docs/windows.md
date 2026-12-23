@@ -84,19 +84,18 @@ In Browse:
 | A photo's edits, Auto settings, stars and picks | `NAME.xmp` beside the photo; what other apps keep in it stays |
 | Exports from Pro | `NAME-rawboy.jpg` or `.tif`, beside the photo or in a folder you choose |
 | Exports from Auto | `NAME-auto.jpg` or `.tif`, or your own file name template, beside each photo or in a folder |
-| Packed DNGs | a folder you choose, or Downloads |
+| Packed DNGs | `NAME-packed.dng` beside each raw, or in a folder you choose, with the folders the raws came in |
 | Photos deleted in Browse | the Recycle Bin, or with the bin the folder `_bin` inside theirs |
 | Your LUTs | the folder you chose in the LUT section; RawBoy only reads it |
 | Presets, settings, Auto's analysis cache (up to 1 GB) | `%LOCALAPPDATA%\app.rawboy.desktop` |
 
-Exports and packed files never replace an existing one. Photos that are only in the cloud (OneDrive and the like) are left out of folders,
+Exports and packed files never replace an existing one. Pack lists raws that are only in the cloud, but doesn't read them. Elsewhere, photos that are only in the cloud (OneDrive and the like) are left out of folders,
 as opening them would download them; click one in the filmstrip, or pick it with Open, to get it.
 
 ## What is missing
 
 - **HEIC** photos don't open: Windows' web view can't decode them.
-- **Browse** doesn't show videos, and can't send raws to Pack yet.
-- **Pack** can't stop in the middle of a file, and doesn't show its progress on the taskbar button.
+- **Browse** doesn't show videos.
 - The computer may go to sleep during a long export or pack: set Windows' power options for it.
 - Signing out of Windows or shutting it down closes RawBoy without asking. Edits are saved as you work, but an export under way is lost.
 - Compared with the Mac: no video mode, no HEIC export, and only one window at a time.

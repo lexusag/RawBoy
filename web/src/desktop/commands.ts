@@ -71,8 +71,7 @@ const browsing = (a: DesktopControls) => a.tab === 'browser' && a.browse.browser
 const browsed = (a: DesktopControls) => browsing(a) && a.browse.actions.targets.photos.length > 0;
 
 function canOpen(a: DesktopControls): boolean {
-  if (a.tab === 'pack') return !a.packer.getState().running;
-  if (a.tab === 'browser') return true;
+  if (a.tab === 'browser' || a.tab === 'pack') return true;
   return a.tab === 'auto' ? a.stores.auto.state.export == null : !pro(a).busy;
 }
 
@@ -107,7 +106,7 @@ export function menus(on: CommandActions, version: string): Menu[] {
         { id: 'copyEdits', label: '&Copy Edits', keys: 'Ctrl+C', enabled: developing },
         { id: 'pasteEdits', label: '&Paste Edits', keys: 'Ctrl+V', enabled: developing },
         { id: 'copyPrevious', label: 'Copy Pre&vious Photo’s Edits', keys: 'Shift+C', enabled: (a) => (a.tab === 'pro' ? editing(a) && pro(a).state.previousFileName != null : developing(a)) },
-        { id: 'selectAll', label: 'Select &All Photos', keys: 'Ctrl+A', enabled: (a) => a.tab !== 'pack' },
+        { id: 'selectAll', label: 'Select &All Photos', keys: 'Ctrl+A', enabled: (a) => a.tab !== 'pack' || a.packer.getState().items.length > 0 },
         'separator',
         { id: 'autoDev', label: 'Auto &Dev', run: on.autoDev, enabled: editing },
         { id: 'reset', label: 'Re&set All', run: on.reset, enabled: editing },

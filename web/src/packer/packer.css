@@ -455,6 +455,30 @@
   font-variant-numeric: tabular-nums;
 }
 
+.packer-item.pickable {
+  padding-inline: 8px;
+  border-radius: 6px;
+  cursor: default;
+  user-select: none;
+}
+
+.packer-item.pickable:hover {
+  background: var(--surface-2);
+}
+
+.packer-item.pickable[aria-selected='true'] {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+.packer-item.pickable:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.packer-item .packer-warning {
+  color: var(--error);
+}
+
 .packer-item .busy {
   color: var(--accent);
 }

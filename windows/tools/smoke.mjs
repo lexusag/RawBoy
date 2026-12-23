@@ -294,6 +294,35 @@ try {
     await until('  while a raw is developed, all go to Auto', () =>
       page.evaluate(`document.body.dataset.tab === 'auto' && document.querySelector('.page:not(.hidden) [data-command=export]')?.textContent.includes('(7)')`));
     console.log(`     the page was held up for ${Math.round(await page.evaluate('held'))} ms at most`);
+
+    const packs = join(photos, 'packs');
+    mkdirSync(packs);
+    for (const name of ['a.dng', 'b.dng']) copyFileSync(raw, join(packs, name));
+    copyFileSync(sidecar, join(packs, 'a.xmp'));
+    const sixth = start(packs);
+    await until('two raws show in Browse', async () => sixth.exitCode === 0 && page.evaluate(`document.body.dataset.tab === 'browser' && document.querySelectorAll('.page:not(.hidden) [role=option]').length === 2`));
+    await press('a', 'KeyA');
+    await until('  and their menu sends them to Pack', () => page.evaluate(`(() => {
+      const send = [...document.querySelectorAll('[role=menuitem]')].find((item) => item.textContent.startsWith('Send to RawBoy Packer'));
+      if (send) send.click();
+      else document.querySelector('.page:not(.hidden) [role=option] .rbv-picture')?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 300, clientY: 300 }));
+      return document.body.dataset.tab === 'pack';
+    })()`));
+    const pack = (files) => page.evaluate(`(() => {
+      const button = document.querySelector('.packer-actions .primary');
+      if (!button || button.disabled || !button.textContent.startsWith('Pack ${files}')) return false;
+      button.click();
+      return true;
+    })()`);
+    await until('  which packs them', () => pack('2 files'));
+    await until('  and tells how far it is', () => page.evaluate(`/Packing… \\d+%/.test(document.querySelector('.packer-queue').textContent)`));
+    await tap('Escape');
+    await until('  Esc stops it', () => page.evaluate(`document.querySelector('.packer-progress') === null && document.querySelector('.packer-actions .primary') !== null`));
+    const unfinished = readdirSync(packs).filter((name) => name.endsWith('.tmp'));
+    if (unfinished.length > 0) throw new Error(`Left behind: ${unfinished.join(', ')}`);
+    await until('  and packs the rest when asked again', () => pack(''));
+    await until('  beside the raws, with the sidecar', () => page.evaluate(`document.querySelector('.packer-progress') === null`)
+      .then((over) => over && ['a-packed.dng', 'a-packed.xmp', 'b-packed.dng'].every((name) => existsSync(join(packs, name)))));
   }
   await press('1', 'Digit1');
   await until('  and Pro is back with its photo', async () => (await page.evaluate(`document.body.dataset.tab === 'pro'`)) && (await openName()) === 'b.png');

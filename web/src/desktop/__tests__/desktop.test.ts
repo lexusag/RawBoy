@@ -67,12 +67,15 @@ describe('files opened by path', () => {
     files.reads.length = 0;
     const found = await rawsIn(files, [folder, raw]);
     expect(found.files.map((f) => (f instanceof File ? null : [(f.file as PathFile).path, f.folder]))).toEqual([[raw, folder], [at('Київ', 'sub', 'a.CR3'), sub], [raw, folder]]);
-    expect([found.skipped, found.onlineOnly]).toEqual([3, 0]); // b.jpg, notes.txt, film.cube
+    // Where they go in an output that keeps the folders.
+    expect(found.files.map((f) => (f instanceof File ? null : f.under))).toEqual([['Київ'], ['Київ', 'sub'], []]);
+    expect(found.skipped).toBe(3); // b.jpg, notes.txt, film.cube
     expect(files.reads).toEqual([]);
 
     const real = files.listFolder.bind(files);
     vi.spyOn(files, 'listFolder').mockImplementation(async (p) => (await real(p)).map((e) => ({ ...e, onlineOnly: e.name === 'a.CR3' && p === folder })));
-    expect(await rawsIn(files, [folder])).toMatchObject({ files: [{ folder: sub }], onlineOnly: 1 });
+    expect(await rawsIn(files, [folder])).toMatchObject({ files: [{ folder, onlineOnly: true }, { folder: sub, onlineOnly: false }] });
+    expect(files.reads).toEqual([]);
   });
 
   it('RawBoy Viewer hands photos over with a link', async () => {
@@ -180,7 +183,7 @@ describe('the menu bar', () => {
       viewer: { isOpen: false }, compare: { isOpen: false },
       hosts: { settings: { bool: () => over.immersive ?? false } },
     },
-    packer: { getState: () => ({ running: over.packing ?? false }) },
+    packer: { getState: () => ({ running: over.packing ?? false, items: over.packing ? [{}] : [] }) },
     batch: { exporting: over.exporting ?? false },
   }) as unknown as DesktopControls;
   const all = menus(actions, 'Version 1 & more');
@@ -241,7 +244,7 @@ describe('the menu bar', () => {
     expect(enabledIn({ tab: 'pack', folder: 'C:\\Shoot', browsed: 2 })).toEqual([]);
     expect([statesOf(all, app({})).immersive, statesOf(all, app({ immersive: true })).immersive]).toEqual([{ enabled: true, checked: false }, { enabled: true, checked: true }]);
     const packing = statesOf(all, app({ tab: 'pack', photo: true, packing: true }));
-    expect([packing.open, packing.packRaws, packing.pack, packing.export, packing.undo, packing.crop]).toEqual([{ enabled: false }, { enabled: true }, { enabled: true, checked: true }, { enabled: false }, { enabled: false }, { enabled: false }]);
+    expect([packing.open, packing.packRaws, packing.pack, packing.export, packing.undo, packing.crop]).toEqual([{ enabled: true }, { enabled: true }, { enabled: true, checked: true }, { enabled: false }, { enabled: false }, { enabled: false }]);
   });
 });
 
