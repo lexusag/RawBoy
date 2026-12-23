@@ -113,8 +113,8 @@ function DesktopShell({ shell, platform, updates, settings, strip, all, app }: {
     };
     void shell.setMenu(menuBar(all, latest.current), choose).then(refresh);
     refreshMenu.current = refresh;
-    const { stores: { pro, auto }, packer } = latest.current;
-    const stops = [pro.subscribe(refresh), auto.subscribe(refresh), packer.subscribe(refresh)];
+    const { stores: { pro, auto, browser }, packer } = latest.current;
+    const stops = [pro.subscribe(refresh), auto.subscribe(refresh), browser.subscribe(refresh), packer.subscribe(refresh)];
     return () => stops.forEach((stop) => stop());
   }, [all, shell]);
   // The tab is not in a store.
@@ -272,6 +272,7 @@ function actionsOf(shell: ShellHost, updates: Updates, settings: { open: () => v
   return {
     press,
     openFolder,
+    showInExplorer: () => void app().stores.browser.reveal(app().stores.browser.state.current),
     async open() {
       const { tab, stores: { pro, auto } } = app();
       if (tab === 'browser') return openFolder();

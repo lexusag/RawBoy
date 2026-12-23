@@ -30,6 +30,7 @@ export interface Menu {
 export interface CommandActions {
   open(): void;
   openFolder(): void;
+  showInExplorer(): void;
   packRaws(): void;
   settings(): void;
   export(): void;
@@ -65,6 +66,7 @@ export function menus(on: CommandActions, version: string): Menu[] {
       items: [
         { id: 'open', label: '&Open…', keys: 'Ctrl+O', run: on.open, enabled: canOpen },
         { id: 'openFolder', label: 'Open &Folder in Browse…', keys: 'Ctrl+Shift+O', run: on.openFolder },
+        { id: 'showInExplorer', label: 'Show in E&xplorer', keys: 'Ctrl+R', run: on.showInExplorer, enabled: (a) => a.tab === 'browser' && a.stores.browser.state.folder?.path != null },
         'separator',
         { id: 'export', label: '&Export…', keys: 'Ctrl+E', run: on.export, enabled: canExport },
         { id: 'sendToAuto', label: 'Send to &Auto', keys: 'Ctrl+Shift+A', run: on.sendToAuto, enabled: editing },

@@ -25,8 +25,11 @@ export interface BrowsePhoto extends PhotoGroup {
 export type Filter = 'all' | 'picks' | 'unflagged' | 'rejects';
 
 export interface BrowserState {
-  /** The open folder; [writable] when the browser lets RawBoy write to it (sidecars, bin). */
-  folder: { name: string; writable: boolean } | null;
+  /**
+   * The open folder; [writable] when the browser lets RawBoy write to it (sidecars, bin). [path]: where it is, when that
+   * means something to the user (the Windows app; a website never learns it).
+   */
+  folder: { name: string; writable: boolean; path?: string } | null;
   photos: BrowsePhoto[];
   filter: Filter;
   /** Shows only photos with at least this many stars (0 = any). */
@@ -237,7 +240,7 @@ export class BrowserStore {
     await this.flushWrites();
     this.reset();
     this.dir = dir;
-    this.update({ folder: { name: dir.name, writable: true }, busy: true });
+    this.update({ folder: { name: dir.name, writable: true, ...(platform().files.can.reveal && { path: dir.path }) }, busy: true });
     this.remember(isArc() ? null : dir);
     try {
       await this.scan();
@@ -266,6 +269,20 @@ export class BrowserStore {
     void platform().remember('browseFolder', dir);
     saveLastFolder(dir?.name ?? null);
     this.update({ lastFolder: dir?.name ?? null });
+  }
+
+  /**
+   * Shows the photo [id] in Explorer, selected in its folder; without one, the folder open on its first photo (an empty
+   * folder selected where it is). Only where the folder has a path.
+   */
+  async reveal(id: string | null) {
+    if (!this.dir || !this._state.folder?.path) return;
+    const name = id ?? this.shown()[0]?.id ?? this._state.photos[0]?.id;
+    try {
+      await platform().files.reveal(name ? pathIn(this.dir, name) : this.dir.path);
+    } catch (e) {
+      this.showMessage(`Couldn't show ${name ?? this.dir.name} in Explorer: ${e instanceof Error ? e.message : String(e)}`);
+    }
   }
 
   /** Hands the photos whose sidecars hold RawBoy Auto settings to [onAutoEdited]. */

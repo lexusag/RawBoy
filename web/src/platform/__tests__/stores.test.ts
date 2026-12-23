@@ -38,6 +38,33 @@ describe.each([{ windows: false }, { windows: true }])('on a disk (windows: $win
     expect(disk.remembered.get('browseFolder')?.name).toBe('Shoot');
   });
 
+  it('shows photos and the folder in Explorer, where there is one', async () => {
+    const { store } = await open({ 'a.dng': 'a', 'b.dng': 'b' });
+    expect(store.state.folder).toEqual({ name: 'Shoot', writable: true });
+    const reveal = vi.spyOn(disk.files, 'reveal').mockResolvedValue();
+    await store.reveal('b.dng');
+    expect(reveal).not.toHaveBeenCalled();
+
+    Object.assign(disk.files.can, { reveal: true });
+    const { folder, store: app } = await open({});
+    expect(app.state.folder?.path).toBe(folder.path);
+    const path = (name: string) => disk.files.paths.join(folder.path, name);
+    await app.reveal('b.dng');
+    await app.reveal(null); // the folder, open
+    app.setMinStars(3); // shows none
+    await app.reveal(null);
+    expect(reveal.mock.calls).toEqual([[path('b.dng')], [path('a.dng')], [path('a.dng')]]);
+    reveal.mockRejectedValue(new Error('gone'));
+    await app.reveal('b.dng');
+    expect(app.state.message).toBe("Couldn't show b.dng in Explorer: gone");
+
+    const empty = await disk.folder('Empty', {});
+    await app.openFolder(empty);
+    reveal.mockClear().mockResolvedValue();
+    await app.reveal(null);
+    expect(reveal).toHaveBeenCalledWith(empty.path);
+  });
+
   it('writes ratings into the sidecar, and makes none for an unrated photo', async () => {
     const { folder, store } = await open({ 'a.dng': 'a', 'b.dng': 'b' });
     store.setStars('a.dng', 4);

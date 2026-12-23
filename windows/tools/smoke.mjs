@@ -198,6 +198,9 @@ try {
   await arrow('ArrowLeft');
   await until('the left arrow goes back, to the saved turn', async () => (await openName()) === 'b.png'
     && page.evaluate(`document.querySelector('.toast')?.textContent.includes('b.xmp') ?? false`));
+  const third = start(photos);
+  await until('a folder opens in Browse, with its path at the top', () => third.exitCode === 0
+    && page.evaluate(`document.querySelector('.page:not(.hidden) .folder-path')?.textContent === ${JSON.stringify(photos)}`));
   await choose('130%');
   await sized(1.3);
   await page.evaluate('location.reload()');

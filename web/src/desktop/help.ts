@@ -35,6 +35,13 @@ const OWN: Partial<Record<TabId, HelpSection[]>> = {
       { how: 'Saved edits', text: 'Written as you work into the photo\'s XMP sidecar (NAME.xmp beside it), so a photo opens again as you left it, here and in RawBoy on the Mac. What other apps keep in that file stays.' },
     ],
   }],
+  browser: [{
+    title: 'Where the photos are',
+    items: [
+      { how: 'The path at the top', text: 'The folder shown. Click it to open the folder in Explorer.' },
+      { how: 'Right-click a photo', text: 'Show in Explorer: opens its folder with the photo selected (Ctrl+R for the current photo).' },
+    ],
+  }],
 };
 
 /** The help of the mode [tab]: the website's, corrected for the app, after the keys of the app's own [menus]. */

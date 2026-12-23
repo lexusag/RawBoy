@@ -490,6 +490,9 @@ Everything here is React/TypeScript in RawBoy `web/src/desktop/` plus small host
   The strip is `Filmstrip.ts` + `FilmstripBar.tsx`: names only, thumbnails (as Browse's, not kept on disk before W4.2) for what is in view. Presses
   while a photo loads move the strip, and only the last one opens. A slider pressed with the mouse leaves ← / → to the photos; one reached with Tab keeps them.
   Browse's switch is about Auto's edits only, until W3.5 saves those always.
+  Asked for by the owner in the same build: Browse shows the folder's whole path (a click opens it in Explorer), and Show in Explorer for a photo
+  (right-click, Ctrl+R, File menu). `BrowserState.folder.path` is only set where `files.can.reveal`, so the website has neither. W4.4's menus take
+  this over (`ContextMenu.tsx`).
 
 #### W3.3 Pro: desktop layout: one-row bar, sectioned inspector, photo only, before/after (L)
 - **Read**: `docs/desktop.md` "Window" and "Keys and mouse", `ios/Pro/ui/ControlsPanel.swift` (`inspector`,
