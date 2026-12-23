@@ -286,6 +286,7 @@ async function perform(action: OpenAction, platform: DesktopPlatform, app: Deskt
       break;
     case 'auto':
       app.setTab('auto');
+      auto.closeDetail(); // the grid shows that they have arrived, not the photo that was open there
       if (action.paths.length) auto.add(await Promise.all(action.paths.map((p) => platform.file(p))), [], action.mode, action.sidecarOnly);
       if (action.onlineOnly) {
         app.showMessage(`${action.onlineOnly === 1 ? '1 photo is' : `${action.onlineOnly} photos are`} only in the cloud and left out`);
