@@ -224,7 +224,7 @@ describe('the menu bar', () => {
     expect(changes).not.toHaveProperty('redo');
     expect(changes).not.toHaveProperty('open');
     expect(changesBetween(empty, statesOf(all, app({ tab: 'browser' })))).toMatchObject({ pro: { checked: false }, browser: { checked: true }, undo: { enabled: true } });
-    expect(menuBar(all, app({}))[0]).toMatchObject({ label: '&File', items: [{ id: 'open', keys: 'Ctrl+O', enabled: true }, {}, { id: 'showInExplorer', enabled: false }, { separator: true }, { id: 'export', enabled: false }, {}, {}, { id: 'packRaws' }, {}, { id: 'settings', enabled: true }] });
+    expect(menuBar(all, app({}))[0]).toMatchObject({ label: '&File', items: [{ id: 'open', keys: 'Ctrl+O', enabled: true }, {}, { id: 'showInExplorer', enabled: false }, { separator: true }, { id: 'export', enabled: false }, { id: 'editInPro', enabled: false }, {}, {}, { id: 'packRaws' }, {}, { id: 'settings', enabled: true }] });
     expect(statesOf(all, app({ tab: 'browser', folder: 'C:\\Shoot' })).showInExplorer).toEqual({ enabled: true });
     expect(statesOf(all, app({ tab: 'pro', folder: 'C:\\Shoot' })).showInExplorer).toEqual({ enabled: false });
     const packing = statesOf(all, app({ tab: 'pack', photo: true, packing: true }));

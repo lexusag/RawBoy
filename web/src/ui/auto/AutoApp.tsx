@@ -35,7 +35,7 @@ import { PresetsIcon } from '../common/PresetsIcon';
 import { DeleteIcon } from '../common/DeleteIcon';
 import { DenoiseIcon } from '../common/DenoiseIcon';
 import { UndoIcon } from '../common/UndoIcon';
-import { AppSwitcher, HelpButton } from '../common/AppNav';
+import { AppSwitcher, HelpButton, useProName } from '../common/AppNav';
 import { EXTENSIONS } from '../../engine/export/ExportSettings';
 import { LongSideSelect } from '../common/LongSideSelect';
 import { ExportFrameControls } from '../common/ExportFrameControls';
@@ -61,7 +61,7 @@ export function AutoApp({ store, onEditInRawBoy, desktop = null }: {
   if (state.selected) lastViewed.current = state.selected;
   return state.selected
     ? <DetailView store={store} id={state.selected} onEditInRawBoy={onEditInRawBoy} desktop={desktop} />
-    : <GridView store={store} scroll={gridScroll} lastViewed={lastViewed} desktop={desktop} />;
+    : <GridView store={store} scroll={gridScroll} lastViewed={lastViewed} onEditInRawBoy={onEditInRawBoy} desktop={desktop} />;
 }
 
 export interface AutoDesktop {
@@ -89,6 +89,23 @@ function useBrightnessKeys(store: AutoStore, on: boolean, ids: () => Iterable<st
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [store, on]);
+}
+
+/** The Windows app's Ctrl+Enter, and E where [letter], for Edit in Pro. A held key does it once, not back and forth between the modes. */
+function useEditInProKeys(on: boolean, letter: boolean, edit: () => void) {
+  const latest = useRef(edit);
+  latest.current = edit;
+  useEffect(() => {
+    if (!on) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (!isTabShown('auto') || e.defaultPrevented || e.repeat || e.altKey || e.metaKey || e.shiftKey || isTextEntry(e.target) || document.querySelector('.dialog')) return;
+      if (e.ctrlKey ? e.key !== 'Enter' : !letter || shortcutKey(e) !== 'e') return;
+      e.preventDefault();
+      latest.current();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [on, letter]);
 }
 
 /** Before the Windows app gives photos a look or preset that takes the place of their RawBoy edits: the question, and what a yes does. */
@@ -168,12 +185,14 @@ async function addFromDrive(store: AutoStore) {
 const AUTO_DENOISE_ALL = 'Give every photo the denoise and sharpening measured on it (its noise and ISO), in place of what presets, RawBoy edits or the Denoise slider set. Looks, presets, lens corrections and other settings stay.';
 const SORTS: readonly ['date' | 'name', string][] = [['date', 'Shoot date'], ['name', 'File name']];
 
-function GridView({ store, scroll, lastViewed, desktop }: {
+function GridView({ store, scroll, lastViewed, onEditInRawBoy, desktop }: {
   store: AutoStore;
   scroll: React.MutableRefObject<number>;
   lastViewed: React.MutableRefObject<string | null>;
+  onEditInRawBoy: (id: string) => void;
   desktop: AutoDesktop | null;
 }) {
+  const proName = useProName();
   // The Mac app's layout: the batch's settings beside a grid of even cells.
   const wide = useMediaQuery(WIDE_WINDOW) && desktop != null;
   const state = useSyncExternalStore(store.subscribe, () => store.state);
@@ -243,6 +262,15 @@ function GridView({ store, scroll, lastViewed, desktop }: {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
   useBrightnessKeys(store, desktop != null, () => selectionRef.current);
+  // The photo that had the keyboard's focus last: another tab in front takes the focus itself away.
+  const focused = useRef<string | null>(null);
+  // Edit in Pro: the only selected photo, else the focused one.
+  const editInPro = () => {
+    const id = selection.size === 1 ? [...selection][0] : focused.current;
+    if (id && photos.some((p) => p.id === id)) onEditInRawBoy(id);
+    else store.showMessage('Select a photo to edit in Pro');
+  };
+  useEditInProKeys(desktop != null && !exporting, false, editInPro);
   // Arrows from photo to photo, Enter opens the one with the focus, also while selecting.
   useEffect(() => {
     if (!desktop) return;
@@ -256,7 +284,8 @@ function GridView({ store, scroll, lastViewed, desktop }: {
         store.openFromGrid(cells[at].dataset.id!);
       } else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowDown') && cells.length) {
         e.preventDefault();
-        cells[gridStep(cells.map((c) => c.offsetTop), at, e.key)].focus();
+        const from = at < 0 ? cells.findIndex((c) => c.dataset.id === focused.current) : at;
+        cells[gridStep(cells.map((c) => c.offsetTop), from, e.key)].focus();
       }
     };
     window.addEventListener('keydown', onKey);
@@ -304,7 +333,7 @@ function GridView({ store, scroll, lastViewed, desktop }: {
           presets={state.lensPresets}
           choice={state.lensChoice}
           disabled={exporting}
-          title="Lens preset for every photo and those you add next: by lens, none, or a named one (manual lenses). Manage them in the RawBoy tab's presets."
+          title={`Lens preset for every photo and those you add next: by lens, none, or a named one (manual lenses). Manage them in the ${proName} tab's presets.`}
           onChange={(c) => store.chooseLensPreset(c)}
         />
       )}
@@ -498,7 +527,7 @@ function GridView({ store, scroll, lastViewed, desktop }: {
           )}
         </div>
       ) : (
-        <div className={`grid ${wide ? 'even-grid' : 'auto-grid'}`} ref={gridRef} onScroll={(e) => (scroll.current = e.currentTarget.scrollTop)}>
+        <div className={`grid ${wide ? 'even-grid' : 'auto-grid'}`} ref={gridRef} onScroll={(e) => (scroll.current = e.currentTarget.scrollTop)} onFocus={(e) => (focused.current = (e.target as HTMLElement).dataset.id ?? focused.current)}>
           {photos.map((p) => (
             <PhotoCell
               key={p.id}
@@ -537,6 +566,9 @@ function GridView({ store, scroll, lastViewed, desktop }: {
             <button type="button" className="icon" title="Cancel selection" onClick={() => setSelection(new Set())}>✕</button>
             <div className="title"><div className="name">{selection.size}<span className="wide-only"> selected</span></div></div>
             <button type="button" className="text" onClick={() => setSelection(new Set(photos.map((p) => p.id)))}>All</button>
+            {desktop && selection.size === 1 && (
+              <button type="button" className="text" disabled={exporting} title="Open this photo in Pro with its settings (Ctrl+Enter)" onClick={editInPro}>Edit in Pro</button>
+            )}
             {state.lensPresets.length > 0 && (
               // A lens preset for these photos: manual lenses record no lens name to match by.
               <LensPresetSelect
@@ -766,6 +798,7 @@ function PresetPicker({ store, count, onPick, onDismiss }: {
   onPick: (p: Preset) => void;
   onDismiss: () => void;
 }) {
+  const proName = useProName();
   // Lens presets aren't listed: they already apply to the photos taken with their lens.
   const [saved] = useState(() => PresetStore.load().filter((p) => !isLensPreset(p)));
   const [fromFile, setFromFile] = useState<Preset[] | null>(null);
@@ -786,8 +819,8 @@ function PresetPicker({ store, count, onPick, onDismiss }: {
           {fromFile
             ? 'Presets in the file:'
             : list.length
-              ? 'Your presets from the RawBoy tab, or a preset file:'
-              : 'No presets saved in the RawBoy tab yet. Open a preset file (.rawboy.json) exported from RawBoy.'}
+              ? `Your presets from the ${proName} tab, or a preset file:`
+              : `No presets saved in the ${proName} tab yet. Open a preset file (.rawboy.json) exported from RawBoy.`}
         </div>
         {list.length > 0 && (
           <div className="preset-list">
@@ -1067,6 +1100,7 @@ function DetailView({ store, id, onEditInRawBoy, desktop }: {
   onEditInRawBoy: (id: string) => void;
   desktop: AutoDesktop | null;
 }) {
+  const proName = useProName();
   // The Mac app's layout: one bar, and a panel of sections in place of the tabs.
   const wide = useMediaQuery(WIDE_WINDOW) && desktop != null;
   const [closed, toggleSection] = useKeptClosed('rawboy.auto.closedSections', DETAIL_SECTIONS);
@@ -1175,6 +1209,7 @@ function DetailView({ store, id, onEditInRawBoy, desktop }: {
     if (next) store.openDetail(next.id);
   };
   useBrightnessKeys(store, desktop != null && !cropMode, () => [id]);
+  useEditInProKeys(desktop != null && !cropMode && !state.export, true, () => onEditInRawBoy(id));
   const copyPrevious = () => {
     const previous = store.previousPhoto(id);
     if (photo && previous) replacing(withEdits([photo]), lookName(previous), () => store.copyPrevious(id));
@@ -1309,7 +1344,7 @@ function DetailView({ store, id, onEditInRawBoy, desktop }: {
         <div className="photo-preset">
           <div className="title">
             <div className="name">{EDITS_NAME}</div>
-            <div className="info">From {desktop ? 'Pro' : 'the RawBoy tab'} · the sliders below adjust on top</div>
+            <div className="info">From {desktop ? 'Pro' : `the ${proName} tab`} · the sliders below adjust on top</div>
           </div>
           <button type="button" className="text" disabled={state.export != null} onClick={() => setChoosingPreset(true)}>Apply preset…</button>
           <button type="button" className="text" disabled={state.export != null} onClick={() => store.removeEdits(photo.id)}>
@@ -1445,7 +1480,7 @@ function DetailView({ store, id, onEditInRawBoy, desktop }: {
             <BarTool label="Preset" title="Apply a RawBoy preset to this photo" icon={<PresetsIcon />} disabled={exporting} onClick={() => setChoosingPreset(true)} />
           </div>
           <div className="bar-group">
-            <BarTool label="Edit in Pro" title="Open this photo in Pro with these settings" icon={<EditIcon />} disabled={exporting} onClick={() => onEditInRawBoy(id)} />
+            <BarTool label="Edit in Pro" title="Open this photo in Pro with these settings (E)" icon={<EditIcon />} disabled={exporting} onClick={() => onEditInRawBoy(id)} />
             <BarTool label="Copy" title={index > 0 ? `Copy the look and settings of ${pages[index - 1].name} (Shift+C)` : 'Copy the look and settings of the photo before this one (Shift+C)'} icon={<CopyIcon />} disabled={exporting || index < 1} onClick={copyPrevious} />
             <BarTool label="Apply to all" title="Give every photo of the batch this look and settings" icon={<ToAllIcon />} disabled={exporting || state.photos.length < 2} onClick={applyToAll} />
             <BarTool label="Remove" title="Remove from the batch (Delete); the file stays" icon={<DeleteIcon />} disabled={exporting} onClick={() => store.removeOpened(id)} />
@@ -1476,7 +1511,7 @@ function DetailView({ store, id, onEditInRawBoy, desktop }: {
                 { label: 'Crop & rotate', disabled: !loaded, onClick: startCrop },
                 { label: 'Apply RawBoy preset…', onClick: () => setChoosingPreset(true) },
                 { label: 'Apply to all', disabled: state.photos.length < 2, onClick: applyToAll },
-                { label: 'Edit in RawBoy', onClick: () => onEditInRawBoy(id) },
+                { label: `Edit in ${proName}`, onClick: () => onEditInRawBoy(id) },
                 { label: 'Remove from batch', onClick: () => store.removeOpened(id) },
               ]}
             />
@@ -1499,7 +1534,7 @@ function DetailView({ store, id, onEditInRawBoy, desktop }: {
                 <DeleteIcon />
               </button>
               <button type="button" className="text short-hide" disabled={state.export != null || state.photos.length < 2} onClick={applyToAll}>Apply to all</button>
-              <button type="button" className="text" disabled={state.export != null} title="Open in the RawBoy tab with these settings" onClick={() => onEditInRawBoy(id)}>Edit<span className="wide-only"> in RawBoy</span></button>
+              <button type="button" className="text" disabled={state.export != null} title={`Open in the ${proName} tab with these settings`} onClick={() => onEditInRawBoy(id)}>Edit<span className="wide-only"> in {proName}</span></button>
             </>
           )}
           {exportButton}

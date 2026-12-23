@@ -3,7 +3,7 @@ import type { PhotoSort } from '../../engine/auto/PhotoOrder';
 import { PHOTO_ACCEPT, pickFiles, saveBlob } from '../common/files';
 import { platform } from '../../platform/platform';
 import { isApple } from '../common/HelpDialog';
-import { AppSwitcher, HelpButton } from '../common/AppNav';
+import { AppSwitcher, HelpButton, useProName } from '../common/AppNav';
 import { ContextMenu, menuPlaceOf, type MenuPlace } from '../common/ContextMenu';
 import { UndoIcon } from '../common/UndoIcon';
 import { BIN, isArc, photosToSend, type BrowsePhoto, type BrowserStore, type Filter, type SendCriteria } from './BrowserStore';
@@ -666,6 +666,7 @@ function Viewer({ store, photo, active, onEdit, onMenu }: {
   onEdit: () => void;
   onMenu: (e: React.MouseEvent, id: string) => void;
 }) {
+  const proName = useProName();
   const state = useSyncExternalStore(store.subscribe, () => store.state); // the filtered list below follows the store
   const [view, setView] = useState<{ id: string; url: string; image: ViewImage } | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -743,7 +744,7 @@ function Viewer({ store, photo, active, onEdit, onMenu }: {
             <span className="wide-only">Real preview</span><span className="narrow-only">Real</span>
           </button>
         )}
-        <button type="button" className="text" title="Open in the RawBoy tab (E)" onClick={onEdit}>Edit<span className="wide-only"> in RawBoy</span></button>
+        <button type="button" className="text" title={`Open in the ${proName} tab (E)`} onClick={onEdit}>Edit<span className="wide-only"> in {proName}</span></button>
         <HelpButton />
       </header>
       <div

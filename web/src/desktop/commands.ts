@@ -77,6 +77,7 @@ export function menus(on: CommandActions, version: string): Menu[] {
         { id: 'showInExplorer', label: 'Show in E&xplorer', keys: 'Ctrl+R', run: on.showInExplorer, enabled: (a) => a.tab === 'browser' && a.stores.browser.state.folder?.path != null },
         'separator',
         { id: 'export', label: '&Export…', keys: 'Ctrl+E', run: on.export, enabled: canExport },
+        { id: 'editInPro', label: 'Edit &in Pro', keys: 'Ctrl+Enter', enabled: (a) => a.tab === 'auto' && a.stores.auto.state.export == null && a.stores.auto.state.photos.length > 0 },
         { id: 'sendToAuto', label: 'Send to &Auto', keys: 'Ctrl+Shift+A', run: on.sendToAuto, enabled: editing },
         'separator',
         { id: 'packRaws', label: '&Pack Raws…', keys: 'Ctrl+Shift+P', run: on.packRaws },

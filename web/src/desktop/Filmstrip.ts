@@ -150,7 +150,7 @@ export class Filmstrip {
 
   /** Opens the photo at [path]. While one is loading the strip moves on already, and only the last one asked for follows. */
   async open(path: string) {
-    if (!this.opening && this.pro.busy) return this.pro.showMessage('RawBoy is busy; try again when it has finished');
+    if (!this.opening && this.pro.busy) return this.pro.showMessage('Pro is busy; try again when it has finished');
     this.set({ at: path });
     if (this.opening) return;
     this.opening = true;

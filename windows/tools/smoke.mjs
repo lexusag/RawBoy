@@ -165,6 +165,14 @@ try {
     page.evaluate(`document.body.dataset.tab === 'auto' && document.querySelector('.page:not(.hidden) [data-command=export]')?.textContent.includes('(${raw ? 3 : 2})')`));
   if (process.env.SMOKE_SCREENSHOT) execFileSync('powershell', ['-NoProfile', '-File', join(import.meta.dirname, 'screenshot.ps1'), process.env.SMOKE_SCREENSHOT]);
 
+  const key = (key, code, ctrlKey = false) => page.evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: '${key}', code: '${code}', ctrlKey: ${ctrlKey}, bubbles: true, cancelable: true }))`);
+  await key('ArrowRight', 'ArrowRight');
+  await key('Enter', 'Enter', true);
+  await until('Ctrl+Enter opens a photo of it in Pro', () => page.evaluate(`document.body.dataset.tab === 'pro' && !document.querySelector('.pro-toolbar [data-command=export]').disabled`));
+  await key('e', 'KeyE');
+  await until('  and E gives it back to Auto', () => page.evaluate(`document.body.dataset.tab === 'auto' && document.querySelector('.page:not(.hidden)').innerText.includes('From Pro')`));
+  await until('  which saves it beside the photo', () => readdirSync(photos).some((name) => name.endsWith('.xmp') && readFileSync(join(photos, name), 'utf8').includes('rawboy:Auto')));
+
   for (const [tab, name] of [['browser', 'Browse'], ['pack', 'Pack'], ['pro', 'Pro']]) {
     await until(`${name} opens`, () => page.evaluate(`(() => {
       if (document.body.dataset.tab === '${tab}') return document.querySelector('.page:not(.hidden) .app-switcher .active')?.textContent === '${name}';

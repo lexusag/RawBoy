@@ -141,6 +141,8 @@ export class ProStore {
    * a photo starts from its own edits or as shot, and takes none over from the photo before, as in the Mac app.
    */
   findSidecar: ((file: File) => Promise<EditsSidecar | null>) | null = null;
+  /** What a photo without saved edits starts from instead of as shot (the Windows app: Auto's develop, if it is in the batch). */
+  startingEdits: ((file: File) => DevelopParams | null) | null = null;
   /** Where this photo's edits are kept (the Windows app, or opened from RawBoy Browser with Edits in sidecars on), else null. */
   private sidecar: EditsSidecar | null = null;
   private sidecarTimer = 0;
@@ -199,8 +201,9 @@ export class ProStore {
   showMessage = (message: string) => this.set({ message });
 
   /**
-   * Opens [file]; [params] (e.g. from Auto) replace the usual carry-over as the starting edits. With a [sidecar] (given,
-   * or found by [findSidecar]) the photo starts from the edits saved there, if any, and every edit is saved to it.
+   * Opens [file]; [params] (from Auto's Edit in RawBoy) are the starting edits, in place of the usual carry-over. With a [sidecar]
+   * (given, or found by [findSidecar]) every edit is saved to it, and without [params] the photo starts from the edits saved
+   * there, if any. Where [params] take the place of saved ones, Undo brings those back.
    */
   async open(file: File, params?: DevelopParams, sidecar: EditsSidecar | null = null) {
     if (this.busy) return;
@@ -228,13 +231,19 @@ export class ProStore {
         }
       }
       let restored = false;
+      let replaced: DevelopParams | null = null;
       const opened = await this.session.open(file, (d) => {
         const fromSidecar = kept.edits != null ? decodeEdits(kept.edits, d) : null;
+        if (params && fromSidecar) {
+          if (encodeEdits(fromSidecar, d) !== encodeEdits(params, d)) replaced = fromSidecar;
+          return params;
+        }
         restored = fromSidecar != null;
-        const start = fromSidecar ?? params ?? (prev && !this.findSidecar ? this.mergeCarriedEdits(prev, d, d) : d);
+        const start = fromSidecar ?? params ?? this.startingEdits?.(file) ?? (prev && !this.findSidecar ? this.mergeCarriedEdits(prev, d, d) : d);
         return withSidecarTurn(start, d, kept.orientation, this.session.state.lensInfo?.orientation ?? 1);
       });
       this.history.clear();
+      if (replaced) this.history.record(replaced, true);
       clearTimeout(this.autoDenoiseTimer);
       this.openFile = file;
       if (prev && prev.fileName !== file.name) this.previous = prev;
@@ -242,8 +251,8 @@ export class ProStore {
       this.savedParams = opened.params;
       this.set({
         loading: false, fileName: file.name, info: opened.description, params: opened.params, defaults: opened.defaults,
-        canUndo: false, canRedo: false, previousFileName: this.previous?.fileName ?? null, autoDenoise: false,
-        message: unreadable ?? (restored ? `Edits from ${sidecar!.name}` : this._state.message),
+        canUndo: replaced != null, canRedo: false, previousFileName: this.previous?.fileName ?? null, autoDenoise: false,
+        message: unreadable ?? (restored ? `Edits from ${sidecar!.name}` : replaced ? 'Opened as Auto has it. Undo brings back the edits saved here before.' : this._state.message),
       });
       this.session.selectLut(opened.params.lut, (m) => this.lutFailed(opened.params.lut, m));
       const meta = this.session.metadata;

@@ -26,6 +26,8 @@ export const OTHERWISE: Record<string, Partial<HelpItem> | null> = {
   'Import as': { how: 'New photos as' },
   'Sort': { how: 'Order', text: 'Photos are in the order they were shot (one without a date in it by its file\'s date), or by file name; remembered.' },
   'Look, Adjust': { how: 'Sections', text: 'Look, Light, Colour, Detail and Retouch; click a name to open or close it. An amber dot tells that a section has changes, and Reset takes back this section only. In a narrow window they are two tabs, Look and Adjust.' },
+  'Edit in RawBoy': { keys: ['E'], how: 'Edit in Pro', text: 'Opens the photo in Pro with this develop as the starting edits; Ctrl+Enter does it in the grid too, for the selected photo or the one with the frame. To Auto there (also E) brings it back with your edits (crop, masks, lens blur and light leaks too, in Export all as well), the sliders here adjust on top, and Use a look drops them. If Pro had saved other edits for the photo, Undo there brings them back.' },
+  'Back to Auto': { how: 'To Auto', text: 'Develops the photo in Auto with these edits, in place of its look; it joins the batch if it isn\'t in it. A photo of the batch that has no saved edits here opens in Pro as Auto has it.' },
   'Export all': { text: 'Saves every photo beside the original or in another folder; both choices are remembered. While it runs, the elapsed time and an estimate of the time left show under the progress bar. Stop ends it after the current photo; saved ones stay.' },
   'Add, or drop files': { text: 'Repackages camera raws (ARW, RAF, CR3, NEF, ORF…) and DNGs as smaller DNGs. Folders are searched with everything in them; files that are only in the cloud are left out.' },
   'Pack to folder / Downloads': { text: 'Saves into a folder you pick, or into Downloads. Original files are never modified.' },
@@ -40,7 +42,7 @@ const OWN: Partial<Record<TabId, HelpSection[]>> = {
       { keys: ['F', 'Tab'], text: 'Photo only: hides the bar, the panel and the filmstrip, and brings them back; so does Esc. With the keyboard in a control, Tab moves to the next one.' },
       { keys: ['=', '-', '0'], text: 'Exposure up or down by 0.1 EV (with Shift 1/3 EV), or back to the photo\'s own.' },
       { keys: ['V'], text: 'Opens Masks.' },
-      { keys: ['E'], text: 'Sends the photo to Auto with its edits (inside Masks: the eraser).' },
+      { keys: ['E'], text: 'To Auto: the photo with its edits (inside Masks: the eraser).' },
       { keys: ['Enter', 'Esc'], text: 'Closes the open tool.' },
     ],
   }, {
@@ -99,7 +101,7 @@ const SECTION_OF: Record<string, string> = { Color: 'Colour', LUTs: 'LUT' };
 function corrected(item: HelpItem): HelpItem[] {
   const own = item.how == null ? undefined : OTHERWISE[item.how];
   if (own === null) return [];
-  const text = item.text.replace('; remembered in this browser', '; remembered').replace(' (in the folder, Google Drive or the ZIP)', '').replace(/\b(Light|Color|Detail|LUTs|Lens) tab\b/g, (_, tab: string) => `${SECTION_OF[tab] ?? tab} section`);
+  const text = item.text.replace('; remembered in this browser', '; remembered').replace(' (in the folder, Google Drive or the ZIP)', '').replace(/\b(the|your) RawBoy tab\b/g, (_, w: string) => (w === 'the' ? 'Pro' : 'your Pro')).replace(/\b(Light|Color|Detail|LUTs|Lens) tab\b/g, (_, tab: string) => `${SECTION_OF[tab] ?? tab} section`);
   return [{ ...item, text, ...own }];
 }
 

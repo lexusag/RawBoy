@@ -147,6 +147,7 @@ function DesktopShell({ shell, platform, updates, settings, strip, all, app }: {
   useEffect(() => {
     const { pro, auto, browser } = latest.current.stores;
     pro.findSidecar = async (file) => (file instanceof PathFile ? browser.sidecarBeside(file.path) : null);
+    pro.startingEdits = (file) => auto.developOf(file);
     browser.setEditsInSidecars(false); // the website's switch: it would also send every folder's photos to Auto
     auto.findSidecars = (files) => browser.sidecarsBeside(files.map((f) => (f as PathFile).path));
     const stop = strip.follow();
@@ -259,7 +260,7 @@ async function perform(action: OpenAction, platform: DesktopPlatform, app: Deskt
       app.showMessage(`Added ${action.paths.length} LUT${action.paths.length === 1 ? '' : 's'} to Your LUTs`);
       break;
     case 'pro':
-      if (pro.busy) return app.showMessage('RawBoy is busy; try again when it has finished');
+      if (pro.busy) return app.showMessage('Pro is busy; try again when it has finished');
       app.setTab('pro');
       await pro.open(await platform.file(action.path));
       break;

@@ -200,7 +200,7 @@ export function App({ desktop }: { desktop?: DesktopParts }) {
 
   // Browser → RawBoy: one photo; Browser → Auto: the chosen photos join Auto's batch.
   const browserEdit = (file: File, sidecar: EditsSidecar | null) => {
-    if (pro.busy) return browser.showMessage('RawBoy is busy; try again when it has finished');
+    if (pro.busy) return browser.showMessage(`${tabs.pro} is busy; try again when it has finished`);
     void pro.open(file, undefined, sidecar);
     setTab('pro');
   };
@@ -219,7 +219,7 @@ export function App({ desktop }: { desktop?: DesktopParts }) {
 
   // Auto's detail view hands a photo to the RawBoy tab with its current look as the starting edits.
   const editInRawBoy = (id: string) => {
-    if (pro.busy) return auto.showMessage('RawBoy is busy; try again when it has finished');
+    if (pro.busy) return auto.showMessage(`${tabs.pro} is busy; try again when it has finished`);
     const handoff = auto.editInRawBoy(id);
     if (!handoff) return;
     proFromAuto = { id, file: handoff.file };
@@ -232,6 +232,7 @@ export function App({ desktop }: { desktop?: DesktopParts }) {
   const sendToAuto = () => {
     const file = pro.file;
     if (!file || pro.busy) return;
+    void pro.flushSidecar();
     if (!auto.receiveEdits(file, proState.params, fromAuto ? proFromAuto!.id : null)) {
       return pro.showMessage('Auto is exporting; try again when it has finished');
     }

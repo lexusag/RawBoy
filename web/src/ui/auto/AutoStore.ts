@@ -1597,14 +1597,25 @@ export class AutoStore {
    */
   editInRawBoy(id: string): { file: File; params: DevelopParams } | null {
     const p = this.photo(id);
-    const params = p && paramsOf(p);
-    if (!p || !params || this._state.export) return null;
+    if (!p || this._state.export) return null;
+    const params = paramsOf(p);
+    if (!params) {
+      this.update({ message: `${p.name} isn’t developed yet` });
+      return null;
+    }
     this.session.exitZoom();
     this.discardNext();
     this.session.close();
     this.released = true;
     this.update({ sessionReady: null });
     return { file: p.file, params };
+  }
+
+  /** How the batch has [file] developed, or null if it isn't in it or not analysed yet. */
+  developOf(file: File): DevelopParams | null {
+    const key = photoKey(file);
+    const p = this._state.photos.find((q) => photoKey(q.file) === key);
+    return p ? paramsOf(p) : null;
   }
 
   /**

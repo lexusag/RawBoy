@@ -470,7 +470,7 @@ Everything here is React/TypeScript in RawBoy `web/src/desktop/` plus small host
   hidden and online-only files left out and counted. The app starts in Pro; the last folder is listed again when Browse is first shown, not
   before, as a drive may have to wake up for it. Help's first section is made from the menu table (`help.ts`), so the two can't differ.
   Settings has Interface size (`interfaceSize.ts`), set before the first drawing. At 150 % in the smallest window the page takes its phone layout.
-  Left for later steps: "Edit in RawBoy" on Auto's and Browse's buttons (W3.6), and Pack's extras (W5.1).
+  Left for later: Pack's extras (W5.1).
 
 #### W3.2 Pro: open in place, sidecars always on, filmstrip, neighbours (M)
 - **Read**: `docs/desktop.md` (Photos and sidecars, Window), `ios/Desktop/SidecarEdits.swift`, `ProFilmstrip.swift`,
@@ -549,6 +549,11 @@ Everything here is React/TypeScript in RawBoy `web/src/desktop/` plus small host
 - **Do**: Auto → Pro (Edit in Pro, E, Ctrl+Enter) and Pro → Auto (To Auto, E outside Masks, Ctrl+Shift+A) as the Mac;
   Browse → Pro / Auto lands with Phase 4 (W4.12); copy/paste edits between Pro and Auto (Ctrl+C / Ctrl+V).
 - **Done when**: the Mac's hand-off cases in `docs/desktop.md` Auto mode all work.
+- **As built**: Edit in Pro (E in the photo view; Ctrl+Enter, the menu or the selection's bar for the only selected photo, else the focused one) opens the photo
+  as Auto has it, in place of edits Pro had saved, as on the Mac. Unlike there, Undo brings those back, and a message says so. Any other way a photo of the
+  batch is opened in Pro, its saved edits win, and without them it starts from Auto's develop (`ProStore.startingEdits`, set to `AutoStore.developOf`).
+  To Auto and copy/paste were the website's already. What the website calls the RawBoy tab is called Pro here (`useProName`, and `help.ts` for the help).
+  From Browse, Edit and Send to Auto work as on the website until W4.12.
 
 #### W3.7 Docs and pre-release (S)
 - **Do**: `docs/windows.md` (what works, keys, where files go: `%APPDATA%\RawBoy Desktop\` for LUTs and presets,
