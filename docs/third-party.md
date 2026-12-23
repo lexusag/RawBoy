@@ -29,6 +29,9 @@ Update it when a dependency is added or upgraded.
 - Android apps: [AndroidX and Jetpack Compose](https://developer.android.com/jetpack), the Kotlin standard library and [kotlinx.coroutines](https://github.com/Kotlin/kotlinx.coroutines) (Apache 2.0); [ZXing core](https://github.com/zxing/zxing) (Apache 2.0) — RawBoy Camera's QR codes. The iOS apps use only Apple's frameworks besides the native libraries above
 - RawBoy Web: [React and React DOM](https://react.dev/) with scheduler (MIT), [fflate](https://github.com/101arrowz/fflate) (MIT) — zip export, [coi-serviceworker](https://github.com/gzuidhof/coi-serviceworker) (MIT) — cross-origin isolation for multithreaded wasm, zlib (zlib licence, Emscripten port) and MediaPipe Tasks Vision (above)
 
+- RawBoy Web's Video and Montage pages: [Mediabunny](https://github.com/Vanilagy/mediabunny) (MPL 2.0, unmodified) and, only when Claude is asked for a montage, the Anthropic TypeScript SDK (Apache 2.0)
+- RawBoy Desktop for Windows: [Tauri](https://tauri.app) and its Rust crates (MIT, Apache 2.0 and similar, a few MPL 2.0; all unmodified; listed with their licences in the app's own Licences window, collected by `windows/tools/rust-notices.mjs`), ONNX Runtime (MIT), DirectML and the Visual C++ runtime (Microsoft's terms)
+
 Build-time tools that ship nothing (glslang, SPIRV-Cross, CMake, Gradle) aren't listed.
 
 ## Used as inspiration only (no code copied)

@@ -1,0 +1,91 @@
+# RawBoy Desktop for Windows
+
+RawBoy's editor, RawBoy Auto, Browse and the Packer in one window, for Windows 11 on x64 and ARM64 PCs. It is in development: a first
+pre-release is being prepared. Photos stay where they are, nothing is uploaded, and edits are saved beside each photo in files that
+RawBoy Desktop on the Mac and RawBoy on the web read too.
+
+## Install
+
+1. Download `RawBoy-Desktop-<version>-x64-setup.exe` from the [releases](https://github.com/lexusag/RawBoy/releases) (`arm64` for a PC
+   with an ARM processor). Not every release has one; take the newest that does.
+2. Open it. It isn't signed yet, so Windows warns: **More info**, then **Run anyway**. It installs for your user only and needs no
+   administrator. WebView2, which draws the window, is part of Windows 11; where it is missing the installer downloads it.
+3. Start **RawBoy Desktop** from the Start menu.
+
+RawBoy is then under **Open with** for raws, JPEG, PNG and TIFF, but never makes itself the default.
+
+AI denoise and the depth estimate for Portrait blur run on the graphics card (DirectX 12), or more slowly on the processor.
+
+**Updates**: the app looks for a new version when it starts and in Help › Check for Updates…, and installs it only when you say so.
+
+**Removing it**: Settings › Apps › Installed apps. Your photos and their `.xmp` files stay. The uninstaller asks whether to delete the
+app's own data, which includes presets: export the ones to keep first.
+
+## The four modes
+
+| | Keys | What it is for |
+|---|---|---|
+| **Pro** | Ctrl+1 | One photo with every control ([what they do](rawboy.md)), and a filmstrip of its folder |
+| **Auto** | Ctrl+2 | A batch developed automatically, with film looks ([RawBoy Auto](auto.md)) |
+| **Browse** | Ctrl+3 | A folder's photos from the cameras' previews: stars, picks, rejects |
+| **Pack** | Ctrl+4 | Raws saved again as smaller DNGs ([RawBoy Packer](packer.md)) |
+
+Open photos with Ctrl+O, a folder with Ctrl+Shift+O, by dropping them on the window or from Explorer. With Auto open they join its
+batch, with Pack open its list; otherwise a photo opens in Pro and a folder in Browse. A second start hands its files to the window that
+is already open.
+
+In windows from 1100 pixels that are wider than tall, Pro and Auto have a one-row bar and a panel of sections. An amber dot marks a
+section with edits; its Reset takes back that section only. Narrower windows have tabs. Settings (Ctrl+,) has the interface's size, 85 to
+150 %; the photo stays sharp at any of them.
+
+## Keys
+
+**F1** shows all of them for the mode you are in, with everything the mouse does. The ones used most:
+
+| Key | Pro | Auto |
+|---|---|---|
+| ← → | The photo before or after in the folder | From photo to photo (in the grid ↑ ↓ too, Enter opens one) |
+| Z, wheel | 100 %, zoom | the same |
+| `\`, Y | As shot, before/after slider | |
+| F or Tab | Photo only | |
+| C, V, B | Crop, Masks, Healing brush | C: Crop |
+| `=` `-` `0` | Exposure up, down, back (Shift: larger steps) | Brightness, for the selected photos too |
+| Shift+C | Edits of the photo before | the same |
+| Ctrl+C, Ctrl+V | Copy and paste edits, also between Pro and Auto | the same |
+| E | Send to Auto | Edit in Pro (in the grid Ctrl+Enter) |
+| Ctrl+E | Export | Export all, or the selected ones |
+| Ctrl+Z, Ctrl+Shift+Z | Undo, redo | the same, for the open photo |
+
+The wheel over a slider moves it (Shift: larger steps, Ctrl: finer), and a double-click resets it. Letters work on any keyboard layout.
+
+## Where things are
+
+| What | Where |
+|---|---|
+| A photo's edits, Auto settings, stars and picks | `NAME.xmp` beside the photo; what other apps keep in it stays |
+| Exports from Pro | `NAME-rawboy.jpg` or `.tif`, beside the photo or in a folder you choose |
+| Exports from Auto | `NAME-auto.jpg` or `.tif`, or your own file name template, beside each photo or in a folder |
+| Packed DNGs | a folder you choose, or Downloads |
+| Photos moved to the bin in Browse | the folder `_bin` inside theirs |
+| Your LUTs | the folder you chose in the LUT section; RawBoy only reads it |
+| Presets, settings, Auto's analysis cache (up to 1 GB) | `%LOCALAPPDATA%\app.rawboy.desktop` |
+
+Exports and packed files never replace an existing one. Photos that are only in the cloud (OneDrive and the like) are left out of folders,
+as opening them would download them; click one in the filmstrip, or pick it with Open, to get it.
+
+## What is missing
+
+- **HEIC** photos don't open: Windows' web view can't decode them.
+- **Browse** is the website's Browser for now. The full viewer, comparing photos side by side, slideshows, renaming and moving files come next.
+- **Pack** can't stop in the middle of a file, and doesn't show its progress on the taskbar button.
+- The computer may go to sleep during a long export or pack: set Windows' power options for it.
+- Signing out of Windows or shutting it down closes RawBoy without asking. Edits are saved as you work, but an export under way is lost.
+- Compared with the Mac: no video mode, no HEIC export, and only one window at a time.
+
+[Feature matrix](features.md) has the whole comparison. Something wrong? Open an
+[issue](https://github.com/lexusag/RawBoy/issues) with the version from the Help menu.
+
+## For developers
+
+Building and testing: [windows/README.md](../windows/README.md). Releasing: [windows-release.md](windows-release.md). The plan and how
+each step was built: [windows-port.md](windows-port.md).
