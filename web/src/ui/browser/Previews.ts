@@ -76,7 +76,8 @@ export async function jxlViewImageOf(file: File, maxSide: number): Promise<ViewI
   }
 }
 
-async function decodeJxlPreview(file: File, preview: JxlPreview, maxSide: number): Promise<ViewImage> {
+/** [preview] of [file] decoded, as stored: not turned. */
+export async function jxlBitmapOf(file: File, preview: JxlPreview): Promise<ImageBitmap> {
   const canvas = new OffscreenCanvas(preview.width, preview.height);
   const ctx = canvas.getContext('2d')!;
   const across = Math.ceil(preview.width / preview.pieceWidth);
@@ -86,8 +87,12 @@ async function decodeJxlPreview(file: File, preview: JxlPreview, maxSide: number
     const image = new ImageData(new Uint8ClampedArray(px.rgba.buffer as ArrayBuffer, px.rgba.byteOffset, px.rgba.length), px.width, px.height);
     ctx.putImageData(image, (k % across) * preview.pieceWidth, Math.floor(k / across) * preview.pieceHeight);
   }
+  return canvas.transferToImageBitmap();
+}
+
+async function decodeJxlPreview(file: File, preview: JxlPreview, maxSide: number): Promise<ViewImage> {
   const scale = Math.min(1, maxSide / Math.max(preview.width, preview.height));
-  const bitmap = canvas.transferToImageBitmap();
+  const bitmap = await jxlBitmapOf(file, preview);
   try {
     const jpeg = await jpegOf(bitmap, Math.max(1, Math.round(preview.width * scale)), Math.max(1, Math.round(preview.height * scale)));
     return {

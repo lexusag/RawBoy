@@ -78,7 +78,11 @@ export interface DesktopParts {
   /** Those picked there, to export in one go. */
   picked: (pro: ProStore) => PickedPhotos;
   auto: AutoDesktop;
-  help: (tab: TabId) => { title: string; sections: HelpSection[] };
+  /** RawBoy Viewer in place of the website's Browser. [isShown]: its tab is; [isActive]: and nothing is over it. */
+  browse: (state: { isShown: boolean; isActive: boolean }) => ReactNode;
+  help: (tab: Exclude<TabId, 'browser'>) => { title: string; sections: HelpSection[] };
+  /** Browse has a help of its own. */
+  openBrowseHelp: () => void;
 }
 
 const WEB_HELP: Partial<Record<TabId, { title: string; sections: HelpSection[] }>> = {
@@ -96,7 +100,7 @@ const storeOf = (tab: TabId) => stores[tab === 'pack' ? 'pro' : tab];
 
 export function App({ desktop }: { desktop?: DesktopParts }) {
   const [chosenTab, setTab] = useState<TabId>(() => {
-    if (desktop) return 'pro'; // as the Mac app: always the same mode, not the last one
+    if (desktop) return 'browser'; // as the Mac app: always the same mode, not the last one
     try {
       const saved = localStorage.getItem(TAB_KEY) as TabId;
       return saved in TAB_NAMES ? saved : 'pro';
@@ -137,16 +141,21 @@ export function App({ desktop }: { desktop?: DesktopParts }) {
     );
   }, []);
 
+  const openHelp = useCallback(() => {
+    if (desktop && tab === 'browser') desktop.openBrowseHelp();
+    else setShowHelp(true);
+  }, [desktop, tab]);
+
   // Ctrl+/ (⌘/ on Apple devices) opens the help, as in Google's apps; the open dialog handles closing it.
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (!isHelpShortcut(e)) return;
       e.preventDefault();
-      setShowHelp(true);
+      openHelp();
     };
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
-  }, []);
+  }, [openHelp]);
 
   // Messages disappear after a few seconds, like Android's snackbar.
   useEffect(() => {
@@ -196,7 +205,7 @@ export function App({ desktop }: { desktop?: DesktopParts }) {
   }, [tab]);
 
   const closeHelp = useCallback(() => setShowHelp(false), []);
-  const nav = useMemo(() => ({ tabs, tab, setTab, openHelp: () => setShowHelp(true) }), [tabs, tab]);
+  const nav = useMemo(() => ({ tabs, tab, setTab, openHelp }), [tabs, tab, openHelp]);
 
   // Browser → RawBoy: one photo; Browser → Auto: the chosen photos join Auto's batch.
   const browserEdit = (file: File, sidecar: EditsSidecar | null) => {
@@ -251,7 +260,9 @@ export function App({ desktop }: { desktop?: DesktopParts }) {
             <AutoApp store={auto} onEditInRawBoy={editInRawBoy} desktop={desktop?.auto} />
           </section>
           <section className={tab === 'browser' ? 'page' : 'page hidden'}>
-            <BrowserApp store={browser} savesAllEdits={desktop != null} active={tab === 'browser' && !showHelp && !showLicenses} autoImportMode={autoState.importMode} onEditInRawBoy={browserEdit} onSendToAuto={browserToAuto} />
+            {desktop
+              ? desktop.browse({ isShown: tab === 'browser', isActive: tab === 'browser' && !showHelp && !showLicenses })
+              : <BrowserApp store={browser} active={tab === 'browser' && !showHelp && !showLicenses} autoImportMode={autoState.importMode} onEditInRawBoy={browserEdit} onSendToAuto={browserToAuto} />}
           </section>
           {desktop && packOpened.current && <section className={tab === 'pack' ? 'page' : 'page hidden'}>{desktop.pack}</section>}
         </main>
@@ -261,7 +272,7 @@ export function App({ desktop }: { desktop?: DesktopParts }) {
         {showLicenses && <LicensesDialog onDismiss={() => setShowLicenses(false)} />}
         {showHelp && (
           <HelpDialog
-            {...(desktop?.help(tab) ?? WEB_HELP[tab]!)}
+            {...((tab !== 'browser' && desktop?.help(tab)) || WEB_HELP[tab]!)}
             onDismiss={closeHelp}
             about={
               <>

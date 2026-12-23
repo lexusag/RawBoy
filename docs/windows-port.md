@@ -553,7 +553,7 @@ Everything here is React/TypeScript in RawBoy `web/src/desktop/` plus small host
   as Auto has it, in place of edits Pro had saved, as on the Mac. Unlike there, Undo brings those back, and a message says so. Any other way a photo of the
   batch is opened in Pro, its saved edits win, and without them it starts from Auto's develop (`ProStore.startingEdits`, set to `AutoStore.developOf`).
   To Auto and copy/paste were the website's already. What the website calls the RawBoy tab is called Pro here (`useProName`, and `help.ts` for the help).
-  From Browse, Edit and Send to Auto work as on the website until W4.12.
+  From Browse: W4.12.
 
 #### W3.7 Docs and pre-release (S)
 - **Do**: `docs/windows.md` (what works, keys, where files go: `%APPDATA%\RawBoy Desktop\` for LUTs and presets,
@@ -588,6 +588,9 @@ All in RawBoyImageViewer `web/packages/viewer/src/` (MIT), as React components a
   extension is installed; RawBoy's WASM `decodeJxl` in Desktop), else the next smaller preview.
 - **Tests**: unit tests for the store (eviction, in-flight sharing, prefetch order) with a fake decoder.
 - **Done when**: tests pass; a CDP smoke prints decode times for 50 photos.
+- **As built**: `picture.rs` in `rawboy-host` decodes with WIC to sRGB RGBA in shared memory; `src/imaging/` has the stores and the rules. Raws never go to Windows' codecs whole
+  (the TIFF one takes many of them for their tiny first picture): they show their embedded JPEG, or what the host's `RawDeveloper` gives. There is no
+  `decodeExtra`; HEIC and AVIF go through WIC where the Store's extensions are installed.
 
 #### W4.2 Thumbnails with a disk cache (M)
 - **Read**: `ThumbnailStore.swift`, `Thumbnailer.swift` (`fits`), `CLAUDE.md` (EXIF thumbnails 160×120 letterboxed,
@@ -598,6 +601,8 @@ All in RawBoyImageViewer `web/packages/viewer/src/` (MIT), as React components a
   rule ported with tests.
 - **Done when**: second open of a 1,000-photo folder shows every visible thumbnail from disk (< 1 s for the first
   screen, printed).
+- **As built**: the disk cache is the host's (`thumbnails.rs`, JPEGs, 1 GB, the oldest out). Cameras' EXIF thumbnails aren't used at all, as a small decode is fast enough,
+  so there is no `Thumbnailer.fits`.
 
 #### W4.3 Settings, theme, app model (M)
 - **Do**: `AppModel` TS twin (host-owned, no singleton) with `ViewerOptions` (`viewerInHostWindow`,
@@ -605,6 +610,8 @@ All in RawBoyImageViewer `web/packages/viewer/src/` (MIT), as React components a
   `SettingsStore`; theme from the Kit's `DesignTokens` as CSS variables (photo area `#121212`, opaque graphite panels,
   one amber accent); RawBoy button styles; `pointer: coarse` sizing; Interface size.
 - **Done when**: a story page (dev only) shows panels, buttons and cells in the tokens; `check-design-tokens.sh` passes.
+- **As built**: state is in classes that extend `Observable`; the styles are a constructed style sheet, as the package is built by `tsc` alone and the apps' CSPs refuse inline
+  ones; interface size is CSS `zoom`.
 
 #### W4.4 Browser: sidebar, toolbar, grid, list, selection (L)
 - **Read**: `ViewerUI/Browser/*.swift`, `PLAN.md` §3A, RawBoy Browser's selection rules (`web/src/ui/browser`).
@@ -614,6 +621,7 @@ All in RawBoyImageViewer `web/packages/viewer/src/` (MIT), as React components a
   background then one reorder; drag out to Explorer (Tauri's drag plugin) and drop in.
 - **Done when**: a 5,000-photo folder scrolls at 60 fps on 👤 a real machine; every key in the Viewer's browser table
   works.
+- **As built**: as planned; the grid and the list make only the cells in view. Videos are left out until they are finished on the Mac.
 
 #### W4.5 Viewer canvas: zoom, pan, peek, bottom band (L)
 - **Read**: `ImageCanvasView.swift`, `ViewerKeys.swift`, `ViewerSession.swift`, `PLAN.md` §2, `CLAUDE.md` traps
@@ -625,6 +633,8 @@ All in RawBoyImageViewer `web/packages/viewer/src/` (MIT), as React components a
   after zooming; touch: swipe, pinch, double-tap, long-press; every input → `ViewerCommand`.
 - **Done when**: 👤 fit looks as sharp as the Mac's on the same photo (side-by-side screenshot at 100 % display
   scaling); the input table of `PLAN.md` §2 passes (mouse, precision touchpad, touch).
+- **As built**: WebGL 2 draws. Fit is a Lanczos-3 copy at exactly the pixels it takes, sharpened in linear light; the full photo goes up as 2048 px tiles, one a frame.
+  Touchpads and touch screens have not been tried on real hardware.
 
 #### W4.6 Screen-filling viewer window and edge panels (L)
 - **Read**: `ViewerWindowController.swift`, `ViewerRootView.swift`, `Panels/*.swift`, Kit `EdgeZones`.
@@ -634,6 +644,7 @@ All in RawBoyImageViewer `web/packages/viewer/src/` (MIT), as React components a
   time passed in, pins saved, Tab toggles all; filmstrip wheel → horizontal; display changes refit the window
   (`screenIndex` rule).
 - **Done when**: 👤 panels reveal/hide with dwell and grace as on the Mac; second monitor and unplugging behave.
+- **As built**: there is no second window: the viewer lies over the browser and the window itself fills the display. A key opens one panel at a time, pins keep several open.
 
 #### W4.7 Info panel: metadata and histogram (M)
 - **Do**: EXIF in TS (TIFF IFD walk shared with `EmbeddedPreview`, CR3 CMT boxes, RAF's embedded JPEG EXIF, HEIC via the
@@ -642,6 +653,8 @@ All in RawBoyImageViewer `web/packages/viewer/src/` (MIT), as React components a
 - **Tests**: metadata read from the repo's generated fixtures and, with `RAWBOY_SAMPLES`, real raws, compared with values
   the Mac app prints.
 - **Done when**: same fields and values as the Mac on the sample set.
+- **As built**: the headers are read in TypeScript (`PhotoHeaders`), never the whole file; makers' notes are only named. The clipping warning is a shader over the photo's own
+  pixels. The fields were not compared with the Mac's side by side.
 
 #### W4.8 Culling: ratings, flags, orientation, undo, `_bin`, Recycle Bin, watching (L)
 - **Read**: `Culling/CullingStore.swift`, `RatingControl.swift`, `CLAUDE.md` traps (sidecar read can predate a write,
@@ -653,12 +666,14 @@ All in RawBoyImageViewer `web/packages/viewer/src/` (MIT), as React components a
 - **Tests**: port every `CullingStore` test; a watch test with the Memory host.
 - **Done when**: a TS twin of `CULL=1 smoke.sh` (rate three, check sidecars, bin the reject, undo) passes on Windows CI;
   sidecars match `Fixtures/Xmp/expected.json`.
+- **As built**: as planned. Where a drive has no Recycle Bin (a network drive), the app says so and offers the folder's `_bin` instead.
 
 #### W4.9 Tools: crop, compare, slideshow (L)
 - **Do**: crop tool over the uncropped photo (Kit `CropMath`, written to `rawboy:Develop` as the Mac); Compare 2-4 panes
   with `SharedZoom` and the challenger rule; slideshow (order, interval, loop, crossfade, framing modes) keeping the
   display awake (host `preventSleep`).
 - **Done when**: a crop made here opens identically in RawBoy on the Mac and the web; compare/slideshow keys match Help.
+- **As built**: as planned.
 
 #### W4.10 File actions: export, copy/move to, rename, collage, clipboard, send to (L)
 - **Read**: `Culling/FileActions.swift`, `ExportJob.swift`, `Rename.swift`, `CollageSheet.swift`, `SendToApps.swift`,
@@ -670,6 +685,7 @@ All in RawBoyImageViewer `web/packages/viewer/src/` (MIT), as React components a
   Windows-reserved names; collage (Kit `CollageLayout`, renderer in canvas); copy files to the clipboard (CF_HDROP via
   host); Windows share sheet via host where available; Send to RawBoy (hand-off) and to other apps by "Open with".
 - **Done when**: each action's Mac tests ported where they are pure; 👤 each action once.
+- **As built**: JPEG only, in sRGB, with the EXIF copied tag by tag (no IPTC or XMP). No share sheet. Unlike on the Mac, a collage shows a photo's crop. Folders don't move to another drive.
 
 #### W4.11 Help, accessibility, standalone app (M)
 - **Do**: Help sheet from the TS `HelpContent` (keys with Ctrl/Alt names on Windows); ARIA roles, focus rings,
@@ -679,6 +695,7 @@ All in RawBoyImageViewer `web/packages/viewer/src/` (MIT), as React components a
   (`PhotoHandOff`); real preview (R) hidden in the standalone app unless a provider exists (no ImageIO here); CDP smoke
   script like `tools/smoke.sh`.
 - **Done when**: 👤 install the Viewer alone and cull a folder end to end; Narrator reads cells and buttons sensibly.
+- **As built**: `windows/app` with its installers, updater and smoke test in the Viewer's CI. Nothing is released for Windows yet; the update key has to be set in that repository first.
 
 #### W4.12 Browse mode in RawBoy Desktop (M) — RawBoy
 - **Read**: `docs/desktop.md` Browse mode, `ios/Desktop/DesktopHandOff.swift`, `EngineRealPreview.swift`.
@@ -688,6 +705,10 @@ All in RawBoyImageViewer `web/packages/viewer/src/` (MIT), as React components a
   (as-shot develop, one at a time, sidecar orientation applied once); JPEG XL previews through the WASM `decodeJxl`;
   start in Browse; Explorer opens go to Browse.
 - **Done when**: every Browse row in `docs/features.md` is ✓ or explained in the Windows column.
+- **As built**: `web/src/desktop/browse.tsx` makes the Viewer's `AppModel` and shows it as the Browse page; the website keeps its own Browser. The app starts in Browse with the
+  last folder; what Explorer or a second start hands over opens there, drops go to the mode on screen. `RawPictures.ts` is the Viewer's `RawDeveloper`: JPEG XL
+  previews, thumbnails and Real preview from the engine the rest of the app uses (native, or WebAssembly), one photo at a time. As is from Browse, or through a
+  `rawboy-desktop:` link, brings only what the sidecars hold, as on the Mac. Send to Packer is left for W5.1, video for Phase 7.
 
 ---
 

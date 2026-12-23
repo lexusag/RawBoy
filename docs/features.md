@@ -201,21 +201,21 @@ Web "Browser" tab = culling; Desktop's counterpart is Browse mode, which hosts R
 | Grid from the cameras' embedded previews, RAW + JPEG as one | ≤1.1.1 | ✓ | ✓ 1.18.0 | ✓ unreleased | |
 | Ratings (1–5, 0), Pick, Reject, Unflag, selection rating, Undo | ≤1.1.1; 1.1.7 | ✓ | ✓ 1.18.0 | ✓ unreleased | XMP sidecars, `rawboy:Pick` |
 | Filters (Picks / Unflagged / Rejects, stars), sort date / name | ≤1.1.1; 1.2.0 | ✓ | ✓ 1.18.0 | ✓ unreleased | |
-| `_bin` (Bin, restore), Trash | ≤1.1.1 | ✓ `_bin` | ✓ 1.18.0 `_bin` and Trash | ✓ unreleased, `_bin` | |
+| `_bin` (Bin, restore), Trash | ≤1.1.1 | ✓ `_bin` | ✓ 1.18.0 `_bin` and Trash | ✓ unreleased, `_bin` and Recycle Bin | |
 | Auto-advance after rating | ≤1.1.1 | ✓ | ✓ 1.18.0 | ✓ unreleased | |
-| 1:1 zoom, compare, slideshow, crop, rename, copy / move, export | — | ◐ 1:1 only | ✓ 1.18.0 | ◐ unreleased, 1:1 only | Desktop is richer here (Viewer features) |
-| Whole path of the folder at the top; show a photo or the folder in Finder / Explorer | — | n/a (a browser never learns paths) | ✓ 1.18.0 Show in Finder | ✓ unreleased | Windows: click the path; right-click a photo or Ctrl+R |
+| 1:1 zoom, compare, slideshow, crop, rename, copy / move, export | — | ◐ 1:1 only | ✓ 1.18.0 | ✓ unreleased | Viewer features. Windows exports JPEG only |
+| Whole path of the folder at the top; show a photo or the folder in Finder / Explorer | — | n/a (a browser never learns paths) | ✓ 1.18.0 Show in Finder | ✓ unreleased | Right-click a photo or folder; Windows also Ctrl+R |
 | Real preview (`R`, develop with RawBoy) | 1.9.0 | ✓ opt-in | ✓ 1.18.0 (the engine's develop) | ✓ unreleased | |
-| JPEG XL DNG previews (the 6000 px one) | ≤1.1.1 | ✓ | ◐ | ✓ unreleased | Viewer asks ImageIO to decode those DNGs (not ported), Adobe's lossy DNGs fall back |
-| **Browse: double-click in the viewer goes back to the grid; right-click Send to Pro / Auto** | Viewer 0.2.6 | n/a | ✓ unreleased | — | Mouse-only use. In the viewer double-click leaves the photo (zoom stays on the wheel, press-and-hold and pinch). Right-click, in the viewer (new menu), the grid and the list: **Send to RawBoy Pro** and **Send to RawBoy Auto** (Looks / Film / As is), any file type (raw, JPEG, HEIC, PNG, TIFF); with several photos selected Pro opens the first |
-| **Send to Auto: picks, ≥ N stars, = N stars, "what the grid shows"** | ≤1.1.1 | ✓ | ◐ 1.18.0 | ✓ unreleased | **Gap.** Only the selection (and the right-click menu); Develop as Looks / Film / As is ✓ (web 1.4.4; Desktop 1.17.8). Desktop's As is carries only the sidecar (crop, turn, RawBoy edits; no measured denoise or presets; unreleased), the web's As is reads `rawboy:Auto` only |
+| JPEG XL DNG previews (the 6000 px one) | ≤1.1.1 | ✓ | ◐ | ✓ unreleased | On the Mac the Viewer asks ImageIO to decode those DNGs, Adobe's lossy DNGs fall back; Windows decodes them with RawBoy's engine |
+| **Browse: double-click in the viewer goes back to the grid; right-click Send to Pro / Auto** | Viewer 0.2.6 | n/a | ✓ unreleased | ✓ unreleased | Mouse-only use. In the viewer double-click leaves the photo (zoom stays on the wheel, press-and-hold and pinch). Right-click, in the viewer (new menu), the grid and the list: **Send to RawBoy Pro** and **Send to RawBoy Auto** (Looks / Film / As is), any file type (raw, JPEG, HEIC, PNG, TIFF); with several photos selected Pro opens the first |
+| **Send to Auto: picks, ≥ N stars, = N stars, "what the grid shows"** | ≤1.1.1 | ✓ | ◐ 1.18.0 | ◐ unreleased | **Gap.** Only the selection (and the right-click menu); Develop as Looks / Film / As is ✓ (web 1.4.4; Desktop 1.17.8). Desktop's As is carries only the sidecar (crop, turn, RawBoy edits; no measured denoise or presets; unreleased), the web's As is reads `rawboy:Auto` only |
 | Edit in RawBoy (`E`) | ≤1.1.1 | ✓ | ✓ 1.18.0 in-process | ✓ unreleased | |
 | Edits in sidecars (`rawboy:Develop`, `rawboy:Auto`) | ≤1.1.1 | ◐ opt-in | ✓ always | ✓ always, unreleased | |
 | **Reopen a folder: photos with Auto settings go back into Auto** | ≤1.1.1 | ✓ | — | — (settings come back when the photos are added to Auto) | **Gap.** Browse reads sidecars for ratings only; Auto restores a photo's settings only when that photo is added to Auto again |
 | Reopen last folder | 1.1.2 | ✓ | ✓ unreleased (#400, at launch; before, only through Viewer settings) | ✓ unreleased | |
 | darktable duplicates (`NAME_01.CR2.xmp`) | ≤1.1.1 | ✓ | ? | ✓ unreleased | The Viewer's sidecar code names `NAME.xmp` and `NAME.EXT.xmp`; no `_01` handling found |
 | Safari / Firefox: pick files, download sidecars as ZIP | ≤1.1.1 | ✓ | n/a | n/a | |
-| Full-screen viewer, edge panels, Compare 2–4 | — | — | ✓ 1.18.0 | — | Viewer only |
+| Full-screen viewer, edge panels, Compare 2–4 | — | — | ✓ 1.18.0 | ✓ unreleased | Viewer only |
 | Interface size (Settings › Interface size: 85, 100, 115, 130, 150 %) for the whole app | — | n/a (the browser's own zoom) | ✓ unreleased | ✓ unreleased | The Viewer's setting; Browse had it from 1.18.0, now Pro's bar, panel and filmstrip, Auto's grid, sidebar, bar and panel, and the Packer follow it too, live. The photo itself is never scaled |
 
 ## RawBoy Packer (raws and DNGs to smaller DNGs)
@@ -320,7 +320,7 @@ each table above).
 | Files by path (Recycle Bin, watching, places), one window that comes back where it was, single instance, Open with and drops, command line, menu bar, quit question, taskbar progress, notifications | Phase 2 | ◐ unreleased | W2.1–W2.5: the crates `rawboy-host` and `rawboy-shell` from RawBoy Viewer, `web/src/desktop` |
 | Installer (x64, ARM64) for the current user, Open with, `rawboy-desktop://` links, updates from the Help menu | Phase 2 | ◐ unreleased | W2.6: `docs/windows-release.md`; not code-signed yet |
 | Desktop Pro, Auto, modes, sidecars, batch export | Phase 3 | ◐ unreleased | W3.1: Pro, Auto, Browse and Pack in one window (Ctrl+1 to 4), the last folder again in Browse, Help with the app's own keys, Settings with Interface size 85–150 %; W3.2: Pro saves every photo's edits in its sidecar, filmstrip and ← / →; Browse shows the folder's whole path and photos in Explorer; W3.3: in wide windows Pro has the Mac's one-row bar and its panel of sections (dot, switch and reset each), photo only (F or Tab), and the Mac's V, E, Enter and `=` / `-` / `0` keys; W3.4: export beside the photo or into a folder, batch export from the filmstrip; W3.5: Auto's grid with the batch sidebar, its photo view with the bar and sections, settings always kept in `rawboy:Auto`, whole folders, Reset all photos and Clear batch; W3.6: Edit in Pro (E, Ctrl+Enter) and To Auto (E, Ctrl+Shift+A), copied edits shared between the two |
-| Browse mode and standalone RawBoy Viewer for Windows | Phase 4 | — | Planned |
+| Browse mode and standalone RawBoy Viewer for Windows | Phase 4 | ◐ unreleased | W4.1–W4.11: RawBoy Viewer for Windows (grid, viewer, culling, crop, Compare, slideshow, file actions), in its own repository; W4.12: the same screens are Browse mode here, where the app now starts, with Edit in Pro, Send to Auto and Real preview from RawBoy's engine. No videos yet |
 | Pack mode extras | Phase 5 | — | Planned |
 
 ## Keeping this file honest

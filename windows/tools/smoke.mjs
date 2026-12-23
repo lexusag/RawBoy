@@ -2,7 +2,7 @@
 //
 //   node windows/tools/smoke.mjs windows/src-tauri/target/debug/rawboy-desktop.exe
 //
-// Opens a photo from the command line, compares the native engine with WebAssembly on the photos in SMOKE_PHOTOS (a folder), and
+// Opens a photo from the command line in Browse and from there in Pro, compares the native engine with WebAssembly on the photos in SMOKE_PHOTOS (a folder), and
 // the neural networks in the app with those in the page,
 // hands a folder to the running app by starting it again, closes the window. The engine's DLLs have to be beside the app. Prints
 // how long each step took; ends with 1 when one fails. Changes only a temporary folder (and the app's own window state).
@@ -80,12 +80,23 @@ async function connect(address) {
   };
 }
 
+/** Whether Browse shows the photo [name] over its folder, with nothing left to load. */
+const viewing = (name) => page.evaluate(`(() => {
+  const viewer = document.querySelector('.page:not(.hidden) .rbv-viewer');
+  const problem = viewer?.querySelector('[role=alert]')?.textContent;
+  if (problem) throw new Error(problem);
+  return viewer?.querySelector('canvas').ariaLabel.startsWith(${JSON.stringify(name)}) && !viewer.querySelector('.rbv-spinner');
+})()`);
+
+/** Presses a key without Ctrl on the page. */
+const tap = (key, code = key) => page.evaluate(`document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '${key}', code: '${code}', bubbles: true, cancelable: true }))`);
+
 /** Opens [path] in Pro by starting the app again, and gives its picture once that stays the same. */
 async function drawn(path, how) {
   const name = basename(path);
   await until(`${name} is open, by ${how}`, async () => {
     if (await page.evaluate(`document.querySelector('.pro-toolbar .name')?.textContent !== ${JSON.stringify(name)}`)) {
-      const again = start(path);
+      const again = start('--open', path);
       await until('  the app takes it', () => again.exitCode === 0);
       await sleep(1000);
     }
@@ -119,7 +130,9 @@ try {
     return found && connect(found.webSocketDebuggerUrl);
   });
   await until('it is cross-origin isolated', () => page.evaluate('crossOriginIsolated'));
-  await until('the photo from the command line is open', () =>
+  await until('the photo from the command line is open in Browse', () => viewing('Київ 1.png'));
+  await tap('e', 'KeyE');
+  await until('  and E opens it in Pro', () =>
     page.evaluate(`document.querySelector('.pro-toolbar .name')?.textContent === 'Київ 1.png' && !document.querySelector('.pro-toolbar [data-command=export]').disabled`));
 
   const folder = process.env.SMOKE_PHOTOS;
@@ -198,22 +211,21 @@ try {
   await drawn(join(photos, 'b.png'), 'the page');
   await press(']', 'BracketRight'); // turns the photo
   await until('the turn is saved beside the photo', () => existsSync(join(photos, 'b.xmp')) && readFileSync(join(photos, 'b.xmp'), 'utf8').includes('rotation'));
-  const arrow = (key) => page.evaluate(`document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '${key}', bubbles: true, cancelable: true }))`);
   const openName = () => page.evaluate(`document.querySelector('.pro-toolbar [data-command=export]').disabled ? null : document.querySelector('.pro-toolbar .name').textContent`);
   await until('the filmstrip shows the folder', () => page.evaluate(`document.querySelectorAll('.filmstrip button').length === ${raw ? 3 : 2} && document.querySelector('.filmstrip [aria-current]')?.title === 'b.png'`));
   await until('  with pictures', () => page.evaluate(`document.querySelectorAll('.filmstrip img').length === ${raw ? 3 : 2}`));
-  await arrow('ArrowRight');
+  await tap('ArrowRight');
   await until('the right arrow opens the next photo', async () => ![null, 'b.png'].includes(await openName()));
-  await arrow('ArrowLeft');
+  await tap('ArrowLeft');
   await until('the left arrow goes back, to the saved turn', async () => (await openName()) === 'b.png'
     && page.evaluate(`document.querySelector('.toast')?.textContent.includes('b.xmp') ?? false`));
   const parts = (shown) => page.evaluate(`['.pro-toolbar', '.sidebar', '.filmstrip'].every((s) => (document.querySelector('.page:not(.hidden) ' + s).offsetHeight > 0) === ${shown})`);
   await until('the panel has its sections, or tabs in a narrow window', () => page.evaluate(`matchMedia('(min-width: 1100px) and (orientation: landscape)').matches
     ? document.querySelectorAll('.inspector-title').length === 9 && document.querySelector('.desktop-bar').scrollWidth <= document.querySelector('.desktop-bar').clientWidth
     : document.querySelector('.controls .tabs') !== null`));
-  await page.evaluate(`document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', code: 'KeyF', bubbles: true, cancelable: true }))`);
+  await tap('f', 'KeyF');
   await until('F shows the photo only', () => parts(false));
-  await arrow('Escape');
+  await tap('Escape');
   await until('  and Esc brings the rest back', () => parts(true));
   await press('a', 'KeyA');
   await until('Ctrl+A picks the photos for an export', () => page.evaluate(`document.querySelector('.pro-toolbar [data-command=export]').textContent === 'Export ${raw ? 3 : 2}'`));
@@ -225,7 +237,23 @@ try {
     .then((over) => over && ['Київ 1.png', 'b.png', ...(raw ? [basename(raw)] : [])].every((name) => existsSync(join(photos, name.replace(/\.[^.]+$/, '-rawboy.jpg'))))), 2 * PATIENCE_MS);
   const third = start(photos);
   await until('a folder opens in Browse, with its path at the top', () => third.exitCode === 0
-    && page.evaluate(`document.querySelector('.page:not(.hidden) .folder-path')?.textContent === ${JSON.stringify(photos)}`));
+    && page.evaluate(`[...document.querySelectorAll('.page:not(.hidden) .rbv-toolbar [title]')].some((e) => e.textContent === ${JSON.stringify(photos)})`));
+  await until('  with pictures', () => page.evaluate(`(() => {
+    const tiles = [...document.querySelectorAll('.page:not(.hidden) [role=option]')];
+    return tiles.length > 2 && tiles.every((tile) => tile.querySelector('img')?.naturalWidth > 0);
+  })()`));
+  const shown = raw ? basename(raw) : 'b.png';
+  const sidecar = join(photos, shown.replace(/\.[^.]+$/, '.xmp'));
+  const fourth = start(join(photos, shown));
+  await until(`${shown} opens over it`, async () => fourth.exitCode === 0 && viewing(shown));
+  if (raw) {
+    await tap('r', 'KeyR');
+    await until('  developed by RawBoy', () => viewing(shown));
+  }
+  await tap('4', 'Digit4');
+  await until('  and its rating is saved beside it', () => existsSync(sidecar) && /Rating(="|>)4/.test(readFileSync(sidecar, 'utf8')));
+  await tap('Escape');
+  await until('  and Esc closes it', () => page.evaluate(`document.querySelector('.rbv-viewer') === null`));
   await press('1', 'Digit1');
   await until('  and Pro is back with its photo', async () => (await page.evaluate(`document.body.dataset.tab === 'pro'`)) && (await openName()) === 'b.png');
   await choose('130%');

@@ -6,8 +6,10 @@ import type { TabId } from '../ui/common/tabs';
 /** What the app does with paths it is given: "Open with", a drop, a second start, the command line. */
 export type OpenAction =
   | { kind: 'pro'; path: string }
-  | { kind: 'auto'; paths: string[]; mode?: ImportMode; onlineOnly?: number }
-  | { kind: 'browser'; folder: string }
+  /** [sidecarOnly]: nothing but what is saved beside the photos, as Browse's As is means it. */
+  | { kind: 'auto'; paths: string[]; mode?: ImportMode; sidecarOnly?: boolean; onlineOnly?: number }
+  /** A folder, or a photo to show with its folder behind it. */
+  | { kind: 'browser'; path: string }
   | { kind: 'pack'; paths: string[] }
   | { kind: 'luts'; paths: string[] };
 
@@ -15,9 +17,9 @@ const LUTS = '.cube';
 const MODES: ImportMode[] = ['looks', 'film', 'plain'];
 
 /**
- * [paths] go by the tab on screen, as drops on the website do: with Auto open, photos and folders of photos join its
- * batch, with Pack open its list; else a folder opens in Browser and the first photo in RawBoy. `.cube` files go to Your LUTs. (A HaldCLUT is a PNG
- * like any other, so it is added in the LUTs tab.)
+ * [paths] go to [tab]: photos and folders of photos join Auto's batch or Pack's list, the first photo opens in Pro and a folder
+ * in Browse, which takes either. Drops go to the tab on screen, whatever Explorer opens to Browse. `.cube` files go to Your LUTs.
+ * (A HaldCLUT is a PNG like any other, so it is added in the LUTs tab.)
  *
  * [options] are the Mac's: `--open photo`, `--browse folder-or-photo`, `--auto photos and folders`, `--import-as
  * looks|film|plain` with it.
@@ -34,19 +36,16 @@ export async function openActions(files: FileHost, tab: TabId, paths: string[], 
     if (rest.length) actions.push({ kind: 'pack', paths: rest });
   } else if (rest.length) {
     const folder = await first(rest, (p) => isFolder(files, p));
-    if (folder) actions.push({ kind: 'browser', folder });
+    if (folder != null || tab === 'browser') actions.push({ kind: 'browser', path: folder ?? rest[0] });
     else actions.push({ kind: 'pro', path: rest[0] });
   }
 
   for (const link of options.link ?? []) {
     const photos = handOff(link);
-    if (photos) actions.push({ kind: 'auto', ...(await photosIn(files, photos.paths)), mode: photos.mode });
+    if (photos) actions.push({ kind: 'auto', ...(await photosIn(files, photos.paths)), mode: photos.mode, sidecarOnly: photos.mode === 'plain' });
   }
   if (options.open?.length) actions.push({ kind: 'pro', path: options.open[0] });
-  if (options.browse?.length) {
-    const [path] = options.browse;
-    actions.push({ kind: 'browser', folder: (await isFolder(files, path)) ? path : files.paths.parent(path) ?? path });
-  }
+  if (options.browse?.length) actions.push({ kind: 'browser', path: options.browse[0] });
   if (options.auto) {
     const mode = MODES.find((m) => m === options['import-as']?.[0]);
     actions.push({ kind: 'auto', ...(await photosIn(files, options.auto)), mode });

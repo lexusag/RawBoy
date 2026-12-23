@@ -504,6 +504,9 @@ Gradle modules: `:engine` (Android library, namespace `app.rawboy.engine`; Kotli
   Auto has the same (`AutoApp`'s `desktop`: `.batch-page`, `InspectorSection.tsx`), and its sidecars from `AutoStore.findSidecars`. A photo of the batch opens in Pro as Auto has it (`ProStore.startingEdits`) unless Pro saved edits; Edit in Pro replaces those, and Undo brings them back. Photos are `PathFile`s, read only when asked:
   to `createImageBitmap`, object URLs and `postMessage` they are empty, so give those `inMemory(file)`. Rust: `rawboy-host` and
   `rawboy-shell` of the Viewer repository, pinned in `src-tauri/Cargo.toml` to the same release as `web/viewer-source.sh`.
+  Browse there is RawBoy Viewer's TypeScript UI, not `ui/browser` (which is the website's alone): `browse.tsx` makes its `AppModel` (settings under `desktop.browse.`, hand-offs to Pro and
+  Auto in-process) and `BrowsePage`; the app starts in it, and Explorer's files open there. Leaving the page closes a screen-filling viewer and writes what is pending. `RawPictures.ts`
+  decodes and develops raws for it (one at a time, orientation applied once). What Browse does or shows is changed in the Viewer's repository, then released and pinned here.
   Native engine: `src/photos.rs` (an inline plugin, `photos:default`; commands in `build.rs` too) keeps decoded photos and hands previews and
   tiles over in shared memory; `web/src/desktop/NativeDecoder.ts` answers the worker protocol with it (negative handles). WASM, started when first
   needed, does HEIC and PNG, and everything without the DLLs beside the exe or with

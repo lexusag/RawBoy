@@ -8,7 +8,7 @@ import type { DesktopPlatform } from '../platform/DesktopPlatform';
 import { PathFile } from '../platform/PathFile';
 import type { ProStore } from '../ui/pro/ProStore';
 import type { TabNames } from '../ui/common/AppNav';
-import { openPhotos } from '../ui/browser/BrowserApp';
+import type { TabId } from '../ui/common/tabs';
 import { jxlViewImageOf, thumbnailOf, viewImageOf } from '../ui/browser/Previews';
 import { PHOTO_ACCEPT, pickFiles } from '../ui/common/files';
 import { shortcutKey } from '../ui/common/shortcutKey';
@@ -16,8 +16,9 @@ import { isPressedSlider } from '../ui/common/sliderFocus';
 import { versionLabel } from '../ui/common/version';
 import { changesBetween, commandFor, commandOf, keyEventOf, menuBar, menus, statesOf, type CommandActions, type DesktopControls, type Menu } from './commands';
 import { Filmstrip } from './Filmstrip';
+import { BrowsePage, browseModel, toggleImmersive } from './browse';
 import { FilmstripBar } from './FilmstripBar';
-import { helpOf } from './help';
+import { browseHelp, helpOf } from './help';
 import { openActions, photosIn, type OpenAction } from './openRequest';
 import { rawsIn } from './packFiles';
 import { PackTab } from './PackTab';
@@ -51,7 +52,7 @@ const TABS: TabNames = { pro: 'Pro', auto: 'Auto', browser: 'Browse', pack: 'Pac
 export function desktopParts(shell: ShellHost, platform: DesktopPlatform, packer: PackerStore): DesktopParts {
   let controls: DesktopControls; // the page's, as last drawn
   const settings = { open: () => {} };
-  const updates = new Updates(check, () => whatWouldBeLost(controls));
+  const updates = new Updates(check, async () => (await browse.saveBeforeQuit()) ?? whatWouldBeLost(controls));
   let strip: Filmstrip | undefined;
   const stripOf = (pro: ProStore) => (strip ??= new Filmstrip(pro, platform.files, stripThumbnail));
   let batch: ProBatchExport | undefined;
@@ -61,23 +62,39 @@ export function desktopParts(shell: ShellHost, platform: DesktopPlatform, packer
     if (folder) await perform({ kind: 'auto', ...(await photosIn(platform.files, [folder.path])) }, platform, controls);
   };
   const all = menus(actionsOf(shell, updates, settings, () => controls, () => void addFolder()), versionLabel());
+  const browse = browseModel({
+    shell, platform, version: versionLabel(), help: browseHelp(all),
+    handOff: {
+      isAvailable: true,
+      async openInEditor(path) {
+        if (controls.stores.pro.busy) throw new Error('it is busy; try again when it has finished');
+        await perform({ kind: 'pro', path }, platform, controls);
+      },
+      async sendToAuto(paths, as) {
+        if (controls.stores.auto.state.export != null) throw new Error('it is exporting; try again when it has finished');
+        await perform({ kind: 'auto', ...(await photosIn(platform.files, [...paths])), mode: as, sidecarOnly: as === 'plain' }, platform, controls);
+      },
+    },
+  });
   return {
     tabs: TABS,
     shell(page) {
-      controls = { ...page, packer, batch: batchOf(page.stores.pro) };
+      controls = { ...page, packer, batch: batchOf(page.stores.pro), browse };
       return <DesktopShell shell={shell} platform={platform} updates={updates} settings={settings} strip={stripOf(page.stores.pro)} all={all} app={controls} />;
     },
     pack: <PackTab store={packer} shell={shell} platform={platform} />,
     filmstrip: (pro) => <FilmstripBar strip={stripOf(pro)} batch={batchOf(pro)} />,
     picked: batchOf,
     auto: { addFolder: () => void addFolder() },
+    browse: (state) => <BrowsePage browse={browse} {...state} />,
+    openBrowseHelp: () => browse.showHelp(),
     help: (tab) => helpOf(tab, all),
   };
 }
 
 /**
  * What the Windows app adds to the page: the menu bar with its keys, files opened from outside, the question before
- * quitting, progress on the taskbar button, the last folder in Browse, edits saved beside every photo, settings, updates.
+ * quitting, progress on the taskbar button, edits saved beside every photo, settings, updates.
  */
 function DesktopShell({ shell, platform, updates, settings, strip, all, app }: {
   shell: ShellHost;
@@ -95,15 +112,6 @@ function DesktopShell({ shell, platform, updates, settings, strip, all, app }: {
   useEffect(() => void (settings.open = () => setShowSettings(true)), [settings]);
   const closeSettings = useCallback(() => setShowSettings(false), []);
   useEffect(() => void updates.look(), [updates]);
-
-  // The folder of last time, once Browse is opened; not when it is opened for another folder.
-  const folderChosen = useRef(false);
-  useEffect(() => {
-    if (app.tab !== 'browser' || folderChosen.current) return;
-    folderChosen.current = true;
-    const { browser } = latest.current.stores;
-    if (!browser.state.folder && browser.state.lastFolder) void browser.reopenLastFolder();
-  }, [app.tab]);
 
   const refreshMenu = useRef(() => {});
   useEffect(() => {
@@ -123,8 +131,12 @@ function DesktopShell({ shell, platform, updates, settings, strip, all, app }: {
     };
     void shell.setMenu(menuBar(all, latest.current), choose).then(refresh);
     refreshMenu.current = refresh;
-    const { stores: { pro, auto, browser }, packer, batch } = latest.current;
-    const stops = [batch.subscribe(refresh), pro.subscribe(refresh), auto.subscribe(refresh), browser.subscribe(refresh), packer.subscribe(refresh)];
+    const { stores: { pro, auto }, packer, batch, browse } = latest.current;
+    const stops = [
+      ...[batch, pro, auto, packer].map((store) => store.subscribe(refresh)),
+      ...[browse, browse.browser, browse.culling, browse.viewer, browse.compare].map((model) => model.subscribe(refresh)),
+      browse.hosts.settings.onChange(refresh),
+    ];
     return () => stops.forEach((stop) => stop());
   }, [all, shell]);
   // The tab is not in a store.
@@ -133,7 +145,9 @@ function DesktopShell({ shell, platform, updates, settings, strip, all, app }: {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const pressed = `${e.ctrlKey ? 'Ctrl+' : ''}${e.shiftKey ? 'Shift+' : ''}${e.code.replace(/^Key/, '')}`;
-      if (BROWSER_KEYS.test(pressed) && !e.altKey && !import.meta.env.DEV) e.preventDefault();
+      // In Browse, Ctrl+F searches the folder.
+      const isPages = pressed === 'Ctrl+F' && latest.current.tab === 'browser';
+      if (BROWSER_KEYS.test(pressed) && !e.altKey && !isPages && !import.meta.env.DEV) e.preventDefault();
       const command = commandFor(all, e);
       if (!command) return;
       e.preventDefault();
@@ -179,22 +193,28 @@ function DesktopShell({ shell, platform, updates, settings, strip, all, app }: {
     return () => window.removeEventListener('keydown', onKey);
   }, [strip]);
 
-  // One at a time, each in the tab the one before it left open.
-  useEffect(() => {
-    let queue: Promise<unknown> = Promise.resolve();
-    return shell.onOpenPaths((paths, options) => {
-      queue = queue.then(async () => {
-        try {
-          for (const action of await openActions(platform.files, latest.current.tab, paths, options)) {
-            if (action.kind === 'browser') folderChosen.current = true;
-            await perform(action, platform, latest.current);
-          }
-        } catch (e) {
-          latest.current.showMessage(`Couldn't open it: ${e instanceof Error ? e.message : String(e)}`);
-        }
-      });
+  // One at a time.
+  const opening = useRef<Promise<unknown>>(Promise.resolve());
+  const open = useCallback((tab: TabId, paths: string[], options: Record<string, string[]> = {}) => {
+    opening.current = opening.current.then(async () => {
+      try {
+        for (const action of await openActions(platform.files, tab, paths, options)) await perform(action, platform, latest.current);
+      } catch (e) {
+        latest.current.showMessage(`Couldn't open it: ${e instanceof Error ? e.message : String(e)}`);
+      }
     });
-  }, [shell, platform]);
+  }, [platform]);
+  // As on the Mac: whatever Explorer or a second start hands over opens in Browse. The last folder, unless there was something.
+  useEffect(() => {
+    const stop = shell.onOpenPaths((paths, options) => open('browser', paths, options));
+    void opening.current.then(() => latest.current.browse.openLastFolderIfWanted());
+    return stop;
+  }, [shell, open]);
+  // Drops are for the mode on screen; Browse takes its own.
+  useEffect(() => {
+    if (app.tab === 'browser') return;
+    return shell.onFileDrag((drag) => drag.kind === 'drop' && open(app.tab, [...drag.paths]));
+  }, [shell, open, app.tab]);
 
   useEffect(() => shell.confirmQuit(() => whatWouldBeLost(latest.current)), [shell]);
 
@@ -233,7 +253,7 @@ function DesktopShell({ shell, platform, updates, settings, strip, all, app }: {
   return (
     <>
       <UpdateOffer updates={updates} />
-      {showSettings && <SettingsDialog onDismiss={closeSettings} />}
+      {showSettings && <SettingsDialog browse={app.browse} onDismiss={closeSettings} />}
     </>
   );
 }
@@ -253,7 +273,7 @@ async function whatWouldBeLost({ stores: { pro, auto, browser }, packer, batch }
 }
 
 async function perform(action: OpenAction, platform: DesktopPlatform, app: DesktopControls) {
-  const { pro, auto, browser } = app.stores;
+  const { pro, auto } = app.stores;
   switch (action.kind) {
     case 'luts':
       LutRepository.addFiles(await Promise.all(action.paths.map((p) => platform.file(p))));
@@ -266,14 +286,14 @@ async function perform(action: OpenAction, platform: DesktopPlatform, app: Deskt
       break;
     case 'auto':
       app.setTab('auto');
-      if (action.paths.length) auto.add(await Promise.all(action.paths.map((p) => platform.file(p))), [], action.mode);
+      if (action.paths.length) auto.add(await Promise.all(action.paths.map((p) => platform.file(p))), [], action.mode, action.sidecarOnly);
       if (action.onlineOnly) {
         app.showMessage(`${action.onlineOnly === 1 ? '1 photo is' : `${action.onlineOnly} photos are`} only in the cloud and left out`);
       } else if (!action.paths.length) app.showMessage('No photos there');
       break;
     case 'browser':
       app.setTab('browser');
-      await browser.openFolder(platform.folder(action.folder));
+      await app.browse.open(action.path);
       break;
     case 'pack': {
       app.setTab('pack');
@@ -291,12 +311,19 @@ function actionsOf(shell: ShellHost, updates: Updates, settings: { open: () => v
   const openFolder = () => {
     if (app().tab === 'auto') return app().stores.auto.state.export == null ? addFolder() : undefined;
     app().setTab('browser');
-    void openPhotos(app().stores.browser);
+    void app().browse.chooseFolder();
   };
+  /** What Browse's menu lines are for. */
+  const targets = () => app().browse.actions.targets;
   return {
     press,
     openFolder,
-    showInExplorer: () => void app().stores.browser.reveal(app().stores.browser.state.current),
+    showInExplorer() {
+      const { photos, folders } = targets();
+      const { files } = app().browse.hosts;
+      const path = photos[0]?.path ?? folders[0] ?? app().browse.browser.folder;
+      if (path != null) void files.reveal(path).catch((e: Error) => app().showMessage(`Couldn't show it in Explorer: ${e.message}`));
+    },
     async open() {
       const { tab, stores: { pro, auto } } = app();
       if (tab === 'browser') return openFolder();
@@ -308,14 +335,25 @@ function actionsOf(shell: ShellHost, updates: Updates, settings: { open: () => v
     },
     packRaws: () => app().setTab('pack'),
     settings: () => settings.open(),
-    export: () => press('export'),
-    sendToAuto: () => app().sendToAuto(),
+    export: () => (app().tab === 'browser' ? app().browse.actions.export() : press('export')),
+    sendToAuto() {
+      const { tab, browse, stores: { auto } } = app();
+      if (tab === 'browser') void browse.actions.sendToAuto(auto.state.importMode);
+      else app().sendToAuto();
+    },
     goTo: (tab) => app().setTab(tab),
     reset: () => app().stores.pro.reset(),
     autoDev: () => void app().stores.pro.applyAuto(),
-    rotate: (turns) => app().stores.pro.rotate(turns),
+    rotate(turns) {
+      if (app().tab === 'browser') void app().browse.culling.rotate(targets().photos.map((p) => p.id), turns > 0);
+      else app().stores.pro.rotate(turns);
+    },
     flip: (vertical) => void app().stores.pro.flip(vertical),
+    immersive: () => toggleImmersive(app().browse),
+    openTheOtherWay: () => app().browse.openTheOtherWay(),
     async fullScreen() {
+      const { tab, browse } = app();
+      if (tab === 'browser' && browse.canFillScreen && (browse.viewer.isOpen || browse.compare.isOpen)) return browse.setFillsScreen(!browse.fillsScreen);
       if (await shell.windows.isFullScreen()) await shell.windows.leaveFullScreen();
       else await shell.windows.enterFullScreen();
     },

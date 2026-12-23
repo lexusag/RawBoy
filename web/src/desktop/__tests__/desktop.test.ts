@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { inMemory, PathFile } from '../../platform/PathFile';
 import { changesBetween, commandFor, keyEventOf, menuBar, menus, statesOf, type CommandActions, type DesktopControls } from '../commands';
-import { helpOf, OTHERWISE } from '../help';
+import { browseHelp, helpOf, OTHERWISE } from '../help';
 import { handOff, openActions } from '../openRequest';
 import { rawsIn } from '../packFiles';
 import { PHOTO_ACCEPT } from '../../ui/common/files';
@@ -42,17 +42,20 @@ describe('files opened by path', () => {
     expect(await inMemory(plain)).toBe(plain);
   });
 
-  it('go to the tab they are for', async () => {
+  it('go to the mode they are for', async () => {
     const [raw, jpg, lut, folder] = [at('Київ', 'a.CR3'), at('Київ', 'b.jpg'), at('Київ', 'film.cube'), at('Київ')];
     const open = (tab: 'pro' | 'auto' | 'browser', paths: string[], options = {}) => openActions(files, tab, paths, options);
     expect(await open('pro', [raw, jpg])).toEqual([{ kind: 'pro', path: raw }]);
-    expect(await open('browser', [raw])).toEqual([{ kind: 'pro', path: raw }]);
-    expect(await open('pro', [raw, folder])).toEqual([{ kind: 'browser', folder }]);
+    // Whatever Explorer opens.
+    expect(await open('browser', [raw, jpg])).toEqual([{ kind: 'browser', path: raw }]);
+    expect(await open('browser', [raw, folder])).toEqual([{ kind: 'browser', path: folder }]);
+    expect(await open('browser', [])).toEqual([]);
+    expect(await open('pro', [raw, folder])).toEqual([{ kind: 'browser', path: folder }]);
     expect(await open('pro', [lut])).toEqual([{ kind: 'luts', paths: [lut] }]);
     expect(await open('auto', [folder, lut])).toEqual([{ kind: 'luts', paths: [lut] }, { kind: 'auto', paths: [raw, jpg] }]);
     expect(await open('pro', [], { auto: [folder], 'import-as': ['film'] })).toEqual([{ kind: 'auto', paths: [raw, jpg], mode: 'film' }]);
     expect(await open('pro', [], { auto: [raw], 'import-as': ['sepia'] })).toEqual([{ kind: 'auto', paths: [raw], mode: undefined }]);
-    expect(await open('auto', [], { browse: [raw] })).toEqual([{ kind: 'browser', folder }]);
+    expect(await open('auto', [], { browse: [raw] })).toEqual([{ kind: 'browser', path: raw }]);
     expect(await open('auto', [], { open: [raw] })).toEqual([{ kind: 'pro', path: raw }]);
     await expect(open('pro', [at('gone.dng')])).rejects.toMatchObject({ code: 'notFound' });
   });
@@ -83,7 +86,7 @@ describe('files opened by path', () => {
 
     const [raw, jpg, folder] = [at('Київ', 'a.CR3'), at('Київ', 'b.jpg'), at('Київ')];
     const actions = await openActions(files, 'pro', [], { link: [`rawboy-desktop://auto?as=plain&path=${encodeURIComponent(folder)}`, 'nonsense'] });
-    expect(actions).toEqual([{ kind: 'auto', paths: [raw, jpg], mode: 'plain' }]);
+    expect(actions).toEqual([{ kind: 'auto', paths: [raw, jpg], mode: 'plain', sidecarOnly: true }]);
 
     // Developing a whole folder must not download what is only in the cloud; a photo named by itself may.
     const list = files.listFolder.bind(files);
@@ -164,12 +167,18 @@ describe('updates', () => {
 
 describe('the menu bar', () => {
   const actions = new Proxy({}, { get: () => () => {} }) as CommandActions;
-  const app = (over: { tab?: DesktopControls['tab']; photo?: boolean; folder?: string; packing?: boolean; exporting?: boolean }) => ({
+  const app = (over: { tab?: DesktopControls['tab']; photo?: boolean; folder?: string; browsed?: number; immersive?: boolean; packing?: boolean; exporting?: boolean }) => ({
     tab: over.tab ?? 'pro',
     stores: {
       pro: { hasImage: over.photo ?? false, busy: false, state: { canUndo: true, canRedo: false, previousFileName: null } },
       auto: { state: { export: null, photos: [], selected: null } },
-      browser: { state: { folder: over.folder ? { name: 'Shoot', writable: true, path: over.folder } : null } },
+    },
+    browse: {
+      browser: { folder: over.folder ?? null },
+      actions: { targets: { photos: Array.from({ length: over.browsed ?? 0 }), folders: [] }, canExport: !!over.browsed },
+      culling: { canUndo: !!over.browsed },
+      viewer: { isOpen: false }, compare: { isOpen: false },
+      hosts: { settings: { bool: () => over.immersive ?? false } },
     },
     packer: { getState: () => ({ running: over.packing ?? false }) },
     batch: { exporting: over.exporting ?? false },
@@ -223,10 +232,14 @@ describe('the menu bar', () => {
     expect(changes.undo).toEqual({ enabled: true });
     expect(changes).not.toHaveProperty('redo');
     expect(changes).not.toHaveProperty('open');
-    expect(changesBetween(empty, statesOf(all, app({ tab: 'browser' })))).toMatchObject({ pro: { checked: false }, browser: { checked: true }, undo: { enabled: true } });
-    expect(menuBar(all, app({}))[0]).toMatchObject({ label: '&File', items: [{ id: 'open', keys: 'Ctrl+O', enabled: true }, {}, { id: 'showInExplorer', enabled: false }, { separator: true }, { id: 'export', enabled: false }, { id: 'editInPro', enabled: false }, {}, {}, { id: 'packRaws' }, {}, { id: 'settings', enabled: true }] });
-    expect(statesOf(all, app({ tab: 'browser', folder: 'C:\\Shoot' })).showInExplorer).toEqual({ enabled: true });
-    expect(statesOf(all, app({ tab: 'pro', folder: 'C:\\Shoot' })).showInExplorer).toEqual({ enabled: false });
+    expect(changesBetween(empty, statesOf(all, app({ tab: 'browser' })))).toMatchObject({ pro: { checked: false }, browser: { checked: true } });
+    expect(menuBar(all, app({}))[0]).toMatchObject({ label: '&File', items: [{ id: 'open', keys: 'Ctrl+O', enabled: true }, {}, { id: 'showInExplorer', enabled: false }, { id: 'newFolder', enabled: false }, { id: 'rename' }, { separator: true }, { id: 'export', enabled: false }, { id: 'collage' }, { id: 'editInPro', enabled: false }, {}, {}, { id: 'packRaws' }, {}, { id: 'settings', enabled: true }] });
+    const forBrowse = ['showInExplorer', 'newFolder', 'otherWay', 'export', 'collage', 'editInPro', 'sendToAuto', 'rotateLeft', 'undo'];
+    const enabledIn = (over: Parameters<typeof app>[0]) => forBrowse.filter((id) => statesOf(all, app(over))[id].enabled);
+    expect(enabledIn({ tab: 'browser', folder: 'C:\\Shoot' })).toEqual(['showInExplorer', 'newFolder', 'otherWay']);
+    expect(enabledIn({ tab: 'browser', folder: 'C:\\Shoot', browsed: 2 })).toEqual(forBrowse);
+    expect(enabledIn({ tab: 'pack', folder: 'C:\\Shoot', browsed: 2 })).toEqual([]);
+    expect([statesOf(all, app({})).immersive, statesOf(all, app({ immersive: true })).immersive]).toEqual([{ enabled: true, checked: false }, { enabled: true, checked: true }]);
     const packing = statesOf(all, app({ tab: 'pack', photo: true, packing: true }));
     expect([packing.open, packing.packRaws, packing.pack, packing.export, packing.undo, packing.crop]).toEqual([{ enabled: false }, { enabled: true }, { enabled: true, checked: true }, { enabled: false }, { enabled: false }, { enabled: false }]);
   });
@@ -235,7 +248,7 @@ describe('the menu bar', () => {
 describe('the help', () => {
   const actions = new Proxy({}, { get: () => () => {} }) as CommandActions;
   const all = menus(actions, '');
-  const helps = (['pro', 'auto', 'browser', 'pack'] as const).map((tab) => helpOf(tab, all));
+  const helps = (['pro', 'auto', 'pack'] as const).map((tab) => helpOf(tab, all));
 
   it('starts with the menu’s keys, each told once', () => {
     for (const { sections } of helps) {
@@ -246,6 +259,13 @@ describe('the help', () => {
       expect(keys.filter((k) => told.includes(k))).toEqual([]);
     }
     expect(helps[0].sections[0].items).toContainEqual({ keys: ['Ctrl+Shift+P'], text: 'Pack Raws' });
+  });
+
+  it('in Browse, adds RawBoy’s keys to the Viewer’s', () => {
+    const [{ title, items }] = browseHelp(all);
+    expect(title).toBe('RawBoy Desktop');
+    expect(items).toEqual(expect.arrayContaining([{ keys: 'Ctrl+1', text: 'Pro: One Photo' }, { keys: 'Ctrl+Alt+Enter', text: 'Open Photo the Other Way' }]));
+    expect(new Set(items.map((i) => i.keys)).size).toBe(items.length);
   });
 
   it('says nothing that is true of a website only', () => {
