@@ -1,17 +1,18 @@
 # Releasing RawBoy Desktop for Windows
 
 The installers (NSIS, for the current user, no administrator) are made by `.github/workflows/windows-installer.yml`, x64 and
-ARM64. Every pull request that touches the app builds them and installs, opens and removes the x64 one on the runner
-(`windows/tools/check-installer.ps1`); they are in its run as `rawboy-desktop-installer-<arch>-<sha>`.
+ARM64. Only a release builds them; it installs, opens and removes the x64 one on the runner (`windows/tools/check-installer.ps1`).
+Pull requests build none.
 
 ## A release
 
-The app isn't released yet, so a published release leaves it out. To add it: Actions → **Release RawBoy** → Run workflow, with the
-release's tag and `windows` set to
+Every release attaches `RawBoy-Desktop-<tag>-x64-setup.exe` and `…-arm64-setup.exe`, and tells installed apps. By hand: Actions →
+**Release RawBoy** → Run workflow, with the release's tag and `windows` set to
 
+- **attach to the release** (the default);
 - **build only**: the installers with the tag's version, as artifacts of the run (a dry run; tick "Skip building the APKs" and "Skip
   building RawBoy Desktop's DMG" with it);
-- **attach to the release**: also uploads `RawBoy-Desktop-<tag>-x64-setup.exe` and `…-arm64-setup.exe`, and tells installed apps.
+- **skip**: leave Windows out.
 
 ## Updates
 

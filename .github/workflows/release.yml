@@ -17,7 +17,7 @@
 # (named with the tag they were built for) are attached to this one. "Build the APKs even if unchanged" forces all three.
 # Publishing a release only dispatches this workflow on the default branch: caches saved by a run on a tag
 # can't be restored by later tags, so the builds run on main (sources still come from the tag).
-# RawBoy Desktop for Windows is built only when asked for (input "windows"; secrets WINDOWS_UPDATE_KEY and
+# RawBoy Desktop for Windows is built and attached too (input "windows" skips it; secrets WINDOWS_UPDATE_KEY and
 # WINDOWS_UPDATE_KEY_PASSWORD, variable WINDOWS_UPDATE_PUBLIC_KEY: docs/windows-release.md).
 name: Release RawBoy
 
@@ -46,9 +46,9 @@ on:
         type: boolean
         default: false
       windows:
-        description: RawBoy Desktop for Windows (not released yet; docs/windows-release.md)
+        description: RawBoy Desktop for Windows (docs/windows-release.md)
         type: choice
-        default: skip
+        default: attach to the release
         options:
           - skip
           - build only
