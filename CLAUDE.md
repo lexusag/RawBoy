@@ -520,7 +520,7 @@ Gradle modules: `:engine` (Android library, namespace `app.rawboy.engine`; Kotli
   `desktop/NativePacker.ts` is the Packer's `PackerEngine` there (shown by `PackTab.tsx`), inside `PlacedPacker.ts`, which decides folders, sidecars and the Recycle Bin. `PackerStore`'s `asApp` is the app's queue; what only its list has goes through `PackerHost`. `rawboyCompareDecoders(path)` in the
   app's console compares it with WASM (bit by bit; healing and blemishes within the last bit of `log`/`exp`), `rawboyCompareExports(path, folder)` and `rawboyComparePacked(path, folder)` the written files, as `windows/tools/smoke.mjs` does in CI.
   Users' page: `docs/windows.md` (keep it in step). Rust crates' licences come from `windows/tools/rust-notices.mjs` in the installer's build, not from `licenses/`.
-  Installers: `windows-installer.yml` (called by the release only; `docs/windows-release.md`). What Windows knows
+  Installers: `windows-installer.yml` (called by every release, and by hand for a branch through `windows-test-installer.yml`; `docs/windows-release.md`). What Windows knows
   about the app is in `src-tauri/installer/hooks.nsh`, whose types a test compares with `PHOTO_ACCEPT`; not `fileAssociations`, which
   makes the app the default. `Updates.tsx` offers new versions; the updater plugin is only there when the build has its key.
   CI jobs: `Desktop (Windows) build & tests` (`windows`) and `Desktop (Windows) native DLLs` (`windows-native`, `windows-native.yml`, which the release calls too) in `.github/workflows/ci.yml`, both gated by `pr-check`.

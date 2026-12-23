@@ -1,7 +1,7 @@
 # RawBoy Desktop for Windows
 
-RawBoy's editor, RawBoy Auto, Browse and the Packer in one window, for Windows 11 on x64 and ARM64 PCs. It is in development: a first
-pre-release is being prepared. Photos stay where they are, nothing is uploaded, and edits are saved beside each photo in files that
+RawBoy's editor, RawBoy Auto, Browse and the Packer in one window, for Windows 11 on x64 and ARM64 PCs. It is
+young: tell us what goes wrong. Photos stay where they are, nothing is uploaded, and edits are saved beside each photo in files that
 RawBoy Desktop on the Mac and RawBoy on the web read too.
 
 ## Install

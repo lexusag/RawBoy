@@ -2,7 +2,8 @@
 
 The installers (NSIS, for the current user, no administrator) are made by `.github/workflows/windows-installer.yml`, x64 and
 ARM64. Only a release builds them; it installs, opens and removes the x64 one on the runner (`windows/tools/check-installer.ps1`).
-Pull requests build none.
+Pull requests build none. To try a branch before it is merged: Actions → **Windows test installer** → Run workflow on it; the installers are
+in that run.
 
 ## A release
 

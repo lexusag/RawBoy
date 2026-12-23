@@ -1,5 +1,5 @@
 # RawBoy Desktop's installers for Windows (NSIS, for the current user), x64 and ARM64, as the artifacts
-# rawboy-desktop-installer-<arch>-<sha> of the run that calls this (release.yml). The run needs web-wasm-full.yml and
+# rawboy-desktop-installer-<arch>-<sha> of the run that calls this (release.yml, windows-test-installer.yml). The run needs web-wasm-full.yml and
 # windows-native.yml first.
 #
 # With the secret WINDOWS_UPDATE_KEY (and the variable WINDOWS_UPDATE_PUBLIC_KEY) they are signed for the app's updater, and the
