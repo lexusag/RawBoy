@@ -234,7 +234,7 @@ describe('Auto partial preset', () => {
     const grain = capturePreset('Grain', developParams({ grain: 60, grainSize: 40, sharpening: 33, denoise: 12, contrast: 50 }), ['detail', 'denoise']);
     const scene = capturePreset('Scene A', developParams({ contrast: 30, grain: 5, temperature: 4000 }), ['light', 'whiteBalance', 'detail']);
     const writes: string[] = [];
-    const sidecar = { name: 'a.xmp', read: async () => null, write: async (t: string | null) => void writes.push(t!) };
+    const sidecar = { name: 'a.xmp', path: '/a.xmp', readOrientation: async () => null, read: async () => null, write: async (t: string | null) => void writes.push(t!) };
     const store = new AutoStore();
     store.add([new File(['a'], 'a.CR2'), new File(['b'], 'b.CR2'), new File(['c'], 'c.CR2')], [sidecar, null, null]);
     const autoBase = developParams({ exposure: 0.8, denoise: 40, sharpening: 10 });
@@ -949,16 +949,22 @@ describe('Browser Send to Auto › As is (sidecarOnly)', () => {
 
     const sidecarDevelop = {
       name: 'a.xmp',
+      path: '/a.xmp',
+      readOrientation: async () => null,
       read: async (field?: 'Develop' | 'Auto') => (field === 'Develop' ? developJson : null),
       write: async () => undefined,
     };
     const sidecarAuto = {
       name: 'b.xmp',
+      path: '/b.xmp',
+      readOrientation: async () => null,
       read: async (field?: 'Develop' | 'Auto') => (field === 'Auto' ? autoJson : developJson),
       write: async () => undefined,
     };
     const sidecarEmpty = {
       name: 'c.xmp',
+      path: '/c.xmp',
+      readOrientation: async () => null,
       read: async () => null,
       write: async () => undefined,
     };

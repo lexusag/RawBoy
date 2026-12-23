@@ -62,7 +62,11 @@ export const writeEdits = (text: string | null, edits: string | null, field: Raw
 export interface EditsSidecar {
   /** The sidecar's file name. */
   readonly name: string;
+  /** Where it is, in the platform's own paths. */
+  readonly path: string;
   read(field?: RawBoyField): Promise<string | null>;
+  /** The orientation (EXIF, 1 to 8) RawBoy Viewer or another app turned the photo to, or null. */
+  readOrientation(): Promise<number | null>;
   write(edits: string | null, field?: RawBoyField): Promise<void>;
 }
 

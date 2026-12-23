@@ -1,3 +1,4 @@
+import { PhotoSidecar, XmpSidecar } from '@rawboy/viewer/kit';
 import { isRated, NO_RATING, readEdits, readXmp, writeEdits, writeXmp, type EditsSidecar, type Flag, type Rating } from '../../engine/browse/XmpSidecar';
 import { findCaptureDate } from '../../engine/browse/CaptureDate';
 import { fileDate, saveSort, savedSort, sortPhotos, type PhotoSort } from '../../engine/auto/PhotoOrder';
@@ -24,8 +25,11 @@ export interface BrowsePhoto extends PhotoGroup {
 export type Filter = 'all' | 'picks' | 'unflagged' | 'rejects';
 
 export interface BrowserState {
-  /** The open folder; [writable] when the browser lets RawBoy write to it (sidecars, bin). */
-  folder: { name: string; writable: boolean } | null;
+  /**
+   * The open folder; [writable] when the browser lets RawBoy write to it (sidecars, bin). [path]: where it is, when that
+   * means something to the user (the Windows app; a website never learns it).
+   */
+  folder: { name: string; writable: boolean; path?: string } | null;
   photos: BrowsePhoto[];
   filter: Filter;
   /** Shows only photos with at least this many stars (0 = any). */
@@ -236,7 +240,7 @@ export class BrowserStore {
     await this.flushWrites();
     this.reset();
     this.dir = dir;
-    this.update({ folder: { name: dir.name, writable: true }, busy: true });
+    this.update({ folder: { name: dir.name, writable: true, ...(platform().files.can.reveal && { path: dir.path }) }, busy: true });
     this.remember(isArc() ? null : dir);
     try {
       await this.scan();
@@ -265,6 +269,20 @@ export class BrowserStore {
     void platform().remember('browseFolder', dir);
     saveLastFolder(dir?.name ?? null);
     this.update({ lastFolder: dir?.name ?? null });
+  }
+
+  /**
+   * Shows the photo [id] in Explorer, selected in its folder; without one, the folder open on its first photo (an empty
+   * folder selected where it is). Only where the folder has a path.
+   */
+  async reveal(id: string | null) {
+    if (!this.dir || !this._state.folder?.path) return;
+    const name = id ?? this.shown()[0]?.id ?? this._state.photos[0]?.id;
+    try {
+      await platform().files.reveal(name ? pathIn(this.dir, name) : this.dir.path);
+    } catch (e) {
+      this.showMessage(`Couldn't show ${name ?? this.dir.name} in Explorer: ${e instanceof Error ? e.message : String(e)}`);
+    }
   }
 
   /** Hands the photos whose sidecars hold RawBoy Auto settings to [onAutoEdited]. */
@@ -406,24 +424,48 @@ export class BrowserStore {
     const dir = this.dir;
     const p = this.photo(id);
     if (!dir || !p || !this._state.editsInSidecars) return null;
-    const named = (n: string) => p.sidecars.find((s) => s.toLowerCase() === n.toLowerCase());
-    const name = named(`${p.stem}.xmp`) ?? named(`${p.main}.xmp`) ?? `${p.stem}.xmp`;
+    return this.sidecarOf(dir, p.main, PhotoSidecar.nameFor(p.main, p.sidecars));
+  }
+
+  /** Where RawBoy keeps the edits of the photo at [path], whichever way it was opened (the Windows app). */
+  async sidecarBeside(path: string): Promise<EditsSidecar> {
     const { files } = platform();
-    const path = pathIn(dir, name);
+    const folder = files.paths.parent(path)!;
+    const names = (await files.listFolder(folder)).filter((e) => e.kind === 'file').map((e) => e.name);
+    const photo = files.paths.name(path);
+    return this.sidecarOf({ path: folder, name: files.paths.name(folder) }, photo, PhotoSidecar.nameFor(photo, names));
+  }
+
+  private sidecarOf(folder: Folder, photo: string, name: string): EditsSidecar {
+    const { files } = platform();
+    const path = pathIn(folder, name);
+    const read = async () => {
+      await this.writes;
+      return readText(files, path);
+    };
     return {
       name,
+      path,
       read: async (field) => {
-        const text = await readText(files, path);
+        const text = await read();
         return text == null ? null : readEdits(text, field);
+      },
+      readOrientation: async () => {
+        const text = await read();
+        return text == null ? null : XmpSidecar.readOrientation(text);
       },
       // Queued with the rating writes, each reading the file afresh, so neither undoes the other.
       write: (edits, field) => {
         const done = this.writes.then(async () => {
           const text = await readText(files, path);
           if (text == null && edits == null) return;
+          // Moved to the bin meanwhile, say: its sidecar went with it.
+          if (text == null && !(await exists(files, pathIn(folder, photo)))) throw new Error(`${photo} is no longer there`);
           const out = writeEdits(text, edits, field);
           if (out !== text) await writeText(files, path, out);
-          if (this.dir === dir) this.updatePhoto(p.id, (q) => (q.sidecars.includes(name) ? q : { ...q, sidecars: [...q.sidecars, name].sort() }));
+          if (!this.dir || !files.paths.same(this.dir.path, folder.path)) return;
+          const shown = this._state.photos.find((p) => p.main === photo || p.companions.includes(photo));
+          if (shown) this.updatePhoto(shown.id, (q) => (q.sidecars.includes(name) ? q : { ...q, sidecars: [...q.sidecars, name].sort() }));
         });
         this.writes = done.catch(() => undefined);
         return done;

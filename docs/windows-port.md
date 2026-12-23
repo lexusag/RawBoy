@@ -477,11 +477,22 @@ Everything here is React/TypeScript in RawBoy `web/src/desktop/` plus small host
   `web`'s `editsInSidecars` path in `BrowserStore`/`ProStore`.
 - **Do**: open from path (Ctrl+O, drops, Explorer); `rawboy:Develop` written 800 ms after a change, on photo change, on
   window blur and on quit, via `writeFileAtomic` (NAME.xmp, else NAME.EXT.xmp, else new NAME.xmp: the Kit's
-  `XmpSidecar` rules); a photo without a sidecar takes the previous photo's edits (as the Mac); filmstrip under the
+  `XmpSidecar` rules); a photo without a sidecar opens as shot (as the Mac;
+  ⇧C copies the previous photo's edits); filmstrip under the
   photo (folder scan + `PhotoGroups`, thumbnails from W4.2's `ThumbnailStore` once it exists, embedded previews until
   then), ← / → open neighbours unless a control has focus; online-only files skipped in the filmstrip.
 - **Tests**: unit tests for the write scheduling (debounce, flush on change/quit, failure → quit guard flag).
 - **Done when**: 👤 edit, close, reopen: edits are back; the same sidecar opens identically on the Mac.
+- **As built**: `ProStore.findSidecar`, set by the app, gives every photo with a path its sidecar however it was opened (`BrowserStore.sidecarBeside`,
+  in one queue with the ratings), and with it nothing is carried over. Saved edits win over Auto's develop, and `tiff:Orientation` is the turn when
+  RawBoy saved none, both as on the Mac (the website's Edits in sidecars has them too). Edits that can't be written are kept until quitting,
+  which asks, and tried again with every later write. No sidecar is made where the photo no longer is.
+  The strip is `Filmstrip.ts` + `FilmstripBar.tsx`: names only, thumbnails (as Browse's, not kept on disk before W4.2) for what is in view. Presses
+  while a photo loads move the strip, and only the last one opens. A slider pressed with the mouse leaves ← / → to the photos; one reached with Tab keeps them.
+  Browse's switch is about Auto's edits only, until W3.5 saves those always.
+  Asked for by the owner in the same build: Browse shows the folder's whole path (a click opens it in Explorer), and Show in Explorer for a photo
+  (right-click, Ctrl+R, File menu). `BrowserState.folder.path` is only set where `files.can.reveal`, so the website has neither. W4.4's menus take
+  this over (`ContextMenu.tsx`).
 
 #### W3.3 Pro: desktop layout: one-row bar, sectioned inspector, photo only, before/after (L)
 - **Read**: `docs/desktop.md` "Window" and "Keys and mouse", `ios/Pro/ui/ControlsPanel.swift` (`inspector`,

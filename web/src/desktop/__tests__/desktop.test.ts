@@ -158,12 +158,12 @@ describe('updates', () => {
 
 describe('the menu bar', () => {
   const actions = new Proxy({}, { get: () => () => {} }) as CommandActions;
-  const app = (over: { tab?: DesktopControls['tab']; photo?: boolean; packing?: boolean }) => ({
+  const app = (over: { tab?: DesktopControls['tab']; photo?: boolean; folder?: string; packing?: boolean }) => ({
     tab: over.tab ?? 'pro',
     stores: {
       pro: { hasImage: over.photo ?? false, busy: false, state: { canUndo: true, canRedo: false, previousFileName: null } },
       auto: { state: { export: null, photos: [], selected: null } },
-      browser: {},
+      browser: { state: { folder: over.folder ? { name: 'Shoot', writable: true, path: over.folder } : null } },
     },
     packer: { getState: () => ({ running: over.packing ?? false }) },
   }) as unknown as DesktopControls;
@@ -217,7 +217,9 @@ describe('the menu bar', () => {
     expect(changes).not.toHaveProperty('redo');
     expect(changes).not.toHaveProperty('open');
     expect(changesBetween(empty, statesOf(all, app({ tab: 'browser' })))).toMatchObject({ pro: { checked: false }, browser: { checked: true }, undo: { enabled: true } });
-    expect(menuBar(all, app({}))[0]).toMatchObject({ label: '&File', items: [{ id: 'open', keys: 'Ctrl+O', enabled: true }, {}, { separator: true }, { id: 'export', enabled: false }, {}, {}, { id: 'packRaws' }, {}, { id: 'settings', enabled: true }] });
+    expect(menuBar(all, app({}))[0]).toMatchObject({ label: '&File', items: [{ id: 'open', keys: 'Ctrl+O', enabled: true }, {}, { id: 'showInExplorer', enabled: false }, { separator: true }, { id: 'export', enabled: false }, {}, {}, { id: 'packRaws' }, {}, { id: 'settings', enabled: true }] });
+    expect(statesOf(all, app({ tab: 'browser', folder: 'C:\\Shoot' })).showInExplorer).toEqual({ enabled: true });
+    expect(statesOf(all, app({ tab: 'pro', folder: 'C:\\Shoot' })).showInExplorer).toEqual({ enabled: false });
     const packing = statesOf(all, app({ tab: 'pack', photo: true, packing: true }));
     expect([packing.open, packing.packRaws, packing.pack, packing.export, packing.undo, packing.crop]).toEqual([{ enabled: false }, { enabled: true }, { enabled: true, checked: true }, { enabled: false }, { enabled: false }, { enabled: false }]);
   });
