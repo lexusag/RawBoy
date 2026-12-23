@@ -44,6 +44,8 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
@@ -83,7 +85,21 @@ class RawVideoCameraController(
         val hasOis: Boolean,
         val cameraToSrgb: DoubleArray,
         val extraBlack: Float,
-    )
+    ) {
+        /** Exposure compensation the lens accepts, in thirds of a stop, within ±3 EV; ±2 EV when it doesn't say. */
+        val compensationRange: ClosedFloatingPointRange<Float> by lazy {
+            val range = characteristics.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE)
+            val step = characteristics.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)?.toFloat()
+            if (range == null || step == null) return@lazy -2f..2f
+            val lo = (ceil(range.lower * step * 3f) / 3f).coerceAtLeast(-3f)
+            val hi = (floor(range.upper * step * 3f) / 3f).coerceAtMost(3f)
+            if (hi > lo) lo..hi else -2f..2f
+        }
+
+        /** The smallest change of exposure compensation (EV). */
+        val compensationStep: Float
+            get() = characteristics.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)?.toFloat()?.takeIf { it > 0f } ?: (1f / 6f)
+    }
 
     data class LiveTelemetry(
         val fps: Double = 0.0,
@@ -263,6 +279,9 @@ class RawVideoCameraController(
     // Focus point (normalised sensor coords, null = continuous centre)
     private var focusRegion: MeteringRectangle? = null
 
+    /** [focusRegion] moves with a subject being followed: focus stays continuous there instead of locking. */
+    private var focusFollows = false
+
     // Exposure point: auto exposure meters this region (the tapped spot) instead of the whole frame. Null = whole frame.
     private var meteringRegion: MeteringRectangle? = null
 
@@ -327,6 +346,7 @@ class RawVideoCameraController(
             fallbackTried = false
             focusRegion = null
             meteringRegion = null
+            focusFollows = false
             if (started) {
                 closeSessionAndDevice()
                 openCamera(lens)
@@ -417,44 +437,65 @@ class RawVideoCameraController(
     /** Tap-to-focus in upright normalised viewfinder coordinates (0..1, y down). */
     fun focusAt(nx: Float, ny: Float) {
         handler.post {
-            val lens = activeLens ?: return@post
-            val activeArray = lens.characteristics.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return@post
-            // Map upright portrait (nx, ny) -> sensor coords (inverse of clockwise sensorOrientation).
-            val (sx, sy) = when (lens.sensorOrientation) {
-                90 -> ny to (1f - nx)
-                180 -> (1f - nx) to (1f - ny)
-                270 -> (1f - ny) to nx
-                else -> nx to ny
-            }
-            val cx = (activeArray.left + sx * activeArray.width()).roundToInt()
-            val cy = (activeArray.top + sy * activeArray.height()).roundToInt()
-            val halfW = (activeArray.width() * 0.06f).roundToInt().coerceAtLeast(32)
-            val halfH = (activeArray.height() * 0.06f).roundToInt().coerceAtLeast(32)
-            val left = (cx - halfW).coerceIn(activeArray.left, activeArray.right - 2)
-            val top = (cy - halfH).coerceIn(activeArray.top, activeArray.bottom - 2)
-            val right = (cx + halfW).coerceIn(left + 2, activeArray.right)
-            val bottom = (cy + halfH).coerceIn(top + 2, activeArray.bottom)
-            focusRegion = MeteringRectangle(left, top, right - left, bottom - top, MeteringRectangle.METERING_WEIGHT_MAX)
-            // Expose for the same spot, over a wider box (16% of the frame, as RawBoy Camera's spot metering) so a
-            // small highlight or shadow in it doesn't swing the exposure.
-            val mHalfW = (activeArray.width() * 0.08f).roundToInt()
-            val mHalfH = (activeArray.height() * 0.08f).roundToInt()
-            val mLeft = (cx - mHalfW).coerceIn(activeArray.left, activeArray.right - 2)
-            val mTop = (cy - mHalfH).coerceIn(activeArray.top, activeArray.bottom - 2)
-            meteringRegion = MeteringRectangle(
-                mLeft, mTop,
-                (cx + mHalfW).coerceIn(mLeft + 2, activeArray.right) - mLeft,
-                (cy + mHalfH).coerceIn(mTop + 2, activeArray.bottom) - mTop,
-                MeteringRectangle.METERING_WEIGHT_MAX,
-            )
+            if (!pointAt(nx, ny)) return@post
+            focusFollows = false
             triggerSingleFocus()
         }
+    }
+
+    /** A followed subject is at ([nx], [ny]) now, as [focusAt] has them: focus stays continuous, exposure meters there. */
+    fun followFocus(nx: Float, ny: Float) {
+        handler.post {
+            if (!pointAt(nx, ny)) return@post
+            focusFollows = true
+            applyRepeatingRequest()
+        }
+    }
+
+    /** Moves the focus and exposure regions (camera thread); false when the lens can't say where they are. */
+    private fun pointAt(nx: Float, ny: Float): Boolean {
+        val lens = activeLens ?: return false
+        val activeArray = lens.characteristics.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return false
+        // Map upright portrait (nx, ny) -> sensor coords (inverse of clockwise sensorOrientation).
+        val (px, py) = when (lens.sensorOrientation) {
+            90 -> ny to (1f - nx)
+            180 -> (1f - nx) to (1f - ny)
+            270 -> (1f - ny) to nx
+            else -> nx to ny
+        }
+        // The viewfinder shows the recorded crop, cut from the middle of the sensor.
+        val crop = RbrawFormat.computeCrop(lens.rawSize.width, lens.rawSize.height, cropPreset)
+        val sx = 0.5f + (px - 0.5f) * crop.width / lens.rawSize.width
+        val sy = 0.5f + (py - 0.5f) * crop.height / lens.rawSize.height
+        val cx = (activeArray.left + sx * activeArray.width()).roundToInt()
+        val cy = (activeArray.top + sy * activeArray.height()).roundToInt()
+        val halfW = (activeArray.width() * 0.06f).roundToInt().coerceAtLeast(32)
+        val halfH = (activeArray.height() * 0.06f).roundToInt().coerceAtLeast(32)
+        val left = (cx - halfW).coerceIn(activeArray.left, activeArray.right - 2)
+        val top = (cy - halfH).coerceIn(activeArray.top, activeArray.bottom - 2)
+        val right = (cx + halfW).coerceIn(left + 2, activeArray.right)
+        val bottom = (cy + halfH).coerceIn(top + 2, activeArray.bottom)
+        focusRegion = MeteringRectangle(left, top, right - left, bottom - top, MeteringRectangle.METERING_WEIGHT_MAX)
+        // Expose for the same spot, over a wider box (16% of the frame, as RawBoy Camera's spot metering) so a
+        // small highlight or shadow in it doesn't swing the exposure.
+        val mHalfW = (activeArray.width() * 0.08f).roundToInt()
+        val mHalfH = (activeArray.height() * 0.08f).roundToInt()
+        val mLeft = (cx - mHalfW).coerceIn(activeArray.left, activeArray.right - 2)
+        val mTop = (cy - mHalfH).coerceIn(activeArray.top, activeArray.bottom - 2)
+        meteringRegion = MeteringRectangle(
+            mLeft, mTop,
+            (cx + mHalfW).coerceIn(mLeft + 2, activeArray.right) - mLeft,
+            (cy + mHalfH).coerceIn(mTop + 2, activeArray.bottom) - mTop,
+            MeteringRectangle.METERING_WEIGHT_MAX,
+        )
+        return true
     }
 
     fun clearFocusLock() {
         handler.post {
             focusRegion = null
             meteringRegion = null
+            focusFollows = false
             applyRepeatingRequest()
         }
     }
@@ -918,7 +959,10 @@ class RawVideoCameraController(
 
         val fr = focusRegion
         if (fr != null) {
-            builder.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_AUTO)
+            builder.set(
+                CaptureRequest.CONTROL_AF_MODE,
+                if (focusFollows) CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO else CameraMetadata.CONTROL_AF_MODE_AUTO,
+            )
             builder.set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(fr))
         } else {
             builder.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO)

@@ -1,7 +1,9 @@
 package app.rawboy.video
 
+import android.Manifest
 import android.app.Application
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.SurfaceTexture
 import android.net.Uri
 import android.os.BatteryManager
@@ -9,6 +11,7 @@ import android.os.Environment
 import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -19,6 +22,10 @@ import app.rawboy.film.FilmData
 import app.rawboy.film.FilmStocks
 import app.rawboy.rawvideo.TorchRules
 import app.rawboy.rawvideo.VideoDenoise
+import app.rawboy.gimbal.ExposureGlide
+import app.rawboy.gimbal.Gimbal
+import app.rawboy.gimbal.GimbalEvent
+import app.rawboy.gimbal.ViewAngles
 import app.rawboy.gl.GlProgramCache
 import app.rawboy.gl.RawPreviewFrames
 import app.rawboy.gl.ShaderParams
@@ -31,6 +38,7 @@ import app.rawboy.video.capture.LiveHwVideoRecorder
 import app.rawboy.video.capture.RawVideoCameraController
 import app.rawboy.video.capture.SsdRules
 import app.rawboy.video.capture.SsdStore
+import app.rawboy.video.capture.SubjectFollower
 import app.rawboy.video.capture.TakeStore
 import app.rawboy.video.capture.TakeSummary
 import app.rawboy.video.capture.ThermalMonitor
@@ -67,8 +75,14 @@ import java.io.File
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 
+import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.log2
 import kotlin.math.pow
+import kotlin.math.round
+import kotlin.math.roundToInt
 
 /** [VIDEO]: grading a recorded MP4 (a Log HEVC/AV1 clip or any video picked), see [VideoClipPlayer]. */
 enum class AppScreen { CAPTURE, CLIPS, PLAYER, VIDEO, TRANSFER }
@@ -204,6 +218,15 @@ data class VideoUiState(
     val probeIncludeSampleDng: Boolean = false,
     /** Send to PC (AppScreen.TRANSFER). */
     val transfer: TransferSession.State = TransferSession.State(),
+    /** The Osmo Mobile gimbal is switched on (Format tray); remembered. */
+    val gimbalOn: Boolean = false,
+    val gimbalStatus: Gimbal.Status = Gimbal.Status.OFF,
+    /** Name of the gimbal connected last, which is the one waited for. */
+    val gimbalName: String? = null,
+    /** A subject is being followed: focus stays on it, and the gimbal turns after it. */
+    val following: Boolean = false,
+    /** The gimbal's slider moves the exposure now, or did a moment ago. */
+    val exposureGliding: Boolean = false,
     val toastMessage: String? = null,
 ) {
     val isCaptureFastActive: Boolean
@@ -312,12 +335,46 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
     @Volatile
     private var lastAppliedBoostEv: Float = 0f
 
+    /** A DJI Osmo Mobile: its buttons work the camera, and it turns after the followed subject. */
+    val gimbal = Gimbal(app) { event -> viewModelScope.launch { onGimbalEvent(event) } }
+
+    private val followExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "RawBoy-track") }
+
+    /** Follows a subject in the viewfinder: focus stays on it, and the gimbal turns after it. */
+    val follower = SubjectFollower(
+        listener = object : SubjectFollower.Listener {
+            override fun onSeen(x: Float, y: Float) = turnGimbal(x, y)
+            override fun onFocus(x: Float, y: Float) = camera.followFocus(x, y)
+            override fun onEnded(why: SubjectFollower.End) {
+                gimbal.unfollow()
+                camera.clearFocusLock()
+                showToast(if (why == SubjectFollower.End.LOST) "Subject lost: autofocus" else "Not enough detail to track")
+            }
+        },
+        executor = followExecutor,
+        clock = SystemClock::uptimeMillis,
+        log = { Log.i(TRACK_TAG, it) },
+    )
+
     init {
         viewModelScope.launch { transfer.state.collect { s -> _ui.update { it.copy(transfer = s) } } }
         // Linked shader binaries on disk: without them every viewfinder (Capture, Player, each clip opened) compiled the
         // develop shader again, ~2.5 s of black on a Pixel 9 Pro.
         GlProgramCache.init(app.cacheDir)
-        _ui.update { it.copy(lockOnRecord = settings.getBoolean(KEY_LOCK_ON_RECORD, false)) }
+        _ui.update {
+            it.copy(
+                lockOnRecord = settings.getBoolean(KEY_LOCK_ON_RECORD, false),
+                gimbalOn = settings.getBoolean(KEY_GIMBAL, false) && gimbal.hasPermission(),
+            )
+        }
+        viewModelScope.launch { gimbal.known.collect { name -> _ui.update { it.copy(gimbalName = name) } } }
+        viewModelScope.launch {
+            gimbal.status.collect { status ->
+                _ui.update { it.copy(gimbalStatus = status) }
+                if (status == Gimbal.Status.CONNECTED) showToast("Gimbal connected")
+            }
+        }
+        viewModelScope.launch { follower.following.collect { on -> _ui.update { it.copy(following = on) } } }
         // Denoise on export is opt-in and remembered: the last choice comes back, Off the first time.
         val savedDenoise = VideoDenoise.Level.entries.firstOrNull { it.name == settings.getString(KEY_EXPORT_DENOISE, null) }
         if (savedDenoise != null) _ui.update { it.copy(exportSettings = it.exportSettings.copy(denoise = savedDenoise)) }
@@ -380,10 +437,12 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         clipPlayer?.pause()
         videoPlayer?.pause()
         stopCamera()
+        updateGimbal()
     }
 
     fun onActivityResume(hasCamera: Boolean) {
         activityResumed = true
+        updateGimbal()
         refreshStorageEstimate()
         if (!_ui.value.recording) refreshSsd()
         if (hasCamera && _ui.value.screen == AppScreen.CAPTURE) {
@@ -393,6 +452,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
 
     fun selectLens(lens: RawVideoCameraController.RawLens) {
         if (_ui.value.recording) return
+        if (lens != _ui.value.activeLens) stopFollowing()
         val supportsRaw10 = camera.supportsRaw10(lens)
         val bus = if (supportsRaw10) _ui.value.sensorBusFormat else RbrawFormat.SensorBusFormat.RAW16
         camera.setSensorBusFormat(bus)
@@ -434,6 +494,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
     fun selectCrop(preset: RbrawFormat.CropPreset) {
         if (_ui.value.recording) return
         cropPresetBeforeGyro = null
+        if (preset != _ui.value.cropPreset) stopFollowing()
         camera.setCropPreset(preset)
         _ui.update { it.copy(cropPreset = preset) }
         refreshStorageEstimate()
@@ -480,6 +541,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         val defaultLook = FilmLooks.ALL.firstOrNull { it.id == "vision250d" } ?: FilmLooks.PORTRA_400
 
         cropPresetBeforeGyro = null
+        stopFollowing()
         camera.setCropPreset(defaultCrop)
         camera.setFrameRate(defaultRate)
         camera.setSensorBusFormat(defaultBus)
@@ -528,6 +590,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
             if (saved != null && cur.cropPreset == RbrawFormat.CropPreset.OPEN_GATE) saved else cur.cropPreset
         }
         if (nextCrop != cur.cropPreset) {
+            stopFollowing()
             camera.setCropPreset(nextCrop)
         }
         _ui.update { it.copy(motionData = on, cropPreset = nextCrop) }
@@ -593,6 +656,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
     fun lockAt(nx: Float, ny: Float) {
         lockJob?.cancel()
         if (_ui.value.exposure.aeLocked) setLock(false)
+        stopFollowing()
         camera.focusAt(nx, ny)
         lockJob = viewModelScope.launch {
             delay(LOCK_SETTLE_MS)
@@ -616,6 +680,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
 
     /** Closes the camera; the torch goes out with it and stays out when the camera opens again. */
     private fun stopCamera() {
+        stopFollowing()
         if (_ui.value.torchOn) setTorch(false)
         camera.stop()
     }
@@ -675,9 +740,160 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         _ui.update { it.copy(exposure = updated) }
     }
 
+    /** A tap; a second one near it, with the gimbal connected, follows what is there. */
     fun focusAt(nx: Float, ny: Float) {
+        val now = SystemClock.uptimeMillis()
+        val last = lastTap
+        val double = last != null && now - last.third <= DOUBLE_TAP_MS && hypot(nx - last.first, ny - last.second) <= DOUBLE_TAP_REACH
+        lastTap = if (double) null else Triple(nx, ny, now)
+        if (double && gimbal.status.value == Gimbal.Status.CONNECTED) {
+            follower.start(nx, ny)
+            return
+        }
+        stopFollowing()
         // A tap moves focus and the exposure point; a lock set by a long press stays (toggle AE LOCK to release it).
         camera.focusAt(nx, ny)
+    }
+
+    // ---- Gimbal ----
+
+    /** The last tap on the picture (x, y, uptime ms), for the double tap. */
+    private var lastTap: Triple<Float, Float, Long>? = null
+
+    /** Turning it on needs the Bluetooth permission first: the activity asks for it, then calls this. */
+    fun setGimbal(on: Boolean) {
+        val allowed = on && gimbal.hasPermission()
+        if (on && !allowed) showToast("No Bluetooth access: the gimbal can't connect")
+        settings.edit().putBoolean(KEY_GIMBAL, allowed).apply()
+        _ui.update { it.copy(gimbalOn = allowed) }
+        updateGimbal()
+    }
+
+    /** Connected only while it is used: switched on and the app in front (or gone for a moment). */
+    private fun updateGimbal() {
+        when {
+            !_ui.value.gimbalOn -> gimbal.stop()
+            activityResumed -> gimbal.start()
+            else -> gimbal.stop(soon = false)
+        }
+    }
+
+    /** Stops following a subject; focus and exposure go back to the whole picture. */
+    fun stopFollowing() {
+        if (!follower.following.value) return
+        follower.stop()
+        gimbal.unfollow()
+        camera.clearFocusLock()
+    }
+
+    /** The gimbal turns to keep the followed subject, now at ([x], [y]) of the picture, where it was. */
+    private fun turnGimbal(x: Float, y: Float) {
+        val state = _ui.value
+        val lens = state.activeLens ?: return
+        val frame = state.viewfinderFrame ?: return
+        val (tanWidth, tanHeight) = ViewAngles.tangents(
+            frame.fullWidth, frame.fullHeight, hypot(lens.rawSize.width.toFloat(), lens.rawSize.height.toFloat()), lens.eqFocalMm, 1f,
+        )
+        val degrees = deviceDegrees
+        gimbal.see(ViewAngles.of(x, y, tanWidth, tanHeight, degrees), System.nanoTime() - TRACK_COPY_AGE_NS, front = false, degrees)
+    }
+
+    /** The last press of a record button that isn't on the screen (uptime ms), and whether the gimbal sent it. */
+    private var lastRemoteRecord = 0L
+    private var lastRemoteWasGimbal = false
+
+    /**
+     * Record from a volume key or the gimbal's red button. A gimbal paired in the phone's settings may send both for one
+     * press: the second is dropped, or it would stop the take just started.
+     */
+    fun remoteRecord(fromGimbal: Boolean) {
+        val now = SystemClock.uptimeMillis()
+        val same = fromGimbal != lastRemoteWasGimbal && now - lastRemoteRecord < REMOTE_SAME_PRESS_MS
+        lastRemoteRecord = now
+        lastRemoteWasGimbal = fromGimbal
+        if (same) return
+        toggleRecording(ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
+    }
+
+    private fun onGimbalEvent(event: GimbalEvent) {
+        if (event == GimbalEvent.SliderHold(0)) {
+            exposureGlide?.hold(0)
+            return
+        }
+        val state = _ui.value
+        if (!activityResumed || probeHoldsCamera || state.screen != AppScreen.CAPTURE || state.showDiagnostics) return
+        when (event) {
+            GimbalEvent.Shutter -> remoteRecord(fromGimbal = true)
+            // No faces in a raw stream: what is in the middle.
+            GimbalEvent.Track -> if (state.following) stopFollowing() else follower.start(0.5f, 0.5f)
+            GimbalEvent.SwitchCamera -> {
+                val next = state.lenses.indexOf(state.activeLens) + 1
+                if (state.lenses.size > 1) selectLens(state.lenses[next % state.lenses.size])
+            }
+            GimbalEvent.SwitchMode -> Unit
+            is GimbalEvent.SliderPush -> glideExposure { push(event.direction) }
+            is GimbalEvent.SliderHold -> glideExposure { hold(event.direction) }
+        }
+    }
+
+    private var exposureGlide: ExposureGlide? = null
+    private var exposureGlideJob: Job? = null
+
+    /**
+     * The gimbal's slider moves the exposure gradually ([ExposureGlide]): the compensation of auto exposure, or with the
+     * shutter set by hand the ISO.
+     */
+    private fun glideExposure(ask: ExposureGlide.() -> Unit) {
+        exposureGlide?.takeIf { exposureGlideJob?.isActive == true }?.let {
+            it.ask()
+            return
+        }
+        val state = _ui.value
+        val lens = state.activeLens ?: return
+        val start = state.exposure
+        val manual = start.manualIso != null || start.shutterPreset.isManual
+        val iso = (start.manualIso ?: state.telemetry.iso).coerceIn(lens.isoRange.lower, lens.isoRange.upper)
+        val step = lens.compensationStep
+        val glide = if (manual) {
+            ExposureGlide(0f, log2(lens.isoRange.lower / iso.toFloat())..log2(lens.isoRange.upper / iso.toFloat()), 0f)
+        } else {
+            ExposureGlide(start.evCompensation.coerceIn(lens.compensationRange), lens.compensationRange, step)
+        }
+        glide.ask()
+        exposureGlide = glide
+        exposureGlideJob?.cancel()
+        exposureGlideJob = viewModelScope.launch {
+            var set = start
+            var last = SystemClock.uptimeMillis()
+            _ui.update { it.copy(exposureGliding = true) }
+            while (!glide.done) {
+                delay(GLIDE_TICK_MS)
+                // A finger, another lens or another screen has taken the exposure over.
+                val now = _ui.value
+                val same = now.exposure.evCompensation == set.evCompensation && now.exposure.manualIso == set.manualIso &&
+                    now.exposure.shutterPreset == set.shutterPreset
+                if (!same || now.activeLens != lens || now.screen != AppScreen.CAPTURE || !activityResumed) break
+                val time = SystemClock.uptimeMillis()
+                val ev = glide.advance(((time - last) / 1000f).coerceAtMost(0.1f))
+                last = time
+                // Only what the camera can tell apart: each change is a new request, while a take may be recording.
+                val next = if (manual) {
+                    val value = (iso * 2f.pow(ev)).roundToInt()
+                    val from = set.manualIso ?: iso
+                    if (abs(value - from) < from * MIN_ISO_CHANGE && !glide.done) continue
+                    now.exposure.copy(manualIso = value.coerceIn(lens.isoRange.lower, lens.isoRange.upper))
+                } else {
+                    now.exposure.copy(evCompensation = round(ev / step) * step)
+                }
+                if (next == now.exposure) continue
+                set = next
+                camera.updateExposure(next)
+                _ui.update { it.copy(exposure = next) }
+            }
+            exposureGlide = null
+            delay(GLIDE_LINGER_MS)
+            _ui.update { it.copy(exposureGliding = false) }
+        }
     }
 
     fun selectLook(look: Look) {
@@ -2052,6 +2268,9 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         closePlayer()
         closeVideo()
         thermal.stop()
+        gimbal.close()
+        follower.stop()
+        followExecutor.shutdown()
         camera.release()
         super.onCleared()
     }
@@ -2063,6 +2282,21 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         private const val MIN_FREE_BYTES = 1024L * 1024L * 1024L // 1 GB safety floor
         private const val KEY_LOCK_ON_RECORD = "lockOnRecord"
         private const val KEY_EXPORT_DENOISE = "exportDenoise"
+        private const val KEY_GIMBAL = "gimbal"
+        /** Logcat tag of the subject being followed: starts, hiding, finding again, losses. */
+        private const val TRACK_TAG = "RawBoyTrack"
+        /** Roughly how old a viewfinder copy is when the tracker has searched it (exposure, raw frame, readback at 24 fps). */
+        private const val TRACK_COPY_AGE_NS = 90_000_000L
+        private const val DOUBLE_TAP_MS = 300L
+        /** How far apart two taps may be (fraction of the picture). */
+        private const val DOUBLE_TAP_REACH = 0.08f
+        /** A volume key and the gimbal's button closer together than this are one press sent twice. */
+        private const val REMOTE_SAME_PRESS_MS = 400L
+        /** About a frame. */
+        private const val GLIDE_TICK_MS = 40L
+        private const val GLIDE_LINGER_MS = 1000L
+        /** ISO moves in steps of 2% while it glides: 0.03 EV, too little to see. */
+        private const val MIN_ISO_CHANGE = 0.02f
         /** Time auto exposure gets to settle on a long-pressed spot before it is locked. */
         private const val LOCK_SETTLE_MS = 700L
     }

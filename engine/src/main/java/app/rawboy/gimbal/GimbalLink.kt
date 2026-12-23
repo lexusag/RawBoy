@@ -1,4 +1,4 @@
-package app.rawboy.camera.gimbal
+package app.rawboy.gimbal
 
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothDevice

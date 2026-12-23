@@ -1,4 +1,4 @@
-package app.rawboy.camera.gimbal
+package app.rawboy.gimbal
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -19,7 +19,7 @@ class ExposureGlideTest {
 
     @Test
     fun aHoldRampsUpAndRunsOutSoftlyOnAThird() {
-        val g = ExposureGlide(0f, 3f, 1f / 3f)
+        val g = ExposureGlide(0f, -3f..3f, 1f / 3f)
         g.hold(1)
         val up = g.run(1.5f)
         val released = up.last()
@@ -34,7 +34,7 @@ class ExposureGlideTest {
 
     @Test
     fun videoStopsAnywhere() {
-        val g = ExposureGlide(0.1f, 3f, 0f)
+        val g = ExposureGlide(0.1f, -3f..3f, 0f)
         g.hold(-1)
         g.run(1f)
         g.hold(0)
@@ -45,7 +45,7 @@ class ExposureGlideTest {
 
     @Test
     fun pushesAddUpToThirds() {
-        val g = ExposureGlide(0f, 3f, 1f / 3f)
+        val g = ExposureGlide(0f, -3f..3f, 1f / 3f)
         g.push(1)
         val first = g.run(0.2f)
         g.push(1)
@@ -56,7 +56,7 @@ class ExposureGlideTest {
 
     @Test
     fun theRangeEndsSoftly() {
-        val g = ExposureGlide(2.5f, 3f, 0f)
+        val g = ExposureGlide(2.5f, -3f..3f, 0f)
         g.hold(1)
         val v = listOf(2.5f) + g.run(4f)
         assertFluid(v)
@@ -65,5 +65,17 @@ class ExposureGlideTest {
         g.hold(0)
         g.run(1f)
         assertTrue(g.done)
+    }
+
+    @Test
+    fun anUnevenRangeHoldsAtBothEnds() {
+        // ISO by hand near its lower end: little room down, a lot up.
+        val g = ExposureGlide(0f, -0.5f..4f, 0f)
+        g.hold(-1)
+        assertTrue(g.run(4f).all { it >= -0.5f })
+        assertEquals(-0.5f, g.value, 0.02f)
+        g.hold(1)
+        assertTrue(g.run(6f).all { it <= 4f })
+        assertEquals(4f, g.value, 0.02f)
     }
 }

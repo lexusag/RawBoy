@@ -40,6 +40,7 @@ import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -47,6 +48,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -62,15 +64,18 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.rawboy.gimbal.Gimbal
 import app.rawboy.gl.RawPreviewFrames
 import app.rawboy.video.MonitorMode
 import app.rawboy.video.VideoUiState
 import app.rawboy.video.capture.RawVideoCameraController
 import app.rawboy.video.capture.SsdRules
+import app.rawboy.video.capture.SubjectFollower
 import app.rawboy.video.raw.RbrawFormat
 import app.rawboy.view.CompactSlider
 import app.rawboy.view.HelpButton
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.min
@@ -114,6 +119,11 @@ fun CaptureScreen(
     onOpenDiagnostics: () -> Unit,
     onToggleRecordTarget: () -> Unit = {},
     onToggleFrameRate: () -> Unit = {},
+    followedSpot: StateFlow<SubjectFollower.Spot?>,
+    onTrackLuma: (Int, Int, ByteArray) -> Unit,
+    onStopFollowing: () -> Unit,
+    onGimbal: (Boolean) -> Unit,
+    onForgetGimbal: () -> Unit,
 ) {
     var tray by remember { mutableStateOf(ControlTray.NONE) }
     var guide by remember { mutableStateOf(FrameGuide.OFF) }
@@ -191,6 +201,9 @@ fun CaptureScreen(
                         onTapMonitorPill = {
                             tray = if (tray == ControlTray.LOOK) ControlTray.NONE else ControlTray.LOOK
                         },
+                        followedSpot = followedSpot,
+                        onTrackLuma = onTrackLuma,
+                        onStopFollowing = onStopFollowing,
                     )
                 },
                 tray = {
@@ -246,6 +259,8 @@ fun CaptureScreen(
                                         onToggleRecordTarget = onToggleRecordTarget,
                                         onToggleMotionData = onToggleMotionData,
                                         onToggleOis = onToggleOis,
+                                        onGimbal = onGimbal,
+                                        onForgetGimbal = onForgetGimbal,
                                         onRestoreDefaults = { confirmRestore = true },
                                     )
                                     ControlTray.EXPOSURE -> ExposureControlTray(
@@ -388,6 +403,9 @@ private fun CaptureViewfinderPane(
     onLongPressLock: (Pair<Float, Float>, Pair<Float, Float>) -> Unit,
     onTapFormatPill: () -> Unit,
     onTapMonitorPill: () -> Unit,
+    followedSpot: StateFlow<SubjectFollower.Spot?>,
+    onTrackLuma: (Int, Int, ByteArray) -> Unit,
+    onStopFollowing: () -> Unit,
 ) {
     // Upright size of the picture the viewfinder fits into the pane (the recorded crop); guides and taps use its rect.
     val (imageW, imageH) = state.captureDisplayFrame?.let { it.fullWidth to it.fullHeight }
@@ -429,6 +447,7 @@ private fun CaptureViewfinderPane(
             onSurfaceTexture = onSurfaceTexture,
             turns = displayTurns,
             animateGrain = !state.isCaptureFastActive,
+            onTrackLuma = if (state.following) onTrackLuma else null,
             modifier = Modifier.fillMaxSize(),
         )
 
@@ -445,7 +464,9 @@ private fun CaptureViewfinderPane(
         }
 
         // Focus / AE-AF Lock reticle right where the user tapped
-        if (tapSpot != null) {
+        if (state.following) {
+            FollowedReticle(followedSpot, imageW, imageH, displayTurns, Modifier.fillMaxSize())
+        } else if (tapSpot != null) {
             FocusReticleOverlay(
                 spot = tapSpot,
                 locked = state.lockedAtSpot && state.exposure.aeLocked,
@@ -533,8 +554,29 @@ private fun CaptureViewfinderPane(
                 .padding(10.dp),
         )
 
+        // While the gimbal's slider moves the exposure, and a moment after
+        if (state.exposureGliding) {
+            val iso = state.exposure.manualIso
+            HudPill(
+                text = if (iso != null) "ISO $iso" else String.format(Locale.US, "%+.1f EV", state.exposure.evCompensation),
+                accent = true,
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(10.dp),
+            )
+        }
+
         // Bottom-right AF distance / lock readout
-        if ((tapSpot != null && !state.recording) || (state.lockedAtSpot && state.exposure.aeLocked)) {
+        if (state.following) {
+            HudPill(
+                text = "TRACKING ✕",
+                accent = true,
+                onClick = onStopFollowing,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(10.dp),
+            )
+        } else if ((tapSpot != null && !state.recording) || (state.lockedAtSpot && state.exposure.aeLocked)) {
             val af = if (state.telemetry.focusDistance > 0.01f) {
                 String.format(Locale.US, "AF %.2fm", 1f / state.telemetry.focusDistance)
             } else "AF"
@@ -605,6 +647,29 @@ private fun FrameGuideOverlay(
             }
             FrameGuide.OFF -> Unit
         }
+    }
+}
+
+/** The reticle on the followed subject, faint while it is out of sight. Only this redraws as the subject moves. */
+@Composable
+private fun FollowedReticle(
+    followed: StateFlow<SubjectFollower.Spot?>,
+    imageWidth: Int,
+    imageHeight: Int,
+    displayTurns: Int,
+    modifier: Modifier = Modifier,
+) {
+    val spot = followed.collectAsState().value ?: return
+    BoxWithConstraints(modifier) {
+        val w = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+        val h = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+        val rect = VideoUiHelpers.fittedRect(w, h, imageWidth, imageHeight, displayTurns)
+        val (x, y) = VideoUiHelpers.rotateToDisplay(spot.x, spot.y, displayTurns)
+        FocusReticleOverlay(
+            spot = (rect.left + x * rect.width) / w to (rect.top + y * rect.height) / h,
+            locked = true,
+            modifier = Modifier.fillMaxSize().alpha(if (spot.hidden) 0.4f else 1f),
+        )
     }
 }
 
@@ -1194,6 +1259,8 @@ private fun FormatControlTray(
     onToggleRecordTarget: () -> Unit,
     onToggleMotionData: () -> Unit,
     onToggleOis: () -> Unit,
+    onGimbal: (Boolean) -> Unit,
+    onForgetGimbal: () -> Unit,
     onRestoreDefaults: () -> Unit,
 ) {
     Column(
@@ -1308,6 +1375,31 @@ private fun FormatControlTray(
             }
         }
 
+        TrayRow(label = "Gimbal") {
+            CompactChip(
+                label = "Osmo Mobile",
+                selected = state.gimbalOn,
+                enabled = true,
+                onClick = { onGimbal(!state.gimbalOn) },
+            )
+            if (state.gimbalOn) {
+                Text(
+                    text = if (state.gimbalStatus == Gimbal.Status.CONNECTED) "Connected" else "Searching… Switch it on and close DJI Mimo",
+                    color = VideoColors.AshMuted,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                )
+                if (state.gimbalName != null) {
+                    CompactChip(
+                        label = "Forget ${state.gimbalName}",
+                        selected = false,
+                        enabled = true,
+                        onClick = onForgetGimbal,
+                    )
+                }
+            }
+        }
+
         ActionButton(
             label = "Restore defaults…",
             tone = ActionTone.GHOST,
@@ -1326,7 +1418,7 @@ private fun ExposureControlTray(
     onToggleLockOnRecord: () -> Unit,
 ) {
     val isoSteps = listOf(50, 100, 200, 400, 800, 1600, 3200)
-    val evRange = compensationRange(state.activeLens)
+    val evRange = state.activeLens?.compensationRange ?: -2f..2f
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1498,17 +1590,4 @@ private fun RecordButton(
                 .background(VideoColors.RecordRed),
         )
     }
-}
-
-/**
- * Exposure compensation the lens accepts (Camera2's range × step), in thirds of a stop, within ±3 EV. ±2 EV when the lens
- * doesn't say.
- */
-private fun compensationRange(lens: RawVideoCameraController.RawLens?): ClosedFloatingPointRange<Float> {
-    val c = lens?.characteristics ?: return -2f..2f
-    val range = c.get(android.hardware.camera2.CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE) ?: return -2f..2f
-    val step = c.get(android.hardware.camera2.CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)?.toFloat() ?: return -2f..2f
-    val lo = (kotlin.math.ceil(range.lower * step * 3f) / 3f).coerceAtLeast(-3f)
-    val hi = (kotlin.math.floor(range.upper * step * 3f) / 3f).coerceAtMost(3f)
-    return if (hi > lo) lo..hi else -2f..2f
 }

@@ -29,6 +29,8 @@ fun VideoViewfinder(
     onSurfaceTexture: (SurfaceTexture) -> Unit = {},
     turns: Int = 0,
     animateGrain: Boolean = true,
+    /** Small grey copies of the frames (GL thread) for following a subject; null makes none, so they cost nothing. */
+    onTrackLuma: ((width: Int, height: Int, luma: ByteArray) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val stCallback = rememberUpdatedState(onSurfaceTexture)
@@ -74,6 +76,9 @@ fun VideoViewfinder(
     }
     LaunchedEffect(animateGrain) {
         renderer.animateGrain = animateGrain
+    }
+    LaunchedEffect(onTrackLuma) {
+        renderer.onTrackLuma = onTrackLuma
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current

@@ -40,6 +40,16 @@ class VideoUiHelpersTest {
     }
 
     @Test
+    fun rotateToDisplay_undoesUnrotateTapPoint() {
+        for (turns in -2..5) {
+            val (x, y) = VideoUiHelpers.unrotateTapPoint(0.2f, 0.7f, turns)
+            val (sx, sy) = VideoUiHelpers.rotateToDisplay(x, y, turns)
+            assertEquals(0.2f, sx, 1e-5f)
+            assertEquals(0.7f, sy, 1e-5f)
+        }
+    }
+
+    @Test
     fun formatTimecode_handles24And30Fps() {
         assertEquals("00:00:00", VideoUiHelpers.formatTimecode(0, 24))
         assertEquals("00:00:23", VideoUiHelpers.formatTimecode(23, 24))

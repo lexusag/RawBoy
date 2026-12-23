@@ -1,4 +1,4 @@
-package app.rawboy.camera.gimbal
+package app.rawboy.gimbal
 
 /** What a control on the gimbal's handle asks of the camera. */
 sealed interface GimbalEvent {
@@ -14,11 +14,11 @@ sealed interface GimbalEvent {
     /** The switch button, three times: photo or video. */
     data object SwitchMode : GimbalEvent
 
-    /** A quick push of the zoom slider: the next zoom button, in (1) or out (-1). */
-    data class ZoomStep(val direction: Int) : GimbalEvent
+    /** A quick push of the zoom slider, towards T (1) or W (-1). */
+    data class SliderPush(val direction: Int) : GimbalEvent
 
-    /** The zoom slider is held in (1) or out (-1), or let go (0). */
-    data class ZoomHold(val direction: Int) : GimbalEvent
+    /** The zoom slider is held towards T (1) or W (-1), or let go (0). */
+    data class SliderHold(val direction: Int) : GimbalEvent
 }
 
 /**
@@ -46,7 +46,7 @@ class OsmoHandle {
     private var switchDown = false
     private var switchPresses = 0
     private var switchAt = 0L
-    private var zoomCode = 0
+    private var sliderCode = 0
     private var holding = 0
     private var holdSince = 0L
     private var lastReport = 0L
@@ -60,11 +60,11 @@ class OsmoHandle {
         triggerBlockedUntil = 0L
         switchDown = false
         switchPresses = 0
-        zoomCode = 0
+        sliderCode = 0
         holding = 0
     }
 
-    /** The gimbal is gone: starts afresh, and ends a zoom that was being held. */
+    /** The gimbal is gone: starts afresh, and ends a hold of the slider. */
     fun letGo(): List<GimbalEvent> {
         val out = ArrayList<GimbalEvent>(1)
         release(out)
@@ -105,14 +105,14 @@ class OsmoHandle {
         }
         switchDown = switch
 
-        zoom(b4, b5, now, out)
+        slider(b4, b5, now, out)
         return out + tick(now)
     }
 
-    private fun zoom(b4: Int, b5: Int, now: Long, out: MutableList<GimbalEvent>) {
+    private fun slider(b4: Int, b5: Int, now: Long, out: MutableList<GimbalEvent>) {
         val code = (b4 and 0x80) or (b5 and 0x1F)
-        if (code == zoomCode) return // the same code sent twice
-        zoomCode = code
+        if (code == sliderCode) return // the same code sent twice
+        sliderCode = code
         val inHeld = b5 and 0x03 != 0
         val inMark = b4 and 0x80 != 0
         val outHeld = b5 and 0x18 != 0
@@ -121,24 +121,24 @@ class OsmoHandle {
             inHeld && inMark || outHeld && outMark -> release(out)
             inHeld -> hold(1, now, out)
             outHeld -> hold(-1, now, out)
-            inMark -> out += GimbalEvent.ZoomStep(1)
-            outMark -> out += GimbalEvent.ZoomStep(-1)
+            inMark -> out += GimbalEvent.SliderPush(1)
+            outMark -> out += GimbalEvent.SliderPush(-1)
         }
     }
 
     private fun hold(direction: Int, now: Long, out: MutableList<GimbalEvent>) {
         holding = direction
         holdSince = now
-        out += GimbalEvent.ZoomHold(direction)
+        out += GimbalEvent.SliderHold(direction)
     }
 
     private fun release(out: MutableList<GimbalEvent>) {
         if (holding == 0) return
         holding = 0
-        out += GimbalEvent.ZoomHold(0)
+        out += GimbalEvent.SliderHold(0)
     }
 
-    /** What time alone decides: presses that turned out to be the last, and a zoom whose "let go" got lost. */
+    /** What time alone decides: presses that turned out to be the last, and a hold whose "let go" got lost. */
     fun tick(now: Long): List<GimbalEvent> {
         val out = ArrayList<GimbalEvent>(1)
         if (triggerAt != 0L && now >= triggerAt) {
@@ -158,7 +158,7 @@ class OsmoHandle {
             stickX = 0f
             stickY = 0f
         }
-        if (silent || now - holdSince > MAX_ZOOM_MS) release(out)
+        if (silent || now - holdSince > MAX_SLIDER_MS) release(out)
         return out
     }
 
@@ -175,6 +175,6 @@ class OsmoHandle {
         /** After a double press or a hold of the trigger its single press code is left alone this long. */
         private const val GESTURE_MS = 1000L
         private const val SILENT_MS = 500L
-        private const val MAX_ZOOM_MS = 10_000L
+        private const val MAX_SLIDER_MS = 10_000L
     }
 }

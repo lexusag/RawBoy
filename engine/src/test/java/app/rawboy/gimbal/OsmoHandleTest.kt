@@ -1,4 +1,4 @@
-package app.rawboy.camera.gimbal
+package app.rawboy.gimbal
 
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -63,12 +63,12 @@ class OsmoHandleTest {
     }
 
     @Test
-    fun theZoomSliderStepsOrHolds() {
+    fun theSliderIsPushedOrHeld() {
         hold(100, b4 = 0x81)
         hold(100)
         hold(50, b5 = 0x04)
         hold(100)
-        assertEquals(listOf<GimbalEvent>(GimbalEvent.ZoomStep(1), GimbalEvent.ZoomStep(-1)), got)
+        assertEquals(listOf<GimbalEvent>(GimbalEvent.SliderPush(1), GimbalEvent.SliderPush(-1)), got)
         got.clear()
         hold(50, b5 = 0x03)
         hold(400)
@@ -78,15 +78,15 @@ class OsmoHandleTest {
         hold(400)
         hold(50, b5 = 0x1C)
         hold(100)
-        assertEquals(listOf(1, 0, -1, 0).map { GimbalEvent.ZoomHold(it) }, got)
+        assertEquals(listOf(1, 0, -1, 0).map { GimbalEvent.SliderHold(it) }, got)
     }
 
     @Test
-    fun aLostLinkEndsTheZoomAndCentresTheStick() {
+    fun aLostLinkEndsTheHoldAndCentresTheStick() {
         got += handle.report(byteArrayOf(0x4A, 1, 0, 0, 1, 0x03, 0, 0), now)
         assertEquals(0.5f, handle.stickX, 0.01f)
         got += handle.tick(now + 600)
-        assertEquals(listOf(1, 0).map { GimbalEvent.ZoomHold(it) }, got)
+        assertEquals(listOf(1, 0).map { GimbalEvent.SliderHold(it) }, got)
         assertEquals(0f, handle.stickX, 0f)
     }
 
