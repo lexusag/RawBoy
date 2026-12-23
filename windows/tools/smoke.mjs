@@ -14,7 +14,8 @@ import { basename, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 const PORT = 9333;
-const PATIENCE_MS = 60_000;
+// GitHub's slower machines draw a large photo, without a graphics card, in a minute and load the page in 40 s.
+const PATIENCE_MS = 180_000;
 /**
  * jpegli and libjxl calculate with whatever instructions the processor has, which round otherwise: these files needn't have the same
  * bytes, but their pictures may only be this far apart on average (white = 1). All others have to be the same.
@@ -221,7 +222,7 @@ try {
   await page.evaluate(`document.querySelector('.dialog .primary').click()`);
   // At full size, 24 MP of it: over a minute where there is no graphics card.
   await until('  and saves each beside its photo', () => page.evaluate(`document.querySelector('.batch-progress') === null`)
-    .then((over) => over && ['Київ 1.png', 'b.png', ...(raw ? [basename(raw)] : [])].every((name) => existsSync(join(photos, name.replace(/\.[^.]+$/, '-rawboy.jpg'))))), 5 * PATIENCE_MS);
+    .then((over) => over && ['Київ 1.png', 'b.png', ...(raw ? [basename(raw)] : [])].every((name) => existsSync(join(photos, name.replace(/\.[^.]+$/, '-rawboy.jpg'))))), 2 * PATIENCE_MS);
   const third = start(photos);
   await until('a folder opens in Browse, with its path at the top', () => third.exitCode === 0
     && page.evaluate(`document.querySelector('.page:not(.hidden) .folder-path')?.textContent === ${JSON.stringify(photos)}`));

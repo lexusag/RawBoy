@@ -15,6 +15,8 @@ Android raw developer with an **AgX** tone mapper (RawBoy also offers Filmic and
   (see [RawBoy Video](docs/raw-video.md)).
 - **RawBoy Web** (`web/`): RawBoy and RawBoy Auto in the browser, plus **RawBoy Browser** for culling a folder of
   raws, as three tabs (see [RawBoy Web](docs/web.md)). Try it at **[app.rawboy.link](https://app.rawboy.link)**.
+- **RawBoy Desktop** for the Mac (`ios/Desktop`, see [RawBoy Desktop](docs/desktop.md)) and for Windows (`windows/`, in development,
+  see [RawBoy Desktop for Windows](docs/windows.md)): Pro, Auto, Browse and the Packer in one window, with edits saved beside each photo.
 - **RawBoy Packer** (`web/packer.html`): a web page that repackages raws and DNGs as smaller DNGs (JPEG XL or
   lossless), keeping Sony and Fujifilm lens corrections (see [RawBoy Packer](docs/packer.md)).  Try it at **[packer.rawboy.link](https://packer.rawboy.link)**.
 
@@ -27,6 +29,7 @@ Android raw developer with an **AgX** tone mapper (RawBoy also offers Filmic and
 
 - [RawBoy controls](docs/rawboy.md): sliders, LUTs, lens corrections and output naming
 - [RawBoy Desktop](docs/desktop.md) (macOS, in development)
+- [RawBoy Desktop for Windows](docs/windows.md) (in development): installing it, keys, where files are; [releasing it](docs/windows-release.md)
 - [Feature matrix](docs/features.md): every feature by platform and release, with the web features Desktop still lacks; [Camera's](docs/features-camera.md)
 - [RawBoy Auto](docs/auto.md)
 - [RawBoy Camera](docs/camera.md), including its Film mode; [phone profiles](docs/camera-platforms.md): how the camera adapts to a phone and how to add one; [high-ISO denoise plan](docs/high-iso-denoise.md)
@@ -54,6 +57,7 @@ Android raw developer with an **AgX** tone mapper (RawBoy also offers Filmic and
 | `shaders/` | The develop GLSL (develop, denoise, bokeh, light leaks, light effects, film formation): the single source of truth for Android, iOS and the web (see [shaders/README.md](shaders/README.md)). |
 | `ios/` | The iOS apps, generated with XcodeGen from `project.yml`: `Pro/`, `Auto/` and `Camera/` app targets, `Engine/` (the Swift/Metal port of the engine), `EngineTests/`, `native/` (the C++ engine built as frameworks), `shaders/` (generates the Metal shaders from the root `shaders/`) and `mediapipe/` (model fetch). |
 | `web/` | **RawBoy Web** (Vite + React + TypeScript): `src/engine/` is the TypeScript port of the Kotlin engine, `src/ui/` the RawBoy, Auto and Browser tabs, `src/worker/` the Web Workers, `src/drive/` Google Drive, and `native/` the C++ engine compiled to WebAssembly. Also its Dockerfile and nginx config (see [web/README.md](web/README.md)). |
+| `windows/` | **RawBoy Desktop for Windows**: the Tauri app around `web/`'s page (`src-tauri/`), the C++ engine as DLLs (`native/`) and its Rust crates (`crates/`) (see [windows/README.md](windows/README.md)). |
 | `luts/` | Bundled `.cube` film-look LUTs, plus `spektrafilm/` (spektrafilm's film stock LUTs, CC BY-SA 4.0). |
 | `changelog/` | Per-change changelog fragments (`YYYY-MM-DD-<slug>.md`) added by pull requests to avoid merge conflicts; periodically folded into [CHANGELOG.md](CHANGELOG.md) with `node tools/changelog/rollup.mjs`. |
 | `docs/` | User and developer documentation (see [Documentation](#documentation)). |

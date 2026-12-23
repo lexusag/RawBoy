@@ -2363,6 +2363,31 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ================================================================================
+Mediabunny (RawBoy Web's Video and Montage pages)
+================================================================================
+
+Copyright (c) Vanilagy and contributors. Unmodified; its source is at
+https://github.com/Vanilagy/mediabunny. Licensed under the Mozilla Public
+License, Version 2.0: https://www.mozilla.org/MPL/2.0/
+
+================================================================================
+Anthropic TypeScript SDK (RawBoy Web's Montage page)
+================================================================================
+
+Copyright Anthropic, PBC. Licensed under the Apache License, Version 2.0; see
+the full text above under "MediaPipe". Loaded only when Claude is asked for a
+montage, with your own key.
+
+================================================================================
+Tauri JavaScript API and updater plugin (RawBoy Desktop for Windows)
+================================================================================
+
+Copyright (c) 2017 - Present Tauri Programme within The Commons Conservancy.
+Licensed under the MIT License or the Apache License, Version 2.0; RawBoy uses
+them under the latter, see the full text above under "MediaPipe". The licences
+of the Rust crates in the app follow at the end of its own Licences window.
+
+================================================================================
 zlib (RawBoy Web, Emscripten port; RawBoy Desktop for Windows native DLLs)
 ================================================================================
 

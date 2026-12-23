@@ -31,6 +31,12 @@ gh variable set WINDOWS_UPDATE_PUBLIC_KEY -R lexusag/RawBoy < ~/rawboy-windows-u
 
 Keep the key file and its password somewhere safe: without them, everybody has to install the next version by hand.
 
+## Licences
+
+`windows/tools/rust-notices.mjs` writes the licences of all Rust crates in the app into the installer's page, where the Licences window shows
+them after `licenses/THIRD_PARTY_NOTICES.txt`. It fails when a new crate comes without a licence text. Anything else that is added to the app goes into
+the shared file by hand.
+
 ## What the installer registers
 
 In `windows/src-tauri/installer/hooks.nsh`, for the current user: "Open with" for the photo types (never as the default), the entry in

@@ -79,6 +79,10 @@ jobs:
           key: windows-installer-2-${{ matrix.arch }}-${{ hashFiles('windows/src-tauri/Cargo.lock', 'windows/src-tauri/Cargo.toml') }}
           restore-keys: windows-installer-2-${{ matrix.arch }}-
 
+      # Into the page as built: cargo has fetched nothing before the cache is there.
+      - name: Licences of the Rust crates
+        run: node windows/tools/rust-notices.mjs ${{ matrix.target }} web/dist/rust_notices.txt
+
       - name: Settings of this build
         shell: bash
         env:

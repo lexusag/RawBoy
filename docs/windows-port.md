@@ -560,6 +560,10 @@ Everything here is React/TypeScript in RawBoy `web/src/desktop/` plus small host
   `%LOCALAPPDATA%\RawBoy Desktop\` for caches), a Windows column in `docs/features.md`, changelog fragment, README
   link, `CLAUDE.md` section "RawBoy Desktop for Windows" (layout, how to build, traps found so far).
 - **Done when**: owner can follow `docs/windows.md` from a clean machine.
+- **As built**: presets, settings and caches are all in WebView2's storage, `%LOCALAPPDATA%\app.rawboy.desktop`, and LUTs stay in the folder the user chose,
+  so the two folders planned above don't exist. The Windows column in `docs/features.md` says for every feature what the app has. The licences of the Rust
+  crates are collected while the installer is built (`windows/tools/rust-notices.mjs`) and shown after the shared notices; a crate without a licence text
+  fails the build. The pre-release itself is the owner's step: the update key, then "attach to the release" (`docs/windows-release.md`).
 
 ---
 
