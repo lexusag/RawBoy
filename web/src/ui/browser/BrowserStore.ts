@@ -429,11 +429,20 @@ export class BrowserStore {
 
   /** Where RawBoy keeps the edits of the photo at [path], whichever way it was opened (the Windows app). */
   async sidecarBeside(path: string): Promise<EditsSidecar> {
+    return (await this.sidecarsBeside([path]))[0];
+  }
+
+  /** [sidecarBeside] for several photos, each folder listed once. */
+  async sidecarsBeside(paths: string[]): Promise<EditsSidecar[]> {
     const { files } = platform();
-    const folder = files.paths.parent(path)!;
-    const names = (await files.listFolder(folder)).filter((e) => e.kind === 'file').map((e) => e.name);
-    const photo = files.paths.name(path);
-    return this.sidecarOf({ path: folder, name: files.paths.name(folder) }, photo, PhotoSidecar.nameFor(photo, names));
+    const listed = new Map<string, Promise<string[]>>();
+    const namesIn = async (folder: string) => (await files.listFolder(folder)).filter((e) => e.kind === 'file').map((e) => e.name);
+    return Promise.all(paths.map(async (path) => {
+      const folder = files.paths.parent(path)!;
+      if (!listed.has(folder)) listed.set(folder, namesIn(folder));
+      const photo = files.paths.name(path);
+      return this.sidecarOf({ path: folder, name: files.paths.name(folder) }, photo, PhotoSidecar.nameFor(photo, await listed.get(folder)!));
+    }));
   }
 
   private sidecarOf(folder: Folder, photo: string, name: string): EditsSidecar {

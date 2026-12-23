@@ -229,6 +229,8 @@ export interface OutputFolder {
   image?(nameFor: (counter: number) => string): NewImage<string>;
   /** The folder named [name] inside this one, made if missing (one level; [name] is already clean). */
   child(name: string): Promise<OutputFolder>;
+  /** Exports beside the photos: the folder that [photo] goes to, in place of this one. */
+  forPhoto?(photo: File): Promise<OutputFolder>;
 }
 
 /** [folder], or its subfolder [name] (cleaned by cleanSubfolder; "" = the folder itself). */
@@ -251,6 +253,13 @@ export const localFolder = (folder: Folder): OutputFolder => ({
     await files.mkdir(path);
     return localFolder({ path, name });
   },
+});
+
+/** Each photo's own folder, or [subfolder] in it (the Windows app, which knows where photos are; [like]: one of the folders). */
+export const besidePhotos = (like: Folder, subfolder: string): OutputFolder => ({
+  ...localFolder(like),
+  name: 'each photo’s folder',
+  forPhoto: (photo) => intoSubfolder(localFolder(platform().folderOf!(photo)!), subfolder),
 });
 
 /** Writes [blob] into [folder] under the first free name from [nameFor] (counter 0, 1, ...), like MediaStoreOutput. */

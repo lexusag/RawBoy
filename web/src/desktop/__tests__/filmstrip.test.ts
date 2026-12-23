@@ -131,4 +131,19 @@ describe('the filmstrip', () => {
     expect(strip.state.photos.map((p) => p.name)).toEqual(['IMG_2.CR3', 'IMG_4.CR3', 'IMG_10.CR3']);
     expect(current()).toBe('IMG_2.CR3');
   });
+  it('picks photos for an export without opening them, and never one in the cloud by the way', async () => {
+    onlineOnly = ['IMG_3.dng'];
+    await open('Київ', 'IMG_2.CR3');
+    const [first, cloud, last] = strip.state.photos.map((p) => p.path);
+    strip.click(last, 'shift');
+    expect(strip.batch).toEqual([first, last]);
+    strip.click(cloud, 'ctrl');
+    expect(strip.batch).toEqual([first, cloud, last]);
+    strip.pickAll();
+    expect(strip.batch).toEqual([first, last]);
+    expect(pro.asked).toEqual(['IMG_2.CR3']);
+    strip.click(last, 'plain');
+    expect(strip.batch).toEqual([]);
+    await vi.waitFor(() => expect(current()).toBe('IMG_10.CR3'));
+  });
 });

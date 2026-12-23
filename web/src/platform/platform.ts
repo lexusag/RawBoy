@@ -9,7 +9,7 @@ export interface Folder {
 }
 
 /** Folders RawBoy opens again on later visits. */
-export type RememberedFolder = 'browseFolder' | 'lutFolder';
+export type RememberedFolder = 'browseFolder' | 'lutFolder' | 'exportFolder';
 
 /** Where a folder picker starts; the browser keeps the last place of each. */
 export type FolderPurpose = 'browse' | 'export' | 'luts' | 'video-takes' | 'video-export-folder';
@@ -63,6 +63,8 @@ export interface Platform {
 
   /** Makes exports that go into [folder] as they are developed, under the first free name from [nameFor] (counter 0, 1, ...). */
   newImage?: (folder: Folder, nameFor: (counter: number) => string) => NewImage<string>;
+  /** The folder [file] is in, where files have a place that is known (the Windows app). */
+  folderOf?(file: File): Folder | null;
   /** Where files go when no folder is asked for, if the platform doesn't download them. */
   downloads?(): Promise<Folder | null>;
 

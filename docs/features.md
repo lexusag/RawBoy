@@ -102,7 +102,7 @@ Kotlin lack only `filmLeaks` web-only prototype fields). So most gaps here are *
 | Presets: batch select to delete / export | 1.9.2 | ✓ | ✓ 1.17.0 | — | ✓ | ? | |
 | Presets: **Denoise & sharpening group** | 1.1.3 | ✓ | ✓ unreleased | — | ✓ unreleased | ✓ unreleased | `PresetGroup.denoise` / `DENOISE`, off by default in Save preset; old Detail-only presets keep their denoise, ones with Light leave it to Auto (as `Presets.ts`). Auto: a preset sets denoise and sharpening only with this group; Auto denoise all drops it |
 | Presets: Masks, Retouch groups | ≤1.1.1 | ✓ | ✓ 1.17.0 | — | ✓ | ✓ | |
-| Pro: **Switch a section's edits off / on** (values kept) | unreleased | | ✓ | — | | ✓ | Desktop: a switch in each inspector section header; web: one per controls tab. `disabledSections` in the edits JSON (`disabled`), not in presets or carry-over; `EditSections.swift/.ts` |
+| Pro: **Switch a section's edits off / on** (values kept) | unreleased | | ✓ | ✓ unreleased | | ✓ | Desktop: a switch in each inspector section header; web: one per controls tab. `disabledSections` in the edits JSON (`disabled`), not in presets or carry-over; `EditSections.swift/.ts` |
 | Presets: **Light leaks (generated) group** | unreleased | ✓ | ✓ | — | ✓ | ✓ | `PresetGroup.leaks` / `LEAKS` (`filmLeaks`), off by default in Save preset; layers on top of Auto looks (`replacesLook` false) |
 | **B&W leaks and effects go grey** (`uMonoFx`) | unreleased | ✓ | ✓ | — | ✓ | ✓ | A black and white picture (Camera's B&W mode, or a bundled mono LUT at full strength and no Film) greys the leaks and effects drawn on it: last line of the shader, `monoFx`. Pro's own Saturation −100 is not B&W here (leaks stay coloured) |
 | Presets with no photo open | 1.17.8 | ✓ | ✓ 1.17.8 | — | ? | ? | |
@@ -126,7 +126,7 @@ Kotlin lack only `filmLeaks` web-only prototype fields). So most gaps here are *
 | `D` frame colour | 1.14.0 | ✓ | ✓ 1.17.0 | — | — | — | tap outside the photo on the phones |
 | `X` Censor (P paint, E erase, I pick colour, `[` `]`) | unreleased | ✓ | — | — | n/a | n/a | |
 | `C` Crop & rotate, `⇧C` Copy previous, Enter finishes heal | 1.15.10 | ✓ | ✓ | — | n/a | n/a | |
-| `=` / `-` / `0` exposure keys (1/10 EV; ⇧ 1/3 EV, ⌥ 1/30 EV; Auto: Brightness of the photo or grid selection) | unreleased | n/a | ✓ unreleased | — | n/a | n/a | Pro and Auto on Desktop |
+| `=` / `-` / `0` exposure keys (1/10 EV; ⇧ 1/3 EV, ⌥ 1/30 EV; Auto: Brightness of the photo or grid selection) | unreleased | n/a | ✓ unreleased | ✓ unreleased | n/a | n/a | Pro and Auto on Desktop; Windows without the 1/30 EV step |
 | Help sheet, version, licences, Ko-fi link | ≤1.1.1; 1.12.2 | ✓ | ✓ 1.17.0; version 1.17.6 | — | ✓ | ✓ | |
 | Crash report (saved on the phone, offered after a crash, Share in the help sheet) | unreleased | — | — | — | — | ✓ unreleased | Android Pro and Auto; includes Android's record of native crashes and out-of-memory kills |
 | Zoom hint at the foot of the photo | ≤1.1.1 | ✓ | ? | — | ? | ✓ | |
@@ -137,11 +137,11 @@ Kotlin lack only `filmLeaks` web-only prototype fields). So most gaps here are *
 | Export Frame **Auto colour** (Pentax / Contax 645 imprint in the complement of, or matching, the photo's main colour; off by default) | unreleased | ✓ | ✓ | — | ✓ | ✓ | Same picker on every platform (`FrameColorPicker`); built without a compiler here, untested on devices |
 | Export Frame (date stamp, Pentax / Contax 645) | 1.16.12 | ✓ | ✓ 1.17.0 | — | ✓ | ✓ | Pentax / Contax 645 rebates cover the photo's edges and keep its size (unreleased; before, they added pixels around it) |
 | Film scan 1.5× | 1.10.0 | ✓ | ✓ 1.17.4 | — | ✓ 1.17.4 | ✓ | |
-| Send to Auto (one photo) / back | ≤1.1.1 | ✓ | ✓ 1.17.8 (To Auto; E in Auto photo view and Pro outside Masks) | — | — | ✓ | iOS has no edits file |
+| Send to Auto (one photo) / back | ≤1.1.1 | ✓ | ✓ 1.17.8 (To Auto; E in Auto photo view and Pro outside Masks) | ✓ unreleased | — | ✓ | iOS has no edits file |
 | Google Drive open / save | 1.5.0 | ✓ | n/a | n/a | n/a | n/a | Drive's desktop folder covers it |
 | "New version available" banner | 1.6.0 | ✓ | — | — | n/a | n/a (Play) | **Gap.** Desktop has no updater; releases are DMGs on GitHub |
 | Warning before closing mid-work | 1.14.0 | ✓ | ✓ 1.18.3 (quit) | — | n/a | n/a | |
-| **Batch export from Pro** (photos picked in the filmstrip, each with its own edits) | — | — | ✓ unreleased | — | — | — | Desktop only. ⌘-click / ⇧-click / ⌘A in the filmstrip, then ⌘E; progress, time left and Stop as Auto's Export all. The other platforms' Pro opens one photo; Auto's Export all covers batches there |
+| **Batch export from Pro** (photos picked in the filmstrip, each with its own edits) | — | — | ✓ unreleased | ✓ unreleased | — | — | Desktop only (Mac and Windows). ⌘-click / ⇧-click / ⌘A in the filmstrip, then ⌘E (Windows: Ctrl); progress, time left and Stop as Auto's Export all. The other platforms' Pro opens one photo; Auto's Export all covers batches there |
 | **Next / previous photo in Pro** (filmstrip of the folder, ← / →) | 1.17.7 | — | ✓ | ✓ unreleased | — | — | Desktop only (Mac and Windows). Web, iOS and Android Pro open a single file; to change photo you open another (web: back to the Browser tab). This is why carry-over is automatic there and on demand on Desktop |
 | Several instances at once (⇧⌘N, Dock menu) | unreleased | n/a (tabs) | ✓ | — | n/a | n/a | Desktop (Mac). Own window, photo and batch per instance; settings, presets and caches shared |
 | Multi-display, VoiceOver, Reduce Motion | 1.17.4 | n/a | ✓ | — | ✓ (iOS system) | ✓ TalkBack (Camera) | |
@@ -163,15 +163,15 @@ Kotlin lack only `filmLeaks` web-only prototype fields). So most gaps here are *
 | RawBoy preset for the batch / a selection | ≤1.1.1 | ✓ | ✓ 1.17.8 (list of Pro's presets) | — | ✓ | ✓ | Desktop and iOS keep the selection after a preset or lens preset (unreleased); web and Android clear it |
 | Partial presets (only the groups they hold) | 1.1.2 | ✓ | ✓ 1.17.2 | — | ✓ | ? | Denoise & sharpening group: unreleased on Desktop, iOS and Android |
 | Lens presets (by lens, per batch / selection / photo) | ≤1.1.1 | ✓ | ✓ 1.17.2; usable unreleased | — | ✓ | ✓ | Desktop before unreleased: Auto read its own list, which Pro's Lens tab never filled, so the picker didn't show. Now Auto lists the lens presets saved in Pro (one presets file), with a menu in the sidebar (batch), the selection's toolbar and the photo panel; iOS has no per-photo picker. Apply to all and Copy previous carry the lens preset choice: unreleased on all platforms |
-| Edit in RawBoy / Back to Auto (RawBoy edits per photo) | ≤1.1.1 | ✓ | ✓ 1.17.8 | — | — | ✓ | |
-| Copy / paste edits (Ctrl/⌘ C, Ctrl/⌘ V; C twice picks groups) | unreleased | ✓ | ✓ | — | — | — | Keyboard only, so not on iOS or Android. Copies the preset-default groups (not Lens, Masks, Denoise, Detail, generated leaks; never geometry); pastes onto the open photo or Auto's selection; shared between Pro and Auto |
+| Edit in RawBoy / Back to Auto (RawBoy edits per photo) | ≤1.1.1 | ✓ | ✓ 1.17.8 | ✓ unreleased | — | ✓ | |
+| Copy / paste edits (Ctrl/⌘ C, Ctrl/⌘ V; C twice picks groups) | unreleased | ✓ | ✓ | ✓ unreleased | — | — | Keyboard only, so not on iOS or Android. Copies the preset-default groups (not Lens, Masks, Denoise, Detail, generated leaks; never geometry); pastes onto the open photo or Auto's selection; shared between Pro and Auto |
 | Apply to all, Copy previous (⇧C) | ≤1.1.1 | ✓ | ✓ 1.17.2; ⇧C 1.17.8 | — | ✓ | ✓ | |
 | Auto denoise all / selection | 1.4.0 | ✓ | ✓ 1.17.2 | — | ✓ 1.4.7 | ✓ | |
 | Exposure- & shadows-aware auto denoise (+ Pro Auto denoise toggle) | unreleased | ✓ | ✓ unreleased | — | ✓ unreleased | ✓ unreleased | Auto adapts denoise to final exposure (Brightness, looks, presets) and positive Shadows; Pro adds a live **Auto** toggle button beside Luma denoise |
 | AI denoise, experimental (after the measured denoise) | unreleased | ✓ (Chrome/Edge, WebGPU) | ✓ unreleased | — | — | — | Desktop (Core ML) and Web (ONNX WebGPU): 100% view and batch export, saved in `rawboy:Auto` sidecars |
-| Remove from batch, Clear batch | 1.2.1 | Remove only | ✓ 1.17.2 | — | ✓ 1.4.7 | ✓ | Android: Clear batch is a top-bar button that asks first (unreleased); Remove from batch since 1.2.1 |
+| Remove from batch, Clear batch | 1.2.1 | Remove only | ✓ 1.17.2 | ✓ unreleased | ✓ 1.4.7 | ✓ | Android: Clear batch is a top-bar button that asks first (unreleased); Remove from batch since 1.2.1 |
 | Batch rotate ↺ ↻ | ≤1.1.1 | ✓ | ✓ 1.17.2 | — | ✓ | ✓ | |
-| Reset all photos | 1.17.5 | ? | ✓ | — | — | — | |
+| Reset all photos | 1.17.5 | ? | ✓ | ✓ unreleased | — | — | |
 | Sort by shoot date / file name | 1.2.0 | ✓ | ✓ 1.17.2 | — | ✓ | ✓ | |
 | Filter: camera, lens, ISO, date | 1.9.0 | ✓ | ✓ 1.17.8 | — | — | — | |
 | Filter: focal length, Unedited | 1.12.6; 1.17.10 | ✓ | ✓ 1.17.8 / 1.17.10 | — | — | — | |
@@ -185,7 +185,7 @@ Kotlin lack only `filmLeaks` web-only prototype fields). So most gaps here are *
 | Click a waiting photo to analyse it next | 1.1.2 | ✓ | ✓ 1.17.2 | — | ✓ | ? | |
 | Cached preview while a photo decodes | ≤1.1.1 | ✓ | ✓ 1.17.2 | — | ✓ | ✓ | |
 | **Neighbour photos decoded ahead** | 1.15.9 | ✓ | ✓ unreleased | — | — | — | Next photo decoded at full resolution, cached previews of the next 3 / previous 2 read ahead (`PhotoSession.prepare` / `adopt`), when Auto analyses in more than one lane (Macs; the web's rule too). iOS decodes only the shown photo |
-| Settings kept next to each photo (`rawboy:Auto`) | ≤1.1.1 | ◐ opt-in | ✓ 1.17.2 | — | — | — | |
+| Settings kept next to each photo (`rawboy:Auto`) | ≤1.1.1 | ◐ opt-in | ✓ 1.17.2 | ✓ always, unreleased | — | — | |
 | Keys: arrows, Return, Esc | ≤1.1.1 | ✓ | ✓ 1.17.2 | — | n/a | n/a | |
 | **Keys: Space / Backspace** (next / previous), **Delete** (remove), **C** (Crop) | ≤1.1.1; 1.15.10 | ✓ | ✓ unreleased | — | n/a | n/a | On the Mac: Space / ⌫ (the Delete key), ⌦ (fn-Delete, the web's Delete) and C; C, Return or Esc put Crop down |
 | Wheel zoom and wheel over sliders in the photo view | 1.3.0 | ✓ | ✓ 1.17.8 | — | n/a | n/a | |
@@ -210,7 +210,7 @@ Web "Browser" tab = culling; Desktop's counterpart is Browse mode, which hosts R
 | **Browse: double-click in the viewer goes back to the grid; right-click Send to Pro / Auto** | Viewer 0.2.6 | n/a | ✓ unreleased | — | Mouse-only use. In the viewer double-click leaves the photo (zoom stays on the wheel, press-and-hold and pinch). Right-click, in the viewer (new menu), the grid and the list: **Send to RawBoy Pro** and **Send to RawBoy Auto** (Looks / Film / As is), any file type (raw, JPEG, HEIC, PNG, TIFF); with several photos selected Pro opens the first |
 | **Send to Auto: picks, ≥ N stars, = N stars, "what the grid shows"** | ≤1.1.1 | ✓ | ◐ 1.18.0 | — | **Gap.** Only the selection (and the right-click menu); Develop as Looks / Film / As is ✓ (web 1.4.4; Desktop 1.17.8). Desktop's As is carries only the sidecar (crop, turn, RawBoy edits; no measured denoise or presets; unreleased), the web's As is reads `rawboy:Auto` only |
 | Edit in RawBoy (`E`) | ≤1.1.1 | ✓ | ✓ 1.18.0 in-process | — | |
-| Edits in sidecars (`rawboy:Develop`, `rawboy:Auto`) | ≤1.1.1 | ◐ opt-in | ✓ always | — | |
+| Edits in sidecars (`rawboy:Develop`, `rawboy:Auto`) | ≤1.1.1 | ◐ opt-in | ✓ always | ✓ always, unreleased | |
 | **Reopen a folder: photos with Auto settings go back into Auto** | ≤1.1.1 | ✓ | — | — | **Gap.** Browse reads sidecars for ratings only; Auto restores a photo's settings only when that photo is added to Auto again |
 | Reopen last folder | 1.1.2 | ✓ | ✓ unreleased (#400, at launch; before, only through Viewer settings) | — | |
 | darktable duplicates (`NAME_01.CR2.xmp`) | ≤1.1.1 | ✓ | ? | — | The Viewer's sidecar code names `NAME.xmp` and `NAME.EXT.xmp`; no `_01` handling found |
@@ -319,7 +319,7 @@ each table above).
 | Native C++ engine DLLs (`rawboy_native`, `rawboy_jpeg`), zero-copy hand-over, DirectML AI | Phase N | ◐ unreleased | **WN.1**: `rawboy_native.dll` + `rawboy_jpeg.dll` built for Windows x64 (SSE4.2) & ARM64 with `clang-cl`, DNG SDK (`qWinOS=1`), all logical cores, `rb_*`-only exports, and bit-identical hash harness (`windows/native/`); **WN.2**: Rust binding; **WN.3**: decoded photos reach the page in shared memory; **WN.4**: Pro and Auto decode with it, healing, drafts and JPEG XL previews too (HEIC and PNG still in WebAssembly); **WN.5**: exports are encoded natively (jpegli, LZW TIFF) and written straight into their folder, Auto exports up to three photos at once, native packing for the Pack tab; **WN.6**: AI denoise and the depth estimate run natively on the graphics card (ONNX Runtime with DirectML), or on the processor |
 | Files by path (Recycle Bin, watching, places), one window that comes back where it was, single instance, Open with and drops, command line, menu bar, quit question, taskbar progress, notifications | Phase 2 | ◐ unreleased | W2.1–W2.5: the crates `rawboy-host` and `rawboy-shell` from RawBoy Viewer, `web/src/desktop` |
 | Installer (x64, ARM64) for the current user, Open with, `rawboy-desktop://` links, updates from the Help menu | Phase 2 | ◐ unreleased | W2.6: `docs/windows-release.md`; not code-signed yet |
-| Desktop Pro, Auto, modes, sidecars, batch export | Phase 3 | ◐ unreleased | W3.1: Pro, Auto, Browse and Pack in one window (Ctrl+1 to 4), the last folder again in Browse, Help with the app's own keys, Settings with Interface size 85–150 %; W3.2: Pro saves every photo's edits in its sidecar, filmstrip and ← / →; Browse shows the folder's whole path and photos in Explorer |
+| Desktop Pro, Auto, modes, sidecars, batch export | Phase 3 | ◐ unreleased | W3.1: Pro, Auto, Browse and Pack in one window (Ctrl+1 to 4), the last folder again in Browse, Help with the app's own keys, Settings with Interface size 85–150 %; W3.2: Pro saves every photo's edits in its sidecar, filmstrip and ← / →; Browse shows the folder's whole path and photos in Explorer; W3.3: in wide windows Pro has the Mac's one-row bar and its panel of sections (dot, switch and reset each), photo only (F or Tab), and the Mac's V, E, Enter and `=` / `-` / `0` keys; W3.4: export beside the photo or into a folder, batch export from the filmstrip; W3.5: Auto's grid with the batch sidebar, its photo view with the bar and sections, settings always kept in `rawboy:Auto`, whole folders, Reset all photos and Clear batch; W3.6: Edit in Pro (E, Ctrl+Enter) and To Auto (E, Ctrl+Shift+A), copied edits shared between the two |
 | Browse mode and standalone RawBoy Viewer for Windows | Phase 4 | — | Planned |
 | Pack mode extras | Phase 5 | — | Planned |
 

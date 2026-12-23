@@ -31,7 +31,7 @@ const start = (...args) => spawn(exe, args, {
 });
 
 /** Waits until [test] gives something, and gives that. */
-async function until(what, test) {
+async function until(what, test, patience = PATIENCE_MS) {
   const from = performance.now();
   for (let last; ; await sleep(100)) {
     try {
@@ -43,7 +43,7 @@ async function until(what, test) {
     } catch (e) {
       last = e;
     }
-    if (performance.now() - from > PATIENCE_MS) throw new Error(`${what}: not within ${PATIENCE_MS / 1000} s`, { cause: last });
+    if (performance.now() - from > patience) throw new Error(`${what}: not within ${patience / 1000} s`, { cause: last });
   }
 }
 
@@ -165,6 +165,14 @@ try {
     page.evaluate(`document.body.dataset.tab === 'auto' && document.querySelector('.page:not(.hidden) [data-command=export]')?.textContent.includes('(${raw ? 3 : 2})')`));
   if (process.env.SMOKE_SCREENSHOT) execFileSync('powershell', ['-NoProfile', '-File', join(import.meta.dirname, 'screenshot.ps1'), process.env.SMOKE_SCREENSHOT]);
 
+  const key = (key, code, ctrlKey = false) => page.evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: '${key}', code: '${code}', ctrlKey: ${ctrlKey}, bubbles: true, cancelable: true }))`);
+  await key('ArrowRight', 'ArrowRight');
+  await key('Enter', 'Enter', true);
+  await until('Ctrl+Enter opens a photo of it in Pro', () => page.evaluate(`document.body.dataset.tab === 'pro' && !document.querySelector('.pro-toolbar [data-command=export]').disabled`));
+  await key('e', 'KeyE');
+  await until('  and E gives it back to Auto', () => page.evaluate(`document.body.dataset.tab === 'auto' && document.querySelector('.page:not(.hidden)').innerText.includes('From Pro')`));
+  await until('  which saves it beside the photo', () => readdirSync(photos).some((name) => name.endsWith('.xmp') && readFileSync(join(photos, name), 'utf8').includes('rawboy:Auto')));
+
   for (const [tab, name] of [['browser', 'Browse'], ['pack', 'Pack'], ['pro', 'Pro']]) {
     await until(`${name} opens`, () => page.evaluate(`(() => {
       if (document.body.dataset.tab === '${tab}') return document.querySelector('.page:not(.hidden) .app-switcher .active')?.textContent === '${name}';
@@ -198,6 +206,22 @@ try {
   await arrow('ArrowLeft');
   await until('the left arrow goes back, to the saved turn', async () => (await openName()) === 'b.png'
     && page.evaluate(`document.querySelector('.toast')?.textContent.includes('b.xmp') ?? false`));
+  const parts = (shown) => page.evaluate(`['.pro-toolbar', '.sidebar', '.filmstrip'].every((s) => (document.querySelector('.page:not(.hidden) ' + s).offsetHeight > 0) === ${shown})`);
+  await until('the panel has its sections, or tabs in a narrow window', () => page.evaluate(`matchMedia('(min-width: 1100px) and (orientation: landscape)').matches
+    ? document.querySelectorAll('.inspector-title').length === 9 && document.querySelector('.desktop-bar').scrollWidth <= document.querySelector('.desktop-bar').clientWidth
+    : document.querySelector('.controls .tabs') !== null`));
+  await page.evaluate(`document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', code: 'KeyF', bubbles: true, cancelable: true }))`);
+  await until('F shows the photo only', () => parts(false));
+  await arrow('Escape');
+  await until('  and Esc brings the rest back', () => parts(true));
+  await press('a', 'KeyA');
+  await until('Ctrl+A picks the photos for an export', () => page.evaluate(`document.querySelector('.pro-toolbar [data-command=export]').textContent === 'Export ${raw ? 3 : 2}'`));
+  await press('e', 'KeyE');
+  await until('  which has their folder', () => page.evaluate(`document.querySelector('.dialog .export-place')?.textContent === ${JSON.stringify(photos)}`));
+  await page.evaluate(`document.querySelector('.dialog .primary').click()`);
+  // At full size, 24 MP of it: over a minute where there is no graphics card.
+  await until('  and saves each beside its photo', () => page.evaluate(`document.querySelector('.batch-progress') === null`)
+    .then((over) => over && ['Київ 1.png', 'b.png', ...(raw ? [basename(raw)] : [])].every((name) => existsSync(join(photos, name.replace(/\.[^.]+$/, '-rawboy.jpg'))))), 5 * PATIENCE_MS);
   const third = start(photos);
   await until('a folder opens in Browse, with its path at the top', () => third.exitCode === 0
     && page.evaluate(`document.querySelector('.page:not(.hidden) .folder-path')?.textContent === ${JSON.stringify(photos)}`));

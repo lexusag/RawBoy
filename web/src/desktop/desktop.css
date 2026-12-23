@@ -20,6 +20,126 @@
   font-size: 13px;
 }
 
+/* Pro's one-row bar (wide windows): an icon with its name, or the icon alone where the names don't fit. */
+.desktop-bar {
+  gap: 4px;
+}
+
+.desktop-bar .title {
+  padding: 0 8px;
+}
+
+.desktop-bar .bar-group {
+  display: flex;
+  flex: none;
+}
+
+.desktop-bar .bar-group + .bar-group {
+  padding-left: 4px;
+  border-left: 1px solid var(--border);
+}
+
+.desktop-bar button.icon {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-width: 36px;
+  padding: 3px 6px;
+}
+
+@media (min-width: 1400px) {
+  .desktop-bar .tool-label {
+    display: block;
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 13px;
+    white-space: nowrap;
+  }
+
+  .desktop-bar .open .tool-label {
+    display: none;
+  }
+}
+
+/* Photo only: nothing but the photo. */
+.photo-only > .toolbar,
+.photo-only > .workspace > .sidebar,
+.photo-only > .workspace > .strip-area {
+  display: none;
+}
+
+/* Pro's panel as sections that open and close. */
+.controls-body.inspector {
+  padding: 0;
+}
+
+.inspector-section {
+  border-bottom: 1px solid var(--border);
+}
+
+.inspector-section h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding-right: 16px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.inspector-title {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 0 0 0 12px;
+  border: 0;
+  background: none;
+  font: inherit;
+  text-align: left;
+}
+
+.inspector-title svg {
+  color: var(--muted);
+}
+
+.inspector-title[aria-expanded='true'] svg {
+  transform: rotate(90deg);
+}
+
+.inspector-title .edited {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.edits-off .inspector-title .edited {
+  background: var(--muted);
+}
+
+.inspector-section h3 input {
+  accent-color: var(--accent);
+}
+
+.inspector-section h3 button.text {
+  min-height: 28px;
+  padding: 0 4px;
+  font-size: 12px;
+}
+
+.inspector-content {
+  padding: 0 16px 14px;
+}
+
+.inspector-section.edits-off .inspector-content {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
 .workspace.with-filmstrip {
   display: grid;
   grid-template: 'photo side' minmax(0, 1fr) 'strip side' auto / minmax(0, 1fr) auto;
@@ -44,9 +164,16 @@
   }
 }
 
-.filmstrip {
+.strip-area {
   grid-area: strip;
-  flex: none;
+  min-width: 0;
+}
+
+.strip-area > .batch-progress {
+  border-top: 1px solid var(--border);
+}
+
+.filmstrip {
   display: flex;
   gap: 6px;
   padding: 6px 12px;
@@ -57,6 +184,7 @@
 }
 
 .filmstrip button {
+  position: relative;
   flex: none;
   display: grid;
   place-items: center;
@@ -77,8 +205,169 @@
   opacity: 1;
 }
 
+.filmstrip button[aria-pressed='true'] {
+  opacity: 1;
+  background: var(--border);
+}
+
+.filmstrip .picked {
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  fill: var(--accent);
+}
+
+.filmstrip .picked path {
+  fill: none;
+  stroke: var(--bg);
+  stroke-width: 1.8;
+}
+
 .filmstrip img {
   width: 100%;
   height: 60px;
   object-fit: contain;
+}
+
+/* The export dialog's Save to: the folder's whole path. */
+.export-place {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+
+/* Auto's grid in a wide window: the batch's settings beside it. */
+.batch-page {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+}
+
+.batch-main {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.batch-side {
+  flex: none;
+  width: 236px;
+  padding: 4px 16px 16px;
+  border-right: 1px solid var(--border);
+  background: var(--surface);
+  overflow-y: auto;
+}
+
+.batch-side h3 {
+  margin: 14px 0 6px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.batch-side .note {
+  margin: 6px 0 0;
+}
+
+.batch-side > button.text,
+.batch-side > div > button.text,
+.batch-lens button.text {
+  display: block;
+  padding: 0;
+  min-height: 32px;
+  text-align: left;
+}
+
+.batch-side select,
+.batch-side .auto-filters select {
+  width: 100%;
+  max-width: none;
+}
+
+.batch-side .auto-filters {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  overflow: visible;
+}
+
+.batch-side .auto-filters-label {
+  display: none;
+}
+
+/* Camera, lens and date over the whole width; the least and most ISO and focal length in pairs. */
+.batch-side .auto-filters select:nth-of-type(-n + 2),
+.batch-side .auto-filters select:nth-of-type(7) {
+  grid-column: 1 / -1;
+}
+
+/* Even cells, each photo whole in a 3:2 tile with its name and look under it. */
+.grid.even-grid {
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 14px 12px;
+  padding: 14px;
+}
+
+.even-grid .cell:disabled {
+  opacity: 1;
+}
+
+.even-grid .cell .thumb {
+  aspect-ratio: 3 / 2;
+}
+
+.even-grid .cell .thumb img {
+  transition: filter 0.6s ease-out;
+}
+
+.even-grid .cell .thumb img.export-waiting {
+  filter: grayscale(1) contrast(0.75) brightness(0.8);
+}
+
+.even-grid .cell-caption {
+  position: static;
+  min-height: 38px;
+  padding: 4px 3px 0;
+  background: none;
+}
+
+.even-grid .cell:focus-visible,
+.auto-grid .cell:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .even-grid .cell .thumb img {
+    transition: none;
+  }
+}
+
+/* Auto's photo view: what the look section holds, without the margins of the website's panel. */
+.auto-controls .inspector .look-mode,
+.auto-controls .inspector .look-strip,
+.auto-controls .inspector .preset-group,
+.auto-controls .inspector .photo-lens,
+.auto-controls .inspector .photo-preset {
+  margin: 8px 0 0;
+  padding-inline: 0;
+  border-bottom: 0;
+}
+
+.auto-controls .inspector .photo-preset {
+  flex-wrap: wrap;
+  border: 0;
+}
+
+.auto-controls .inspector .photo-preset .title {
+  flex-basis: 100%;
+}
+
+.auto-controls .inspector > .note {
+  padding: 12px 16px;
 }

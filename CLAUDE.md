@@ -500,7 +500,8 @@ Gradle modules: `:engine` (Android library, namespace `app.rawboy.engine`; Kotli
   (`openRequest.ts`; HTML drops never fire in the app, Tauri takes them) and the quit question. What only the app shows goes into `App` as
   `DesktopParts` (Pack tab, Help, tabs), Settings beside it; `help.ts` corrects the website's help lines by name (`OTHERWISE`): a new line that is only
   true in a browser needs one there. Pro's edits are always saved beside the photo there: `ProStore.findSidecar` (→ `BrowserStore.sidecarBeside`), which also turns carry-over off;
-  `Filmstrip.ts` is the strip and what ← / → open. Photos are `PathFile`s, read only when asked:
+  `Filmstrip.ts` is the strip and what ← / → open; `ProBatchExport.ts` exports the photos picked in it, each in a `PhotoSession` of its own. Wide windows have Pro's desktop layout (`ProApp`'s `desktop`: `.desktop-bar`, `ui/pro/Inspector.tsx`); keys only the app has in Pro go in `ui/pro/desktopKeys.ts`.
+  Auto has the same (`AutoApp`'s `desktop`: `.batch-page`, `InspectorSection.tsx`), and its sidecars from `AutoStore.findSidecars`. A photo of the batch opens in Pro as Auto has it (`ProStore.startingEdits`) unless Pro saved edits; Edit in Pro replaces those, and Undo brings them back. Photos are `PathFile`s, read only when asked:
   to `createImageBitmap`, object URLs and `postMessage` they are empty, so give those `inMemory(file)`. Rust: `rawboy-host` and
   `rawboy-shell` of the Viewer repository, pinned in `src-tauri/Cargo.toml` to the same release as `web/viewer-source.sh`.
   Native engine: `src/photos.rs` (an inline plugin, `photos:default`; commands in `build.rs` too) keeps decoded photos and hands previews and

@@ -35,3 +35,6 @@ export const PHONE_WIDTH = '(max-width: 560px)';
  * "desktop site" mode counts as a desktop).
  */
 export const PHONE_SCREEN = `${PHONE_WIDTH}, (orientation: landscape) and (max-height: 480px)`;
+
+/** Windows with room for the Windows app's desktop layouts, as the Mac app's. */
+export const WIDE_WINDOW = '(min-width: 1100px) and (orientation: landscape)';

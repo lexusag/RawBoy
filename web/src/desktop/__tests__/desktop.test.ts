@@ -84,6 +84,12 @@ describe('files opened by path', () => {
     const [raw, jpg, folder] = [at('Київ', 'a.CR3'), at('Київ', 'b.jpg'), at('Київ')];
     const actions = await openActions(files, 'pro', [], { link: [`rawboy-desktop://auto?as=plain&path=${encodeURIComponent(folder)}`, 'nonsense'] });
     expect(actions).toEqual([{ kind: 'auto', paths: [raw, jpg], mode: 'plain' }]);
+
+    // Developing a whole folder must not download what is only in the cloud; a photo named by itself may.
+    const list = files.listFolder.bind(files);
+    files.listFolder = async (p) => (await list(p)).map((e) => ({ ...e, onlineOnly: e.name === 'b.jpg' }));
+    expect(await openActions(files, 'auto', [folder], {})).toEqual([{ kind: 'auto', paths: [raw], onlineOnly: 1 }]);
+    expect(await openActions(files, 'auto', [jpg], {})).toEqual([{ kind: 'auto', paths: [jpg] }]);
   });
 
   it('the installer offers the app for the types it opens', () => {
@@ -158,7 +164,7 @@ describe('updates', () => {
 
 describe('the menu bar', () => {
   const actions = new Proxy({}, { get: () => () => {} }) as CommandActions;
-  const app = (over: { tab?: DesktopControls['tab']; photo?: boolean; folder?: string; packing?: boolean }) => ({
+  const app = (over: { tab?: DesktopControls['tab']; photo?: boolean; folder?: string; packing?: boolean; exporting?: boolean }) => ({
     tab: over.tab ?? 'pro',
     stores: {
       pro: { hasImage: over.photo ?? false, busy: false, state: { canUndo: true, canRedo: false, previousFileName: null } },
@@ -166,6 +172,7 @@ describe('the menu bar', () => {
       browser: { state: { folder: over.folder ? { name: 'Shoot', writable: true, path: over.folder } : null } },
     },
     packer: { getState: () => ({ running: over.packing ?? false }) },
+    batch: { exporting: over.exporting ?? false },
   }) as unknown as DesktopControls;
   const all = menus(actions, 'Version 1 & more');
   const key = (e: Partial<KeyboardEvent>) => commandFor(all, { key: '', code: '', ctrlKey: false, shiftKey: false, altKey: false, ...e } as KeyboardEvent)?.id;
@@ -217,7 +224,7 @@ describe('the menu bar', () => {
     expect(changes).not.toHaveProperty('redo');
     expect(changes).not.toHaveProperty('open');
     expect(changesBetween(empty, statesOf(all, app({ tab: 'browser' })))).toMatchObject({ pro: { checked: false }, browser: { checked: true }, undo: { enabled: true } });
-    expect(menuBar(all, app({}))[0]).toMatchObject({ label: '&File', items: [{ id: 'open', keys: 'Ctrl+O', enabled: true }, {}, { id: 'showInExplorer', enabled: false }, { separator: true }, { id: 'export', enabled: false }, {}, {}, { id: 'packRaws' }, {}, { id: 'settings', enabled: true }] });
+    expect(menuBar(all, app({}))[0]).toMatchObject({ label: '&File', items: [{ id: 'open', keys: 'Ctrl+O', enabled: true }, {}, { id: 'showInExplorer', enabled: false }, { separator: true }, { id: 'export', enabled: false }, { id: 'editInPro', enabled: false }, {}, {}, { id: 'packRaws' }, {}, { id: 'settings', enabled: true }] });
     expect(statesOf(all, app({ tab: 'browser', folder: 'C:\\Shoot' })).showInExplorer).toEqual({ enabled: true });
     expect(statesOf(all, app({ tab: 'pro', folder: 'C:\\Shoot' })).showInExplorer).toEqual({ enabled: false });
     const packing = statesOf(all, app({ tab: 'pack', photo: true, packing: true }));
@@ -250,13 +257,14 @@ describe('the help', () => {
 
 // The Mac's QuitGuardTests.
 describe('quitting', () => {
-  const idle: QuitWork = { proExporting: false, proAutoRunning: false, unsavedEditsOf: null, autoExporting: false, autoPhotosInProgress: 0, packerRunning: false };
+  const idle: QuitWork = { proExporting: false, proBatchLeft: 0, proAutoRunning: false, unsavedEditsOf: null, autoExporting: false, autoPhotosInProgress: 0, packerRunning: false };
   it('asks only when something would be lost', () => {
     expect(quitQuestion(idle)).toBeNull();
     expect(quitQuestion({ ...idle, autoPhotosInProgress: 1 })).toEqual({ message: 'Auto is still working on 1 photo.', confirmLabel: 'Quit Anyway' });
     expect(quitQuestion({ ...idle, autoPhotosInProgress: 3 })?.message).toBe('Auto is still working on 3 photos.');
     // Said once: a running export is the reason its photos are in progress.
     expect(quitQuestion({ ...idle, autoExporting: true, autoPhotosInProgress: 3 })?.message).not.toContain('3 photos');
+    expect(quitQuestion({ ...idle, proBatchLeft: 1 })?.message).toBe('1 of the picked photos is not exported yet.');
     expect(quitQuestion({ ...idle, packerRunning: true })?.message).toContain('Packer');
     expect(quitQuestion({ ...idle, proExporting: true, unsavedEditsOf: 'a.dng' })?.message.split('\n')).toHaveLength(2);
   });

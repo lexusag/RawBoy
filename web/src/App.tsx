@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { rawWorker } from './engine/raw/RawWorker';
 import { LutRepository } from './engine/lut/LutRepository';
-import { AutoApp } from './ui/auto/AutoApp';
+import { AutoApp, type AutoDesktop } from './ui/auto/AutoApp';
 import { AutoStore, type ImportMode } from './ui/auto/AutoStore';
-import { ProApp } from './ui/pro/ProApp';
+import { ProApp, type PickedPhotos } from './ui/pro/ProApp';
 import { ProStore } from './ui/pro/ProStore';
 import { isLensPreset } from './engine/develop/Presets';
 import { LicensesDialog } from './ui/common/LicensesDialog';
@@ -75,6 +75,9 @@ export interface DesktopParts {
   pack: ReactNode;
   /** The other photos of the folder, under the RawBoy tab's photo. */
   filmstrip: (pro: ProStore) => ReactNode;
+  /** Those picked there, to export in one go. */
+  picked: (pro: ProStore) => PickedPhotos;
+  auto: AutoDesktop;
   help: (tab: TabId) => { title: string; sections: HelpSection[] };
 }
 
@@ -197,7 +200,7 @@ export function App({ desktop }: { desktop?: DesktopParts }) {
 
   // Browser → RawBoy: one photo; Browser → Auto: the chosen photos join Auto's batch.
   const browserEdit = (file: File, sidecar: EditsSidecar | null) => {
-    if (pro.busy) return browser.showMessage('RawBoy is busy; try again when it has finished');
+    if (pro.busy) return browser.showMessage(`${tabs.pro} is busy; try again when it has finished`);
     void pro.open(file, undefined, sidecar);
     setTab('pro');
   };
@@ -216,7 +219,7 @@ export function App({ desktop }: { desktop?: DesktopParts }) {
 
   // Auto's detail view hands a photo to the RawBoy tab with its current look as the starting edits.
   const editInRawBoy = (id: string) => {
-    if (pro.busy) return auto.showMessage('RawBoy is busy; try again when it has finished');
+    if (pro.busy) return auto.showMessage(`${tabs.pro} is busy; try again when it has finished`);
     const handoff = auto.editInRawBoy(id);
     if (!handoff) return;
     proFromAuto = { id, file: handoff.file };
@@ -229,6 +232,7 @@ export function App({ desktop }: { desktop?: DesktopParts }) {
   const sendToAuto = () => {
     const file = pro.file;
     if (!file || pro.busy) return;
+    void pro.flushSidecar();
     if (!auto.receiveEdits(file, proState.params, fromAuto ? proFromAuto!.id : null)) {
       return pro.showMessage('Auto is exporting; try again when it has finished');
     }
@@ -241,13 +245,13 @@ export function App({ desktop }: { desktop?: DesktopParts }) {
         {desktop?.shell({ stores, tab, setTab, openHelp: nav.openHelp, showMessage: (text) => storeOf(tab).showMessage(text), sendToAuto })}
         <main>
           <section className={tab === 'pro' ? 'page' : 'page hidden'}>
-            <ProApp store={pro} backToAuto={fromAuto} onSendToAuto={sendToAuto} filmstrip={desktop?.filmstrip(pro)} />
+            <ProApp store={pro} backToAuto={fromAuto} onSendToAuto={sendToAuto} desktop={desktop != null} filmstrip={desktop?.filmstrip(pro)} picked={desktop?.picked(pro)} />
           </section>
           <section className={tab === 'auto' ? 'page' : 'page hidden'}>
-            <AutoApp store={auto} onEditInRawBoy={editInRawBoy} />
+            <AutoApp store={auto} onEditInRawBoy={editInRawBoy} desktop={desktop?.auto} />
           </section>
           <section className={tab === 'browser' ? 'page' : 'page hidden'}>
-            <BrowserApp store={browser} proSavesEdits={desktop != null} active={tab === 'browser' && !showHelp && !showLicenses} autoImportMode={autoState.importMode} onEditInRawBoy={browserEdit} onSendToAuto={browserToAuto} />
+            <BrowserApp store={browser} savesAllEdits={desktop != null} active={tab === 'browser' && !showHelp && !showLicenses} autoImportMode={autoState.importMode} onEditInRawBoy={browserEdit} onSendToAuto={browserToAuto} />
           </section>
           {desktop && packOpened.current && <section className={tab === 'pack' ? 'page' : 'page hidden'}>{desktop.pack}</section>}
         </main>

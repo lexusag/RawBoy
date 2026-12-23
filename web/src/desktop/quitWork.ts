@@ -4,6 +4,8 @@ import type { QuitQuestion } from '@rawboy/viewer/host';
 export interface QuitWork {
   /** RawBoy is exporting the open photo. */
   proExporting: boolean;
+  /** Photos picked in the strip that are still to be written. */
+  proBatchLeft: number;
   /** Auto Dev is measuring the photo. */
   proAutoRunning: boolean;
   /** The photo whose edits are kept nowhere: not exported, and in no sidecar. */
@@ -18,6 +20,7 @@ export interface QuitWork {
 function reasons(w: QuitWork): string[] {
   const out: string[] = [];
   if (w.proExporting) out.push('The photo is still exporting, and the file would not be written.');
+  if (w.proBatchLeft > 0) out.push(`${w.proBatchLeft} of the picked photos ${w.proBatchLeft === 1 ? 'is' : 'are'} not exported yet.`);
   if (w.autoExporting) out.push('Auto’s batch export is still running; photos not yet written would be skipped.');
   else if (w.autoPhotosInProgress > 0) {
     out.push(`Auto is still working on ${w.autoPhotosInProgress} photo${w.autoPhotosInProgress === 1 ? '' : 's'}.`);

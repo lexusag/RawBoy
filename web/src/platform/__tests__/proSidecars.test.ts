@@ -121,14 +121,31 @@ describe('edits beside the photo', () => {
     expect(store.unsavedEditsOf).toBe('a.dng');
   });
 
-  it('that were saved win over what Auto hands over', async () => {
-    await open('a.dng', developParams({ exposure: 0.5 }));
+  it('that were saved win over the develop in Auto’s batch', async () => {
+    store.startingEdits = (file) => (file.name === 'a.dng' ? developParams({ exposure: 0.5 }) : null);
+    await open('a.dng');
     expect(store.state.params.exposure).toBe(0.5);
     expect(await has('a.xmp')).toBe(false);
     edit({ contrast: 10 });
     await open('b.CR2');
-    await open('a.dng', developParams({ exposure: -1 }));
+    expect(store.state.params.exposure).toBe(0);
+    store.startingEdits = () => developParams({ exposure: -1 });
+    await open('a.dng');
     expect(store.state.params).toMatchObject({ exposure: 0.5, contrast: 10 });
+  });
+
+  it('give way to Edit in Pro, and Undo brings them back', async () => {
+    await open('a.dng');
+    edit({ contrast: 10 });
+    await store.flushSidecar();
+    await open('a.dng', { ...store.state.params, exposure: -1, contrast: 0 });
+    expect(store.state).toMatchObject({ canUndo: true, params: { exposure: -1, contrast: 0 } });
+    await store.flushSidecar();
+    expect(await disk.text(folder, 'a.xmp')).not.toContain('exposure'); // nothing was changed yet
+    store.undo();
+    expect(store.state.params).toMatchObject({ exposure: 0, contrast: 10 });
+    await open('a.dng', store.state.params);
+    expect(store.state.canUndo).toBe(false); // the same edits
   });
 
   it('take the turn the Viewer saved, unless they turn the photo themselves', async () => {

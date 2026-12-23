@@ -6,7 +6,7 @@ export const AUTO_HELP: HelpSection[] = [
   {
     title: 'Basics',
     items: [
-      { how: 'Add, or drop files', text: 'Each photo is developed automatically and gets a film look. JPEG, HEIC, PNG and TIFF work too, at lower quality.' },
+      { how: 'Add photos, or drop files', text: 'Each photo is developed automatically and gets a film look. JPEG, HEIC, PNG and TIFF work too, at lower quality.' },
       ...(driveConfigured() ? [{ how: 'Google Drive', text: 'Add › From Google Drive adds photos from your Drive; Save to Google Drive in the export options saves into a Drive folder you pick. RawBoy only sees the files you pick and the ones it saves.' }] : []),
       { how: 'Import as', text: 'Looks (a film LUT on the auto develop), Film (developed as film) or As is (no automatic edits and no look, a faster import for finished files such as TIFFs: add only a preset, e.g. grain; raws get their measured denoise), for photos added from now on.' },
       { how: 'Export', text: 'JPEG or TIFF and the size (Film scan 1.5× for Film looks), asked when you press Export all, Export on a selection or the photo view\'s Export; remembered. File name: a template with keywords and # counters, see File names below.' },

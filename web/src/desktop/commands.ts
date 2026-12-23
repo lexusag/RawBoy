@@ -1,5 +1,6 @@
 import type { MenuChanges, MenuEntry } from '@rawboy/viewer/host';
 import type { AppControls } from '../App';
+import type { ProBatchExport } from './ProBatchExport';
 import type { PackerStore } from '../packer/PackerStore';
 import { shortcutKey } from '../ui/common/shortcutKey';
 import type { TabId } from '../ui/common/tabs';
@@ -7,6 +8,8 @@ import type { TabId } from '../ui/common/tabs';
 /** The page, with what only the app has. */
 export interface DesktopControls extends AppControls {
   packer: PackerStore;
+  /** The export of the photos picked in Pro's strip. */
+  batch: ProBatchExport;
 }
 
 /** What a line of the menu does, and whether it can now. */
@@ -51,6 +54,11 @@ const pro = (a: DesktopControls) => a.stores.pro;
 /** RawBoy shows a photo that can be worked on. */
 const editing = (a: DesktopControls) => a.tab === 'pro' && pro(a).hasImage && !pro(a).busy;
 const autoPhoto = (a: DesktopControls) => (a.tab === 'auto' && a.stores.auto.state.export == null ? a.stores.auto.state.selected : null);
+/** Auto's grid shows, with photos that can be changed. */
+const batchInGrid = (a: DesktopControls) => {
+  const { selected, photos, export: running } = a.stores.auto.state;
+  return a.tab === 'auto' && selected == null && photos.length > 0 && running == null;
+};
 const developing = (a: DesktopControls) => editing(a) || autoPhoto(a) != null;
 
 function canOpen(a: DesktopControls): boolean {
@@ -65,10 +73,11 @@ export function menus(on: CommandActions, version: string): Menu[] {
       label: '&File',
       items: [
         { id: 'open', label: '&Open…', keys: 'Ctrl+O', run: on.open, enabled: canOpen },
-        { id: 'openFolder', label: 'Open &Folder in Browse…', keys: 'Ctrl+Shift+O', run: on.openFolder },
+        { id: 'openFolder', label: 'Open &Folder…', keys: 'Ctrl+Shift+O', run: on.openFolder },
         { id: 'showInExplorer', label: 'Show in E&xplorer', keys: 'Ctrl+R', run: on.showInExplorer, enabled: (a) => a.tab === 'browser' && a.stores.browser.state.folder?.path != null },
         'separator',
         { id: 'export', label: '&Export…', keys: 'Ctrl+E', run: on.export, enabled: canExport },
+        { id: 'editInPro', label: 'Edit &in Pro', keys: 'Ctrl+Enter', enabled: (a) => a.tab === 'auto' && a.stores.auto.state.export == null && a.stores.auto.state.photos.length > 0 },
         { id: 'sendToAuto', label: 'Send to &Auto', keys: 'Ctrl+Shift+A', run: on.sendToAuto, enabled: editing },
         'separator',
         { id: 'packRaws', label: '&Pack Raws…', keys: 'Ctrl+Shift+P', run: on.packRaws },
@@ -85,9 +94,13 @@ export function menus(on: CommandActions, version: string): Menu[] {
         { id: 'copyEdits', label: '&Copy Edits', keys: 'Ctrl+C', enabled: developing },
         { id: 'pasteEdits', label: '&Paste Edits', keys: 'Ctrl+V', enabled: developing },
         { id: 'copyPrevious', label: 'Copy Pre&vious Photo’s Edits', keys: 'Shift+C', enabled: (a) => (a.tab === 'pro' ? editing(a) && pro(a).state.previousFileName != null : developing(a)) },
+        { id: 'selectAll', label: 'Select &All Photos', keys: 'Ctrl+A', enabled: (a) => a.tab !== 'pack' },
         'separator',
         { id: 'autoDev', label: 'Auto &Dev', run: on.autoDev, enabled: editing },
         { id: 'reset', label: 'Re&set All', run: on.reset, enabled: editing },
+        'separator',
+        { id: 'resetPhotos', label: 'Reset All P&hotos…', run: () => on.press('resetAll'), enabled: batchInGrid },
+        { id: 'clearBatch', label: 'Clear &Batch…', run: () => on.press('clearBatch'), enabled: batchInGrid },
       ],
     },
     {
@@ -113,6 +126,7 @@ export function menus(on: CommandActions, version: string): Menu[] {
         { id: 'compare', label: '&Compare with As Shot', keys: '\\', enabled: editing },
         { id: 'split', label: '&Before/After Slider', keys: 'Y', enabled: editing },
         { id: 'frame', label: 'Frame C&olour', keys: 'D', enabled: editing },
+        { id: 'photoOnly', label: '&Photo Only', keys: 'F', enabled: editing },
         'separator',
         { id: 'fullScreen', label: '&Full Screen', keys: 'F11', run: on.fullScreen },
       ],
@@ -142,7 +156,7 @@ export function menus(on: CommandActions, version: string): Menu[] {
 }
 
 function canExport(a: DesktopControls): boolean {
-  if (a.tab === 'pro') return editing(a);
+  if (a.tab === 'pro') return editing(a) && !a.batch.exporting;
   const { export: running, photos } = a.stores.auto.state;
   return a.tab === 'auto' && running == null && photos.some((p) => p.analysis);
 }

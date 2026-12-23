@@ -470,7 +470,7 @@ Everything here is React/TypeScript in RawBoy `web/src/desktop/` plus small host
   hidden and online-only files left out and counted. The app starts in Pro; the last folder is listed again when Browse is first shown, not
   before, as a drive may have to wake up for it. Help's first section is made from the menu table (`help.ts`), so the two can't differ.
   Settings has Interface size (`interfaceSize.ts`), set before the first drawing. At 150 % in the smallest window the page takes its phone layout.
-  Left for later steps: "Edit in RawBoy" on Auto's and Browse's buttons (W3.6), and Pack's extras (W5.1).
+  Left for later: Pack's extras (W5.1).
 
 #### W3.2 Pro: open in place, sidecars always on, filmstrip, neighbours (M)
 - **Read**: `docs/desktop.md` (Photos and sidecars, Window), `ios/Desktop/SidecarEdits.swift`, `ProFilmstrip.swift`,
@@ -489,7 +489,6 @@ Everything here is React/TypeScript in RawBoy `web/src/desktop/` plus small host
   which asks, and tried again with every later write. No sidecar is made where the photo no longer is.
   The strip is `Filmstrip.ts` + `FilmstripBar.tsx`: names only, thumbnails (as Browse's, not kept on disk before W4.2) for what is in view. Presses
   while a photo loads move the strip, and only the last one opens. A slider pressed with the mouse leaves ← / → to the photos; one reached with Tab keeps them.
-  Browse's switch is about Auto's edits only, until W3.5 saves those always.
   Asked for by the owner in the same build: Browse shows the folder's whole path (a click opens it in Explorer), and Show in Explorer for a photo
   (right-click, Ctrl+R, File menu). `BrowserState.folder.path` is only set where `files.can.reveal`, so the website has neither. W4.4's menus take
   this over (`ContextMenu.tsx`).
@@ -506,6 +505,13 @@ Everything here is React/TypeScript in RawBoy `web/src/desktop/` plus small host
   site later as a separate decision).
 - **Done when**: every key in `docs/desktop.md`'s table works or is listed as not applicable; 👤 a walk through each
   section.
+- **As built**: `ProApp`'s `desktop` prop turns it on, in windows from 1100 px that are wider than tall; narrower ones, and the website, keep the tabs
+  and the bar they had. The bar's buttons are made once (`bar` in `ProApp.tsx`) and laid out twice; they have their names from 1400 px, only icons below.
+  Leaks, Effects and Censor stay buttons of their own instead of the Mac's Light menu, as the menu bar presses them. `ControlsPanel` makes each section's
+  controls once (`sections`), for the tabs and for `Inspector.tsx`; closed ones are in `localStorage` (`rawboy.closedSections`). The keys the website doesn't
+  have are in `desktopKeys.ts`; the before/after slider, wheel over sliders, Z, D, C, \, B, [ ], Delete and undo were the website's already. Tab shows the photo
+  only unless a control was reached with the keyboard, which then keeps Tab (the Mac asks Full Keyboard Access). Not applicable: ⌥ with `=` / `-` (Alt opens
+  the menu bar) and ⌥ + scroll (Ctrl and Shift do it).
 
 #### W3.4 Pro: export to folders, batch export from the filmstrip (M)
 - **Read**: `docs/desktop.md` Export, `ios/Desktop/ProBatchExport.swift`, `FilmstripSelection.swift` (+ tests).
@@ -514,6 +520,11 @@ Everything here is React/TypeScript in RawBoy `web/src/desktop/` plus small host
   tests) → batch export one after another with each photo's own sidecar edits, progress bar with time left and Stop,
   failures counted; taskbar progress.
 - **Done when**: ported selection tests pass; 👤 a 20-photo batch export.
+- **As built**: the export dialog has a Save to row where `Platform.folderOf` knows the photo's folder (`ExportPlace.tsx`): beside the photo, or another folder,
+  both remembered. `FilmstripSelection.ts` is the Mac's with its tests; Ctrl+A and a Shift-click's run leave out photos that are only in the cloud.
+  `ProBatchExport.ts` gives each photo a `PhotoSession` of its own (`settled()` waits for skin, healing and the depth estimate) and its edits from
+  `ProStore.editsOf`; one whose skin detection, healing or depth estimate fails counts as failed instead of being saved without. As on the Mac, a Lensfun
+  profile is left out. Unlike it, nothing keeps the computer awake meanwhile. Quitting asks, and the taskbar button and the notification at the end are Auto's.
 
 #### W3.5 Auto: desktop grid, sidecars, export to folders, analysis cache on disk (L)
 - **Read**: `docs/desktop.md` Auto mode; `ios/Desktop/AutoDesktopRoot.swift`, `SidecarAuto.swift`; web `AutoStore`,
@@ -525,11 +536,24 @@ Everything here is React/TypeScript in RawBoy `web/src/desktop/` plus small host
   keys with Ctrl for ⌘; analysis cache moved from IndexedDB to `cacheDir('analysis')` on disk when running on the
   desktop host (same key and `VERSION`, 1 GB LRU).
 - **Done when**: 👤 a 50-photo batch: add, edit, quit, re-add (settings restored), export all.
+- **As built**: `AutoApp`'s `desktop` prop, in the same windows as Pro's layout: the grid of even cells beside the batch's settings, and the photo view with the
+  one-row bar and Look, Light, Colour, Detail and Retouch as sections (`InspectorSection.tsx`, shared with Pro). `AutoStore.findSidecars` gives every photo
+  added its sidecar, one listing per folder (`BrowserStore.sidecarsBeside`); what is in it comes back before the photo is developed, unless it was changed
+  meanwhile. Browse's Edits in sidecars switch is gone in the app, as opening a folder there would have sent all its edited photos to Auto. Photos of the same
+  name, size and date in two folders are two photos. Export has Pro's Save to row, and "beside each photo" goes by each photo's own folder. Folders are
+  searched with their subfolders, without what is only in the cloud (the message counts it); cloud photos picked one by one are downloaded.
+  Reset all photos and Clear batch ask first (`AutoReset.ts`, the Mac's rules), as does a look that would replace photos' RawBoy edits. The analysis cache
+  stayed in IndexedDB: WebView2 keeps that in the app's folder on this disk already, with the same key, `VERSION` and 1 GB.
 
 #### W3.6 Hand-offs between modes (S)
 - **Do**: Auto → Pro (Edit in Pro, E, Ctrl+Enter) and Pro → Auto (To Auto, E outside Masks, Ctrl+Shift+A) as the Mac;
   Browse → Pro / Auto lands with Phase 4 (W4.12); copy/paste edits between Pro and Auto (Ctrl+C / Ctrl+V).
 - **Done when**: the Mac's hand-off cases in `docs/desktop.md` Auto mode all work.
+- **As built**: Edit in Pro (E in the photo view; Ctrl+Enter, the menu or the selection's bar for the only selected photo, else the focused one) opens the photo
+  as Auto has it, in place of edits Pro had saved, as on the Mac. Unlike there, Undo brings those back, and a message says so. Any other way a photo of the
+  batch is opened in Pro, its saved edits win, and without them it starts from Auto's develop (`ProStore.startingEdits`, set to `AutoStore.developOf`).
+  To Auto and copy/paste were the website's already. What the website calls the RawBoy tab is called Pro here (`useProName`, and `help.ts` for the help).
+  From Browse, Edit and Send to Auto work as on the website until W4.12.
 
 #### W3.7 Docs and pre-release (S)
 - **Do**: `docs/windows.md` (what works, keys, where files go: `%APPDATA%\RawBoy Desktop\` for LUTs and presets,

@@ -1,6 +1,7 @@
 import type { FileHost } from '@rawboy/viewer/host';
 import type { ProStore } from '../ui/pro/ProStore';
 import { groupPhotos } from '../ui/browser/PhotoGroups';
+import { FilmstripSelection, type StripClick } from './FilmstripSelection';
 import { PathFile } from '../platform/PathFile';
 
 export interface StripPhoto {
@@ -16,6 +17,7 @@ interface StripState {
   photos: StripPhoto[];
   /** The photo open in Pro, or on its way there. */
   at: string | null;
+  selection: FilmstripSelection;
 }
 
 type Pro = Pick<ProStore, 'file' | 'busy' | 'state' | 'open' | 'subscribe' | 'showMessage'>;
@@ -28,7 +30,7 @@ const WORKERS = 2;
  * name order, a RAW + JPEG pair once. Only names are read; a photo itself is once its place in the strip is in view.
  */
 export class Filmstrip {
-  private _state: StripState = { photos: [], at: null };
+  private _state: StripState = { photos: [], at: null, selection: new FilmstripSelection() };
   private readonly listeners = new Set<() => void>();
   private folder: string | null = null;
   private opening = false;
@@ -98,7 +100,7 @@ export class Filmstrip {
     this.thumbnails.clear();
     this.begun.clear();
     this.wanted = [];
-    this.set({ photos: [], at: null });
+    this.set({ photos: [], at: null, selection: new FilmstripSelection() });
   }
 
   /** Lists the folder again: photos may have come or gone while another window was in front. */
@@ -110,8 +112,32 @@ export class Filmstrip {
     const there = new Map(entries.filter((e) => e.kind === 'file' && !e.hidden).map((e) => [e.name, e]));
     const photos = groupPhotos([...there.keys()]).map(({ main, companions }) =>
       ({ path: this.files.paths.join(folder, main), name: main, companions, onlineOnly: there.get(main)!.onlineOnly }));
-    if (JSON.stringify(photos) !== JSON.stringify(this._state.photos)) this.set({ photos });
+    if (JSON.stringify(photos) !== JSON.stringify(this._state.photos)) this.set({ photos, selection: this._state.selection.keep(photos.map((p) => p.path)) });
   }
+
+  // ---- Picking photos for an export ----
+
+  /** A click on the photo at [path]: opens it, or with Ctrl or Shift picks. */
+  click(path: string, kind: StripClick) {
+    const { photos, at, selection } = this._state;
+    let next = selection.click(path, kind, photos.map((p) => p.path), at);
+    // A run doesn't download what lies in it.
+    if (kind === 'shift') next = next.keep(photos.filter((p) => !p.onlineOnly || p.path === path).map((p) => p.path));
+    this.set({ selection: next });
+    if (kind === 'plain') void this.open(path);
+  }
+
+  /** Picks every photo that is on this computer. */
+  pickAll() {
+    this.set({ selection: this._state.selection.all(this._state.photos.filter((p) => !p.onlineOnly).map((p) => p.path)) });
+  }
+
+  /** The photos an export takes, in order; none unless two or more are picked. */
+  get batch(): string[] {
+    return this._state.selection.batch(this._state.photos.map((p) => p.path));
+  }
+
+  // ---- Opening ----
 
   /** Opens the photo [delta] places on, past those that are only in the cloud. */
   step(delta: 1 | -1) {
@@ -124,7 +150,7 @@ export class Filmstrip {
 
   /** Opens the photo at [path]. While one is loading the strip moves on already, and only the last one asked for follows. */
   async open(path: string) {
-    if (!this.opening && this.pro.busy) return this.pro.showMessage('RawBoy is busy; try again when it has finished');
+    if (!this.opening && this.pro.busy) return this.pro.showMessage('Pro is busy; try again when it has finished');
     this.set({ at: path });
     if (this.opening) return;
     this.opening = true;

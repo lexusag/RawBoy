@@ -16,6 +16,9 @@ interface AppNav {
 /** App's tab and help, for the switcher and "?" each tab puts in its own tool bar (one bar instead of two). */
 export const AppNavContext = createContext<AppNav>({ tabs: TAB_NAMES, tab: 'pro', setTab: () => {}, openHelp: () => {} });
 
+/** What the tab that develops one photo is called: RawBoy, or Pro in the Windows app. */
+export const useProName = (): string => useContext(AppNavContext).tabs.pro ?? 'RawBoy';
+
 /**
  * Every app by name in one segmented control, so it's plain the page holds three apps (a "RawBoy ▾" menu went
  * unnoticed). Phones give it a line of its own at the top of the tool bar.
