@@ -7,13 +7,45 @@ export interface EngineInitResult {
   threads: boolean;
 }
 
-/** Where packed files go: a folder (where the browser can write to one) or the browser's downloads. */
-export type Output = { kind: 'folder'; folder: Folder } | { kind: 'downloads' };
+/**
+ * Where packed files go: a folder (where the browser can write to one), the browser's downloads, or, in the Windows app, a place
+ * that depends on each file (src/desktop/PlacedPacker.ts).
+ */
+export type Output = { kind: 'folder'; folder: Folder } | { kind: 'downloads' } | {
+  kind: 'placed';
+  /** The folder's path; null: each beside its raw. */
+  root: string | null;
+  /** As typed: a folder made where the files would be otherwise; '': none. */
+  subfolder: string;
+  copySidecars: boolean;
+  recycleSources: boolean;
+};
 
 export interface Packed {
   name: string;
   size: number;
   info: PackInfo;
+  /** Where it is, if that is known. */
+  path?: string;
+  /** What didn't work beside the packing itself, for the list. */
+  notes?: string[];
+}
+
+/** About one file while it is packed; an engine may not know about any of it. */
+export interface PackRunning {
+  /** Stops it: nothing is written, and `pack` rejects with an `AbortError`. */
+  signal?: AbortSignal;
+  /** 0 to 1. */
+  onProgress?: (fraction: number) => void;
+  /** The names of the folders the file came in, for an output that keeps them. */
+  under?: readonly string[];
+}
+
+/** The file is only a placeholder of a cloud sync folder: reading it would download it. */
+export class OnlineOnlyError extends Error {
+  constructor() {
+    super('Online only: download it first');
+  }
 }
 
 /** What reads and packs files: a WebAssembly worker, or the Windows app's native engine (src/desktop/NativePacker.ts). */
@@ -22,7 +54,7 @@ export interface PackerEngine {
   /** What the file is, without decoding the picture. */
   inspect(file: File): Promise<PackInfo>;
   /** Packs [file] into [output] under the first free name from [nameFor] (counter 0, 1, ...). */
-  pack(file: File, options: PackOptions, output: Output, nameFor: (counter: number) => string): Promise<Packed>;
+  pack(file: File, options: PackOptions, output: Output, nameFor: (counter: number) => string, running?: PackRunning): Promise<Packed>;
   terminate(): void;
 }
 

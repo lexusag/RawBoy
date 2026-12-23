@@ -208,7 +208,7 @@ export function clearThumbnailCache() {
 
 export function ItemThumbnail({ item, onClick }: { item: PackItem; onClick?: () => void }) {
   const [thumb, setThumb] = useState<CachedThumb | null>(() => getCachedThumbnail(item.id, item.file));
-  const [loading, setLoading] = useState(() => !thumb);
+  const [loading, setLoading] = useState(() => !thumb && !item.onlineOnly);
   const [inView, setInView] = useState(false);
   const containerRef = useRef<HTMLButtonElement>(null);
 
@@ -233,7 +233,7 @@ export function ItemThumbnail({ item, onClick }: { item: PackItem; onClick?: () 
   }, []);
 
   useEffect(() => {
-    if (!inView) return;
+    if (!inView || item.onlineOnly) return;
 
     let active = true;
     requestThumbnail(item.id, item.file).then((t) => {
@@ -246,7 +246,7 @@ export function ItemThumbnail({ item, onClick }: { item: PackItem; onClick?: () 
       active = false;
       releaseThumbnail(item.id, item.file);
     };
-  }, [item.id, item.file, inView]);
+  }, [item.id, item.file, item.onlineOnly, inView]);
 
   const hasImage = Boolean(thumb?.url);
   const title = hasImage ? `Preview ${item.file.name}` : item.file.name;

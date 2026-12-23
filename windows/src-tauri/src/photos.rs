@@ -50,6 +50,7 @@ pub fn init() -> TauriPlugin<Wry> {
             rows::drop_row_memory,
             exports::inspect_raw,
             exports::pack_raw,
+            exports::stop_packing,
             ai::ai,
             ai::ai_denoise,
             ai::ai_cancel,

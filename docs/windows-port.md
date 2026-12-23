@@ -710,7 +710,7 @@ All in RawBoyImageViewer `web/packages/viewer/src/` (MIT), as React components a
   previews, thumbnails and Real preview from the engine the rest of the app uses (native, or WebAssembly), one photo at a time:
   the newest first, none that was passed (its signal is aborted), none while another mode is on screen. A half-size decode is used where it has the screen's pixels, and the
   develop runs in bands so that the page goes on. The app's process runs below normal priority (`photos.rs`), as decoding takes every core. As is from Browse, or through a
-  `rawboy-desktop:` link, brings only what the sidecars hold, as on the Mac. Send to Packer is left for W5.1, video for Phase 7.
+  `rawboy-desktop:` link, brings only what the sidecars hold, as on the Mac. Send to Packer came with W5.1; video is Phase 7.
 
 ---
 
@@ -725,6 +725,12 @@ All in RawBoyImageViewer `web/packages/viewer/src/` (MIT), as React components a
   selection with context menu (Show in Explorer, Retry, Pack Again, Remove), Delete removes, Esc stops, jump to top.
 - **Done when**: sizes on the same files within 1 % of the website's (same WASM), 👤 a 30-file run with Stop in the
   middle leaves no partial files.
+- **As built**: `PackerStore` with `asApp` is the queue: files join a run, Stop aborts, finished files are packed again only when asked. The website
+  keeps its own rules. `PlacedPacker.ts` wraps either engine and does the file work through `FileHost`: folder, sidecar, Recycle Bin, and no read
+  of an online-only file. `NativePacker.ts` passes progress and Stop to `exports.rs` (`Packs`: a cancel token per file). The DNG is written
+  as `.rawboy-….tmp`, gets the raw's dates, and then its name; quitting stops the packs first, so no temporary file is left.
+  In the list: `rowSelection.ts` (Explorer's clicks and keys) and the Viewer's menus (`MenuHost` with `overPage`). Browse's Send to RawBoy Packer
+  is `PhotoHandOff.sendToPacker`. Stop with the WebAssembly engine (an app without its DLLs) lets the files being packed finish.
 
 ---
 

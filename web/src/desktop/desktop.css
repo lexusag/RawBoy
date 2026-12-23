@@ -9,6 +9,23 @@
   overflow: auto;
 }
 
+.pack-place {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.pack-place .packer-row input[type='text'] {
+  width: 100%;
+  max-width: 260px;
+}
+
+.pack-folder {
+  margin-top: 6px;
+  overflow-wrap: anywhere;
+}
+
 .dialog.settings {
   width: 480px;
 }
@@ -398,4 +415,9 @@
 .browse-space {
   flex: 1;
   min-height: 0;
+}
+
+/* The Packer hides what can't be chosen; here the whole choice stays, dimmed, while packing. */
+.pack-place .segmented button:disabled:not(.on) {
+  display: block;
 }

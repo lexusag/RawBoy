@@ -1,6 +1,6 @@
 import { fileDate, saveSort, savedSort, sortPhotos, type PhotoSort } from '../engine/auto/PhotoOrder';
 import { findCaptureDate } from '../engine/browse/CaptureDate';
-import { PackerWorker, type EngineInitResult, type Output, type PackerEngine } from './PackerEngine';
+import { OnlineOnlyError, PackerWorker, type EngineInitResult, type Output, type PackerEngine } from './PackerEngine';
 import type { PackInfo } from './protocol';
 import { autoFilesAtOnce, outputName, packOptions, settingsSuffix, threadsPerFile, type PackRun, type PackSettings } from './settings';
 
@@ -19,9 +19,24 @@ export interface PackItem {
   outName?: string;
   result?: PackInfo;
   error?: string;
+  /** How far packing is, 0 to 1, where the engine tells. */
+  progress?: number;
+  /** Where the DNG is, where that is known, and what didn't work beside the packing. */
+  outPath?: string;
+  notes?: string[];
+  /** The names of the folders it came in, from the one that was added on. */
+  under?: readonly string[];
+  /** Only a placeholder of a cloud sync folder is here: nothing may read it. */
+  onlineOnly?: boolean;
 }
 
-export type PackItemInput = File | { file: File; folder?: string };
+/** What packing says about a file. */
+const UNPACKED = { error: undefined, progress: undefined, outSize: undefined, outName: undefined, outPath: undefined, notes: undefined, result: undefined } satisfies Partial<PackItem>;
+
+/** Whether a run takes the file without being asked to pack it again. */
+export const isPackable = (it: PackItem) => it.status === 'inspecting' || it.status === 'ready' || (it.status === 'error' && it.info != null);
+
+export type PackItemInput = File | { file: File; folder?: string; under?: readonly string[]; onlineOnly?: boolean };
 
 export function folderOf(file: File): string | undefined {
   if ('folder' in file && typeof (file as { folder?: unknown }).folder === 'string') {
@@ -125,6 +140,40 @@ export interface PackerState {
   sort: PhotoSort;
 }
 
+/** How far a run is. Files removed from the list drop out of it. */
+export function runProgress({ items, runIds }: Pick<PackerState, 'items' | 'runIds'>) {
+  const ids = new Set(runIds);
+  const run = items.filter((it) => ids.has(it.id));
+  const isFinished = (it: PackItem) => it.status === 'done' || it.status === 'error';
+  const sum = (part: (it: PackItem) => number) => run.reduce((s, it) => s + it.file.size * part(it), 0);
+  const total = sum(() => 1);
+  // By size: a 60 MB file takes longer than a 20 MB one.
+  const processed = sum((it) => (isFinished(it) ? 1 : it.status === 'packing' ? it.progress ?? 0 : 0));
+  // A file whose engine doesn't tell counts half, so the bar moves from the start.
+  const shown = sum((it) => (isFinished(it) ? 1 : it.status === 'packing' ? it.progress ?? 0.5 : 0));
+  return {
+    files: run.length,
+    finished: run.filter(isFinished).length,
+    failed: run.filter((it) => it.status === 'error').length,
+    packing: run.filter((it) => it.status === 'packing').length,
+    saved: run.reduce((s, it) => s + (it.status === 'done' ? it.file.size - (it.outSize ?? 0) : 0), 0),
+    total,
+    processed,
+    fraction: total ? Math.min(1, shown / total) : 0,
+  };
+}
+
+/** A run going on. */
+interface Run {
+  settings: PackSettings;
+  output: Output;
+  /** The workers without a file. */
+  lanes: number[];
+  atOnce: number;
+  active: number;
+  ended: () => void;
+}
+
 export const SORT_KEY = 'rawboy.packer.sort';
 
 /** RawBoy Packer's file list and queue. Files are inspected when added and packed by up to filesAtOnce workers. */
@@ -143,8 +192,17 @@ export class PackerStore {
   private inspector: PackerEngine | null = null;
   private inspecting: Promise<void> = Promise.resolve();
   private cancelled = false;
+  private run: Run | null = null;
+  /** Of the files being packed. */
+  private readonly stops = new Set<AbortController>();
 
-  constructor(private readonly newEngine: () => PackerEngine = () => new PackerWorker()) {}
+  /** [asApp]: as the Mac's Packer; files added during a run join it, and packed ones aren't packed again unless asked. */
+  constructor(private readonly newEngine: () => PackerEngine = () => new PackerWorker(), private readonly asApp = false) {}
+
+  /** Whether files can join the run. */
+  private get joins() {
+    return this.asApp && this.run != null && !this.cancelled;
+  }
 
   readonly subscribe = (l: () => void) => {
     this.listeners.add(l);
@@ -188,12 +246,18 @@ export class PackerStore {
         folder,
         date: fileDate(file.lastModified),
         status: 'inspecting',
+        ...('file' in raw && {
+          under: raw.under,
+          ...(raw.onlineOnly && { onlineOnly: true, status: 'error', error: new OnlineOnlyError().message }),
+        }),
       });
     }
     if (!added.length) return;
     this.set({ items: [...this.state.items, ...added] });
-    void this.readDates(added);
-    for (const item of added) this.inspect(item.id);
+    const here = added.filter((it) => !it.onlineOnly);
+    void this.readDates(here);
+    if (this.joins) this.enqueue(here.map((it) => it.id));
+    else for (const item of here) this.inspect(item.id);
   }
 
   /**
@@ -233,19 +297,20 @@ export class PackerStore {
       try {
         const info = await this.inspector!.inspect(item.file);
         const now = this.state.items.find((it) => it.id === id);
-        if (now?.status === 'inspecting') this.update(id, { status: 'ready', info });
+        if (now?.status === 'inspecting') this.update(id, { status: 'ready', info, onlineOnly: false });
         else if (now && !now.info) this.update(id, { info });
       } catch (e) {
         const message = e instanceof Error ? e.message : String(e);
         if (/DNG SDK|rawboy-full|Failed to fetch|import/i.test(message)) this.set({ engineError: message });
-        if (this.state.items.find((it) => it.id === id)?.status === 'inspecting') this.update(id, { status: 'error', error: message });
+        if (this.state.items.find((it) => it.id === id)?.status === 'inspecting') this.update(id, { status: 'error', error: message, onlineOnly: e instanceof OnlineOnlyError });
       }
     });
   }
 
-  remove(id: number) {
-    if (this.state.items.find((it) => it.id === id)?.status === 'packing') return;
-    this.set({ items: this.state.items.filter((it) => it.id !== id) });
+  /** Takes files off the list, except those being packed. */
+  remove(...ids: number[]) {
+    const gone = new Set(ids);
+    this.set({ items: this.state.items.filter((it) => !gone.has(it.id) || it.status === 'packing') });
   }
 
   /** Removes every file in [folder] that is not currently being packed. */
@@ -267,50 +332,26 @@ export class PackerStore {
   }
 
   /**
-   * Packs every file that is ready, still being read, or failed before, writing each DNG as soon as it is done. It does
-   * not wait for files to be read: a file not read yet is packed when its turn comes. Resolves with what the run did,
-   * or null when nothing was started.
+   * Packs every file that is ready, still being read, or failed before (on the web also those that are done), writing each DNG as
+   * soon as it is done. It does not wait for files to be read: a file not read yet is packed when its turn comes. Resolves with
+   * what the run did, or null when nothing was started.
    */
   async start(settings: PackSettings, output: Output): Promise<PackRun | null> {
     if (this.state.running) return null;
-    const groups = groupByFolder(this.state.items, this.state.sort);
-    const ordered = groups.flatMap((g) => g.items);
-    const queue = ordered.filter(
-      (it) => it.status === 'inspecting' || it.status === 'ready' || it.status === 'done' || (it.status === 'error' && it.info),
-    );
-    if (!queue.length) return null;
-    for (const it of queue) this.update(it.id, { status: 'waiting', error: undefined, outSize: undefined, outName: undefined });
+    const ids = this.state.items.filter((it) => isPackable(it) || (!this.asApp && it.status === 'done')).map((it) => it.id);
+    if (!ids.length) return null;
     this.cancelled = false;
-    this.set({ running: true, runIds: queue.map((it) => it.id), stopping: false });
-    const lanes = Math.min(settings.filesAtOnce || autoFilesAtOnce(), queue.length);
-    const options = packOptions(settings, threadsPerFile(lanes));
-    let next = 0;
-    const lane = async (i: number) => {
-      const worker = this.worker(i);
-      while (!this.cancelled && next < queue.length) {
-        const item = queue[next++];
-        if (!this.state.items.some((it) => it.id === item.id)) continue;
-        this.update(item.id, { status: 'packing' });
-        try {
-          const suffix = settings.nameSuffix ? settingsSuffix(settings) : '';
-          const { name, size, info } = await worker.pack(item.file, options, output, (c) => outputName(item.file.name, c, suffix));
-          this.update(item.id, { status: 'done', outSize: size, outName: name, result: info, info: this.state.items.find((it) => it.id === item.id)?.info ?? info });
-        } catch (e) {
-          this.update(item.id, { status: 'error', error: e instanceof Error ? e.message : String(e) });
-          // A worker that ran out of memory is unusable: start a fresh one for the next file.
-          if (/memory|stopped/i.test(String(e))) {
-            this.workers[i]?.terminate();
-            this.workers[i] = this.newEngine();
-            if (i === 0) this.inspector = this.workers[0];
-          }
-        }
-      }
-    };
-    await Promise.all(Array.from({ length: lanes }, (_, i) => lane(i)));
-    const ids = new Set(queue.map((it) => it.id));
+    this.set({ running: true, runIds: [], stopping: false });
+    await new Promise<void>((ended) => {
+      const lanes = Array.from({ length: settings.filesAtOnce || autoFilesAtOnce() }, (_, i) => i);
+      this.run = { settings, output, lanes, atOnce: lanes.length, active: 0, ended };
+      this.enqueue(ids);
+    });
+    this.run = null;
+    const inRun = new Set(this.state.runIds);
     const run: PackRun = { done: 0, failed: 0, stopped: false, before: 0, after: 0 };
     for (const it of this.state.items) {
-      if (!ids.has(it.id)) continue;
+      if (!inRun.has(it.id)) continue;
       if (it.status === 'done') {
         run.done++;
         run.before += it.file.size;
@@ -318,21 +359,94 @@ export class PackerStore {
       } else if (it.status === 'error') run.failed++;
       else if (it.status === 'waiting') {
         run.stopped = true;
-        if (it.info) this.update(it.id, { status: 'ready' });
-        else {
-          // Stopped before its turn and never read: read it now, as if just added.
-          this.update(it.id, { status: 'inspecting' });
-          this.inspect(it.id);
-        }
+        this.setBack(it);
       }
     }
     this.set({ running: false, runIds: [], stopping: false });
     return run;
   }
 
-  /** Stops after the files being packed now. */
+  /** Puts files into the run's queue. */
+  private enqueue(ids: readonly number[]) {
+    const added = new Set(ids);
+    this.set({
+      items: this.state.items.map((it) => (added.has(it.id) ? { ...it, ...UNPACKED, status: 'waiting' } : it)),
+      runIds: [...new Set([...this.state.runIds, ...ids])],
+    });
+    this.packNext();
+  }
+
+  /** Gives free lanes the next files, in the list's order. */
+  private packNext() {
+    const { run } = this;
+    if (!run) return;
+    const waiting = this.cancelled ? [] : sortPackItems(this.state.items, this.state.sort).filter((it) => it.status === 'waiting');
+    while (waiting.length && run.lanes.length) {
+      const threads = threadsPerFile(Math.min(run.atOnce, run.active + waiting.length));
+      const lane = run.lanes.shift()!;
+      run.active++;
+      void this.packOne(waiting.shift()!, lane, threads, run).then(() => {
+        run.lanes.unshift(lane);
+        run.active--;
+        this.packNext();
+      });
+    }
+    if (!run.active) run.ended();
+  }
+
+  private async packOne(item: PackItem, lane: number, threads: number, { settings, output }: Run) {
+    const stop = new AbortController();
+    this.stops.add(stop);
+    this.update(item.id, { status: 'packing' });
+    try {
+      const suffix = settings.nameSuffix ? settingsSuffix(settings) : '';
+      const { name, size, info, path, notes } = await this.worker(lane).pack(
+        item.file, packOptions(settings, threads), output, (c) => outputName(item.file.name, c, suffix),
+        { signal: stop.signal, under: item.under, onProgress: (progress) => this.update(item.id, { progress }) },
+      );
+      const now = this.state.items.find((it) => it.id === item.id);
+      this.update(item.id, { status: 'done', outSize: size, outName: name, outPath: path, notes, result: info, info: now?.info ?? info, onlineOnly: false });
+    } catch (e) {
+      if ((e as Error | undefined)?.name === 'AbortError') return this.update(item.id, { status: 'waiting', progress: undefined });
+      this.update(item.id, { status: 'error', error: e instanceof Error ? e.message : String(e), onlineOnly: e instanceof OnlineOnlyError });
+      // A worker that ran out of memory is unusable: start a fresh one for the next file.
+      if (/memory|stopped/i.test(String(e))) {
+        this.workers[lane]?.terminate();
+        this.workers[lane] = this.newEngine();
+        if (lane === 0) this.inspector = this.workers[0];
+      }
+    } finally {
+      this.stops.delete(stop);
+    }
+  }
+
+  /** Lists a file as it was before a run: read, or to be read now as if just added. */
+  private setBack(item: PackItem) {
+    this.update(item.id, { ...UNPACKED, status: item.info ? 'ready' : 'inspecting' });
+    if (!item.info) this.inspect(item.id);
+  }
+
+  /** Tries the failed ones among [ids] again: at once while a run goes on. */
+  retry(ids: ReadonlySet<number>) {
+    this.again(ids, 'error');
+  }
+
+  /** Lists packed files as still to be packed: the next run, or the one going on, writes them again under new names. */
+  packAgain(ids: ReadonlySet<number>) {
+    this.again(ids, 'done');
+  }
+
+  private again(ids: ReadonlySet<number>, status: ItemStatus) {
+    const items = this.state.items.filter((it) => ids.has(it.id) && it.status === status);
+    if (!items.length) return;
+    if (this.joins) this.enqueue(items.map((it) => it.id));
+    else for (const it of items) this.setBack(it);
+  }
+
+  /** Stops the run: files being packed are given up where the engine can, else they are the last. */
   cancel() {
     this.cancelled = true;
     if (this.state.running) this.set({ stopping: true });
+    for (const stop of this.stops) stop.abort();
   }
 }

@@ -27,6 +27,15 @@ export interface PackSettings {
   filesAtOnce: number;
   /** Show a pop-up (and a system notification while the tab is in the background) when packing finishes. */
   notifyWhenDone: boolean;
+  // The Windows app only:
+  /** Where the DNGs go: a folder's path, or null for beside each raw. */
+  outputFolder: string | null;
+  /** A folder made where the DNGs would be otherwise, as typed; '' for none. */
+  subfolder: string;
+  /** Copies each raw's XMP sidecar along. */
+  copySidecars: boolean;
+  /** Moves each raw into the Recycle Bin once its DNG is written. */
+  recycleSources: boolean;
 }
 
 export const DEFAULT_SETTINGS: PackSettings = {
@@ -41,6 +50,10 @@ export const DEFAULT_SETTINGS: PackSettings = {
   advanced: false,
   filesAtOnce: 0,
   notifyWhenDone: false,
+  outputFolder: null,
+  subfolder: '',
+  copySidecars: true,
+  recycleSources: false,
 };
 
 export const DISTANCE: Record<Quality, number> = { archive: 0.1, high: 0.2, good: 0.5, compact: 1.0 };
@@ -139,6 +152,10 @@ export function loadSettings(): PackSettings {
     s.filesAtOnce = Math.min(MAX_FILES_AT_ONCE, Math.max(0, Math.round(Number(s.filesAtOnce)) || 0));
     s.advanced = s.advanced === true;
     s.notifyWhenDone = s.notifyWhenDone === true;
+    if (typeof s.outputFolder !== 'string') s.outputFolder = null;
+    if (typeof s.subfolder !== 'string') s.subfolder = '';
+    s.copySidecars = s.copySidecars !== false;
+    s.recycleSources = s.recycleSources === true;
     return s;
   } catch {
     return DEFAULT_SETTINGS;
@@ -328,7 +345,7 @@ export function summarize(s: PackSettings, files: PackInfo[]): Line[] {
   if (!s.keepGps) lines.push([b('Location removed'), t(' (GPS tags).')]);
   lines.push([
     t('The original files are '),
-    b('not changed or deleted'),
+    b(s.recycleSources ? 'moved to the Recycle Bin once their DNGs are written' : 'not changed or deleted'),
     t(s.filesAtOnce > 1 ? `. ${s.filesAtOnce} files at once: each 50 MP photo needs up to 1 GB of memory.` : '.'),
   ]);
   return lines;

@@ -29,9 +29,10 @@ export const OTHERWISE: Record<string, Partial<HelpItem> | null> = {
   'Edit in RawBoy': { keys: ['E'], how: 'Edit in Pro', text: 'Opens the photo in Pro with this develop as the starting edits; Ctrl+Enter does it in the grid too, for the selected photo or the one with the frame. To Auto there (also E) brings it back with your edits (crop, masks, lens blur and light leaks too, in Export all as well), the sliders here adjust on top, and Use a look drops them. If Pro had saved other edits for the photo, Undo there brings them back.' },
   'Back to Auto': { how: 'To Auto', text: 'Develops the photo in Auto with these edits, in place of its look; it joins the batch if it isn\'t in it. A photo of the batch that has no saved edits here opens in Pro as Auto has it.' },
   'Export all': { text: 'Saves every photo beside the original or in another folder; both choices are remembered. While it runs, the elapsed time and an estimate of the time left show under the progress bar. Stop ends it after the current photo; saved ones stay.' },
-  'Add, or drop files': { text: 'Repackages camera raws (ARW, RAF, CR3, NEF, ORF…) and DNGs as smaller DNGs. Folders are searched with everything in them; files that are only in the cloud are left out.' },
-  'Pack to folder / Downloads': { text: 'Saves into a folder you pick, or into Downloads. Original files are never modified.' },
-  'When done': { text: 'Shows a summary pop-up when packing finishes, and a notification when another window is in front.' },
+  'Add, or drop files': { text: 'Repackages camera raws (ARW, RAF, CR3, NEF, ORF…) and DNGs as smaller DNGs. Folders are searched with everything in them. Files that are only in the cloud are listed, but not read: download them, then Retry. Files added while packing join it.' },
+  'Pack to folder / Downloads': { how: 'Save to', text: 'Next to each raw, or in a folder you choose, which keeps the folders the raws came in; with a Subfolder, in a folder of that name there. Nothing is overwritten. The raws are never changed, and stay unless you choose Move raws to the Recycle Bin.' },
+  'Stop': { keys: ['Esc'], text: 'Stops at once. Finished DNGs stay, nothing half-written is left, and the files that were being packed wait in the list.' },
+  'When done': { text: 'Shows a summary pop-up when packing finishes. A notification comes in any case when another window is in front.' },
 };
 
 /** What only the app's modes have. */
@@ -56,6 +57,16 @@ const OWN: Partial<Record<WebTab, HelpSection[]>> = {
     items: [
       { keys: ['←', '→'], how: 'or click it in the strip', text: 'The photo before or after in the folder. Photos that are only in the cloud are left out until you click them, which downloads them.' },
       { how: 'Saved edits', text: 'Written as you work into the photo\'s XMP sidecar (NAME.xmp beside it), so a photo opens again as you left it, here and in RawBoy on the Mac. What other apps keep in that file stays.' },
+    ],
+  }],
+  pack: [{
+    title: 'The list',
+    items: [
+      { how: 'Click, Ctrl-click, Shift-click', keys: ['↑', '↓', 'Ctrl+A'], text: 'Picks files: one, one more, a run, or all.' },
+      { how: 'Right-click', text: 'Show in Explorer (the DNG once it is packed), Preview, Retry for files that failed, Pack Again for finished ones, and Remove.' },
+      { keys: ['Space'], how: 'or double-click', text: 'Previews the file.' },
+      { keys: ['Delete'], text: 'Takes the picked files off the list. The files themselves stay.' },
+      { how: 'Copy sidecars', text: 'A raw\'s XMP sidecar (ratings, edits) is copied beside its DNG, never over one that is there.' },
     ],
   }],
   auto: [{

@@ -1,11 +1,14 @@
-import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent, type ReactNode, type RefObject } from 'react';
 import { RAW_ACCEPT, canPickFolder, canPickOutputFolder, isRawFileName, pickFiles, pickFolderFiles, pickOutputFolder, readDroppedFiles } from '../ui/common/files';
-import { folderStatusSummary, groupByFolder, type FolderGroup, type PackerStore, type PackItem, type PackItemInput } from './PackerStore';
+import { folderStatusSummary, groupByFolder, isPackable, runProgress, type FolderGroup, type PackerState, type PackerStore, type PackItem, type PackItemInput } from './PackerStore';
 import type { PackFormat, PackInfo } from './protocol';
+import type { Output } from './PackerEngine';
+import { clickRow, keepRows, moveRow, NO_ROWS, type RowSelection } from './rowSelection';
 import { ItemThumbnail, releaseThumbnail } from './ItemThumbnail';
 import { PreviewModal } from './PreviewModal';
 import { HelpDialog, HELP_SHORTCUT, isHelpShortcut } from '../ui/common/HelpDialog';
 import { LicensesDialog } from '../ui/common/LicensesDialog';
+import { shortcutKey } from '../ui/common/shortcutKey';
 import { versionLabel } from '../ui/common/version';
 import { PACKER_HELP } from './help';
 import {
@@ -41,14 +44,27 @@ export interface PickedRaws {
   files: PackItemInput[];
   /** Files left out because they aren't raws. */
   skipped: number;
-  /** Files left out because only a placeholder of them is on this computer (a cloud sync folder). */
-  onlineOnly?: number;
+}
+
+/** What the list can do with files, for a right-click menu. */
+export interface RowActions {
+  preview(): void;
+  retry(): void;
+  packAgain(): void;
+  remove(): void;
 }
 
 /** What the Windows app has in place of the web page around the Packer and of the browser's pickers. */
 export interface PackerHost {
   pickFiles(): Promise<PickedRaws>;
   pickFolder(): Promise<PickedRaws>;
+  /** The settings of where the DNGs go. */
+  placeSettings(settings: PackSettings, change: (patch: Partial<PackSettings>) => void, running: boolean): ReactNode;
+  output(settings: PackSettings): Output;
+  /** Shows packed files, or else their raws, in the system's file manager. */
+  reveal(items: readonly PackItem[]): void;
+  /** Opens the right-click menu of [items]. */
+  openMenu(event: MouseEvent, items: readonly PackItem[], actions: RowActions): void;
   /** A run ended while another window was in front. */
   notify(title: string, body: string): void;
   /** What scrolls. */
@@ -126,11 +142,9 @@ export function PackerApp({ store, host }: { store: PackerStore; host?: PackerHo
     return () => window.removeEventListener('keydown', key);
   }, [host]);
 
-  const showSkipped = (count: number, onlineOnly = 0) => {
-    const files = (n: number, kind: string) => (n > 0 ? [`${n} ${kind} file${n === 1 ? '' : 's'} skipped`] : []);
-    const text = [...files(count, 'non-raw'), ...files(onlineOnly, 'online-only')].join(' · ');
-    if (!text) return;
-    setSkippedNote(text);
+  const showSkipped = (count: number) => {
+    if (!count) return;
+    setSkippedNote(`${count} non-raw file${count === 1 ? '' : 's'} skipped`);
     if (noteTimerRef.current) window.clearTimeout(noteTimerRef.current);
     noteTimerRef.current = window.setTimeout(() => setSkippedNote(null), 5000);
   };
@@ -183,8 +197,9 @@ export function PackerApp({ store, host }: { store: PackerStore; host?: PackerHo
   const hasFolders = groups.length > 0;
   // Follow folder group presentation order so prev/next navigation matches visual queue order
   const orderedItems = useMemo(() => groups.flatMap((g) => g.items), [groups]);
+  const previewable = useMemo(() => orderedItems.filter((it) => !it.onlineOnly), [orderedItems]);
   const previewItem = previewId !== null ? state.items.find((it) => it.id === previewId) ?? null : null;
-  const previewIndex = previewItem ? orderedItems.findIndex((it) => it.id === previewItem.id) : -1;
+  const previewIndex = previewItem ? previewable.findIndex((it) => it.id === previewItem.id) : -1;
 
   const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(() => new Set());
   const folderKeys = useMemo(() => (hasFolders ? groups.map((g) => g.folder ?? ':loose:') : []), [hasFolders, groups]);
@@ -207,11 +222,69 @@ export function PackerApp({ store, host }: { store: PackerStore; host?: PackerHo
     setCollapsedFolders(new Set());
   };
 
-  const removeItem = (id: number) => {
-    const it = state.items.find((item) => item.id === id);
-    if (it) releaseThumbnail(it.id, it.file);
-    if (previewId === id) setPreviewId(null);
-    store.remove(id);
+  const removeItems = (ids: ReadonlySet<number>) => {
+    for (const it of state.items) {
+      if (!ids.has(it.id) || it.status === 'packing') continue;
+      releaseThumbnail(it.id, it.file);
+      if (previewId === it.id) setPreviewId(null);
+    }
+    store.remove(...ids);
+  };
+
+  // The rows as shown, for the app's selection.
+  const rows = useMemo(
+    () => groups.filter((g) => !collapsedFolders.has(g.folder ?? ':loose:')).flatMap((g) => g.items.map((it) => it.id)),
+    [groups, collapsedFolders],
+  );
+  const [picked, setPicked] = useState<RowSelection>(NO_ROWS);
+  const selection = useMemo(() => keepRows(picked, rows), [picked, rows]);
+  const page = useRef<HTMLDivElement>(null);
+
+  const onKey = (e: KeyboardEvent) => {
+    // Another mode shows, or something lies over the list and has the keys.
+    if (e.defaultPrevented || e.altKey || !page.current?.checkVisibility() || document.querySelector('.dialog-backdrop, [role="dialog"], [role="menu"]')) return;
+    if (e.target instanceof HTMLInputElement && e.target.type === 'text') return;
+    const isControl = e.target instanceof Element && e.target.closest('button, a, [role=radiogroup]') != null;
+    const toRow = (next: RowSelection) => {
+      setPicked(next);
+      page.current!.querySelector<HTMLElement>(`[data-row="${next.at}"]`)?.focus();
+    };
+    if (e.ctrlKey && !e.shiftKey && shortcutKey(e) === 'a') setPicked({ ids: new Set(rows), anchor: rows[0] ?? null, at: selection.at });
+    else if (e.ctrlKey) return;
+    else if (e.key === 'Escape' && state.running) store.cancel();
+    else if (e.key === 'Escape' && selection.ids.size) setPicked(NO_ROWS);
+    else if (e.key === 'Delete' && selection.ids.size) removeItems(selection.ids);
+    else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !isControl && rows.length) toRow(moveRow(selection, e.key === 'ArrowDown' ? 1 : -1, e.shiftKey, rows));
+    else if (e.key === ' ' && !isControl && selection.at != null) preview(selection.at);
+    else return;
+    e.preventDefault();
+  };
+  const latestKey = useRef(onKey);
+  latestKey.current = onKey;
+  useEffect(() => {
+    if (!host) return;
+    const listener = (e: KeyboardEvent) => latestKey.current(e);
+    window.addEventListener('keydown', listener);
+    return () => window.removeEventListener('keydown', listener);
+  }, [host]);
+
+  const preview = (id: number) => {
+    if (!state.items.find((it) => it.id === id)?.onlineOnly) setPreviewId(id);
+  };
+
+  /** What the rows do in the app. */
+  const picking: RowPicking | undefined = host && {
+    ids: selection.ids,
+    at: selection.at ?? rows[0],
+    onClick: (id, e) => setPicked(clickRow(selection, id, e.shiftKey ? 'range' : e.ctrlKey ? 'toggle' : 'plain', rows)),
+    onDoubleClick: (id) => preview(id),
+    onMenu(id, e) {
+      const ids = selection.ids.has(id) ? selection.ids : new Set([id]);
+      if (ids !== selection.ids) setPicked({ ids, anchor: id, at: id });
+      host.openMenu(e, orderedItems.filter((it) => ids.has(it.id)), {
+        preview: () => preview(id), retry: () => store.retry(ids), packAgain: () => store.packAgain(ids), remove: () => removeItems(ids),
+      });
+    },
   };
 
   const removeFolder = (folder: string | null | undefined) => {
@@ -250,19 +323,19 @@ export function PackerApp({ store, host }: { store: PackerStore; host?: PackerHo
   }, [finished]);
 
   const onFinished = (run: PackRun | null) => {
-    if (!run || !notifyRef.current) return;
+    if (!run) return;
     const message = runMessage(run);
+    if (host && !document.hasFocus()) host.notify(message.title, message.body);
+    if (!notifyRef.current) return;
     setFinished(message);
-    if (host) {
-      if (!document.hasFocus()) host.notify(message.title, message.body);
-    } else if (document.hidden) systemNotify(message.title, message.body);
+    if (!host && document.hidden) systemNotify(message.title, message.body);
   };
 
   const change = (patch: Partial<PackSettings>) => setSettings((s) => ({ ...s, ...patch }));
   const preset = presetOf(settings);
   const infos = useMemo(() => state.items.map((it) => it.info).filter((i): i is PackInfo => !!i), [state.items]);
   const summary = useMemo(() => summarize(settings, infos), [settings, infos]);
-  const packable = state.items.filter((it) => it.status === 'inspecting' || it.info);
+  const packable = state.items.filter((it) => (host ? isPackable(it) : it.status === 'inspecting' || it.info));
 
   useEffect(() => {
     if (host) return; // the app takes drops itself
@@ -292,9 +365,9 @@ export function PackerApp({ store, host }: { store: PackerStore; host?: PackerHo
     };
   }, [host, store]);
 
-  const add = ({ files, skipped, onlineOnly }: PickedRaws) => {
+  const add = ({ files, skipped }: PickedRaws) => {
     if (files.length) store.add(files);
-    showSkipped(skipped, onlineOnly);
+    showSkipped(skipped);
   };
 
   const addFiles = async () => {
@@ -309,6 +382,7 @@ export function PackerApp({ store, host }: { store: PackerStore; host?: PackerHo
   const addFolder = async () => add(await (host ? host.pickFolder() : pickFolderFiles()));
 
   const pack = async (toFolder: boolean) => {
+    if (host) return onFinished(await store.start(settings, host.output(settings)));
     if (toFolder) {
       const folder = await pickOutputFolder().catch(() => null);
       if (!folder) return; // cancelled
@@ -319,7 +393,7 @@ export function PackerApp({ store, host }: { store: PackerStore; host?: PackerHo
   };
 
   return (
-    <div className={`packer${dragging ? ' dragging' : ''}${state.running ? ' running' : ''}`}>
+    <div ref={page} className={`packer${dragging ? ' dragging' : ''}${state.running ? ' running' : ''}`}>
       <header className="packer-header">
         <div>
           <h1>RawBoy Packer</h1>
@@ -390,11 +464,13 @@ export function PackerApp({ store, host }: { store: PackerStore; host?: PackerHo
             />
           </Row>
 
+          {host?.placeSettings(settings, change, state.running)}
+
           <Row
             label="When done"
             hint={
               !settings.notifyWhenDone
-                ? 'Off: check the file list for progress.'
+                ? host ? 'Only a notification, when another window is in front.' : 'Off: check the file list for progress.'
                 : host
                   ? 'A pop-up here, and a notification when another window is in front.'
                 : permission === 'granted'
@@ -500,13 +576,17 @@ export function PackerApp({ store, host }: { store: PackerStore; host?: PackerHo
         </section>
 
         <section className="packer-files" aria-label="Files">
-          <p className="packer-safe">Your original files are never changed: packed copies are new files.</p>
+          <p className="packer-safe">
+            {settings.recycleSources
+              ? 'Each raw goes to the Recycle Bin once its DNG is written.'
+              : 'Your original files are never changed: packed copies are new files.'}
+          </p>
           <div className="packer-actions">
-            <button data-command="add" onClick={addFiles} disabled={state.running}>
+            <button data-command="add" onClick={addFiles} disabled={state.running && !host}>
               Add files
             </button>
             {canPickFolder() && (
-              <button onClick={addFolder} disabled={state.running}>
+              <button onClick={addFolder} disabled={state.running && !host}>
                 Add folder
               </button>
             )}
@@ -535,19 +615,23 @@ export function PackerApp({ store, host }: { store: PackerStore; host?: PackerHo
             <button
               className="text"
               onClick={clearDone}
-              disabled={state.running || !state.items.some((it) => it.status === 'done' || it.status === 'error')}
-              title={state.running ? 'Available when packing has stopped' : 'Remove packed and failed files from the list'}
+              disabled={(state.running && !host) || !state.items.some((it) => it.status === 'done' || it.status === 'error')}
+              title={state.running && !host ? 'Available when packing has stopped' : 'Remove packed and failed files from the list'}
             >
               Clear finished
             </button>
             {state.running ? (
               <button onClick={() => store.cancel()} disabled={state.stopping}>
-                {state.stopping ? 'Stopping…' : 'Stop after these'}
+                {state.stopping ? 'Stopping…' : host ? 'Stop' : 'Stop after these'}
+              </button>
+            ) : host ? (
+              <button className="primary" onClick={() => pack(false)} disabled={!packable.length}>
+                Pack {packable.length ? `${packable.length} file${packable.length === 1 ? '' : 's'}` : ''}
               </button>
             ) : canPickOutputFolder() ? (
               <>
-                <button onClick={() => pack(false)} disabled={!packable.length} title={host ? 'Each DNG goes to the Downloads folder' : "Each DNG goes to the browser's downloads"}>
-                  {host ? 'Pack to Downloads' : 'Download'}
+                <button onClick={() => pack(false)} disabled={!packable.length} title="Each DNG goes to the browser's downloads">
+                  Download
                 </button>
                 <button className="primary" onClick={() => pack(true)} disabled={!packable.length}>
                   Pack {packable.length || ''} to a folder…
@@ -577,17 +661,18 @@ export function PackerApp({ store, host }: { store: PackerStore; host?: PackerHo
                 running={state.running}
                 collapsedFolders={collapsedFolders}
                 onToggleFolder={toggleFolder}
-                onRemove={removeItem}
+                onRemove={(id) => removeItems(new Set([id]))}
                 onRemoveFolder={removeFolder}
-                onPreview={(item) => setPreviewId(item.id)}
+                onPreview={(item) => preview(item.id)}
+                picking={picking}
               />
-              <Totals items={state.items} />
+              <Totals items={state.items} onReveal={host && ((done) => host.reveal(done))} />
             </>
           )}
         </section>
       </main>
 
-      {state.running && <PackProgress store={store} items={state.items} runIds={state.runIds} stopping={state.stopping} />}
+      {state.running && <PackProgress store={store} state={state} stopsAtOnce={host != null} />}
 
       <button
         type="button"
@@ -603,9 +688,9 @@ export function PackerApp({ store, host }: { store: PackerStore; host?: PackerHo
           item={previewItem}
           onClose={() => setPreviewId(null)}
           hasPrev={previewIndex > 0}
-          hasNext={previewIndex >= 0 && previewIndex < orderedItems.length - 1}
-          onPrev={() => previewIndex > 0 && setPreviewId(orderedItems[previewIndex - 1].id)}
-          onNext={() => previewIndex >= 0 && previewIndex < orderedItems.length - 1 && setPreviewId(orderedItems[previewIndex + 1].id)}
+          hasNext={previewIndex >= 0 && previewIndex < previewable.length - 1}
+          onPrev={() => previewIndex > 0 && setPreviewId(previewable[previewIndex - 1].id)}
+          onNext={() => previewIndex >= 0 && previewIndex < previewable.length - 1 && setPreviewId(previewable[previewIndex + 1].id)}
         />
       )}
 
@@ -666,7 +751,7 @@ export function PackerApp({ store, host }: { store: PackerStore; host?: PackerHo
   );
 }
 
-function Row({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
+export function Row({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
   const id = useId();
   return (
     <div className="packer-row">
@@ -681,7 +766,7 @@ function Row({ label, hint, children }: { label: string; hint?: string; children
   );
 }
 
-function Segmented<T extends string | number | boolean>({
+export function Segmented<T extends string | number | boolean>({
   value,
   options,
   onChange,
@@ -737,6 +822,16 @@ function rawDetails(i: PackInfo): { parts: string[]; title: string } {
 
 const mb = (bytes: number) => `${(bytes / 1e6).toFixed(bytes < 10e6 ? 1 : 0)} MB`;
 
+/** The app's list: rows can be picked and have a menu. */
+interface RowPicking {
+  ids: ReadonlySet<number>;
+  /** The row that Tab reaches. */
+  at: number | undefined;
+  onClick(id: number, e: MouseEvent): void;
+  onDoubleClick(id: number): void;
+  onMenu(id: number, e: MouseEvent): void;
+}
+
 function QueueView({
   groups,
   hasFolders,
@@ -746,6 +841,7 @@ function QueueView({
   onRemove,
   onRemoveFolder,
   onPreview,
+  picking,
 }: {
   groups: FolderGroup[];
   hasFolders: boolean;
@@ -755,9 +851,10 @@ function QueueView({
   onRemove: (id: number) => void;
   onRemoveFolder: (folder: string | null | undefined) => void;
   onPreview: (item: PackItem) => void;
+  picking?: RowPicking;
 }) {
   return (
-    <div className="packer-queue">
+    <div className="packer-queue" {...(picking && { role: 'grid', 'aria-multiselectable': true, 'aria-label': 'Files to pack' })}>
       {groups.map((group, groupIndex) => {
         const groupKey = group.folder === null ? ':loose:' : group.folder;
         const folderName = group.folder ?? 'Other files';
@@ -802,9 +899,9 @@ function QueueView({
               </div>
             )}
             {!isCollapsed && (
-              <ul id={listId} className="packer-list">
+              <ul id={listId} className="packer-list" role={picking && 'rowgroup'}>
                 {group.items.map((it) => (
-                  <FileRow key={it.id} item={it} onRemove={() => onRemove(it.id)} onPreview={() => onPreview(it)} busy={running} />
+                  <FileRow key={it.id} item={it} onRemove={() => onRemove(it.id)} onPreview={() => onPreview(it)} busy={running} picking={picking} />
                 ))}
               </ul>
             )}
@@ -850,7 +947,7 @@ function FilesIcon() {
   );
 }
 
-function FileRow({ item, onRemove, onPreview, busy }: { item: PackItem; onRemove: () => void; onPreview: () => void; busy: boolean }) {
+function FileRow({ item, onRemove, onPreview, busy, picking }: { item: PackItem; onRemove: () => void; onPreview: () => void; busy: boolean; picking?: RowPicking }) {
   const i = item.info;
   const camera = i ? `${i.make} ${i.model}`.trim() : '';
   const tags: string[] = [];
@@ -873,7 +970,7 @@ function FileRow({ item, onRemove, onPreview, busy }: { item: PackItem; onRemove
     case 'packing':
       status = (
         <>
-          {mb(item.file.size)} → <span className="busy">Packing…</span>
+          {mb(item.file.size)} → <span className="busy">Packing…{item.progress ? ` ${Math.round(item.progress * 100)}%` : ''}</span>
         </>
       );
       break;
@@ -895,10 +992,22 @@ function FileRow({ item, onRemove, onPreview, busy }: { item: PackItem; onRemove
     if (r.lensWritten) notes.push('lens corrections kept');
     if (r.preview === 'none') notes.push('no preview');
   }
+  const cell = picking && 'gridcell';
   return (
-    <li className={`packer-item status-${item.status}`}>
-      <ItemThumbnail item={item} onClick={onPreview} />
-      <div className="name">
+    <li
+      className={`packer-item status-${item.status}${picking ? ' pickable' : ''}`}
+      {...(picking && {
+        role: 'row',
+        'data-row': item.id,
+        'aria-selected': picking.ids.has(item.id),
+        tabIndex: picking.at === item.id ? 0 : -1,
+        onClick: (e: MouseEvent) => picking.onClick(item.id, e),
+        onDoubleClick: () => picking.onDoubleClick(item.id),
+        onContextMenu: (e: MouseEvent) => picking.onMenu(item.id, e),
+      })}
+    >
+      <div role={cell}><ItemThumbnail key={item.onlineOnly ? 'away' : 'here'} item={item} onClick={onPreview} /></div>
+      <div className="name" role={cell}>
         <span className="file">{item.file.name}</span>
         <span className="meta">
           {camera}
@@ -921,17 +1030,29 @@ function FileRow({ item, onRemove, onPreview, busy }: { item: PackItem; onRemove
           </span>
         )}
         {notes.length > 0 && <span className="meta">{notes.join(' · ')}</span>}
+        {item.notes?.map((note) => <span key={note} className="meta packer-warning">{note}</span>)}
       </div>
-      <div className="status">{status}</div>
-      <button className="remove" onClick={onRemove} disabled={busy && item.status === 'packing'} aria-label={`Remove ${item.file.name}`}>
-        ✕
-      </button>
+      <div className="status" role={cell}>{status}</div>
+      <div role={cell}>
+        <button
+          className="remove"
+          onClick={(e) => {
+            e.stopPropagation(); // the row isn't picked
+            onRemove();
+          }}
+          disabled={busy && item.status === 'packing'}
+          aria-label={`Remove ${item.file.name}`}
+        >
+          ✕
+        </button>
+      </div>
     </li>
   );
 }
 
 /** Pinned to the bottom of the screen while a run packs, so it stays in view however long the file list is. */
-function PackProgress({ store, items, runIds, stopping }: { store: PackerStore; items: PackItem[]; runIds: number[]; stopping: boolean }) {
+function PackProgress({ store, state, stopsAtOnce }: { store: PackerStore; state: PackerState; stopsAtOnce: boolean }) {
+  const { stopping } = state;
   const startRef = useRef(performance.now());
   // The Jump to top button sits above this bar, whatever height it has (wrapped text, safe area).
   const barRef = useRef<HTMLDivElement>(null);
@@ -949,22 +1070,15 @@ function PackProgress({ store, items, runIds, stopping }: { store: PackerStore; 
       root.style.removeProperty('--packer-progress-h');
     };
   }, []);
-  const ids = new Set(runIds);
-  const run = items.filter((it) => ids.has(it.id)); // files removed during the run drop out
-  const finished = run.filter((it) => it.status === 'done' || it.status === 'error');
-  const failed = finished.filter((it) => it.status === 'error').length;
-  const packing = run.filter((it) => it.status === 'packing').length;
-  const total = run.reduce((s, it) => s + it.file.size, 0);
-  const doneBytes = finished.reduce((s, it) => s + it.file.size, 0);
-  // By size: a 60 MB file takes longer than a 20 MB one. Files being packed count half, so the bar moves from the start.
-  const packingBytes = run.filter((it) => it.status === 'packing').reduce((s, it) => s + it.file.size, 0);
-  const fraction = total ? Math.min(1, (doneBytes + packingBytes / 2) / total) : 0;
+  const { files, finished, failed, packing, saved, total, processed, fraction } = runProgress(state);
   const elapsed = (performance.now() - startRef.current) / 1000;
-  const left = doneBytes > 0 && finished.length < run.length ? (elapsed * (total - doneBytes)) / doneBytes : null;
-  const parts = [`${finished.length - failed} of ${run.length} packed`];
+  // The first seconds of a file say little about how long it takes.
+  const canTell = processed > 0 && finished < files && (finished > 0 || elapsed >= 8);
+  const parts = [`${finished - failed} of ${files} packed`];
   if (failed) parts.push(`${failed} failed`);
-  if (stopping) parts.push(packing ? `stopping after ${packing === 1 ? 'this file' : `these ${packing}`}` : 'stopping');
-  else if (left !== null) parts.push(`about ${duration(left)} left`);
+  if (stopsAtOnce && saved > 0) parts.push(`${mb(saved)} saved`);
+  if (stopping) parts.push(packing && !stopsAtOnce ? `stopping after ${packing === 1 ? 'this file' : `these ${packing}`}` : 'stopping');
+  else if (canTell) parts.push(`about ${duration((elapsed * (total - processed)) / processed)} left`);
   return (
     <div className="packer-progress" role="region" aria-label="Packing progress" ref={barRef}>
       <div className="packer-progress-inner">
@@ -991,7 +1105,7 @@ function PackProgress({ store, items, runIds, stopping }: { store: PackerStore; 
 
 const duration = (s: number) => (s < 60 ? `${Math.max(5, Math.round(s / 5) * 5)} s` : s < 3600 ? `${Math.round(s / 60)} min` : `${(s / 3600).toFixed(1)} h`);
 
-function Totals({ items }: { items: PackItem[] }) {
+function Totals({ items, onReveal }: { items: PackItem[]; onReveal?: (done: PackItem[]) => void }) {
   const done = items.filter((it) => it.status === 'done');
   if (!done.length) {
     const total = items.reduce((s, it) => s + it.file.size, 0);
@@ -1002,6 +1116,7 @@ function Totals({ items }: { items: PackItem[] }) {
   return (
     <p className="packer-totals">
       {done.length} of {items.length} packed: {mb(before)} → <strong>{mb(after)}</strong> ({Math.round((after / before) * 100)}%), {mb(before - after)} saved
+      {onReveal && <> <button type="button" className="text" onClick={() => onReveal(done)}>Show in Explorer</button></>}
     </p>
   );
 }

@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { MenuChanges, QuitQuestion, ShellHost } from '@rawboy/viewer/host';
 import type { DesktopParts } from '../App';
 import { LutRepository } from '../engine/lut/LutRepository';
-import type { PackerStore } from '../packer/PackerStore';
+import { runProgress, type PackerStore } from '../packer/PackerStore';
 import type { DesktopPlatform } from '../platform/DesktopPlatform';
 import { PathFile } from '../platform/PathFile';
 import type { ProStore } from '../ui/pro/ProStore';
@@ -75,6 +75,7 @@ export function desktopParts(shell: ShellHost, platform: DesktopPlatform, packer
         if (controls.stores.auto.state.export != null) throw new Error('it is exporting; try again when it has finished');
         await perform({ kind: 'auto', ...(await photosIn(platform.files, [...paths])), mode: as, sidecarOnly: as === 'plain' }, platform, controls);
       },
+      sendToPacker: (paths) => perform({ kind: 'pack', paths: [...paths] }, platform, controls),
     },
   });
   return {
@@ -83,7 +84,7 @@ export function desktopParts(shell: ShellHost, platform: DesktopPlatform, packer
       controls = { ...page, packer, batch: batchOf(page.stores.pro), browse };
       return <DesktopShell shell={shell} platform={platform} updates={updates} settings={settings} strip={stripOf(page.stores.pro)} all={all} app={controls} />;
     },
-    pack: <PackTab store={packer} shell={shell} platform={platform} />,
+    pack: <PackTab store={packer} shell={shell} platform={platform} showMessage={(text) => controls.showMessage(text)} />,
     filmstrip: (pro) => <FilmstripBar strip={stripOf(pro)} batch={batchOf(pro)} />,
     picked: batchOf,
     auto: { addFolder: () => void addFolder() },
@@ -221,23 +222,25 @@ function DesktopShell({ shell, platform, updates, settings, strip, all, app }: {
 
   useEffect(() => shell.confirmQuit(() => whatWouldBeLost(latest.current)), [shell]);
 
-  // Batch exports: how far on the taskbar button, and a notification when they end behind another window.
+  // Batch exports and packing: how far on the taskbar button; and a notification when an export ends behind another window.
   useEffect(() => {
-    const { stores: { pro, auto }, batch: picked } = latest.current;
+    const { stores: { pro, auto }, batch: picked, packer } = latest.current;
     let shown: number | null = null;
     let total = 0;
     let autos = false;
     const look = () => {
       const batch = picked.progress ?? auto.state.export;
-      const percent = batch && Math.round(((batch.done + batch.current) / batch.total) * 100);
+      const pack = packer.getState();
+      const fraction = batch ? (batch.done + batch.current) / batch.total : pack.running ? runProgress(pack).fraction : null;
+      const percent = fraction == null ? null : Math.round(fraction * 100);
       if (percent === shown) return;
       const finished = shown != null && percent == null;
       shown = percent;
-      if (batch) [total, autos] = [batch.total, !picked.progress];
+      if (percent != null) [total, autos] = [batch?.total ?? 0, !picked.progress]; // the Packer tells of its end itself
       void shell.setProgress(percent == null ? null : percent / 100);
       if (finished && total > 1 && !document.hasFocus()) void shell.notify(autos ? 'RawBoy Auto: export finished' : 'RawBoy: export finished', (autos ? auto : pro).state.message ?? '');
     };
-    const stops = [auto.subscribe(look), picked.subscribe(look)];
+    const stops = [auto, picked, packer].map((store) => store.subscribe(look));
     return () => stops.forEach((stop) => stop());
   }, [shell]);
 
@@ -301,9 +304,9 @@ async function perform(action: OpenAction, platform: DesktopPlatform, app: Deskt
       break;
     case 'pack': {
       app.setTab('pack');
-      const { files, skipped, onlineOnly } = await rawsIn(platform.files, action.paths);
+      const { files } = await rawsIn(platform.files, action.paths);
       app.packer.add(files);
-      if (!files.length && (skipped || onlineOnly)) app.showMessage(onlineOnly ? 'Those files are only in the cloud' : 'No raws there to pack');
+      if (!files.length) app.showMessage('No raws there to pack');
       break;
     }
   }

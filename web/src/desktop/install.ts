@@ -33,7 +33,7 @@ if (localStorage.getItem(NATIVE_ENGINE_KEY) !== 'off') {
   });
 }
 
-export const packer = new PackerStore(() => packerEngine(nativeEngine, platform));
+export const packer = new PackerStore(() => packerEngine(nativeEngine, platform), true);
 
 // For the console and windows/tools/smoke.mjs: await rawboyCompareDecoders('C:\\Photos\\IMG_1.CR3'); the last two write files into a folder
 Object.assign(globalThis, {

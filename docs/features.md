@@ -226,14 +226,14 @@ Web "Browser" tab = culling; Desktop's counterpart is Browse mode, which hosts R
 | Presets, summary, "Opens in" table, Advanced settings | 1.8.3 | ✓ | ✓ 1.17.4 | ✓ unreleased | n/a | n/a | |
 | Group by folder, shoot order | 1.8.17 | ✓ | ✓ 1.17.4 | ✓ unreleased | n/a | n/a | |
 | Sort by shoot date / name, collapse a folder, remove a folder | 1.9.0 | ✓ | ✓ unreleased | ✓ unreleased | n/a | n/a | Collapse state lasts while the window is open, as on the web |
-| **Jump to top, persistent Clear finished, done pop-up** | 1.8.12 / 1.8.16 | ✓ | ◐ | ✓ unreleased | n/a | n/a | Desktop has Clear and a result line, no jump to top |
+| **Jump to top, persistent Clear finished, done pop-up** | 1.8.12 / 1.8.16 | ✓ | ◐ | ✓ unreleased | n/a | n/a | Mac: Clear and a result line, no jump to top |
 | Raw details in the list | 1.8.15 | ✓ | ✓ 1.17.4 | ✓ unreleased | n/a | n/a | Desktop: in the row's tooltip |
-| Output names never share a raw's stem (`-packed`), XMP sidecars copied, source dates kept | unreleased | ✓ name | ✓ unreleased | ✓ unreleased: name | n/a | n/a | Web: names only (the browser can't read sidecars) |
+| Output names never share a raw's stem (`-packed`), XMP sidecars copied, source dates kept | unreleased | ✓ name | ✓ unreleased | ✓ unreleased | n/a | n/a | Web: names only (the browser can't read sidecars) |
 | Safe writing: name reserved, DNG written to a hidden `.partial` and swapped in, streamed to disk | unreleased | — | ✓ unreleased | ◐ unreleased: a temporary file swapped in at the end | n/a | n/a | Desktop |
-| Stop cancels files being packed, per-file progress, time left, Dock badge, notification | unreleased | — | ✓ unreleased | ◐ unreleased: time left and notification; Stop ends after the files being packed | n/a | n/a | Desktop |
-| Output folder keeps the source folders; cloud placeholders skipped; files can join a run | unreleased | — | ✓ unreleased | ◐ unreleased: cloud placeholders skipped | n/a | n/a | Desktop |
+| Stop cancels files being packed, per-file progress, time left, Dock badge, notification | unreleased | — | ✓ unreleased | ✓ unreleased: on the taskbar button | n/a | n/a | Desktop |
+| Output folder keeps the source folders; cloud placeholders skipped; files can join a run | unreleased | — | ✓ unreleased | ✓ unreleased | n/a | n/a | Desktop |
 | Lens range, serial numbers and GPS time kept in the DNG; a DNG's own preview reused | unreleased | ✓ | ✓ unreleased | ✓ unreleased | n/a | n/a | Shared C++ |
-| Selection, context menu, Quick Look, Retry, Pack Again, keys | unreleased | — | ✓ unreleased | — | n/a | n/a | Desktop |
+| Selection, context menu, Quick Look, Retry, Pack Again, keys | unreleased | — | ✓ unreleased | ✓ unreleased: Preview in place of Quick Look | n/a | n/a | Desktop |
 
 ## RawBoy Montage (web only, prototype)
 

@@ -3,17 +3,19 @@
 //! whole; nothing is overwritten.
 
 use std::collections::HashMap;
+use std::fs::{File, FileTimes};
+use std::os::windows::fs::FileTimesExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::SystemTime;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, SystemTime};
 
 use rawboy_host::{ErrorCode, HostError, HostPath, Result, SharedBytes, SharedRef};
 use rawboy_native::{
     CancelToken, Downscaler, JpegWriter, PackInfo, PackMode, PackOptions, TiffWriter,
 };
 use serde::{Deserialize, Serialize};
-use tauri::ipc::Request;
+use tauri::ipc::{Channel, Request};
 use tauri::{command, State, Webview};
 
 use crate::photos::{blocking, body, failed, loaded};
@@ -25,6 +27,7 @@ pub struct Exports {
     last: AtomicU32,
     files: Mutex<HashMap<u32, Arc<Mutex<Writing>>>>,
     downscalers: Mutex<HashMap<u32, Arc<Mutex<Downscaler>>>>,
+    packs: Packs,
 }
 
 impl Exports {
@@ -32,10 +35,13 @@ impl Exports {
     pub fn clear(&self) {
         self.files.lock().unwrap().clear();
         self.downscalers.lock().unwrap().clear();
+        self.packs.stop_all();
     }
 
-    /// Before the app ends: nothing is dropped then. Waits for a band that is being written.
+    /// Before the app ends: nothing is dropped then. Waits for a band that is being written, and for packs to stop.
     pub fn remove_unfinished(&self) {
+        self.packs.stop_all();
+        self.packs.wait(Duration::from_secs(5));
         for writing in self.files.lock().unwrap().values() {
             if let Ok(mut writing) = writing.lock() {
                 writing.writer = None;
@@ -63,6 +69,57 @@ impl Exports {
     fn downscaler(&self, id: u32) -> Result<Arc<Mutex<Downscaler>>> {
         let all = self.downscalers.lock().unwrap();
         all.get(&id).cloned().ok_or_else(|| gone("downscaler"))
+    }
+}
+
+/// The packs under way, by the ids the page gave them.
+#[derive(Default)]
+struct Packs {
+    running: Mutex<HashMap<String, CancelToken>>,
+    ended: Condvar,
+}
+
+impl Packs {
+    /// Notes the pack [id] until what this returns is dropped.
+    fn begin(&self, id: String) -> Packing<'_> {
+        let mut running = self.running.lock().unwrap();
+        let token = running.entry(id.clone()).or_default().clone();
+        Packing {
+            packs: self,
+            id,
+            token,
+        }
+    }
+
+    /// Stops the pack [id], also when its call only arrives after this one.
+    fn stop(&self, id: String) {
+        self.running.lock().unwrap().entry(id).or_default().cancel();
+    }
+
+    fn stop_all(&self) {
+        for token in self.running.lock().unwrap().values() {
+            token.cancel();
+        }
+    }
+
+    fn wait(&self, at_most: Duration) {
+        let running = self.running.lock().unwrap();
+        let _ = self
+            .ended
+            .wait_timeout_while(running, at_most, |running| !running.is_empty());
+    }
+}
+
+struct Packing<'a> {
+    packs: &'a Packs,
+    id: String,
+    token: CancelToken,
+}
+
+impl Drop for Packing<'_> {
+    fn drop(&mut self) {
+        self.packs.running.lock().unwrap().remove(&self.id);
+        self.packs.ended.notify_all();
     }
 }
 
@@ -99,15 +156,19 @@ impl Temporary {
         HostPath::parse(&format!(r"{folder}\{name}")).map(Self)
     }
 
-    /// For the engine: with the prefix that lets a path be longer than 260 characters.
     fn path(&self) -> PathBuf {
-        let path = self.0.to_string();
-        match path.strip_prefix(r"\\") {
-            Some(share) => format!(r"\\?\UNC\{share}"),
-            None => format!(r"\\?\{path}"),
-        }
-        .into()
+        long(&self.0)
     }
+}
+
+/// [path] for the engine and Rust's own functions: with the prefix that lets it be longer than 260 characters.
+fn long(path: &HostPath) -> PathBuf {
+    let path = path.to_string();
+    match path.strip_prefix(r"\\") {
+        Some(share) => format!(r"\\?\UNC\{share}"),
+        None => format!(r"\\?\{path}"),
+    }
+    .into()
 }
 
 impl Drop for Temporary {
@@ -417,16 +478,22 @@ pub struct Packed {
     info: Info,
 }
 
-/// Packs the raw or DNG at [path] into a DNG in [folder], which still needs its name: [`keep_file`].
+/// Packs the raw or DNG at [path] into a DNG in [folder] with the raw's dates, which still needs its name: [`keep_file`]. Tells
+/// [progress] each percent; [`stop_packing`] with the same [id] stops it, and nothing is left.
 #[command]
 pub async fn pack_raw(
     exports: State<'_, Exports>,
+    id: String,
     path: String,
     folder: String,
     options: Options,
+    progress: Channel<u32>,
 ) -> Result<Packed> {
+    let packing = exports.packs.begin(id);
+    let cancel = packing.token.clone();
     let (temporary, size, info) = blocking(move || {
-        let bytes = rawboy_host::read_file(&HostPath::parse(&path)?)?;
+        let source = HostPath::parse(&path)?;
+        let bytes = rawboy_host::read_file(&source)?;
         let options = PackOptions {
             mode: match options.mode {
                 Mode::Small => PackMode::SmallRaw,
@@ -444,9 +511,18 @@ pub async fn pack_raw(
         };
         let temporary = Temporary::new(&folder)?;
         let out = temporary.path();
+        let told = AtomicU32::new(0);
+        let tell = |fraction: f64| {
+            let percent = (fraction.clamp(0.0, 1.0) * 100.0) as u32;
+            if told.fetch_max(percent, Ordering::Relaxed) < percent {
+                let _ = progress.send(percent);
+            }
+        };
         let info = loaded()?
-            .pack_to_file(&bytes, &out, &options, &CancelToken::new(), &|_| {})
+            .pack_to_file(&bytes, &out, &options, &cancel, &tell)
             .map_err(failed)?;
+        // Some drives keep no dates: no reason to lose the DNG.
+        let _ = copy_dates(&long(&source), &out);
         Ok((temporary, size_of(&out)?, info.into()))
     })
     .await?;
@@ -457,6 +533,73 @@ pub async fn pack_raw(
     Ok(Packed { file, size, info })
 }
 
+/// Stops [`pack_raw`]'s [id].
+#[command]
+pub fn stop_packing(exports: State<'_, Exports>, id: String) {
+    exports.packs.stop(id);
+}
+
+/// Gives [to] the dates of [from]: when it was made and when it last changed.
+fn copy_dates(from: &Path, to: &Path) -> std::io::Result<()> {
+    let from = std::fs::metadata(from)?;
+    let times = FileTimes::new()
+        .set_modified(from.modified()?)
+        .set_created(from.created()?);
+    File::options().write(true).open(to)?.set_times(times)
+}
+
 fn size_of(path: &Path) -> Result<u64> {
     std::fs::metadata(path).map(|m| m.len()).map_err(failed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pack_can_be_stopped_before_it_starts() {
+        let packs = Packs::default();
+        packs.stop("a".into());
+        assert!(packs.begin("a".into()).token.is_cancelled());
+        // Its end forgets it.
+        assert!(!packs.begin("a".into()).token.is_cancelled());
+    }
+
+    #[test]
+    fn the_end_of_the_app_waits_for_packs_to_stop() {
+        let packs = Packs::default();
+        packs.wait(Duration::from_secs(60)); // none: at once
+        let packing = packs.begin("a".into());
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                while !packing.token.is_cancelled() {
+                    std::thread::yield_now();
+                }
+            });
+            packs.stop_all();
+            packs.wait(Duration::from_secs(60));
+        });
+        assert!(packs.running.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_copy_gets_its_sources_dates() {
+        let folder = std::env::temp_dir().join(format!("rawboy-dates-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let (from, to) = (folder.join("a.raf"), folder.join("a.dng"));
+        std::fs::write(&from, "raw").unwrap();
+        std::fs::write(&to, "dng").unwrap();
+        let day = |n: u64| SystemTime::UNIX_EPOCH + Duration::from_secs(n * 86_400);
+        let times = FileTimes::new()
+            .set_modified(day(20_000))
+            .set_created(day(19_000));
+        let file = File::options().write(true).open(&from).unwrap();
+        file.set_times(times).unwrap();
+        drop(file);
+        copy_dates(&from, &to).unwrap();
+        let dates = std::fs::metadata(&to).unwrap();
+        assert_eq!(dates.modified().unwrap(), day(20_000));
+        assert_eq!(dates.created().unwrap(), day(19_000));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
 }
