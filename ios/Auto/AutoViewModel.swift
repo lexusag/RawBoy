@@ -351,8 +351,11 @@ final class AutoViewModel: ObservableObject {
     /** The selected photo's cached preview while [session] is still decoding it; else nil. */
     @Published private(set) var cachedPreview: (id: String, image: PreviewImage)?
     /** Each analysed photo's detail preview, so a photo shows at once while [session] decodes it. */
-    private let previews = PreviewCache(dir: FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        .appendingPathComponent("auto-previews"))
+    private let previews: PreviewCache = {
+        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("auto-previews")
+        ProcessScratch.removeEnded(in: base)
+        return PreviewCache(dir: ProcessScratch.directory(in: base))
+    }()
     /** How photos are added (Looks, Film or As is), chosen in the grid before importing; remembered. */
     @Published private(set) var importMode: ImportMode =
         UserDefaults.standard.string(forKey: importModeKey).flatMap(ImportMode.init(rawValue:)) ?? .looks

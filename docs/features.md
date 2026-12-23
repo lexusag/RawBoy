@@ -143,6 +143,7 @@ Kotlin lack only `filmLeaks` web-only prototype fields). So most gaps here are *
 | Warning before closing mid-work | 1.14.0 | ✓ | ✓ 1.18.3 (quit) | — | n/a | n/a | |
 | **Batch export from Pro** (photos picked in the filmstrip, each with its own edits) | — | — | ✓ unreleased | — | — | — | Desktop only. ⌘-click / ⇧-click / ⌘A in the filmstrip, then ⌘E; progress, time left and Stop as Auto's Export all. The other platforms' Pro opens one photo; Auto's Export all covers batches there |
 | **Next / previous photo in Pro** (filmstrip of the folder, ← / →) | 1.17.7 | — | ✓ | ✓ unreleased | — | — | Desktop only (Mac and Windows). Web, iOS and Android Pro open a single file; to change photo you open another (web: back to the Browser tab). This is why carry-over is automatic there and on demand on Desktop |
+| Several instances at once (⇧⌘N, Dock menu) | unreleased | n/a (tabs) | ✓ | — | n/a | n/a | Desktop (Mac). Own window, photo and batch per instance; settings, presets and caches shared |
 | Multi-display, VoiceOver, Reduce Motion | 1.17.4 | n/a | ✓ | — | ✓ (iOS system) | ✓ TalkBack (Camera) | |
 
 ## RawBoy Auto
