@@ -1,5 +1,6 @@
 import type { MenuChanges, MenuEntry } from '@rawboy/viewer/host';
 import type { AppControls } from '../App';
+import type { ProBatchExport } from './ProBatchExport';
 import type { PackerStore } from '../packer/PackerStore';
 import { shortcutKey } from '../ui/common/shortcutKey';
 import type { TabId } from '../ui/common/tabs';
@@ -7,6 +8,8 @@ import type { TabId } from '../ui/common/tabs';
 /** The page, with what only the app has. */
 export interface DesktopControls extends AppControls {
   packer: PackerStore;
+  /** The export of the photos picked in Pro's strip. */
+  batch: ProBatchExport;
 }
 
 /** What a line of the menu does, and whether it can now. */
@@ -85,6 +88,7 @@ export function menus(on: CommandActions, version: string): Menu[] {
         { id: 'copyEdits', label: '&Copy Edits', keys: 'Ctrl+C', enabled: developing },
         { id: 'pasteEdits', label: '&Paste Edits', keys: 'Ctrl+V', enabled: developing },
         { id: 'copyPrevious', label: 'Copy Pre&vious Photo’s Edits', keys: 'Shift+C', enabled: (a) => (a.tab === 'pro' ? editing(a) && pro(a).state.previousFileName != null : developing(a)) },
+        { id: 'selectAll', label: 'Select &All Photos', keys: 'Ctrl+A', enabled: (a) => a.tab !== 'pack' },
         'separator',
         { id: 'autoDev', label: 'Auto &Dev', run: on.autoDev, enabled: editing },
         { id: 'reset', label: 'Re&set All', run: on.reset, enabled: editing },
@@ -143,7 +147,7 @@ export function menus(on: CommandActions, version: string): Menu[] {
 }
 
 function canExport(a: DesktopControls): boolean {
-  if (a.tab === 'pro') return editing(a);
+  if (a.tab === 'pro') return editing(a) && !a.batch.exporting;
   const { export: running, photos } = a.stores.auto.state;
   return a.tab === 'auto' && running == null && photos.some((p) => p.analysis);
 }

@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactN
 import { filmScanApplies } from '../../engine/gl/ScanScale';
 import { FrameColors } from '../../engine/gl/DevelopRenderer';
 import { anySide, cropAspectRatio, cropFromView, cropOf, cropToView, cropWithin, extendedView, FULL_CROP, NO_SIDES, sameSides, sidesOf, unionSides, withCrop, withoutCrop, cropWithAspect, type CropAspect, type CropRect, type ExtendSides } from '../../engine/develop/CropMath';
+import type { ExportSettings } from '../../engine/export/ExportSettings';
+import { platform, type Folder } from '../../platform/platform';
 import { PHOTO_ACCEPT, canPickOutputFolder, intoSubfolder, localFolder, pickFiles, pickOutputFolder, type OutputFolder } from '../common/files';
 import { isTabShown } from '../common/tabs';
 import { Preview, PreviewLabel, zoomLabel } from '../common/Preview';
@@ -73,11 +75,23 @@ const saveBrush = (b: BrushSettings) => {
 /** Room for the Windows app's one-row bar, and for its panel beside the photo. */
 const WIDE_WINDOW = '(min-width: 1100px) and (orientation: landscape)';
 
+/** Several photos exported in one go: those picked in the Windows app's strip. */
+export interface PickedPhotos {
+  subscribe: (l: () => void) => () => void;
+  /** 0 unless there are two or more. */
+  readonly count: number;
+  readonly exporting: boolean;
+  /** Saves them into [folder], or each beside its photo (null). */
+  export(settings: ExportSettings, folder: Folder | null, subfolder: string): void;
+}
+
+const noChanges = () => () => {};
+
 /**
  * RawBoy (Pro): every control (port of app-pro's EditorScreen.kt). [onSendToAuto] hands the photo and its edits to the
  * Auto tab; [backToAuto]: the photo came from there.
  */
-export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, filmstrip }: {
+export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, filmstrip, picked }: {
   store: ProStore;
   backToAuto: boolean;
   onSendToAuto: () => void;
@@ -85,6 +99,8 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
   desktop?: boolean;
   /** Goes under the photo (the Windows app's). */
   filmstrip?: ReactNode;
+  /** The photos picked there. */
+  picked?: PickedPhotos;
 }) {
   const state = useSyncExternalStore(store.subscribe, () => store.state);
   const wide = useMediaQuery(WIDE_WINDOW) && desktop;
@@ -244,6 +260,8 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
   const [altHeld, setAltHeld] = useState(false);
   const [showMask, setShowMask] = useState(false);
   const [showExport, setShowExport] = useState(false);
+  const pickedCount = useSyncExternalStore(picked?.subscribe ?? noChanges, () => picked?.count ?? 0);
+  const batchRunning = useSyncExternalStore(picked?.subscribe ?? noChanges, () => picked?.exporting ?? false);
   exportOpen.current = showExport;
   // Crop shape lock (UI only; the crop itself is in the params). Portrait null = follow the frame.
   const [cropAspect, setCropAspect] = useState<CropAspect>('free');
@@ -968,7 +986,7 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
       </button>
     ),
     export: (
-      <button type="button" className="primary" data-command="export" onClick={() => setShowExport(true)} disabled={!hasImage || busy}>Export</button>
+      <button type="button" className="primary" data-command="export" onClick={() => setShowExport(true)} disabled={!hasImage || busy || batchRunning}>{pickedCount ? `Export ${pickedCount}` : 'Export'}</button>
     ),
   };
   return (
@@ -1524,14 +1542,19 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
           sourceName={state.fileName ?? 'image'}
           outputSize={[shaderParams.lens.outputWidth, shaderParams.lens.outputHeight]}
           film={filmScanApplies(shaderParams)}
+          count={pickedCount || 1}
+          beside={(store.file && platform().folderOf?.(store.file)) ?? null}
           onDismiss={() => setShowExport(false)}
-          onExport={async (s, destination, subfolder) => {
+          onExport={async (s, { destination, subfolder, place }) => {
             setShowExport(false);
+            if (pickedCount) return picked!.export(s, place?.folder ?? null, subfolder);
             // A subfolder needs a folder to make it in: asked here, from the click, where the browser can write into one.
-            if (destination === 'device' && !(subfolder && canPickOutputFolder())) return void store.export(s);
+            if (!place && destination === 'device' && !(subfolder && canPickOutputFolder())) return void store.export(s);
             try {
               let folder: OutputFolder | null;
-              if (destination === 'drive') {
+              if (place) {
+                folder = localFolder(place.folder ?? place.beside);
+              } else if (destination === 'drive') {
                 folder = await pickDriveFolder();
               } else {
                 const dir = await pickOutputFolder().catch(() => null); // cancelled

@@ -40,6 +40,12 @@ const OWN: Partial<Record<TabId, HelpSection[]>> = {
       { keys: ['Enter', 'Esc'], text: 'Closes the open tool.' },
     ],
   }, {
+    title: 'Exporting',
+    items: [
+      { how: 'Export', text: 'Saves NAME-rawboy.jpg or .tif beside the photo, or in another folder; both choices are remembered. Nothing is overwritten.' },
+      { how: 'Ctrl-click, Shift-click in the strip', keys: ['Ctrl+A'], text: 'Picks several photos: one more, a run, or all that are on this computer. Export then saves them one after another, each with its own edits, while you go on working. The bar over the strip shows the time left; Stop ends it after the current photo. A plain click clears the pick.' },
+    ],
+  }, {
     title: 'Photos and their edits',
     items: [
       { keys: ['←', '→'], how: 'or click it in the strip', text: 'The photo before or after in the folder. Photos that are only in the cloud are left out until you click them, which downloads them.' },

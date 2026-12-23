@@ -28,8 +28,8 @@ function keepSubfolder(key: string, text: string) {
   }
 }
 
-/** The export dialogs' Subfolder row (hidden where [available] is false) and the name typed, as typed. */
-export function useExportSubfolder(key: string, available: boolean, field: boolean): [string, ReactElement | null] {
+/** The export dialogs' Subfolder row (hidden where [available] is false) and the name typed, as typed; it is made [inside] that. */
+export function useExportSubfolder(key: string, available: boolean, field: boolean, inside = 'the folder you pick'): [string, ReactElement | null] {
   const [text, setText] = useState(() => savedSubfolder(key));
   if (!available) return [text, null];
   const change = (v: string) => {
@@ -37,7 +37,7 @@ export function useExportSubfolder(key: string, available: boolean, field: boole
     keepSubfolder(key, v);
   };
   const clean = cleanSubfolder(text);
-  const note = clean ? `Saved in a folder named “${clean}”, made if it isn’t there yet. {date} is today’s date.` : 'Empty: saved in the folder you pick. {date} is today’s date.';
+  const note = clean ? `Saved in a folder named “${clean}”, made if it isn’t there yet. {date} is today’s date.` : `Empty: saved in ${inside}. {date} is today’s date.`;
   const input = (
     <input
       id={`export-subfolder-${key}`}

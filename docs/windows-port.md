@@ -521,6 +521,11 @@ Everything here is React/TypeScript in RawBoy `web/src/desktop/` plus small host
   tests) → batch export one after another with each photo's own sidecar edits, progress bar with time left and Stop,
   failures counted; taskbar progress.
 - **Done when**: ported selection tests pass; 👤 a 20-photo batch export.
+- **As built**: the export dialog has a Save to row where `Platform.folderOf` knows the photo's folder (`ExportPlace.tsx`): beside the photo, or another folder,
+  both remembered. `FilmstripSelection.ts` is the Mac's with its tests; Ctrl+A and a Shift-click's run leave out photos that are only in the cloud.
+  `ProBatchExport.ts` gives each photo a `PhotoSession` of its own (`settled()` waits for skin, healing and the depth estimate) and its edits from
+  `ProStore.editsOf`; one whose skin detection, healing or depth estimate fails counts as failed instead of being saved without. As on the Mac, a Lensfun
+  profile is left out. Unlike it, nothing keeps the computer awake meanwhile. Quitting asks, and the taskbar button and the notification at the end are Auto's.
 
 #### W3.5 Auto: desktop grid, sidecars, export to folders, analysis cache on disk (L)
 - **Read**: `docs/desktop.md` Auto mode; `ios/Desktop/AutoDesktopRoot.swift`, `SidecarAuto.swift`; web `AutoStore`,

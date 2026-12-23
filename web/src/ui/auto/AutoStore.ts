@@ -37,6 +37,7 @@ import { segmentSkin } from '../../engine/retouch/SkinSegmenter';
 import type { BrushLookup } from '../../engine/gl/ShaderParams';
 import { quickImageOf, thumbnailOf } from '../browser/Previews';
 import { EditHistory } from '../common/EditHistory';
+import type { BatchState } from '../common/BatchProgress';
 import { exportInto, imageUrl, saveExports, savesToPhotos, type OutputFolder } from '../common/files';
 import type { EditsSidecar } from '../../engine/browse/XmpSidecar';
 import { findCaptureDate } from '../../engine/browse/CaptureDate';
@@ -362,15 +363,8 @@ function autoBaseOf(p: AutoPhoto, a: Analysis): DevelopParams {
 }
 
 /** Progress of "Export all". */
-export interface BatchExport {
-  done: number;
-  total: number;
+export interface BatchExport extends BatchState {
   failed: number;
-  current: number;
-  /** When the batch started (`Date.now()`), for the elapsed time and the estimate of the time left. */
-  startedAt?: number;
-  /** Stop was pressed: the photo being exported finishes, the rest are left as they are. */
-  stopping?: boolean;
   /**
    * "Export all": the photos not yet done, the one being exported included. The grid shows them desaturated, so the
    * batch can be followed as each turns to colour once saved.

@@ -158,7 +158,7 @@ describe('updates', () => {
 
 describe('the menu bar', () => {
   const actions = new Proxy({}, { get: () => () => {} }) as CommandActions;
-  const app = (over: { tab?: DesktopControls['tab']; photo?: boolean; folder?: string; packing?: boolean }) => ({
+  const app = (over: { tab?: DesktopControls['tab']; photo?: boolean; folder?: string; packing?: boolean; exporting?: boolean }) => ({
     tab: over.tab ?? 'pro',
     stores: {
       pro: { hasImage: over.photo ?? false, busy: false, state: { canUndo: true, canRedo: false, previousFileName: null } },
@@ -166,6 +166,7 @@ describe('the menu bar', () => {
       browser: { state: { folder: over.folder ? { name: 'Shoot', writable: true, path: over.folder } : null } },
     },
     packer: { getState: () => ({ running: over.packing ?? false }) },
+    batch: { exporting: over.exporting ?? false },
   }) as unknown as DesktopControls;
   const all = menus(actions, 'Version 1 & more');
   const key = (e: Partial<KeyboardEvent>) => commandFor(all, { key: '', code: '', ctrlKey: false, shiftKey: false, altKey: false, ...e } as KeyboardEvent)?.id;
@@ -250,13 +251,14 @@ describe('the help', () => {
 
 // The Mac's QuitGuardTests.
 describe('quitting', () => {
-  const idle: QuitWork = { proExporting: false, proAutoRunning: false, unsavedEditsOf: null, autoExporting: false, autoPhotosInProgress: 0, packerRunning: false };
+  const idle: QuitWork = { proExporting: false, proBatchLeft: 0, proAutoRunning: false, unsavedEditsOf: null, autoExporting: false, autoPhotosInProgress: 0, packerRunning: false };
   it('asks only when something would be lost', () => {
     expect(quitQuestion(idle)).toBeNull();
     expect(quitQuestion({ ...idle, autoPhotosInProgress: 1 })).toEqual({ message: 'Auto is still working on 1 photo.', confirmLabel: 'Quit Anyway' });
     expect(quitQuestion({ ...idle, autoPhotosInProgress: 3 })?.message).toBe('Auto is still working on 3 photos.');
     // Said once: a running export is the reason its photos are in progress.
     expect(quitQuestion({ ...idle, autoExporting: true, autoPhotosInProgress: 3 })?.message).not.toContain('3 photos');
+    expect(quitQuestion({ ...idle, proBatchLeft: 1 })?.message).toBe('1 of the picked photos is not exported yet.');
     expect(quitQuestion({ ...idle, packerRunning: true })?.message).toContain('Packer');
     expect(quitQuestion({ ...idle, proExporting: true, unsavedEditsOf: 'a.dng' })?.message.split('\n')).toHaveLength(2);
   });

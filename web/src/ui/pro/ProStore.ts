@@ -85,6 +85,12 @@ interface UnwrittenEdits {
   exported: boolean;
 }
 
+/** What a sidecar has about a photo. */
+interface KeptEdits {
+  edits: string | null;
+  orientation: number | null;
+}
+
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /**
@@ -212,13 +218,10 @@ export class ProStore {
           unreadable = `Can't save edits next to ${file.name}: ${messageOf(e)}`;
         }
       }
-      let saved: string | null = null;
-      let orientation: number | null = null;
+      let kept: KeptEdits = { edits: null, orientation: null };
       if (sidecar) {
         try {
-          const unwritten = this.unwritten.get(sidecar.path);
-          saved = unwritten ? unwritten.edits : await sidecar.read();
-          orientation = await sidecar.readOrientation();
+          kept = await this.keptIn(sidecar);
         } catch (e) {
           // starts as usual, and the first edit rewrites it
           unreadable = `Couldn't read the edits in ${sidecar.name}: ${messageOf(e)}`;
@@ -226,10 +229,10 @@ export class ProStore {
       }
       let restored = false;
       const opened = await this.session.open(file, (d) => {
-        const fromSidecar = saved != null ? decodeEdits(saved, d) : null;
+        const fromSidecar = kept.edits != null ? decodeEdits(kept.edits, d) : null;
         restored = fromSidecar != null;
         const start = fromSidecar ?? params ?? (prev && !this.findSidecar ? this.mergeCarriedEdits(prev, d, d) : d);
-        return withSidecarTurn(start, d, orientation, this.session.state.lensInfo?.orientation ?? 1);
+        return withSidecarTurn(start, d, kept.orientation, this.session.state.lensInfo?.orientation ?? 1);
       });
       this.history.clear();
       clearTimeout(this.autoDenoiseTimer);
@@ -250,6 +253,26 @@ export class ProStore {
     } catch (e) {
       this.set({ loading: false, message: e instanceof Error ? e.message : 'Could not open file' });
     }
+  }
+
+  private async keptIn(sidecar: EditsSidecar): Promise<KeptEdits> {
+    const unwritten = this.unwritten.get(sidecar.path);
+    return { edits: unwritten ? unwritten.edits : await sidecar.read(), orientation: await sidecar.readOrientation() };
+  }
+
+  /**
+   * How [file] is developed without opening it here: the open photo as it stands on screen, another one as [open] would
+   * start it (its saved edits, else as shot). The answer takes the photo's as-shot defaults and its file's orientation.
+   */
+  async editsOf(file: File, isOpen: boolean): Promise<(defaults: DevelopParams, orientation: number) => DevelopParams> {
+    if (isOpen && this.hasImage) {
+      const { params } = this._state;
+      return () => params;
+    }
+    const sidecar = await this.findSidecar?.(file);
+    if (!sidecar) return (d) => d;
+    const { edits, orientation } = await this.keptIn(sidecar);
+    return (d, fileOrientation) => withSidecarTurn((edits != null && decodeEdits(edits, d)) || d, d, orientation, fileOrientation);
   }
 
   /** Edits carry over to the next file (and "Copy previous edits"). White balance only if the user changed it; rotation, flips, perspective, crop, masks, light leaks, effects, healing spots, censor layers and AI denoise (a network run per photo: chosen per photo) never. */
@@ -544,7 +567,7 @@ export class ProStore {
   }
 
   /** [params] went into an exported file. */
-  private keptByExport(params: DevelopParams) {
+  keptByExport(params: DevelopParams) {
     this.savedParams = params;
     for (const entry of this.unwritten.values()) if (entry.params === params) entry.exported = true;
   }

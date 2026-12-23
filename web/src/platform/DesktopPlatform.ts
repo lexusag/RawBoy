@@ -18,6 +18,11 @@ export class DesktopPlatform implements Platform {
     return { path, name: this.files.paths.name(path) || path };
   }
 
+  folderOf(file: File): Folder | null {
+    const path = file instanceof PathFile ? this.files.paths.parent(file.path) : null;
+    return path == null ? null : this.folder(path);
+  }
+
   async pickFolder(purpose: FolderPurpose): Promise<Folder | null> {
     const path = await (purpose === 'export' ? this.shell.pickSaveFolder() : this.shell.pickFolder());
     return path == null ? null : this.folder(path);

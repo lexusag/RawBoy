@@ -66,7 +66,7 @@
 /* Photo only: nothing but the photo. */
 .photo-only > .toolbar,
 .photo-only > .workspace > .sidebar,
-.photo-only > .workspace > .filmstrip {
+.photo-only > .workspace > .strip-area {
   display: none;
 }
 
@@ -164,9 +164,16 @@
   }
 }
 
-.filmstrip {
+.strip-area {
   grid-area: strip;
-  flex: none;
+  min-width: 0;
+}
+
+.strip-area > .batch-progress {
+  border-top: 1px solid var(--border);
+}
+
+.filmstrip {
   display: flex;
   gap: 6px;
   padding: 6px 12px;
@@ -177,6 +184,7 @@
 }
 
 .filmstrip button {
+  position: relative;
   flex: none;
   display: grid;
   place-items: center;
@@ -197,8 +205,35 @@
   opacity: 1;
 }
 
+.filmstrip button[aria-pressed='true'] {
+  opacity: 1;
+  background: var(--border);
+}
+
+.filmstrip .picked {
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  fill: var(--accent);
+}
+
+.filmstrip .picked path {
+  fill: none;
+  stroke: var(--bg);
+  stroke-width: 1.8;
+}
+
 .filmstrip img {
   width: 100%;
   height: 60px;
   object-fit: contain;
+}
+
+/* The export dialog's Save to: the folder's whole path. */
+.export-place {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  overflow-wrap: anywhere;
 }

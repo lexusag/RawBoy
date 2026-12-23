@@ -206,6 +206,13 @@ try {
   await until('F shows the photo only', () => parts(false));
   await arrow('Escape');
   await until('  and Esc brings the rest back', () => parts(true));
+  await press('a', 'KeyA');
+  await until('Ctrl+A picks the photos for an export', () => page.evaluate(`document.querySelector('.pro-toolbar [data-command=export]').textContent === 'Export ${raw ? 3 : 2}'`));
+  await press('e', 'KeyE');
+  await until('  which has their folder', () => page.evaluate(`document.querySelector('.dialog .export-place')?.textContent === ${JSON.stringify(photos)}`));
+  await page.evaluate(`document.querySelector('.dialog .primary').click()`);
+  await until('  and saves each beside its photo', () => page.evaluate(`document.querySelector('.batch-progress') === null`)
+    .then((over) => over && ['Київ 1.png', 'b.png', ...(raw ? [basename(raw)] : [])].every((name) => existsSync(join(photos, name.replace(/\.[^.]+$/, '-rawboy.jpg'))))));
   const third = start(photos);
   await until('a folder opens in Browse, with its path at the top', () => third.exitCode === 0
     && page.evaluate(`document.querySelector('.page:not(.hidden) .folder-path')?.textContent === ${JSON.stringify(photos)}`));

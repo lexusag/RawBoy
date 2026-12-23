@@ -6,6 +6,7 @@ import type { PreviewImage } from '../../engine/gl/PreviewImage';
 import type { ShaderParams } from '../../engine/gl/ShaderParams';
 import { canPickOutputFolder, intoSubfolder, localFolder, PHOTO_ACCEPT, pickFiles, pickOutputFolder, savesToPhotos, type OutputFolder } from '../common/files';
 import { SourceMenu } from '../common/SourceMenu';
+import { BatchProgress } from '../common/BatchProgress';
 import { useExportDestination, type ExportDestination } from '../common/ExportDestination';
 import { useAiDenoiseOffered, useAiDenoisePreview } from '../pro/useAiDenoisePreview';
 import { canUseSubfolder, useExportSubfolder } from '../common/ExportSubfolder';
@@ -34,7 +35,7 @@ import { EXTENSIONS } from '../../engine/export/ExportSettings';
 import { LongSideSelect } from '../common/LongSideSelect';
 import { ExportFrameControls } from '../common/ExportFrameControls';
 import { DEFAULT_NAME_TEMPLATE, NAME_KEYWORDS } from '../../engine/export/NameTemplate';
-import { activeLook, availableFilterOptions, EDITS_NAME, EXPORT_SIZES, hasFilmLeak, isFilterActive, lookName, paramsOf, SETTINGS, type AutoPhoto, type AutoStore, type BatchExport, type ImportMode, type LookMode } from './AutoStore';
+import { activeLook, availableFilterOptions, EDITS_NAME, EXPORT_SIZES, hasFilmLeak, isFilterActive, lookName, paramsOf, SETTINGS, type AutoPhoto, type AutoStore, type ImportMode, type LookMode } from './AutoStore';
 import { shortcutKey } from '../common/shortcutKey';
 import { useEditClipboardKeys } from '../common/EditClipboardKeys';
 
@@ -453,22 +454,7 @@ function GridView({ store, scroll, lastViewed }: {
           )}
         </div>
       )}
-      {state.export && (
-        <div className="batch-progress">
-          <div className="batch-progress-row">
-            <span>
-              {state.export.stopping
-                ? `Stopping after photo ${Math.min(state.export.done + 1, state.export.total)}…`
-                : `Exporting ${Math.min(state.export.done + 1, state.export.total)} of ${state.export.total}`}
-            </span>
-            {state.export.total > 1 && (
-              <button type="button" className="text" disabled={state.export.stopping} onClick={() => store.stopExport()}>Stop</button>
-            )}
-          </div>
-          <progress value={Math.min(1, (state.export.done + state.export.current) / state.export.total)} max={1} />
-          <BatchTime batch={state.export} />
-        </div>
-      )}
+      {state.export && <BatchProgress batch={state.export} onStop={() => store.stopExport()} />}
       {photos.length === 0 ? (
         <div className="center empty">
           {state.photos.length === 0 ? (
@@ -564,33 +550,6 @@ function GridView({ store, scroll, lastViewed }: {
       )}
     </div>
   );
-}
-
-/** "1:05 elapsed · about 2:30 left" in "Export all". The estimate waits for a first photo (or a tenth of the work). */
-function BatchTime({ batch }: { batch: BatchExport }) {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const id = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(id);
-  }, []);
-  if (batch.startedAt == null) return null;
-  const elapsed = Math.max(0, now - batch.startedAt);
-  const fraction = Math.min(1, (batch.done + batch.current) / batch.total);
-  const left = (fraction >= 0.1 || batch.done >= 1) && fraction > 0 && !batch.stopping ? elapsed * (1 - fraction) / fraction : null;
-  return (
-    <span className="batch-time" aria-live="off">
-      {formatDuration(elapsed)} elapsed{left != null ? ` · about ${left < 5000 ? 'a few seconds' : formatDuration(left)} left` : ''}
-    </span>
-  );
-}
-
-/** m:ss, or h:mm:ss from an hour. */
-function formatDuration(ms: number): string {
-  const total = Math.round(ms / 1000);
-  const h = Math.floor(total / 3600);
-  const m = Math.floor((total % 3600) / 60);
-  const sec = String(total % 60).padStart(2, '0');
-  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${sec}` : `${m}:${sec}`;
 }
 
 /**

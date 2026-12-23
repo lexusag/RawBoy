@@ -11,6 +11,7 @@ import type { TabNames } from '../ui/common/AppNav';
 import { openPhotos } from '../ui/browser/BrowserApp';
 import { jxlViewImageOf, thumbnailOf, viewImageOf } from '../ui/browser/Previews';
 import { PHOTO_ACCEPT, pickFiles } from '../ui/common/files';
+import { shortcutKey } from '../ui/common/shortcutKey';
 import { isPressedSlider } from '../ui/common/sliderFocus';
 import { versionLabel } from '../ui/common/version';
 import { changesBetween, commandFor, commandOf, keyEventOf, menuBar, menus, statesOf, type CommandActions, type DesktopControls, type Menu } from './commands';
@@ -20,6 +21,7 @@ import { helpOf } from './help';
 import { openActions, type OpenAction } from './openRequest';
 import { rawsIn } from './packFiles';
 import { PackTab } from './PackTab';
+import { ProBatchExport } from './ProBatchExport';
 import { quitQuestion } from './quitWork';
 import { SettingsDialog } from './SettingsDialog';
 import { UpdateOffer, Updates } from './Updates';
@@ -52,15 +54,18 @@ export function desktopParts(shell: ShellHost, platform: DesktopPlatform, packer
   const updates = new Updates(check, () => whatWouldBeLost(controls));
   let strip: Filmstrip | undefined;
   const stripOf = (pro: ProStore) => (strip ??= new Filmstrip(pro, platform.files, stripThumbnail));
+  let batch: ProBatchExport | undefined;
+  const batchOf = (pro: ProStore) => (batch ??= new ProBatchExport(pro, stripOf(pro), platform));
   const all = menus(actionsOf(shell, updates, settings, () => controls), versionLabel());
   return {
     tabs: TABS,
     shell(page) {
-      controls = { ...page, packer };
+      controls = { ...page, packer, batch: batchOf(page.stores.pro) };
       return <DesktopShell shell={shell} platform={platform} updates={updates} settings={settings} strip={stripOf(page.stores.pro)} all={all} app={controls} />;
     },
     pack: <PackTab store={packer} shell={shell} platform={platform} />,
-    filmstrip: (pro) => <FilmstripBar strip={stripOf(pro)} />,
+    filmstrip: (pro) => <FilmstripBar strip={stripOf(pro)} batch={batchOf(pro)} />,
+    picked: batchOf,
     help: (tab) => helpOf(tab, all),
   };
 }
@@ -102,7 +107,7 @@ function DesktopShell({ shell, platform, updates, settings, strip, all, app }: {
       const command = commandOf(all, id);
       if (!command || dialogOpen() || !(command.enabled?.(latest.current) ?? true)) return;
       if (command.run) command.run();
-      else if ((id === 'undo' || id === 'redo') && isTextEntry(document.activeElement)) document.execCommand(id);
+      else if ((id === 'undo' || id === 'redo' || id === 'selectAll') && isTextEntry(document.activeElement)) document.execCommand(id);
       else if (command.keys) document.body.dispatchEvent(new KeyboardEvent('keydown', keyEventOf(command.keys)));
     };
     const refresh = () => {
@@ -113,8 +118,8 @@ function DesktopShell({ shell, platform, updates, settings, strip, all, app }: {
     };
     void shell.setMenu(menuBar(all, latest.current), choose).then(refresh);
     refreshMenu.current = refresh;
-    const { stores: { pro, auto, browser }, packer } = latest.current;
-    const stops = [pro.subscribe(refresh), auto.subscribe(refresh), browser.subscribe(refresh), packer.subscribe(refresh)];
+    const { stores: { pro, auto, browser }, packer, batch } = latest.current;
+    const stops = [batch.subscribe(refresh), pro.subscribe(refresh), auto.subscribe(refresh), browser.subscribe(refresh), packer.subscribe(refresh)];
     return () => stops.forEach((stop) => stop());
   }, [all, shell]);
   // The tab is not in a store.
@@ -151,6 +156,10 @@ function DesktopShell({ shell, platform, updates, settings, strip, all, app }: {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (shortcutKey(e) === 'a' && e.ctrlKey && !e.shiftKey && !e.altKey && latest.current.tab === 'pro' && !dialogOpen() && !isTextEntry(e.target as Element | null)) {
+        e.preventDefault();
+        strip.pickAll();
+      }
       if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
       if (e.ctrlKey || e.shiftKey || e.altKey || e.metaKey || e.defaultPrevented || latest.current.tab !== 'pro') return;
       // The look selector turns its pages with them.
@@ -181,22 +190,24 @@ function DesktopShell({ shell, platform, updates, settings, strip, all, app }: {
 
   useEffect(() => shell.confirmQuit(() => whatWouldBeLost(latest.current)), [shell]);
 
-  // Auto's exports: how far on the taskbar button, and a notification when they end behind another window.
+  // Batch exports: how far on the taskbar button, and a notification when they end behind another window.
   useEffect(() => {
-    const { auto } = latest.current.stores;
+    const { stores: { pro, auto }, batch: picked } = latest.current;
     let shown: number | null = null;
     let total = 0;
-    const stop = auto.subscribe(() => {
-      const { export: batch, message } = auto.state;
+    let autos = false;
+    const look = () => {
+      const batch = picked.progress ?? auto.state.export;
       const percent = batch && Math.round(((batch.done + batch.current) / batch.total) * 100);
       if (percent === shown) return;
       const finished = shown != null && percent == null;
       shown = percent;
-      if (batch) total = batch.total;
+      if (batch) [total, autos] = [batch.total, !picked.progress];
       void shell.setProgress(percent == null ? null : percent / 100);
-      if (finished && total > 1 && !document.hasFocus()) void shell.notify('RawBoy Auto: export finished', message ?? '');
-    });
-    return () => void stop();
+      if (finished && total > 1 && !document.hasFocus()) void shell.notify(autos ? 'RawBoy Auto: export finished' : 'RawBoy: export finished', (autos ? auto : pro).state.message ?? '');
+    };
+    const stops = [auto.subscribe(look), picked.subscribe(look)];
+    return () => stops.forEach((stop) => stop());
   }, [shell]);
 
   // The page's links lead to websites; the pages about RawBoy are on its own.
@@ -220,10 +231,11 @@ function DesktopShell({ shell, platform, updates, settings, strip, all, app }: {
 }
 
 /** Writes what is waiting to be written, then says what quitting would still cut short. */
-async function whatWouldBeLost({ stores: { pro, auto, browser }, packer }: DesktopControls): Promise<QuitQuestion | null> {
+async function whatWouldBeLost({ stores: { pro, auto, browser }, packer, batch }: DesktopControls): Promise<QuitQuestion | null> {
   await Promise.all([pro.flushSidecar(), auto.flushSidecars(), browser.flushWrites()]);
   return quitQuestion({
     proExporting: pro.state.exporting,
+    proBatchLeft: batch.progress ? batch.progress.total - batch.progress.done : 0,
     proAutoRunning: pro.state.autoRunning,
     unsavedEditsOf: pro.unsavedEditsOf,
     autoExporting: auto.state.export != null,

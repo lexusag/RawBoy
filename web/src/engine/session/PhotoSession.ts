@@ -174,6 +174,7 @@ export class PhotoSession {
   private flareJob: Promise<void> | null = null;
   /** The healing pass in progress, so export waits for restored or newly painted strokes. */
   private blemishJob: Promise<void> | null = null;
+  private depthJob: Promise<void> | null = null;
   /**
    * Serialises heal runs: each one patches the previews it finds in the state after healing, so a run must not start
    * before the previous one has stored its patched previews, or that run's area would show unhealed pixels again.
@@ -480,7 +481,7 @@ export class PhotoSession {
     const base = this._state.base;
     if (!img || !base || (p.depthBlur ?? 0) <= 0 || this._state.depth !== 'none') return;
     this.update({ depth: 'estimating' });
-    void (async () => {
+    this.depthJob = (async () => {
       try {
         const person = (await this.skinMask())?.person ?? null;
         if (this.image !== img) return;
@@ -1039,6 +1040,17 @@ export class PhotoSession {
     await this.flareJob;
     const retouch = await this.retouchMapFor(p);
     return exportImage(img, this.shaderParams(p, defaults, lut, null, film, retouch), settings, onProgress, newImage);
+  }
+
+  /**
+   * Waits for what the open photo's edits start by themselves: skin detection, healing and the depth estimate. The editor
+   * shows them as they come; a photo opened only to be exported needs them first.
+   */
+  async settled(): Promise<void> {
+    await this.skinJob;
+    await this.blemishJob;
+    await this.healChain;
+    await this.depthJob;
   }
 
   close() {
