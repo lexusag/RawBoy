@@ -7,7 +7,7 @@ RawBoy Desktop on the Mac and RawBoy on the web read too.
 ## Install
 
 1. Download `RawBoy-Desktop-<version>-x64-setup.exe` from the [releases](https://github.com/lexusag/RawBoy/releases) (`arm64` for a PC
-   with an ARM processor). Not every release has one; take the newest that does.
+   with an ARM processor).
 2. Open it. It isn't signed yet, so Windows warns: **More info**, then **Run anyway**. It installs for your user only and needs no
    administrator. WebView2, which draws the window, is part of Windows 11; where it is missing the installer downloads it.
 3. Start **RawBoy Desktop** from the Start menu.

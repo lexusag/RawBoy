@@ -1,7 +1,10 @@
 # RawBoy Desktop and RawBoy Viewer on Windows: the plan
 
-Written 2026-12-21 (native engine made part of the core the same day, at the owner's request) against RawBoy `main` at fb9737f and RawBoy Viewer `main` at 0d1386e. Nothing here has been run on
-Windows yet: Phase 0 exists to prove the stack before anything else is built.
+Written 2026-12-21 (native engine made part of the core the same day, at the owner's request) against RawBoy `main` at fb9737f and RawBoy Viewer `main` at 0d1386e. Phase 0 exists to prove
+the stack before anything else is built.
+
+**Where it stands (2026-12-23):** Phases 0 to 6 and N are done, except for signing (D4) and the acceptance pass at W6.3. The first public
+versions are RawBoy 1.32.0 and RawBoy Viewer 0.7.6. Phase 7 (Video) and videos in the Viewer wait until video is finished on the Mac.
 
 This plan is written to be carried out **one step at a time by an implementing agent, with every step reviewed by a
 second agent** before it merges. Part A says what is being built and why, Part B is how each step is worked and
@@ -444,7 +447,7 @@ No DOM, no React, no host calls in `kit/` (pure, as the Swift Kit has no AppKit)
 - **Done as**: `docs/windows-release.md`. NSIS only: an MSI would need all of the registration a second time, for company
   roll-outs nobody asked for. Links go through the installer's own keys (`--link`), without `tauri-plugin-deep-link`. The
   update manifest is on a release of its own, `windows-updates`: the newest RawBoy release doesn't always have a Windows build.
-  The release builds Windows only when asked, until D6. Code signing stays with W6.1.
+  Every release has Windows installers since 1.32.0 (D6); pull requests build none. Code signing stays with W6.1.
 - **Done when**: a release dry run (workflow_dispatch) produces installers; 👤 install, update from an older build, and
   uninstall on a real machine.
 
@@ -751,7 +754,14 @@ All in RawBoyImageViewer `web/packages/viewer/src/` (MIT), as React components a
   - Not done: memory dumps (they hold parts of photos), and ejecting a drive while its folder is watched.
 - **W6.3 Docs**: `docs/windows.md` final, Viewer `README.md` Windows section, `PLAN.md` §8 row "Windows" updated,
   features matrix Windows column complete, changelog fragments.
-- **Done when**: 👤 the owner's acceptance pass on a real Windows machine using the checklist in `docs/windows.md`.
+- **Done when**: 👤 the owner's acceptance pass on a real Windows machine. The VM has covered the everyday work, so what is left is what
+  only a real PC, or a second release, can show:
+  - [ ] An installed 1.32.0 offers the next release, installs it, and keeps presets and settings.
+  - [ ] AI denoise and Portrait blur's depth estimate run on the graphics card.
+  - [ ] Auto analyses and exports a folder of 100 raws or more.
+  - [ ] Touchpad and touch: pinch, pan and swipe in Browse's viewer and in Pro.
+  - [ ] A second display with another scale: move the window there, open the viewer on it, unplug it.
+  - [ ] The ARM64 installer on an ARM PC or VM.
 
 ---
 
@@ -877,7 +887,7 @@ never bundled). Steps to be written when Phases 3-4 are done.
 | D3 | Minimum Windows | **Windows 11 23H2+, x64 and ARM64**; Windows 10 untested. |
 | D4 | Code signing | **Unsigned for now** (decided 2026-12-23). Azure Artifact Signing (about $10 a month) takes individuals from the USA and Canada only, and organisations from there, the EU, the UK and a few more (checked 2026-12-23). What is left for an individual elsewhere: the **Microsoft Store** (an MSIX package, free, Microsoft signs it, no SmartScreen warning), or a certificate for a person from a CA with cloud signing ($129 a year and a signing subscription at SSL.com; SmartScreen still warns until the app has a reputation). |
 | D5 | A Windows machine for 👤 checks | A Windows 11 ARM64 VM on the Mac covers most checks; touch, pen, a second monitor and an x64 GPU need a real PC (or a Surface) for W4.5, W4.6 and W6. |
-| D6 | First Windows pre-release | **After Phase 3** (Pro, Auto, Pack: web parity with desktop file handling), Browse in a later pre-release. |
+| D6 | First Windows release | **With everything but Video**: RawBoy 1.32.0 (2026-12-23), and RawBoy Viewer 0.7.6. |
 | D7 | Video mode on Windows | **Later** (Phase 7), after 1.0. |
 | D8 | Microsoft Store | Not now; GitHub Releases + the updater. MSIX/Store can come after 1.0. |
 
