@@ -201,6 +201,8 @@ try {
   const third = start(photos);
   await until('a folder opens in Browse, with its path at the top', () => third.exitCode === 0
     && page.evaluate(`document.querySelector('.page:not(.hidden) .folder-path')?.textContent === ${JSON.stringify(photos)}`));
+  await press('1', 'Digit1');
+  await until('  and Pro is back with its photo', async () => (await page.evaluate(`document.body.dataset.tab === 'pro'`)) && (await openName()) === 'b.png');
   await choose('130%');
   await sized(1.3);
   await page.evaluate('location.reload()');
