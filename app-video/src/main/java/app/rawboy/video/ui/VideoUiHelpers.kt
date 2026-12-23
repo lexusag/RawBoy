@@ -43,6 +43,9 @@ object VideoUiHelpers {
         }
     }
 
+    /** The other way round: where the upright-portrait point ([x], [y]) is on the turned viewfinder. */
+    fun rotateToDisplay(x: Float, y: Float, displayTurns: Int): Pair<Float, Float> = unrotateTapPoint(x, y, -displayTurns)
+
     /** Formats a 0-based [frameIndex] at [fps] as cinema timecode `MM:SS:FF`. */
     fun formatTimecode(frameIndex: Int, fps: Int): String {
         val safeFps = fps.coerceAtLeast(1)

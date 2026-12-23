@@ -6,11 +6,6 @@ import app.rawboy.device.DeviceMemory
 import app.rawboy.camera.i18n.AppLanguage
 import app.rawboy.camera.i18n.Strings
 import app.rawboy.camera.i18n.tr
-import app.rawboy.camera.gimbal.Gimbal
-import app.rawboy.camera.gimbal.ExposureGlide
-import app.rawboy.camera.gimbal.GimbalEvent
-import app.rawboy.camera.gimbal.GimbalSlider
-import app.rawboy.camera.gimbal.ViewAngles
 import android.graphics.Bitmap
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraMetadata
@@ -99,6 +94,10 @@ import app.rawboy.export.DngGps
 import app.rawboy.export.ExifMetadata
 import app.rawboy.export.MediaStoreOutput
 import app.rawboy.export.OutputNaming
+import app.rawboy.gimbal.ExposureGlide
+import app.rawboy.gimbal.Gimbal
+import app.rawboy.gimbal.GimbalEvent
+import app.rawboy.gimbal.ViewAngles
 import app.rawboy.gl.GlProgramCache
 import app.rawboy.gl.PreviewImage
 import app.rawboy.gl.ShaderParams
@@ -3137,7 +3136,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     /** The gimbal's trigger started tracking on a face: a face seen while the tracker has lost it is taken up again. */
     @Volatile
     private var trackedFace = false
-    private var gimbalZoomJob: Job? = null
     /** The last press of a shutter button that isn't on the screen (uptime ms), and whether the gimbal sent it. */
     private var lastRemoteShutter = 0L
     private var lastRemoteWasGimbal = false
@@ -3171,8 +3169,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun onGimbalEvent(event: GimbalEvent) {
-        if (event == GimbalEvent.ZoomHold(0)) {
-            gimbalZoomJob?.cancel()
+        if (event == GimbalEvent.SliderHold(0)) {
             exposureGlide?.hold(0)
             return
         }
@@ -3183,12 +3180,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             GimbalEvent.Track -> toggleGimbalTracking()
             GimbalEvent.SwitchCamera -> if (_frontAvailable.value) switchFacing()
             GimbalEvent.SwitchMode -> setVideoMode(!_videoMode.value)
-            is GimbalEvent.ZoomStep ->
-                if (_settings.value.gimbalSlider == GimbalSlider.EXPOSURE && canGlideExposure()) glideExposure { push(event.direction) }
-                else stepZoom(event.direction)
-            is GimbalEvent.ZoomHold ->
-                if (_settings.value.gimbalSlider != GimbalSlider.ZOOM && canGlideExposure()) glideExposure { hold(event.direction) }
-                else holdZoom(event.direction)
+            is GimbalEvent.SliderPush -> if (canGlideExposure()) glideExposure { push(event.direction) }
+            is GimbalEvent.SliderHold -> if (canGlideExposure()) glideExposure { hold(event.direction) }
         }
     }
 
@@ -3249,9 +3242,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     /** The gimbal's slider moves Exposure now, or did a moment ago: the viewfinder shows the ruler. */
     val glidingExposure = _glidingExposure.asStateFlow()
 
-    fun setGimbalSlider(slider: GimbalSlider) = change { it.copy(gimbalSlider = slider) }
-
-    /** Where a swipe on the picture may change Exposure too; elsewhere the slider zooms. */
+    /** Where a swipe on the picture may change Exposure too; elsewhere the slider does nothing. */
     private fun canGlideExposure() = !current.easy && !isStreetActive && activeManual() == null &&
         (_recordingMs.value == null || _videoMode.value)
 
@@ -3263,7 +3254,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
         val video = _videoMode.value
         val glide = ExposureGlide(
-            _settings.value.exposureEv, CameraSettings.EXPOSURE_RANGE_EV, if (video) 0f else 1f / CameraSettings.EXPOSURE_STEPS_PER_EV,
+            _settings.value.exposureEv, -CameraSettings.EXPOSURE_RANGE_EV..CameraSettings.EXPOSURE_RANGE_EV,
+            if (video) 0f else 1f / CameraSettings.EXPOSURE_STEPS_PER_EV,
         )
         glide.ask()
         exposureGlide = glide
@@ -3274,7 +3266,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             _glidingExposure.value = true
             try {
                 while (!glide.done) {
-                    delay(GIMBAL_ZOOM_TICK_MS)
+                    delay(GLIDE_TICK_MS)
                     // A finger, a mode change or ISO by hand has taken Exposure over.
                     if (_settings.value.exposureEv != set || _videoMode.value != video || !resumed || !canGlideExposure()) return@launch
                     val now = SystemClock.uptimeMillis()
@@ -3289,69 +3281,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 if (!_videoMode.value) setExposure(_settings.value.exposureEv)
                 _glidingExposure.value = false
             }
-        }
-    }
-
-    /** The next zoom button, or in Lens switch mode the next lens, in (1) or out (-1). */
-    private fun stepZoom(direction: Int) {
-        fun next(all: List<Float>, now: Float) =
-            if (direction > 0) all.filter { it > now * 1.04f }.minOrNull() else all.filter { it < now / 1.04f }.maxOrNull()
-        if (_settings.value.zoomMode == ZoomMode.LENS_SWITCH) {
-            val lenses = _lenses.value
-            val focal = next(lenses.map { it.calibratedFocal }, info?.calibratedFocal ?: return) ?: return
-            lenses.firstOrNull { it.calibratedFocal == focal }?.let { selectLens(it.label) }
-            return
-        }
-        val presets = _zoomPresets.value
-        val factor = next(presets.map { it.factor }, _displayZoom.value) ?: return
-        val resume = trackedPlace()
-        presets.firstOrNull { it.factor == factor }?.let(::selectZoomPreset)
-        resume()
-    }
-
-    /** Zooms smoothly while the gimbal's slider is held, slowly at first. */
-    private fun holdZoom(direction: Int) {
-        if (_settings.value.zoomMode != ZoomMode.ZOOM) return
-        gimbalZoomJob?.cancel()
-        val resume = trackedPlace()
-        gimbalZoomJob = viewModelScope.launch {
-            val start = SystemClock.uptimeMillis()
-            var last = start
-            try {
-                while (isActive) {
-                    delay(GIMBAL_ZOOM_TICK_MS)
-                    val now = SystemClock.uptimeMillis()
-                    val pace = 0.35f + 0.65f * ((now - start) / 1500f).coerceAtMost(1f)
-                    setZoom(_displayZoom.value * 2f.pow(direction * pace * (now - last) / 1000f), commitLensSwitch = false)
-                    last = now
-                }
-            } finally {
-                // Let go, as after a pinch: now a better lens may take over.
-                if (resumed) {
-                    setZoom(_displayZoom.value)
-                    resume()
-                }
-            }
-        }
-    }
-
-    /**
-     * Zooming ends a focus lock. Remembers what is tracked now; the answer, called after the zoom, tracks it again
-     * where it has moved to, if it is still in the picture and the lens is the same.
-     */
-    private fun trackedPlace(): () -> Unit {
-        val point = _focusPoint.value?.takeIf { _tracking.value && !subjectHidden } ?: return {}
-        val lens = info
-        val face = trackedFace
-        val x = unzoom(point.first)
-        val y = unzoom(point.second)
-        return resume@{
-            if (info !== lens || _focusPoint.value != null) return@resume
-            val sx = 0.5f + (x - 0.5f) * _zoom.value
-            val sy = 0.5f + (y - 0.5f) * _zoom.value
-            if (sx !in 0.05f..0.95f || sy !in 0.05f..0.95f) return@resume
-            focusAt(sx, sy, track = true)
-            if (face) trackedFace = true
         }
     }
 
@@ -4826,7 +4755,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         private const val TAG = "RawBoyCamera"
         /** A volume key and the gimbal's button closer together than this are one press sent twice. */
         private const val REMOTE_SAME_PRESS_MS = 400L
-        private const val GIMBAL_ZOOM_TICK_MS = 33L
+        private const val GLIDE_TICK_MS = 33L
         /** Roughly how old a viewfinder copy is when the tracker has searched it (exposure, preview, readback). */
         private const val TRACK_COPY_AGE_NS = 70_000_000L
         /** How often heat and battery are read while the video torch is on. */

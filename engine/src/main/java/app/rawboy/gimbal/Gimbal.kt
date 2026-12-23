@@ -1,4 +1,4 @@
-package app.rawboy.camera.gimbal
+package app.rawboy.gimbal
 
 import android.Manifest
 import android.content.Context
@@ -9,7 +9,7 @@ import android.os.HandlerThread
 import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.ContextCompat
-import app.rawboy.camera.gimbal.GimbalFollow.Directions
+import app.rawboy.gimbal.GimbalFollow.Directions
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlin.math.abs

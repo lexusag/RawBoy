@@ -1,4 +1,4 @@
-package app.rawboy.camera.gimbal
+package app.rawboy.gimbal
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals

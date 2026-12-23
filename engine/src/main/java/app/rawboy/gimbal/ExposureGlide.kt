@@ -1,26 +1,18 @@
-package app.rawboy.camera.gimbal
+package app.rawboy.gimbal
 
 import kotlin.math.abs
 import kotlin.math.round
 import kotlin.math.sign
 import kotlin.math.sqrt
 
-/** What the gimbal's zoom slider does. */
-enum class GimbalSlider {
-    /** A push steps the zoom, a hold changes the exposure. */
-    BOTH,
-    ZOOM,
-    EXPOSURE,
-}
-
 /**
  * Exposure moved by the gimbal's slider without a visible step: the speed itself rises and falls gradually, slow at first
  * while the slider is held, and running out softly when it is let go. In EV and seconds; one thread.
  *
- * [value]: where it starts; [range]: how far from 0 it may go; [step]: what it comes to rest on (thirds in photo mode),
- * 0 = anywhere.
+ * [value]: where it starts; [range]: how far it may go; [step]: what it comes to rest on (thirds in photo mode), 0 =
+ * anywhere.
  */
-class ExposureGlide(value: Float, private val range: Float, private val step: Float) {
+class ExposureGlide(value: Float, private val range: ClosedFloatingPointRange<Float>, private val step: Float) {
     var value = value
         private set
     private var speed = 0f
@@ -48,14 +40,14 @@ class ExposureGlide(value: Float, private val range: Float, private val step: Fl
             heldFor += dt
             val pace = SLOW + (FAST - SLOW) * (heldFor / RAMP).coerceAtMost(1f)
             // Eases into the end of the range as well.
-            val left = range - held * value
+            val left = if (held > 0) range.endInclusive - value else value - range.start
             held * minOf(pace, stopping(left))
         } else {
             val left = target - value
             sign(left) * minOf(FAST, stopping(abs(left)))
         }
         speed += (wanted - speed).coerceIn(-SPEED_CHANGE * dt, SPEED_CHANGE * dt)
-        value = (value + speed * dt).coerceIn(-range, range)
+        value = (value + speed * dt).coerceIn(range)
         if (held == 0 && abs(target - value) < CLOSE && abs(speed) < CLOSE_SPEED) {
             value = target
             speed = 0f
@@ -68,7 +60,7 @@ class ExposureGlide(value: Float, private val range: Float, private val step: Fl
 
     private fun rest(ev: Float): Float {
         val stop = if (step > 0f) round(ev / step) * step else ev
-        return stop.coerceIn(-range, range)
+        return stop.coerceIn(range)
     }
 
     companion object {

@@ -43,6 +43,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import app.rawboy.gimbal.Gimbal
 import app.rawboy.video.ui.ActionButton
 import app.rawboy.video.ui.ActionTone
 import app.rawboy.video.ui.CaptureScreen
@@ -68,6 +69,15 @@ class VideoActivity : ComponentActivity() {
         if (hasCamera) {
             vm.onPermissionsReady(hasAudio)
         }
+    }
+
+    /** Asked when the gimbal is switched on ("Nearby devices"; before Android 12 it is location access). */
+    private val gimbalPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { vm.setGimbal(true) }
+
+    private fun toggleGimbal(on: Boolean) {
+        if (on && !vm.gimbal.hasPermission()) gimbalPermissionLauncher.launch(Gimbal.PERMISSIONS.toTypedArray()) else vm.setGimbal(on)
     }
 
     /** System folder picker for the external drive (SSD): the only way Android lets an app write to a USB drive. */
@@ -169,6 +179,11 @@ class VideoActivity : ComponentActivity() {
                             onToggleRecordTarget = {
                                 if (vm.needsSsdFolder()) chooseSsdFolder() else vm.toggleRecordTarget()
                             },
+                            followedSpot = vm.follower.spot,
+                            onTrackLuma = vm.follower::onLuma,
+                            onStopFollowing = vm::stopFollowing,
+                            onGimbal = ::toggleGimbal,
+                            onForgetGimbal = vm.gimbal::forget,
                         )
                         AppScreen.CLIPS -> ClipsScreen(
                             takes = state.takes,
@@ -350,7 +365,7 @@ class VideoActivity : ComponentActivity() {
             hasCamera && vm.ui.value.screen == AppScreen.CAPTURE
         ) {
             if (event?.repeatCount == 0) {
-                vm.toggleRecording(hasAudio)
+                vm.remoteRecord(fromGimbal = false)
             }
             return true
         }

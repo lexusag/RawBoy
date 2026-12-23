@@ -3,8 +3,6 @@ package app.rawboy.camera.ui
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import app.rawboy.camera.gimbal.Gimbal
-import app.rawboy.camera.gimbal.GimbalSlider
 import app.rawboy.device.DeviceMemory
 import app.rawboy.camera.RawPreview
 import app.rawboy.camera.i18n.AppLanguage
@@ -12,6 +10,7 @@ import app.rawboy.camera.i18n.tr
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import app.rawboy.gimbal.Gimbal
 import app.rawboy.lens.FrameAspect
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.heightIn
@@ -3645,26 +3644,6 @@ private fun GimbalSetting(settings: CameraSettings, vm: CameraViewModel) {
         checked = settings.gimbal,
         onChange = { on -> if (on && !vm.gimbal.hasPermission()) ask.launch(Gimbal.PERMISSIONS.toTypedArray()) else vm.setGimbal(on) },
     )
-    if (settings.gimbal) {
-        SettingChoice(
-            title = "Gimbal's zoom slider",
-            subtitle = when (settings.gimbalSlider) {
-                GimbalSlider.BOTH -> "Push: next zoom button. Hold: exposure, gradually"
-                GimbalSlider.ZOOM -> "Push: next zoom button. Hold: smooth zoom"
-                GimbalSlider.EXPOSURE -> "Push: a third of a stop. Hold: exposure, gradually"
-            },
-            options = GimbalSlider.entries,
-            selected = settings.gimbalSlider,
-            label = {
-                when (it) {
-                    GimbalSlider.BOTH -> tr("Both")
-                    GimbalSlider.ZOOM -> tr("Zoom")
-                    GimbalSlider.EXPOSURE -> tr("Exposure")
-                }
-            },
-            onSelect = vm::setGimbalSlider,
-        )
-    }
     val name = known
     if (settings.gimbal && name != null) {
         TextButton(onClick = vm.gimbal::forget, contentPadding = PaddingValues(0.dp)) { Text(tr("Forget %s", name)) }

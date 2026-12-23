@@ -1,6 +1,6 @@
-package app.rawboy.camera.gimbal
+package app.rawboy.gimbal
 
-import app.rawboy.camera.gimbal.GimbalFollow.Directions
+import app.rawboy.gimbal.GimbalFollow.Directions
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue

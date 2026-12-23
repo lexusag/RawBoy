@@ -113,6 +113,15 @@ Written on clean stop for O(1) seeking in the on-phone player and frame grabber:
   - **180° shutter reality:** At 24 fps, 180° = `1/48 s` (`20.83 ms`). Because the Pixel 9 Pro main lens is fixed at f/1.68, daylight shooting at 1/48 s requires an ND filter; without one, **Auto Shutter** lets exposure shorten below 1/48 s while keeping 24 fps cadence, and **Manual ISO + Shutter** (`180° 1/48`, `90° 1/96`, `45° 1/192`, `1/250`, `1/500`, `1/1000`) gives full manual control.
   - **Exposure point and lock** (2026-12-07): a tap on the picture focuses *and* exposes there (`CONTROL_AE_REGIONS`, a box of 16% of the frame around the spot; the whole frame before). A long press does the same, waits 0.7 s for auto exposure to settle, then locks: the HUD shows `AE/AF LOCK`. The **AE** chip locks or releases exposure; the lock holds white balance too (`CONTROL_AWB_LOCK`), since each frame's as-shot neutral is what the develop balances with (in manual exposure the chip reads **WB** and locks only white balance). The exposure tray's **Lock · On record** (remembered) locks when a take starts and releases when it stops, unless you had locked already. **EV** compensation follows the lens's own range in thirds of a stop (±2 EV on most phones); it still applies while locked.
   - **Focus:** `CONTROL_AF_MODE_CONTINUOUS_VIDEO` with tap-to-focus and AF lock.
+  - **Osmo Mobile gimbal** (2026-12-23; Format tray › Gimbal, off by default, remembered; the engine's `gimbal/`, shared with
+    RawBoy Camera, see `docs/camera.md` for the connection, the first wiggle and the protocol). Red button: record or stop (a
+    volume key within 0.4 s of it counts as the same press). Zoom slider: exposure compensation, a push by a third of a stop,
+    a hold gradually, in the lens's own steps, which auto exposure eases over; with the shutter set by
+    hand it moves the ISO in steps of 2%. A pill at the right edge shows the value. Switch button: the next lens, not
+    during a take. Trigger: track what is in the middle, or stop; with the gimbal connected a double-tap tracks what was
+    tapped. `SubjectFollower` runs the engine's `PatternTracker` on 320 px grey copies of the viewfinder, which are made only
+    while something is tracked. AF stays continuous on the subject, and auto exposure meters there, in at most five requests a
+    second; a lock keeps its exposure. Lost for good: back to the whole picture. Logcat `RawBoyTrack`, `RawBoyGimbal`.
   - **OIS:** Toggleable (`LENS_OPTICAL_STABILIZATION_MODE_ON` / `OFF`). ISP EIS does not affect RAW streams.
   - **Lens shading:** `STATISTICS_LENS_SHADING_MAP_MODE_ON` on every request.
 
