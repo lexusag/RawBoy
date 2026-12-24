@@ -15,8 +15,10 @@ Android raw developer with an **AgX** tone mapper (RawBoy also offers Filmic and
   (see [RawBoy Video](docs/raw-video.md)).
 - **RawBoy Web** (`web/`): RawBoy and RawBoy Auto in the browser, plus **RawBoy Browser** for culling a folder of
   raws, as three tabs (see [RawBoy Web](docs/web.md)). Try it at **[app.rawboy.link](https://app.rawboy.link)**.
-- **RawBoy Desktop** for the Mac (`ios/Desktop`, see [RawBoy Desktop](docs/desktop.md)) and for Windows (`windows/`, in development,
+- **RawBoy Desktop** for the Mac (`ios/Desktop`, see [RawBoy Desktop](docs/desktop.md)) and for Windows 11 (`windows/`,
   see [RawBoy Desktop for Windows](docs/windows.md)): Pro, Auto, Browse and the Packer in one window, with edits saved beside each photo.
+  Both are on the [releases](https://github.com/lexusag/RawBoy/releases) page; the Windows installer
+  (`RawBoy-Desktop-<version>-x64-setup.exe`, or `arm64`) isn't signed yet, so Windows warns: **More info**, then **Run anyway**.
 - **RawBoy Packer** (`web/packer.html`): a web page that repackages raws and DNGs as smaller DNGs (JPEG XL or
   lossless), keeping Sony and Fujifilm lens corrections (see [RawBoy Packer](docs/packer.md)).  Try it at **[packer.rawboy.link](https://packer.rawboy.link)**.
 
@@ -29,7 +31,7 @@ Android raw developer with an **AgX** tone mapper (RawBoy also offers Filmic and
 
 - [RawBoy controls](docs/rawboy.md): sliders, LUTs, lens corrections and output naming
 - [RawBoy Desktop](docs/desktop.md) (macOS, in development)
-- [RawBoy Desktop for Windows](docs/windows.md) (in development): installing it, keys, where files are; [releasing it](docs/windows-release.md)
+- [RawBoy Desktop for Windows](docs/windows.md): installing it, keys, where files are; [releasing it](docs/windows-release.md)
 - [Feature matrix](docs/features.md): every feature by platform and release, with the web features Desktop still lacks; [Camera's](docs/features-camera.md)
 - [RawBoy Auto](docs/auto.md)
 - [RawBoy Camera](docs/camera.md), including its Film mode; [phone profiles](docs/camera-platforms.md): how the camera adapts to a phone and how to add one; [high-ISO denoise plan](docs/high-iso-denoise.md)
@@ -66,7 +68,7 @@ Android raw developer with an **AgX** tone mapper (RawBoy also offers Filmic and
 | `third_party/` | Where the Adobe DNG SDK goes for builds (see [third_party/README.md](third_party/README.md)). |
 | `licenses/` | Third-party notices shipped with the apps. |
 | `gradle/`, `*.gradle.kts`, `gradlew` | The Gradle build for the Android modules. |
-| `.github/workflows/` | CI: `ci.yml` (pull request checks: web build and tests, Android compile; the single required job is `pr-check`), `release.yml` (release APKs of the four apps (an app with no changes since the last release reuses its APK), and the web deploy) and `play.yml` (run by hand: signed bundles uploaded to Google Play). |
+| `.github/workflows/` | CI: `ci.yml` (pull request checks: builds and tests; the single required job is `pr-check`), `release.yml` (the APKs of the four apps (an app with no changes since the last release reuses its APK), RawBoy Desktop's Mac DMG and Windows installers, and the web deploy), `windows-test-installer.yml` (run by hand: Windows installers of any branch), `rerun-lost-jobs.yml` (starts again jobs GitHub had no Mac for), and `play.yml` and `testflight.yml` (run by hand: uploads to Google Play and TestFlight). |
 
 Root files: [CHANGELOG.md](CHANGELOG.md) (archived entries; new entries live in [changelog/](changelog/)), [CONTRIBUTING.md](CONTRIBUTING.md), [LICENSE.md](LICENSE.md),
 [UI.md](UI.md) (UI backlog) and [CLAUDE.md](CLAUDE.md) (notes on how the code fits together).

@@ -3,6 +3,12 @@
 Tauri 2 shell around RawBoy Web. Loads `web/dist`'s `desktop.html` from bundled assets with
 cross-origin isolation (`COOP: same-origin`, `COEP: require-corp`) and a strict CSP.
 
+## Installers
+
+Each release attaches `RawBoy-Desktop-<version>-x64-setup.exe` and `…-arm64-setup.exe` ([releasing](../docs/windows-release.md)).
+Pull requests build none: to try a branch, run **Actions › Windows test installer** on it. Using the app:
+[docs/windows.md](../docs/windows.md).
+
 ## Prerequisites (Windows 11)
 
 - Node.js 22+

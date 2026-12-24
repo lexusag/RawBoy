@@ -1,7 +1,8 @@
 # RawBoy Web
 
-RawBoy in the browser: the **RawBoy** tab (every control) and the **Auto** tab (automatic develop + film looks,
-batches), on the same engine as the Android apps.
+RawBoy in the browser: the **RawBoy** tab (every control), the **Auto** tab (automatic develop + film looks,
+batches) and the **Browser** tab (culling a folder of raws), on the same engine as the Android apps. The same source
+is the page inside RawBoy Desktop for Windows (`src/desktop/`, see [windows/README.md](../windows/README.md)).
 
 - Decoding: the engine's C++ (LibRaw 0.21.3, the Adobe DNG SDK for JPEG XL DNGs, DNG opcodes, blemish healing, band
   downscaler, jpegli) compiled to WebAssembly (`native/`), running in a Web Worker.
