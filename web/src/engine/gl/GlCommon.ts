@@ -14,6 +14,7 @@ import { SCAN_GRAIN } from './ScanScale';
 import { Shaders } from './Shaders';
 import { BokehTexture, bokehUniforms, type BokehGeometry } from './BokehTexture';
 import { CensorPass, imageKey, placementOf } from './CensorPass';
+import { CensorScatter } from './CensorScatter';
 import { flareCoarseRows, flareRows } from './FlareSource';
 import { computeGuidedDepth } from './GuidedDepth';
 import type { PixelRect } from './Zoom';
@@ -266,6 +267,12 @@ export class DevelopProgram {
     gl.uniform4fv(this.loc('uFlTint2'), fl.tint2);
     gl.uniform4fv(this.loc('uFlLook'), fl.look);
     gl.uniform4fv(this.loc('uFlGrade'), fl.grade);
+    const lf = p.flares;
+    this.i1('uLfCount', lf.count);
+    gl.uniform4fv(this.loc('uLfAt'), lf.at);
+    gl.uniform4fv(this.loc('uLfForm'), lf.form);
+    gl.uniform4fv(this.loc('uLfTint'), lf.tint);
+    gl.uniform4fv(this.loc('uLfLook'), lf.look);
     // Painted masks: slot i of the 2x2 brush atlas (see BrushTexture); zero size = no strokes.
     this.i1('uBrushMask', Units.BRUSH);
     const slots = new Float32Array(4 * 4);
@@ -698,6 +705,8 @@ export class DevelopInputs {
   readonly fx: FxTexture;
   /** The censor pre-pass: also run over the base and bloom halo copies, so nothing read around a pixel is uncensored. */
   readonly censor: CensorPass;
+  /** The bloom tail and flare source, made on the CPU, without the light under the censor layers. */
+  private readonly scatter = new CensorScatter();
 
   constructor(gl: WebGL2RenderingContext) {
     this.censor = new CensorPass(gl);
@@ -727,8 +736,9 @@ export class DevelopInputs {
         t.bindInstead(this.censor.apply(p.censor, role, t.texture, imageKey(img), img.width, img.height, placementOf(img)));
       }
     }
-    this.tail.bind(p.bloomTail);
-    this.flare.bind(p.flareSource);
+    const covers = this.censor.active(p.censor) ? p.censor : null;
+    this.tail.bind(covers && p.bloomTail && p.bloom > 0 ? this.scatter.tail(covers, p.bloomHalo, p.bloomTail) : p.bloomTail);
+    this.flare.bind(covers && p.flareSource && p.anamorphic > 0 ? this.scatter.flare(covers, p.flareSource) : p.flareSource);
     this.skin.bind(p.skinMask, p.retouchMap && (p.skinFix !== 0 || p.layers.retouch.some((v) => v > 0)) ? p.retouchMap : null);
     this.depth.bind(p.depthMap, p.base, p.depthEdge);
     this.brush.bind(p.layers.brush);

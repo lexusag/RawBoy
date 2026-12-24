@@ -15,8 +15,8 @@ const stretchOf = (e: Pick<LightEffect, 'rx' | 'ry'>) => (100 * Math.log(e.rx / 
 const percent = (r: number) => `${Math.round(r * 200)}%`;
 
 /** The full hue circle for the Colour slider. */
-const HUE_TRACK = [0, 60, 120, 180, 240, 300, 360].map(fxCss);
-const hueName = (h: number) => {
+export const HUE_TRACK = [0, 60, 120, 180, 240, 300, 360].map(fxCss);
+export const hueName = (h: number) => {
   const d = ((h % 360) + 360) % 360;
   return d < 15 ? 'Red' : d < 45 ? 'Orange' : d < 70 ? 'Yellow' : d < 160 ? 'Green' : d < 200 ? 'Cyan' : d < 250 ? 'Blue' : d < 290 ? 'Violet' : d < 335 ? 'Magenta' : 'Red';
 };
@@ -205,7 +205,7 @@ export function FxPanel({ effects, aspect, selectedId, onSelect, onAdd, onUpdate
   );
 }
 
-function DiceIcon() {
+export function DiceIcon() {
   return (
     <svg width={16} height={16} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} style={{ verticalAlign: '-3px', marginRight: 4 }} aria-hidden="true">
       <rect x={3} y={3} width={18} height={18} rx={4} />

@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { PRESSURE_MIN_RADIUS, type CensorEllipse, type CensorLayer, type CensorStroke } from '../../engine/develop/Censor';
+import { PRESSURE_MIN_RADIUS, type CensorLayer, type CensorShape, type CensorStroke } from '../../engine/develop/Censor';
 import { newId } from '../../engine/develop/Masks';
 import { ZoomMath } from '../../engine/gl/Zoom';
 import type { LensTransform } from '../../engine/lens/LensTransform';
@@ -7,7 +7,7 @@ import type { LensTransform } from '../../engine/lens/LensTransform';
 type Pt = [number, number];
 
 /** What a press on the photo does. */
-export type CensorTool = 'paint' | 'erase' | 'ellipse' | 'pick';
+export type CensorTool = 'paint' | 'erase' | 'ellipse' | 'rect' | 'pick';
 
 /** What new strokes start with (the panel's brush settings; never changes strokes already painted). */
 export interface CensorBrush {
@@ -29,10 +29,17 @@ const MIN_DRAW = 4;
 const PINCH_GRACE_MS = 150;
 /** A new point once the (smoothed) pointer moved this fraction of the brush radius: the spline fills between. */
 const POINT_STEP = 0.15;
+/** A shape's smallest radius, and what a tap without a drag makes (fractions of the long side). */
+const MIN_SHAPE = 0.003;
+const TAP_SHAPE = 0.05;
+/** A rectangle's corner radius over its short half side (censor.frag's shapeCover). */
+const RECT_CORNER = 0.35;
 
 interface Props {
   lens: LensTransform;
   layer: CensorLayer | null;
+  /** The shape with the handles, or null. */
+  shapeId: string | null;
   tool: CensorTool;
   brush: CensorBrush;
   frame: number;
@@ -48,8 +55,11 @@ interface Props {
   onEnd: () => void;
   /** Drops the stroke just begun (a pinch), no redo step. */
   onCancel: () => void;
-  /** The layer's ellipse moved or was drawn; [force]: its own undo step (a new ellipse). */
-  onEllipse: (e: CensorEllipse, force: boolean) => void;
+  onSelectShape: (id: string) => void;
+  /** Starts [shape] on the selected layer; false when it can't take more. */
+  onAddShape: (shape: CensorShape) => boolean;
+  /** A shape moved, grew or turned. */
+  onShape: (shape: CensorShape) => void;
   /** The eyedropper picked image fractions (x, y). */
   onPick: (x: number, y: number) => void;
 }
@@ -60,11 +70,12 @@ interface Props {
  * every coalesced pointer sample is used (a fast mouse or pen sends several per frame), a stabiliser ([brush.smoothing])
  * lets the line trail the pointer and drops the jitter, and the stroke is a spline through its points, so even a few
  * points give a round curve. A pen's pressure changes the radius only (PRESSURE_MIN_RADIUS..1), never the cover.
- * The ellipse tool drags out the layer's ellipse; its handles move, size and turn it. Presses outside the photo, with
- * Space or with a second finger are the preview's own (pan, pinch).
+ * The ellipse and rectangle tools drag out a new shape each time; the selected one has handles to move, size and turn it,
+ * the others a dot to select them by. Presses outside the photo, with Space or with a second finger are the preview's own
+ * (pan, pinch).
  */
 export function CensorOverlay(props: Props) {
-  const { lens, layer, tool, brush, frame, zoomFrame, zoomCenter, zoomScale, passThrough } = props;
+  const { lens, layer, shapeId, tool, brush, frame, zoomFrame, zoomCenter, zoomScale, passThrough } = props;
   const [box, setBox] = useState<{ w: number; h: number } | null>(null);
   const [cursorAt, setCursorAt] = useState<Pt | null>(null);
   const [eraseHeld, setEraseHeld] = useState(false);
@@ -79,7 +90,7 @@ export function CensorOverlay(props: Props) {
     pressure: number;
     stepPx: number;
   } | null>(null);
-  const dragging = useRef<{ kind: 'new' | 'move' | 'rx' | 'ry' | 'turn'; from: Pt; start: CensorEllipse } | null>(null);
+  const dragging = useRef<{ kind: 'new' | 'move' | 'rx' | 'ry' | 'turn'; from: Pt; start: CensorShape; now: CensorShape } | null>(null);
   const down = useRef(new Set<number>());
   const dpr = window.devicePixelRatio || 1;
 
@@ -120,18 +131,27 @@ export function CensorOverlay(props: Props) {
     return Math.max(1e-6, Math.hypot(b[0] - a[0], b[1] - a[1]) / 10);
   };
 
+  /** The view's own turn (degrees, within a quarter turn): new shapes lie straight on the screen whatever the photo's rotation. */
+  const viewAngle = () => {
+    const [x, y] = [r![0] + r![2] / 2, r![1] + r![3] / 2];
+    const a = toImage(x, y);
+    const b = toImage(x + 10, y);
+    const deg = (Math.atan2(b[1] - a[1], b[0] - a[0]) * 180) / Math.PI;
+    return Math.round((deg - 90 * Math.round(deg / 90)) * 10) / 10;
+  };
+
   /** A point on [e] at (u, v) in its own unit frame, image px. */
-  const ellipsePoint = (e: CensorEllipse, u: number, v: number): Pt => {
+  const shapePoint = (e: CensorShape, u: number, v: number): Pt => {
     const a = (e.angle * Math.PI) / 180;
     const x = u * e.rx * long;
     const y = v * e.ry * long;
     return [e.cx * W + Math.cos(a) * x - Math.sin(a) * y, e.cy * H + Math.sin(a) * x + Math.cos(a) * y];
   };
-  const handles = (e: CensorEllipse) => ({
-    move: toScreen(...ellipsePoint(e, 0, 0)),
-    rx: toScreen(...ellipsePoint(e, 1, 0)),
-    ry: toScreen(...ellipsePoint(e, 0, 1)),
-    turn: toScreen(...ellipsePoint(e, 1 + 18 / (e.rx * long / pxScale()), 0)),
+  const handles = (e: CensorShape) => ({
+    move: toScreen(...shapePoint(e, 0, 0)),
+    rx: toScreen(...shapePoint(e, 1, 0)),
+    ry: toScreen(...shapePoint(e, 0, 1)),
+    turn: toScreen(...shapePoint(e, 1 + 18 / (e.rx * long / pxScale()), 0)),
   });
 
   const widthOf = (pressure: number) => PRESSURE_MIN_RADIUS + (1 - PRESSURE_MIN_RADIUS) * Math.min(1, Math.max(0, pressure));
@@ -167,29 +187,44 @@ export function CensorOverlay(props: Props) {
 
   const erasing = (e: React.PointerEvent) => tool === 'erase' || e.altKey || (e.pointerType === 'pen' && (e.button === 5 || (e.buttons & 32) !== 0));
 
+  const shapes = layer?.shapes ?? [];
+  const shape = shapes.find((s) => s.id === shapeId) ?? null;
+  const outline = (e: CensorShape): string => {
+    const pts: Pt[] = [];
+    if (e.kind === 'ellipse') {
+      for (let i = 0; i < 72; i++) pts.push(toScreen(...shapePoint(e, Math.cos((i / 36) * Math.PI), Math.sin((i / 36) * Math.PI))));
+    } else {
+      // Rounded corners as censor.frag's shapeCover draws them.
+      const c = RECT_CORNER * Math.min(e.rx, e.ry);
+      for (let i = 0; i < 40; i++) {
+        const quarter = Math.floor(i / 10);
+        const t = ((quarter + (i % 10) / 9) / 2) * Math.PI;
+        const [sx, sy] = [quarter === 0 || quarter === 3 ? 1 : -1, quarter < 2 ? 1 : -1];
+        pts.push(toScreen(...shapePoint(e, sx + (c * (Math.cos(t) - sx)) / e.rx, sy + (c * (Math.sin(t) - sy)) / e.ry)));
+      }
+    }
+    return `M${pts.map((p) => `${p[0]},${p[1]}`).join(' L')} Z`;
+  };
+
   let body: React.ReactNode = null;
   if (r) {
-    const e = layer?.ellipse ?? null;
     const ringR = Math.max(MIN_DRAW, (brush.radius * long) / pxScale());
     const showRing = cursorAt && !painting.current && !dragging.current && !passThrough && (tool === 'paint' || tool === 'erase') && onPhoto(cursorAt);
-    let ellipsePath: string | null = null;
-    if (e) {
-      const pts: Pt[] = [];
-      for (let i = 0; i < 72; i++) {
-        const t = (i / 72) * Math.PI * 2;
-        pts.push(toScreen(...ellipsePoint(e, Math.cos(t), Math.sin(t))));
-      }
-      ellipsePath = `M${pts.map((p) => `${p[0]},${p[1]}`).join(' L')} Z`;
-    }
-    const h = e ? handles(e) : null;
+    const h = shape ? handles(shape) : null;
     body = (
       <g pointerEvents="none">
-        {ellipsePath && (
-          <>
-            <path d={ellipsePath} fill="none" stroke="rgba(0,0,0,0.55)" strokeWidth={3.5} />
-            <path d={ellipsePath} fill="none" stroke="#fff" strokeWidth={1.5} strokeDasharray="6 5" />
-          </>
-        )}
+        {shapes.map((e) => {
+          const d = outline(e);
+          const on = e.id === shapeId;
+          const at = on ? null : toScreen(e.cx * W, e.cy * H);
+          return (
+            <g key={e.id} opacity={on ? 1 : 0.6}>
+              <path d={d} fill="none" stroke="rgba(0,0,0,0.55)" strokeWidth={on ? 3.5 : 2.5} />
+              <path d={d} fill="none" stroke="#fff" strokeWidth={on ? 1.5 : 1} strokeDasharray="6 5" />
+              {at && <circle cx={at[0]} cy={at[1]} r={4} fill="#fff" stroke="rgba(0,0,0,0.6)" strokeWidth={1.5} />}
+            </g>
+          );
+        })}
         {h &&
           (['move', 'rx', 'ry', 'turn'] as const).map((k) => (
             <circle key={k} cx={h[k][0]} cy={h[k][1]} r={k === 'move' ? 6 : 5} fill={k === 'turn' ? 'rgba(0,0,0,0.6)' : '#fff'} stroke={k === 'turn' ? '#fff' : 'rgba(0,0,0,0.6)'} strokeWidth={1.5} />
@@ -211,7 +246,7 @@ export function CensorOverlay(props: Props) {
   return (
     <svg
       className="overlay mask-overlay"
-      style={{ cursor: tool === 'pick' || tool === 'ellipse' ? 'crosshair' : 'none', pointerEvents: passThrough ? 'none' : undefined, touchAction: 'none' }}
+      style={{ cursor: tool === 'pick' || tool === 'ellipse' || tool === 'rect' ? 'crosshair' : 'none', pointerEvents: passThrough ? 'none' : undefined, touchAction: 'none' }}
       ref={(el) => {
         if (!el) return;
         const b = el.getBoundingClientRect();
@@ -230,25 +265,35 @@ export function CensorOverlay(props: Props) {
           }
           if (d) {
             dragging.current = null;
-            props.onEllipse(d.start, false);
+            if (d.kind === 'new') props.onCancel();
+            else props.onShape(d.start);
           }
           return;
         }
         const penEraser = ev.pointerType === 'pen' && ev.button === 5;
-        if ((ev.button !== 0 && !penEraser) || !r || !layer) return;
+        if ((ev.button !== 0 && !penEraser) || !r) return;
         const p = localOf(ev.currentTarget, ev.clientX, ev.clientY);
         const img = toImage(p[0], p[1]);
-        // The ellipse's handles, whatever the tool.
-        const e = layer.ellipse;
-        if (e) {
-          const h = handles(e);
-          const hit = (['turn', 'rx', 'ry', 'move'] as const).find((k) => Math.hypot(p[0] - h[k][0], p[1] - h[k][1]) < GRAB);
-          if (hit) {
-            ev.stopPropagation();
-            ev.currentTarget.setPointerCapture(ev.pointerId);
-            dragging.current = { kind: hit, from: img, start: e };
-            return;
+        // The shapes' handles and dots, whatever the tool.
+        const near = (at: Pt) => Math.hypot(p[0] - at[0], p[1] - at[1]) < GRAB;
+        let grabbed: { kind: 'move' | 'rx' | 'ry' | 'turn'; shape: CensorShape } | null = null;
+        if (shape) {
+          const h = handles(shape);
+          const kind = (['turn', 'rx', 'ry', 'move'] as const).find((k) => near(h[k]));
+          if (kind) grabbed = { kind, shape };
+        }
+        if (!grabbed) {
+          const other = [...shapes].reverse().find((s) => s.id !== shapeId && near(toScreen(s.cx * W, s.cy * H)));
+          if (other) {
+            props.onSelectShape(other.id);
+            grabbed = { kind: 'move', shape: other };
           }
+        }
+        if (grabbed) {
+          ev.stopPropagation();
+          ev.currentTarget.setPointerCapture(ev.pointerId);
+          dragging.current = { kind: grabbed.kind, from: img, start: grabbed.shape, now: grabbed.shape };
+          return;
         }
         if (!onPhoto(p)) return;
         ev.stopPropagation();
@@ -258,10 +303,9 @@ export function CensorOverlay(props: Props) {
           props.onPick(img[0] / W, img[1] / H);
           return;
         }
-        if (tool === 'ellipse') {
-          const start: CensorEllipse = { cx: img[0] / W, cy: img[1] / H, rx: 0.004, ry: 0.004, angle: 0 };
-          props.onEllipse(start, true);
-          dragging.current = { kind: 'new', from: img, start };
+        if (tool === 'ellipse' || tool === 'rect') {
+          const start: CensorShape = { id: newId(), kind: tool, cx: img[0] / W, cy: img[1] / H, rx: MIN_SHAPE, ry: MIN_SHAPE, angle: viewAngle() };
+          if (props.onAddShape(start)) dragging.current = { kind: 'new', from: img, start, now: start };
           return;
         }
         const pen = ev.pointerType === 'pen';
@@ -289,23 +333,34 @@ export function CensorOverlay(props: Props) {
           const s = d.start;
           const c: Pt = [s.cx * W, s.cy * H];
           const a = (s.angle * Math.PI) / 180;
-          // The pointer in the ellipse's own (unturned) frame, image px.
+          // The pointer in the shape's own (unturned) frame, image px.
           const dx = img[0] - c[0];
           const dy = img[1] - c[1];
           const u = Math.cos(a) * dx + Math.sin(a) * dy;
           const v = -Math.sin(a) * dx + Math.cos(a) * dy;
-          const min = 0.003;
-          if (d.kind === 'move') props.onEllipse({ ...s, cx: s.cx + (img[0] - d.from[0]) / W, cy: s.cy + (img[1] - d.from[1]) / H }, false);
-          else if (d.kind === 'rx') props.onEllipse({ ...s, rx: Math.max(min, Math.abs(u) / long) }, false);
-          else if (d.kind === 'ry') props.onEllipse({ ...s, ry: Math.max(min, Math.abs(v) / long) }, false);
-          else if (d.kind === 'turn') props.onEllipse({ ...s, angle: (Math.atan2(dy, dx) * 180) / Math.PI }, false);
-          else {
-            // A new ellipse grows from its centre; Shift keeps it round.
-            const rx = Math.max(min, Math.abs(dx) / long);
-            const ry = Math.max(min, Math.abs(dy) / long);
-            const m = Math.max(rx, ry);
-            props.onEllipse({ ...s, rx: ev.shiftKey ? m : rx, ry: ev.shiftKey ? m : ry }, false);
+          let next: CensorShape;
+          if (d.kind === 'move') next = { ...s, cx: s.cx + (img[0] - d.from[0]) / W, cy: s.cy + (img[1] - d.from[1]) / H };
+          else if (d.kind === 'rx') next = { ...s, rx: Math.max(MIN_SHAPE, Math.abs(u) / long) };
+          else if (d.kind === 'ry') next = { ...s, ry: Math.max(MIN_SHAPE, Math.abs(v) / long) };
+          else if (d.kind === 'turn') {
+            const deg = (Math.atan2(dy, dx) * 180) / Math.PI;
+            next = { ...s, angle: ev.shiftKey ? Math.round(deg / 15) * 15 : deg };
+          } else {
+            // A new ellipse grows from its middle, a rectangle from the corner pressed; Shift keeps them round or square.
+            const grow = s.kind === 'rect' ? 0.5 : 1;
+            const m = Math.max(Math.abs(u), Math.abs(v));
+            const [uu, vv] = ev.shiftKey ? [Math.sign(u || 1) * m, Math.sign(v || 1) * m] : [u, v];
+            const [mx, my] = s.kind === 'rect' ? [uu / 2, vv / 2] : [0, 0];
+            next = {
+              ...s,
+              cx: (c[0] + Math.cos(a) * mx - Math.sin(a) * my) / W,
+              cy: (c[1] + Math.sin(a) * mx + Math.cos(a) * my) / H,
+              rx: Math.max(MIN_SHAPE, (grow * Math.abs(uu)) / long),
+              ry: Math.max(MIN_SHAPE, (grow * Math.abs(vv)) / long),
+            };
           }
+          d.now = next;
+          props.onShape(next);
           return;
         }
         if (!painting.current) return;
@@ -328,7 +383,10 @@ export function CensorOverlay(props: Props) {
           finish();
         } else if (dragging.current) {
           ev.stopPropagation();
+          const d = dragging.current;
           dragging.current = null;
+          // A tap: a shape of a useful size there, to be pulled into place.
+          if (d.kind === 'new' && Math.max(d.now.rx, d.now.ry) < 2 * MIN_SHAPE) props.onShape({ ...d.start, rx: TAP_SHAPE, ry: TAP_SHAPE });
         }
       }}
       onPointerCancel={(ev) => {

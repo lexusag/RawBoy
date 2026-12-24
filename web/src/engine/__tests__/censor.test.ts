@@ -2,13 +2,23 @@ import { describe, expect, it } from 'vitest';
 import {
   activeCensorLayers,
   CENSOR_DEFAULT_SIZES,
+  CENSOR_FLARES,
+  CENSOR_LEAKS,
+  censorFlare,
+  censorFlares,
+  censorLeak,
+  censorLeaks,
+  coverBox,
+  coverRadius,
   colourHex,
   MAX_CENSOR_LAYERS,
+  MAX_CENSOR_SHAPES,
   newCensorLayer,
   parseCensor,
   parseColour,
   withCensorEffect,
   type CensorLayer,
+  type CensorShape,
   type CensorStroke,
 } from '../develop/Censor';
 import { agxCurve, sceneToDisplay } from '../develop/CensorColour';
@@ -16,7 +26,13 @@ import { CensorRaster } from '../develop/CensorRaster';
 import { developParams } from '../develop/DevelopParams';
 import { decodeEdits, encodeEdits } from '../develop/Edits';
 import { capturePreset, PRESET_GROUPS } from '../develop/Presets';
+import { randomFilmLeak } from '../develop/FilmLeaks';
+import { randomFlare } from '../develop/LensFlares';
 import { packCensor } from '../gl/CensorPass';
+import { CensorScatter, censorCover } from '../gl/CensorScatter';
+import { BLOOM_TAIL_BANDS } from '../gl/BloomTail';
+import type { PreviewImage } from '../gl/PreviewImage';
+import { floatToHalf } from '../util/half';
 
 const stroke = (points: number[], extra: Partial<CensorStroke> = {}): CensorStroke => ({
   id: `s${points.join('-')}`,
@@ -26,6 +42,7 @@ const stroke = (points: number[], extra: Partial<CensorStroke> = {}): CensorStro
   points,
   ...extra,
 });
+const shape = (extra: Partial<CensorShape> = {}): CensorShape => ({ id: 'e', kind: 'ellipse', cx: 0.5, cy: 0.5, rx: 0.1, ry: 0.05, angle: 0, ...extra });
 const at = (r: CensorRaster, x: number, y: number) => {
   const i = (Math.round(y * (r.height - 1)) * r.width + Math.round(x * (r.width - 1))) * 4;
   return Array.from(r.mask.slice(i, i + 4));
@@ -103,13 +120,18 @@ describe('censor layers', () => {
 
   it('round-trips through edits sidecars, never carried in presets', () => {
     const defaults = developParams();
-    const l = layer({ ellipse: { cx: 0.4, cy: 0.6, rx: 0.1, ry: 0.05, angle: 30 }, strokes: [stroke([0.123456789, 0.5, 0.6, 0.7], { widths: [0.5, 1], colour: '#AABBCC', colourMix: 40 })] });
+    const l = layer({ shapes: [shape({ kind: 'rect', cx: 0.2 }), shape({ cx: 0.4, cy: 0.6, angle: 30 })], strokes: [stroke([0.123456789, 0.5, 0.6, 0.7], { widths: [0.5, 1], colour: '#AABBCC', colourMix: 40 })] });
     const params = { ...defaults, censor: [l] };
     const text = encodeEdits(params, defaults)!;
     const back = decodeEdits(text, defaults)!.censor;
     expect(back).toHaveLength(1);
     expect(back[0].effect).toBe('mosaic');
-    expect(back[0].ellipse).toEqual(l.ellipse);
+    // The first ellipse is written where RawBoy before shapes looks for it.
+    const written = JSON.parse(text).values.censor[0];
+    expect(written.ellipse).toMatchObject({ cx: 0.4, cy: 0.6, rx: 0.1, ry: 0.05, angle: 30 });
+    expect(written.shapes).toHaveLength(1);
+    const bare = (s: CensorShape) => ({ ...s, id: '' });
+    expect(back[0].shapes.map(bare)).toEqual([l.shapes[1], l.shapes[0]].map(bare));
     expect(back[0].strokes[0].points[0]).toBeCloseTo(0.12346, 6);
     expect(back[0].strokes[0].widths).toEqual([0.5, 1]);
     expect(back[0].strokes[0].colour).toBe('#aabbcc');
@@ -126,6 +148,51 @@ describe('censor layers', () => {
     expect(parsed[0].strokes[0].points).toEqual([0.1, 0.2]);
     expect(parsed[0].strokes[0].colour).toBeUndefined();
     expect(parseCensor(Array.from({ length: 9 }, () => ({})))).toHaveLength(MAX_CENSOR_LAYERS);
+  });
+
+  it('opens layers saved with one ellipse', () => {
+    const [l] = parseCensor([{ effect: 'mosaic', ellipse: { cx: 0.3, cy: 0.4, rx: 0.1, ry: 0.05, angle: 12 }, strokes: [] }]);
+    expect(l.shapes).toEqual([{ id: l.shapes[0].id, kind: 'ellipse', cx: 0.3, cy: 0.4, rx: 0.1, ry: 0.05, angle: 12 }]);
+    const many = parseCensor([{ effect: 'blur', shapes: Array.from({ length: 20 }, () => shape()) }]);
+    expect(many[0].shapes).toHaveLength(MAX_CENSOR_SHAPES);
+  });
+
+  it('keeps a light look and its settings', () => {
+    const defaults = developParams();
+    const leak = { ...newCensorLayer('leak'), shapes: [shape()], light: censorLeak('streak', 0.4) };
+    const flare = { ...newCensorLayer('flare'), shapes: [shape()], flare: censorFlare('rays', 0.6) };
+    const blur = { ...newCensorLayer('blur'), shapes: [shape()], blades: 7 };
+    const back = decodeEdits(encodeEdits({ ...defaults, censor: [leak, flare, blur] }, defaults)!, defaults)!.censor;
+    expect(back.map((l) => l.effect)).toEqual(['leak', 'flare', 'blur']);
+    expect({ ...back[0].light, id: '' }).toEqual({ ...leak.light, id: '' });
+    expect(back[1].flare?.type).toBe('rays');
+    expect(back[1].flare?.seed).toBeCloseTo(flare.flare.seed, 5);
+    expect(back[2].blades).toBe(7);
+  });
+
+  it('boxes what a layer covers and lays its light over it', () => {
+    const one = layer({ strokes: [], shapes: [shape({ angle: 90 })] });
+    expect(coverBox(one, 4000, 2000)).toEqual({ cx: 2000, cy: 1000, hx: 400, hy: 200, angle: Math.PI / 2 });
+    expect(coverRadius(one)).toBe(0.05);
+    const both = layer({ shapes: [shape({ cx: 0.2 })], strokes: [stroke([0.8, 0.5])] });
+    const b = coverBox(both, 4000, 2000)!;
+    expect(b.cx - b.hx).toBeCloseTo(400, 6);
+    expect(b.cx + b.hx).toBeCloseTo(3400, 6);
+    expect(coverBox(layer({ strokes: [stroke([0.5, 0.5], { erase: true })] }), 100, 100)).toBeNull();
+    for (const t of CENSOR_LEAKS) {
+      const l = { ...newCensorLayer('leak'), shapes: [shape()], light: censorLeak(t, 0.3) };
+      const [f] = censorLeaks([l], 4000, 2000);
+      // The leak reaches past the cover all round.
+      expect(f.w * 4000).toBeGreaterThan(400);
+      expect(f.h * 2000).toBeGreaterThan(200);
+      expect(censorLeaks([{ ...l, enabled: false }], 4000, 2000)).toHaveLength(0);
+    }
+    for (const t of CENSOR_FLARES) {
+      const l = { ...newCensorLayer('flare'), strength: 50, shapes: [shape()], flare: censorFlare(t, 0.3) };
+      const [f] = censorFlares([l], 4000, 2000);
+      expect(f.intensity).toBeCloseTo(l.flare.intensity / 2, 6);
+      if (t !== 'aperture') expect([f.x, f.y]).toEqual([0.5, 0.5]);
+    }
   });
 
   it('draws only enabled, covering, strong layers', () => {
@@ -145,15 +212,61 @@ describe('censor layers', () => {
 
   it('packs sizes in full-resolution pixels', () => {
     const src = { width: 4, height: 3, pixels: new Uint16Array(36), fullWidth: 4000, fullHeight: 3000 };
-    const u = packCensor([layer({ size: 0.02, ellipse: { cx: 0.5, cy: 0.5, rx: 0.1, ry: 0.05, angle: 90 } })], 4000, 3000, () => null, src, IDENTITY, 1, 1)!;
+    const u = packCensor([layer({ size: 0.02, shapes: [shape({ angle: 90 }), shape({ kind: 'rect' })] })], 4000, 3000, () => null, src, IDENTITY, 1, 1)!;
     expect(u.count).toBe(1);
     expect(u.param[0]).toBeCloseTo(80, 4);
-    expect(u.ellipse[0]).toBe(2000);
-    expect(u.ellipse[2]).toBeCloseTo(1 / 400, 8);
+    expect(Array.from(u.shape.slice(0, 4))).toEqual([2000, 1500, 400, 200]);
+    expect(Array.from(u.param.slice(2, 4))).toEqual([0, 2]);
+    expect([u.turn[3], u.turn[7]]).toEqual([0, 1]);
+    // The covers are averaged over their short radius.
+    expect(u.kind[1]).toBeCloseTo(200, 3);
     expect(u.turn[0]).toBeCloseTo(0, 6);
     const glass = packCensor([layer({ glassColour: 40, contrast: 20, keepColour: 80 })], 4000, 3000, () => null, src, IDENTITY, 1, 1)!;
     expect(Array.from(glass.extra.slice(0, 3))).toEqual([0.4, 0.2, 0.8].map(Math.fround));
     expect(packCensor([layer({})], 4000, 3000, () => null, null, IDENTITY, 1, 1)).toBeNull();
+  });
+});
+
+describe('light that hides what is under it', () => {
+  const src = { width: 4, height: 3, pixels: new Uint16Array(36), fullWidth: 4000, fullHeight: 3000 };
+  it('goes to the censor pass without a censor layer', () => {
+    const leak = { ...randomFilmLeak('blob', 1.5, 0.2), hide: true };
+    const flare = { ...randomFlare('ball', 1.5, 0.2), hide: true };
+    const pack = (leaks: (typeof leak)[], flares: (typeof flare)[]) => packCensor([], 4000, 3000, () => null, src, IDENTITY, 1, 1, { leaks, flares });
+    expect(pack([{ ...leak, hide: false }], [])).toBeNull();
+    const u = pack([leak], [flare])!;
+    expect([u.count, u.hideLeaks.count, u.hideFlares.count]).toEqual([0, 1, 1]);
+  });
+});
+
+describe('light scattered from under a cover', () => {
+  // A lamp in the middle of a dark photo.
+  const photo = (w: number, h: number): PreviewImage => {
+    const pixels = new Uint16Array(w * h * 3);
+    for (let y = h / 2 - 2; y < h / 2 + 2; y++) for (let x = w / 2 - 2; x < w / 2 + 2; x++) for (let c = 0; c < 3; c++) pixels[(y * w + x) * 3 + c] = floatToHalf(20);
+    return { width: w, height: h, pixels, fullWidth: 4000, fullHeight: 3000 };
+  };
+  const halo = photo(64, 48);
+  const pack = (shapes: CensorShape[]) => packCensor([layerOf(shapes)], 4000, 3000, () => null, halo, IDENTITY, 1, 1)!;
+  const layerOf = (shapes: CensorShape[]): CensorLayer => ({ ...newCensorLayer('mosaic'), shapes });
+
+  it('counts the cover as the shader does', () => {
+    const c = censorCover(pack([shape({ rx: 0.2, ry: 0.1 })]), 64, 48);
+    expect(c[24 * 64 + 32]).toBe(1);
+    expect(c[24 * 64 + 2]).toBe(0);
+    const r = censorCover(pack([shape({ kind: 'rect', rx: 0.2, ry: 0.1 })]), 64, 48);
+    expect(r.reduce((a, b) => a + b)).toBeGreaterThan(c.reduce((a, b) => a + b));
+  });
+
+  it('leaves a covered lamp out of the bloom tail', () => {
+    const scatter = new CensorScatter();
+    const tail: PreviewImage = { width: 16, height: 12 * BLOOM_TAIL_BANDS, pixels: new Uint16Array(16 * 12 * BLOOM_TAIL_BANDS * 3).fill(floatToHalf(1)), fullWidth: 4000, fullHeight: 3000 };
+    const covered = scatter.tail(pack([shape({ rx: 0.2, ry: 0.15 })]), halo, tail);
+    expect([covered.width, covered.height]).toEqual([tail.width, tail.height]);
+    expect(Math.max(...covered.pixels)).toBe(0);
+    const beside = scatter.tail(pack([shape({ cx: 0.1, rx: 0.05, ry: 0.05 })]), halo, tail);
+    expect(Math.max(...beside.pixels)).toBeGreaterThan(0);
+    expect(scatter.tail(pack([shape({ cx: 0.1, rx: 0.05, ry: 0.05 })]), halo, tail)).toBe(beside);
   });
 });
 

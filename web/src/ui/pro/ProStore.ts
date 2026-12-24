@@ -8,10 +8,23 @@ import { developParams, type DevelopParams } from '../../engine/develop/DevelopP
 import { decodeEdits, encodeEdits } from '../../engine/develop/Edits';
 import { effectiveParams } from '../../engine/develop/EditSections';
 import { MAX_LAYERS, SHAPE_NAMES, newBrushLayer, newLinearLayer, newRadialLayer, newStripeLayer, type BrushStroke, type MaskLayer } from '../../engine/develop/Masks';
-import { MAX_CENSOR_LAYERS, MAX_CENSOR_POINTS, MAX_CENSOR_STROKES, newCensorLayer, type CensorEffect, type CensorLayer, type CensorStroke } from '../../engine/develop/Censor';
+import {
+  MAX_CENSOR_LAYERS,
+  MAX_CENSOR_POINTS,
+  MAX_CENSOR_SHAPES,
+  MAX_CENSOR_STROKES,
+  censorFlareCount,
+  censorLeakCount,
+  newCensorLayer,
+  type CensorEffect,
+  type CensorLayer,
+  type CensorShape,
+  type CensorStroke,
+} from '../../engine/develop/Censor';
 import { MAX_EFFECTS, newLightEffect, type FxKind, type LightEffect } from '../../engine/develop/LightEffects';
-import { randomFilmLeak, randomFilmRoll, type FilmLeak, type FilmLeakType } from '../../engine/develop/FilmLeaks';
+import { MAX_FILM_LEAKS, randomFilmLeak, randomFilmRoll, type FilmLeak, type FilmLeakType } from '../../engine/develop/FilmLeaks';
 import { MAX_HEAL_POINTS, MAX_HEAL_SPOTS, bumpHealSpots, type HealSpot } from '../../engine/develop/HealSpots';
+import { MAX_FLARES, randomFlare, type FlareType, type LensFlare } from '../../engine/develop/LensFlares';
 import { MAX_LEAKS, newLightLeak, type LeakKind, type LightLeak } from '../../engine/develop/LightLeaks';
 import { copiedEdits, copyEdits } from '../common/EditClipboard';
 import { applyPreset, captureLensPreset, capturePreset, decodePresets, encodePresets, putLensPreset, type Preset, type PresetGroup } from '../../engine/develop/Presets';
@@ -284,7 +297,7 @@ export class ProStore {
     return (d, fileOrientation) => withSidecarTurn((edits != null && decodeEdits(edits, d)) || d, d, orientation, fileOrientation);
   }
 
-  /** Edits carry over to the next file (and "Copy previous edits"). White balance only if the user changed it; rotation, flips, perspective, crop, masks, light leaks, effects, healing spots, censor layers and AI denoise (a network run per photo: chosen per photo) never. */
+  /** Edits carry over to the next file (and "Copy previous edits"). White balance only if the user changed it; rotation, flips, perspective, crop, masks, light leaks, effects, lens flares, healing spots, censor layers and AI denoise (a network run per photo: chosen per photo) never. */
   private mergeCarriedEdits(previous: { params: DevelopParams; defaults: DevelopParams }, base: DevelopParams, defaults: DevelopParams): DevelopParams {
     const p = withCrop(
       {
@@ -302,6 +315,7 @@ export class ProStore {
         fx: base.fx,
         healSpots: base.healSpots,
         censor: base.censor,
+        flares: base.flares,
         aiDenoise: base.aiDenoise,
         disabledSections: [],
       },
@@ -735,10 +749,14 @@ export class ProStore {
     this.commit({ ...p, leaks: p.leaks.filter((l) => l.id !== id) }, true);
   };
 
+  /** How many generated leaks fit: MAX_LEAKS with the hand-made ones, and the shader's MAX_FILM_LEAKS with the Censor's. */
+  private filmLeakRoom = (p: DevelopParams): number =>
+    Math.max(0, Math.min(MAX_LEAKS - p.leaks.length, MAX_FILM_LEAKS - censorLeakCount(p.censor)));
+
   /** Adds a generated film leak (sharing MAX_LEAKS with hand-made leaks); returns its id, or null when full. */
   addFilmLeak = (type?: FilmLeakType, aspect = 1.5, seed = Math.random(), shortSideSprockets = false): string | null => {
     const p = this._state.params;
-    if (p.leaks.length + p.filmLeaks.length >= MAX_LEAKS) return null;
+    if (this.filmLeakRoom(p) <= p.filmLeaks.length) return null;
     const leak = randomFilmLeak(type, aspect, seed, p.filmLeaks.length === 0, shortSideSprockets);
     this.commit({ ...p, filmLeaks: [...p.filmLeaks, leak] }, true);
     return leak.id;
@@ -756,7 +774,7 @@ export class ProStore {
     shortSideSprockets = false,
   ): string | null => {
     const p = this._state.params;
-    const room = Math.max(0, MAX_LEAKS - p.leaks.length);
+    const room = this.filmLeakRoom(p);
     if (room === 0) return null;
     if (type === 'any') {
       const filmLeaks = randomFilmRoll(aspect, seed, shortSideSprockets).slice(0, room);
@@ -887,6 +905,26 @@ export class ProStore {
     this.commit({ ...p, fx: p.fx.filter((e) => e.id !== id) }, true);
   };
 
+  /** Adds a lens flare (up to MAX_FLARES, the Censor's included) of [type], or any, on a photo of [aspect]; returns its id, or null when full. */
+  addFlare = (type?: FlareType, aspect = 1.5, seed = Math.random()): string | null => {
+    const p = this._state.params;
+    if (p.flares.length + censorFlareCount(p.censor) >= MAX_FLARES) return null;
+    const flare = randomFlare(type, aspect, seed);
+    this.commit({ ...p, flares: [...p.flares, flare] }, true);
+    return flare.id;
+  };
+
+  /** A flare's slider or drag; [force] for a button (new variation, show/hide). */
+  updateFlare = (id: string, change: (f: LensFlare) => LensFlare, force = false) => {
+    const p = this._state.params;
+    this.commit({ ...p, flares: p.flares.map((f) => (f.id === id ? change(f) : f)) }, force);
+  };
+
+  removeFlare = (id: string) => {
+    const p = this._state.params;
+    this.commit({ ...p, flares: p.flares.filter((f) => f.id !== id) }, true);
+  };
+
   /** Points of the stroke being painted that haven't reached the params yet (one update per frame). */
   private pendingStroke: { layerId: string; strokeId: string; points: number[] } | null = null;
   private strokeFrame = 0;
@@ -936,10 +974,18 @@ export class ProStore {
 
   clearBrush = (layerId: string) => this.updateLayer(layerId, (l) => ({ ...l, strokes: [] }), true);
 
-  /** Adds a censor layer (up to MAX_CENSOR_LAYERS); returns its id, or null when full. */
-  addCensor = (effect: CensorEffect = 'paint'): string | null => {
+  /** Whether another layer can have the light look [effect]: the shader draws MAX_FILM_LEAKS leaks and MAX_FLARES flares, the Light tool's included. */
+  censorRoom = (effect: CensorEffect): boolean => {
     const p = this._state.params;
-    if (p.censor.length >= MAX_CENSOR_LAYERS) return null;
+    if (effect === 'leak') return p.filmLeaks.length + censorLeakCount(p.censor) < MAX_FILM_LEAKS;
+    if (effect === 'flare') return p.flares.length + censorFlareCount(p.censor) < MAX_FLARES;
+    return true;
+  };
+
+  /** Adds a censor layer (up to MAX_CENSOR_LAYERS); returns its id, or null when full. */
+  addCensor = (effect: CensorEffect = 'blur'): string | null => {
+    const p = this._state.params;
+    if (p.censor.length >= MAX_CENSOR_LAYERS || !this.censorRoom(effect)) return null;
     const layer = newCensorLayer(effect);
     this.commit({ ...p, censor: [...p.censor, layer] }, true);
     return layer.id;
@@ -1021,9 +1067,20 @@ export class ProStore {
     if (p) this.show(p);
   };
 
+  /** Starts a shape on a layer (its own undo step); false when the layer is full. */
+  addCensorShape = (layerId: string, shape: CensorShape): boolean => {
+    const layer = this._state.params.censor.find((l) => l.id === layerId);
+    if (!layer || layer.shapes.length >= MAX_CENSOR_SHAPES) return false;
+    this.updateCensor(layerId, (l) => ({ ...l, shapes: [...l.shapes, shape] }), true);
+    return true;
+  };
+
+  removeCensorShape = (layerId: string, shapeId: string) =>
+    this.updateCensor(layerId, (l) => ({ ...l, shapes: l.shapes.filter((s) => s.id !== shapeId) }), true);
+
   undoCensorStroke = (layerId: string) => this.updateCensor(layerId, (l) => ({ ...l, strokes: l.strokes.slice(0, -1) }), true);
 
-  clearCensor = (layerId: string) => this.updateCensor(layerId, (l) => ({ ...l, strokes: [], ellipse: null }), true);
+  clearCensor = (layerId: string) => this.updateCensor(layerId, (l) => ({ ...l, strokes: [], shapes: [] }), true);
 
   private setPresets(presets: Preset[]) {
     this.set({ presets });

@@ -124,6 +124,7 @@ export function menus(on: CommandActions, version: string): Menu[] {
         { id: 'heal', label: '&Healing Brush', run: () => on.press('heal'), enabled: editing },
         { id: 'leaks', label: 'Light &Leaks', run: () => on.press('leaks'), enabled: editing },
         { id: 'effects', label: 'Light &Effects', run: () => on.press('effects'), enabled: editing },
+        { id: 'flares', label: 'Le&ns Flares', run: () => on.press('flares'), enabled: editing },
         { id: 'presets', label: '&Presets', run: () => on.press('presets'), enabled: (a) => a.tab === 'pro' && !pro(a).busy },
         'separator',
         { id: 'rotateLeft', label: 'Rotate Le&ft', keys: 'Ctrl+[', run: () => on.rotate(-1), enabled: (a) => editing(a) || browsed(a) },

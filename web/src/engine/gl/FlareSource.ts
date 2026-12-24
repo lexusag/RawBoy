@@ -149,6 +149,12 @@ export function makeFlareSource(src: PreviewImage): PreviewImage {
     }
   }
 
+  return stackBands(gated, coarse, wf, h, src);
+}
+
+/** The three bands as one image: [gated] and [coarse] are the gated light (bands 0 and 1), band 2 comes from [coarse]. */
+function stackBands(gated: Float32Array, coarse: Float32Array, wf: number, h: number, full: PreviewImage): PreviewImage {
+  const rc = flareCoarseRows(h);
   // Band 2: the lights' luminance as tall ovals.
   const lum = new Float32Array(wf * rc);
   for (let i = 0; i < lum.length; i++) lum[i] = coarse[i * 3] * LUMA[0] + coarse[i * 3 + 1] * LUMA[1] + coarse[i * 3 + 2] * LUMA[2];
@@ -164,7 +170,21 @@ export function makeFlareSource(src: PreviewImage): PreviewImage {
     out[o++] = v;
     out[o++] = v;
   }
-  return { width: wf, height: h + 2 * rc, pixels: out, fullWidth: src.fullWidth, fullHeight: src.fullHeight };
+  return { width: wf, height: h + 2 * rc, pixels: out, fullWidth: full.fullWidth, fullHeight: full.fullHeight };
+}
+
+/** [source] (what [makeFlareSource] made) without the lights under a cover: [coverOf] gives 0..1 for each of w x h cells. */
+export function maskFlareSource(source: PreviewImage, coverOf: (w: number, h: number) => Float32Array): PreviewImage {
+  const w = source.width;
+  const h = flareRows(source);
+  const rc = flareCoarseRows(h);
+  const kept = (from: number, rows: number) => {
+    const cover = coverOf(w, rows);
+    const out = new Float32Array(w * rows * 3);
+    for (let i = 0; i < out.length; i++) out[i] = halfToFloat(source.pixels[from + i]) * (1 - cover[Math.floor(i / 3)]);
+    return out;
+  };
+  return stackBands(kept(0, h), kept(w * h * 3, rc), w, h, source);
 }
 
 /** Rows of band 0 for a flare source (what [makeFlareSource] kept of the copy's rows). */

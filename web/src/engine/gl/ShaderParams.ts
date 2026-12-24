@@ -19,6 +19,8 @@ import type { DepthMapData } from '../../worker/protocol';
 import type { BloomSources, PreviewImage } from './PreviewImage';
 import { WAVELET_DENOISE_MARGIN } from './WaveletDenoise';
 import { AI_DENOISE_MARGIN } from '../retouch/AiDenoiser';
+import { censorFlares, censorLeaks } from '../develop/Censor';
+import { NO_FLARES, packFlares, type FlareUniforms } from '../develop/LensFlares';
 import { packCensor, type CensorLookup, type CensorUniforms } from './CensorPass';
 import { ZoomMath } from './Zoom';
 
@@ -246,6 +248,8 @@ export class ShaderParams {
     readonly censor: CensorUniforms | null = null,
     /** 0..1 AI denoise strength (RawNIND Linear Rec.2020, on the source region after the wavelet pre-pass, before the shader); 0 = off. */
     readonly aiDenoise = 0,
+    /** Lens flares over the finished picture, after the film leaks (shaders/lens_flare.glsl). */
+    readonly flares: FlareUniforms = NO_FLARES,
   ) {}
 
   /** Extra source pixels needed around an output region for the spatial effects, so tiles join seamlessly. */
@@ -300,6 +304,8 @@ export class ShaderParams {
     censorSource: PreviewImage | null = null,
     /** Negative uMaskView code for retouch visual check aids (0 = off, -1 skin, -2 tone, -3 chroma, -10..-110 spots). */
     checkView = 0,
+    /** The Censor panel's Show cover: what the layers cover, in red in the preview. */
+    censorView = false,
   ): ShaderParams {
     const filmUsed = film && film.stock.id === p.film ? film : null;
     const sourceWhite = WhiteBalance.xyFromTempTint(asShot.temperature, asShot.tint);
@@ -318,6 +324,7 @@ export class ShaderParams {
     );
     const exposure = 2 ** (p.exposure + BASE_EXPOSURE_EV);
     const contrast = 2 ** ((p.contrast / 100) * 0.7);
+    const covering = censorLeaks(p.censor ?? [], lens.width, lens.height);
     return new ShaderParams(
       whiteBalance,
       exposure,
@@ -369,15 +376,20 @@ export class ShaderParams {
       packEffects(p.fx ?? [], lens.width, lens.height),
       retouchMap,
       skinFixForParams(p, retouchMap),
-      packFilmLeaks(p.filmLeaks ?? [], lens.width, lens.height),
+      // The Censor's light first: when all places are taken, a cover never goes without.
+      packFilmLeaks([...covering, ...(p.filmLeaks ?? [])], lens.width, lens.height, new Set(covering.map((l) => l.id))),
       ShaderParams.isMono(p) ? 1 : 0,
       depthMap,
       depthBlurPx,
       depthFocus,
       depthFalloff,
       depthEdge,
-      packCensor(p.censor ?? [], lens.width, lens.height, censorFor, censorSource, whiteBalance, exposure, contrast),
+      packCensor(
+        p.censor ?? [], lens.width, lens.height, censorFor, censorSource, whiteBalance, exposure, contrast,
+        { leaks: p.filmLeaks ?? [], flares: p.flares ?? [] }, censorView,
+      ),
       Math.min(1, Math.max(0, (p.aiDenoise ?? 0) / 100)),
+      packFlares([...censorFlares(p.censor ?? [], lens.width, lens.height), ...(p.flares ?? [])], lens.width, lens.height),
     );
   }
 

@@ -1,6 +1,7 @@
 import type { DevelopParams } from './DevelopParams';
 import { parseFilmLeaks, type FilmLeak } from './FilmLeaks';
 import { censorForEdits, parseCensor } from './Censor';
+import { parseFlares, type LensFlare } from './LensFlares';
 import { parseHealSpots, type HealSpot } from './HealSpots';
 import { parseEffects, type LightEffect } from './LightEffects';
 import { parseLeaks, type LightLeak } from './LightLeaks';
@@ -33,6 +34,7 @@ const valuesOf = (params: DevelopParams): Record<string, unknown> => {
     fx: params.fx.map(({ id: _id, ...l }: LightEffect) => l),
     healSpots: params.healSpots.map(({ id: _id, ...l }: HealSpot) => l),
     censor: censorForEdits(params.censor ?? []),
+    flares: (params.flares ?? []).map(({ id: _id, ...f }: LensFlare) => f),
   };
 };
 
@@ -57,7 +59,7 @@ export function decodeEdits(text: string, defaults: DevelopParams): DevelopParam
   }
   if (!parsed || typeof parsed !== 'object' || (parsed as { format?: unknown }).format !== EDITS_FORMAT) return null;
   const raw = (parsed as { values?: unknown }).values;
-  const { masks, leaks, filmLeaks, fx, healSpots, censor, flipHorizontal, flipVertical, disabledSections, ...values } = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const { masks, leaks, filmLeaks, fx, healSpots, censor, flares, flipHorizontal, flipVertical, disabledSections, ...values } = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
   const p = applyPreset({ id: '', name: '', groups: [], values: values as never }, defaults);
   return {
     ...p,
@@ -70,6 +72,7 @@ export function decodeEdits(text: string, defaults: DevelopParams): DevelopParam
     fx: fx === undefined ? defaults.fx : parseEffects(fx),
     healSpots: healSpots === undefined ? defaults.healSpots : parseHealSpots(healSpots),
     censor: censor === undefined ? defaults.censor : parseCensor(censor),
+    flares: flares === undefined ? defaults.flares : parseFlares(flares),
     disabledSections: Array.isArray(disabledSections) ? EDIT_SECTIONS.filter((s) => disabledSections.includes(s)) : defaults.disabledSections,
   };
 }

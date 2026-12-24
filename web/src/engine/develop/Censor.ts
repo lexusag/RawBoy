@@ -1,14 +1,20 @@
+import { filmLeakIsIdentity, parseFilmLeak, randomFilmLeak, type FilmLeak, type FilmLeakType } from './FilmLeaks';
+import { flareIsIdentity, parseFlare, randomFlare, type FlareType, type LensFlare } from './LensFlares';
 import { newId } from './Masks';
 
 /**
- * Censor (Pro's Artistic Paintbrush): areas of the photo painted over with an artistic effect that hides what is under
- * them (nudity for social media), applied to the *source* image before anything else develops it (CensorPass), so no
- * later stage (sharpening, clarity, bloom...) can bring the original back. See docs/rawboy.md, Censor.
+ * Censor (Pro's Artistic Paintbrush): areas of the photo covered with an effect that hides what is under them (nudity
+ * for social media), applied to the *source* image before anything else develops it (CensorPass), so no later stage
+ * (sharpening, clarity, bloom...) can bring the original back. See docs/rawboy.md, Censor.
  *
- * A layer is one effect over its own coverage: brush strokes (painted or erased, in order) and optionally one ellipse
- * (cx, cy, rx, ry as fractions of the image / of its long side, angle in degrees, like a radial mask). Positions are
- * fractions of the decoded image (display orientation, before crop and lens), so a layer stays on the content through
- * crop, rotation, flips and lens corrections.
+ * A layer is one look over its own cover: ellipses and rounded rectangles, and brush strokes (painted or erased, in
+ * order). Positions are fractions of the decoded image (display orientation, before crop and lens), so a layer stays on
+ * the content through crop, rotation, flips and lens corrections.
+ *
+ * What hides is always the same: every look starts from the photo averaged over a good part of the cover's own size
+ * (coverRadius), so no shape smaller than the cover is left in it. The look goes on top: paint, tiles, glass, a lens
+ * blur's discs, or light (a generated film leak or lens flare, fitted over the cover by fitLeak / fitFlare and drawn with
+ * the photo's other leaks and flares, whose places it shares).
  *
  * Strokes are vectors: points (flat x, y image fractions) through which a centripetal Catmull-Rom spline is drawn as
  * capsules (CensorRaster), with an optional radius per point (pen pressure). A stroke's colour (display sRGB "#rrggbb",
@@ -16,13 +22,18 @@ import { newId } from './Masks';
  *
  * The edge always falls off smoothly over the soft part of the brush (Hardness).
  *
- * Layers belong to one photo's content: never carried over, never in presets; edits sidecars keep them.
+ * Layers belong to one photo's content: never carried over, never in presets; edits sidecars keep them. There the first
+ * ellipse is still written as `ellipse`, the rest as `shapes`: RawBoy before shapes covers at least that one, and draws a
+ * look it doesn't know as oil paint.
  */
-export type CensorEffect = 'paint' | 'mosaic' | 'smear' | 'glass' | 'halftone' | 'hatching' | 'brush';
+export type CensorEffect = 'blur' | 'leak' | 'flare' | 'paint' | 'mosaic' | 'smear' | 'glass' | 'halftone' | 'hatching' | 'brush';
 export type MosaicShape = 'square' | 'hex' | 'shards';
 
-export const CENSOR_EFFECTS: readonly CensorEffect[] = ['paint', 'mosaic', 'smear', 'glass', 'halftone', 'hatching', 'brush'];
+export const CENSOR_EFFECTS: readonly CensorEffect[] = ['blur', 'leak', 'flare', 'paint', 'mosaic', 'smear', 'glass', 'halftone', 'hatching', 'brush'];
 export const CENSOR_EFFECT_NAMES: Record<CensorEffect, string> = {
+  blur: 'Lens blur',
+  leak: 'Light leak',
+  flare: 'Lens flare',
   paint: 'Oil paint',
   mosaic: 'Mosaic',
   smear: 'Smear',
@@ -34,10 +45,13 @@ export const CENSOR_EFFECT_NAMES: Record<CensorEffect, string> = {
 export const MOSAIC_SHAPES: readonly MosaicShape[] = ['square', 'hex', 'shards'];
 
 /** Shader ids of the effects (censor.frag's uCensorKind.x) and mosaic shapes (uCensorKind.z). */
-export const CENSOR_EFFECT_ID: Record<CensorEffect, number> = { paint: 0, mosaic: 1, smear: 2, glass: 3, halftone: 4, hatching: 5, brush: 6 };
+export const CENSOR_EFFECT_ID: Record<CensorEffect, number> = { paint: 0, mosaic: 1, smear: 2, glass: 3, halftone: 4, hatching: 5, brush: 6, blur: 7, leak: 8, flare: 9 };
 export const MOSAIC_SHAPE_ID: Record<MosaicShape, number> = { square: 0, hex: 1, shards: 2 };
 /** Each effect's own default Effect size (fraction of the long side): oil strokes and mosaic read best finer. */
 export const CENSOR_DEFAULT_SIZES: Record<CensorEffect, number> = {
+  blur: 0.022,
+  leak: 0.025,
+  flare: 0.025,
   paint: 0.011,
   mosaic: 0.013,
   smear: 0.025,
@@ -66,10 +80,15 @@ export interface CensorStroke {
   colourMix?: number;
 }
 
-export interface CensorEllipse {
+export type CensorShapeKind = 'ellipse' | 'rect';
+
+/** An ellipse or a rounded rectangle: the quickest cover. */
+export interface CensorShape {
+  id: string;
+  kind: CensorShapeKind;
   cx: number;
   cy: number;
-  /** Radii as fractions of the image's long side (circles stay round). */
+  /** Radii (a rectangle's half sides) as fractions of the image's long side (circles stay round). */
   rx: number;
   ry: number;
   /** Degrees, clockwise. */
@@ -94,13 +113,21 @@ export interface CensorLayer {
   contrast: number;
   /** 0..100, Hatching: how much of the area's colour the paper and lines keep (0 = ink on paper). */
   keepColour: number;
-  /** Optional ellipse coverage (the fastest cover), painted strokes add to it or erase from it. */
-  ellipse: CensorEllipse | null;
+  /** Lens blur: the iris's blades (0 = round), 5..9. */
+  blades: number;
+  /** Light leak: the leak laid over the cover (its place comes from the cover, see fitLeak; angle adds to it), or null. */
+  light: FilmLeak | null;
+  /** Lens flare: the flare laid over the cover (placed by fitFlare; angle is its own), or null. */
+  flare: LensFlare | null;
+  /** Ellipses and rectangles; painted strokes add to them or erase from them. */
+  shapes: readonly CensorShape[];
   strokes: readonly CensorStroke[];
 }
 
 /** Layers per photo (one 2x2 atlas, like the mask brush). */
 export const MAX_CENSOR_LAYERS = 4;
+/** Shapes per layer (their packed arrays hold MAX_CENSOR_LAYERS times this). */
+export const MAX_CENSOR_SHAPES = 8;
 /** Strokes per layer and points per stroke (a longer drag stops adding). */
 export const MAX_CENSOR_STROKES = 200;
 export const MAX_CENSOR_POINTS = 4000;
@@ -119,6 +146,7 @@ export const DEFAULT_GLASS_COLOUR = 0;
 export const DEFAULT_HALFTONE_CONTRAST = 50;
 export const DEFAULT_HATCHING_CONTRAST = 70;
 export const DEFAULT_KEEP_COLOUR = 60;
+export const CENSOR_BLADES: readonly number[] = [0, 5, 6, 7, 8, 9];
 /** Pen pressure scales the radius between this and 1 (size only: opacity stays full, so a cover stays solid). */
 export const PRESSURE_MIN_RADIUS = 0.3;
 
@@ -127,7 +155,24 @@ const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFi
 
 export const newCensorSeed = (): number => Math.floor(Math.random() * 100000) / 100;
 
-export function newCensorLayer(effect: CensorEffect = 'paint', name = CENSOR_EFFECT_NAMES[effect]): CensorLayer {
+/** Film leaks and flares that make a cover: broad and bright in their middle. */
+export const CENSOR_LEAKS: readonly FilmLeakType[] = ['blob', 'streak', 'flare', 'fog', 'edge'];
+export const CENSOR_FLARES: readonly FlareType[] = ['ball', 'veil', 'aperture', 'rays', 'star', 'orbs'];
+
+/** A random leak for a cover: [type], or any that covers well; strong, and with no grade of the whole photo. */
+export function censorLeak(type?: FilmLeakType, seed = Math.random()): FilmLeak {
+  const t = type ?? CENSOR_LEAKS[Math.floor(((seed * 7919) % 1) * CENSOR_LEAKS.length)];
+  const l = randomFilmLeak(t, 1.5, seed, false);
+  return { ...l, cx: 0.5, cy: 0.5, w: 0.3, h: 0.3, turn: 0, amount: 50, intensity: Math.max(80, l.intensity), angle: Math.round(((seed * 104729) % 1) * 360 - 180) };
+}
+
+/** A random flare for a cover: [type], or any that covers well. */
+export function censorFlare(type?: FlareType, seed = Math.random()): LensFlare {
+  const t = type ?? CENSOR_FLARES[Math.floor(((seed * 7919) % 1) * CENSOR_FLARES.length)];
+  return { ...randomFlare(t, 1.5, seed), x: 0.5, y: 0.5, size: 1, angle: Math.round(((seed * 104729) % 1) * 360 - 180) };
+}
+
+export function newCensorLayer(effect: CensorEffect = 'blur', name = CENSOR_EFFECT_NAMES[effect]): CensorLayer {
   return {
     id: newId(),
     name,
@@ -140,16 +185,19 @@ export function newCensorLayer(effect: CensorEffect = 'paint', name = CENSOR_EFF
     glassColour: DEFAULT_GLASS_COLOUR,
     contrast: effect === 'hatching' ? DEFAULT_HATCHING_CONTRAST : DEFAULT_HALFTONE_CONTRAST,
     keepColour: DEFAULT_KEEP_COLOUR,
-    ellipse: null,
+    blades: 0,
+    light: effect === 'leak' ? censorLeak() : null,
+    flare: effect === 'flare' ? censorFlare() : null,
+    shapes: [],
     strokes: [],
   };
 }
 
-/** A new ellipse centred on image fractions (x, y). */
-export const newCensorEllipse = (x = 0.5, y = 0.5, r = 0.05): CensorEllipse => ({ cx: x, cy: y, rx: r, ry: r * 0.8, angle: 0 });
+/** A new shape centred on image fractions (x, y). */
+export const newCensorShape = (kind: CensorShapeKind = 'ellipse', x = 0.5, y = 0.5, r = 0.05): CensorShape => ({ id: newId(), kind, cx: x, cy: y, rx: r, ry: r * 0.8, angle: 0 });
 
 /** Whether the layer covers anything at all. */
-export const censorHasCoverage = (l: CensorLayer): boolean => l.ellipse != null || l.strokes.some((s) => !s.erase);
+export const censorHasCoverage = (l: CensorLayer): boolean => l.shapes.length > 0 || l.strokes.some((s) => !s.erase);
 
 /** Layers the GPU pass draws: enabled, covering something, with some strength. */
 export const activeCensorLayers = (layers: readonly CensorLayer[]): CensorLayer[] =>
@@ -164,8 +212,132 @@ export function withCensorEffect(layer: CensorLayer, effect: CensorEffect): Cens
     name: layer.name === CENSOR_EFFECT_NAMES[layer.effect] ? CENSOR_EFFECT_NAMES[effect] : layer.name,
     size: CENSOR_DEFAULT_SIZES[effect],
     contrast: effect === 'hatching' ? DEFAULT_HATCHING_CONTRAST : effect === 'halftone' ? DEFAULT_HALFTONE_CONTRAST : layer.contrast,
+    light: effect === 'leak' ? (layer.light ?? censorLeak()) : layer.light,
+    flare: effect === 'flare' ? (layer.flare ?? censorFlare()) : layer.flare,
   };
 }
+
+/** What a layer covers, image pixels: centre, half sizes and the angle (radians) of a box round it. */
+export interface CoverBox {
+  cx: number;
+  cy: number;
+  hx: number;
+  hy: number;
+  angle: number;
+}
+
+/** The box round everything [l] covers on an image of [width] x [height] pixels (a lone shape's own, turned box), or null. */
+export function coverBox(l: CensorLayer, width: number, height: number): CoverBox | null {
+  const long = Math.max(width, height);
+  const painted = l.strokes.filter((s) => !s.erase);
+  if (l.shapes.length === 1 && !painted.length) {
+    const s = l.shapes[0];
+    return { cx: s.cx * width, cy: s.cy * height, hx: s.rx * long, hy: s.ry * long, angle: (s.angle * Math.PI) / 180 };
+  }
+  let [x0, y0, x1, y1] = [Infinity, Infinity, -Infinity, -Infinity];
+  const add = (x: number, y: number, ex: number, ey: number) => {
+    x0 = Math.min(x0, x - ex);
+    y0 = Math.min(y0, y - ey);
+    x1 = Math.max(x1, x + ex);
+    y1 = Math.max(y1, y + ey);
+  };
+  for (const s of l.shapes) {
+    const a = (s.angle * Math.PI) / 180;
+    const [c, n] = [Math.abs(Math.cos(a)), Math.abs(Math.sin(a))];
+    const round = s.kind === 'ellipse';
+    const ex = round ? Math.hypot(s.rx * c, s.ry * n) : s.rx * c + s.ry * n;
+    const ey = round ? Math.hypot(s.rx * n, s.ry * c) : s.rx * n + s.ry * c;
+    add(s.cx * width, s.cy * height, ex * long, ey * long);
+  }
+  for (const s of painted) {
+    const r = s.radius * long;
+    for (let i = 0; i + 1 < s.points.length; i += 2) add(s.points[i] * width, s.points[i + 1] * height, r, r);
+  }
+  if (!(x1 > x0) || !(y1 > y0)) return null;
+  return { cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, hx: (x1 - x0) / 2, hy: (y1 - y0) / 2, angle: 0 };
+}
+
+/**
+ * The short radius of what [l] covers (fraction of the long side): its largest shape's short side or brush radius. The
+ * looks average the photo over this much, so nothing smaller than the cover shows through it.
+ */
+export function coverRadius(l: CensorLayer): number {
+  let r = 0;
+  for (const s of l.shapes) r = Math.max(r, Math.min(s.rx, s.ry));
+  for (const s of l.strokes) if (!s.erase) r = Math.max(r, s.radius);
+  return r;
+}
+
+/** Half the box's extent along direction [a] (radians). */
+const extent = (b: CoverBox, a: number) => Math.abs(Math.cos(a - b.angle)) * b.hx + Math.abs(Math.sin(a - b.angle)) * b.hy;
+
+/** [l]'s light leak with its box laid over the cover, so that the leak's brightest part lies on it; null without either. */
+export function fitLeak(l: CensorLayer, width: number, height: number): FilmLeak | null {
+  const b = l.effect === 'leak' && l.light ? coverBox(l, width, height) : null;
+  if (!b || !l.light) return null;
+  const long = Math.max(width, height);
+  const a = (l.light.angle * Math.PI) / 180;
+  const [ax, ay] = [extent(b, a), extent(b, a + Math.PI / 2)];
+  const r = Math.max(ax, ay);
+  // Half sizes, and where the cover's middle lies in the box (-1..1 along it).
+  let hw = 2 * ax;
+  let hh = 2.2 * ay;
+  let at = 0;
+  switch (l.light.type) {
+    case 'streak':
+      hw = Math.max(3 * ax, 0.35 * long);
+      hh = 4.2 * ay;
+      break;
+    case 'flare':
+      hw = 3.2 * r;
+      hh = 3.2 * r;
+      at = -0.75;
+      break;
+    case 'fog':
+      hw = 2 * ax;
+      hh = 2 * ay;
+      break;
+    case 'edge':
+      hw = 2.6 * ax;
+      hh = 2.2 * ay;
+      at = -0.45;
+      break;
+  }
+  const cx = b.cx - Math.cos(a) * at * hw;
+  const cy = b.cy - Math.sin(a) * at * hw;
+  // The box's w and h are fractions of the image's own width and height.
+  return { ...l.light, enabled: true, turn: 0, cx: cx / width, cy: cy / height, w: (2 * hw) / width, h: (2 * hh) / height };
+}
+
+/** [l]'s flare with its light, or for an aperture ghost the ghost, laid over the cover; null without either. */
+export function fitFlare(l: CensorLayer, width: number, height: number): LensFlare | null {
+  const b = l.effect === 'flare' && l.flare ? coverBox(l, width, height) : null;
+  if (!b || !l.flare) return null;
+  const f = l.flare;
+  const r = Math.max(b.hx, b.hy);
+  // How far out (in flare sizes) each type is still bright.
+  const reach: Partial<Record<FlareType, number>> = { ball: 0.13, veil: 0.2, aperture: 0.2, rays: 0.16, star: 0.12, orbs: 0.3 };
+  const size = Math.min(3 * Math.max(width, height), r / (reach[f.type] ?? 0.2));
+  const off = f.type === 'aperture' ? 0.54 * size : 0;
+  const a = (f.angle * Math.PI) / 180;
+  return { ...f, enabled: true, x: (b.cx - Math.cos(a) * off) / width, y: (b.cy - Math.sin(a) * off) / height, size: size / Math.max(width, height) };
+}
+
+/** Light leaks and flares the censor layers that show draw: they take places from the Light tool's (MAX_LEAKS, MAX_FLARES). */
+export const censorLeakCount = (layers: readonly CensorLayer[]): number => layers.filter((l) => l.effect === 'leak').length;
+export const censorFlareCount = (layers: readonly CensorLayer[]): number => layers.filter((l) => l.effect === 'flare').length;
+
+/** The fitted leaks of the layers that show (fitLeak), brightness following each layer's Strength. */
+export const censorLeaks = (layers: readonly CensorLayer[], width: number, height: number): FilmLeak[] =>
+  activeCensorLayers(layers)
+    .map((l) => ({ l, f: fitLeak(l, width, height) }))
+    .flatMap(({ l, f }) => (f && !filmLeakIsIdentity(f) ? [{ ...f, intensity: (f.intensity * l.strength) / 100 }] : []));
+
+/** The fitted flares of the layers that show (fitFlare), brightness following each layer's Strength. */
+export const censorFlares = (layers: readonly CensorLayer[], width: number, height: number): LensFlare[] =>
+  activeCensorLayers(layers)
+    .map((l) => ({ l, f: fitFlare(l, width, height) }))
+    .flatMap(({ l, f }) => (f && !flareIsIdentity(f) ? [{ ...f, intensity: (f.intensity * l.strength) / 100 }] : []));
 
 /** "#rrggbb" -> display sRGB 0..1, or null. */
 export function parseColour(hex: string | undefined): [number, number, number] | null {
@@ -179,6 +351,21 @@ export function colourHex(rgb: readonly number[]): string {
   return `#${c(rgb[0])}${c(rgb[1])}${c(rgb[2])}`;
 }
 
+function parseShape(raw: unknown, kind?: CensorShapeKind): CensorShape | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const e = raw as Record<string, unknown>;
+  if (!finite(e.cx) || !finite(e.cy) || !finite(e.rx) || !finite(e.ry)) return null;
+  return {
+    id: newId(),
+    kind: kind ?? (e.kind === 'rect' ? 'rect' : 'ellipse'),
+    cx: clamp(e.cx, -0.5, 1.5),
+    cy: clamp(e.cy, -0.5, 1.5),
+    rx: clamp(e.rx, 0.001, 1),
+    ry: clamp(e.ry, 0.001, 1),
+    angle: finite(e.angle) ? e.angle : 0,
+  };
+}
+
 /** [raw] (edits JSON, anything) as layers: unknown fields dropped, values clamped, ids made when missing. */
 export function parseCensor(raw: unknown): CensorLayer[] {
   if (!Array.isArray(raw)) return [];
@@ -189,11 +376,9 @@ export function parseCensor(raw: unknown): CensorLayer[] {
     const effect = CENSOR_EFFECTS.includes(l.effect as CensorEffect)
       ? (l.effect as CensorEffect)
       : (RETIRED_EFFECTS[String(l.effect)] ?? 'paint');
-    const e = l.ellipse as Record<string, unknown> | null | undefined;
-    const ellipse =
-      e && typeof e === 'object' && finite(e.cx) && finite(e.cy) && finite(e.rx) && finite(e.ry)
-        ? { cx: clamp(e.cx, -0.5, 1.5), cy: clamp(e.cy, -0.5, 1.5), rx: clamp(e.rx, 0.001, 1), ry: clamp(e.ry, 0.001, 1), angle: finite(e.angle) ? e.angle : 0 }
-        : null;
+    const shapes = [parseShape(l.ellipse, 'ellipse'), ...(Array.isArray(l.shapes) ? l.shapes.map((x) => parseShape(x)) : [])]
+      .filter((x): x is CensorShape => x != null)
+      .slice(0, MAX_CENSOR_SHAPES);
     const strokes: CensorStroke[] = [];
     if (Array.isArray(l.strokes)) {
       for (const sv of l.strokes) {
@@ -230,7 +415,10 @@ export function parseCensor(raw: unknown): CensorLayer[] {
       glassColour: finite(l.glassColour) ? clamp(l.glassColour, 0, 100) : DEFAULT_GLASS_COLOUR,
       contrast: finite(l.contrast) ? clamp(l.contrast, 0, 100) : effect === 'hatching' ? DEFAULT_HATCHING_CONTRAST : DEFAULT_HALFTONE_CONTRAST,
       keepColour: finite(l.keepColour) ? clamp(l.keepColour, 0, 100) : DEFAULT_KEEP_COLOUR,
-      ellipse,
+      blades: CENSOR_BLADES.includes(l.blades as number) ? (l.blades as number) : 0,
+      light: parseFilmLeak(l.light) ?? (effect === 'leak' ? censorLeak(undefined, 0.5) : null),
+      flare: parseFlare(l.flare) ?? (effect === 'flare' ? censorFlare(undefined, 0.5) : null),
+      shapes,
       strokes,
     });
     if (out.length >= MAX_CENSOR_LAYERS) break;
@@ -242,8 +430,21 @@ export function parseCensor(raw: unknown): CensorLayer[] {
 export function censorForEdits(layers: readonly CensorLayer[]): unknown[] {
   const r5 = (v: number) => Math.round(v * 1e5) / 1e5;
   const r3 = (v: number) => Math.round(v * 1e3) / 1e3;
-  return layers.map(({ id: _id, ...l }) => ({
-    ...l,
-    strokes: l.strokes.map(({ id: _sid, ...s }) => ({ ...s, points: s.points.map(r5), ...(s.widths ? { widths: s.widths.map(r3) } : {}) })),
-  }));
+  const shapeJson = ({ id: _id, kind, ...s }: CensorShape) => ({ kind, ...s });
+  return layers.map(({ id: _id, shapes, light, flare, blades, ...l }) => {
+    const first = shapes.find((s) => s.kind === 'ellipse');
+    const rest = shapes.filter((s) => s !== first);
+    // Only what a look uses: a lens blur's blades, the light of the light looks.
+    const { id: _lid, ...leak } = l.effect === 'leak' && light ? light : { id: null };
+    const { id: _fid, ...lens } = l.effect === 'flare' && flare ? flare : { id: null };
+    return {
+      ...l,
+      ellipse: first ? { cx: first.cx, cy: first.cy, rx: first.rx, ry: first.ry, angle: first.angle } : null,
+      ...(rest.length ? { shapes: rest.map(shapeJson) } : {}),
+      ...(blades ? { blades } : {}),
+      ...(l.effect === 'leak' ? { light: leak } : {}),
+      ...(l.effect === 'flare' ? { flare: lens } : {}),
+      strokes: l.strokes.map(({ id: _sid, ...s }) => ({ ...s, points: s.points.map(r5), ...(s.widths ? { widths: s.widths.map(r3) } : {}) })),
+    };
+  });
 }

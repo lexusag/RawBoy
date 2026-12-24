@@ -8,14 +8,21 @@
 // session preview, the layers' painted coverage) and noise keyed to full-resolution pixel positions; nothing reads the
 // input's neighbours, so no spatialMargin.
 //
-// Our own method (no third-party code): every effect starts from the photo averaged over cells at least the effect's
-// Size, so no detail of what is covered survives, then draws its look on top (oil strokes, tiles, smear, glass, print
-// dots, hatching, a dry ink brush). The edge falls off smoothly with the brush's own coverage.
+// Our own method (no third-party code): every effect starts from the photo averaged over at least a good part of the
+// cover's own radius (gFloor, the larger of that and the effect's Size), so no shape of what is covered survives, then
+// draws its look on top (oil strokes, tiles, smear, glass, print dots, hatching, a dry ink brush, a lens blur's discs). The
+// light looks (a film leak or a lens flare over the cover) are drawn after the develop with the photo's other leaks and
+// flares; here they only get their smooth ground. The edge falls off smoothly with the brush's own coverage.
+//
+// Light that hides what is under it (a leak's or flare's Hide what's under) gets the same ground wherever it is bright:
+// its own light is worked out here from the same code (light_leak.glsl, film_leak.glsl and lens_flare.glsl go in at the
+// line marked lights, see CensorPass.ts).
 precision highp float;
 precision highp int;
 precision highp sampler2D;
 
 const int MAX_CENSOR = 4;
+const int MAX_SHAPES = 32;
 
 uniform sampler2D uInput;        // the texture being censored (linear Rec.2020)
 uniform sampler2D uCensorSource; // mipmapped whole-image copy (the session preview), linear Rec.2020
@@ -27,11 +34,13 @@ uniform vec2 uImageSize;         // full-resolution image size (px)
 uniform vec2 uSourceSize;        // uCensorSource level 0 size (texels)
 uniform int uCensorCount;
 uniform vec4 uCensorSlot[MAX_CENSOR];    // atlas origin.xy, size.zw (uv); size 0 = no strokes
-uniform vec4 uCensorKind[MAX_CENSOR];    // effect (0 oil paint, 1 mosaic, 2 smear, 3 glass, 4 halftone, 5 hatching, 6 ink brush), 0, mosaic shape, seed
-uniform vec4 uCensorParam[MAX_CENSOR];   // effect size (full-res px), strength 0..1, has ellipse, 0
-uniform vec4 uCensorEllipse[MAX_CENSOR]; // centre (full-res px), 1 / radii (px)
-uniform vec4 uCensorTurn[MAX_CENSOR];    // ellipse cos, sin of its angle; soft edge (fraction of the radius); 0
-uniform vec4 uCensorExtra[MAX_CENSOR];   // mosaic glass colour, halftone/hatching contrast, hatching keep colour (0..1); 0
+uniform vec4 uCensorKind[MAX_CENSOR];    // effect (0 oil paint, 1 mosaic, 2 smear, 3 glass, 4 halftone, 5 hatching, 6 ink brush, 7 lens blur, 8 light leak, 9 lens flare), the cover's radius (full-res px), mosaic shape, seed
+uniform vec4 uCensorParam[MAX_CENSOR];   // effect size (full-res px; lens blur: the disc's radius), strength 0..1, first shape, shapes
+uniform vec4 uCensorShape[MAX_SHAPES];   // centre (full-res px), half sizes (px)
+uniform vec4 uCensorTurn[MAX_SHAPES];    // cos, sin of its angle; soft edge (fraction of the short half); 0 ellipse, 1 rounded rectangle
+uniform vec4 uCensorExtra[MAX_CENSOR];   // mosaic glass colour, halftone/hatching contrast, hatching keep colour (0..1); lens blur's blades (0 = round)
+uniform float uCensorView;               // 1 = show the cover (solid red, its soft edge yellow)
+uniform float uHidePx;                   // how far the photo is averaged under light that hides it (full-res px)
 // The develop's main steps, to turn a picked display colour into the scene light that develops to about it.
 uniform mat3 uInvWhiteBalance;
 uniform float uExposure;
@@ -41,6 +50,8 @@ out vec4 o;
 
 const vec3 LUMA = vec3(0.2627, 0.6780, 0.0593);
 const float PI = 3.14159265;
+
+//@lights
 
 // ---- hashing and noise (integer hash, no sine: stable across GPUs) ----
 uint hashU(uvec3 v) {
@@ -99,17 +110,35 @@ float angleAt(int i, vec2 p, float size, float seed) {
     if (dot(d, d) < 0.02) return fallback;
     return 0.5 * atan(d.y, d.x);
 }
+// The photo averaged over about [px], without the squares a single coarse mip level shows: 3x3 taps, half as coarse.
+vec3 smoothAt(vec2 p, float px) {
+    vec3 sum = vec3(0.0);
+    for (int k = 0; k < 9; k++) {
+        vec2 o2 = vec2(float(k % 3) - 1.0, float(k / 3) - 1.0);
+        float w = (o2.x == 0.0 ? 2.0 : 1.0) * (o2.y == 0.0 ? 2.0 : 1.0);
+        sum += coarse(p + o2 * px * 0.5, px * 0.5) * w;
+    }
+    return sum / 16.0;
+}
+float shapeCover(int k, vec2 p) {
+    vec4 e = uCensorShape[k];
+    vec4 t = uCensorTurn[k];
+    vec2 d = p - e.xy;
+    vec2 q = vec2(t.x * d.x + t.y * d.y, -t.y * d.x + t.x * d.y);
+    if (t.w < 0.5) return 1.0 - smoothstep(1.0 - t.z, 1.0, length(q / e.zw));
+    float m = min(e.z, e.w);
+    vec2 b = abs(q) - e.zw + 0.35 * m;
+    float dist = length(max(b, 0.0)) + min(max(b.x, b.y), 0.0) - 0.35 * m;
+    return 1.0 - smoothstep(-t.z * m, 0.0, dist);
+}
 float coverage(int i, vec2 p) {
     vec4 m = maskAt(i, p / uImageSize);
     float cov = m.r;
-    if (uCensorParam[i].z > 0.5) {
-        vec4 e = uCensorEllipse[i];
-        vec4 t = uCensorTurn[i];
-        vec2 d = p - e.xy;
-        vec2 q = vec2(t.x * d.x + t.y * d.y, -t.y * d.x + t.x * d.y) * e.zw;
-        float r = length(q);
-        float ell = 1.0 - smoothstep(1.0 - t.z, 1.0, r);
-        cov = max(cov, ell * (1.0 - m.g));
+    int first = int(uCensorParam[i].z + 0.5);
+    int count = int(uCensorParam[i].w + 0.5);
+    for (int k = 0; k < MAX_SHAPES; k++) {
+        if (k >= count) break;
+        cov = max(cov, shapeCover(first + k, p) * (1.0 - m.g));
     }
     return cov;
 }
@@ -161,9 +190,12 @@ vec3 displayToScene(vec3 srgb) {
 vec3 jitter(vec3 c, vec4 h) {
     return c * (0.9 + 0.2 * h.x) * (vec3(0.96) + 0.08 * h.yzw);
 }
-// A cell's colour: the photo over the cell, pulled a third of the way to its wider surroundings.
+// The layer's floor: nothing finer than this (full-res px) of the photo is left under its cover.
+float gFloor = 0.0;
+// A cell's colour: the photo over the cell (at least the floor), pulled a third of the way to its wider surroundings.
 vec3 cellColour(vec2 centre, float size) {
-    return mix(coarse(centre, size), coarse(centre, size * 4.0), 0.35);
+    float px = max(size, gFloor);
+    return mix(coarse(centre, px), coarse(centre, min(px * 4.0, max(size * 4.0, px * 2.0))), 0.35);
 }
 
 // ---- effects: the colour, and the detail factor the brush colour keeps ----
@@ -197,7 +229,7 @@ vec4 paint(vec2 p, float size, float seed) {
                 if (h.w <= best) continue;
                 vec2 c = (id + h.xy) * cs;
                 if (distance(p, c) > hl + hw) continue;
-                float a = flowAngle(c, cs * 2.0) + (h.z - 0.5) * 0.5;
+                float a = flowAngle(c, max(cs * 2.0, gFloor)) + (h.z - 0.5) * 0.5;
                 vec2 d = p - c;
                 vec2 q = vec2(cos(a) * d.x + sin(a) * d.y, -sin(a) * d.x + cos(a) * d.y);
                 float t = q.x / hl;
@@ -286,7 +318,7 @@ vec4 smear(int i, vec2 p, float size, float seed) {
     for (int k = 0; k < 10; k++) {
         float t = (float(k) / 9.0 - 0.35) * len;
         float w = 1.0 - abs(float(k) / 9.0 - 0.35);
-        acc += coarse(p + dir * t + across * wob, size * 0.7) * w;
+        acc += coarse(p + dir * t + across * wob, max(size * 0.7, gFloor * 0.8)) * w;
         wsum += w;
     }
     vec3 col = mix(acc / wsum, cellColour(p, size * 1.5), 0.3);
@@ -299,7 +331,7 @@ vec4 smear(int i, vec2 p, float size, float seed) {
 vec4 glass(vec2 p, float size, float seed) {
     vec2 n = vec2(fbm(p / (size * 0.7), seed), fbm(p / (size * 0.7), seed + 17.0)) - 0.5;
     vec2 off = n * size * 1.5;
-    vec3 col = mix(coarse(p + off, size * 0.9), cellColour(p, size * 2.0), 0.2);
+    vec3 col = mix(smoothAt(p + off, max(size * 0.9, gFloor)), cellColour(p, size * 2.0), 0.2);
     float y = dot(col, LUMA);
     col = mix(col, vec3(y), 0.06) * 1.015 + 0.002;
     // Glints where the frosting bends the light most.
@@ -371,21 +403,49 @@ vec4 inkBrush(int i, vec2 p, float size, float seed, float cov, out float alpha)
     return vec4(displayToScene(vec3(0.05)) * detail, detail);
 }
 
+// Lens blur: the photo out of focus. An even disc (or the iris's polygon) of radius r, in which bright lights weigh more
+// and so show as discs of their own, over a share of the floor.
+vec3 lensBlur(vec2 p, float r, float blades) {
+    vec3 sum = vec3(0.0);
+    float wsum = 0.0;
+    for (int k = 0; k < 80; k++) {
+        float ang = float(k) * 2.39996323;
+        float rad = sqrt((float(k) + 0.5) / 80.0) * r;
+        if (blades > 2.5) {
+            float s = 2.0 * PI / blades;
+            rad *= cos(0.5 * s) / cos(mod(ang + 0.3, s) - 0.5 * s);
+        }
+        vec3 c = coarse(p + rad * vec2(cos(ang), sin(ang)), r * 0.2);
+        float w = 1.0 + 9.0 * smoothstep(0.5, 2.5, max(c.r, max(c.g, c.b)) * uExposure);
+        sum += c * w;
+        wsum += w;
+    }
+    return mix(sum / wsum, smoothAt(p, max(gFloor * 2.0, r)), 0.25);
+}
+
 void main() {
     ivec2 texel = ivec2(gl_FragCoord.xy);
     vec4 orig = texelFetch(uInput, texel, 0);
     vec2 p = uInputRect.xy + gl_FragCoord.xy * uInputRect.zw; // full-resolution position
     vec3 c = orig.rgb;
+    if (uFlCount > 0 || uLfCount > 0) {
+        vec3 light = lfExpose(flExposeLight(vec3(0.0), p), p);
+        float m = smoothstep(0.35, 0.65, max(light.r, max(light.g, light.b)));
+        if (m > 0.0) c = mix(c, smoothAt(p, uHidePx), m);
+    }
+    float shown = 0.0;
     for (int i = 0; i < MAX_CENSOR; i++) {
         if (i >= uCensorCount) break;
         float cov = coverage(i, p);
         if (cov <= 0.002) continue;
+        shown = max(shown, cov);
         vec4 kind = uCensorKind[i];
         vec4 par = uCensorParam[i];
         float size = par.x;
         float seed = kind.w;
         vec4 extra = uCensorExtra[i];
         float alpha = cov;
+        gFloor = 0.7 * kind.y;
         vec4 e;
         if (kind.x < 0.5) e = paint(p, size, seed);
         else if (kind.x < 1.5) e = mosaic(p, size, seed, kind.z, uInputRect.z, extra.x);
@@ -393,7 +453,9 @@ void main() {
         else if (kind.x < 3.5) e = glass(p, size, seed);
         else if (kind.x < 4.5) e = halftone(p, size, extra.y);
         else if (kind.x < 5.5) e = hatching(p, size, seed, extra.y, extra.z);
-        else e = inkBrush(i, p, size, seed, cov, alpha);
+        else if (kind.x < 6.5) e = inkBrush(i, p, size, seed, cov, alpha);
+        else if (kind.x < 7.5) e = vec4(lensBlur(p, size, extra.w), 1.0);
+        else e = vec4(smoothAt(p, 2.0 * gFloor), 1.0);
         alpha *= par.y;
         if (alpha <= 0.0) continue;
         vec3 eff = e.rgb;
@@ -403,6 +465,10 @@ void main() {
             eff = mix(eff, displayToScene(brush.rgb) * e.a, brush.a);
         }
         c = mix(c, eff, alpha);
+    }
+    if (uCensorView > 0.5 && shown > 0.0) {
+        vec3 mark = displayToScene(mix(vec3(1.0, 0.8, 0.1), vec3(0.95, 0.1, 0.08), step(0.98, shown)));
+        c = mix(c, mark, 0.6 * smoothstep(0.0, 0.05, shown));
     }
     o = vec4(c, 1.0);
 }

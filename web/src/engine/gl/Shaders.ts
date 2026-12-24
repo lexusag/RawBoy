@@ -5,6 +5,7 @@ import DEVELOP_VERT from '../../../../shaders/develop.vert?raw';
 import FILM_FORM from '../../../../shaders/film_form.glsl?raw';
 import LENS_BLUR from '../../../../shaders/lens_blur.glsl?raw';
 import FILM_LEAK from '../../../../shaders/film_leak.glsl?raw';
+import LENS_FLARE from '../../../../shaders/lens_flare.glsl?raw';
 import LIGHT_FX from '../../../../shaders/light_fx.glsl?raw';
 import LIGHT_LEAK from '../../../../shaders/light_leak.glsl?raw';
 import MAIN_BODY from '../../../../shaders/main_body.glsl?raw';
@@ -22,12 +23,14 @@ export const Shaders = {
     s += LENS_BLUR;
     s += LIGHT_LEAK;
     s += FILM_LEAK;
+    s += LENS_FLARE;
     s += LIGHT_FX;
     s += MAIN_BODY;
     s += '    if (uLutAmount > 0.0) c = clamp(applyLut(c), 0.0, 1.0);\n';
     s += '    if (uCurveOn > 0.0) c = applyCurves(c);\n';
     s += '    if (uLeakCount > 0) c = applyLeaks(c, srcG, outPx);\n';
     s += '    if (uFlCount > 0) c = applyFilmLeaks(c, srcG, outPx);\n';
+    s += '    if (uLfCount > 0) c = applyFlares(c, srcG, outPx);\n';
     s += '    if (uFxCount > 0) c = applyLightFx(c, srcG, outPx);\n';
     s += '    if (uMonoFx > 0.0) c = monoFx(c);\n';
     // 16-bit unsigned integer target for export: exact, core in WebGL2.
