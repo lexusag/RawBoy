@@ -115,7 +115,7 @@ describe('shader params', () => {
   it('maps the tone mapper to its shader id', () => {
     const cases = [
       ['agx', 0], ['filmic', 1], ['sigmoid', 2], ['aces', 3],
-      ['neutral', 4], ['gt', 5], ['opendrt', 6], ['reinhard', 7], ['hable', 8], ['lottes', 9],
+      ['neutral', 4], ['gt', 5], ['opendrt', 6],
     ] as const;
     for (const [toneMapper, id] of cases) {
       const d = developParams({ toneMapper });
@@ -689,13 +689,16 @@ describe('presets', () => {
     const [p] = decodePresets(encodePresets([capturePreset('F', developParams({ toneMapper: 'filmic' }), ['light'])]));
     expect(p.values.toneMapper).toBe('filmic');
     expect(applyPreset(p, developParams()).toneMapper).toBe('filmic');
-    for (const tm of ['aces', 'neutral', 'gt', 'opendrt', 'reinhard', 'hable', 'lottes'] as const) {
+    for (const tm of ['aces', 'neutral', 'gt', 'opendrt'] as const) {
       const [decoded] = decodePresets(encodePresets([capturePreset(tm, developParams({ toneMapper: tm }), ['light'])]));
       expect(decoded.values.toneMapper).toBe(tm);
       expect(applyPreset(decoded, developParams()).toneMapper).toBe(tm);
     }
-    const bad = { ...p, values: { toneMapper: 'unknown' } };
-    expect(applyPreset(bad, developParams({ toneMapper: 'sigmoid' })).toneMapper).toBe('sigmoid');
+    // Unknown keys, such as the removed Reinhard / Hable / Lottes, leave the tone mapper as it was.
+    for (const tm of ['unknown', 'reinhard', 'hable', 'lottes']) {
+      const bad = { ...p, values: { toneMapper: tm as never } };
+      expect(applyPreset(bad, developParams({ toneMapper: 'sigmoid' })).toneMapper).toBe('sigmoid');
+    }
   });
 
   it('keeps local contrast in the Detail group', () => {

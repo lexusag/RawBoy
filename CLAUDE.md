@@ -372,7 +372,7 @@ Gradle modules: `:engine` (Android library, namespace `app.rawboy.engine`; Kotli
   `LookSuggester.suggestFilm`); removed looks/stocks/LUTs map to kept ones via `RetiredLooks` (all ports: `byId`,
   preset apply, LUT open). Film-look thumbnails are keyed `film:<id>` (stock ids equal LUT look ids). Grain
   ±50 scales `filmGrain` 0..200. `PhotoSession.selectFilm`/`filmData` (filmLoader) like `selectLut`. Web: cubes are
-  URL assets fetched per stock (`film/FilmStocks.ts`). **Pro's Film tone mapper** (all platforms): the 4th chip/segment
+  URL assets fetched per stock (`film/FilmStocks.ts`). **Pro's Film tone mapper** (all platforms; right after AgX on web, Desktop and iOS, 4th on Android): its chip/segment
   is selected iff `params.film != null`; `toneMapper` keeps its value (what Film strength < 100 blends with).
   While `film` is set, `ShaderParams.from` drops the user LUT (all ports; Pro hides its LUTs tab, `params.lut` is kept). `setToneMapper` clears `film`, `useFilm`/`selectFilm` set it (last stock remembered per session, `filmAmount` 100 on
   turning on) and load it through `PhotoSession.selectFilm` (Pro VMs pass a `filmLoader`; also on open, preset apply,
@@ -903,7 +903,7 @@ Gradle modules: `:engine` (Android library, namespace `app.rawboy.engine`; Kotli
   specks in shadows, dark in highlights. Strength per tone is unchanged from the single-octave version. A Poisson count
   per cell (no lattice in the statistics) was tried: ~2.3× slower in SwiftShader for a ±10% gradient modulation the
   old grain had too and nobody saw. Leaks/effects pass their display value as `tone`.
-- Tone mappers (`DevelopParams.toneMapper` → `uToneMapper`: 0 AgX, 1 filmic, 2 sigmoid). Filmic and sigmoid reuse AgX's
+- Tone mappers (`DevelopParams.toneMapper` → `uToneMapper`: 0 AgX, 1 filmic, 2 sigmoid; web and Swift also 3 ACES, 4 Neutral, 5 GT, 6 OpenDRT, not Android). Filmic and sigmoid reuse AgX's
   log range, grey (display 0.4967 at `AGX_PIVOT`) and slope there (2.057), so slider meanings and `BASE_EXPOSURE_EV`
   hold for all three; they skip AgX's inset/outset and output the same 2.2 display encoding. Their constants were
   fitted to `agxSigmoid` (a change to AgX's curve or range needs a refit). Only Pro sets it: Auto/Camera stay AgX

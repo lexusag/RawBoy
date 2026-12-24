@@ -222,19 +222,24 @@ export function ControlsPanel({
         <SectionLabel>Tone mapper</SectionLabel>
         <div className="chips">
           {TONE_MAPPERS.map((m) => (
-            <button key={m.key} type="button" className={!params.film && m.key === params.toneMapper ? 'active' : ''} onClick={() => onToneMapper(m.key)}>
-              {m.label}
-            </button>
+            <Fragment key={m.key}>
+              <button type="button" className={!params.film && m.key === params.toneMapper ? 'active' : ''} onClick={() => onToneMapper(m.key)}>
+                {m.label}
+              </button>
+              {/* Film sits right after AgX. */}
+              {m.key === 'agx' && (
+                <button
+                  ref={filmButtonRef}
+                  type="button"
+                  className={params.film ? 'active' : ''}
+                  onClick={onFilm}
+                  title="Film tone mapper (mouse wheel scrolls stocks)"
+                >
+                  Film
+                </button>
+              )}
+            </Fragment>
           ))}
-          <button
-            ref={filmButtonRef}
-            type="button"
-            className={params.film ? 'active' : ''}
-            onClick={onFilm}
-            title="Film tone mapper (mouse wheel scrolls stocks)"
-          >
-            Film
-          </button>
         </div>
         {params.film && (
           <>

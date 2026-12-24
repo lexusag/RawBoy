@@ -172,18 +172,22 @@ public struct DevelopParams: Equatable, Sendable {
 }
 
 /**
- * Scene -> display tone mapping. All three share AgX's log range, middle grey and slope there, so the
- * sliders mean the same; they differ in toe/shoulder and in colour (see shaders/develop.glsl).
+ * Scene -> display tone mapping. All share AgX's log range and middle grey; AgX, Filmic and Sigmoid also
+ * the slope there. They differ in toe/shoulder and in colour (see shaders/develop.glsl).
  * [shaderId] is the `uToneMapper` value; [key] is stored in presets.
  */
 public enum ToneMapper: CaseIterable, Sendable {
-    case agx, filmic, sigmoid
+    case agx, filmic, sigmoid, aces, neutral, gt, opendrt
 
     public var shaderId: Int {
         switch self {
         case .agx: 0
         case .filmic: 1
         case .sigmoid: 2
+        case .aces: 3
+        case .neutral: 4
+        case .gt: 5
+        case .opendrt: 6
         }
     }
 
@@ -192,6 +196,10 @@ public enum ToneMapper: CaseIterable, Sendable {
         case .agx: "agx"
         case .filmic: "filmic"
         case .sigmoid: "sigmoid"
+        case .aces: "aces"
+        case .neutral: "neutral"
+        case .gt: "gt"
+        case .opendrt: "opendrt"
         }
     }
 
@@ -200,6 +208,10 @@ public enum ToneMapper: CaseIterable, Sendable {
         case .agx: "AgX"
         case .filmic: "Filmic"
         case .sigmoid: "Sigmoid"
+        case .aces: "ACES"
+        case .neutral: "Neutral"
+        case .gt: "GT"
+        case .opendrt: "OpenDRT"
         }
     }
 

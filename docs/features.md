@@ -58,7 +58,7 @@ Kotlin lack only `filmLeaks` web-only prototype fields). So most gaps here are *
 | Feature | Since | Web | Desktop | Windows | iOS | Android | Notes |
 |---|---|---|---|---|---|---|---|
 | Tone mapper AgX / Filmic / Sigmoid | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ 1.32.0 | ✓ | ✓ | |
-| Tone mappers ACES / Neutral / GT / OpenDRT / Reinhard / Hable / Lottes | unreleased | ✓ | — | ✓ 1.32.0 | — | — | Web only; all middle-grey aligned to AgX (`shaders/develop.glsl`) |
+| Tone mappers ACES / Neutral / GT / OpenDRT | unreleased | ✓ | ✓ unreleased | ✓ 1.32.0 | — | — | All middle-grey aligned to AgX (`shaders/develop.glsl`). iOS shows one only when the photo's edits or preset already use it |
 | Film tone mapper (stocks, grain, halation) | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ 1.32.0 | ✓ | ✓ | Mouse wheel steps stocks: web 1.9.0, Desktop 1.18.3 |
 | Exposure, Contrast, Highlights, Shadows, Whites, Blacks | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ 1.32.0 | ✓ | ✓ | |
 | Luma contrast | 1.12.5 | ✓ | ✓ 1.18.3 | ✓ 1.32.0 | ✓ 1.18.3 | ✓ unreleased | Android: Pro (Light tab) and Auto (Adjust tab); same shader and edits/preset field |

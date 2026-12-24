@@ -27,7 +27,7 @@ flowchart TD
         spatial["Fine colour denoise → skin retouch → sharpening →<br/>local contrast → high-pass contrast → bloom"]
         vig["Lens vignetting"]
         light["WB re-balance × RGB primaries →<br/>exposure → shadows/highlights →<br/>purity-limited saturation"]
-        agx["Tone mapper: log2 → grain → contrast →<br/>AgX (inset/outset) · Filmic · Sigmoid · web only: ACES, Neutral, GT, OpenDRT, Reinhard, Hable, Lottes"]
+        agx["Tone mapper: log2 → grain → contrast →<br/>AgX (inset/outset) · Filmic · Sigmoid · web and Desktop: ACES, Neutral, GT, OpenDRT"]
         levels["Whites / blacks"]
         disp["Soft gamut compression →<br/>Rec.709 / sRGB encode"]
         lut["3D LUT × strength<br/>(film look)"]
