@@ -93,7 +93,8 @@ page; the web Video page stays for grading flat clips quickly on a phone.
 - **Titles** in six styles and any installed font, with a quiet way in. **Pictures above:** a logo, photo or second clip,
   with size, opacity, and a normal or Screen blend. **Light leaks** and **lens flares** swell and fade over their length.
 - **Captions** are written down from the speech on this Mac, in Ukrainian or English (or let it decide), word by word; correct the text in the
-  list, colour the word being said, burn them in or save SRT / VTT. The first time, a speech model of about 0.6 GB is
+  list, colour the word being said, burn them in (white with a thin outline, yellow with a black outline as in films, on a
+  dark panel, or large and bold) or save SRT / VTT. The first time, a speech model of about 0.6 GB is
   downloaded (into Application Support); no sound and no text leaves the Mac.
 
 ### Sound
