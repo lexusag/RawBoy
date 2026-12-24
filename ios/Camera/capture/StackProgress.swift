@@ -102,60 +102,126 @@ struct StackProgress: Equatable, Sendable {
 }
 
 /**
- * The rhythm of the stacking icon: a sheet lands, a gap, the next, a gap, the third, a longer pause, and again from
- * an empty box. A function of time alone, so that it never stutters. All its timings are here.
+ * The motion of the stacking icon, a bar of four even beats: the bottom sheet snaps up onto the middle one (tick), the
+ * top sheet snaps down onto both (tick), the pile holds, it springs open. Drawn after the animator's rules: each move
+ * has a wind-up the other way, gathers speed, lands on the beat, squashes and rings out; the sheet that is hit gives
+ * way. A function of time alone, so that it never stutters. All its numbers are here.
  */
 enum LayersBeat {
-    /** One sheet: how far below the middle of the icon it is, in points, and how much of it shows. */
+    /** One sheet: how far below the middle of the icon it is, in points, and how it is stretched. */
     struct Sheet: Equatable, Sendable {
         var offset: Double
-        var opacity: Double
+        var width: Double = 1
+        var height: Double = 1
     }
 
-    /** From one sheet setting off to the next. */
+    /** One beat; contacts fall on the first and the second, the opening on the third. */
     static let beat = 0.4
-    /** A sheet's flight within its beat; the rest of the beat it lies where it landed. */
-    static let flight = 0.2
-    /** The whole pile stays this long after the third beat; its end is the fade to the next round. */
-    static let pause = 0.8
-    static let fade = 0.15
-    static let cycle = 3 * beat + pause
-    /** From wherever the sheets are to the whole symbol, when the stacking ends. */
-    static let settle = 0.2
-    /** How far apart the sheets lie, as in the symbol, and from how high above its place each one falls. */
-    static let spread = 4.55, drop = 6.0
+    static let cycle = 4 * beat
+    /** Back to the symbol when the stacking ends. */
+    static let settle = 0.3
+    /** A sheet's distance from the middle: as the symbol has it, open (wider, so that the move reads), and stuck. */
+    static let symbolGap = 4.55, openGap = 6.0, stuckGap = 2.1
+    /** The move to a contact: the wind-up the other way, then the flight that gathers speed. */
+    static let windUp = 0.12, flight = 0.13, windUpReach = 1.4
+    /** How far a hit pushes the pile, and how much the sheets that meet squash (wider) and flatten. */
+    static let push = 1.7, squash = 0.18, flatten = 0.3
 
     /** The symbol: top, middle, bottom. */
-    static let landed = [Sheet(offset: -spread, opacity: 1), Sheet(offset: 0, opacity: 1),
-                         Sheet(offset: spread, opacity: 1)]
+    static let symbol = [Sheet(offset: -symbolGap), Sheet(offset: 0), Sheet(offset: symbolGap)]
 
-    /**
-     * Top, middle and bottom `time` seconds after the stacking began, which shows as the symbol fading out before the
-     * first sheet; `endedAfter` is when, on the same clock, the stacking ended.
-     */
+    /** Top, middle and bottom `time` seconds after the stacking began; `endedAfter` is when it ended. */
     static func sheets(after time: Double, endedAfter: Double? = nil) -> [Sheet] {
         if let endedAfter {
-            guard time - endedAfter < settle - 1e-9 else { return landed }
-            let p = min(max((time - endedAfter) / settle, 0), 1)
-            return zip(sheets(after: endedAfter), landed).map { from, to in
-                // A sheet not yet there appears in its place rather than falling after the work is over.
-                let start = from.opacity > 0 ? from.offset : to.offset
-                return Sheet(offset: start + (to.offset - start) * p,
-                             opacity: from.opacity + (to.opacity - from.opacity) * p)
+            let end = restAt(endedAfter)
+            guard time >= end else { return sheets(after: time) }
+            guard time - end < settle - 1e-9 else { return symbol }
+            let left = 1 - spring(time - end)
+            // The ring is faded out to the end, so that the last frame is the symbol exactly.
+            let tail = 1 - (time - end) / settle
+            return zip(sheets(after: end), symbol).map { from, to in
+                Sheet(offset: to.offset + (from.offset - to.offset) * left * tail,
+                      width: 1 + (from.width - 1) * tail * left, height: 1 + (from.height - 1) * tail * left)
             }
         }
-        let t = (max(time, 0) + cycle - fade).truncatingRemainder(dividingBy: cycle)
-        // (The first instant is the whole symbol, however the remainder rounds.)
-        if t >= cycle - fade - 1e-9 {
-            let left = min((cycle - t) / fade, 1)
-            return landed.map { Sheet(offset: $0.offset, opacity: left) }
+        let t = max(time, 0).truncatingRemainder(dividingBy: cycle)
+        // How far the pile is open: it springs open on the third beat and stays so into the next round; the very first
+        // round springs open from the symbol.
+        let open: Double
+        if time < cycle, t < beat - windUp - flight {
+            open = symbolGap + (openGap - symbolGap) * spring(t)
+        } else if t >= 3 * beat {
+            open = stuckGap + (openGap - stuckGap) * spring(t - 3 * beat)
+        } else if t < beat {
+            // Still ringing from the opening of the round before.
+            open = stuckGap + (openGap - stuckGap) * spring(t + beat)
+        } else {
+            open = openGap
         }
-        return landed.enumerated().map { index, place in
-            // The bottom sheet first.
-            let p = min(max((t - Double(2 - index) * beat) / flight, 0), 1)
-            // Gathers speed and stops short: a tap, not a float.
-            let fallen = p * p
-            return Sheet(offset: place.offset - drop * (1 - fallen), opacity: min(2 * p, 1))
+        var bottom = Sheet(offset: open), middle = Sheet(offset: 0), top = Sheet(offset: -open)
+        // Each half of the pile: open until it is its turn, stuck from its beat to the opening.
+        if t < 3 * beat {
+            bottom = snap(t, to: beat, from: open, side: 1)
+            top = snap(t, to: 2 * beat, from: open, side: -1)
+            // A breath in before the pile bursts open.
+            let breath = 0.5 * sin(.pi * min(max((t - (3 * beat - 0.1)) / 0.2, 0), 0.5))
+            bottom.offset -= breath
+            top.offset += breath
         }
+        // The hits: the pile gives way in the direction of the blow and springs back; who meets squashes.
+        if t >= beat, t < 3 * beat {
+            let first = t - beat
+            middle.offset -= push * ring(first)
+            bottom.offset -= push * ring(first)
+            squeeze(&middle, first)
+            squeeze(&bottom, first)
+        }
+        if t >= 2 * beat, t < 3 * beat {
+            let second = t - 2 * beat
+            top.offset += push * ring(second)
+            middle.offset += push * ring(second)
+            bottom.offset += push * ring(second)
+            squeeze(&top, second)
+            squeeze(&middle, second)
+        }
+        return [top, middle, bottom]
     }
+
+    /**
+     * When the icon may go back to the symbol after the stacking ended at `ended`: a pile half made is finished
+     * first, both ticks, so that the move never breaks off in the middle.
+     */
+    static func restAt(_ ended: Double) -> Double {
+        let phase = max(ended, 0).truncatingRemainder(dividingBy: cycle), piled = 2 * beat + 0.15
+        return phase > beat - flight - windUp && phase < piled ? ended - phase + piled : ended
+    }
+
+    /** The bottom (`side` 1) or top (-1) sheet on its way from open to stuck, meeting the pile at `contact`. */
+    private static func snap(_ t: Double, to contact: Double, from open: Double, side: Double) -> Sheet {
+        let start = contact - flight - windUp
+        if t < start { return Sheet(offset: side * open) }
+        if t < contact - flight {
+            // Winds up away from where it is going, slow at both ends, flattening as it gathers itself.
+            let p = (t - start) / windUp, eased = p * p * (3 - 2 * p)
+            return Sheet(offset: side * (open + windUpReach * eased), width: 1 + 0.06 * eased, height: 1 - 0.1 * eased)
+        }
+        if t < contact {
+            // Pulled in like a magnet: faster all the way, stretched along its path.
+            let p = (t - contact + flight) / flight, fallen = p * p * p
+            let from = open + windUpReach
+            return Sheet(offset: side * (from + (stuckGap - from) * fallen), width: 1 - 0.1 * p, height: 1 + 0.25 * p)
+        }
+        return Sheet(offset: side * stuckGap)
+    }
+
+    private static func squeeze(_ sheet: inout Sheet, _ since: Double) {
+        let k = exp(-since / 0.07) * cos(2 * .pi * since / 0.22)
+        sheet.width *= 1 + squash * k
+        sheet.height *= 1 - flatten * k
+    }
+
+    /** 0 to 1 as a spring goes: past it, back, and still. */
+    private static func spring(_ t: Double) -> Double { 1 - exp(-t / 0.09) * cos(2 * .pi * t / 0.26) }
+    /** A knock: out from rest and ringing back to it. */
+    private static func ring(_ t: Double) -> Double { exp(-t / 0.08) * sin(2 * .pi * t / 0.22) }
 }

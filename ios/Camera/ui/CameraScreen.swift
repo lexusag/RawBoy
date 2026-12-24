@@ -3356,8 +3356,8 @@ private struct FrameShade: View {
 }
 
 /**
- * The merge button's layers. While frames stack, the sheets land on one another one by one to `LayersBeat`'s rhythm,
- * in the symbol's own box; with Reduce Motion the symbol stays still and the count alone tells. Nothing redraws at rest.
+ * The merge button's layers. While frames stack, the outer sheets snap onto the middle one in turn and spring open
+ * again, to `LayersBeat`'s rhythm, in the symbol's own box; with Reduce Motion the symbol stays still and the count alone tells. Nothing redraws at rest.
  */
 private struct MergeLayersIcon: View {
     let struck: Bool
@@ -3365,7 +3365,7 @@ private struct MergeLayersIcon: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /** When the beat began: the drawn sheets stand in for the symbol from then. Nil at rest. */
     @State private var started: Date?
-    /** When the stacking ended: the pile fills up from where it was, then the symbol returns. */
+    /** When the stacking ended: the sheets spring back from where they were, then the symbol returns. */
     @State private var ended: Date?
 
     var body: some View {
@@ -3383,10 +3383,8 @@ private struct MergeLayersIcon: View {
                             endedAfter: ended.map { $0.timeIntervalSince(started) })
                         ZStack {
                             ForEach(sheets.indices, id: \.self) { index in
-                                LayerSheet(offset: sheets[index].offset,
-                                           above: index > 0 && sheets[index - 1].opacity > 0 ? sheets[index - 1].offset : nil)
+                                LayerSheet(sheet: sheets[index], above: index > 0 ? sheets[index - 1].offset : nil)
                                     .stroke(style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
-                                    .opacity(sheets[index].opacity)
                             }
                         }
                     }
@@ -3402,26 +3400,28 @@ private struct MergeLayersIcon: View {
             if started == nil, !reduceMotion { started = Date() }
             return
         }
-        guard started != nil else { return }
-        ended = Date()
-        try? await Task.sleep(for: .seconds(LayersBeat.settle))
+        guard let started else { return }
+        let end = Date()
+        ended = end
+        let elapsed = end.timeIntervalSince(started)
+        try? await Task.sleep(for: .seconds(LayersBeat.restAt(elapsed) - elapsed + LayersBeat.settle))
         guard !Task.isCancelled else { return }
-        started = nil
+        self.started = nil
         ended = nil
     }
 }
 
 /**
- * One of burst merge's three sheets, drawn to match `square.3.layers.3d` at 19 pt, so that it can move: `offset` is
- * how far it lies below the middle of the box, `above` the same of the sheet over it.
+ * One of burst merge's three sheets, drawn to match `square.3.layers.3d` at 19 pt, so that it can move and stretch;
+ * `above` is how far the sheet over it lies below the middle of the box.
  */
 private struct LayerSheet: Shape {
-    var offset: Double
+    var sheet: LayersBeat.Sheet
     var above: Double?
 
     func path(in rect: CGRect) -> Path {
-        let halfWidth: CGFloat = 9.7, halfHeight: CGFloat = 5.3, corner: CGFloat = 1.1
-        let x = rect.midX, y = rect.midY + CGFloat(offset)
+        let halfWidth = 9.7 * CGFloat(sheet.width), halfHeight = 5.3 * CGFloat(sheet.height), corner: CGFloat = 1.1
+        let x = rect.midX, y = rect.midY + CGFloat(sheet.offset)
         let top = CGPoint(x: x, y: y - halfHeight), right = CGPoint(x: x + halfWidth, y: y)
         let bottom = CGPoint(x: x, y: y + halfHeight), left = CGPoint(x: x - halfWidth, y: y)
         func towards(_ a: CGPoint, _ b: CGPoint, _ t: CGFloat) -> CGPoint {
@@ -3429,7 +3429,7 @@ private struct LayerSheet: Shape {
         }
         // A sheet under another shows its near half, with the two ends the one above leaves free: all of it while that
         // one is still high, and never inside the corner's own curve, which would double back into a spike.
-        let stub = above.map { min(max(CGFloat(offset - $0) / (2 * halfHeight), 0.18), 1) } ?? 1
+        let stub = above.map { min(max(CGFloat(sheet.offset - $0) / (2 * halfHeight), 0.18), 1) } ?? 1
         var path = Path()
         guard stub < 0.9 else {
             // Nothing over it: the whole diamond.

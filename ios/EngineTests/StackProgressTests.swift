@@ -85,35 +85,50 @@ final class StackProgressTests: XCTestCase {
         XCTAssertFalse(p.canStopByTap(sinceStart: 5))
     }
 
-    /** One sheet, the next, the third, each alone at equal gaps, then the pause; the same every time round. */
+    /** Bottom sticks on the first beat, top on the second, both open again after the third; every round alike. */
     func testLayersBeat() {
-        let beat = LayersBeat.beat, fade = LayersBeat.fade
-        for (now, place) in zip(LayersBeat.sheets(after: 0), LayersBeat.landed) {
-            XCTAssertEqual(now.offset, place.offset, accuracy: 1e-6)
-            XCTAssertEqual(now.opacity, place.opacity, accuracy: 1e-6)
-        }
-        for landed in 1...3 {
-            let now = LayersBeat.sheets(after: fade + Double(landed) * beat - 0.01)
-            XCTAssertEqual(now.map(\.opacity), [0, 1, 2].map { $0 >= 3 - landed ? 1.0 : 0.0 })
-        }
-        for step in 0..<40 {
-            let time = fade + 0.01 + Double(step) * 0.031
-            let now = LayersBeat.sheets(after: time)
-            let moving = now.indices.filter { now[$0].opacity > 0 && now[$0].offset != LayersBeat.landed[$0].offset }
-            XCTAssertLessThanOrEqual(moving.count, 1)
-            let later = LayersBeat.sheets(after: time + LayersBeat.cycle)
+        let beat = LayersBeat.beat, open = LayersBeat.openGap
+        let first = LayersBeat.sheets(after: beat - 1e-6)
+        XCTAssertEqual(first[2].offset, LayersBeat.stuckGap, accuracy: 0.01)
+        XCTAssertEqual(first[0].offset, -open, accuracy: 0.05)
+        let second = LayersBeat.sheets(after: 2 * beat - 1e-6)
+        XCTAssertEqual(second[0].offset - second[1].offset, -LayersBeat.stuckGap, accuracy: 0.05)
+        // The wind-up goes the other way first; the opening passes its place and comes back.
+        XCTAssertGreaterThan(LayersBeat.sheets(after: beat - LayersBeat.flight - 0.01)[2].offset, open + 1)
+        XCTAssertGreaterThan(LayersBeat.sheets(after: 3 * beat + 0.13)[2].offset, open + 0.5)
+        for step in 0..<50 {
+            let time = LayersBeat.cycle + Double(step) * 0.0317
+            let now = LayersBeat.sheets(after: time), later = LayersBeat.sheets(after: time + LayersBeat.cycle)
             for index in 0..<3 {
                 XCTAssertEqual(now[index].offset, later[index].offset, accuracy: 1e-6)
-                XCTAssertEqual(now[index].opacity, later[index].opacity, accuracy: 1e-6)
+                XCTAssertEqual(now[index].height, later[index].height, accuracy: 1e-6)
             }
         }
     }
 
-    /** At the end the symbol comes back whole, with no jump. */
+    /** No frame jumps: between two frames of 120 a second a sheet moves a little, never leaps. */
+    func testLayersBeatIsContinuous() {
+        var last = LayersBeat.sheets(after: 0)
+        XCTAssertEqual(last, LayersBeat.symbol)
+        for frame in 1...480 {
+            let now = LayersBeat.sheets(after: Double(frame) / 120)
+            for index in 0..<3 { XCTAssertLessThan(abs(now[index].offset - last[index].offset), 1.6, "frame \(frame)") }
+            last = now
+        }
+    }
+
+    /** A pile half made is finished, then the sheets spring back to the symbol, with no jump on the way. */
     func testLayersBeatEnds() {
-        let end = LayersBeat.fade + 1.4 * LayersBeat.beat
-        let at = LayersBeat.sheets(after: end), ending = LayersBeat.sheets(after: end, endedAfter: end)
-        for (before, after) in zip(at, ending) { XCTAssertEqual(before.opacity, after.opacity, accuracy: 1e-6) }
-        XCTAssertEqual(LayersBeat.sheets(after: end + LayersBeat.settle, endedAfter: end), LayersBeat.landed)
+        let end = LayersBeat.cycle + 1.1 * LayersBeat.beat, rest = LayersBeat.restAt(end)
+        XCTAssertEqual(rest, LayersBeat.cycle + 2 * LayersBeat.beat + 0.15, accuracy: 1e-9)
+        XCTAssertEqual(LayersBeat.restAt(3.5 * LayersBeat.beat), 3.5 * LayersBeat.beat)
+        XCTAssertEqual(LayersBeat.sheets(after: end + 0.05, endedAfter: end), LayersBeat.sheets(after: end + 0.05))
+        XCTAssertEqual(LayersBeat.sheets(after: rest + LayersBeat.settle, endedAfter: end), LayersBeat.symbol)
+        var last = LayersBeat.sheets(after: end)
+        for frame in 1...180 {
+            let now = LayersBeat.sheets(after: end + Double(frame) / 120, endedAfter: end)
+            for index in 0..<3 { XCTAssertLessThan(abs(now[index].offset - last[index].offset), 1.6, "frame \(frame)") }
+            last = now
+        }
     }
 }
