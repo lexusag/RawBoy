@@ -61,20 +61,42 @@ extension VideoEditorModel {
             if picking == what, selected == clip.id { pickPicture = picture }
         }
         Task {
-            let boxes = await subjects(of: clip)
+            let boxes = await subjects(of: clip, parts: what != .follow)
             guard picking == what, selected == clip.id else { return }
-            found = boxes.filter { what == .follow || $0.subject == .face || $0.subject == .person }
+            found = boxes
         }
     }
 
-    /** People and faces in [clip]'s frame under the playhead, in its upright picture. */
-    private func subjects(of clip: VideoClip) async -> [VideoFinder.Found] {
+    /** People and faces in [clip]'s frame under the playhead, in its upright picture, and private parts when [parts]. */
+    private func subjects(of clip: VideoClip, parts: Bool) async -> [VideoFinder.Found] {
         guard let i = shown.clips.firstIndex(where: { $0.id == clip.id }) else { return [] }
         let t = clip.sourceTime(at: currentTime - shown.starts[i])
-        guard let m = material.media[clip.path] else { return [] }
-        return await Task.detached(priority: .userInitiated) {
+        let intimate = parts ? ((try? await inFrame(clip, at: t, VideoBodySearch.intimate.parts)) ?? []).map { VideoFinder.Found(subject: .init($0.part), rect: $0.rect) } : []
+        guard let m = material.media[clip.path] else {
+            return intimate + (parts ? ((try? await inFrame(clip, at: t, [.face])) ?? []).map { VideoFinder.Found(subject: .face, rect: $0.rect) } : [])
+        }
+        let people = await Task.detached(priority: .userInitiated) { () -> [VideoFinder.Found] in
             guard let frame = VideoFrames.one(m, at: t, longSide: 1280, format: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange) else { return [] }
             return VideoFinder.subjects(in: frame, turns: m.turns + clip.turns, flip: clip.flip)
+        }.value
+        // The smaller ones last, so that they lie on top and can be clicked.
+        return (people + intimate).sorted { $0.rect.w * $0.rect.h > $1.rect.w * $1.rect.h }
+    }
+
+    /** The [parts] in one frame or photo of [clip]. */
+    private func inFrame(_ clip: VideoClip, at t: Double, _ parts: Set<VideoBodyPart>) async throws -> [VideoSighting] {
+        let m = material.media[clip.path]
+        return try await Task.detached(priority: .userInitiated) { () -> [VideoSighting] in
+            if clip.isPhoto {
+                guard let image = VideoStill.image(URL(fileURLWithPath: clip.path), maxSide: 1280) else {
+                    throw VideoFinder.Trouble(message: "The photo can't be opened.")
+                }
+                return try VideoFinder.sightings(in: image, turns: clip.turns, flip: clip.flip, parts)
+            }
+            guard let m, let frame = VideoFrames.one(m, at: t, longSide: 1280, format: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange) else {
+                throw VideoFinder.Trouble(message: "The frame can't be read.")
+            }
+            return try VideoFinder.sightings(in: frame, turns: m.turns + clip.turns, flip: clip.flip, parts)
         }.value
     }
 
@@ -140,18 +162,112 @@ extension VideoEditorModel {
 
     private func cover(_ id: UUID, _ kind: VideoCoverKind, _ rect: VideoRect, _ subject: VideoFinder.Subject, at t: Double) {
         guard let clip = shown.clips.first(where: { $0.id == id }) else { return }
+        coverKind = kind
         Task {
-            guard let track = await track(clip, rect, subject, at: t, name: "Covering in \(clip.name)") else { return }
-            var c = VideoCover(kind: kind, track: track)
-            c.seed = Int.random(in: 1...9999)
+            var track: VideoTrack?
+            // Where a private part is has to be found from the body in every frame: there is little on skin for a tracker to hold.
+            if let part = subject.part, part != .face, !clip.isPhoto, clip.hold == nil {
+                guard let found = try? await find([part], in: clip).found else { return }
+                track = found.map(\.track).first { $0.at(t).map { !$0.isAbsent && $0.box.touches(rect) } ?? false }
+            }
+            if track == nil { track = await self.track(clip, rect, subject, at: t, name: "Covering in \(clip.name)") }
+            guard let track else { return }
+            var c = VideoCover.new(kind, track, at: t)
+            // Its box holds the whole part already.
+            if subject.part != nil, subject != .face { c.size = Self.partSize }
             edit { p in
-                guard let i = p.clips.firstIndex(where: { $0.id == id }) else { return }
-                p.clips[i].covers.append(c)
-                p.coversShown = true
-                if let v = p.versions.firstIndex(where: { $0.id == versionID }) { p.versions[v].coversShown = true }
+                p.changeClip(id) { if $0.covers.count < VideoCover.most { $0.covers.append(c) } }
+                showCovers(&p)
             }
         }
     }
+
+    /** How much larger than its box the cover of a private part starts: the box already has room for how a body turns. */
+    private static let partSize = 1.2
+
+    /** Every face or part of [parts] in all of [clip], a little past both ends for trims that open them again. */
+    func find(_ parts: Set<VideoBodyPart>, in clip: VideoClip, work: VideoWork = VideoWork()) async throws -> VideoCoverFinds {
+        guard !clip.isPhoto, clip.hold == nil, let m = material.media[clip.path] else {
+            let t = clip.sourceIn
+            return VideoCoverFinds(found: try await inFrame(clip, at: t, parts).map { s in
+                (s.part, VideoTrack(points: [VideoTrackPoint(t: t, x: s.rect.midX, y: s.rect.midY, w: s.rect.w, h: s.rect.h)]))
+            }, from: t, to: t)
+        }
+        let from = max(0, clip.sourceIn - 1), to = min(m.duration, clip.sourceOut + 1)
+        // Its trouble is the caller's to tell.
+        let found = await perform("Looking through \(clip.name)", work: work) { work -> Result<[(part: VideoBodyPart, track: VideoTrack)], VideoFinder.Trouble> in
+            do {
+                return .success(try VideoFinder.find(parts, in: m, turns: clip.turns, flip: clip.flip, from: from, to: to, work: work))
+            } catch let e where !(e is CancellationError) {
+                return .failure(VideoFinder.Trouble(message: e.localizedDescription))
+            }
+        }
+        guard let found else { throw CancellationError() }
+        // To the end of the file is to the end of the clip, however either was rounded.
+        return VideoCoverFinds(found: try found.get(), from: from, to: to < m.duration ? to : max(to, clip.sourceOut, clip.sourceDuration))
+    }
+
+    /** Covers with [look] for what was found in [clip]. */
+    func covers(_ finds: VideoCoverFinds, in clip: VideoClip, _ look: () -> VideoCover) -> [VideoCover] {
+        finds.found.map { f in
+            var c = VideoCover(kind: .blur, track: f.track)
+            c.takeLook(of: look())
+            // Its light comes from the side it is on when it is first seen.
+            c.faceLight(at: c.firstSeen)
+            c.found = f.part
+            if f.part != .face { c.size = Self.partSize }
+            return c
+        }
+    }
+
+    func tooMany(_ left: Int, _ clip: VideoClip) {
+        message = "A clip can have \(VideoCover.most) covers, and \(left) more would be needed here: some things in \(clip.name) aren't covered. "
+            + "Split the clip, so that fewer are in each part."
+    }
+
+    /** Looks through the whole clip and covers what is found, with the look last used. */
+    func coverFound(_ search: VideoBodySearch, in id: UUID) {
+        guard let clip = shown.clip(id) else { return }
+        player.pause()
+        Task {
+            let finds: VideoCoverFinds
+            do {
+                finds = try await find(search.parts, in: clip)
+            } catch {
+                if !(error is CancellationError) { message = "Cannot look through \(clip.name): \(error.localizedDescription)" }
+                return
+            }
+            if finds.found.isEmpty { message = "\(search.nothing) in \(clip.name). Use Cover Something… to cover by hand." }
+            let kind = coverKind
+            let covers = covers(finds, in: clip) { .automatic(kind) }
+            var left = 0
+            edit { p in
+                p.changeClip(id) { left = $0.cover(covers, parts: search.parts, from: finds.from, to: finds.to) }
+                if !covers.isEmpty { showCovers(&p) }
+            }
+            if left > 0 { tooMany(left, clip) }
+        }
+    }
+
+    private func showCovers(_ p: inout VideoProject) {
+        p.coversShown = true
+        if let v = p.versions.firstIndex(where: { $0.id == versionID }) { p.versions[v].coversShown = true }
+    }
+
+    /** Gives all of a clip's covers the look of cover [cover]. */
+    func useLookForAll(_ clip: UUID, _ cover: UUID) {
+        edit { p in
+            p.changeClip(clip) { c in
+                guard let from = c.covers.first(where: { $0.id == cover }) else { return }
+                for k in c.covers.indices where c.covers[k].id != cover {
+                    c.covers[k].takeLook(of: from)
+                    c.covers[k].faceLight(at: c.covers[k].firstSeen)
+                }
+            }
+        }
+    }
+
+    func removeCover(_ clip: UUID, _ cover: UUID) { edit { $0.changeClip(clip) { $0.covers.removeAll { $0.id == cover } } } }
 
     func editCover(_ clip: UUID, _ cover: UUID, _ key: String? = nil, _ change: @escaping (inout VideoCover) -> Void) {
         edit(key.map { "\($0)-\(cover)" }) { $0.changeCover(clip, cover, change) }
@@ -165,6 +281,7 @@ extension VideoEditorModel {
     func lookInto(_ p: VideoProject) {
         makeBetween()
         makeTapes(p)
+        coverByItself()
         for path in Set(p.clips.filter { $0.stabilise && !$0.isPhoto }.map(\.path)) where material.steady[path] == nil {
             guard let m = material.media[path], lookingInto.insert("steady|\(path)").inserted else { continue }
             Task {

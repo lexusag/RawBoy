@@ -49,6 +49,11 @@ struct VideoTrackPoint: Codable, Equatable, Sendable {
     var h: Double
     var sure: Double = 1
 
+    /** Nothing is there at this time: a box without a size. */
+    var isAbsent: Bool { w <= 0 || h <= 0 }
+
+    static func absent(_ p: VideoTrackPoint, at t: Double) -> VideoTrackPoint { VideoTrackPoint(t: t, x: p.x, y: p.y, w: 0, h: 0) }
+
     /** Short numbers: a track is hundreds of these in the project file. */
     var rounded: VideoTrackPoint {
         func r(_ v: Double) -> Double { (v * 10_000).rounded() / 10_000 }
@@ -104,6 +109,33 @@ struct VideoTrack: Codable, Equatable, Sendable {
         return VideoTrack(points: out)
     }
 
+    /** The path with the jitter of its places, sizes and certainty taken out, each stretch where it is there by itself. */
+    func steadied(seconds: Double) -> VideoTrack {
+        guard points.count > 2, seconds > 0 else { return self }
+        var out = points
+        for i in points.indices where !points[i].isAbsent {
+            var sum = 0.0, x = 0.0, y = 0.0, w = 0.0, h = 0.0, sure = 0.0
+            func add(_ k: Int) -> Bool {
+                let p = points[k], d = (p.t - points[i].t) / seconds
+                guard abs(d) <= 3, !p.isAbsent else { return false }
+                let g = exp(-0.5 * d * d)
+                sum += g
+                x += g * p.x
+                y += g * p.y
+                w += g * p.w
+                h += g * p.h
+                sure += g * p.sure
+                return true
+            }
+            var k = i
+            while k >= 0, add(k) { k -= 1 }
+            k = i + 1
+            while k < points.count, add(k) { k += 1 }
+            out[i] = VideoTrackPoint(t: points[i].t, x: x / sum, y: y / sum, w: w / sum, h: h / sum, sure: sure / sum)
+        }
+        return VideoTrack(points: out)
+    }
+
     /** The person's correction: the box moved by [dx], [dy] at source time [t], fading out [reach] seconds either side. */
     mutating func nudge(at t: Double, dx: Double, dy: Double, reach: Double = 1) {
         for i in points.indices {
@@ -141,80 +173,11 @@ struct VideoTrack: Codable, Equatable, Sendable {
             if let l = spans.last, a - l.to < 0.3 { spans[spans.count - 1].to = max(l.to, b) } else { spans.append((a, b)) }
         }
         if first.t > from + 0.15 { add(from, first.t) }
-        for (a, b) in zip(points, points.dropFirst()) where a.sure < Self.unsure || b.sure < Self.unsure || b.t - a.t > 0.6 { add(a.t, b.t) }
+        for (a, b) in zip(points, points.dropFirst()) where !(a.isAbsent && b.isAbsent) {
+            if a.sure < Self.unsure || b.sure < Self.unsure || b.t - a.t > 0.6 { add(a.t, b.t) }
+        }
         if last.t < to - 0.15 { add(last.t, to) }
         return spans
-    }
-}
-
-// MARK: Covers
-
-enum VideoCoverKind: String, Codable, CaseIterable, Sendable {
-    case blur, leak, flare
-
-    var label: String {
-        switch self {
-        case .blur: "Blur"
-        case .leak: "Light leak"
-        case .flare: "Lens flare"
-        }
-    }
-
-    var number: Int { self == .blur ? 0 : self == .leak ? 1 : 2 }
-}
-
-/**
- * Hides a tracked part of a clip. Whatever the look, the picture under it is averaged away first over a good part of the
- * cover's own size, so a light never lets the original through. [size] scales the tracked box.
- */
-struct VideoCover: Codable, Equatable, Identifiable, Sendable {
-    var id = UUID()
-    var kind: VideoCoverKind = .blur
-    var track: VideoTrack
-    var size: Double = 1.4
-    var seed = 1
-
-    init(kind: VideoCoverKind, track: VideoTrack) {
-        self.kind = kind
-        self.track = track
-    }
-
-    private enum CodingKeys: String, CodingKey { case id, kind, track, size, seed }
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = c.value(.id, UUID())
-        kind = c.value(.kind, .blur)
-        track = c.value(.track, VideoTrack(points: []))
-        size = c.value(.size, 1.4)
-        seed = c.value(.seed, 1)
-    }
-}
-
-/** A stretch of the timeline where a cover may have come off what it hides: to be looked at before publishing. */
-struct VideoCoverDoubt: Equatable, Identifiable, Sendable {
-    var clip: UUID
-    var cover: UUID
-    var start: Double
-    var end: Double
-    var id: String { "\(clip)-\(cover)-\(start)" }
-}
-
-extension VideoProject {
-    /** Every stretch where a shown clip's cover has an unsure track, in timeline order. */
-    var coverDoubts: [VideoCoverDoubt] {
-        let starts = starts
-        var out: [VideoCoverDoubt] = []
-        for (i, c) in clips.enumerated() where !c.hidden {
-            let to = c.hold != nil ? c.sourceIn + 0.001 : c.sourceOut
-            for cover in c.covers {
-                for s in cover.track.unsureSpans(from: c.sourceIn, to: to) {
-                    out.append(VideoCoverDoubt(clip: c.id, cover: cover.id, start: starts[i] + c.offset(ofSource: s.from),
-                                               end: starts[i] + (c.hold ?? c.offset(ofSource: s.to))))
-                }
-            }
-        }
-        return out.sorted { $0.start < $1.start }
     }
 }
 

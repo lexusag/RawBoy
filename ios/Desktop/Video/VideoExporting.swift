@@ -226,7 +226,8 @@ extension VideoEditorModel {
         }
         do {
             // A timeline of its own: the player keeps its composition.
-            let (p, m) = try await withCopies(job.project, job.material, work: work)
+            let covered = try await withCovers(job.project, job.material, work: work)
+            let (p, m) = try await withCopies(covered, job.material, work: work)
             let s = job.settings, even = p.evenLoudness
             let timeline = try VideoTimeline.build(p, m, deep: s.writesTenBit)
             let end = min(job.range.end, timeline.duration.seconds)

@@ -205,6 +205,7 @@ extension VideoEditorModel {
                 c.follow = nil
                 c.followOn = false
                 c.covers = []
+                c.searched = nil
                 c.voice = nil
                 c.smooth = nil
                 p.clips[i] = c
@@ -397,7 +398,7 @@ extension VideoEditorModel {
             if n % 2 != 0 { p.clips[i].motion = nil }
             p.clips[i].crop = turned(p.clips[i].crop)
             p.clips[i].follow = p.clips[i].follow?.turned(n)
-            for k in p.clips[i].covers.indices { p.clips[i].covers[k].track = p.clips[i].covers[k].track.turned(n) }
+            p.clips[i].covers = p.clips[i].covers.map { $0.turned(n) }
             for v in p.versions.indices {
                 if let f = p.versions[v].framings[id.uuidString] { p.versions[v].framings[id.uuidString]?.crop = turned(f.crop) }
             }
@@ -411,7 +412,7 @@ extension VideoEditorModel {
             p.clips[i].flip.toggle()
             p.clips[i].crop.centerX = 1 - p.clips[i].crop.centerX
             p.clips[i].follow = p.clips[i].follow?.mirrored
-            for k in p.clips[i].covers.indices { p.clips[i].covers[k].track = p.clips[i].covers[k].track.mirrored }
+            p.clips[i].covers = p.clips[i].covers.map(\.mirrored)
             for v in p.versions.indices {
                 if let f = p.versions[v].framings[id.uuidString] { p.versions[v].framings[id.uuidString]?.crop.centerX = 1 - f.crop.centerX }
             }

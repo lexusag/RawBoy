@@ -26,15 +26,6 @@ struct LightToolPicker: View {
 }
 
 #if os(macOS)
-/** A 0..100 slider over a logarithmic range, so small sizes are easy to set. */
-struct LogSlider {
-    let lo: Float
-    let hi: Float
-
-    func to(_ v: Float) -> Float { 100 * logf(v.clamped(lo, hi) / lo) / logf(hi / lo) }
-    func from(_ s: Float) -> Float { lo * powf(hi / lo, s / 100) }
-}
-
 /** One layer in a panel's list: show or hide, its name (select), delete. */
 struct LayerRow: View {
     /** What a layer is called in the tooltips ("flare", "layer"). */

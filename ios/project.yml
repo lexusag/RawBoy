@@ -62,7 +62,11 @@ targets:
           - $(SRCROOT)/../shaders/film_form.glsl
           - $(SRCROOT)/../shaders/light_leak.glsl
           - $(SRCROOT)/../shaders/film_leak.glsl
+          - $(SRCROOT)/../shaders/lens_flare.glsl
           - $(SRCROOT)/../shaders/light_fx.glsl
+          - $(SRCROOT)/../shaders/lens_blur.glsl
+          - $(SRCROOT)/../shaders/censor.frag
+          - $(SRCROOT)/../shaders/cover_light.glsl
           - $(SRCROOT)/../shaders/bokeh_prep.glsl
           - $(SRCROOT)/../shaders/scan.frag
           - $(SRCROOT)/shaders/gen.sh
@@ -72,6 +76,8 @@ targets:
           - $(SRCROOT)/build/generated/develop_export.metal
           - $(SRCROOT)/build/generated/bokeh_prep.metal
           - $(SRCROOT)/build/generated/scan.metal
+          - $(SRCROOT)/build/generated/censor.metal
+          - $(SRCROOT)/build/generated/cover_light.metal
           - $(SRCROOT)/build/generated/DevelopLayout.swift
     dependencies:
       - package: RawBoyViewerPackages
@@ -370,7 +376,11 @@ targets:
           - $(SRCROOT)/../shaders/film_form.glsl
           - $(SRCROOT)/../shaders/light_leak.glsl
           - $(SRCROOT)/../shaders/film_leak.glsl
+          - $(SRCROOT)/../shaders/lens_flare.glsl
           - $(SRCROOT)/../shaders/light_fx.glsl
+          - $(SRCROOT)/../shaders/lens_blur.glsl
+          - $(SRCROOT)/../shaders/censor.frag
+          - $(SRCROOT)/../shaders/cover_light.glsl
           - $(SRCROOT)/../shaders/bokeh_prep.glsl
           - $(SRCROOT)/../shaders/scan.frag
           - $(SRCROOT)/shaders/gen.sh
@@ -380,6 +390,8 @@ targets:
           - $(SRCROOT)/build/generated/develop_export.metal
           - $(SRCROOT)/build/generated/bokeh_prep.metal
           - $(SRCROOT)/build/generated/scan.metal
+          - $(SRCROOT)/build/generated/censor.metal
+          - $(SRCROOT)/build/generated/cover_light.metal
           - $(SRCROOT)/build/generated/DevelopLayout.swift
     dependencies:
       - package: RawBoyViewerPackages

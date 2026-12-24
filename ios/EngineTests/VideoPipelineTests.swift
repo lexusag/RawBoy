@@ -361,38 +361,267 @@ final class VideoPipelineTests: XCTestCase {
         assertNear(f.at(0.1, 0.1), SIMD3(0.1, 0.1, 0.7), 0.03, "mirrored")
     }
 
+    /** Every look with every type of its light, as a cover over [track]. */
+    private func everyLook(_ track: VideoTrack) -> [(name: String, cover: VideoCover)] {
+        var out: [(name: String, cover: VideoCover)] = []
+        for blur in [0.006, 0.022, 0.08] {
+            var c = VideoCover.new(.blur, track, at: 0)
+            c.blur = blur
+            c.blades = blur == 0.08 ? 6 : 0
+            out.append(("blur \(blur)", c))
+        }
+        for type in Censor.leakTypes {
+            var c = VideoCover.new(.leak, track, at: 0)
+            c.leak = VideoCoverLeak(Censor.leak(type, seed: 0.37))
+            out.append(("leak \(type)", c))
+        }
+        for type in Censor.flareTypes {
+            var c = VideoCover.new(.flare, track, at: 0)
+            c.flare = VideoCoverFlare(Censor.flare(type, seed: 0.61))
+            out.append(("flare \(type)", c))
+        }
+        return out
+    }
+
     func testCoversLetNothingThrough() async throws {
-        // A fine black and white pattern in a box, on grey.
+        // Two clips that differ only in what a box holds: a black and white pattern, and its negative. Under a cover both
+        // have to look the same.
         let inside: (Double, Double) -> Bool = { abs($0 - 0.5) < 0.12 && abs($1 - 0.5) < 0.2 }
-        let url = try await makeClip("secret.mov", width: 640, height: 360, seconds: 0.5) { x, y, _ in
-            guard inside(x, y) else { return SIMD3(repeating: 0.5) }
-            return SIMD3(repeating: (Int(x * 640) / 12 + Int(y * 360) / 12) % 2 == 0 ? 0.95 : 0.05)
+        for cell in [12, 24] {
+            var urls: [URL] = []
+            for side in 0...1 {
+                urls.append(try await makeClip("secret-\(cell)-\(side).mov", width: 640, height: 360, seconds: 0.5) { x, y, _ in
+                    guard inside(x, y) else { return SIMD3(repeating: 0.5) }
+                    return SIMD3(repeating: (Int(x * 640) / cell + Int(y * 360) / cell) % 2 == side ? 0.95 : 0.05)
+                })
+            }
+            let m = try await material(urls)
+            /** The largest difference inside the box, and the picture's far corner. */
+            func compare(_ covers: [VideoCover]) async throws -> (secret: Float, corner: SIMD3<Float>) {
+                var rows: [[SIMD3<Float>]] = [], corner = SIMD3<Float>()
+                for u in urls {
+                    var p = project([u], m, width: 640, height: 360)
+                    p.clips[0].covers = covers
+                    let f = try await frame(p, m, at: 0.2)
+                    rows.append(stride(from: 0.31, to: 0.69, by: 0.02).flatMap { Array(f.row($0)[245..<395]) })
+                    corner = f.at(0.02, 0.95)
+                }
+                return (zip(rows[0], rows[1]).map { ($0 - $1).max() }.max() ?? 1, corner)
+            }
+            let open = try await compare([])
+            XCTAssertGreaterThan(open.secret, 0.8)
+            let track = VideoTrack(points: [VideoTrackPoint(t: 0, x: 0.5, y: 0.5, w: 0.24, h: 0.4)])
+            for (name, var cover) in everyLook(track) {
+                cover.size = 1.5
+                let c = try await compare([cover])
+                print("VIDEO-TEST cover \(name) cells \(cell) difference \(c.secret)")
+                XCTAssertLessThan(c.secret, cell == 12 ? 0.05 : 0.12, "\(name), cells of \(cell)")
+                if cover.kind == .blur { assertNear(c.corner, open.corner, 0.02, "outside \(name)") }
+            }
+            // A second cover whose soft edge lies across the first mustn't bring back what that one hides, whichever is on top.
+            for first in VideoCoverKind.allCases {
+                for second in VideoCoverKind.allCases {
+                    var a = VideoCover.new(first, track, at: 0)
+                    a.size = 1.5
+                    var b = VideoCover.new(second, VideoTrack(points: [VideoTrackPoint(t: 0, x: 0.15, y: 0.5, w: 0.4, h: 0.7)]), at: 0)
+                    b.size = 1.5
+                    b.edge = 100
+                    for (order, covers) in [("over", [a, b]), ("under", [b, a])] {
+                        let c = try await compare(covers)
+                        print("VIDEO-TEST \(second) edge \(order) \(first), cells \(cell) difference \(c.secret)")
+                        XCTAssertLessThan(c.secret, cell == 12 ? 0.05 : 0.12, "\(second) edge \(order) \(first), cells of \(cell)")
+                    }
+                }
+            }
+        }
+    }
+
+    func testCoversFollowInEveryPicture() async throws {
+        // Flat, HLG and ordinary signals, turned and mirrored: the dot under the cover is gone, the one beside it stays.
+        // The dots are about three stops over the wall in each of them; 0.75 in a flat signal would be a lamp, which stays a
+        // bright disc behind a lens however far out of focus it is.
+        func dots(_ name: String, _ level: Double) async throws -> URL {
+            try await makeClip(name, width: 640, height: 360, seconds: 0.5) { x, y, _ in
+                let near = hypot((x - 0.25) * 16 / 9, y - 0.3) < 0.02 || hypot((x - 0.75) * 16 / 9, y - 0.7) < 0.02
+                return SIMD3(repeating: near ? level : 0.3)
+            }
+        }
+        let ordinary = try await dots("dots.mov", 0.75), flat = try await dots("dots-flat.mov", 0.5)
+        let m = try await material([ordinary, flat])
+        for source in [VideoSourceFormat.rec709, .appleLog, .hlg, .sLog3Cine, .fLog2, .nLog] {
+            let url = source == .rec709 || source == .hlg ? ordinary : flat
+            for kind in VideoCoverKind.allCases {
+                for turns in 0..<4 {
+                    for flip in [false, true] {
+                        var p = turns % 2 == 0 ? project([url], m, width: 640, height: 360) : project([url], m, width: 360, height: 640)
+                        p.clips[0].grade.source = source
+                        // As the app does it: found in the picture as it was, then turned and mirrored.
+                        var c = VideoCover.new(kind, VideoTrack(points: [VideoTrackPoint(t: 0, x: 0.25, y: 0.3, w: 0.09, h: 0.16)]), at: 0).turned(turns)
+                        c.leak.type = "blob"
+                        p.clips[0].turns = turns
+                        p.clips[0].flip = flip
+                        if flip { c = c.mirrored }
+                        func place(_ x: Double, _ y: Double) -> (Double, Double) {
+                            var q = VideoTrack(points: [VideoTrackPoint(t: 0, x: x, y: y, w: 0, h: 0)]).turned(turns)
+                            if flip { q = q.mirrored }
+                            return (q.points[0].x, q.points[0].y)
+                        }
+                        let (hx, hy) = place(0.25, 0.3), (ox, oy) = place(0.75, 0.7), (bx, by) = place(0.75, 0.2)
+                        let name = "\(source) \(kind) turned \(turns) mirrored \(flip)"
+                        var f = try await frame(p, m, at: 0.2)
+                        let before = f.at(hx, hy).y - f.at(bx, by).y
+                        XCTAssertGreaterThan(before, 0.05, name)
+                        p.clips[0].covers = [c]
+                        f = try await frame(p, m, at: 0.2)
+                        if kind == .blur {
+                            // A lens blur of a grey wall with a small dot on it is about the wall.
+                            XCTAssertLessThan(f.at(hx, hy).y - f.at(bx, by).y, 0.35 * before, name)
+                            XCTAssertGreaterThan(f.at(ox, oy).y - f.at(bx, by).y, 0.9 * before, name)
+                        } else {
+                            XCTAssertGreaterThan(f.at(hx, hy).y, f.at(bx, by).y + 0.1, "\(name): the light lies on it")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    func testEightCoversAreAllDrawn() async throws {
+        let url = try await makeClip("eight.mov", width: 640, height: 360, seconds: 0.5) { x, y, _ in
+            SIMD3(repeating: (Int(x * 640) / 6 + Int(y * 360) / 6) % 2 == 0 ? 0.8 : 0.1)
         }
         let m = try await material([url])
         var p = project([url], m, width: 640, height: 360)
-        func contrast(_ f: (at: (Double, Double) -> SIMD3<Float>, row: (Double) -> [SIMD3<Float>])) -> Float {
-            var worst: Float = 0
-            for y in stride(from: 0.32, to: 0.68, by: 0.02) {
-                let row = Array(f.row(y)[250..<390]).map(\.y)
-                // The steepest change over 12 pixels: the pattern has 0.9, a soft light little.
-                for i in 0..<(row.count - 12) { worst = max(worst, abs(row[i + 12] - row[i])) }
+        let places = (0..<8).map { (x: 0.15 + 0.23 * Double($0 % 4), y: $0 < 4 ? 0.25 : 0.75) }
+        p.clips[0].covers = places.map { VideoCover.new(.blur, VideoTrack(points: [VideoTrackPoint(t: 0, x: $0.x, y: $0.y, w: 0.1, h: 0.16)]), at: 0) }
+        // One that has nothing to cover now.
+        p.clips[0].covers[7].track = VideoTrack(points: [VideoTrackPoint(t: 0, x: places[7].x, y: places[7].y, w: 0, h: 0)])
+        let f = try await frame(p, m, at: 0.2)
+        func contrast(_ c: (x: Double, y: Double)) -> Float {
+            let row = f.row(c.y)[(Int(c.x * 640) - 12)..<(Int(c.x * 640) + 12)].map(\.y)
+            return (row.max() ?? 1) - (row.min() ?? 0)
+        }
+        for k in 0..<7 { XCTAssertLessThan(contrast(places[k]), 0.12, "cover \(k)") }
+        XCTAssertGreaterThan(contrast(places[7]), 0.5)
+        XCTAssertEqual(VideoCover.most, 8)
+    }
+
+    /**
+     * How long covers take on a 4K frame, and with RAWBOY_COVER_OUT=<folder> pictures of every look over
+     * RAWBOY_COVER_PHOTO, to be judged by eye. RAWBOY_COVER_AT: where (x,y,w,h of the picture), several with ; between them.
+     */
+    func testCoversAreQuickEnoughToPlay() async throws {
+        let renderer = try XCTUnwrap(VideoGradeRenderer.shared)
+        let environment = ProcessInfo.processInfo.environment
+        var source: MTLTexture?, size = (w: 3840, h: 2160)
+        if let path = environment["RAWBOY_COVER_PHOTO"], let image = VideoStill.image(URL(fileURLWithPath: path), maxSide: 3840) {
+            source = renderer.photo(path, maxSide: 3840)
+            size = (image.width, image.height)
+        } else if let c = CGContext(data: nil, width: size.w, height: size.h, bitsPerComponent: 8, bytesPerRow: size.w * 4,
+                                    space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                    bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) {
+            c.setFillColor(CGColor(gray: 0.4, alpha: 1))
+            c.fill(CGRect(x: 0, y: 0, width: size.w, height: size.h))
+            source = renderer.texture(of: c)
+        }
+        let picture = try XCTUnwrap(source)
+        let given = (environment["RAWBOY_COVER_AT"] ?? "").split(separator: ";").compactMap { at -> VideoTrack? in
+            let v = at.split(separator: ",").compactMap { Double($0) }
+            return v.count == 4 ? VideoTrack(points: [VideoTrackPoint(t: 0, x: v[0], y: v[1], w: v[2], h: v[3])]) : nil
+        }
+        let tracks = given.isEmpty ? [VideoTrack(points: [VideoTrackPoint(t: 0, x: 0.45, y: 0.4, w: 0.12, h: 0.24)])] : given
+        let track = tracks[0]
+        func draw(_ covers: [VideoCover], _ times: Int) -> (ms: Double, frame: CVPixelBuffer?) {
+            var layer = VideoLayerDraw(source: .photo(picture))
+            layer.covers = covers.compactMap { $0.draw(at: 0, light: $0.track) }
+            var out: CVPixelBuffer?
+            let start = Date()
+            for _ in 0..<times { out = renderer.still([layer], width: size.w, height: size.h) }
+            return (Date().timeIntervalSince(start) * 1000 / Double(times), out)
+        }
+        _ = draw(everyLook(track).map(\.cover), 2)
+        let none = draw([], 10).ms
+        for (name, cover) in everyLook(track) {
+            let all = tracks.map { t in
+                var c = cover
+                c.track = t
+                c.faceLight(at: 0)
+                return c
             }
-            return worst
+            let (ms, out) = draw(all, 10)
+            print(String(format: "VIDEO-TEST 4K frame, cover %@: %.1f ms (without %.1f)", name, ms, none))
+            XCTAssertLessThan(ms, 200, name)
+            if let folder = environment["RAWBOY_COVER_OUT"], let out {
+                let image = CIImage(cvPixelBuffer: out, options: [.colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!])
+                    .transformed(by: CGAffineTransform(scaleX: 1600 / Double(size.w), y: 1600 / Double(size.w)))
+                try CIContext().writeJPEGRepresentation(of: image, to: URL(fileURLWithPath: folder).appendingPathComponent("\(name).jpg"),
+                                                        colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
+            }
         }
-        var open = try await frame(p, m, at: 0.2)
-        XCTAssertGreaterThan(contrast(open), 0.7)
-        let track = VideoTrack(points: [VideoTrackPoint(t: 0, x: 0.5, y: 0.5, w: 0.24, h: 0.4)])
-        for kind in VideoCoverKind.allCases {
-            p.clips[0].covers = [VideoCover(kind: kind, track: track)]
-            for i in p.clips[0].covers.indices { p.clips[0].covers[i].size = 1.5 }
-            let f = try await frame(p, m, at: 0.2)
-            print("VIDEO-TEST cover \(kind) contrast \(contrast(f))")
-            XCTAssertLessThan(contrast(f), kind == .flare ? 0.35 : 0.2, kind.rawValue)
-            assertNear(f.at(0.02, 0.05), open.at(0.02, 0.05), kind == .blur ? 0.02 : 0.15, "outside \(kind)")
+        print(String(format: "VIDEO-TEST 4K frame, eight lens blurs: %.1f ms", draw([VideoCover](repeating: everyLook(track)[1].cover, count: 8), 10).ms))
+    }
+
+    /**
+     * Finding people in RAWBOY_BODY_PHOTO (a picture with somebody in it, not kept here), in a photo and all through a clip
+     * made of it; prints what was found and with RAWBOY_COVER_OUT draws it.
+     */
+    func testBodiesAreFoundInPicturesAndClips() async throws {
+        guard let paths = ProcessInfo.processInfo.environment["RAWBOY_BODY_PHOTO"] else { throw XCTSkip("Set RAWBOY_BODY_PHOTO to pictures of people") }
+        for path in paths.split(separator: ":").map(String.init) {
+            let file = URL(fileURLWithPath: path)
+            let image = try XCTUnwrap(VideoStill.image(file, maxSide: 1280))
+            let seen = try VideoFinder.sightings(in: image, turns: 0, flip: false, Set(VideoBodyPart.allCases))
+            print("VIDEO-TEST body \(file.lastPathComponent) \(image.width)x\(image.height): \(seen)")
+            XCTAssertFalse(seen.isEmpty, path)
+            let mirrored = try VideoFinder.sightings(in: image, turns: 0, flip: true, [.groin])
+            if let a = seen.first(where: { $0.part == .groin }), seen.filter({ $0.part == .groin }).count == 1, let b = mirrored.first {
+                XCTAssertEqual(a.rect.midX, 1 - b.rect.midX, accuracy: 0.03)
+            }
+            // The clip: the picture slides slowly to the left.
+            let w = 640, h = Int(Double(image.height) / Double(image.width) * 640 / 2) * 2
+            let c = try XCTUnwrap(CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+            c.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+            let bytes = [UInt8](UnsafeBufferPointer(start: c.data!.assumingMemoryBound(to: UInt8.self), count: w * h * 4))
+            let clip = try await makeClip("person-\(file.lastPathComponent).mov", width: w, height: h, seconds: 2) { x, y, t in
+                let px = min(w - 1, max(0, Int((x + 0.05 * t) * Double(w)))), py = min(h - 1, Int(y * Double(h)))
+                let o = (py * w + px) * 4
+                return SIMD3(Double(bytes[o]), Double(bytes[o + 1]), Double(bytes[o + 2])) / 255
+            }
+            let media = try await VideoMedia.load(clip)
+            let begun = Date()
+            let found = try VideoFinder.find(Set(VideoBodyPart.allCases), in: media, turns: 0, flip: false, from: 0, to: 2, work: VideoWork())
+            print(String(format: "VIDEO-TEST clip %@: %d tracks in %.2f s for 2 s", file.lastPathComponent, found.count, Date().timeIntervalSince(begun)))
+            for f in found {
+                print("VIDEO-TEST   \(f.part): \(f.track.points.count) points, unsure \(f.track.unsureSpans(from: 0, to: 2))")
+                if let a = f.track.at(0.2), let b = f.track.at(1.7), !a.isAbsent, !b.isAbsent { XCTAssertEqual(a.x - b.x, 0.075, accuracy: 0.03, "\(f.part)") }
+            }
+            XCTAssertFalse(found.isEmpty)
+            if let folder = ProcessInfo.processInfo.environment["RAWBOY_COVER_OUT"] {
+                let m = try await material([clip])
+                var p = project([clip], m, width: w, height: h)
+                p.clips[0].covers = found.map {
+                    var cover = VideoCover.new(.blur, $0.track, at: 0)
+                    if $0.part != .face { cover.size = 1.2 }
+                    return cover
+                }
+                for (name, kind) in [("blur", VideoCoverKind.blur), ("leak", .leak)] {
+                    for i in p.clips[0].covers.indices { p.clips[0].covers[i].kind = kind }
+                    let f = try await frame(p, m, at: 1)
+                    let out = try XCTUnwrap(CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                                      space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+                    let to = out.data!.assumingMemoryBound(to: UInt8.self)
+                    for y in 0..<h {
+                        for (x, v) in f.row((Double(y) + 0.5) / Double(h)).enumerated() {
+                            for k in 0..<3 { to[(y * w + x) * 4 + k] = UInt8(min(255, max(0, v[k] * 255))) }
+                        }
+                    }
+                    let url = URL(fileURLWithPath: folder).appendingPathComponent("body-\(name)-\(file.lastPathComponent).png")
+                    try CIContext().writePNGRepresentation(of: CIImage(cgImage: XCTUnwrap(out.makeImage())), to: url, format: .RGBA8,
+                                                           colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
+                }
+            }
         }
-        p.coversShown = false
-        open = try await frame(p, m, at: 0.2)
-        XCTAssertGreaterThan(contrast(open), 0.7)
     }
 
     // MARK: Words and pictures above

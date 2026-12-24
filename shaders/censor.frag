@@ -452,6 +452,7 @@ void main() {
         if (m > 0.0) c = mix(c, smoothAt(p, uHidePx), m);
     }
     float shown = 0.0;
+    float hidden = 0.0; // how far the layers so far hide the photo here
     for (int i = 0; i < MAX_CENSOR; i++) {
         if (i >= uCensorCount) break;
         float cov = coverage(i, p);
@@ -475,9 +476,12 @@ void main() {
         else if (kind.x < 7.5) {
             // Focus falls off as behind a lens: the disc grows with the coverage, so the sharp photo is never seen through a
             // blurred one. It only mixes in where the disc is smaller than the source copy can show.
-            float r = size * cov;
-            alpha = smoothstep(0.0, min(2.0 * uImageSize.x / uSourceSize.x, 0.9 * size), r);
-            e = vec4(lensBlur(p, r, min(2.0 * gFloor, size) * cov, extra.w), 1.0);
+            // Over another layer its almost sharp edge would bring back what that one hides: there the disc keeps its size
+            // and the edge is a mix.
+            float full = max(cov, hidden);
+            alpha = smoothstep(0.0, min(2.0 * uImageSize.x / uSourceSize.x, 0.9 * size), size * cov);
+            alpha = mix(alpha, min(alpha, cov), hidden);
+            e = vec4(lensBlur(p, size * full, min(2.0 * gFloor, size) * full, extra.w), 1.0);
         } else if (kind.x > 9.5) e = vec4(softColour(p), 1.0);
         else e = vec4(smoothAt(p, 2.0 * gFloor), 1.0);
         alpha *= par.y;
@@ -489,6 +493,7 @@ void main() {
             eff = mix(eff, displayToScene(brush.rgb) * e.a, brush.a);
         }
         c = mix(c, eff, alpha);
+        hidden = max(hidden, cov * par.y);
     }
     if (uCensorView > 0.5 && shown > 0.0) {
         vec3 mark = displayToScene(mix(vec3(1.0, 0.8, 0.1), vec3(0.95, 0.1, 0.08), step(0.98, shown)));

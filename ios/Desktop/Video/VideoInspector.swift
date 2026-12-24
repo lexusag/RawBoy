@@ -39,7 +39,7 @@ struct VideoInspector: View {
         look(clip)
         colour(clip)
         framing(clip)
-        covers(clip)
+        VideoCoversSection(model: model, clip: clip)
         if clip.hold != nil {
             VideoSection("Held frame") {
                 VideoSlider("Held for", bind("hold", clip.hold ?? 2) { $0.hold = $1 }, 0.2...15, reset: 2, format: VideoSlider.seconds)
@@ -157,46 +157,6 @@ struct VideoInspector: View {
             }
             .controlSize(.small)
             VideoHint("Drag the picture to move it, pinch to zoom." + (model.version == nil ? "" : " This framing is the version's own."))
-        }
-    }
-
-    private func covers(_ clip: VideoClip) -> some View {
-        let doubts = model.shown.coverDoubts.filter { $0.clip == clip.id }
-        return VideoSection("Covers", edited: !clip.covers.isEmpty) {
-            ForEach(clip.covers) { c in
-                HStack {
-                    VideoChoice("Cover", Binding(get: { c.kind }, set: { v in model.editCover(clip.id, c.id) { $0.kind = v } }), name: \.label, labelShown: false)
-                    Button { model.editCover(clip.id, c.id) { $0.seed = Int.random(in: 1...9999) } } label: { Image(systemName: "dice") }
-                        .help("Another one").accessibilityLabel("Another one").disabled(c.kind == .blur)
-                    Button { model.edit { p in
-                        if let i = p.clips.firstIndex(where: { $0.id == clip.id }) { p.clips[i].covers.removeAll { $0.id == c.id } }
-                    } } label: { Image(systemName: "xmark.circle") }
-                        .help("Remove this cover").accessibilityLabel("Remove this cover")
-                }
-                .buttonStyle(.borderless)
-                VideoSlider("Size", Binding(get: { c.size * 100 }, set: { v in model.editCover(clip.id, c.id, "size") { $0.size = v / 100 } }), 50...400,
-                            reset: 140, format: VideoSlider.percent)
-            }
-            Menu("Cover Something…") {
-                ForEach(VideoCoverKind.allCases, id: \.self) { k in Button(k.label) { model.startPicking(.cover(k)) } }
-            }
-            .controlSize(.small).fixedSize()
-            if clip.covers.isEmpty {
-                VideoHint("Hides a face, a sign or anything else under a blur, a light leak or a flare that follows it.")
-            } else {
-                Toggle(model.version.map { "Covers in “\($0.name)”" } ?? "Covers in the main version", isOn: Binding(get: { model.shown.coversShown }, set: { on in
-                    if let v = model.versionID { model.editVersion(v) { $0.coversShown = on } } else { model.edit { $0.coversShown = on } }
-                }))
-                if doubts.isEmpty {
-                    VideoHint("The tracker was sure all along. Still, watch the clip through before you publish it.")
-                } else {
-                    VideoHint("The tracker wasn't sure here. Look, and drag the cover where it is off:")
-                    ForEach(doubts) { d in
-                        Button("\(VideoEditBar.clock(d.start)) to \(VideoEditBar.clock(d.end))") { model.pause(); model.seek(to: (d.start + d.end) / 2) }
-                            .buttonStyle(.link).font(.caption)
-                    }
-                }
-            }
         }
     }
 
@@ -341,6 +301,7 @@ struct VideoInspector: View {
                 }
             }
         }
+        VideoAutoCoverSection(model: model)
         VideoCaptionPanel(model: model)
         VideoSection("Music and voice") {
             ForEach(model.project.audio) { a in

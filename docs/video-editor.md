@@ -68,9 +68,22 @@ page; the web Video page stays for grading flat clips quickly on a phone.
   the subject** keeps a person (or whatever you choose) in the frame; drag the picture where it goes wrong and the path is
   corrected around that moment. **Steady the picture** takes out hand shake, found from the picture itself (it moves the
   frame, it doesn't turn or bend it).
-- **Covers:** a blur, light leak or lens flare over a face, a sign or anything else, following it. RawBoy lists the stretches
-  where its tracker wasn't sure, to be looked at one by one. A version can leave the covers out. **Watch a covered clip
-  through before you publish it:** a tracker can lose something and be sure of it.
+- **Covers:** a face, a body part, a sign or anything else hidden under one of the looks of Pro's Censor, which follows it:
+  - **Lens blur** (strength, iris), **light leak** (five types, palettes, rotation, brightness, softness, texture) or **lens
+    flare** (six types, direction, colour), each with its size and edge softness, **Random** and **New Variation**. Under every
+    look the picture is averaged first over a good part of the cover's size, so a light never lets the original through.
+  - **Cover Something…** covers what you click or draw a box around; **Find** looks through the whole clip for faces, private
+    parts or both. Up to eight covers a clip.
+  - RawBoy lists the stretches where its tracker wasn't sure, to be looked at one by one. A version can leave the covers out.
+- **Auto Cover** (the tool bar, or the panel of the whole video): switch it on for private parts, faces or both, choose a look,
+  and every clip, those you add later too, is looked through in the background and covered. An export waits until all of it is
+  done, and isn't written when a clip can't be looked through. Remove a cover that hides the wrong thing (right-click it):
+  it isn't put back unless the clip is trimmed longer. Its look can be changed for all covers at once; a cover with a look of
+  its own keeps it.
+
+  Everything happens on this Mac. Chests and hips are found from how a body stands (Apple's Vision), dressed or not, and both
+  men's and women's. **It can miss something:** a close-up that shows no more of the body, somebody small, dark or half
+  hidden. Watch a covered video through before you publish it.
 - **Speed:** 10-2000 %, by slider, by step, by typing how long the clip should last, or by ⌥-dragging one of its ends on the
   timeline; ramps along the clip; **Every Recorded Frame** for high frame rate clips. **Keep the sound's pitch** off lets
   slowed sound go deep and hurried sound high.
@@ -162,7 +175,9 @@ exact ones: 23.976, 24, 25, 29.97, 30, 50, 59.94, 60.
   trims), relative paths, the `.rbvideo` coding. `VideoTime.swift`: exact frame rates, speed ramps, markers, snapping,
   dragging, finding files again (`VideoRelink`). `VideoTape.swift`: sound whose pitch goes with the speed, resampled here
   because AVFoundation's own (`.varispeed`) never ends when an `AVAssetReader` reads it. `VideoFraming.swift`: crops, fills, tracks (follow, covers,
-  steadying). `VideoWords.swift`: titles, pictures above, lights, transcripts, captions, SRT / VTT.
+  steadying). `VideoCovers.swift`: covers and their looks, Auto Cover's rules (what has been looked through, what an export
+  still waits for). `VideoBody.swift`: private parts and faces from a body's joints, and what is seen frame by frame linked
+  into tracks (`VideoBodyTests.swift`). `VideoWords.swift`: titles, pictures above, lights, transcripts, captions, SRT / VTT.
   `VideoVersions.swift`: versions (`applied(_:)` = the project as a version shows it), sites, extras.
 - `VideoLogCurve.swift` (the camera makers' published formulas), `VideoLoudness.swift` (BS.1770 loudness, limiter, where
   music goes down), `VideoExportSettings.swift`, `Montage.swift` (beat tracking and the planner, with the web's cases).
@@ -177,11 +192,14 @@ the timeline's mouse methods and the screens in `VideoEditorUITests.swift`; `RAW
   moves, tracks and fades per frame.
 - `VideoGradeRenderer.swift`: the web Video page's grade (`web/src/video/render.ts`) in Metal, compiled at run time (keep
   the two in step; with the Mac-only controls at rest both draw the same), plus the camera logs, white balance, tones,
-  blurred fills, covers and lights. `VideoText.swift` draws titles and captions into pictures it lays over.
+  blurred fills, covers and lights. Covers: a small copy of the picture with mipmaps, from which each cover's ground is averaged
+  or blurred, then the leaks and flares over them, drawn by Pro's own shaders (`shaders/cover_light.glsl`, engine
+  `metal/CoverLight.swift`); `VideoCoverLooks.swift` turns a cover into Censor's terms. `VideoText.swift` draws titles and captions into pictures it lays over.
 - `VideoExporter.swift`: `AVAssetReader` → `AVAssetWriter`, 10-bit, multi-pass, loudness measured first, then applied with
   a limiter.
 - `VideoAnalysis.swift`: Vision's people and object tracking, shake, speech (SoundAnalysis), waveforms, voice isolation
-  (Apple's AUSoundIsolation), thumbnails, the microphone. `VideoRetime.swift`: the copies with frames in between
+  (Apple's AUSoundIsolation), thumbnails, the microphone. `VideoBodyFinder.swift`: faces and body poses all through a clip, 15
+  times a second, with a tracker where one isn't seen. `VideoRetime.swift`: the copies with frames in between
   (blended, or drawn by VideoToolbox's frame interpolation); `VideoClip.shownMoments` says which moments they hold.
   The interpolation takes half-float RGB alone (an M4 on macOS 27 lists no other format).
   `Desktop/Speech/VideoCaptioner.swift`: Whisper through WhisperKit, the only code that needs it.
@@ -191,8 +209,8 @@ the timeline's mouse methods and the screens in `VideoEditorUITests.swift`; `RAW
   demosaic, lens shading, white balance, clipped highlights to neutral, camera → Rec.2020, the app's base exposure) into
   Apple Log, ProRes 422 HQ.
 - `VideoEditorModel.swift` (state, undo, the player) with `VideoEditing` (timeline edits), `VideoStudio` (analyses,
-  captions, voice), `VideoSaving`, `VideoExporting`; the screens are `VideoEditorView`, `VideoPreview`,
-  `VideoTimelineView` (one AppKit canvas), `VideoInspector` + `VideoInspectorParts`, `VideoExportSheet`,
+  captions, voice), `VideoAutoCovering` (Auto Cover's work in the background and before an export), `VideoSaving`, `VideoExporting`; the screens are `VideoEditorView`, `VideoPreview`,
+  `VideoTimelineView` (one AppKit canvas), `VideoInspector` + `VideoInspectorParts` + `VideoCoverPanel`, `VideoExportSheet`,
   `VideoMontageSheet`.
 
 ## Not yet

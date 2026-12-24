@@ -69,9 +69,18 @@ private struct VGUniforms {
     var kind: SIMD4<Int32>
     /** Camera primaries to BT.2020, columns. */
     var gamut0: SIMD4<Float>, gamut1: SIMD4<Float>, gamut2: SIMD4<Float>
-    /** Covers: centre and radii in the displayed picture; then kind, blur level, seed. */
-    var boxes: (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>)
-    var looks: (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>)
+    /** The displayed picture's size over its long side, and the ground copy's pixels on that side. */
+    var picture: SIMD4<Float>
+    /** Covers ([VideoCover.most]): centre and radii in the displayed picture; then what [VideoCoverGround] says. */
+    var boxes: Eight
+    var looks: Eight
+
+    typealias Eight = (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>)
+
+    static func eight(_ v: [SIMD4<Float>]) -> Eight {
+        func at(_ i: Int) -> SIMD4<Float> { i < v.count ? v[i] : .zero }
+        return (at(0), at(1), at(2), at(3), at(4), at(5), at(6), at(7))
+    }
 }
 
 /** Where one layer of an output frame comes from. */
@@ -84,16 +93,6 @@ enum VideoLayerSource {
     case colour(SIMD3<Float>)
     /** A light, [progress] 0..1 through its time. */
     case light(VideoLightKind, progress: Float, seed: Int)
-}
-
-/** A cover at one moment: its centre and radii in fractions of the displayed picture. */
-struct VideoCoverDraw: Equatable {
-    var kind: VideoCoverKind
-    var x: Float
-    var y: Float
-    var rx: Float
-    var ry: Float
-    var seed: Int
 }
 
 /** One layer of an output frame: its picture, grade, turn, mirror and framing, how opaque and how dark, and its place. */
@@ -171,9 +170,12 @@ final class VideoGradeRenderer: @unchecked Sendable {
     private var pipelines: [MTLPixelFormat: (over: MTLRenderPipelineState, screen: MTLRenderPipelineState)] = [:]
     private let smallPipeline: MTLRenderPipelineState
     private let smallSampler: MTLSamplerState
+    private let groundPipeline: MTLRenderPipelineState
+    private let groundSampler: MTLSamplerState
+    private let coverLight: CoverLight
     /** Small copies are used within one frame; a few turn round. */
-    private var smalls: [MTLTexture] = []
-    private var nextSmall = 0
+    private var smalls = CopyRing()
+    private var grounds = CopyRing()
     private let photoLock = NSLock()
     private var photos: [String: MTLTexture] = [:]
     private var photoOrder: [String] = []
@@ -219,6 +221,8 @@ final class VideoGradeRenderer: @unchecked Sendable {
             pipelines[format] = (try pipeline("vgFragment", format, blend: true), try pipeline("vgFragment", format, blend: true, screen: true))
         }
         smallPipeline = try pipeline("vgSmall", .rgba16Float, blend: false)
+        groundPipeline = try pipeline("vgGround", .rgba16Float, blend: false)
+        coverLight = try CoverLight(device: device, formats: [.bgra8Unorm, .rgba16Float])
         let s = MTLSamplerDescriptor()
         s.minFilter = .linear
         s.magFilter = .linear
@@ -231,6 +235,9 @@ final class VideoGradeRenderer: @unchecked Sendable {
         s.mipFilter = .nearest
         guard let smallSampler = device.makeSamplerState(descriptor: s) else { throw Failure(message: "No Metal sampler") }
         self.smallSampler = smallSampler
+        s.mipFilter = .linear
+        guard let groundSampler = device.makeSamplerState(descriptor: s) else { throw Failure(message: "No Metal sampler") }
+        self.groundSampler = groundSampler
         self.sampler = sampler
         self.lutSampler = lutSampler
         CVMetalTextureCacheCreate(nil, nil, device, nil, &cache)
@@ -276,8 +283,8 @@ final class VideoGradeRenderer: @unchecked Sendable {
         // The CoreVideo textures must live until the GPU is done with them.
         var keep: [CVMetalTexture] = [cvDst]
         // The pictures first, and the small copies that blurs are made from (each a pass of its own).
-        var ready: [(layer: VideoLayerDraw, picture: MTLTexture?, small: MTLTexture?)] = []
-        var smallOf: [ObjectIdentifier: MTLTexture] = [:]
+        var ready: [(layer: VideoLayerDraw, picture: MTLTexture?, small: MTLTexture?, ground: MTLTexture?)] = []
+        var smallOf: [ObjectIdentifier: MTLTexture] = [:], groundOf: [ObjectIdentifier: MTLTexture] = [:]
         for layer in layers where layer.opacity > 0 && layer.place.x < 1 && layer.place.x + layer.place.z > 0 {
             var picture: MTLTexture?
             switch layer.source {
@@ -297,14 +304,20 @@ final class VideoGradeRenderer: @unchecked Sendable {
                 keep.append(cvSrc)
                 picture = t
             }
-            var small: MTLTexture?
-            if let picture, layer.blurred || !layer.covers.isEmpty {
-                small = smallOf[ObjectIdentifier(picture)] ?? makeSmall(picture, commands, index: smallOf.count)
-                // Without the copy a cover couldn't hide anything: rather no picture.
+            var small: MTLTexture?, ground: MTLTexture?
+            if let picture, layer.blurred {
+                small = smallOf[ObjectIdentifier(picture)] ?? makeCopy(picture, side: Self.smallSide, smallPipeline, commands, &smalls)
                 guard small != nil else { continue }
                 smallOf[ObjectIdentifier(picture)] = small
             }
-            ready.append((layer, picture, small))
+            if let picture, !layer.covers.isEmpty {
+                ground = groundOf[ObjectIdentifier(picture)]
+                    ?? makeCopy(picture, side: Self.groundSide, groundPipeline, commands, &grounds, input: layer.grade.input)
+                // Without the copy a cover couldn't hide anything: rather no picture.
+                guard ground != nil else { continue }
+                groundOf[ObjectIdentifier(picture)] = ground
+            }
+            ready.append((layer, picture, small, ground))
         }
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = dst
@@ -317,7 +330,8 @@ final class VideoGradeRenderer: @unchecked Sendable {
         encoder.setFragmentSamplerState(sampler, index: 0)
         encoder.setFragmentSamplerState(lutSampler, index: 1)
         encoder.setFragmentSamplerState(smallSampler, index: 2)
-        for (layer, picture, small) in ready {
+        encoder.setFragmentSamplerState(groundSampler, index: 3)
+        for (layer, picture, small, ground) in ready {
             encoder.setRenderPipelineState(layer.screen ? pipe.screen : pipe.over)
             let split = Float(aids.divider)
             var parts: [(grade: ResolvedVideoGrade, x: Int, width: Int)] = [(layer.grade, 0, outW)]
@@ -327,8 +341,11 @@ final class VideoGradeRenderer: @unchecked Sendable {
             }
             for part in parts where part.width > 0 {
                 encoder.setScissorRect(MTLScissorRect(x: part.x, y: 0, width: part.width, height: outH))
-                draw(layer, part.grade, picture: picture, small: small, encoder, frame: frame, aspect: Float(outW) / Float(max(1, outH)),
+                draw(layer, part.grade, picture: picture, small: small, ground: ground, encoder, frame: frame, aspect: Float(outW) / Float(max(1, outH)),
                      flags: (deep ? 0 : 1) | (aids.clipping ? 2 : 0))
+            }
+            if let picture, !layer.blurred {
+                drawLight(layer, picture, encoder, format: format, width: outW, height: outH, dither: deep ? 0 : Float(frame % 997 + 1))
             }
         }
         encoder.endEncoding()
@@ -340,8 +357,38 @@ final class VideoGradeRenderer: @unchecked Sendable {
         commands.commit()
     }
 
+    /** The leaks and flares of [layer]'s covers, over the layer just drawn and nothing else. */
+    private func drawLight(_ layer: VideoLayerDraw, _ picture: MTLTexture, _ encoder: MTLRenderCommandEncoder, format: MTLPixelFormat,
+                           width: Int, height: Int, dither: Float) {
+        let (pw, ph) = Self.shownSize(picture, turns: layer.turns)
+        let light = VideoCoverGround.lights(layer.covers, width: pw, height: ph)
+        guard !light.leaks.isEmpty || !light.flares.isEmpty, layer.place.z > 0, layer.place.w > 0 else { return }
+        let w = Float(width), h = Float(height)
+        let x0 = max(0, Int((layer.place.x * w).rounded())), x1 = min(width, Int(((layer.place.x + layer.place.z) * w).rounded()))
+        let y0 = max(0, Int((layer.place.y * h).rounded())), y1 = min(height, Int(((layer.place.y + layer.place.w) * h).rounded()))
+        guard x1 > x0, y1 > y0 else { return }
+        encoder.setScissorRect(MTLScissorRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0))
+        // Target pixel -> the layer's place -> the part of the picture it shows -> the picture's pixels.
+        let sx = layer.rect.z * Float(pw) / (layer.place.z * w), sy = layer.rect.w * Float(ph) / (layer.place.w * h)
+        var at = CoverLight.Place(x: layer.rect.x * Float(pw) - layer.place.x * w * sx, y: layer.rect.y * Float(ph) - layer.place.y * h * sy,
+                                  scaleX: sx, scaleY: sy)
+        at.show = min(max(layer.opacity, 0), 1) * min(max(layer.gain, 0), 1)
+        if layer.wipe <= 1 {
+            at.wipe = layer.wipe * w
+            at.wipeSoft = 0.02 * w
+        }
+        at.dither = dither
+        coverLight.draw(encoder, format: format, leaks: light.leaks, flares: light.flares, width: pw, height: ph, at: at)
+    }
+
+    /** A stored picture's size once it is upright. */
+    private static func shownSize(_ picture: MTLTexture?, turns: Int) -> (width: Int, height: Int) {
+        let w = picture?.width ?? 1, h = picture?.height ?? 1
+        return turns % 2 == 0 ? (w, h) : (h, w)
+    }
+
     /** One layer (called under the lock). */
-    private func draw(_ layer: VideoLayerDraw, _ grade: ResolvedVideoGrade, picture: MTLTexture?, small: MTLTexture?,
+    private func draw(_ layer: VideoLayerDraw, _ grade: ResolvedVideoGrade, picture: MTLTexture?, small: MTLTexture?, ground: MTLTexture?,
                       _ encoder: MTLRenderCommandEncoder, frame: Int, aspect: Float, flags: Int32) {
         var lookTex = empty3D, filmTex = empty3D, printTex = empty3D
         var dMin: [Float] = [0, 0, 0], dMax: [Float] = [1, 1, 1]
@@ -375,18 +422,9 @@ final class VideoGradeRenderer: @unchecked Sendable {
         let camera = grade.input == 3 ? VideoSourceFormat.sLog3Cine : grade.input == 4 ? .sLog3 : .appleLog
         let g = Self.gamuts[camera] ?? [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
         func column(_ k: Int) -> SIMD4<Float> { SIMD4(Float(g[0][k]), Float(g[1][k]), Float(g[2][k]), 0) }
-        var boxes = [SIMD4<Float>](repeating: .zero, count: 4), looks = boxes
-        let turned = ((layer.turns % 2) + 2) % 2 == 1
-        let long = Float(max(picture?.width ?? 1, picture?.height ?? 1))
-        let shownW = Float((turned ? picture?.height : picture?.width) ?? 1) / long
-        let shownH = Float((turned ? picture?.width : picture?.height) ?? 1) / long
-        for (k, c) in layer.covers.prefix(4).enumerated() {
-            boxes[k] = SIMD4(c.x, c.y, max(1e-3, c.rx), max(1e-3, c.ry))
-            // The blur's pixels are a good part of the cover's own radius.
-            let radius = min(c.rx * shownW, c.ry * shownH)
-            let level = max(0, log2(max(1, 0.6 * radius * Float(Self.smallSide)))).rounded(.up)
-            looks[k] = SIMD4(Float(c.kind.number), min(level, Float((small?.mipmapLevelCount ?? 1) - 1)), Float(abs(c.seed) % 1000), 0)
-        }
+        let (shownW, shownH) = Self.shownSize(picture, turns: layer.turns)
+        let covers = layer.covers.prefix(VideoCover.most)
+        let long = Float(max(shownW, shownH))
         var u = VGUniforms(
             rect: layer.rect, ev: grade.exposureEv, contrast: grade.contrast, strength: grade.strength, grain: grade.grain,
             frame: Float(frame % 100_000), lookSize: Float(lookTex.width), filmSize: Float(filmTex.width),
@@ -396,9 +434,11 @@ final class VideoGradeRenderer: @unchecked Sendable {
             extra: SIMD4(min(max(layer.opacity, 0), 1), min(max(layer.gain, 0), 1), min(max(layer.white, 0), 1), layer.wipe),
             place: layer.place, tone: SIMD4(grade.temperature, grade.tint, grade.saturation, grade.shadows),
             more: SIMD4(grade.highlights, progress, layer.screen && kind == 0 ? -1 : Float(abs(seed) % 1000), aspect),
-            kind: SIMD4(kind, Int32(min(4, layer.covers.count)), layer.blurred ? 1 : 0, flags),
+            kind: SIMD4(kind, Int32(covers.count), layer.blurred ? 1 : 0, flags),
             gamut0: column(0), gamut1: column(1), gamut2: column(2),
-            boxes: (boxes[0], boxes[1], boxes[2], boxes[3]), looks: (looks[0], looks[1], looks[2], looks[3]))
+            picture: SIMD4(Float(shownW) / long, Float(shownH) / long, Float(max(ground?.width ?? 1, ground?.height ?? 1)), 0),
+            boxes: VGUniforms.eight(covers.map { SIMD4($0.x, $0.y, max(1e-3, $0.rx), max(1e-3, $0.ry)) }),
+            looks: VGUniforms.eight(covers.map { VideoCoverGround.look($0, width: shownW, height: shownH, blurred: layer.blurred) }))
         if kind == 2 { u.dMin = SIMD4(colour, 1) }
         encoder.setFragmentBytes(&u, length: MemoryLayout<VGUniforms>.stride, index: 0)
         encoder.setFragmentTexture(picture ?? emptyPicture, index: 0)
@@ -406,6 +446,7 @@ final class VideoGradeRenderer: @unchecked Sendable {
         encoder.setFragmentTexture(filmTex, index: 2)
         encoder.setFragmentTexture(printTex, index: 3)
         encoder.setFragmentTexture(small ?? emptyPicture, index: 4)
+        encoder.setFragmentTexture(ground ?? emptyPicture, index: 5)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
     }
 
@@ -416,34 +457,43 @@ final class VideoGradeRenderer: @unchecked Sendable {
 
     // MARK: Small copies
 
-    /** Pixels on a small copy's long side. */
-    private static let smallSide = 256
+    /** Pixels on the long side of the small copy (blurred fills) and of the ground copy (under covers). */
+    private static let smallSide = 256, groundSide = 1024
 
-    /** [picture] averaged down to [smallSide], with ever smaller ones under it (the blurs pick one by their size). */
-    private func makeSmall(_ picture: MTLTexture, _ commands: MTLCommandBuffer, index: Int) -> MTLTexture? {
-        let k = Double(Self.smallSide) / Double(max(picture.width, picture.height, 1))
-        let w = max(8, Int((Double(picture.width) * k).rounded())), h = max(8, Int((Double(picture.height) * k).rounded()))
-        // The GPU may still read the last frames' copies, so they take turns.
-        if smalls.count < 24 {
-            smalls.append(emptyPicture)
-            nextSmall = smalls.count - 1
-        } else {
-            nextSmall = (nextSmall + 1) % smalls.count
-        }
-        if smalls[nextSmall].width != w || smalls[nextSmall].height != h || smalls[nextSmall] === emptyPicture {
-            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: w, height: h, mipmapped: true)
+    /** The GPU may still read the last frames' copies, so they take turns. */
+    private struct CopyRing {
+        var textures: [MTLTexture] = []
+        var next = 0
+
+        mutating func texture(_ device: MTLDevice, width: Int, height: Int) -> MTLTexture? {
+            next = textures.count < 24 ? textures.count : (next + 1) % textures.count
+            if next < textures.count, textures[next].width == width, textures[next].height == height { return textures[next] }
+            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: width, height: height, mipmapped: true)
             d.usage = [.renderTarget, .shaderRead]
             d.storageMode = .private
             guard let t = device.makeTexture(descriptor: d) else { return nil }
-            smalls[nextSmall] = t
+            if next < textures.count { textures[next] = t } else { textures.append(t) }
+            return t
         }
-        let target = smalls[nextSmall]
+    }
+
+    /**
+     * [picture] averaged down to [side] pixels by [pipeline], with ever smaller ones under it (the blurs pick one by their
+     * size). [input]: the signal it holds, for the copy in linear light.
+     */
+    private func makeCopy(_ picture: MTLTexture, side: Int, _ pipeline: MTLRenderPipelineState, _ commands: MTLCommandBuffer,
+                          _ ring: inout CopyRing, input: Int32 = 0) -> MTLTexture? {
+        let k = Double(side) / Double(max(picture.width, picture.height, 1))
+        let w = max(8, Int((Double(picture.width) * k).rounded())), h = max(8, Int((Double(picture.height) * k).rounded()))
+        guard let target = ring.texture(device, width: w, height: h) else { return nil }
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = target
         pass.colorAttachments[0].loadAction = .dontCare
         pass.colorAttachments[0].storeAction = .store
         guard let e = commands.makeRenderCommandEncoder(descriptor: pass) else { return nil }
-        e.setRenderPipelineState(smallPipeline)
+        e.setRenderPipelineState(pipeline)
+        var input = input
+        e.setFragmentBytes(&input, length: MemoryLayout<Int32>.stride, index: 0)
         e.setFragmentTexture(picture, index: 0)
         e.setFragmentSamplerState(sampler, index: 0)
         e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
@@ -594,8 +644,9 @@ final class VideoGradeRenderer: @unchecked Sendable {
         float4 more;
         int4 kind;
         float4 gamut0, gamut1, gamut2;
-        float4 boxes[4];
-        float4 looks[4];
+        float4 picture;
+        float4 boxes[8];
+        float4 looks[8];
     };
 
     constant float R0 = -0.05641088, RT = 0.01, LC = 47.28711236, LB = 0.00964052, LG = 0.08550479, BETA = 0.69336945;
@@ -616,6 +667,11 @@ final class VideoGradeRenderer: @unchecked Sendable {
         float3 lo = x * x / 3.0;
         float3 hi = (exp((x - c) / a) + b) / 12.0;
         return select(lo, hi, x >= 0.5) * 3.75;  // 18% grey (signal ~0.38) lands on 0.18
+    }
+    float3 hlgEncode(float3 l) {
+        const float a = 0.17883277, b = 0.28466892, c = 0.55991073;
+        l = max(l / 3.75, 0.0);
+        return select(sqrt(3.0 * l), a * log(max(12.0 * l - b, 1e-6)) + c, l > 1.0 / 12.0);
     }
     float3 srgbDecode(float3 c) {
         return select(c / 12.92, pow((max(c, 0.0) + 0.055) / 1.055, float3(2.4)), c >= 0.04045);
@@ -658,6 +714,7 @@ final class VideoGradeRenderer: @unchecked Sendable {
     }
     float3 logEncode(float3 x, int input) {
         if (input == 1) return appleLogEncode(x);
+        if (input == 2) return hlgEncode(x);
         if (input <= 4) return sLog3Encode(x);
         if (input == 5) return fLogEncode(x, 0.555556, 0.009468, 0.344676, 0.790453, 8.735631, 0.00089);
         if (input == 6) return fLogEncode(x, 5.555556, 0.064829, 0.245281, 0.384316, 8.799461, 0.000889);
@@ -706,6 +763,58 @@ final class VideoGradeRenderer: @unchecked Sendable {
         return (t.sample(s, float2(a.x, a.y), level(lod)) * g0.x + t.sample(s, float2(b.x, a.y), level(lod)) * g1.x) * g0.y
              + (t.sample(s, float2(a.x, b.y), level(lod)) * g0.x + t.sample(s, float2(b.x, b.y), level(lod)) * g1.x) * g1.y;
     }
+
+    /** A place in the picture as shown -> in the stored frame (mirrored when flipped, then its quarter turns). */
+    float2 vgStored(float2 up, int turns, int flip) {
+        if (flip != 0) up.x = 1.0 - up.x;
+        if (turns == 1) return float2(up.y, 1.0 - up.x);
+        if (turns == 2) return float2(1.0 - up.x, 1.0 - up.y);
+        if (turns == 3) return float2(1.0 - up.y, up.x);
+        return up;
+    }
+
+    /** The picture in its own linear light, premultiplied, read around places measured in its long side. */
+    struct VGGround {
+        texture2d<float> t;
+        sampler s;
+        float2 size;
+        float pixels;
+        int turns, flip;
+
+        /** Averaged over about [r]. */
+        float4 coarse(float2 q, float r) const {
+            return t.sample(s, vgStored(q / size, turns, flip), level(log2(max(r * pixels, 1.0))));
+        }
+        /** The same without the squares a single small copy shows: 3x3 taps, half as coarse. */
+        float4 smooth(float2 q, float r) const {
+            float4 sum = float4(0.0);
+            for (int k = 0; k < 9; k++) {
+                float2 o = float2(float(k % 3) - 1.0, float(k / 3) - 1.0);
+                sum += coarse(q + o * r * 0.5, r * 0.5) * (o.x == 0.0 ? 2.0 : 1.0) * (o.y == 0.0 ? 2.0 : 1.0);
+            }
+            return sum / 16.0;
+        }
+        /**
+         * Out of focus, as censor.frag's lensBlur: an even disc (or the iris's polygon) of radius [r], in which bright lights
+         * weigh more and show as discs of their own, over a share of the picture averaged as far.
+         */
+        float4 lens(float2 q, float r, float blades, float2 bright) const {
+            float4 sum = float4(0.0);
+            float all = 0.0;
+            for (int k = 0; k < 80; k++) {
+                float a = float(k) * 2.39996323, d = sqrt((float(k) + 0.5) / 80.0) * r;
+                if (blades > 2.5) {
+                    float s = 2.0 * M_PI_F / blades;
+                    d *= cos(0.5 * s) / cos(fmod(a + 0.3, s) - 0.5 * s);
+                }
+                float4 c = coarse(q + d * float2(cos(a), sin(a)), r * 0.2);
+                float w = 1.0 + 9.0 * smoothstep(bright.x, bright.y, max(c.r, max(c.g, c.b)));
+                sum += c * w;
+                all += w;
+            }
+            return mix(sum / all, smooth(q, r), 0.25);
+        }
+    };
     float vgNoise(float2 p, float seed) {
         float2 i = floor(p), f = fract(p);
         f = f * f * (3.0 - 2.0 * f);
@@ -745,23 +854,47 @@ final class VideoGradeRenderer: @unchecked Sendable {
     }
 
     float3 vgGrade(VOut in, constant VGUniforms& u, texture2d<float> video, texture3d<float> look, texture3d<float> film,
-                   texture3d<float> print, texture2d<float> small, sampler s, sampler s3, sampler sm, thread float& alpha,
-                   thread float2& shown) {
+                   texture3d<float> print, texture2d<float> small, texture2d<float> under, sampler s, sampler s3, sampler sm,
+                   sampler su, thread float& alpha, thread bool& covered) {
         // Output pixel -> upright source (the reframing; mirrored when flipped) -> the stored frame (its quarter turns).
         float2 up = u.rect.xy + in.uv * u.rect.zw;
-        shown = up;
-        if (u.flip != 0) up.x = 1.0 - up.x;
-        float2 b;
-        if (u.turns == 1) b = float2(up.y, 1.0 - up.x);
-        else if (u.turns == 2) b = float2(1.0 - up.x, 1.0 - up.y);
-        else if (u.turns == 3) b = float2(1.0 - up.y, up.x);
-        else b = up;
+        float2 b = vgStored(up, u.turns, u.flip);
         float4 raw = u.kind.z != 0 ? vgSoft(small, sm, b, 4.0) : video.sample(s, b);
-        for (int k = 0; k < u.kind.y; k++) {
-            // Under a cover there is only an average of the picture, whatever is drawn over it.
-            float e = length((shown - u.boxes[k].xy) / u.boxes[k].zw);
-            float w = 1.0 - smoothstep(1.0, 1.3, e);
-            if (w > 0.0) raw = mix(raw, vgSoft(small, sm, b, u.looks[k].y), w);
+        if (u.kind.y > 0) {
+            // Under a cover there is only an average of the picture, in linear light, whatever is drawn over it.
+            VGGround ground = {under, su, u.picture.xy, u.picture.z, u.turns, u.flip};
+            float2 q = up * u.picture.xy;
+            float4 c = raw;
+            float shown[8];
+            // Of lens blurs that overlap only the strongest at this place counts: towards its edge one is almost sharp, which
+            // drawn over another would bring back what that one hides.
+            int lens = -1;
+            float r = 0.0;
+            for (int k = 0; k < u.kind.y; k++) {
+                // All of it inside the outline; it fades out past that.
+                shown[k] = 1.0 - smoothstep(1.0, 1.0 + u.looks[k].w, length((up - u.boxes[k].xy) / u.boxes[k].zw));
+                if (shown[k] <= 0.002) continue;
+                covered = true;
+                if (u.looks[k].x == 0.0 && u.looks[k].y * shown[k] > r) {
+                    lens = k;
+                    r = u.looks[k].y * shown[k];
+                }
+            }
+            if (covered) c = float4((u.input > 0 ? logDecode(raw.rgb / max(raw.a, 1e-3), u.input) : srgbDecode(raw.rgb / max(raw.a, 1e-3))) * raw.a, raw.a);
+            if (lens >= 0) {
+                // Focus falls off as behind a lens: the disc grows from the edge in, so the sharp picture is never seen
+                // through a blurred one. It only mixes in where the disc is smaller than the copy can show.
+                float2 bright = u.input > 0 ? float2(0.5, 2.5) / exp2(u.ev) : float2(0.7, 1.0);
+                c = mix(c, ground.lens(q, r, u.looks[lens].z, bright), smoothstep(0.0, min(2.0 / u.picture.z, 0.9 * u.looks[lens].y), r));
+            }
+            // Averages come last: whatever they mix with, they only ever take detail away.
+            for (int k = 0; k < u.kind.y; k++) {
+                if (u.looks[k].x != 0.0 && shown[k] > 0.002) c = mix(c, ground.smooth(q, u.looks[k].y), shown[k]);
+            }
+            if (covered) {
+                float3 l = c.rgb / max(c.a, 1e-3);
+                raw = float4((u.input > 0 ? logEncode(l, u.input) : srgbEncode(l)) * c.a, c.a);
+            }
         }
         alpha = raw.a;
         float3 src = clamp(raw.rgb / max(raw.a, 1e-3), 0.0, 1.0);
@@ -810,8 +943,9 @@ final class VideoGradeRenderer: @unchecked Sendable {
     fragment float4 vgFragment(VOut in [[stage_in]], constant VGUniforms& u [[buffer(0)]],
                                texture2d<float> video [[texture(0)]], texture3d<float> look [[texture(1)]],
                                texture3d<float> film [[texture(2)]], texture3d<float> print [[texture(3)]],
-                               texture2d<float> small [[texture(4)]], sampler s [[sampler(0)]], sampler s3 [[sampler(1)]],
-                               sampler sm [[sampler(2)]]) {
+                               texture2d<float> small [[texture(4)]], texture2d<float> under [[texture(5)]],
+                               sampler s [[sampler(0)]], sampler s3 [[sampler(1)]], sampler sm [[sampler(2)]],
+                               sampler su [[sampler(3)]]) {
         // What falls outside the layer's place shows the layer under it.
         VOut v = in;
         v.uv = (in.uv - u.place.xy) / u.place.zw;
@@ -827,29 +961,15 @@ final class VideoGradeRenderer: @unchecked Sendable {
             return float4(l * opacity * u.extra.y, opacity);
         }
         float alpha = 1.0;
-        float2 shown = float2(0.0);
-        float3 c = vgGrade(v, u, video, look, film, print, small, s, s3, sm, alpha, shown);
-        for (int k = 0; k < u.kind.y; k++) {
-            float2 d = (shown - u.boxes[k].xy) / u.boxes[k].zw;
-            float e = length(d), seed = u.looks[k].z;
-            if (u.looks[k].x == 1.0) {
-                float edge = 1.0 + 0.3 * (vgNoise(d * 1.6 + seed, seed) - 0.5);
-                float l = 3.2 * exp(-pow(e / edge, 2.0) * 1.1);
-                c = 1.0 - (1.0 - c) * (1.0 - vgBurn(l));
-            } else if (u.looks[k].x == 2.0) {
-                float3 l = float3(1.0, 0.95, 0.88) * 3.0 * exp(-e * e * 1.6);
-                l += float3(0.55, 0.7, 1.0) * 1.2 * exp(-abs(d.y) * 7.0) * exp(-abs(d.x) * 0.55);
-                l += float3(1.0, 0.6, 0.35) * 0.35 * exp(-pow((e - 1.7) * 5.0, 2.0));
-                c = 1.0 - (1.0 - c) * exp(-l);
-            }
-        }
+        bool covered = false;
+        float3 c = vgGrade(v, u, video, look, film, print, small, under, s, s3, sm, su, alpha, covered);
         if ((u.kind.w & 2) != 0) {
             if (max(c.r, max(c.g, c.b)) >= 0.998) c = float3(1.0, 0.15, 0.1);
             else if (max(c.r, max(c.g, c.b)) <= 0.004) c = float3(0.1, 0.3, 1.0);
         }
         c = mix(c * u.extra.y, float3(1.0), u.extra.z);
         // In 8 bits a smooth sky steps; half a step of noise hides that. An untouched clip stays untouched.
-        if ((u.kind.w & 1) != 0 && u.mode != 0) c += (vgHash(in.pos.xy + 5.0, u.frame) + vgHash(in.pos.xy + 41.0, u.frame) - 1.0) / 255.0;
+        if ((u.kind.w & 1) != 0 && (u.mode != 0 || covered)) c += (vgHash(in.pos.xy + 5.0, u.frame) + vgHash(in.pos.xy + 41.0, u.frame) - 1.0) / 255.0;
         opacity *= alpha;
         // The screen pipeline adds what it gets as it is.
         return float4(u.more.z < 0.0 ? c * opacity : c, opacity);
@@ -865,6 +985,21 @@ final class VideoGradeRenderer: @unchecked Sendable {
             }
         }
         return sum / 64.0;
+    }
+
+    /** The same in the picture's own linear light, for what is drawn under covers. */
+    fragment float4 vgGround(VOut in [[stage_in]], constant int& input [[buffer(0)]], texture2d<float> t [[texture(0)]],
+                             sampler s [[sampler(0)]]) {
+        float2 dx = dfdx(in.uv), dy = dfdy(in.uv);
+        float4 sum = float4(0.0);
+        for (int y = 0; y < 4; y++) {
+            for (int x = 0; x < 4; x++) {
+                float4 c = t.sample(s, in.uv + dx * ((float(x) + 0.5) / 4.0 - 0.5) + dy * ((float(y) + 0.5) / 4.0 - 0.5));
+                float3 v = clamp(c.rgb / max(c.a, 1e-3), 0.0, 1.0);
+                sum += float4((input > 0 ? logDecode(v, input) : srgbDecode(v)) * c.a, c.a);
+            }
+        }
+        return sum / 16.0;
     }
     """
 }

@@ -58,6 +58,12 @@ sed 's/#version 300 es/#version 310 es/' "$SRC/scan.frag" > "$TMP/scan.frag"
   sed '1,/^\/\/@lights$/d' "$SRC/censor.frag"
 } > "$TMP/censor.frag"
 
+# The light of Video mode's covers (shaders/cover_light.glsl): the leaks and flares by themselves.
+{ header "out vec4 fragColor;"
+  printf 'const float uGrain = 0.0;\nconst float uGrainSize = 1.0;\nvec3 grainNoise(vec2 p, float tone) { return vec3(0.0); }\n'
+  cat "$SRC/light_leak.glsl" "$SRC/film_leak.glsl" "$SRC/lens_flare.glsl" "$SRC/cover_light.glsl"
+} > "$TMP/cover_light.frag"
+
 sed 's/#version 300 es/#version 310 es/' "$SRC/develop.vert" > "$TMP/develop_vert.vert"
 
 translate() {  # translate <name> <stage file> <entry point>
@@ -72,6 +78,7 @@ translate develop_export develop_export.frag developExportFragment frag
 translate bokeh_prep bokeh_prep.frag bokehPrepFragment frag
 translate scan scan.frag scanFragment frag
 translate censor censor.frag censorFragment frag
+translate cover_light cover_light.frag coverLightFragment frag
 
 python3 -I - "$TMP" "$OUT/DevelopLayout.swift" << 'EOF'
 import json, sys
@@ -92,6 +99,7 @@ esize, ebuf, euni, etex = layout("develop_export")
 psize, pbuf, puni, ptex = layout("bokeh_prep")
 ssize, sbuf, suni, stex = layout("scan")
 csize, cbuf, cuni, ctex = layout("censor")
+lsize, lbuf, luni, _ = layout("cover_light")
 if (fsize, funi, ftex) != (esize, euni, etex):
     sys.exit("gen.sh: preview and export fragment shaders have different layouts")
 
@@ -156,6 +164,13 @@ enum DevelopLayout {{
     ]
     static let censorTextures: [String: Int] = [
 {chr(10).join(f'        "{n}": {b},' for n, b in sorted(ctex.items(), key=lambda kv: kv[1]))}
+    ]
+
+    /** The light of Video mode's covers (cover_light.glsl). */
+    static let coverLightBlockSize = {lsize}
+    static let coverLightBufferIndex = {lbuf}
+    static let coverLightUniforms: [String: Uniform] = [
+{table(luni)}
     ]
 }}
 """

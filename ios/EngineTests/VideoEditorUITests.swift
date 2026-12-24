@@ -286,6 +286,111 @@ final class VideoEditorUITests: XCTestCase {
         XCTAssertNil(m.message)
     }
 
+    // MARK: Auto Cover
+
+    /** Every clip is looked through once, later ones too, and nothing goes out before that. */
+    func testAutoCoverCoversEveryClip() async throws {
+        let m = model()
+        var asked: [String] = [], slow = false
+        m.coverFinder = { clip, parts in
+            asked.append(clip.name + " " + parts.map(\.rawValue).sorted().joined(separator: "+"))
+            if slow { try await Task.sleep(nanoseconds: 400_000_000) }
+            let track = VideoTrack(points: [VideoTrackPoint(t: 0, x: 0.5, y: 0.5, w: 0.2, h: 0.2)])
+            return VideoCoverFinds(found: clip.name.hasPrefix("Rehearsal") ? [] : parts.sorted { $0.rawValue < $1.rawValue }.map { ($0, track) }, from: 0, to: 2)
+        }
+        try await three(m)
+        XCTAssertTrue(asked.isEmpty)
+        m.setAutoCover(.intimate)
+        try await wait("three clips to be looked through") { m.project.unsearched.isEmpty && !m.isRebuilding }
+        XCTAssertEqual(asked, ["Morning.mov chest+groin", "Rehearsal.mov chest+groin", "Portrait.mov chest+groin"])
+        XCTAssertEqual(m.project.clips.map(\.covers.count), [2, 0, 2])
+        XCTAssertEqual(m.project.clips[0].covers.map(\.kind), [.leak, .leak])
+        XCTAssertNil(m.message)
+
+        // The look of all of them changes at once, but for the one that has its own.
+        let own = m.project.clips[0].covers[0].id
+        m.editCover(m.project.clips[0].id, own) { $0.kind = .blur }
+        m.changeAutoLook { $0.kind = .flare }
+        XCTAssertEqual(m.project.clips[0].covers.map(\.kind), [.blur, .flare])
+        XCTAssertEqual(m.project.clips[2].covers.map(\.kind), [.flare, .flare])
+
+        // One that was taken away isn't put back.
+        m.removeCover(m.project.clips[2].id, m.project.clips[2].covers[0].id)
+        try await wait("the preview") { !m.isRebuilding }
+        XCTAssertEqual(m.project.clips[2].covers.count, 1)
+
+        // Undoing to before the search finds the same again without looking.
+        while m.canUndo { m.undo() }
+        m.redo()
+        while m.canRedo, m.project.autoCover == nil { m.redo() }
+        try await wait("covers after undo and redo") { m.project.autoCover != nil && m.project.clips.count == 3 && m.project.unsearched.isEmpty }
+        XCTAssertEqual(asked.count, 3)
+
+        // A clip added now is covered in the export, however soon that starts.
+        slow = true
+        m.addFiles([try await clip("Late.mov", SIMD3(0.7, 0.7, 0.4))])
+        try await wait("the clip") { m.project.clips.count == 4 }
+        XCTAssertFalse(m.project.clips[3].covers.contains { $0.found != nil })
+        let p = try await m.withCovers(m.project, m.material, work: VideoWork())
+        XCTAssertTrue(p.unsearched.isEmpty)
+        XCTAssertEqual(p.clips[3].covers.count, 2)
+        try await wait("the same in the project") { m.project.unsearched.isEmpty }
+        XCTAssertEqual(asked.filter { $0.hasPrefix("Late") }.count, 1)
+
+        m.setAutoCover(nil)
+        XCTAssertTrue(m.project.clips.allSatisfy { $0.covers.isEmpty })
+        XCTAssertTrue(m.works.isEmpty)
+    }
+
+    /** A clip that can't be looked through stops the export, not the editing. */
+    func testAutoCoverLetsNothingOutThatItCouldNotSee() async throws {
+        struct Broken: LocalizedError { var errorDescription: String? { "No picture." } }
+        let m = model()
+        var tries = 0
+        m.coverFinder = { clip, _ in
+            if clip.name.hasPrefix("Rehearsal") {
+                tries += 1
+                throw Broken()
+            }
+            return VideoCoverFinds(found: [], from: 0, to: 2)
+        }
+        try await three(m)
+        m.setAutoCover(.faces)
+        try await wait("the message") { m.message?.contains("Rehearsal") == true }
+        try await wait("the others") { m.project.unsearched.count == 1 && !m.coveringByItself && !m.isRebuilding }
+        XCTAssertEqual(tries, 1)
+        XCTAssertNotNil(m.project.autoCover)
+        let out = folder.appendingPathComponent("Out", isDirectory: true)
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        var choice = VideoSiteChoice()
+        choice.sites = ["youtube"]
+        m.exportForSites(choice, to: out)
+        m.runQueue()
+        try await wait("the export's end", seconds: 60) { !m.exporting }
+        guard case .failed(let why)? = m.jobs.first?.state else { return XCTFail("\(m.jobs)") }
+        XCTAssertTrue(why.contains("Rehearsal"), why)
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: out.path).filter { $0.hasSuffix(".mp4") }.isEmpty)
+        // Without that clip it goes out.
+        m.toggleHidden(m.project.clips[1].id)
+        m.exportForSites(choice, to: out)
+        m.runQueue()
+        try await wait("the second export", seconds: 60) { !m.exporting }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: out.path).filter { $0.hasSuffix(".mp4") }.count, 1)
+    }
+
+    /** Cancelled in the corner: off, and what is covered so far stays. */
+    func testCancellingSwitchesAutoCoverOff() async throws {
+        let m = model()
+        m.coverFinder = { clip, _ in
+            if clip.name.hasPrefix("Rehearsal") { throw CancellationError() }
+            return VideoCoverFinds(found: [(.face, VideoTrack(points: [VideoTrackPoint(t: 0, x: 0.5, y: 0.5, w: 0.2, h: 0.2)]))], from: 0, to: 2)
+        }
+        try await three(m)
+        m.setAutoCover(.faces)
+        try await wait("it to be off") { m.project.autoCover == nil && m.message != nil }
+        XCTAssertEqual(m.project.clips.map(\.covers.count), [1, 0, 0])
+    }
+
     // MARK: Screens
 
     /** How wide [view] makes itself when it is offered [width]. */
@@ -389,6 +494,18 @@ final class VideoEditorUITests: XCTestCase {
             XCTAssertLessThanOrEqual(width(of: VideoInspector(model: m), offered: panel), panel + 0.5, what)
         }
         check("the video", nil)
+        m.coverFinder = { _, parts in
+            VideoCoverFinds(found: parts.map { ($0, VideoTrack(points: [VideoTrackPoint(t: 0, x: 0.5, y: 0.5, w: 0.2, h: 0.2)])) }, from: 0, to: 60)
+        }
+        m.setAutoCover(.both)
+        try await wait("Auto Cover") { m.project.unsearched.isEmpty }
+        check("the video with Auto Cover", nil)
+        for kind in VideoCoverKind.allCases {
+            m.changeAutoLook { $0.kind = kind }
+            check("the video with Auto Cover's \(kind)", nil)
+            let look = try XCTUnwrap(m.project.autoCover?.look)
+            XCTAssertLessThanOrEqual(width(of: VStack { VideoCoverLookPanel(cover: look) { _, _ in } }, offered: panel), panel + 0.5, "\(kind)'s settings")
+        }
         check("a title", title)
         check("a light", light)
         check("a sound", m.project.audio[0].id)
@@ -478,6 +595,14 @@ final class VideoEditorUITests: XCTestCase {
         try await show("3-clip", CGSize(width: 1280, height: 800), VideoEditorView(model: m))
         try await show("3-clip-zoomed", CGSize(width: 1280, height: 800), VideoEditorView(model: m)) { m.timelineZoom(4) }
         try await show("3-clip-small", CGSize(width: 720, height: 620), VideoEditorView(model: m))
+        m.coverFinder = { _, parts in
+            let at: [VideoBodyPart: Double] = [.chest: 0.4, .groin: 0.65]
+            return VideoCoverFinds(found: parts.map { ($0, VideoTrack(points: [VideoTrackPoint(t: 0, x: 0.45, y: at[$0] ?? 0.2, w: 0.2, h: 0.15)])) }, from: 0, to: 60)
+        }
+        m.setAutoCover(.intimate)
+        try await wait("Auto Cover") { m.project.unsearched.isEmpty }
+        m.selected = nil
+        try await show("3-auto-cover", CGSize(width: 1280, height: 800), VideoEditorView(model: m))
         m.versionID = m.project.versions.first?.id
         m.safeAreaOf = "reels"
         m.selected = nil

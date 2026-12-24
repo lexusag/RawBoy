@@ -173,6 +173,8 @@ struct VideoLayerSpec: @unchecked Sendable {
     let follow: VideoTrack?
     let steady: VideoStabiliser?
     let covers: [VideoCover]
+    /** Where the covers' light lies: the paths without their jitter, which a beam as long as the picture would enlarge. */
+    let lights: [VideoTrack]
     /** The clip's span on the timeline, seconds. */
     let start: Double
     let end: Double
@@ -203,12 +205,7 @@ struct VideoLayerSpec: @unchecked Sendable {
     /** The clip's covers at timeline time [t]. */
     func covers(at t: Double) -> [VideoCoverDraw] {
         let source = clip.sourceTime(at: t - start)
-        return covers.compactMap { c in
-            guard let p = c.track.at(source) else { return nil }
-            // Unsure of the place: a larger cover.
-            let k = c.size * (p.sure < VideoTrack.unsure ? 1.35 : 1) * 0.5
-            return VideoCoverDraw(kind: c.kind, x: Float(p.x), y: Float(p.y), rx: Float(p.w * k), ry: Float(p.h * k), seed: c.seed)
-        }
+        return zip(covers, lights).compactMap { c, light in c.draw(at: source, light: light) }
     }
 }
 
@@ -759,13 +756,14 @@ enum VideoTimeline {
             let need = max(outW, outH) / max(0.05, tight)
             side = Int(min(4096, need, max(w, h)).rounded(.up))
         }
+        let covers = project.coversShown ? clip.covers : []
         return VideoLayerSpec(
             trackID: track, clip: clip, photoSide: side, missing: size == nil || track == kCMPersistentTrackID_Invalid,
             grade: ResolvedVideoGrade(clip.grade, source: source),
             turns: (clip.isPhoto ? 0 : (material.media[clip.path]?.turns ?? 0)) + clip.turns, width: w, height: h,
             follow: clip.followOn ? clip.follow?.smoothed(seconds: 0.5) : nil,
             steady: clip.stabilise && !clip.isPhoto ? material.steady[clip.path].map { $0.displayed(turns: clip.turns, flip: clip.flip) } : nil,
-            covers: project.coversShown ? clip.covers : [], start: start, end: start + clip.duration)
+            covers: covers, lights: covers.map { $0.kind == .blur ? $0.track : $0.track.steadied(seconds: 0.15) }, start: start, end: start + clip.duration)
     }
 
     /**
