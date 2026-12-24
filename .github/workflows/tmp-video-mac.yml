@@ -15,7 +15,7 @@ jobs:
       matrix:
         os: [macos-26]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -108,8 +108,20 @@ jobs:
           export TEST_RUNNER_RAWBOY_VIDEO_SNAPSHOTS="$RUNNER_TEMP/shots"
           xcodebuild test -scheme RawBoyEngineTestsMac -destination 'platform=macOS' -only-testing:RawBoyEngineTestsMac/VideoPipelineTests \
             -only-testing:RawBoyEngineTestsMac/VideoEditorTests -only-testing:RawBoyEngineTestsMac/VideoRulesTests -only-testing:RawBoyEngineTestsMac/VideoEditorUITests \
-            -derivedDataPath "$RUNNER_TEMP/dd" CODE_SIGN_IDENTITY=- > "$RUNNER_TEMP/test.log" 2>&1 || true
-          grep -E "error:|VIDEO-TEST|Test Case .*(failed|skipped)|Executed .* tests|TEST (SUCCEEDED|FAILED)|program_source" "$RUNNER_TEMP/test.log" | sort -u | head -150
+            -test-timeouts-enabled YES -default-test-execution-time-allowance 60 -maximum-test-execution-time-allowance 60 \
+            -derivedDataPath "$RUNNER_TEMP/dd" CODE_SIGN_IDENTITY=- > "$RUNNER_TEMP/test.log" 2>&1 &
+          x=$!
+          # A test that hangs: where its threads stand, then the end of it.
+          for i in $(seq 1 180); do
+            sleep 5; kill -0 $x 2>/dev/null || break
+            if [ $((i % 24)) = 0 ]; then
+              grep -E "Test Case .* started" "$RUNNER_TEMP/test.log" | tail -1
+              p=$(pgrep -x xctest | head -1)
+              [ -n "$p" ] && { sample "$p" 2 -file "$RUNNER_TEMP/s.txt" >/dev/null 2>&1; grep -E "^ +[0-9]+ Thread|RawBoy|semaphore|psynch|dispatch_sync|mach_msg" "$RUNNER_TEMP/s.txt" | cut -c1-200 | head -120 | sed 's/^/SAMPLE /'; }
+            fi
+          done
+          kill $x 2>/dev/null || true
+          grep -E "error:|VIDEO-TEST|Test Case .*(passed|failed|skipped)|Executed .* tests|TEST (SUCCEEDED|FAILED)|program_source" "$RUNNER_TEMP/test.log" | sort -u | head -150
           grep -q "TEST SUCCEEDED" "$RUNNER_TEMP/test.log"
 
       # The app and the engine are arm64 only: an Intel machine (they are easier to get) can compile them, not run them.
