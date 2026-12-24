@@ -193,7 +193,7 @@ final class EditorViewModel: ObservableObject {
                     previousEdits = PreviousEdits(name: name, params: previous.params, defaults: previous.defaults)
                 }
                 #else
-                let opened = try await session.open(url) { initial ?? persistence?.restore(url, defaults: $0) ?? carryOverEdits(previous.params, previous.defaults, $0) }
+                let opened = try await session.open(url) { initial ?? persistence?.restore(url, defaults: $0) ?? carryOverEdits(previous.params, previous.defaults, $0, own: $0) }
                 #endif
                 if let old = source, old != url { Imports.delete(old) }
                 source = url
@@ -290,26 +290,30 @@ final class EditorViewModel: ObservableObject {
 
     /**
      * Edits from the previous file carry over to the next one. White balance only
-     * carries over if the user changed it; otherwise the new file's as-shot WB is used.
+     * carries over if the user changed it; otherwise the new file's as-shot WB is used. What belongs to one photo comes
+     * from [own]: the new file's defaults, or for Copy previous the edits the photo already has.
      */
-    private func carryOverEdits(_ previousParams: DevelopParams, _ previousDefaults: DevelopParams, _ newDefaults: DevelopParams) -> DevelopParams {
-        // Rotation, flips, straightening, perspective, crop, masks, light leaks, light effects and healing strokes belong to one photo.
+    private func carryOverEdits(_ previousParams: DevelopParams, _ previousDefaults: DevelopParams, _ newDefaults: DevelopParams,
+                                own: DevelopParams) -> DevelopParams {
+        // Rotation, flips, straightening, perspective, crop, masks, light leaks, lens flares, light effects, healing strokes and Censor belong to one photo.
         var p = previousParams
-        p.rotation = newDefaults.rotation
-        p.flipHorizontal = newDefaults.flipHorizontal
-        p.flipVertical = newDefaults.flipVertical
-        p.straighten = newDefaults.straighten
-        p.perspectiveVertical = newDefaults.perspectiveVertical
-        p.perspectiveHorizontal = newDefaults.perspectiveHorizontal
-        p.scale = newDefaults.scale
-        p.masks = newDefaults.masks
-        p.leaks = newDefaults.leaks
-        p.filmLeaks = newDefaults.filmLeaks
+        p.rotation = own.rotation
+        p.flipHorizontal = own.flipHorizontal
+        p.flipVertical = own.flipVertical
+        p.straighten = own.straighten
+        p.perspectiveVertical = own.perspectiveVertical
+        p.perspectiveHorizontal = own.perspectiveHorizontal
+        p.scale = own.scale
+        p.masks = own.masks
+        p.leaks = own.leaks
+        p.filmLeaks = own.filmLeaks
         p.disabledSections = []
-        p.fx = newDefaults.fx
-        p.healSpots = newDefaults.healSpots
-        p.aiDenoise = newDefaults.aiDenoise  // a network run per photo: chosen per photo, never carried
-        p = p.withCrop(newDefaults.crop)
+        p.fx = own.fx
+        p.flares = own.flares
+        p.healSpots = own.healSpots
+        p.censor = own.censor
+        p.aiDenoise = own.aiDenoise  // a network run per photo: chosen per photo, never carried
+        p = p.withCrop(own.crop)
         let wbEdited = p.temperature != previousDefaults.temperature || p.tint != previousDefaults.tint
         if !wbEdited {
             p.temperature = newDefaults.temperature
@@ -331,11 +335,11 @@ final class EditorViewModel: ObservableObject {
 
     /**
      * Copy previous (⇧C): gives this photo the previous photo's edits, as they used to carry over by themselves. Geometry,
-     * masks, leaks, effects and healing stay this photo's own; white balance moves only if it had been changed. One undo step.
+     * masks, leaks, flares, effects, healing and Censor stay this photo's own; white balance moves only if it had been changed. One undo step.
      */
     func copyPrevious() {
         guard canCopyPrevious, let previous = previousEdits else { return }
-        commit(carryOverEdits(previous.params, previous.defaults, state.defaults), force: true)
+        commit(carryOverEdits(previous.params, previous.defaults, state.defaults, own: state.params), force: true)
         message = "Copied the settings of \(previous.name)"
     }
 
@@ -646,9 +650,18 @@ final class EditorViewModel: ObservableObject {
 
     // MARK: - Generated film leaks (see FilmLeaks.swift)
 
+    /**
+     * Generated leaks the photo takes: together with the leaks placed by hand LightLeaks.maxLeaks, and with those the
+     * Censor's Light leak looks draw FilmLeaks.maxLeaks.
+     */
+    var filmLeakRoom: Int {
+        let p = state.params
+        return max(0, min(LightLeaks.maxLeaks - p.leaks.count, FilmLeaks.maxLeaks - Censor.leakCount(p.censor)))
+    }
+
     @discardableResult
     func addFilmLeak(_ type: FilmLeakType? = nil, aspect: Float, shortSideSprockets: Bool = false) -> String? {
-        if state.params.leaks.count + state.params.filmLeaks.count >= LightLeaks.maxLeaks { return nil }
+        if state.params.filmLeaks.count >= filmLeakRoom { return nil }
         let leak = FilmLeaks.random(
             type: type,
             aspect: aspect,
@@ -664,7 +677,7 @@ final class EditorViewModel: ObservableObject {
     @discardableResult
     func rollFilmLeak(_ type: FilmLeakType, aspect: Float, selectedId: String?, shortSideSprockets: Bool = false) -> String? {
         let p = state.params
-        let room = max(0, LightLeaks.maxLeaks - p.leaks.count)
+        let room = filmLeakRoom
         guard room > 0 else { return nil }
         let idx = selectedId.flatMap { id in p.filmLeaks.firstIndex { $0.id == id } }
         var leak = FilmLeaks.random(
@@ -687,7 +700,7 @@ final class EditorViewModel: ObservableObject {
 
     @discardableResult
     func randomFilmRoll(aspect: Float, shortSideSprockets: Bool = false) -> String? {
-        let cap = max(0, LightLeaks.maxLeaks - state.params.leaks.count)
+        let cap = filmLeakRoom
         guard cap > 0 else { return nil }
         let roll = Array(FilmLeaks.randomRoll(aspect: aspect, seed: FilmLeaks.newSeed(), shortSideSprockets: shortSideSprockets).prefix(cap))
         edit(force: true) { $0.filmLeaks = roll }
@@ -740,6 +753,102 @@ final class EditorViewModel: ObservableObject {
 
     func clearHeal() {
         if !state.params.healSpots.isEmpty { edit(force: true) { $0.healSpots = [] } }
+    }
+
+    // MARK: - Lens flares (see LensFlares.swift)
+
+    /** Adds a random flare of [type] (nil: any); returns its id, nil when the photo has as many as it takes (the Censor's included). */
+    @discardableResult
+    func addFlare(_ type: FlareType? = nil, aspect: Float) -> String? {
+        let p = state.params
+        if p.flares.count + Censor.flareCount(p.censor) >= LensFlares.maxFlares { return nil }
+        let flare = LensFlares.random(type: type, aspect: Double(aspect), seed: Double.random(in: 0..<1))
+        edit(force: true) { $0.flares.append(flare) }
+        return flare.id
+    }
+
+    /** A flare's slider or drag; [force] for a button (new variation, show/hide). */
+    func updateFlare(_ id: String, force: Bool = false, _ change: (inout LensFlare) -> Void) {
+        edit(force: force) { p in
+            if let i = p.flares.firstIndex(where: { $0.id == id }) { change(&p.flares[i]) }
+        }
+    }
+
+    func removeFlare(_ id: String) {
+        edit(force: true) { $0.flares.removeAll { $0.id == id } }
+    }
+
+    // MARK: - Censor (see Censor.swift)
+
+    /** Whether a Censor layer can take [effect] now: the light looks share the Light tool's leaks and flares. */
+    func censorRoom(_ effect: CensorEffect) -> Bool {
+        let p = state.params
+        switch effect {
+        case .leak: return p.filmLeaks.count + Censor.leakCount(p.censor) < FilmLeaks.maxLeaks
+        case .flare: return p.flares.count + Censor.flareCount(p.censor) < LensFlares.maxFlares
+        default: return true
+        }
+    }
+
+    /** Adds a Censor layer (up to Censor.maxLayers); returns its id, nil when full. */
+    func addCensor(_ effect: CensorEffect = .blur) -> String? {
+        if state.params.censor.count >= Censor.maxLayers || !censorRoom(effect) { return nil }
+        let layer = CensorLayer(effect)
+        edit(force: true) { $0.censor.append(layer) }
+        return layer.id
+    }
+
+    /** A Censor layer's slider or handle drag; [force] for a button. */
+    func updateCensor(_ id: String, force: Bool = false, _ change: (inout CensorLayer) -> Void) {
+        edit(force: force) { p in
+            if let i = p.censor.firstIndex(where: { $0.id == id }) { change(&p.censor[i]) }
+        }
+    }
+
+    func removeCensor(_ id: String) {
+        edit(force: true) { $0.censor.removeAll { $0.id == id } }
+        session.dropBrush(id)
+    }
+
+    /** Starts a shape on a layer (its own undo step); false when the layer is full. */
+    func addCensorShape(_ layerId: String, _ shape: CensorShape) -> Bool {
+        guard let l = state.params.censor.first(where: { $0.id == layerId }), l.shapes.count < Censor.maxShapes else { return false }
+        updateCensor(layerId, force: true) { $0.shapes.append(shape) }
+        return true
+    }
+
+    func removeCensorShape(_ layerId: String, _ shapeId: String) {
+        updateCensor(layerId, force: true) { $0.shapes.removeAll { $0.id == shapeId } }
+    }
+
+    /** Starts a stroke (one undo step for the whole stroke); false when the layer is full. */
+    func beginCensorStroke(_ layerId: String, _ stroke: CensorStroke) -> Bool {
+        guard let l = state.params.censor.first(where: { $0.id == layerId }), l.strokes.count < Censor.maxStrokes else { return false }
+        updateCensor(layerId, force: true) { $0.strokes.append(stroke) }
+        return true
+    }
+
+    /** Part of the step beginCensorStroke started, however slow the stroke. [widths]: one per point for a pen stroke, else empty. */
+    func extendCensorStroke(_ layerId: String, _ strokeId: String, _ points: [Float], _ widths: [Float]) {
+        var p = state.params
+        guard let l = p.censor.firstIndex(where: { $0.id == layerId }),
+              let s = p.censor[l].strokes.lastIndex(where: { $0.id == strokeId }) else { return }
+        let room = Censor.maxPoints - p.censor[l].strokes[s].points.count / 2
+        guard room > 0 else { return }
+        p.censor[l].strokes[s].points += points.prefix(room * 2)
+        if p.censor[l].strokes[s].widths != nil { p.censor[l].strokes[s].widths! += widths.prefix(room) }
+        show(p)
+    }
+
+    func undoCensorStroke(_ layerId: String) {
+        updateCensor(layerId, force: true) { if !$0.strokes.isEmpty { $0.strokes.removeLast() } }
+    }
+
+    func clearCensor(_ layerId: String) {
+        updateCensor(layerId, force: true) {
+            $0.strokes = []
+            $0.shapes = []
+        }
     }
 
     // MARK: - Light effects (see LightEffects.swift)

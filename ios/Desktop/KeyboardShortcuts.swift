@@ -20,7 +20,7 @@ final class KeyboardShortcuts {
         case leftBracket = 33, rightBracket = 30, backslash = 42
         case left = 123, right = 124, down = 125, up = 126, one = 18, two = 19
         case j = 38, k = 40, l = 37, i = 34, m = 46, x = 7, g = 5
-        case three = 20, four = 21, five = 23, s = 1, q = 12, w = 13, zero = 29, minus = 27, equal = 24, delete = 51, forwardDelete = 117, space = 49, `return` = 36, keypadEnter = 76, escape = 53, slash = 44
+        case three = 20, four = 21, five = 23, r = 15, p = 35, s = 1, q = 12, w = 13, zero = 29, minus = 27, equal = 24, delete = 51, forwardDelete = 117, space = 49, `return` = 36, keypadEnter = 76, escape = 53, slash = 44
     }
 
     init(model: DesktopModel) { self.model = model }
@@ -246,6 +246,19 @@ final class KeyboardShortcuts {
         return nil
     }
 
+    /** What a plain key does while Censor is open, nil when it isn't one of Censor's. */
+    private func censorAction(_ key: Key) -> EditorAction? {
+        switch key {
+        case .o: .censorTool(.ellipse)
+        case .r: .censorTool(.rect)
+        case .p: .censorTool(.paint)
+        case .e: .censorTool(.erase)
+        case .i: .censorTool(.pick)
+        case .m: .toggleCover
+        default: nil
+        }
+    }
+
     private func handle(_ event: NSEvent) -> NSEvent? {
         guard let key = Key(rawValue: event.keyCode) else { return event }
         // A menu is open: Esc is its own (it closes it); the tool or screen behind stays as it is.
@@ -320,7 +333,15 @@ final class KeyboardShortcuts {
             commands.send(.copyPrevious)
             return nil
         }
+        // Censor's own keys come first (E erases there); X opens and closes it from every tool but Masks, as on the web.
+        if commands.censorOpen, flags.isEmpty, let action = censorAction(key) {
+            commands.send(action)
+            return nil
+        }
         switch key {
+        case .x:
+            guard flags.isEmpty, !commands.masksOpen else { return event }
+            commands.send(.toggleMode(.censor))
         case .f: commands.send(.togglePhotoOnly)
         case .z: commands.send(.zoom100AtPointer)
         case .d: commands.send(.cycleFrame)

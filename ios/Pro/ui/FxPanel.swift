@@ -24,10 +24,10 @@ private func fxColor(_ hue: Float) -> Color {
     return Color(red: Double(c[0]), green: Double(c[1]), blue: Double(c[2]))
 }
 
-/** The full hue circle for the Colour slider. */
-private let hueTrack: [Color] = [0, 60, 120, 180, 240, 300, 360].map { fxColor(Float($0)) }
+/** The full hue circle for the Colour slider (light effects, lens flares). */
+let hueWheelTrack: [Color] = [0, 60, 120, 180, 240, 300, 360].map { fxColor(Float($0)) }
 
-private func hueName(_ h: Float) -> String {
+func hueWheelName(_ h: Float) -> String {
     let d = (h.truncatingRemainder(dividingBy: 360) + 360).truncatingRemainder(dividingBy: 360)
     switch d {
     case ..<15: return "Red"
@@ -57,8 +57,8 @@ struct FxPanelActions {
     /** A slider ([force] false) or a button ([force] true). */
     let onUpdate: (String, Bool, (inout LightEffect) -> Void) -> Void
     let onRemove: (String) -> Void
-    /** Switches to the light leaks tool (they share one top-bar button). */
-    let onLeaks: () -> Void
+    /** Switches to another light tool (they share one top-bar button). */
+    let onTool: (EditorMode) -> Void
     let onToggleZoom: () -> Void
     let onDone: () -> Void
 }
@@ -105,13 +105,7 @@ struct FxPanel: View {
         let selected = effects.first { $0.id == selectedId }
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
-                Picker("", selection: Binding(get: { true }, set: { if !$0 { actions.onLeaks() } })) {
-                    Text("Light leaks").tag(false)
-                    Text("Effects").tag(true)
-                }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-                .neutralSegments()
+                LightToolPicker(tool: .fx, onTool: actions.onTool)
                 Button(zoomed ? "Fit" : "100%", action: actions.onToggleZoom)
                     .controlSize(.small)
                 Button("Done", action: actions.onDone)
@@ -211,7 +205,7 @@ struct FxPanel: View {
                         .font(.subheadline.weight(selected ? .medium : .regular))
                         .foregroundStyle(e.enabled ? .primary : .secondary)
                         .lineLimit(1)
-                    Text("\(hueName(e.hue)) · \(Int(e.intensity.rounded()))%")
+                    Text("\(hueWheelName(e.hue)) · \(Int(e.intensity.rounded()))%")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -282,8 +276,8 @@ struct FxPanel: View {
                 ParamSlider(label: "Glow", value: fx.glow, range: 0...100, defaultValue: fx.kind.glow, format: formatPlain) { v in
                     set(fx) { $0.glow = v }
                 }
-                ParamSlider(label: "Colour", value: fx.hue, range: 0...360, defaultValue: fx.kind.hue, format: hueName,
-                            trackGradient: hueTrack) { v in set(fx) { $0.hue = v } }
+                ParamSlider(label: "Colour", value: fx.hue, range: 0...360, defaultValue: fx.kind.hue, format: hueWheelName,
+                            trackGradient: hueWheelTrack) { v in set(fx) { $0.hue = v } }
                 ParamSlider(label: "Colour mix", value: fx.spread, range: 0...100, defaultValue: fx.kind.spread,
                             format: formatPlain) { v in set(fx) { $0.spread = v } }
             }
@@ -349,12 +343,7 @@ struct FxPanel: View {
     private var iosBody: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Picker("", selection: Binding(get: { true }, set: { if !$0 { actions.onLeaks() } })) {
-                    Text("Light leaks").tag(false)
-                    Text("Effects").tag(true)
-                }
-                .pickerStyle(.segmented)
-                .neutralSegments()
+                LightToolPicker(tool: .fx, onTool: actions.onTool)
                 Button(zoomed ? "Fit" : "100%", action: actions.onToggleZoom)
                 Button("Done", action: actions.onDone).fontWeight(.semibold)
             }
@@ -449,8 +438,8 @@ struct FxPanel: View {
         ParamSlider(label: "Glow", value: fx.glow, range: 0...100, defaultValue: fx.kind.glow, format: formatPlain) { v in
             set(fx) { $0.glow = v }
         }
-        ParamSlider(label: "Colour", value: fx.hue, range: 0...360, defaultValue: fx.kind.hue, format: hueName,
-                    trackGradient: hueTrack) { v in set(fx) { $0.hue = v } }
+        ParamSlider(label: "Colour", value: fx.hue, range: 0...360, defaultValue: fx.kind.hue, format: hueWheelName,
+                    trackGradient: hueWheelTrack) { v in set(fx) { $0.hue = v } }
         ParamSlider(label: "Colour mix", value: fx.spread, range: 0...100, defaultValue: fx.kind.spread,
                     format: formatPlain) { v in set(fx) { $0.spread = v } }
         Note("Drag inside the box to move the effect, the dots to size it along and across, the round knob to turn it. New random draws a new pattern with the same settings. Colour mix lets each line drift from the colour (sparks in blue, violet and green). Effects aren't saved in presets: they belong to this photo.")

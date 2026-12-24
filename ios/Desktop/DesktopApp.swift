@@ -283,7 +283,9 @@ struct DesktopCommands: Commands {
             Button("Crop & Rotate") { model.commands.send(.toggleMode(.geometry)) }.keyboardShortcut("c", modifiers: []).disabled(!ready)
             Button("Masks") { model.commands.send(.toggleMode(.masks)) }.disabled(!ready)
             Button("Healing Brush") { model.commands.send(.toggleMode(.heal)) }.disabled(!ready)
+            Button("Censor (X)") { model.commands.send(.toggleMode(.censor)) }.disabled(!ready)
             Button("Light Leaks & Effects") { model.commands.send(.toggleMode(.leaks)) }.disabled(!ready)
+            Button("Lens Flares") { model.commands.send(.toggleMode(.flares)) }.disabled(!ready)
             Button("Presets") { model.commands.send(.toggleMode(.presets)) }.disabled(!proMode || state.busy)
             // ⌘C and ⌘V are taken by the key monitor (KeyboardShortcuts), which leaves text fields their own copy and paste.
             Button("Copy Edits (⌘C)") { model.copyEdits(nil) }.disabled(!(proMode ? ready : autoReady))

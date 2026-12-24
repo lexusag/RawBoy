@@ -139,6 +139,13 @@ public enum LensFlares {
                          size: Float(size), softness: softness, seed: r.next())
     }
 
+    /** The same flare drawn anew. */
+    public static func newVariation(_ f: LensFlare, seed: Double = Double.random(in: 0..<1)) -> LensFlare {
+        var g = f
+        g.seed = seed
+        return g
+    }
+
     /** The colour of `hue` (degrees) as exposure ratios: saturated, never quite zero, so strong light still burns to white. */
     public static func tint(_ hue: Float) -> [Float] {
         let h = ((hue.truncatingRemainder(dividingBy: 360)) + 360).truncatingRemainder(dividingBy: 360) / 60

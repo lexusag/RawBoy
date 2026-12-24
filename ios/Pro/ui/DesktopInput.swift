@@ -32,7 +32,13 @@ enum EditorAction: Equatable {
     case toggleHealPins
     /** Toggle Visualize Spots check view (V while Heal & Clone is open). */
     case toggleSpotCheck
-    /** Removes the selected healing stroke (Delete). */
+    #if os(macOS)
+    /** The Censor's tool (O, R, P, E, I while Censor is open). */
+    case censorTool(CensorTool)
+    /** Marks the covered area on the photo (M while Censor is open). */
+    case toggleCover
+    #endif
+    /** Removes the selected healing stroke, Censor shape or lens flare (Delete). */
     case deleteSelection
     /** Closes the open tool (Esc, Return). */
     case done
@@ -61,6 +67,8 @@ final class EditorCommands: ObservableObject {
     var masksOpen = false
     /** Heal & Clone tool is open: 1/2/3 pick mode, H cycles pins, V toggles Visualize Spots. */
     var healOpen = false
+    /** Censor is open: O, R, P, E and I pick its tools, M shows the cover. */
+    var censorOpen = false
     /** Crop & rotate is open: E leaves the photo where it is (as in Auto) instead of sending it to Auto. */
     var cropOpen = false
 
