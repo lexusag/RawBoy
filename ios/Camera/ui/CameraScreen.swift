@@ -666,7 +666,7 @@ struct CameraScreen: View {
 
     /** The place beside the flash holds something: the merge button or a status. */
     private var mergeSlotUsed: Bool {
-        mergeOffered || vm.recordingSeconds != nil || vm.stackProgress != nil || vm.pending > 0 || vm.unsaved > 0
+        mergeOffered || vm.recordingSeconds != nil || vm.stackProgress != nil || (vm.unsaved > 0 && vm.pending == 0)
     }
 
     /**
@@ -972,6 +972,8 @@ struct CameraScreen: View {
     }
 
     private func cycleMerge() {
+        // VoiceOver still reaches the button while frames stack, when the choice can't change.
+        guard !vm.isMerging else { return }
         let mode = vm.settings.burstMode.next
         vm.setBurstMode(mode)
         UISelectionFeedbackGenerator().selectionChanged()
