@@ -423,6 +423,16 @@ final class VideoPipelineTests: XCTestCase {
         XCTAssertGreaterThan(bright(f, 0.7...0.86), 40)
         let amber = stride(from: 0.7, to: 0.86, by: 1.0 / 360).reduce(0) { $0 + f.row($1).filter { $0.x > 0.8 && $0.z < 0.45 }.count }
         XCTAssertGreaterThan(amber, 40, "the word being said")
+        // Film subtitles: yellow letters with a black edge, the word being said in white.
+        p.captions.style = .film
+        for highlight in [false, true] {
+            p.captions.highlight = highlight
+            f = try await frame(p, m, at: 1)
+            let dots = stride(from: 0.7, to: 0.86, by: 1.0 / 360).flatMap { f.row($0) }
+            XCTAssertGreaterThan(dots.filter { $0.x > 0.9 && $0.y > 0.8 && $0.z < 0.3 }.count, 60, "yellow")
+            XCTAssertGreaterThan(dots.filter { $0.max() < 0.04 }.count, 60, "black")
+            XCTAssertEqual(dots.contains { $0.min() > 0.95 }, highlight, "white")
+        }
         // A see-through logo: a red disc, nothing around it.
         let logo = folder.appendingPathComponent("logo.png")
         let c = try XCTUnwrap(CGContext(data: nil, width: 100, height: 100, bitsPerComponent: 8, bytesPerRow: 400, space: CGColorSpace(name: CGColorSpace.sRGB)!,

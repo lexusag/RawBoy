@@ -244,6 +244,39 @@ final class VideoEditorUITests: XCTestCase {
         }
     }
 
+    /** Stands in for the speech model: tells what it is doing, as that does, then answers. */
+    private final class Writer: VideoCaptioning, @unchecked Sendable {
+        func transcribe(_ url: URL, language: String?, work: VideoWork, status: @escaping @Sendable (String) -> Void) async throws -> VideoTranscript {
+            for k in 1...3 {
+                status("Step \(k) for \(url.lastPathComponent)")
+                work.progress = Double(k) / 3
+                try await Task.sleep(nanoseconds: 150_000_000)
+                try work.check()
+            }
+            return VideoTranscript(language: language ?? "en", words: [VideoWord(from: 0.1, to: 0.9, text: url.lastPathComponent)])
+        }
+    }
+
+    /** Each file's line in the corner tells what is going on, and goes when its captions are there. */
+    func testCaptionProgressGoesWhenDone() async throws {
+        let m = model(), writer = Writer()
+        m.captioner = writer
+        let a = try await clip("One.mov", SIMD3(0.9, 0.7, 0.5), volume: 0.3), b = try await clip("Two.mov", SIMD3(0.5, 0.7, 0.9), volume: 0.3)
+        m.addFiles([a, b])
+        try await wait("two clips") { m.project.clips.count == 2 }
+        m.makeCaptions(language: "uk")
+        try await wait("a line that says what it does") { m.works.first?.name.hasPrefix("Step") == true && m.works.count == 1 }
+        try await wait("both captions") { m.project.transcripts.count == 2 }
+        try await wait("an empty corner", seconds: 3) { m.works.isEmpty }
+        // Cancel ends it too, and leaves the captions as they were.
+        m.makeCaptions(language: "uk", again: true)
+        try await wait("a line") { m.works.first?.name.hasPrefix("Step") == true }
+        m.works[0].work.cancel()
+        try await wait("an empty corner after Cancel", seconds: 3) { m.works.isEmpty }
+        XCTAssertEqual(m.project.transcripts.count, 2)
+        XCTAssertNil(m.message)
+    }
+
     // MARK: Screens
 
     /** How wide [view] makes itself when it is offered [width]. */

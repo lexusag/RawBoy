@@ -326,8 +326,7 @@ extension VideoEditorModel {
 
     private func renameWork(_ work: VideoWork, _ name: String) {
         guard let i = works.firstIndex(where: { $0.work === work }) else { return }
-        let old = works[i]
-        works[i] = VideoTaskLine(name: name, work: work, progress: old.progress)
+        works[i].name = name
     }
 
     /** The text of one caption as the person typed it. */
