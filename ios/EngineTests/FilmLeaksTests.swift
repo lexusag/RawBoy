@@ -99,16 +99,16 @@ final class FilmLeaksTests: XCTestCase {
         var leak = FilmLeaks.random(type: .edge, aspect: 1.5, seed: 0.3)
         (leak.cx, leak.cy, leak.w, leak.h, leak.angle) = (0.5, 0.5, 0.4, 0.3, 30)
         let (width, height): (Float, Float) = (3000, 2000)
-        let before = FilmLeaks.boxPoint(leak, width: width, height: height, u: -1, v: 0)
-        let pulled = FilmLeaks.boxStretched(leak, width: width, height: height, hu: 1, hv: 0, dx: 200, dy: 90)
-        let after = FilmLeaks.boxPoint(pulled, width: width, height: height, u: -1, v: 0)
+        let before = FilmLeaks.boxPoint(leak, width, height, -1, 0)
+        let pulled = FilmLeaks.boxStretched(leak, width, height, 1, 0, 200, 90)
+        let after = FilmLeaks.boxPoint(pulled, width, height, -1, 0)
         XCTAssertEqual(before.x, after.x, accuracy: 0.01)
         XCTAssertEqual(before.y, after.y, accuracy: 0.01)
         XCTAssertGreaterThan(pulled.w, leak.w)
         XCTAssertEqual(pulled.h, leak.h)
-        let inside = FilmLeaks.boxLocal(leak, width: width, height: height, x: before.x, y: before.y)
-        XCTAssertEqual(inside.x, -1, accuracy: 1e-4)
-        XCTAssertEqual(inside.y, 0, accuracy: 1e-4)
+        let inside = FilmLeaks.boxLocal(leak, width, height, before.x, before.y)
+        XCTAssertEqual(inside.u, -1, accuracy: 1e-4)
+        XCTAssertEqual(inside.v, 0, accuracy: 1e-4)
     }
 
     func testAngleAndHideAreKept() throws {
