@@ -1,6 +1,9 @@
 # RawBoy Desktop for Windows
 
-Tauri 2 shell around RawBoy Web. Loads `web/dist`'s `desktop.html` from bundled assets with
+How it is built. For installing and using it see [RawBoy Desktop for Windows](../docs/windows.md), for releases
+[docs/windows-release.md](../docs/windows-release.md), for the decisions behind it [docs/windows-port.md](../docs/windows-port.md).
+
+A Tauri 2 shell around RawBoy Web's code, with the C++ engine as DLLs. Loads `web/dist`'s `desktop.html` from bundled assets with
 cross-origin isolation (`COOP: same-origin`, `COEP: require-corp`) and a strict CSP.
 
 ## Prerequisites (Windows 11)
@@ -46,6 +49,13 @@ cross-origin isolation (`COOP: same-origin`, `COEP: require-corp`) and a strict 
    # Terminal 2
    cd windows/src-tauri && cargo tauri dev
    ```
+
+Without the engine's DLLs beside the exe (below) the app decodes with WebAssembly.
+
+## Installers
+
+Every release builds and attaches them for x64 and ARM64 (`.github/workflows/windows-installer.yml`). For a branch that isn't merged yet, run
+**Windows test installer** in Actions; pull requests don't build any.
 
 ## The command line
 

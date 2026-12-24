@@ -1,6 +1,6 @@
 # AI denoise model
 
-RawBoy Pro's and Auto's **AI denoise** (RawBoy Desktop, RawBoy Web with WebGPU) runs the RawNIND Linear Rec.2020
+RawBoy Pro's and Auto's **AI denoise** (RawBoy Desktop for the Mac and Windows, RawBoy Web with WebGPU) runs the RawNIND Linear Rec.2020
 denoiser (Brummer & De Vleeschouwer, "Learning Joint Denoising, Demosaicing, and Compression from the Raw Natural Image
 Noise Dataset", arXiv:2501.08924). Its pretrained weights are dual-licensed GPL-3.0 + CC BY 4.0
 (github.com/trougnouf/rawnind_jddc README); RawBoy uses them under **CC BY 4.0** only, with the attribution and the
@@ -11,7 +11,7 @@ the checkpoint fits.
 
 | File | What |
 |---|---|
-| `web/models/rawnind_linear_fp16.onnx` | ONNX, FP16-stored weights cast to FP32, FP32 compute, 15.5 MB; copied into the web build by `vite.config.ts` |
+| `web/models/rawnind_linear_fp16.onnx` | ONNX, FP16-stored weights cast to FP32, FP32 compute, 15.5 MB; copied into the web build by `vite.config.ts`; RawBoy Desktop for Windows runs it in ONNX Runtime with DirectML (`windows/crates/rawboy-ai`) |
 | `ios/models/RawNindLinear.mlpackage` | Core ML MLProgram, FP32 weights and compute, 31 MB; bundled in `RawBoyEngineMac` |
 | `export_rawnind.py` | makes both from the checkpoint |
 | `measure_gain.py` | measures the output scale and offset the apps undo |
