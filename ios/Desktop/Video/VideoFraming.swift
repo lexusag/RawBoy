@@ -367,12 +367,14 @@ struct VideoVoice: Codable, Equatable, Sendable {
     var amount: Double = 0.7
 }
 
-/** A stretch [from]..[to] of a file with frames added in between, at its own speed, for smooth slow motion. */
+/** A stretch [from]..[to] of a file with just the frames a clip's speed shows, at their own times in the file. */
 struct VideoSmoothCopy: Codable, Equatable, Sendable {
     var path: String
     var from: Double
     var to: Double
     var on = true
+    /** What it was made for ([VideoClip.betweenRecipe]); nil in copies older than that. */
+    var recipe: String?
 
     /** Whether the copy has all of the source span a clip plays. */
     func covers(_ a: Double, _ b: Double) -> Bool { on && from <= a + 1e-3 && b <= to + 1e-3 }

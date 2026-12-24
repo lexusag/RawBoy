@@ -201,9 +201,30 @@ struct VideoInspector: View {
     }
 
     private func speed(_ clip: VideoClip) -> some View {
-        let fps = model.sourceFps(clip), times = model.smoothTimes
-        return VideoSection("Speed", edited: clip.speed != 1 || clip.ramp != nil, onReset: { model.editSelected { $0.speed = 1; $0.ramp = nil; $0.smooth?.on = false } }) {
-            VideoSlider("Speed", bind("speed", clip.speed * 100) { $0.speed = $1 / 100 }, 10...400, reset: 100, format: VideoSlider.percent)
+        let fps = model.sourceFps(clip), changed = clip.speed != 1 || clip.ramp != nil
+        let range = clip.framesPerShown(sourceFps: fps, fps: model.project.fps) ?? 1...1
+        return VideoSection("Speed", edited: changed || clip.between != .recorded || !clip.keepPitch, onReset: { model.editSelected {
+            $0.speed = 1
+            $0.ramp = nil
+            $0.between = .recorded
+            $0.keepPitch = true
+        } }) {
+            // Twice as slow is as far from the middle as twice as fast.
+            VideoSlider("Speed", bind("speed", log2(clip.speed)) { $0.speed = (exp2($1) * 100).rounded() / 100 },
+                        log2(VideoClip.speeds.lowerBound)...log2(VideoClip.speeds.upperBound), reset: 0) { VideoSlider.percent(exp2($0) * 100) }
+            HStack(spacing: 4) {
+                ForEach([0.25, 0.5, 1, 2, 4, 8], id: \.self) { s in
+                    let on = abs(clip.speed - s) < 0.005
+                    Button { model.editSelected { $0.speed = s } } label: {
+                        Text(VideoSlider.percent(s * 100)).font(.caption).lineLimit(1).minimumScaleFactor(0.8).frame(maxWidth: .infinity).padding(.vertical, 4)
+                            .background(RoundedRectangle(cornerRadius: 5).fill(Color.primary.opacity(on ? 0.2 : 0.08)))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : [])
+                }
+            }
+            VideoLengthField(label: "Lasts", seconds: clip.duration) { model.setLength($0) }
+                .help("Type how long the clip should last; its speed follows. On the timeline: ⌥-drag one of its ends")
             VideoChoice("Change along the clip", Binding<VideoRampShape?>(get: { clip.ramp?.shape }, set: { s in
                 model.editSelected { VideoEditorModel.setRamp(&$0, s, s == .fastMiddle ? 3 : 0.3) }
             }), VideoRampShape.allCases.map { ($0, $0.label) }, first: (nil, "None"))
@@ -211,17 +232,36 @@ struct VideoInspector: View {
                 VideoSlider("Down or up to", bind("ramp", r.factor * 100) { $0.ramp?.factor = $1 / 100 }, 10...500, reset: r.shape == .fastMiddle ? 300 : 30,
                             format: VideoSlider.percent)
             }
-            if times > 1 {
-                Toggle("Smooth slow motion", isOn: Binding(get: { clip.smooth?.on == true }, set: { model.setSmooth($0) }))
-                    .disabled(!VideoSlowMotion.isAvailable)
-                VideoHint(VideoSlowMotion.isAvailable
-                    ? "Frames are missing at this speed. The Mac draws the ones in between into a copy of the clip; fast or crossing movement can smear."
-                    : "Frames are missing at this speed, so it will step. Drawing them in needs macOS 15.4 on Apple silicon.")
+            if clip.between != .recorded || model.speedGains(clip, from: .blend) {
+                VideoChoice("Frames in between", bind("between", clip.between) { $0.between = $1 },
+                            VideoBetween.allCases.filter { $0 != .drawn || VideoRetime.canDraw || clip.between == .drawn }.map { ($0, $0.label) })
+                VideoHint(hint(clip, range))
             }
             if fps > model.project.fps * 1.2 {
                 Button("Every Recorded Frame (\(VideoRate.label(fps)) as \(VideoRate.label(model.project.fps)))") { model.conformSelected() }.controlSize(.small)
                     .help("Slow motion with nothing made up: \(Int((model.project.fps / fps * 100).rounded()))% speed, sound muted")
             }
+            if changed, clip.volume > 0 {
+                Toggle("Keep the sound's pitch", isOn: bind("pitch", clip.keepPitch) { $0.keepPitch = $1 })
+                    .help("Off: slowed sound goes deep and hurried sound goes high, as on a tape")
+            }
+        }
+    }
+
+    /** What the choice of frames in between does at the clip's speed; [range] is recorded frames for each shown one. */
+    private func hint(_ clip: VideoClip, _ range: ClosedRange<Double>) -> String {
+        let slow = range.lowerBound < 0.95
+        switch clip.between {
+        case .recorded:
+            if slow { return "About \(Int((max(0, 1 - range.lowerBound) * 100).rounded()))% of the frames are missing at this speed: the recorded ones repeat, and movement steps." }
+            return "Some recorded frames are left out at this speed, and movement may stutter."
+        case .blend:
+            return slow ? "Recorded frames are mixed. Nothing is made up, but what moves shows double." : "The frames left out are mixed in, like motion blur."
+        case .drawn:
+            guard VideoRetime.canDraw else { return "Drawing frames in needs macOS 15.4 or later on Apple silicon; the recorded ones are shown." }
+            if !model.speedGains(clip, from: .drawn) { return "Every frame this speed needs was recorded." }
+            return "New frames are drawn between the recorded ones. Hands, water and things that cross each other can smear"
+                + (range.lowerBound < 0.24 ? ", more so this slow: look it through." : ".")
         }
     }
 

@@ -10,11 +10,17 @@ protocol VideoCaptioning: AnyObject, Sendable {
     func transcribe(_ url: URL, language: String?, work: VideoWork, status: @escaping @Sendable (String) -> Void) async throws -> VideoTranscript
 }
 
+/** A copy with frames in between that is being made. */
+struct VideoBetweenJob {
+    let copy: VideoSmoothCopy
+    let work: VideoWork
+}
+
 // Finding things in the clips and making things from them: following, covering, steadying, captions, voices.
 extension VideoEditorModel {
     /** Runs a long job beside the editing, with its progress and Cancel in the corner; nil when it stopped or failed. */
-    func perform<T: Sendable>(_ name: String, _ body: @escaping @Sendable (VideoWork) async throws -> T) async -> T? {
-        let line = VideoTaskLine(name: name, work: VideoWork())
+    func perform<T: Sendable>(_ name: String, work: VideoWork = VideoWork(), _ body: @escaping @Sendable (VideoWork) async throws -> T) async -> T? {
+        let line = VideoTaskLine(name: name, work: work)
         works.append(line)
         let ticker = Task { [weak self] in
             while !Task.isCancelled {
@@ -155,8 +161,10 @@ extension VideoEditorModel {
 
     func setStabilise(_ on: Bool) { editSelected { $0.stabilise = on } }
 
-    /** Finds out in the background what [p] needs to know about its files: movement, speech, beats. */
+    /** Finds out in the background what [p] needs to know about its files: movement, speech, beats, frames in between. */
     func lookInto(_ p: VideoProject) {
+        makeBetween()
+        makeTapes(p)
         for path in Set(p.clips.filter { $0.stabilise && !$0.isPhoto }.map(\.path)) where material.steady[path] == nil {
             guard let m = material.media[path], lookingInto.insert("steady|\(path)").inserted else { continue }
             Task {
@@ -256,38 +264,155 @@ extension VideoEditorModel {
         }
     }
 
-    // MARK: Smooth slow motion
+    // MARK: Speed
 
-    /** How many frames the selected clip's slowest part needs for each recorded one; 1 = it has enough. */
-    var smoothTimes: Int {
-        guard let c = selectedClip, !c.isPhoto, c.hold == nil else { return 1 }
-        return VideoSlowMotion.times(sourceFps: sourceFps(c), speed: c.segments.map(\.speed).min() ?? 1, fps: VideoRate.exact(project.fps))
+    /** Whether the frames the selected clip's speed shows aren't just the recorded ones. */
+    func speedGains(_ clip: VideoClip, from between: VideoBetween) -> Bool {
+        clip.gains(from: between, sourceFps: sourceFps(clip), fps: project.fps)
     }
 
-    func setSmooth(_ on: Bool) {
-        guard let clip = selectedClip, let m = material.media[clip.path] else { return }
-        if !on { return editSelected { $0.smooth?.on = false } }
-        if let s = clip.smooth, s.from <= clip.sourceIn + 1e-3, s.to >= clip.sourceOut - 1e-3, FileManager.default.fileExists(atPath: s.path) {
-            return editSelected { $0.smooth?.on = true }
+    func setLength(_ seconds: Double) { editSelected { $0.fit(seconds) } }
+
+    /** The copy [clip] should take its frames from at [fps], and the moments in it; nil when the recorded frames do. */
+    private func wantedCopy(_ clip: VideoClip, fps: Double, _ m: VideoMaterial) -> (copy: VideoSmoothCopy, media: VideoMedia, times: [Double])? {
+        guard !clip.isPhoto, clip.hold == nil, let media = m.media[clip.path], clip.gains(from: clip.between, sourceFps: media.fps, fps: fps),
+              clip.between != .drawn || VideoRetime.canDraw else { return nil }
+        let from = max(0, clip.sourceIn - VideoRetime.handle)
+        let to = min(media.duration > 0 ? media.duration : clip.sourceOut, clip.sourceOut + VideoRetime.handle)
+        let recipe = clip.betweenRecipe(fps: fps)
+        let mark = String(recipe.utf8.reduce(UInt64(0xcbf2_9ce4_8422_2325)) { ($0 ^ UInt64($1)) &* 0x100_0000_01b3 } & 0xffff_ffff, radix: 16)
+        let url = VideoCache.derived(from: media.url, String(format: "%@ %.2f-%.2f %@", clip.between.rawValue, from, to, mark), extension: "mov")
+        return (VideoSmoothCopy(path: url.path, from: from, to: to, recipe: recipe), media, clip.shownMoments(from: from, to: to, fps: fps))
+    }
+
+    /** Whether [clip] has the copy its speed needs at [fps]. */
+    private func hasCopy(_ clip: VideoClip, fps: Double) -> Bool {
+        guard let s = clip.smooth, s.recipe == clip.betweenRecipe(fps: fps), s.covers(clip.sourceIn, clip.sourceOut) else { return false }
+        return FileManager.default.fileExists(atPath: s.path)
+    }
+
+    /**
+     * Makes the frames the clips' speeds lack in the background, once a change has settled, and stops making those a later
+     * change overtook. The copy belongs to the clip, not to an undo step.
+     */
+    func makeBetween() {
+        let fps = project.fps
+        let wanting = project.clips.filter { !$0.hidden && $0.between != .recorded && !hasCopy($0, fps: fps) }
+        for (id, job) in betweenJobs where !wanting.contains(where: {
+            $0.id == id && $0.betweenRecipe(fps: fps) == job.copy.recipe && job.copy.covers($0.sourceIn, $0.sourceOut)
+        }) {
+            job.work.cancel()
+            betweenJobs[id] = nil
         }
-        let times = smoothTimes
-        guard times > 1 else { return }
-        let from = max(0, clip.sourceIn - 0.1), to = min(m.duration, clip.sourceOut + 0.1)
-        let url = VideoCache.derived(from: m.url, String(format: "smooth %d× %.1f-%.1f", times, from, to), extension: "mov")
-        Task {
-            if !VideoCache.isFresh(url, from: m.url) {
-                let done: Bool? = await perform("Making \(clip.name) smooth") { work in
-                    try await VideoSlowMotion.make(m, from: from, to: to, times: times, to: url, work: work)
-                    return true
+        for clip in wanting where betweenJobs[clip.id] == nil {
+            guard let w = wantedCopy(clip, fps: fps, material) else { continue }
+            let url = URL(fileURLWithPath: w.copy.path)
+            if VideoCache.isFresh(url, from: w.media.url) {
+                take(w.copy, for: clip.id)
+                continue
+            }
+            let work = VideoWork()
+            betweenJobs[clip.id] = VideoBetweenJob(copy: w.copy, work: work)
+            Task {
+                // A slider may still be moving.
+                try? await Task.sleep(nanoseconds: 700_000_000)
+                guard betweenJobs[clip.id]?.work === work else { return }
+                let made = await writeCopy(clip, w.copy, w.media, w.times, work)
+                // Overtaken by another change, or the clip is gone.
+                guard betweenJobs[clip.id]?.work === work else { return }
+                betweenJobs[clip.id] = nil
+                if made {
+                    take(w.copy, for: clip.id)
+                } else {
+                    // Cancelled or impossible: the recorded frames, rather than starting once more.
+                    edit { p in if let i = p.clips.firstIndex(where: { $0.id == clip.id }) { p.clips[i].between = .recorded } }
                 }
-                guard done == true else { return }
-                material.media[url.path] = nil
-            }
-            edit { p in
-                guard let i = p.clips.firstIndex(where: { $0.id == clip.id }) else { return }
-                p.clips[i].smooth = VideoSmoothCopy(path: url.path, from: from, to: to)
             }
         }
+    }
+
+    /** Works out the sound of clips whose pitch goes with their speed; it takes a moment, and is heard once it is there. */
+    private func makeTapes(_ p: VideoProject) {
+        for w in VideoTape.wanted(p, material) {
+            let file = w.tape.file(for: w.source)
+            guard material.media[file.path] == nil, lookingInto.insert(file.path).inserted else { continue }
+            Task {
+                // A slider may still be moving.
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                defer { lookingInto.remove(file.path) }
+                guard VideoTape.wanted(shown, material).contains(where: { $0.tape.file(for: $0.source) == file }) else { return }
+                let made = await Task.detached(priority: .userInitiated) { () -> VideoMedia? in
+                    try? await w.tape.make(from: w.source)
+                    return try? await VideoMedia.load(file)
+                }.value
+                // Without it the sound keeps its pitch.
+                guard let made else { return }
+                material.media[file.path] = made
+                rebuildAnew()
+            }
+        }
+    }
+
+    private func writeCopy(_ clip: VideoClip, _ copy: VideoSmoothCopy, _ media: VideoMedia, _ times: [Double], _ work: VideoWork) async -> Bool {
+        let url = URL(fileURLWithPath: copy.path), between = clip.between
+        let done: Bool? = await perform(between == .drawn ? "Drawing frames for \(clip.name)" : "Blending \(clip.name)", work: work) { work in
+            try await VideoRetime.make(media, between, times: times, from: copy.from, to: copy.to, to: url, work: work)
+            return true
+        }
+        guard done == true else { return false }
+        material.media[copy.path] = nil
+        betweenMade.insert(copy.path)
+        return true
+    }
+
+    private func take(_ copy: VideoSmoothCopy, for id: UUID) {
+        guard let i = project.clips.firstIndex(where: { $0.id == id }) else { return }
+        project.clips[i].smooth = copy
+        rebuildAnew()
+        dropOldCopies()
+    }
+
+    /** Deletes the copies made since the app started that no clip uses any more; undoing makes one again. */
+    private func dropOldCopies() {
+        Task {
+            // The player lets go of the old one first.
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            guard !jobs.contains(where: \.isActive), !isDragging else { return }
+            let used = Set((project.clips + project.overlays.map(\.clip)).compactMap { $0.smooth?.path } + betweenJobs.values.map(\.copy.path))
+            for path in betweenMade.subtracting(used) {
+                try? FileManager.default.removeItem(atPath: path)
+                material.media[path] = nil
+                betweenMade.remove(path)
+            }
+        }
+    }
+
+    /** [p] with every copy its clips' speeds need, made now where they aren't there yet, and opened: for an export. */
+    func withCopies(_ p: VideoProject, _ m: VideoMaterial, work: VideoWork) async throws -> (VideoProject, VideoMaterial) {
+        var p = p, m = m
+        for i in p.clips.indices where !p.clips[i].hidden && p.clips[i].between != .recorded {
+            let clip = p.clips[i]
+            if !hasCopy(clip, fps: p.fps) {
+                guard let w = wantedCopy(clip, fps: p.fps, m) else { continue }
+                while betweenJobs.values.contains(where: { $0.copy.path == w.copy.path }) {
+                    try work.check()
+                    try await Task.sleep(nanoseconds: 100_000_000)
+                }
+                if !VideoCache.isFresh(URL(fileURLWithPath: w.copy.path), from: w.media.url) {
+                    guard await writeCopy(clip, w.copy, w.media, w.times, work) else { throw CancellationError() }
+                }
+                p.clips[i].smooth = w.copy
+            }
+            if let path = p.clips[i].smooth?.path, m.media[path] == nil { m.media[path] = try await VideoMedia.load(URL(fileURLWithPath: path)) }
+        }
+        for w in VideoTape.wanted(p, m) {
+            let file = w.tape.file(for: w.source)
+            guard m.media[file.path] == nil else { continue }
+            try work.check()
+            try await w.tape.make(from: w.source)
+            m.media[file.path] = try await VideoMedia.load(file)
+        }
+        return (p, m)
     }
 
     // MARK: Captions

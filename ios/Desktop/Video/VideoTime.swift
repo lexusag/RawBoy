@@ -101,6 +101,85 @@ struct VideoSpeedRamp: Codable, Equatable, Sendable {
     }
 }
 
+/** What shows where a changed speed has no recorded frame, or more of them than it can show. */
+enum VideoBetween: String, Codable, CaseIterable, Sendable {
+    /** The nearest recorded one: slow motion steps, fast motion stutters. */
+    case recorded
+    /** The recorded ones mixed: a soft double picture in slow motion, motion blur in fast motion. */
+    case blend
+    /** New ones, worked out from how everything moves. */
+    case drawn
+
+    var label: String {
+        switch self {
+        case .recorded: "Recorded ones only"
+        case .blend: "Blended"
+        case .drawn: "Drawn in"
+        }
+    }
+}
+
+extension VideoClip {
+    /** The speeds the panel, the length field and the timeline give a clip. */
+    static let speeds = 0.1...20.0
+
+    /**
+     * How many recorded frames pass for each one shown, at the clip's slowest and at its fastest part: under 1 some are
+     * missing, over 1 some are left out. Nil when that isn't known or means nothing (photos, held frames).
+     */
+    func framesPerShown(sourceFps: Double, fps: Double) -> ClosedRange<Double>? {
+        let speeds = segments.map(\.speed)
+        guard !isPhoto, sourceFps > 0, let lo = speeds.min(), let hi = speeds.max() else { return nil }
+        let k = sourceFps / VideoRate.exact(fps)
+        return lo * k...hi * k
+    }
+
+    /** Whether [between] shows anything other than the recorded frames do. */
+    func gains(from between: VideoBetween, sourceFps: Double, fps: Double) -> Bool {
+        guard between != .recorded, let r = framesPerShown(sourceFps: sourceFps, fps: fps) else { return false }
+        if between == .drawn, r.upperBound - r.lowerBound < 0.03, r.lowerBound > 0.97 {
+            // Every second or third frame of a fast recording is a recorded one already.
+            return abs(r.lowerBound - r.lowerBound.rounded()) > 0.03
+        }
+        return r.lowerBound < 0.95 || r.upperBound > 1.05
+    }
+
+    /** What a copy with the frames in between is made from: with another recipe it holds the wrong moments. */
+    func betweenRecipe(fps: Double) -> String {
+        var s = String(format: "%@ %.3f %.4f", between.rawValue, VideoRate.exact(fps), speed)
+        if let r = ramp { s += String(format: " %@ %.4f %.4f %.4f", r.shape.rawValue, r.factor, r.from, r.to) }
+        return s
+    }
+
+    /**
+     * The source moments a sequence of [fps] frames a second shows of [from]..[to] at the clip's speeds, one for each of its
+     * frames, counted from the clip's first one. Frames made for just these moments move evenly at any speed; twice or four
+     * times as many of them would still be picked from unevenly.
+     */
+    func shownMoments(from: Double, to: Double, fps: Double) -> [Double] {
+        var c = self
+        c.hold = nil
+        c.sourceIn = from
+        c.sourceOut = to
+        let frame = 1 / VideoRate.exact(fps), length = c.duration
+        var at = c.offset(ofSource: sourceIn).truncatingRemainder(dividingBy: frame)
+        if frame - at < 1e-6 { at = 0 }
+        let first = at
+        var out: [Double] = []
+        while at < length - 1e-6 {
+            out.append(c.sourceTime(at: at))
+            at = first + Double(out.count) * frame
+        }
+        return out
+    }
+
+    /** Makes the clip last [seconds] by its speed, as near as [speeds] allows; a speed that changes along it keeps its shape. */
+    mutating func fit(_ seconds: Double) {
+        guard hold == nil, !isPhoto, seconds > 0, duration > 0 else { return }
+        speed = min(Self.speeds.upperBound, max(Self.speeds.lowerBound, speed * duration / seconds))
+    }
+}
+
 /** A moment the person marked; a named one can become a YouTube chapter. */
 struct VideoMarker: Equatable, Sendable, Codable, ExpressibleByFloatLiteral, ExpressibleByIntegerLiteral {
     var time: Double

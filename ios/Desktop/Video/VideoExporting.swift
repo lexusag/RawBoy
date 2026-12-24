@@ -212,7 +212,12 @@ extension VideoEditorModel {
         setState(id, .running(progress: 0, pass: 1))
         let exporter = VideoExporter()
         self.exporter = exporter
-        defer { self.exporter = nil }
+        let work = VideoWork()
+        exportWork = work
+        defer {
+            self.exporter = nil
+            exportWork = nil
+        }
         let report: @Sendable (Double, Int) -> Void = { p, pass in
             Task { @MainActor [weak self] in
                 guard let self, let j = self.jobs.first(where: { $0.id == id }), case .running = j.state else { return }
@@ -221,11 +226,12 @@ extension VideoEditorModel {
         }
         do {
             // A timeline of its own: the player keeps its composition.
-            let s = job.settings, even = job.project.evenLoudness
-            let timeline = try VideoTimeline.build(job.project, job.material, deep: s.writesTenBit)
+            let (p, m) = try await withCopies(job.project, job.material, work: work)
+            let s = job.settings, even = p.evenLoudness
+            let timeline = try VideoTimeline.build(p, m, deep: s.writesTenBit)
             let end = min(job.range.end, timeline.duration.seconds)
             let range = CMTimeRange(start: VideoTimeline.time(job.range.start), end: VideoTimeline.time(end))
-            var result = try await exporter.export(timeline, project: job.project, settings: s, range: range, evenLoudness: even,
+            var result = try await exporter.export(timeline, project: p, settings: s, range: range, evenLoudness: even,
                                                    to: job.url, onProgress: report)
             var passes = "\(result.passes) pass\(result.passes == 1 ? "" : "es")"
             // A size target the encoder could do in one pass only: RawBoy's own second pass corrects the bitrate.
@@ -237,9 +243,9 @@ extension VideoEditorModel {
                     let corrected = VideoExportMath.correctedBitrate(previous: first, actualBytes: Double(result.bytes),
                                                                      targetBytes: target, duration: duration,
                                                                      audioBitsPerSecond: s.audioBitsPerSecond)
-                    let again = try VideoTimeline.build(job.project, job.material, deep: s.writesTenBit)
+                    let again = try VideoTimeline.build(p, m, deep: s.writesTenBit)
                     let second: @Sendable (Double, Int) -> Void = { p, _ in report(p, 2) }
-                    result = try await exporter.export(again, project: job.project, settings: s, range: range,
+                    result = try await exporter.export(again, project: p, settings: s, range: range,
                                                        bitrate: corrected, evenLoudness: even, to: job.url, onProgress: second)
                     passes = "2 passes"
                 }
@@ -258,6 +264,7 @@ extension VideoEditorModel {
     /** Stops the running export and drops the waiting ones. */
     func cancelExport() {
         for i in jobs.indices where jobs[i].isActive { jobs[i].state = .cancelled }
+        exportWork?.cancel()
         exporter?.cancel()
     }
 

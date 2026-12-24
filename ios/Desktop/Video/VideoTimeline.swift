@@ -527,9 +527,12 @@ enum VideoTimeline {
         return ((clip.turns % 2 + 2) % 2 == 1) ? (s.1, s.0) : s
     }
 
-    /** The file a clip's frames come from and how its source times map into it: its smooth copy where that has them all. */
+    /**
+     * The file a clip's frames come from and how its source times map into it: its copy with the frames in between where that
+     * has them all. One made for another speed still shows more than the recording does, until the new one is there.
+     */
     private static func pictureFile(_ clip: VideoClip, _ m: VideoMaterial) -> (media: VideoMedia, shift: Double)? {
-        if let s = clip.smooth, clip.hold == nil, s.covers(clip.sourceIn, clip.sourceOut), let copy = m.media[s.path], copy.video != nil {
+        if clip.between != .recorded, let s = clip.smooth, clip.hold == nil, s.covers(clip.sourceIn, clip.sourceOut), let copy = m.media[s.path], copy.video != nil {
             return (copy, -s.from)
         }
         return m.media[clip.path].map { ($0, 0) }
@@ -567,6 +570,14 @@ enum VideoTimeline {
             end = span.end
         }
 
+        /** Puts [source] on the track over [span] as it is, from [from] on. */
+        mutating func add(_ source: AVAssetTrack, from: Double, over span: CMTimeRange) throws {
+            let gap = CMTimeSubtract(span.start, end)
+            if CMTimeCompare(gap, .zero) > 0 { track.insertEmptyTimeRange(CMTimeRange(start: end, duration: gap)) }
+            try track.insertTimeRange(CMTimeRange(start: time(from), duration: span.duration), of: source, at: span.start)
+            end = span.end
+        }
+
         private func place(_ source: AVAssetTrack, from: Double, to: Double, start: CMTime, end: CMTime) throws {
             let range = CMTimeRange(start: time(from), end: time(to))
             try track.insertTimeRange(range, of: source, at: start)
@@ -596,9 +607,8 @@ enum VideoTimeline {
         }
         var pictures = [Lane(track: try newTrack(.video)), Lane(track: try newTrack(.video))]
         // Sound: the clips as recorded, and the same with the voice cleaned, each on two alternating tracks.
-        var sound = [Lane(track: try newTrack(.audio)), Lane(track: try newTrack(.audio)), Lane(track: try newTrack(.audio)),
-                     Lane(track: try newTrack(.audio))]
-        var soundKeys: [[(time: Double, level: Double)]] = [[], [], [], []]
+        var sound = try (0..<4).map { _ in Lane(track: try newTrack(.audio)) }
+        var soundKeys = [[(time: Double, level: Double)]](repeating: [], count: sound.count)
         let spans = spans(project)
         let starts = project.starts
         for (i, clip) in project.clips.enumerated() {
@@ -619,8 +629,15 @@ enum VideoTimeline {
             let amount = clean == nil ? 0 : min(1, max(0, clip.voice?.amount ?? 0))
             let fadeIn = max(clip.fadeIn, project.overlap(i))
             let fadeOut = max(clip.fadeOut, i + 1 < project.clips.count ? project.overlap(i + 1) : 0)
-            for (lane, track, level) in [(k, own, clip.volume * (1 - amount)), (k + 2, clean ?? own, clip.volume * amount)] where level > 0 {
-                try sound[lane].add(clip, track, over: span, shift: 0, length: m.duration, frame: 1 / 30)
+            let tape = VideoTape(clip, length: m.duration)
+            for (lane, track, path, level) in [(k, own, clip.path, clip.volume * (1 - amount)),
+                                               (k + 2, clean ?? own, clip.voice?.path ?? clip.path, clip.volume * amount)] where level > 0 {
+                // Until the sound with the changed pitch is made, it is heard with its own.
+                if let tape, let made = media[tape.file(for: URL(fileURLWithPath: path)).path]?.audio {
+                    try sound[lane].add(made, from: tape.offset(ofSource: clip.sourceIn), over: span)
+                } else {
+                    try sound[lane].add(clip, track, over: span, shift: 0, length: m.duration, frame: 1 / 30)
+                }
                 soundKeys[lane] += VideoSoundEnvelope.keys(start: starts[i], end: starts[i] + clip.duration, volume: level, fadeIn: fadeIn, fadeOut: fadeOut)
             }
         }

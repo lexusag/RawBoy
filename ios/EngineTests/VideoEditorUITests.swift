@@ -98,6 +98,15 @@ final class VideoEditorUITests: XCTestCase {
         XCTAssertEqual(slipped.duration, 1, accuracy: 0.02)
         XCTAssertEqual(slipped.sourceIn, 0.2, accuracy: 0.05)
 
+        // ⌥ on an end changes the speed instead: the clip shows the same in more time.
+        c.reload()
+        r = try rect(c, ids[0])
+        drag(c, from: CGPoint(x: r.maxX - 2, y: r.midY), by: CGFloat(1 * c.scale), option: true)
+        let slowed = try XCTUnwrap(m.project.clips.first { $0.id == ids[0] })
+        XCTAssertEqual(slowed.duration, 2, accuracy: 0.1)
+        XCTAssertEqual(slowed.speed, 0.5, accuracy: 0.03)
+        XCTAssertEqual(slowed.sourceOut - slowed.sourceIn, 1, accuracy: 0.001)
+
         // Esc gives up a drag.
         let before = m.project
         c.reload()
@@ -285,6 +294,78 @@ final class VideoEditorUITests: XCTestCase {
         return host.sizeThatFits(in: CGSize(width: width, height: 20_000)).width
     }
 
+    /** Frames in between are made by themselves, again after the speed changed, and a cancelled job stays off. */
+    func testFramesInBetweenFollowTheSpeed() async throws {
+        let m = model()
+        m.addFiles([try await clip("Walk.mov", SIMD3(0.8, 0.7, 0.6))])
+        try await wait("the clip") { m.project.clips.count == 1 }
+        m.edit { $0.fps = 30 }
+        m.selected = m.project.clips[0].id
+        m.editSelected { $0.speed = 0.5; $0.between = .blend }
+        func isMade() -> Bool {
+            let c = m.project.clips[0]
+            guard let s = c.smooth, s.recipe == c.betweenRecipe(fps: 30), s.covers(c.sourceIn, c.sourceOut) else { return false }
+            return m.material.media[s.path]?.video != nil && m.betweenJobs.isEmpty
+        }
+        try await wait("the first copy") { isMade() }
+        let first = try XCTUnwrap(m.project.clips[0].smooth?.path)
+        m.setLength(8)
+        XCTAssertEqual(m.project.clips[0].speed, 0.25, accuracy: 0.01)
+        XCTAssertFalse(isMade())
+        try await wait("the second copy") { isMade() }
+        XCTAssertNotEqual(m.project.clips[0].smooth?.path, first)
+        // Trimmed shorter it still has all it needs.
+        let second = m.project.clips[0].smooth
+        m.editSelected { $0.sourceIn = 0.4 }
+        try await wait("the preview") { !m.isRebuilding }
+        XCTAssertEqual(m.project.clips[0].smooth, second)
+        XCTAssertTrue(m.betweenJobs.isEmpty)
+        // An export doesn't go out without its frames.
+        m.editSelected { $0.speed = 0.4 }
+        let (p, material) = try await m.withCopies(m.project, m.material, work: VideoWork())
+        let made = try XCTUnwrap(p.clips[0].smooth)
+        XCTAssertEqual(made.recipe, p.clips[0].betweenRecipe(fps: 30))
+        XCTAssertNotNil(material.media[made.path]?.video)
+        // Cancelled: the recorded frames, and nothing starts again.
+        m.editSelected { $0.speed = 0.35 }
+        // The export's speed had a job of its own, which this one replaces.
+        let wanted = m.project.clips[0].betweenRecipe(fps: 30)
+        try await wait("the job") { m.betweenJobs.values.contains { $0.copy.recipe == wanted } }
+        m.betweenJobs.values.forEach { $0.work.cancel() }
+        try await wait("the job's end") { m.betweenJobs.isEmpty && !m.isRebuilding }
+        XCTAssertEqual(m.project.clips[0].between, .recorded)
+        XCTAssertTrue(m.works.isEmpty)
+        XCTAssertNil(m.message)
+    }
+
+    /** Sound whose pitch goes with the speed is worked out by itself and taken along by an export. */
+    func testThePitchFollowsTheSpeed() async throws {
+        let m = model()
+        m.addFiles([try await clip("Talk.mov", SIMD3(0.8, 0.7, 0.6), volume: 0.3)])
+        try await wait("the clip") { m.project.clips.count == 1 }
+        m.selected = m.project.clips[0].id
+        m.editSelected { $0.speed = 0.5; $0.keepPitch = false }
+        func isThere(_ p: VideoProject, _ all: VideoMaterial) -> Bool {
+            let w = VideoTape.wanted(p, all)
+            return !w.isEmpty && w.allSatisfy { all.media[$0.tape.file(for: $0.source).path]?.audio != nil }
+        }
+        try await wait("the sound") { isThere(m.shown, m.material) && !m.isRebuilding }
+        m.editSelected { $0.speed = 2 }
+        let (p, material) = try await m.withCopies(m.project, m.material, work: VideoWork())
+        XCTAssertTrue(isThere(p, material))
+        m.editSelected { $0.keepPitch = true }
+        XCTAssertTrue(VideoTape.wanted(m.project, m.material).isEmpty)
+        try await wait("the preview") { !m.isRebuilding }
+        XCTAssertNil(m.message)
+    }
+
+    func testTypedLengths() {
+        XCTAssertEqual(VideoLengthField.read("4"), 4)
+        XCTAssertEqual(VideoLengthField.read(" 4,5 "), 4.5)
+        XCTAssertEqual(VideoLengthField.read("1:20"), 80)
+        for wrong in ["", "0", "-3", "a", "1:", "inf", "1:2:3:4"] { XCTAssertNil(VideoLengthField.read(wrong), wrong) }
+    }
+
     /** A side panel wider than its place slid over the picture and was cut off at the window's edge. */
     func testNothingIsWiderThanItsPlace() async throws {
         let m = model()
@@ -332,6 +413,10 @@ final class VideoEditorUITests: XCTestCase {
             c.transition = VideoTransition(kind: .leak, duration: 0.4)
         }
         check("a speed ramp and a transition", clip)
+        for b in VideoBetween.allCases {
+            m.editSelected { $0.between = b; $0.keepPitch = false }
+            check("frames in between: \(b)", clip)
+        }
         m.versionID = m.project.versions.first?.id
         check("a clip in a version", clip)
         check("a version", nil)

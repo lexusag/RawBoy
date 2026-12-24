@@ -57,6 +57,71 @@ final class VideoRulesTests: XCTestCase {
         XCTAssertEqual(try VideoProject.decode(saved).resolved(from: folder), p)
     }
 
+    func testShownMomentsAreEvenAndBelongToTheClip() {
+        var c = VideoClip(path: "/a.mov", sourceDuration: 10)
+        c.sourceIn = 2
+        c.sourceOut = 4
+        c.speed = 0.3
+        let t = c.shownMoments(from: 1.75, to: 4.25, fps: 30)
+        for (a, b) in zip(t, t.dropFirst()) { XCTAssertEqual(b - a, 0.01, accuracy: 1e-9) }
+        // The clip's own first frame is one of them.
+        XCTAssertLessThan(t.map { abs($0 - 2) }.min() ?? 1, 1e-9)
+        XCTAssertGreaterThanOrEqual(t[0], 1.75 - 1e-9)
+        XCTAssertLessThan(t[0], 1.76)
+        // Along a ramp each one is what the timeline shows at that frame.
+        c.ramp = VideoSpeedRamp(shape: .slowMiddle, factor: 0.25, from: 2, to: 4)
+        let r = c.shownMoments(from: 2, to: 4, fps: 29.97)
+        XCTAssertEqual(Double(r.count), c.duration * VideoRate.exact(29.97), accuracy: 1.01)
+        for n in stride(from: 0, to: r.count, by: 7) { XCTAssertEqual(r[n], c.sourceTime(at: Double(n) / VideoRate.exact(29.97)), accuracy: 1e-6) }
+        // Both halves of a cut clip still go by the same recipe.
+        var half = c
+        half.sourceIn = 3
+        XCTAssertEqual(half.betweenRecipe(fps: 30), c.betweenRecipe(fps: 30))
+        half.speed = 0.5
+        XCTAssertNotEqual(half.betweenRecipe(fps: 30), c.betweenRecipe(fps: 30))
+    }
+
+    func testFramesInBetweenAreOfferedWhereTheyChangeSomething() {
+        var c = VideoClip(path: "/a.mov", sourceDuration: 10)
+        func gains(_ b: VideoBetween, _ speed: Double, _ source: Double, _ fps: Double) -> Bool {
+            c.speed = speed
+            return c.gains(from: b, sourceFps: source, fps: fps)
+        }
+        XCTAssertFalse(gains(.blend, 1, 30, 29.97))
+        XCTAssertFalse(gains(.recorded, 0.2, 30, 30))
+        XCTAssertTrue(gains(.blend, 0.5, 30, 30))
+        XCTAssertTrue(gains(.drawn, 0.5, 30, 30))
+        // 120 fps at a quarter has every frame; at half every second one is left out, which can only be blended.
+        XCTAssertFalse(gains(.drawn, 0.25, 120, 30))
+        XCTAssertFalse(gains(.drawn, 0.5, 120, 30))
+        XCTAssertTrue(gains(.blend, 0.5, 120, 30))
+        XCTAssertTrue(gains(.drawn, 0.4, 120, 30))
+        XCTAssertFalse(VideoClip(photo: "/a.jpg", seconds: 4).gains(from: .blend, sourceFps: 0, fps: 30))
+    }
+
+    func testClipFitsALengthBySpeed() {
+        var c = VideoClip(path: "/a.mov", sourceDuration: 10)
+        c.fit(4)
+        XCTAssertEqual(c.speed, 2.5, accuracy: 1e-9)
+        c.ramp = VideoSpeedRamp(shape: .slowEnd, factor: 0.3, from: 0, to: 10)
+        c.fit(20)
+        XCTAssertEqual(c.duration, 20, accuracy: 1e-6)
+        c.fit(1000)
+        XCTAssertEqual(c.speed, 0.1, accuracy: 1e-9)
+        c.fit(0.001)
+        XCTAssertEqual(c.speed, 20, accuracy: 1e-9)
+    }
+
+    func testOldSmoothSwitchBecomesDrawnFrames() throws {
+        func clip(_ smooth: String) throws -> VideoClip {
+            try JSONDecoder().decode(VideoClip.self, from: Data("{\"path\":\"/a.mov\",\"smooth\":\(smooth)}".utf8))
+        }
+        XCTAssertEqual(try clip("{\"path\":\"/b.mov\",\"from\":0,\"to\":2,\"on\":true}").between, .drawn)
+        XCTAssertEqual(try clip("{\"path\":\"/b.mov\",\"from\":0,\"to\":2,\"on\":false}").between, .recorded)
+        XCTAssertEqual(try clip("null").between, .recorded)
+        XCTAssertTrue(try clip("null").keepPitch)
+    }
+
     func testRampSlowsTheMiddleAndKeepsItsSpeedsWhenTrimmed() {
         var c = VideoClip(path: "/a.mov", sourceDuration: 10)
         c.ramp = VideoSpeedRamp(shape: .slowMiddle, factor: 0.25, from: 0, to: 10)
@@ -465,6 +530,63 @@ final class VideoRulesTests: XCTestCase {
         XCTAssertEqual(VideoLogCurve.toRec2020(.rec709)[0][0], 0.6274, accuracy: 0.0002)
         XCTAssertEqual(VideoSourceFormat.guess(fileName: "C0012_SLog3.MP4", transfer: nil), .sLog3Cine)
         XCTAssertEqual(VideoSourceFormat.guess(fileName: "DSCF1.MOV", transfer: "ITU_R_709_2"), .rec709)
+    }
+
+    // MARK: Sound as on a tape
+
+    private func tone(_ hz: Double, _ count: Int) -> [Float] {
+        (0..<count).flatMap { i in [Float(sin(2 * .pi * hz * Double(i) / 48_000)), Float(0.25)] }
+    }
+
+    func testATapePlaysAtAnySpeed() {
+        for (speed, hz) in [(0.5, 1000.0), (0.1, 3000), (2, 1000), (8, 500), (1.37, 440)] {
+            let input = tone(hz, 48_000), count = Int(48_000 / speed)
+            var whole = VideoTapeResampler(count: count) { Double($0) * speed }
+            let out = whole.feed(input, last: true)
+            XCTAssertEqual(out.count, count * 2)
+            // Away from the ends every sample is where the slowed or hurried tone is, and the steady side stays steady.
+            var worst: Float = 0, steady: Float = 0
+            for n in stride(from: count / 10, to: count * 9 / 10, by: 7) {
+                worst = max(worst, abs(out[n * 2] - Float(sin(2 * .pi * hz * Double(n) * speed / 48_000))))
+                steady = max(steady, abs(out[n * 2 + 1] - 0.25))
+            }
+            XCTAssertLessThan(worst, 0.01, "\(speed)")
+            XCTAssertLessThan(steady, 1e-4, "\(speed)")
+            // However the input arrives.
+            var parts = VideoTapeResampler(count: count) { Double($0) * speed }
+            var again: [Float] = []
+            for i in stride(from: 0, to: input.count, by: 2_222) { again += parts.feed(Array(input[i..<min(input.count, i + 2_222)])) }
+            again += parts.feed([], last: true)
+            XCTAssertEqual(again, out, "\(speed)")
+        }
+        // Eight times as fast, 9 kHz would be far above what can be heard; it must not come back as something else.
+        var fast = VideoTapeResampler(count: 6_000) { Double($0) * 8 }
+        let left = fast.feed(tone(9_000, 48_000), last: true).enumerated().filter { $0.offset % 2 == 0 }.map { abs($0.element) }
+        XCTAssertLessThan(left[600..<5_400].max() ?? 1, 0.01)
+    }
+
+    func testWhichSoundAClipNeeds() throws {
+        var c = VideoClip(path: "/a.mov", sourceDuration: 60)
+        c.sourceIn = 12
+        c.sourceOut = 21
+        c.speed = 0.5
+        XCTAssertNil(VideoTape(c, length: 60))
+        c.keepPitch = false
+        let t = try XCTUnwrap(VideoTape(c, length: 60))
+        XCTAssertEqual([t.from, t.to, t.duration], [10, 25, 30])
+        XCTAssertEqual(t.offset(ofSource: 12), 4, accuracy: 1e-9)
+        XCTAssertEqual(t.sourceTime(at: 4), 12, accuracy: 1e-9)
+        // A small trim keeps it, another speed doesn't.
+        c.sourceIn = 13
+        XCTAssertEqual(VideoTape(c, length: 60)?.recipe, t.recipe)
+        c.speed = 0.6
+        XCTAssertNotEqual(VideoTape(c, length: 60)?.recipe, t.recipe)
+        c.sourceOut = 24
+        XCTAssertEqual(try XCTUnwrap(VideoTape(c, length: 24.3)).to, 24.3, accuracy: 1e-9)
+        c.speed = 1
+        XCTAssertNil(VideoTape(c, length: 60))
+        c.ramp = VideoSpeedRamp(shape: .slowMiddle, factor: 0.3, from: 13, to: 24)
+        XCTAssertNotNil(VideoTape(c, length: 60))
     }
 
     func testMatchingAClipToAnother() throws {

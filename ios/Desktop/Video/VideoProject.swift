@@ -285,8 +285,12 @@ struct VideoClip: Codable, Equatable, Identifiable, Sendable {
     var stabilise = false
     /** The clip's own sound with the voice cleaned, mixed in by its amount. */
     var voice: VideoVoice?
-    /** A copy of a stretch of the file with more frames, made for slow motion. */
+    /** What shows where the speed lacks frames or leaves some out. */
+    var between: VideoBetween = .recorded
+    /** A copy of a stretch of the file with the frames [between] asks for. */
     var smooth: VideoSmoothCopy?
+    /** Slowed or hurried sound keeps its pitch; otherwise it goes deep or high, as a tape does. */
+    var keepPitch = true
 
     /** Seconds the clip lasts on the timeline. */
     var duration: Double {
@@ -349,7 +353,7 @@ struct VideoClip: Codable, Equatable, Identifiable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, path, kind, sourceIn, sourceOut, sourceDuration, grade, crop, motion, volume, fadeIn, fadeOut, speed, turns,
-             flip, transition, ramp, hold, hidden, fill, follow, followOn, covers, stabilise, voice, smooth
+             flip, transition, ramp, hold, hidden, fill, follow, followOn, covers, stabilise, voice, smooth, between, keepPitch
     }
 
     init(from decoder: Decoder) throws {
@@ -380,6 +384,9 @@ struct VideoClip: Codable, Equatable, Identifiable, Sendable {
         stabilise = c.value(.stabilise, false)
         voice = c.value(.voice, nil)
         smooth = c.value(.smooth, nil)
+        // Projects from before the choice had a switch on the copy.
+        between = c.value(.between, smooth?.on == true ? .drawn : .recorded)
+        keepPitch = c.value(.keepPitch, true)
     }
 }
 

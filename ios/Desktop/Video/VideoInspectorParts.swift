@@ -108,6 +108,44 @@ extension VideoChoice where Value: CaseIterable {
     }
 }
 
+/** A length that can be typed: "4", "4.5" or "1:20". */
+struct VideoLengthField: View {
+    let label: String
+    let seconds: Double
+    let set: (Double) -> Void
+    @State private var text = ""
+    @FocusState private var focused: Bool
+
+    private var now: String { String(format: "%.2f", seconds) }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(label).font(.callout)
+            Spacer(minLength: 0)
+            TextField(label, text: $text).labelsHidden().textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing)
+                .font(.system(.caption, design: .monospaced)).frame(width: 72).focused($focused)
+                .onSubmit(write)
+                .onChange(of: focused) { _, on in if !on { write() } }
+            Text("s").font(.caption).foregroundStyle(.secondary)
+        }
+        .onAppear { text = now }
+        .onChange(of: now) { _, new in text = new }
+    }
+
+    private func write() {
+        if text != now, let s = Self.read(text) { set(s) }
+        text = now
+    }
+
+    static func read(_ text: String) -> Double? {
+        let parts = text.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".").split(separator: ":", omittingEmptySubsequences: false)
+        let numbers = parts.compactMap { Double($0) }
+        guard !numbers.isEmpty, numbers.count == parts.count, numbers.count <= 3, numbers.allSatisfy({ $0 >= 0 && $0.isFinite }) else { return nil }
+        let s = numbers.reduce(0) { $0 * 60 + $1 }
+        return s > 0 ? s : nil
+    }
+}
+
 /** A part of the side panel that folds away; which ones are closed is kept. */
 struct VideoSection<Content: View>: View {
     let title: String
