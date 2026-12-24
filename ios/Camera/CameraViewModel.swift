@@ -216,6 +216,17 @@ final class CameraViewModel: ObservableObject {
     @Published private(set) var pending = 0 {
         didSet { renderer.holdQuality = pending > 0 }
     }
+    /**
+     * A shot is on its way to its file, so the gallery button waits for it. Not counted: the frames still being taken, a
+     * long exposure whose look isn't picked yet, and photos the heat holds back, which can take minutes.
+     */
+    var savingPhoto: Bool {
+        guard !thermalCritical else { return false }
+        var notYet = 0
+        if stackProgress?.phase == .capturing { notYet += 1 }
+        if longExposureResult?.isSaving == false { notYet += 1 }
+        return pending > notYet
+    }
     /** Active multi-frame capture progress (Bayer burst merge); non-nil locks shutter/switches until the merged DNG is written. */
     @Published private(set) var stackProgress: StackProgress?
     /** True while a multi-frame capture or merge is in progress (`T3.1` / `T3.4`). */
@@ -2578,6 +2589,12 @@ final class CameraViewModel: ObservableObject {
         pending = what.contains("saving") ? 2 : 0
         if let mode = BurstMode.allCases.first(where: { what.contains("merge" + $0.rawValue) }) { setBurstMode(mode) }
         probeFrames = what.contains("ring4") ? 4 : what.contains("ring8") ? 8 : what.contains("ringdr") ? 10 : nil
+        if what.contains("merging") {
+            var progress = StackProgress.start(total: 13, plannedSeconds: 13.0 / 30)
+            progress.advance(captured: 13, elapsedSeconds: 0.5)
+            progress.beginMerging(elapsedSeconds: 1)
+            stackProgress = progress
+        }
         if what.contains("capture") {
             var progress = StackProgress.start(total: 8, plannedSeconds: 8.0 / 15)
             progress.advance(captured: 3, elapsedSeconds: 1.2)

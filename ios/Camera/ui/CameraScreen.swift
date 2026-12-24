@@ -58,6 +58,8 @@ struct CameraScreen: View {
     @State private var nightMenu = false
     /** The note over the viewfinder's top after the light leak or Burst merge setting changed, and the task that takes it away. */
     @State private var hint: String?
+    /** The gallery button shows a save that has taken a while (see showSaving). */
+    @State private var savingShown = false
     @State private var hintTask: Task<Void, Never>?
     /** The manual panel (the adjust button), and which of its values the scale stands under. */
     @State private var panelOpen = false
@@ -326,7 +328,7 @@ struct CameraScreen: View {
 
     #if DEBUG
     /**
-     * RAWBOY_PROBE=video,ev,manual,ruler,film,tray,panel,fx,frame,iso,shutter,wb,rec,unsaved,saving,ring4,ring8,capture,mergeon,mergeauto,mergeoff,nostab,pill,notice: the Simulator's screenshots of states a camera
+     * RAWBOY_PROBE=video,ev,manual,ruler,film,tray,panel,fx,frame,iso,shutter,wb,rec,unsaved,saving,merging,ring4,ring8,capture,mergeon,mergeauto,mergeoff,nostab,pill,notice: the Simulator's screenshots of states a camera
      * would make. `panel` opens the manual panel, on the value named (EV without one).
      */
     private func probe() async {
@@ -646,8 +648,8 @@ struct CameraScreen: View {
             readout(infoState, narrow: narrow,
                     tight: width < Self.centredHeldWidth && (infoState.evHeld || vm.recordingSeconds != nil))
                 .padding(.leading, width < Self.centredHeldWidth && infoState.held && !mergeSlotUsed
-                    ? cameraHitSize : 2 * cameraHitSize)
-                .padding(.trailing, 2 * cameraHitSize)
+                    ? cameraHitSize : 2 * cameraHitSize + stackCountRoom)
+                .padding(.trailing, 2 * cameraHitSize + stackCountRoom)
         }
         // The buttons' 44 pt boxes already stand clear of the edges.
         .padding(.horizontal, 8)
@@ -664,14 +666,15 @@ struct CameraScreen: View {
 
     /** The place beside the flash holds something: the merge button or a status. */
     private var mergeSlotUsed: Bool {
-        mergeOffered || vm.recordingSeconds != nil || vm.stackProgress != nil || vm.pending > 0 || vm.unsaved > 0
+        mergeOffered || vm.recordingSeconds != nil || vm.stackProgress != nil || (vm.unsaved > 0 && vm.pending == 0)
     }
 
     /**
      * Shutter speed, ISO and white balance of the next photo, one line: in the top bar, or over the picture in
      * landscape. A tap on a value opens the manual panel at it. Held values are yellow, with a ✕ that goes back to auto.
      * It is always on screen, photo and video. `tight`: a narrow bar with more than usual in it, so the targets give up
-     * their minimum width and the text shrinks.
+     * their minimum width and the text shrinks. While frames stack it gives way to the count: the three values alone,
+     * without the EV and the ✕, and tight.
      */
     private func readout(_ info: InfoReadout, narrow: Bool, tight: Bool = false) -> some View {
         // The camera's exposure and white balance aren't published: read a few times a second, as the panel does.
@@ -685,8 +688,9 @@ struct CameraScreen: View {
             } ?? "—"
             let iso = values.exposure.map { "ISO \($0.iso)" } ?? "ISO —"
             let kelvin = values.kelvin.map(InfoReadout.kelvinText) ?? "—"
+            let stacking = vm.stackProgress != nil
             // Video always says its EV: it is what a swipe on the picture changes there.
-            let ev = info.evHeld || vm.videoMode ? evLabel : nil
+            let ev = !stacking && (info.evHeld || vm.videoMode) ? evLabel : nil
             let exposureColor = info.exposureHeld ? NoticeColors.lock : Color.white
             // Video's auto ISO under a held shutter is not held.
             let autoIso = vm.manualExposure?.autoIso == true
@@ -696,7 +700,7 @@ struct CameraScreen: View {
             let shutterSpoken = "\(tr("Shutter speed")) \(shutter)"
             let exposureState = info.exposureHeld ? tr("Locked") : tr("Auto")
             let wbState = info.whiteBalanceHeld ? tr("Locked") : tr("Auto")
-            let width = tight ? nil : Optional(cameraHitSize)
+            let width = tight || stacking ? nil : Optional(cameraHitSize)
             HStack(spacing: 0) {
                 if let ev {
                     readoutValue(ev + " ·", info.evHeld ? NoticeColors.lock : .white, font, "\(tr("Exposure")) \(ev)",
@@ -707,7 +711,7 @@ struct CameraScreen: View {
                 readoutValue(shutter + " ·", exposureColor, font, shutterSpoken, exposureState, width) { openPanel(.shutter) }
                 readoutValue(iso + " ·", isoColor, font, iso, autoIso ? tr("Auto") : exposureState, width) { openPanel(.iso) }
                 readoutValue(kelvin, wbColor, font, "\(tr("White balance")) \(kelvin)", wbState, width) { openPanel(.wb) }
-                if info.held { releaseButton(font, width: tight ? 28 : cameraHitSize) }
+                if info.held, !stacking { releaseButton(font, width: tight ? 28 : cameraHitSize) }
             }
             .buttonStyle(.plain)
         }
@@ -793,11 +797,12 @@ struct CameraScreen: View {
     }
 
     /**
-     The one place beside the flash, always as wide as a button, so nothing in the bar moves: the merge button, which
-     stays there while photos merge, save or wait for Retry, or in its place the recording's timer or the frames as they
-     are taken ("3/8"). White: amber in the photo modes is the shutter's.
+     The one place beside the flash, laid out as wide as a button, so nothing in the bar moves: the merge button, or
+     while recording the timer. While frames stack, its layers beat beside the count ("5/13"), from the first frame to
+     the end of the merge; `countBelow` is landscape's narrow column, where the count sits under the layers. Saving
+     shows on the gallery button, not here. White: amber in the photo modes is the shutter's.
      */
-    @ViewBuilder private func mergeSlot(onPicture: Bool = false) -> some View {
+    @ViewBuilder private func mergeSlot(onPicture: Bool = false, countBelow: Bool = false) -> some View {
         Group {
             if let seconds = vm.recordingSeconds {
                 if onPicture {
@@ -809,25 +814,28 @@ struct CameraScreen: View {
                 } else {
                     recordingTimer(seconds)
                 }
-            } else if let progress = vm.stackProgress {
-                if progress.phase == .capturing {
-                    Text(progress.counterText)
-                        .font(.caption.monospacedDigit().weight(.semibold))
-                        .foregroundStyle(.white)
-                        .lineLimit(1).minimumScaleFactor(0.7)
-                        .accessibilityLabel(tr("Capturing %s of %s frames", progress.captured, progress.total))
-                } else {
-                    // An early stop shows at once: the count gives way to the ring before the frames merge.
-                    busyMark
-                        .accessibilityElement()
-                        .accessibilityLabel(progress.phase == .stopping
-                            ? tr("Stopping… %s", progress.counterText) : tr("Merging frames"))
+            } else if mergeOffered || vm.stackProgress != nil {
+                Group {
+                    if mergeOffered {
+                        mergeButton
+                    } else if let progress = vm.stackProgress {
+                        // LONG stacks its own frames: the same layers, with no button.
+                        MergeLayersIcon(struck: false, merging: true)
+                            .foregroundStyle(.white)
+                            .accessibilityElement()
+                            .accessibilityLabel(mergingSpoken(progress))
+                    }
                 }
-            } else if mergeOffered {
-                mergeButton
-            } else if vm.pending > 0 {
-                busyMark.accessibilityElement().accessibilityLabel(tr("Saving %s…", vm.pending))
-            } else if vm.unsaved > 0 {
+                .frame(width: cameraHitSize, height: cameraHitSize)
+                // Over the slot's edge, not in its layout: the count comes and goes and nothing else moves.
+                .overlay(alignment: countBelow ? .top : .leading) {
+                    if let progress = vm.stackProgress {
+                        // Below the layers the count hangs from its top: LONG's two lines grow away from the icon.
+                        stackCount(progress, centred: countBelow)
+                            .offset(x: countBelow ? 0 : Self.stackCountStart, y: countBelow ? cameraHitSize - 8 : 0)
+                    }
+                }
+            } else if vm.unsaved > 0, vm.pending == 0 {
                 // Photos refused some files (no access, no space): they are kept on the phone, one tap saves them again.
                 Button(action: vm.retryUnsaved) {
                     VStack(spacing: 0) {
@@ -847,12 +855,35 @@ struct CameraScreen: View {
         .frame(width: cameraHitSize, height: cameraHitSize)
     }
 
-    /** Photos merge or save: the ring round the merge icon, or a plain loader where there is no merge button (video, LONG, DOUBLE). */
-    @ViewBuilder private var busyMark: some View {
-        if mergeOffered {
-            mergeIcon(busy: true)
-        } else {
-            ProgressView().controlSize(.small).tint(.white)
+    /** Where the count starts from the slot's leading edge (just past the layers). */
+    private static let stackCountStart: CGFloat = 38
+    /** The room the count takes, fixed for the whole stack so that no digit moves anything: LONG counts in hundreds. */
+    private static func stackCountWidth(_ total: Int) -> CGFloat { total < 100 ? 36 : 52 }
+    /** What the readout gives up on each side while the count shows, so that it stays centred and clear of it. */
+    private var stackCountRoom: CGFloat { vm.stackProgress.map { Self.stackCountWidth($0.total) - 8 } ?? 0 }
+
+    /** The frames in, of the frames planned; LONG, which plans no seconds, adds the time passed under them. */
+    private func stackCount(_ progress: StackProgress, centred: Bool) -> some View {
+        VStack(alignment: centred ? .center : .leading, spacing: 0) {
+            Text(verbatim: "\(progress.captured)/\(progress.total)")
+                .font(.caption.monospacedDigit().weight(.semibold))
+            if progress.plannedSeconds == nil, progress.elapsedSeconds >= 1 {
+                Text(tr("%ss", Int(progress.elapsedSeconds)))
+                    .font(.caption2.monospacedDigit())
+            }
+        }
+        .foregroundStyle(.white)
+        .lineLimit(1).minimumScaleFactor(0.7)
+        .frame(width: Self.stackCountWidth(progress.total), alignment: centred ? .center : .leading)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private func mergingSpoken(_ progress: StackProgress) -> String {
+        switch progress.phase {
+        case .capturing: tr("Capturing %s of %s frames", progress.captured, progress.total)
+        case .stopping: tr("Stopping… %s", progress.counterText)
+        default: tr("Merging frames")
         }
     }
 
@@ -861,24 +892,21 @@ struct CameraScreen: View {
 
     /**
      Burst merge's icon: a small A on Auto, struck through when Off, neither while Night decides (it merges whatever
-     Burst merge says). A ring turns round it while photos merge or save.
+     Burst merge says). While frames stack the sheets snap together and open, never struck through, and the A makes
+     room for the count.
      */
-    private func mergeIcon(busy: Bool) -> some View {
+    private func mergeIcon(merging: Bool) -> some View {
         let mode = vm.settings.burstMode
         let night = vm.nightActive
-        return Image(systemName: mode == .off && !night ? "square.3.layers.3d.slash" : "square.3.layers.3d")
-            .font(.system(size: 19))
+        return MergeLayersIcon(struck: mode == .off && !night, merging: merging)
             .overlay(alignment: .bottomTrailing) {
-                if mode == .auto, !night {
+                if mode == .auto, !night, !merging {
                     // In the corner the layers leave free, inside the icon's height.
                     Text(verbatim: "A").font(.system(size: 10, weight: .heavy)).offset(x: 5)
                 }
             }
             .foregroundStyle(.white)
             .frame(width: cameraHitSize, height: cameraHitSize)
-            .overlay {
-                if busy { BusyRing().frame(width: 42, height: 42) }
-            }
     }
 
     /**
@@ -886,8 +914,8 @@ struct CameraScreen: View {
      number counts the photos that Photos refused; press and hold saves them again, as the notice's Retry does.
      */
     @ViewBuilder private var mergeButton: some View {
-        let saving = vm.pending > 0
-        let unsaved = saving ? 0 : vm.unsaved
+        let merging = vm.stackProgress != nil
+        let unsaved = merging || vm.pending > 0 ? 0 : vm.unsaved
         Group {
             if unsaved > 0 {
                 Menu {
@@ -895,7 +923,7 @@ struct CameraScreen: View {
                         Label(tr("%s unsaved · Retry", unsaved), systemImage: "arrow.clockwise")
                     }
                 } label: {
-                    mergeIcon(busy: false)
+                    mergeIcon(merging: false)
                         .overlay(alignment: .topTrailing) {
                             Text("\(unsaved)")
                                 .font(.system(size: 11, weight: .bold).monospacedDigit())
@@ -912,11 +940,13 @@ struct CameraScreen: View {
                 .menuIndicator(.hidden)
                 .accessibilityAction(named: tr("%s unsaved · Retry", unsaved), vm.retryUnsaved)
             } else {
-                Button(action: cycleMerge) { mergeIcon(busy: saving).contentShape(Rectangle()) }
+                Button(action: cycleMerge) { mergeIcon(merging: merging).contentShape(Rectangle()) }
+                    // Not `disabled`, which would dim the beating layers.
+                    .allowsHitTesting(!merging)
             }
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(tr("Burst merge"))
+        .accessibilityLabel(vm.stackProgress.map(mergingSpoken) ?? tr("Burst merge"))
         .accessibilityValue(mergeSpokenState)
         .accessibilityIdentifier("cam.merge")
     }
@@ -942,6 +972,8 @@ struct CameraScreen: View {
     }
 
     private func cycleMerge() {
+        // VoiceOver still reaches the button while frames stack, when the choice can't change.
+        guard !vm.isMerging else { return }
         let mode = vm.settings.burstMode.next
         vm.setBurstMode(mode)
         UISelectionFeedbackGenerator().selectionChanged()
@@ -2088,7 +2120,7 @@ struct CameraScreen: View {
     }
 
     private var lastPhoto: some View {
-        Group {
+        ZStack {
             if let shot = vm.lastShot {
                 Button {
                     vm.gallery.refresh()
@@ -2100,12 +2132,31 @@ struct CameraScreen: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityIdentifier("cam.gallery")
                 .accessibilityLabel(tr("Gallery"))
+                .accessibilityValue(savingShown ? tr("Saving %s…", vm.pending) : "")
             } else {
                 Color.clear
             }
+            if savingShown {
+                // Over the picture it has, dimmed: the new one isn't in its file yet.
+                RoundedRectangle(cornerRadius: 8).fill(Color.black.opacity(0.5))
+                ProgressView().controlSize(.small).tint(.white).accessibilityHidden(true)
+            }
         }
         .frame(width: 56, height: 56)
+        .disabled(savingShown)
+        .task(id: vm.savingPhoto) { await showSaving(vm.savingPhoto) }
+    }
+
+    /**
+     * The gallery button waits only for a save that takes long: a quick one never flashes it. Once shown it stays a
+     * moment, so it can't blink. A new save before it goes keeps it.
+     */
+    private func showSaving(_ saving: Bool) async {
+        guard saving != savingShown else { return }
+        try? await Task.sleep(for: .seconds(saving ? 1 : 0.4))
+        if !Task.isCancelled { savingShown = saving }
     }
 
     /**
@@ -2404,7 +2455,7 @@ struct CameraScreen: View {
         VStack(spacing: 0) {
             VStack(spacing: 11) {
                 flashButton
-                mergeSlot()
+                mergeSlot(countBelow: true)
                 rawButton
             }
             Spacer(minLength: 0)
@@ -3307,20 +3358,105 @@ private struct FrameShade: View {
     }
 }
 
-/** A quarter-open white ring that turns while something is under way; whole and still with Reduce Motion. */
-private struct BusyRing: View {
+/**
+ * The merge button's layers. While frames stack, the outer sheets snap onto the middle one in turn and spring open
+ * again, to `LayersBeat`'s rhythm, in the symbol's own box; with Reduce Motion the symbol stays still and the count
+ * alone tells. Nothing redraws at rest.
+ */
+private struct MergeLayersIcon: View {
+    let struck: Bool
+    let merging: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var turned = false
+    /** When the beat began: the drawn sheets stand in for the symbol from then. Nil at rest. */
+    @State private var started: Date?
+    /** When the stacking ended: the sheets spring back from where they were, then the symbol returns. */
+    @State private var ended: Date?
 
     var body: some View {
-        Circle()
-            .trim(from: 0, to: reduceMotion ? 1 : 0.75)
-            .stroke(Color.white, style: StrokeStyle(lineWidth: 2, lineCap: .round))
-            .rotationEffect(.degrees(turned ? 360 : 0))
-            .onAppear {
-                guard !reduceMotion else { return }
-                withAnimation(.linear(duration: 0.9).repeatForever(autoreverses: false)) { turned = true }
+        // The symbol keeps the box its size, drawn over or not.
+        Image(systemName: struck && !merging && started == nil ? "square.3.layers.3d.slash" : "square.3.layers.3d")
+            .font(.system(size: 19))
+            .opacity(started == nil ? 1 : 0)
+            .overlay {
+                if let started {
+                    // Positions come from the clock, not from animations chained one after another: the beat stays
+                    // even however late the frames arrive or however busy the main thread is.
+                    TimelineView(.animation) { context in
+                        let sheets = LayersBeat.sheets(
+                            after: context.date.timeIntervalSince(started),
+                            endedAfter: ended.map { $0.timeIntervalSince(started) })
+                        ZStack {
+                            ForEach(sheets.indices, id: \.self) { index in
+                                LayerSheet(sheet: sheets[index], above: index > 0 ? sheets[index - 1] : nil)
+                                    .stroke(style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+                            }
+                        }
+                    }
+                    .frame(width: 28, height: 28)
+                }
             }
-            .accessibilityHidden(true)
+            .task(id: merging) { await follow() }
+    }
+
+    private func follow() async {
+        if merging {
+            // A shot taken while the last one's sheets are still on their way goes on with the same beat: starting
+            // over would tear the pile open.
+            ended = nil
+            if started == nil, !reduceMotion { started = Date() }
+            return
+        }
+        guard let started else { return }
+        let end = Date()
+        ended = end
+        let elapsed = end.timeIntervalSince(started)
+        try? await Task.sleep(for: .seconds(LayersBeat.restAt(elapsed) - elapsed + LayersBeat.settle))
+        guard !Task.isCancelled else { return }
+        self.started = nil
+        ended = nil
+    }
+}
+
+/**
+ * One of burst merge's three sheets, drawn to match `square.3.layers.3d` at 19 pt, so that it can move and stretch;
+ * `above` is the sheet over it.
+ */
+private struct LayerSheet: Shape {
+    var sheet: LayersBeat.Sheet
+    var above: LayersBeat.Sheet?
+
+    func path(in rect: CGRect) -> Path {
+        let halfWidth = 9.7 * CGFloat(sheet.width), halfHeight = 5.3 * CGFloat(sheet.height), corner: CGFloat = 1.1
+        let x = rect.midX, y = rect.midY + CGFloat(sheet.offset)
+        let top = CGPoint(x: x, y: y - halfHeight), right = CGPoint(x: x + halfWidth, y: y)
+        let bottom = CGPoint(x: x, y: y + halfHeight), left = CGPoint(x: x - halfWidth, y: y)
+        func towards(_ a: CGPoint, _ b: CGPoint, _ t: CGFloat) -> CGPoint {
+            CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t)
+        }
+        // A sheet under another shows its near half, with the two ends the one above leaves free: all of it while that
+        // one is still high, and never inside the corner's own curve, which would double back into a spike.
+        // Up to where its edge meets the lower edge of the one above, which may be squashed to another size.
+        let stub = above.map { over in
+            let ratio = CGFloat(sheet.width / over.width), overHeight = 5.3 * CGFloat(over.height)
+            let meet = (CGFloat(sheet.offset - over.offset) - overHeight * (1 - ratio)) / (halfHeight + overHeight * ratio)
+            return min(max(meet, 0.18), 1)
+        } ?? 1
+        var path = Path()
+        guard stub < 0.9 else {
+            // Nothing over it: the whole diamond.
+            path.move(to: towards(left, top, 0.5))
+            path.addArc(tangent1End: top, tangent2End: right, radius: corner)
+            path.addArc(tangent1End: right, tangent2End: bottom, radius: corner)
+            path.addArc(tangent1End: bottom, tangent2End: left, radius: corner)
+            path.addArc(tangent1End: left, tangent2End: top, radius: corner)
+            path.closeSubpath()
+            return path
+        }
+        path.move(to: towards(left, top, stub))
+        path.addArc(tangent1End: left, tangent2End: bottom, radius: corner)
+        path.addArc(tangent1End: bottom, tangent2End: right, radius: corner)
+        path.addArc(tangent1End: right, tangent2End: top, radius: corner)
+        path.addLine(to: towards(right, top, stub))
+        return path
     }
 }
