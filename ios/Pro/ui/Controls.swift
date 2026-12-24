@@ -132,25 +132,66 @@ struct ControlsPanel: View {
         .onAppear { if tab == Self.lutsTab { onLutsTabShown() } }
     }
 
-    /** nil = Film: negative + print on a stock, in place of the tone mapper (also what Auto's Film mode sets). */
+    /** The picker's choices in order; nil = Film (negative + print on a stock, in place of the tone mapper, also what
+     * Auto's Film mode sets), right after AgX. */
+    private var toneMapperChoices: [ToneMapper?] {
+        #if os(macOS)
+        let mappers = ToneMapper.allCases
+        #else
+        // A phone's segmented control only has room for three, plus the one in use (from a preset or the Mac's edits).
+        let mappers = ToneMapper.allCases.filter { [.agx, .filmic, .sigmoid].contains($0) || $0 == params.toneMapper }
+        #endif
+        var choices = mappers.map { Optional($0) }
+        choices.insert(nil, at: 1)
+        return choices
+    }
+
+    private func pickToneMapper(_ t: ToneMapper?) {
+        if let t { onToneMapper(t) } else { onFilm() }
+    }
+
+    #if os(macOS)
+    /** Chips in two rows: eight names don't fit one segmented control in the side panel. */
+    private var toneMapperPicker: some View {
+        let selected: ToneMapper? = params.film == nil ? params.toneMapper : nil
+        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 4), spacing: 4) {
+            ForEach(toneMapperChoices, id: \.self) { t in
+                Text(t?.label ?? "Film")
+                    .font(.caption).lineLimit(1).minimumScaleFactor(0.8)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 4)
+                    .chipStyle(selected: t == selected)
+                    .tapButton(selected: t == selected) { pickToneMapper(t) }
+            }
+        }
+        .padding(1)  // the chips' outlines
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Tone mapper")
+        .stockWheel(film: params.film, onSelect: onSelectFilm)
+    }
+    #else
     private var toneMapperPicker: some View {
         Picker("Tone mapper", selection: Binding<ToneMapper?>(
             get: { params.film == nil ? params.toneMapper : nil },
-            set: { t in if let t { onToneMapper(t) } else { onFilm() } })) {
-            ForEach(ToneMapper.allCases, id: \.self) { Text($0.label).tag(Optional($0)) }
-            Text("Film").tag(ToneMapper?.none)
+            set: { pickToneMapper($0) })) {
+            ForEach(toneMapperChoices, id: \.self) { Text($0?.label ?? "Film").tag($0) }
         }
         .labelsHidden()
         .pickerStyle(.segmented)
         .neutralSegments()
-        #if os(macOS)
-        .controlSize(.small)
-        #endif
         .frame(maxWidth: .infinity)
         .stockWheel(film: params.film, onSelect: onSelectFilm)
     }
+    #endif
 
     @ViewBuilder private var lightSliders: some View {
+        #if os(macOS)
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Tone mapper").font(.subheadline).lineLimit(1)
+            toneMapperPicker
+        }
+        .reportsWidth("tone mapper row")
+        #else
         // The label beside the segments when they fit, else above them: a segmented control can't go below its natural width,
         // and a row wider than the panel made every slider track and the curve box as wide, running off the panel's edge.
         ViewThatFits(in: .horizontal) {
@@ -165,6 +206,7 @@ struct ControlsPanel: View {
             }
         }
         .reportsWidth("tone mapper row")
+        #endif
         if let film = params.film {
             HStack {
                 Text("Stock").font(.subheadline).frame(width: 104, alignment: .leading)

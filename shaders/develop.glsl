@@ -7,7 +7,7 @@ uniform float uContrast;    // slope in AgX log space, 1 = neutral
 uniform float uLumaContrast; // exponent of a luminance-only gain pow(Y / 0.18, x) that keeps channel ratios, 0 = neutral
 uniform float uSaturation;  // 1 = neutral
 uniform float uGamutSoft;   // 1 = purity-limited saturation + soft Rec.709 gamut compression, 0 = hard clipping
-uniform int uToneMapper;    // 0 = AgX, 1 = filmic, 2 = sigmoid, 3 = ACES, 4 = PBR Neutral, 5 = GT, 6 = OpenDRT, 7 = Reinhard, 8 = Hable, 9 = Lottes
+uniform int uToneMapper;    // 0 = AgX, 1 = filmic, 2 = sigmoid, 3 = ACES, 4 = PBR Neutral, 5 = GT, 6 = OpenDRT
 uniform float uDisplaySource; // 1 = a JPEG/HEIC decoded by display_inverse.cpp: AgX per channel, no gamut compression
 uniform float uClipLevel;     // decoded value of blown highlights (DecodedImage::clipLevel), 0 = unknown
 uniform float uShadows;     // -1..1
@@ -270,30 +270,6 @@ vec3 opendrtTone(vec3 x) {
     float ts = (t * t) / (t + 0.012);
     vec3 ratio = v / max(n, 1e-6);
     vec3 y = ts * mix(ratio, vec3(1.0), ts * ts * ts * 0.85);
-    return pow(clamp(y, 0.0, 1.0), vec3(1.0 / 2.2));
-}
-
-// Reinhard-Jodie: blends luminance-preserving and per-channel Reinhard for soft open midtones
-// and natural highlight desaturation.
-vec3 reinhardTone(vec3 x) {
-    vec3 v = exp2(x * (AGX_MAX_EV - AGX_MIN_EV) + AGX_MIN_EV) * 1.517253;
-    float l = dot(v, LUMA_REC2020);
-    vec3 tv = v / (1.0 + v);
-    vec3 y = mix(v / (1.0 + l), tv, tv);
-    return pow(clamp(y, 0.0, 1.0), vec3(1.0 / 2.2));
-}
-
-// Uncharted 2 (John Hable): rational filmic curve with warm shoulder roll-off.
-vec3 hableTone(vec3 x) {
-    vec3 v = exp2(x * (AGX_MAX_EV - AGX_MIN_EV) + AGX_MIN_EV) * 3.596537;
-    vec3 y = ((v * (0.15 * v + 0.05) + 0.004) / (v * (0.15 * v + 0.50) + 0.06) - (0.02 / 0.30)) * 1.379064;
-    return pow(clamp(y, 0.0, 1.0), vec3(1.0 / 2.2));
-}
-
-// Lottes (AMD, GDC 2016): analytical contrast + shoulder curve pinned to TONE_GREY at 0.18.
-vec3 lottesTone(vec3 x) {
-    vec3 v = exp2(x * (AGX_MAX_EV - AGX_MIN_EV) + AGX_MIN_EV);
-    vec3 y = pow(v, vec3(1.6)) / (pow(v, vec3(1.5632)) * 1.104478 + 0.224212);
     return pow(clamp(y, 0.0, 1.0), vec3(1.0 / 2.2));
 }
 
@@ -1214,12 +1190,6 @@ vec3 develop(vec3 c, vec2 fullPx, float lm[MAX_LAYERS]) {
         c = gtTone(c);
     } else if (uToneMapper == 6) {
         c = opendrtTone(c);
-    } else if (uToneMapper == 7) {
-        c = reinhardTone(c);
-    } else if (uToneMapper == 8) {
-        c = hableTone(c);
-    } else if (uToneMapper == 9) {
-        c = lottesTone(c);
     } else {
         c = agxSigmoid(c);
         if (agxMatrices) c = AGX_OUTSET * c;
