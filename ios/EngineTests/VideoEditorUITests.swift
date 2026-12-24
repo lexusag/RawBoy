@@ -108,6 +108,38 @@ final class VideoEditorUITests: XCTestCase {
         XCTAssertEqual(m.project, before)
     }
 
+    /** The scroll bar stays while the timeline is longer than its view, can be moved, and goes when all of it shows. */
+    func testScrollBarStaysWhileThereIsMoreToSee() async throws {
+        let m = model()
+        try await three(m)
+        let scroll = VideoTimelineScroll(), c = VideoTimelineCanvas(model: m)
+        scroll.frame = CGRect(x: 0, y: 0, width: 800, height: 210)
+        scroll.documentView = c
+        c.watch(scroll)
+        c.reload()
+        XCTAssertFalse(scroll.hasHorizontalScroller, "the whole video shows")
+        XCTAssertFalse(scroll.hasVerticalScroller)
+        for _ in 0..<4 { c.zoom(by: 1.5) }
+        XCTAssertGreaterThan(c.frame.width, 1600)
+        scroll.scrollerStyle = .overlay // what AppKit does when a trackpad is connected
+        XCTAssertEqual(scroll.scrollerStyle, .legacy)
+        let bar = try XCTUnwrap(scroll.horizontalScroller)
+        XCTAssertTrue(scroll.hasHorizontalScroller)
+        XCTAssertFalse(bar.isHidden)
+        XCTAssertGreaterThan(bar.frame.height, 8)
+        XCTAssertLessThanOrEqual(scroll.contentView.frame.maxY, bar.frame.minY + 0.5, "the bar lies beside the clips, not over them")
+        XCTAssertLessThan(bar.knobProportion, 0.6)
+        // A short window needs the other one too.
+        scroll.setFrameSize(CGSize(width: 800, height: 90))
+        c.reload()
+        XCTAssertTrue(scroll.hasVerticalScroller)
+        scroll.setFrameSize(CGSize(width: 800, height: 210))
+        c.zoom(by: nil)
+        XCTAssertFalse(scroll.hasHorizontalScroller, "all of it shows again")
+        XCTAssertFalse(scroll.hasVerticalScroller)
+        XCTAssertLessThanOrEqual(c.layout.width, 800.5)
+    }
+
     func testDropsAndPlayheadEdits() async throws {
         let m = model()
         try await three(m)
@@ -258,15 +290,14 @@ final class VideoEditorUITests: XCTestCase {
         check("a clip in a version", clip)
         check("a version", nil)
 
-        // The bar under the picture, in the smallest window (720 points) and with the interface at 125%.
-        for room in [720.0 - panel - 29, 720 / 1.25 - panel - 29] {
-            XCTAssertLessThanOrEqual(width(of: VideoEditBar(model: m), offered: room), room + 0.5, "the bar in \(room)")
-        }
+        // The bar under the picture, in the smallest window (720 points; Interface size doesn't change Video mode).
+        let room = 720 - panel - 29
+        XCTAssertLessThanOrEqual(width(of: VideoEditBar(model: m), offered: room), room + 0.5)
         // The whole mode never asks for more than the window has.
         XCTAssertLessThanOrEqual(width(of: VideoEditorView(model: m).frame(height: 700), offered: 720), 720.5)
     }
 
-    private func show<V: View>(_ name: String, _ size: CGSize, _ view: V) async throws {
+    private func show<V: View>(_ name: String, _ size: CGSize, _ view: V, then act: () -> Void = {}) async throws {
         let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height).background(Color(nsColor: .windowBackgroundColor))
             .environment(\.colorScheme, .dark).tint(RawBoyColors.amber))
         let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: false)
@@ -278,6 +309,8 @@ final class VideoEditorUITests: XCTestCase {
             host.layoutSubtreeIfNeeded()
             try await Task.sleep(nanoseconds: 100_000_000)
         }
+        act()
+        try await Task.sleep(nanoseconds: 300_000_000)
         let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
         host.cacheDisplay(in: host.bounds, to: bitmap)
         XCTAssertGreaterThan(bitmap.pixelsWide, 0)
@@ -312,6 +345,7 @@ final class VideoEditorUITests: XCTestCase {
         try await show("2-title", CGSize(width: 1280, height: 800), VideoEditorView(model: m))
         m.selected = m.project.clips[0].id
         try await show("3-clip", CGSize(width: 1280, height: 800), VideoEditorView(model: m))
+        try await show("3-clip-zoomed", CGSize(width: 1280, height: 800), VideoEditorView(model: m)) { m.timelineZoom(4) }
         try await show("3-clip-small", CGSize(width: 720, height: 620), VideoEditorView(model: m))
         m.versionID = m.project.versions.first?.id
         m.safeAreaOf = "reels"
