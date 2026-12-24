@@ -359,7 +359,7 @@ private final class VideoFrameDrawer {
         guard let c = VTFrameRateConversionConfiguration(frameWidth: width, frameHeight: height, usePrecomputedFlow: false,
                                                          qualityPrioritization: .normal, revision: VTFrameRateConversionConfiguration.defaultRevision)
         else { throw VideoFrames.Failure(message: "Frames of this size can't be drawn (\(width) × \(height)); blend them instead") }
-        let known = c.frameSupportedPixelFormats
+        let known = c.frameSupportedPixelFormats.map(\.uint32Value)
         let wanted = [kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange, kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
                       kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange]
         format = wanted.first { known.contains($0) } ?? known.first ?? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
