@@ -3,25 +3,11 @@ import CoreVideo
 import RawBoyEngine
 import XCTest
 
-/** Video mode's picture and sound pipeline on real AVFoundation and Metal, with clips made here (macOS only). */
-final class VideoPipelineTests: XCTestCase {
-    private var folder: URL!
-
-    override func setUpWithError() throws {
-        folder = FileManager.default.temporaryDirectory.appendingPathComponent("rawboy-video-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        guard VideoGradeRenderer.shared != nil else {
-            // The shader is compiled at run time, so a mistake in it shows only here.
-            XCTAssertNoThrow(try VideoGradeRenderer())
-            throw XCTSkip("No Metal device")
-        }
-    }
-
-    override func tearDown() { try? FileManager.default.removeItem(at: folder) }
-
+/** Clips the Video mode tests make for themselves. */
+enum VideoTestClip {
     /** A clip of [seconds] whose pixels [colour] gives (x, y in 0..1, time), with a tone of [volume] when above 0. */
-    private func makeClip(_ name: String, width: Int = 320, height: Int = 180, fps: Int32 = 30, seconds: Double = 2, volume: Float = 0,
-                          _ colour: @escaping (Double, Double, Double) -> SIMD3<Double>) async throws -> URL {
+    static func make(in folder: URL, _ name: String, width: Int = 320, height: Int = 180, fps: Int32 = 30, seconds: Double = 2, volume: Float = 0,
+                     _ colour: @escaping (Double, Double, Double) -> SIMD3<Double>) async throws -> URL {
         let url = folder.appendingPathComponent(name)
         let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
@@ -100,6 +86,28 @@ final class VideoPipelineTests: XCTestCase {
         await writer.finishWriting()
         XCTAssertEqual(writer.status, .completed, "\(String(describing: writer.error))")
         return url
+    }
+}
+
+/** Video mode's picture and sound pipeline on real AVFoundation and Metal, with clips made here (macOS only). */
+final class VideoPipelineTests: XCTestCase {
+    private var folder: URL!
+
+    override func setUpWithError() throws {
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent("rawboy-video-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        guard VideoGradeRenderer.shared != nil else {
+            // The shader is compiled at run time, so a mistake in it shows only here.
+            XCTAssertNoThrow(try VideoGradeRenderer())
+            throw XCTSkip("No Metal device")
+        }
+    }
+
+    override func tearDown() { try? FileManager.default.removeItem(at: folder) }
+
+    private func makeClip(_ name: String, width: Int = 320, height: Int = 180, fps: Int32 = 30, seconds: Double = 2, volume: Float = 0,
+                          _ colour: @escaping (Double, Double, Double) -> SIMD3<Double>) async throws -> URL {
+        try await VideoTestClip.make(in: folder, name, width: width, height: height, fps: fps, seconds: seconds, volume: volume, colour)
     }
 
     private func material(_ urls: [URL]) async throws -> VideoMaterial {

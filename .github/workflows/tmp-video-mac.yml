@@ -101,8 +101,9 @@ jobs:
         if: ${{ !contains(steps.what.outputs.msg, 'app-only') }}
         run: |
           cd ios
+          export TEST_RUNNER_RAWBOY_VIDEO_SNAPSHOTS="$RUNNER_TEMP/shots"
           xcodebuild test -scheme RawBoyEngineTestsMac -destination 'platform=macOS' -only-testing:RawBoyEngineTestsMac/VideoPipelineTests \
-            -only-testing:RawBoyEngineTestsMac/VideoEditorTests -only-testing:RawBoyEngineTestsMac/VideoRulesTests \
+            -only-testing:RawBoyEngineTestsMac/VideoEditorTests -only-testing:RawBoyEngineTestsMac/VideoRulesTests -only-testing:RawBoyEngineTestsMac/VideoEditorUITests \
             -derivedDataPath "$RUNNER_TEMP/dd" CODE_SIGN_IDENTITY=- > "$RUNNER_TEMP/test.log" 2>&1 || true
           grep -E "error:|VIDEO-TEST|Test Case .*(failed|skipped)|Executed .* tests|TEST (SUCCEEDED|FAILED)|program_source" "$RUNNER_TEMP/test.log" | sort -u | head -150
           grep -q "TEST SUCCEEDED" "$RUNNER_TEMP/test.log"
@@ -116,3 +117,15 @@ jobs:
           grep -E "error:|BUILD (SUCCEEDED|FAILED)" "$RUNNER_TEMP/build.log" | sort -u | head -150
           grep -E "Desktop/Video/.*warning:" "$RUNNER_TEMP/build.log" | sort -u | head -60
           grep -q "BUILD SUCCEEDED" "$RUNNER_TEMP/build.log"
+
+      # Artifacts can't be read from where these are looked at: the pictures go into the log.
+      - name: Screens
+        if: ${{ !cancelled() }}
+        run: |
+          for f in "$RUNNER_TEMP"/shots/*.jpg; do
+            [ -f "$f" ] || continue
+            sips -Z 1280 "$f" -s formatOptions 45 --out "$f" >/dev/null
+            echo "SHOT-BEGIN $(basename "$f")"
+            base64 -b 20000 -i "$f"
+            echo "SHOT-END"
+          done
