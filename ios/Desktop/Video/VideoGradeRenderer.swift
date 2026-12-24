@@ -796,9 +796,9 @@ final class VideoGradeRenderer: @unchecked Sendable {
         }
         /**
          * Out of focus, as censor.frag's lensBlur: an even disc (or the iris's polygon) of radius [r], in which bright lights
-         * weigh more and show as discs of their own, over a share of the picture averaged over [base].
+         * weigh more and show as discs of their own, over a share of the picture averaged as far.
          */
-        float4 lens(float2 q, float r, float base, float blades, float2 bright) const {
+        float4 lens(float2 q, float r, float blades, float2 bright) const {
             float4 sum = float4(0.0);
             float all = 0.0;
             for (int k = 0; k < 80; k++) {
@@ -812,7 +812,7 @@ final class VideoGradeRenderer: @unchecked Sendable {
                 sum += c * w;
                 all += w;
             }
-            return mix(sum / all, smooth(q, max(base, r)), 0.25);
+            return mix(sum / all, smooth(q, r), 0.25);
         }
     };
     float vgNoise(float2 p, float seed) {
@@ -865,23 +865,31 @@ final class VideoGradeRenderer: @unchecked Sendable {
             VGGround ground = {under, su, u.picture.xy, u.picture.z, u.turns, u.flip};
             float2 q = up * u.picture.xy;
             float4 c = raw;
+            float shown[8];
+            // Of lens blurs that overlap only the strongest at this place counts: towards its edge one is almost sharp, which
+            // drawn over another would bring back what that one hides.
+            int lens = -1;
+            float r = 0.0;
             for (int k = 0; k < u.kind.y; k++) {
-                float4 look = u.looks[k];
                 // All of it inside the outline; it fades out past that.
-                float shown = 1.0 - smoothstep(1.0, 1.0 + look.w, length((up - u.boxes[k].xy) / u.boxes[k].zw));
-                if (shown <= 0.002) continue;
-                if (!covered) c = float4((u.input > 0 ? logDecode(raw.rgb / max(raw.a, 1e-3), u.input) : srgbDecode(raw.rgb / max(raw.a, 1e-3))) * raw.a, raw.a);
+                shown[k] = 1.0 - smoothstep(1.0, 1.0 + u.looks[k].w, length((up - u.boxes[k].xy) / u.boxes[k].zw));
+                if (shown[k] <= 0.002) continue;
                 covered = true;
-                if (look.x == 0.0) {
-                    // Focus falls off as behind a lens: the disc grows from the edge in, so the sharp picture is never seen
-                    // through a blurred one. It only mixes in where the disc is smaller than the copy can show.
-                    float r = look.y * shown, cover = min(u.boxes[k].z * u.picture.x, u.boxes[k].w * u.picture.y);
-                    float2 bright = u.input > 0 ? float2(0.5, 2.5) / exp2(u.ev) : float2(0.7, 1.0);
-                    c = mix(c, ground.lens(q, r, min(1.4 * cover, look.y) * shown, look.z, bright),
-                            smoothstep(0.0, min(2.0 / u.picture.z, 0.9 * look.y), r));
-                } else {
-                    c = mix(c, ground.smooth(q, look.y), shown);
+                if (u.looks[k].x == 0.0 && u.looks[k].y * shown[k] > r) {
+                    lens = k;
+                    r = u.looks[k].y * shown[k];
                 }
+            }
+            if (covered) c = float4((u.input > 0 ? logDecode(raw.rgb / max(raw.a, 1e-3), u.input) : srgbDecode(raw.rgb / max(raw.a, 1e-3))) * raw.a, raw.a);
+            if (lens >= 0) {
+                // Focus falls off as behind a lens: the disc grows from the edge in, so the sharp picture is never seen
+                // through a blurred one. It only mixes in where the disc is smaller than the copy can show.
+                float2 bright = u.input > 0 ? float2(0.5, 2.5) / exp2(u.ev) : float2(0.7, 1.0);
+                c = mix(c, ground.lens(q, r, u.looks[lens].z, bright), smoothstep(0.0, min(2.0 / u.picture.z, 0.9 * u.looks[lens].y), r));
+            }
+            // Averages come last: whatever they mix with, they only ever take detail away.
+            for (int k = 0; k < u.kind.y; k++) {
+                if (u.looks[k].x != 0.0 && shown[k] > 0.002) c = mix(c, ground.smooth(q, u.looks[k].y), shown[k]);
             }
             if (covered) {
                 float3 l = c.rgb / max(c.a, 1e-3);

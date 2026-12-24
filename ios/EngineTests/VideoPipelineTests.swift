@@ -418,6 +418,21 @@ final class VideoPipelineTests: XCTestCase {
                 XCTAssertLessThan(c.secret, cell == 12 ? 0.05 : 0.12, "\(name), cells of \(cell)")
                 if cover.kind == .blur { assertNear(c.corner, open.corner, 0.02, "outside \(name)") }
             }
+            // A second cover whose soft edge lies across the first mustn't bring back what that one hides, whichever is on top.
+            for first in VideoCoverKind.allCases {
+                for second in VideoCoverKind.allCases {
+                    var a = VideoCover.new(first, track, at: 0)
+                    a.size = 1.5
+                    var b = VideoCover.new(second, VideoTrack(points: [VideoTrackPoint(t: 0, x: 0.15, y: 0.5, w: 0.4, h: 0.7)]), at: 0)
+                    b.size = 1.5
+                    b.edge = 100
+                    for (order, covers) in [("over", [a, b]), ("under", [b, a])] {
+                        let c = try await compare(covers)
+                        print("VIDEO-TEST \(second) edge \(order) \(first), cells \(cell) difference \(c.secret)")
+                        XCTAssertLessThan(c.secret, cell == 12 ? 0.05 : 0.12, "\(second) edge \(order) \(first), cells of \(cell)")
+                    }
+                }
+            }
         }
     }
 
