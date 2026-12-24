@@ -1,7 +1,8 @@
 name: Re-run lost jobs
 
 # GitHub sometimes has no Mac for a job: after 15 minutes it cancels it ("The job was not acquired by Runner of type
-# hosted"), the run turns red and a release goes without its DMG. This starts such jobs again, twice at most.
+# hosted"), the run turns red and a release goes without its DMG. This starts such jobs again: twice at once, then
+# after half an hour, an hour and two hours, because a shortage of Macs can last longer than a few tries in a row.
 # It leaves a run alone when any job failed by itself or was cancelled by a person, and a pull request's run when the pull
 # request is closed or has a newer run (which a re-run would cancel).
 #
@@ -32,7 +33,7 @@ jobs:
       github.event_name == 'workflow_dispatch' ||
       github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'cancelled'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 130 # the longest wait is two hours
     env:
       GH_TOKEN: ${{ github.token }}
       RUN: ${{ inputs.run || github.event.workflow_run.id }}
@@ -53,7 +54,13 @@ jobs:
           done
           [ "$(jq -r .status <<< "$run")" = completed ] || leave "it is still running"
           attempt=$(jq -r .run_attempt <<< "$run")
-          [ "$attempt" -lt 3 ] || leave "it was started again twice already"
+          case "$attempt" in
+            1 | 2) wait=0 ;;
+            3) wait=30 ;;
+            4) wait=60 ;;
+            5) wait=120 ;;
+            *) leave "it was started again five times already" ;;
+          esac
 
           jobs=$(gh api "$api/actions/runs/$RUN/attempts/$attempt/jobs?per_page=100" | jq -c --arg gate "$GATE" '
             .jobs[] | select(.name != $gate and (.conclusion | IN("success", "skipped", "neutral") | not))
@@ -66,6 +73,13 @@ jobs:
               grep -F "not acquired by Runner" > /dev/null || leave "$name was cancelled for another reason"
             echo "No runner for: $name"
           done <<< "$jobs"
+
+          if [ "$wait" -gt 0 ]; then
+            echo "Attempt $attempt got no runner either: waiting $wait minutes"
+            sleep "${wait}m"
+            now=$(gh api "$api/actions/runs/$RUN" --jq '"\(.status) \(.run_attempt)"')
+            [ "$now" = "completed $attempt" ] || leave "somebody else started it again"
+          fi
 
           if [ "$(jq -r .event <<< "$run")" = pull_request ]; then
             branch=$(jq -r .head_branch <<< "$run")
