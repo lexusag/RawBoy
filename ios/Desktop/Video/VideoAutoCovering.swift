@@ -45,7 +45,7 @@ extension VideoEditorModel {
     func varyAutoLook() {
         changeAutoLook { l in
             l.leak = VideoCoverLeak(Censor.leak(VideoCover.gentleLeaks.randomElement()))
-            l.flare = VideoCoverFlare(Censor.flare())
+            l.flare = VideoCoverFlare(Censor.flare(VideoCover.gentleFlares.randomElement()))
         }
     }
 

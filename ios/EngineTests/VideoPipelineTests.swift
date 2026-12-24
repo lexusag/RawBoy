@@ -425,7 +425,7 @@ final class VideoPipelineTests: XCTestCase {
         // Flat, HLG and ordinary signals, turned and mirrored: the dot under the cover is gone, the one beside it stays.
         // The dots are about three stops over the wall in each of them; 0.75 in a flat signal would be a lamp, which stays a
         // bright disc behind a lens however far out of focus it is.
-        func dots(_ name: String, _ level: Float) async throws -> URL {
+        func dots(_ name: String, _ level: Double) async throws -> URL {
             try await makeClip(name, width: 640, height: 360, seconds: 0.5) { x, y, _ in
                 let near = hypot((x - 0.25) * 16 / 9, y - 0.3) < 0.02 || hypot((x - 0.75) * 16 / 9, y - 0.7) < 0.02
                 return SIMD3(repeating: near ? level : 0.3)
