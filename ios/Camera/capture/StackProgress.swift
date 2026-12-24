@@ -100,3 +100,62 @@ struct StackProgress: Equatable, Sendable {
         }
     }
 }
+
+/**
+ * The rhythm of the stacking icon: a sheet lands, a gap, the next, a gap, the third, a longer pause, and again from
+ * an empty box. A function of time alone, so that it never stutters. All its timings are here.
+ */
+enum LayersBeat {
+    /** One sheet: how far below the middle of the icon it is, in points, and how much of it shows. */
+    struct Sheet: Equatable, Sendable {
+        var offset: Double
+        var opacity: Double
+    }
+
+    /** From one sheet setting off to the next. */
+    static let beat = 0.4
+    /** A sheet's flight within its beat; the rest of the beat it lies where it landed. */
+    static let flight = 0.2
+    /** The whole pile stays this long after the third beat; its end is the fade to the next round. */
+    static let pause = 0.8
+    static let fade = 0.15
+    static let cycle = 3 * beat + pause
+    /** From wherever the sheets are to the whole symbol, when the stacking ends. */
+    static let settle = 0.2
+    /** How far apart the sheets lie, as in the symbol, and from how high above its place each one falls. */
+    static let spread = 4.55, drop = 6.0
+
+    /** The symbol: top, middle, bottom. */
+    static let landed = [Sheet(offset: -spread, opacity: 1), Sheet(offset: 0, opacity: 1),
+                         Sheet(offset: spread, opacity: 1)]
+
+    /**
+     * Top, middle and bottom `time` seconds after the stacking began, which shows as the symbol fading out before the
+     * first sheet; `endedAfter` is when, on the same clock, the stacking ended.
+     */
+    static func sheets(after time: Double, endedAfter: Double? = nil) -> [Sheet] {
+        if let endedAfter {
+            guard time - endedAfter < settle - 1e-9 else { return landed }
+            let p = min(max((time - endedAfter) / settle, 0), 1)
+            return zip(sheets(after: endedAfter), landed).map { from, to in
+                // A sheet not yet there appears in its place rather than falling after the work is over.
+                let start = from.opacity > 0 ? from.offset : to.offset
+                return Sheet(offset: start + (to.offset - start) * p,
+                             opacity: from.opacity + (to.opacity - from.opacity) * p)
+            }
+        }
+        let t = (max(time, 0) + cycle - fade).truncatingRemainder(dividingBy: cycle)
+        // (The first instant is the whole symbol, however the remainder rounds.)
+        if t >= cycle - fade - 1e-9 {
+            let left = min((cycle - t) / fade, 1)
+            return landed.map { Sheet(offset: $0.offset, opacity: left) }
+        }
+        return landed.enumerated().map { index, place in
+            // The bottom sheet first.
+            let p = min(max((t - Double(2 - index) * beat) / flight, 0), 1)
+            // Gathers speed and stops short: a tap, not a float.
+            let fallen = p * p
+            return Sheet(offset: place.offset - drop * (1 - fallen), opacity: min(2 * p, 1))
+        }
+    }
+}

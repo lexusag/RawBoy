@@ -84,4 +84,36 @@ final class StackProgressTests: XCTestCase {
         p.requestStop()
         XCTAssertFalse(p.canStopByTap(sinceStart: 5))
     }
+
+    /** One sheet, the next, the third, each alone at equal gaps, then the pause; the same every time round. */
+    func testLayersBeat() {
+        let beat = LayersBeat.beat, fade = LayersBeat.fade
+        for (now, place) in zip(LayersBeat.sheets(after: 0), LayersBeat.landed) {
+            XCTAssertEqual(now.offset, place.offset, accuracy: 1e-6)
+            XCTAssertEqual(now.opacity, place.opacity, accuracy: 1e-6)
+        }
+        for landed in 1...3 {
+            let now = LayersBeat.sheets(after: fade + Double(landed) * beat - 0.01)
+            XCTAssertEqual(now.map(\.opacity), [0, 1, 2].map { $0 >= 3 - landed ? 1.0 : 0.0 })
+        }
+        for step in 0..<40 {
+            let time = fade + 0.01 + Double(step) * 0.031
+            let now = LayersBeat.sheets(after: time)
+            let moving = now.indices.filter { now[$0].opacity > 0 && now[$0].offset != LayersBeat.landed[$0].offset }
+            XCTAssertLessThanOrEqual(moving.count, 1)
+            let later = LayersBeat.sheets(after: time + LayersBeat.cycle)
+            for index in 0..<3 {
+                XCTAssertEqual(now[index].offset, later[index].offset, accuracy: 1e-6)
+                XCTAssertEqual(now[index].opacity, later[index].opacity, accuracy: 1e-6)
+            }
+        }
+    }
+
+    /** At the end the symbol comes back whole, with no jump. */
+    func testLayersBeatEnds() {
+        let end = LayersBeat.fade + 1.4 * LayersBeat.beat
+        let at = LayersBeat.sheets(after: end), ending = LayersBeat.sheets(after: end, endedAfter: end)
+        for (before, after) in zip(at, ending) { XCTAssertEqual(before.opacity, after.opacity, accuracy: 1e-6) }
+        XCTAssertEqual(LayersBeat.sheets(after: end + LayersBeat.settle, endedAfter: end), LayersBeat.landed)
+    }
 }

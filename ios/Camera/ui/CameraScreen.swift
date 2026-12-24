@@ -648,8 +648,8 @@ struct CameraScreen: View {
             readout(infoState, narrow: narrow,
                     tight: width < Self.centredHeldWidth && (infoState.evHeld || vm.recordingSeconds != nil))
                 .padding(.leading, width < Self.centredHeldWidth && infoState.held && !mergeSlotUsed
-                    ? cameraHitSize : 2 * cameraHitSize)
-                .padding(.trailing, 2 * cameraHitSize)
+                    ? cameraHitSize : 2 * cameraHitSize + (vm.stackProgress != nil ? Self.stackCountRoom : 0))
+                .padding(.trailing, 2 * cameraHitSize + (vm.stackProgress != nil ? Self.stackCountRoom : 0))
         }
         // The buttons' 44 pt boxes already stand clear of the edges.
         .padding(.horizontal, 8)
@@ -795,11 +795,12 @@ struct CameraScreen: View {
     }
 
     /**
-     The one place beside the flash, always as wide as a button, so nothing in the bar moves: the merge button, whose
-     layers fold while frames merge, or in its place the recording's timer or the frames as they are taken ("3/8").
-     Saving shows on the gallery button, not here. White: amber in the photo modes is the shutter's.
+     The one place beside the flash, laid out as wide as a button, so nothing in the bar moves: the merge button, or
+     while recording the timer. While frames stack, its layers beat beside the count ("5/13"), from the first frame to
+     the end of the merge; `countBelow` is landscape's narrow column, where the count sits under the layers. Saving
+     shows on the gallery button, not here. White: amber in the photo modes is the shutter's.
      */
-    @ViewBuilder private func mergeSlot(onPicture: Bool = false) -> some View {
+    @ViewBuilder private func mergeSlot(onPicture: Bool = false, countBelow: Bool = false) -> some View {
         Group {
             if let seconds = vm.recordingSeconds {
                 if onPicture {
@@ -811,20 +812,26 @@ struct CameraScreen: View {
                 } else {
                     recordingTimer(seconds)
                 }
-            } else if let progress = vm.stackProgress, progress.phase == .capturing {
-                Text(progress.counterText)
-                    .font(.caption.monospacedDigit().weight(.semibold))
-                    .foregroundStyle(.white)
-                    .lineLimit(1).minimumScaleFactor(0.7)
-                    .accessibilityLabel(tr("Capturing %s of %s frames", progress.captured, progress.total))
-            } else if mergeOffered {
-                // An early stop shows at once: the count gives way to the folding layers before the frames merge.
-                mergeButton
-            } else if let progress = vm.stackProgress {
-                // LONG merging its own stack: there is no merge button to animate.
-                ProgressView().controlSize(.small).tint(.white)
-                    .accessibilityElement()
-                    .accessibilityLabel(mergingSpoken(progress))
+            } else if mergeOffered || vm.stackProgress != nil {
+                Group {
+                    if mergeOffered {
+                        mergeButton
+                    } else if let progress = vm.stackProgress {
+                        // LONG stacks its own frames: the same layers, with no button.
+                        MergeLayersIcon(struck: false, merging: true)
+                            .foregroundStyle(.white)
+                            .accessibilityElement()
+                            .accessibilityLabel(mergingSpoken(progress))
+                    }
+                }
+                .frame(width: cameraHitSize, height: cameraHitSize)
+                // Over the slot's edge, not in its layout: the count comes and goes and nothing else moves.
+                .overlay(alignment: countBelow ? .bottom : .leading) {
+                    if let progress = vm.stackProgress {
+                        stackCount(progress, centred: countBelow)
+                            .offset(x: countBelow ? 0 : Self.stackCountStart, y: countBelow ? 6 : 0)
+                    }
+                }
             } else if vm.unsaved > 0, vm.pending == 0 {
                 // Photos refused some files (no access, no space): they are kept on the phone, one tap saves them again.
                 Button(action: vm.retryUnsaved) {
@@ -845,8 +852,35 @@ struct CameraScreen: View {
         .frame(width: cameraHitSize, height: cameraHitSize)
     }
 
+    /** Where the count starts from the slot's leading edge (just past the layers) and the room it takes, however many
+     frames there are: fixed, so that no digit moves anything. */
+    private static let stackCountStart: CGFloat = 38, stackCountWidth: CGFloat = 36
+    /** What the readout gives up on each side while the count shows, so that it stays centred and clear of it. */
+    private static let stackCountRoom: CGFloat = 28
+
+    /** The frames in, of the frames planned; LONG, which plans no seconds, adds the time passed under them. */
+    private func stackCount(_ progress: StackProgress, centred: Bool) -> some View {
+        VStack(alignment: centred ? .center : .leading, spacing: 0) {
+            Text(verbatim: "\(progress.captured)/\(progress.total)")
+                .font(.caption.monospacedDigit().weight(.semibold))
+            if progress.plannedSeconds == nil, progress.elapsedSeconds >= 1 {
+                Text(tr("%ss", Int(progress.elapsedSeconds)))
+                    .font(.caption2.monospacedDigit())
+            }
+        }
+        .foregroundStyle(.white)
+        .lineLimit(1).minimumScaleFactor(0.7)
+        .frame(width: Self.stackCountWidth, alignment: centred ? .center : .leading)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
     private func mergingSpoken(_ progress: StackProgress) -> String {
-        progress.phase == .stopping ? tr("Stopping… %s", progress.counterText) : tr("Merging frames")
+        switch progress.phase {
+        case .capturing: tr("Capturing %s of %s frames", progress.captured, progress.total)
+        case .stopping: tr("Stopping… %s", progress.counterText)
+        default: tr("Merging frames")
+        }
     }
 
     /** Burst merge applies to plain photos: not to video, LONG (its own stack) or DOUBLE. */
@@ -854,14 +888,15 @@ struct CameraScreen: View {
 
     /**
      Burst merge's icon: a small A on Auto, struck through when Off, neither while Night decides (it merges whatever
-     Burst merge says). While frames merge the layers fold and spread, never struck through.
+     Burst merge says). While frames stack the sheets land on one another, never struck through, and the A makes room
+     for the count.
      */
     private func mergeIcon(merging: Bool) -> some View {
         let mode = vm.settings.burstMode
         let night = vm.nightActive
         return MergeLayersIcon(struck: mode == .off && !night, merging: merging)
             .overlay(alignment: .bottomTrailing) {
-                if mode == .auto, !night {
+                if mode == .auto, !night, !merging {
                     // In the corner the layers leave free, inside the icon's height.
                     Text(verbatim: "A").font(.system(size: 10, weight: .heavy)).offset(x: 5)
                 }
@@ -902,7 +937,7 @@ struct CameraScreen: View {
                 .accessibilityAction(named: tr("%s unsaved · Retry", unsaved), vm.retryUnsaved)
             } else {
                 Button(action: cycleMerge) { mergeIcon(merging: merging).contentShape(Rectangle()) }
-                    // Not `disabled`, which would dim the folding layers.
+                    // Not `disabled`, which would dim the beating layers.
                     .allowsHitTesting(!merging)
             }
         }
@@ -2414,7 +2449,7 @@ struct CameraScreen: View {
         VStack(spacing: 0) {
             VStack(spacing: 11) {
                 flashButton
-                mergeSlot()
+                mergeSlot(countBelow: true)
                 rawButton
             }
             Spacer(minLength: 0)
@@ -3318,100 +3353,96 @@ private struct FrameShade: View {
 }
 
 /**
- * The merge button's layers. While frames merge they fold into one and spread again, in the symbol's own box; with
- * Reduce Motion the symbol only breathes. Nothing animates, or redraws, when no merge runs.
+ * The merge button's layers. While frames stack, the sheets land on one another one by one to `LayersBeat`'s rhythm,
+ * in the symbol's own box; with Reduce Motion the symbol stays still and the count alone tells. Nothing redraws at rest.
  */
 private struct MergeLayersIcon: View {
     let struck: Bool
     let merging: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /** The drawn layers stand in for the symbol: while merging, and until they have spread again. */
-    @State private var drawn = false
-    @State private var spread: CGFloat = 1
-    @State private var faded = false
-
-    private static let half: TimeInterval = 0.5
+    /** When the beat began: the drawn sheets stand in for the symbol from then. Nil at rest. */
+    @State private var started: Date?
+    /** When the stacking ended: the pile fills up from where it was, then the symbol returns. */
+    @State private var ended: Date?
 
     var body: some View {
         // The symbol keeps the box its size, drawn over or not.
-        Image(systemName: struck && !merging && !drawn ? "square.3.layers.3d.slash" : "square.3.layers.3d")
+        Image(systemName: struck && !merging && started == nil ? "square.3.layers.3d.slash" : "square.3.layers.3d")
             .font(.system(size: 19))
-            .opacity(drawn ? 0 : faded ? 0.4 : 1)
+            .opacity(started == nil ? 1 : 0)
             .overlay {
-                if drawn {
-                    LayersShape(spread: spread)
-                        .stroke(style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
-                        .frame(width: 28, height: 28)
+                if let started {
+                    // Positions come from the clock, not from animations chained one after another: the beat stays
+                    // even however late the frames arrive or however busy the main thread is.
+                    TimelineView(.animation) { context in
+                        let sheets = LayersBeat.sheets(
+                            after: context.date.timeIntervalSince(started),
+                            endedAfter: ended.map { $0.timeIntervalSince(started) })
+                        ZStack {
+                            ForEach(sheets.indices, id: \.self) { index in
+                                LayerSheet(offset: sheets[index].offset,
+                                           above: index > 0 ? sheets[index - 1].offset : nil)
+                                    .stroke(style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+                                    .opacity(sheets[index].opacity)
+                            }
+                        }
+                    }
+                    .frame(width: 28, height: 28)
                 }
             }
-            .task(id: merging) { await animate() }
+            .task(id: merging) { await follow() }
     }
 
-    private func animate() async {
-        let ease = Animation.easeInOut(duration: Self.half)
-        guard merging else {
-            withAnimation(ease) {
-                spread = 1
-                faded = false
-            }
-            guard drawn else { return }
-            try? await Task.sleep(for: .seconds(Self.half))
-            if !Task.isCancelled { drawn = false }
+    private func follow() async {
+        if merging {
+            ended = nil
+            if started == nil, !reduceMotion { started = Date() }
             return
         }
-        drawn = !reduceMotion
-        while !Task.isCancelled {
-            // A turn of the run loop first: the drawn layers have to be on screen spread before they can fold.
-            try? await Task.sleep(for: .milliseconds(30))
-            withAnimation(ease) {
-                if reduceMotion { faded.toggle() } else { spread = spread == 1 ? 0 : 1 }
-            }
-            try? await Task.sleep(for: .seconds(Self.half))
-        }
+        guard started != nil else { return }
+        ended = Date()
+        try? await Task.sleep(for: .seconds(LayersBeat.settle))
+        guard !Task.isCancelled else { return }
+        started = nil
+        ended = nil
     }
 }
 
 /**
- * Burst merge's three layers, drawn to match `square.3.layers.3d` at 19 pt, so that they can fold: at `spread` 1 they
- * sit as the symbol's, at 0 all three lie on the middle one.
+ * One of burst merge's three sheets, drawn to match `square.3.layers.3d` at 19 pt, so that it can move: `offset` is
+ * how far it lies below the middle of the box, `above` the same of the sheet over it.
  */
-private struct LayersShape: Shape {
-    var spread: CGFloat
-    var animatableData: CGFloat {
-        get { spread }
-        set { spread = newValue }
-    }
+private struct LayerSheet: Shape {
+    var offset: Double
+    var above: Double?
 
     func path(in rect: CGRect) -> Path {
-        let halfWidth: CGFloat = 9.7, halfHeight: CGFloat = 5.3, step = 4.55 * spread, corner: CGFloat = 1.1
-        // Where the two ends of a lower layer meet the one above, whatever the spread; never inside the corner's own
-        // curve, which would double back into a spike.
-        let stub = max(step / (2 * halfHeight), 0.18)
-        var path = Path()
-        for layer in -1...1 {
-            let x = rect.midX, y = rect.midY + CGFloat(layer) * step
-            let top = CGPoint(x: x, y: y - halfHeight), right = CGPoint(x: x + halfWidth, y: y)
-            let bottom = CGPoint(x: x, y: y + halfHeight), left = CGPoint(x: x - halfWidth, y: y)
-            func towards(_ a: CGPoint, _ b: CGPoint, _ t: CGFloat) -> CGPoint {
-                CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t)
-            }
-            if layer == -1 {
-                // The top layer shows whole.
-                path.move(to: towards(left, top, 0.5))
-                path.addArc(tangent1End: top, tangent2End: right, radius: corner)
-                path.addArc(tangent1End: right, tangent2End: bottom, radius: corner)
-                path.addArc(tangent1End: bottom, tangent2End: left, radius: corner)
-                path.addArc(tangent1End: left, tangent2End: top, radius: corner)
-                path.closeSubpath()
-            } else {
-                // The layers under it show only their near half, with the two ends the one above leaves free.
-                path.move(to: towards(left, top, stub))
-                path.addArc(tangent1End: left, tangent2End: bottom, radius: corner)
-                path.addArc(tangent1End: bottom, tangent2End: right, radius: corner)
-                path.addArc(tangent1End: right, tangent2End: top, radius: corner)
-                path.addLine(to: towards(right, top, stub))
-            }
+        let halfWidth: CGFloat = 9.7, halfHeight: CGFloat = 5.3, corner: CGFloat = 1.1
+        let x = rect.midX, y = rect.midY + CGFloat(offset)
+        let top = CGPoint(x: x, y: y - halfHeight), right = CGPoint(x: x + halfWidth, y: y)
+        let bottom = CGPoint(x: x, y: y + halfHeight), left = CGPoint(x: x - halfWidth, y: y)
+        func towards(_ a: CGPoint, _ b: CGPoint, _ t: CGFloat) -> CGPoint {
+            CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t)
         }
+        // A sheet under another shows its near half, with the two ends the one above leaves free: all of it while that
+        // one is still high, and never inside the corner's own curve, which would double back into a spike.
+        let stub = above.map { min(max(CGFloat(offset - $0) / (2 * halfHeight), 0.18), 1) } ?? 1
+        var path = Path()
+        guard stub < 0.9 else {
+            // Nothing over it: the whole diamond.
+            path.move(to: towards(left, top, 0.5))
+            path.addArc(tangent1End: top, tangent2End: right, radius: corner)
+            path.addArc(tangent1End: right, tangent2End: bottom, radius: corner)
+            path.addArc(tangent1End: bottom, tangent2End: left, radius: corner)
+            path.addArc(tangent1End: left, tangent2End: top, radius: corner)
+            path.closeSubpath()
+            return path
+        }
+        path.move(to: towards(left, top, stub))
+        path.addArc(tangent1End: left, tangent2End: bottom, radius: corner)
+        path.addArc(tangent1End: bottom, tangent2End: right, radius: corner)
+        path.addArc(tangent1End: right, tangent2End: top, radius: corner)
+        path.addLine(to: towards(right, top, stub))
         return path
     }
 }

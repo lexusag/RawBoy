@@ -2590,7 +2590,8 @@ final class CameraViewModel: ObservableObject {
         if let mode = BurstMode.allCases.first(where: { what.contains("merge" + $0.rawValue) }) { setBurstMode(mode) }
         probeFrames = what.contains("ring4") ? 4 : what.contains("ring8") ? 8 : what.contains("ringdr") ? 10 : nil
         if what.contains("merging") {
-            var progress = StackProgress.start(total: 8)
+            var progress = StackProgress.start(total: 13, plannedSeconds: 13.0 / 30)
+            progress.advance(captured: 13, elapsedSeconds: 0.5)
             progress.beginMerging(elapsedSeconds: 1)
             stackProgress = progress
         }
