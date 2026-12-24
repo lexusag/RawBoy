@@ -133,6 +133,13 @@ public enum FlareSource {
             coarse[(yc * wf + x) * 3 + c] = sum / 3
         } } }
 
+        return stack(gated, coarse, wf, h, src)
+    }
+
+    /** The three bands as one image: [gated] and [coarse] are the gated light (bands 0 and 1), band 2 comes from [coarse]. */
+    private static func stack(_ gated: [Float], _ coarse: [Float], _ wf: Int, _ h: Int, _ full: PreviewImage) -> PreviewImage {
+        let rc = coarseRows(h)
+        // Band 2: the lights' luminance as tall ovals.
         var lum = [Float](repeating: 0, count: wf * rc)
         for i in 0..<lum.count { lum[i] = coarse[i * 3] * 0.2627 + coarse[i * 3 + 1] * 0.678 + coarse[i * 3 + 2] * 0.0593 }
         let ghost = gauss3(lum, wf, rc, sy: 10, sx: 4).map { min(ghostMax, $0 * ghostGain) }
@@ -142,6 +149,16 @@ public enum FlareSource {
         for v in gated { out.append(Float16(v).bitPattern) }
         for v in coarse { out.append(Float16(v).bitPattern) }
         for v in ghost { let hv = Float16(v).bitPattern; out.append(hv); out.append(hv); out.append(hv) }
-        return PreviewImage(width: wf, height: h + 2 * rc, pixels: out, fullWidth: src.fullWidth, fullHeight: src.fullHeight)
+        return PreviewImage(width: wf, height: h + 2 * rc, pixels: out, fullWidth: full.fullWidth, fullHeight: full.fullHeight)
+    }
+
+    /** [source] (what [make] made) without the lights under a cover: [coverOf] gives 0..1 for each of w x h cells. */
+    static func masked(_ source: PreviewImage, coverOf: (Int, Int) -> [Float]) -> PreviewImage {
+        let w = source.width, h = rows(source), rc = coarseRows(h)
+        func kept(_ from: Int, _ rows: Int) -> [Float] {
+            let cover = coverOf(w, rows)
+            return (0..<w * rows * 3).map { Float(Float16(bitPattern: source.pixels[from + $0])) * (1 - cover[$0 / 3]) }
+        }
+        return stack(kept(0, h), kept(w * h * 3, rc), w, h, source)
     }
 }

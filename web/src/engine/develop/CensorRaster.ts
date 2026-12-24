@@ -183,7 +183,7 @@ export class CensorRaster {
     this.dirty = unionBox(this.dirty, clip);
   }
 
-  /** Copies the layer's pixels in [box] not yet in the stroke's snapshot. */
+  /** Copies the layer's pixels in [box] not yet in the stroke's snapshot (always a whole rectangle, [snapBox]). */
   private snapshot(sc: Scratch, box: Box) {
     const W = this.width;
     const old = this.snapBox;
@@ -194,14 +194,16 @@ export class CensorRaster {
       sc.snapMask.set(this.mask.subarray(a, b), a);
       sc.snapColour.set(this.colour.subarray(a, b), a);
     };
-    for (let y = box[1]; y < box[3]; y++) {
-      if (!old || y < old[1] || y >= old[3]) copy(y, box[0], box[2]);
+    // Everything up to the snapshot's new edges, its corners too: the stroke may turn back into them.
+    const all = unionBox(old, box);
+    for (let y = all[1]; y < all[3]; y++) {
+      if (!old || y < old[1] || y >= old[3]) copy(y, all[0], all[2]);
       else {
-        copy(y, box[0], Math.min(box[2], old[0]));
-        copy(y, Math.max(box[0], old[2]), box[2]);
+        copy(y, all[0], old[0]);
+        copy(y, old[2], all[2]);
       }
     }
-    this.snapBox = unionBox(old, box);
+    this.snapBox = all;
   }
 
   /** The span's capsules into the stroke's coverage, within [clip]. */

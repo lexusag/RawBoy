@@ -146,6 +146,9 @@ public final class PhotoSession: ObservableObject {
     private var viewFrame = 0
     /** Painted masks by layer id (see brushRaster). */
     private var brushes: [String: BrushRaster] = [:]
+    /** Censor layers' painted coverage by layer id (see censorRaster), and the one a stroke was drawn into last. */
+    private var censorRasters: [String: CensorRaster] = [:]
+    private var lastCensorRaster: CensorRaster?
     private var guide: BrushGuide?
     private var guideSource: [UInt16]?
     private var tileTask: Task<Void, Never>?
@@ -250,6 +253,8 @@ public final class PhotoSession: ObservableObject {
         blemish = BlemishState()
         resolvedHealSources = [:]
         brushes.removeAll()
+        censorRasters.removeAll()
+        lastCensorRaster = nil
         guide = nil
         guideSource = nil
         aiDenoiseWork?.cancel()
@@ -347,16 +352,17 @@ public final class PhotoSession: ObservableObject {
         }
     }
 
-    /** Uniforms for [p] with this photo's current textures; [maskView]: the layer whose mask is shown in red. */
+    /** Uniforms for [p] with this photo's current textures; [maskView]: the layer whose mask is shown in red, [censorView]: the censor layers' cover is. */
     public func shaderParams(_ p: DevelopParams, defaults: DevelopParams, lut: LutData? = nil, useSelectedLut: Bool = true,
                              maskView: String? = nil, film: FilmData? = nil, retouch: RetouchMap? = nil,
-                             checkView: Int = 0) -> ShaderParams {
+                             checkView: Int = 0, censorView: Bool = false) -> ShaderParams {
         let p = EditSections.effective(p, defaults: defaults)
         return ShaderParams.from(p, asShot: defaults, lut: lut ?? (useSelectedLut ? lutData : nil), lens: lensFor(p), base: base,
                           bloomSources: bloomSources, skinMask: skin.mask, maskView: maskView,
                           brushFor: { [unowned self] in self.brushRaster($0) }, film: film ?? (useSelectedLut ? filmData : nil),
                           flareSource: flareSource, bokehSource: bokehSource, retouchMap: retouch ?? retouchMap,
-                          depthMap: depthMap, checkView: checkView)
+                          depthMap: depthMap, checkView: checkView, censorFor: { [unowned self] in self.censorRaster($0) },
+                          censorSource: preview, censorView: censorView)
     }
 
     /**
@@ -464,7 +470,51 @@ public final class PhotoSession: ObservableObject {
     }
 
     /** Forgets a deleted layer's painted mask. */
-    public func dropBrush(_ layerId: String) { brushes[layerId] = nil }
+    public func dropBrush(_ layerId: String) {
+        brushes[layerId] = nil
+        censorRasters[layerId] = nil
+    }
+
+    /**
+     * The painted coverage of censor [layer] brought up to its strokes (only the changed spans while a stroke grows), or
+     * nil without strokes. The preview's size, as brushRaster's.
+     */
+    private func censorRaster(_ layer: CensorLayer) -> CensorRaster? {
+        guard let preview, !layer.strokes.isEmpty else {
+            censorRasters[layer.id] = nil
+            return nil
+        }
+        let r: CensorRaster
+        if let kept = censorRasters[layer.id], kept.width == preview.width, kept.height == preview.height {
+            r = kept
+        } else {
+            r = CensorRaster(width: preview.width, height: preview.height)
+            censorRasters[layer.id] = r
+        }
+        let before = r.version
+        r.sync(layer.strokes)
+        if r.version != before {
+            // Only the layer being painted needs its work buffers.
+            if let last = lastCensorRaster, last !== r { last.rest() }
+            lastCensorRaster = r
+        }
+        return r
+    }
+
+    /**
+     * Censor layers' coverage rasterised on [image] (a whole-image copy) for a develop outside a session: Auto's
+     * thumbnails and cached preview.
+     */
+    public nonisolated static func censorLookup(_ image: PreviewImage, _ layers: [CensorLayer]) -> (CensorLayer) -> CensorRaster? {
+        var rasters: [String: CensorRaster] = [:]
+        for l in layers where l.enabled && !l.strokes.isEmpty {
+            let r = CensorRaster(width: image.width, height: image.height)
+            r.sync(l.strokes)
+            r.rest()
+            rasters[l.id] = r
+        }
+        return { rasters[$0.id] }
+    }
 
     /** Auto mask guide, made from the preview the first time an Auto mask stroke needs it (blemish healing replaces the preview). */
     private func brushGuide(_ preview: PreviewImage) -> BrushGuide {

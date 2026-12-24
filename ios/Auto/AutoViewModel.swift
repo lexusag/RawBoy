@@ -1485,8 +1485,20 @@ final class AutoViewModel: ObservableObject {
         let lut = try await params.lut.asyncMap { try await loadLut($0) }
         let film = try await params.film.asyncMap { try await loadFilm($0) }
         let shader = ShaderParams.from(params, asShot: a.defaults, lut: lut, lens: LensTransform(info: a.lens, params: params),
-                                       base: a.base, bloomSources: a.bloom, skinMask: a.skin, film: film)
+                                       base: a.base, bloomSources: a.bloom, skinMask: a.skin, film: film,
+                                       censorFor: censorLookup(p.id, params.censor, a.base), censorSource: a.base)
         return try await thumbnails.render(shader, preview: a.base, maxDimension: size)
+    }
+
+    /** The censor layers of the photo rasterised last: the cached preview asks again for every redraw. */
+    private var censors: (id: String, layers: [CensorLayer], lookup: (CensorLayer) -> CensorRaster?)?
+
+    private func censorLookup(_ id: String, _ layers: [CensorLayer], _ base: PreviewImage) -> (CensorLayer) -> CensorRaster? {
+        if layers.isEmpty { return { _ in nil } }
+        if let c = censors, c.id == id, c.layers == layers { return c.lookup }
+        let lookup = PhotoSession.censorLookup(base, layers)
+        censors = (id, layers, lookup)
+        return lookup
     }
 
     private func loadLut(_ id: String) async throws -> LutData {
@@ -1773,7 +1785,8 @@ final class AutoViewModel: ObservableObject {
             }
         }
         return ShaderParams.from(params, asShot: a.defaults, lut: lut, lens: LensTransform(info: a.lens, params: params),
-                                 base: a.base, bloomSources: a.bloom, skinMask: a.skin, film: film)
+                                 base: a.base, bloomSources: a.bloom, skinMask: a.skin, film: film,
+                                 censorFor: censorLookup(id, params.censor, a.base), censorSource: a.base)
     }
 
     // MARK: - Export
@@ -1934,7 +1947,7 @@ final class AutoViewModel: ObservableObject {
             // The stored 512/128 px copies were made from this same file, so they match.
             let shader = ShaderParams.from(params, asShot: a.defaults, lut: lut,
                                            lens: LensTransform(info: img.lens, params: params), base: a.base,
-                                           bloomSources: a.bloom, skinMask: a.skin, film: film)
+                                           bloomSources: a.bloom, skinMask: a.skin, film: film, censorSource: a.base)
             return try Exporter().export(img, sourceName: p.name, params: shader, settings: settings,
                                          naming: Self.naming) { f in Task { @MainActor in self.export?.current = f } }
         }.value

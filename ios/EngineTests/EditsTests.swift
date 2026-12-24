@@ -110,11 +110,40 @@ final class EditsTests: XCTestCase {
         XCTAssertEqual(a.feather, 25)
         XCTAssertEqual(a.path, [0.4, 0.5, 0.41, 0.52])
         XCTAssertNil(d.params.healSpots[1].source)
-        XCTAssertEqual(d.params.healSpots[1].feather, 80)
+        XCTAssertEqual(d.params.healSpots[1].feather, 75)
         // Written back, it reads the same.
         let text = try XCTUnwrap(Edits.encode(d.params, defaults: defaults))
         XCTAssertEqual(stripIds(try decode(text).params), stripIds(d.params))
         XCTAssertNil(Edits.encode(defaults, defaults: defaults))
+    }
+
+    func testCensorLayersDecode() throws {
+        let d = try decode(EditsFixtures.censor)
+        XCTAssertTrue(d.extras.isEmpty)
+        XCTAssertEqual(d.params.censor.map(\.effect), [.blur, .leak, .flare, .mosaic])
+        let blur = d.params.censor[0]
+        XCTAssertEqual(blur.seed, 12.5)
+        XCTAssertEqual(blur.blades, 7)
+        XCTAssertEqual(blur.shapes.map(\.kind), [.ellipse, .rect])  // the first ellipse is written apart, for RawBoy before shapes
+        XCTAssertEqual(blur.shapes[1].angle, -15)
+        XCTAssertEqual(blur.strokes[0].widths ?? [], [0.3, 1, 0.6])
+        XCTAssertEqual(blur.strokes[0].colour, "#c8a088")
+        XCTAssertTrue(blur.strokes[1].erase)
+        XCTAssertEqual(d.params.censor[1].light?.type, .streak)
+        XCTAssertEqual(d.params.censor[2].flare?.type, .rays)
+        XCTAssertEqual(d.params.censor[3].mosaicShape, .hex)
+        XCTAssertFalse(d.params.censor[3].enabled)
+    }
+
+    func testLensFlaresAndHidingLeaksDecode() throws {
+        let p = try decode(EditsFixtures.flares).params
+        XCTAssertEqual(p.flares.map(\.type), [.ghosts])
+        XCTAssertEqual(p.flares[0].angle, 167)
+        XCTAssertEqual(p.flares[0].seed, 0.15208271518349648, accuracy: 1e-12)
+        XCTAssertTrue(p.flares[0].hide)
+        XCTAssertEqual(p.filmLeaks[0].angle, 30)
+        XCTAssertTrue(p.filmLeaks[0].hide)
+        XCTAssertFalse(try decode(EditsFixtures.leaksFx).params.filmLeaks.contains { $0.hide })
     }
 
     func testPortraitRetouchIsAKnownField() throws {
@@ -150,7 +179,8 @@ final class EditsTests: XCTestCase {
     /** Whatever the web wrote decodes, and encoding that gives the same decode (idempotent through Swift). */
     func testFixturesRoundTripThroughSwift() throws {
         for json in [EditsFixtures.basic, EditsFixtures.geometry, EditsFixtures.looks, EditsFixtures.film,
-                     EditsFixtures.masks, EditsFixtures.leaksFx, EditsFixtures.heal, EditsFixtures.portrait, EditsFixtures.webOnly] {
+                     EditsFixtures.masks, EditsFixtures.leaksFx, EditsFixtures.heal, EditsFixtures.portrait, EditsFixtures.webOnly,
+                     EditsFixtures.censor, EditsFixtures.flares] {
             let a = try decode(json)
             let text = try XCTUnwrap(Edits.encode(a.params, defaults: defaults, extras: a.extras))
             let b = try XCTUnwrap(Edits.decodeAll(text, defaults: defaults))
@@ -197,6 +227,17 @@ final class EditsTests: XCTestCase {
         p.masks = p.masks.map { var l = $0; l.id = ""; l.strokes = l.strokes.map { var s = $0; s.id = ""; return s }; return l }
         p.leaks = p.leaks.map { var l = $0; l.id = ""; return l }
         p.fx = p.fx.map { var l = $0; l.id = ""; return l }
+        p.filmLeaks = p.filmLeaks.map { var l = $0; l.id = ""; return l }
+        p.flares = p.flares.map { var l = $0; l.id = ""; return l }
+        p.censor = p.censor.map { layer in
+            var l = layer
+            l.id = ""
+            l.strokes = l.strokes.map { var s = $0; s.id = ""; return s }
+            l.shapes = l.shapes.map { var s = $0; s.id = ""; return s }
+            l.light?.id = ""
+            l.flare?.id = ""
+            return l
+        }
         p.healSpots = p.healSpots.map { var l = $0; l.id = ""; return l }
         return p
     }

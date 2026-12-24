@@ -70,6 +70,20 @@ describe('censor brush raster', () => {
     expect(diff).toBeLessThanOrEqual(1);
   });
 
+  it('leaves earlier strokes whole where a growing stroke turns back', () => {
+    // An L that ends inside the box of its first leg and its second, over a stroke that fills that corner.
+    const under = stroke([0.2, 0.2, 0.8, 0.2, 0.8, 0.8, 0.2, 0.8, 0.5, 0.5], { radius: 0.08 });
+    const pts = [0.2, 0.3, 0.3, 0.3, 0.4, 0.3, 0.55, 0.3, 0.7, 0.35, 0.7, 0.5, 0.7, 0.65, 0.7, 0.8, 0.5, 0.75, 0.35, 0.65, 0.25, 0.5];
+    const erase = (n: number) => ({ ...stroke(pts.slice(0, n), { radius: 0.02, erase: true }), id: 'grow' });
+    const whole = new CensorRaster(160, 120);
+    whole.sync([under, erase(pts.length)]);
+    const grown = new CensorRaster(160, 120);
+    for (let n = 2; n <= pts.length; n += 2) grown.sync([under, erase(n)]);
+    let diff = 0;
+    for (let i = 0; i < whole.mask.length; i++) diff = Math.max(diff, Math.abs(whole.mask[i] - grown.mask[i]));
+    expect(diff).toBeLessThanOrEqual(1);
+  });
+
   it('is deterministic and reports what changed', () => {
     const a = new CensorRaster(100, 100);
     const b = new CensorRaster(100, 100);

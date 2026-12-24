@@ -1,0 +1,200 @@
+import XCTest
+@testable import RawBoyEngine
+
+/** Censor layers against the web's numbers (web/src/engine/__tests__/censor.test.ts has the same cases). */
+final class CensorTests: XCTestCase {
+    private static let identity: [Float] = [1, 0, 0, 0, 1, 0, 0, 0, 1]
+    private let source = PreviewImage(width: 4, height: 3, pixels: [UInt16](repeating: 0, count: 36), fullWidth: 4000, fullHeight: 3000)
+
+    private func stroke(_ points: [Float], id: String? = nil, erase: Bool = false, radius: Float = 0.05, hardness: Float = 80,
+                        widths: [Float]? = nil, colour: String? = nil, colourMix: Float? = nil) -> CensorStroke {
+        var s = CensorStroke(id: id ?? "s\(points)", erase: erase, radius: radius, hardness: hardness, points: points)
+        s.widths = widths
+        s.colour = colour
+        s.colourMix = colourMix
+        return s
+    }
+
+    private func shape(_ kind: CensorShape.Kind = .ellipse, cx: Float = 0.5, cy: Float = 0.5, rx: Float = 0.1, ry: Float = 0.05,
+                       angle: Float = 0) -> CensorShape {
+        CensorShape(kind: kind, cx: cx, cy: cy, rx: rx, ry: ry, angle: angle)
+    }
+
+    private func layer(_ effect: CensorEffect = .mosaic, shapes: [CensorShape] = [], strokes: [CensorStroke] = []) -> CensorLayer {
+        var l = CensorLayer(effect)
+        l.shapes = shapes
+        l.strokes = strokes
+        return l
+    }
+
+    private func mask(_ r: CensorRaster) -> [UInt8] { r.read { Array($0) } }
+
+    private func at(_ r: CensorRaster, _ x: Float, _ y: Float) -> [UInt8] {
+        let i = (Int((y * Float(r.height - 1)).rounded()) * r.width + Int((x * Float(r.width - 1)).rounded())) * 4
+        return Array(mask(r)[i..<i + 4])
+    }
+
+    private func pack(_ layers: [CensorLayer], source: PreviewImage? = nil, whiteBalance: [Float] = identity) -> CensorUniforms? {
+        CensorUniforms.pack(layers, imageWidth: 4000, imageHeight: 3000, rasterFor: { _ in nil }, source: source ?? self.source,
+                            whiteBalance: whiteBalance, exposure: 1, contrast: 1)
+    }
+
+    // MARK: - Brush
+
+    func testStrokesDrawAsOnTheWeb() {
+        let r = CensorRaster(width: 200, height: 120)
+        r.sync([
+            stroke([0.1, 0.2, 0.3, 0.6, 0.5, 0.4, 0.8, 0.7], hardness: 40, widths: [0.3, 1, 0.6, 0.9], colour: "#c8a088", colourMix: 70),
+            stroke([0.3, 0.3, 0.4, 0.6], erase: true, radius: 0.02, hardness: 90),
+            stroke([0.9, 0.1], radius: 0.03),
+        ])
+        // Sums of each channel in the web's raster of the same strokes (rounding may differ by a level on edge pixels).
+        let web: [[Int]] = [[490_473, 76_804, 3_129_434, 3_178_491], [563_000, 450_400, 382_840, 328_260]]
+        var sums = [[Int](repeating: 0, count: 4), [Int](repeating: 0, count: 4)]
+        _ = r.upload(0, fresh: true) { m, c, rect in
+            XCTAssertEqual(rect, PixelRect(x: 0, y: 0, width: 200, height: 120))
+            for i in 0..<200 * 120 * 4 {
+                sums[0][i % 4] += Int(m.load(fromByteOffset: i, as: UInt8.self))
+                sums[1][i % 4] += Int(c.load(fromByteOffset: i, as: UInt8.self))
+            }
+        }
+        for k in 0..<2 { for c in 0..<4 { XCTAssertEqual(Double(sums[k][c]), Double(web[k][c]), accuracy: Double(web[k][c]) * 0.001) } }
+    }
+
+    func testAGrowingStrokeDrawsAsAWholeOne() {
+        // An L that ends inside the box of its first leg and its second, over a stroke that fills that corner.
+        let under = stroke([0.2, 0.2, 0.8, 0.2, 0.8, 0.8, 0.2, 0.8, 0.5, 0.5], radius: 0.08)
+        let points: [Float] = [0.2, 0.3, 0.3, 0.3, 0.4, 0.3, 0.55, 0.3, 0.7, 0.35, 0.7, 0.5, 0.7, 0.65, 0.7, 0.8, 0.5, 0.75, 0.35, 0.65, 0.25, 0.5]
+        func erase(_ n: Int) -> CensorStroke { stroke(Array(points.prefix(n)), id: "grow", erase: true, radius: 0.02) }
+        let whole = CensorRaster(width: 160, height: 120)
+        whole.sync([under, erase(points.count)])
+        let grown = CensorRaster(width: 160, height: 120), rested = CensorRaster(width: 160, height: 120)
+        for n in stride(from: 2, through: points.count, by: 2) {
+            grown.sync([under, erase(n)])
+            rested.sync([under, erase(n)])
+            if n == 12 { rested.rest() }  // the work buffers freed in the middle: drawn whole again
+        }
+        for r in [grown, rested] {
+            XCTAssertLessThanOrEqual(zip(mask(whole), mask(r)).map { abs(Int($0) - Int($1)) }.max() ?? 0, 1)
+        }
+    }
+
+    func testReportsWhatChanged() throws {
+        let r = CensorRaster(width: 100, height: 100)
+        let first = stroke([0.3, 0.3, 0.6, 0.7])
+        r.sync([first])
+        let v = r.version
+        XCTAssertNil(r.pendingRect(v))
+        r.sync([first, stroke([0.9, 0.9])])
+        XCTAssertGreaterThan(try XCTUnwrap(r.pendingRect(v)).x, 50)
+    }
+
+    func testEraseTakesBackWhatWasPaintedBefore() {
+        let r = CensorRaster(width: 100, height: 100)
+        let paint = stroke([0.5, 0.5], radius: 0.1), erase = stroke([0.5, 0.5], id: "e", erase: true, radius: 0.04)
+        r.sync([paint, erase])
+        XCTAssertEqual(Array(at(r, 0.5, 0.5).prefix(2)), [0, 255])
+        XCTAssertGreaterThan(at(r, 0.56, 0.5)[0], 200)
+        r.sync([paint, erase, stroke([0.5, 0.5], id: "again", radius: 0.1)])
+        XCTAssertEqual(at(r, 0.5, 0.5)[0], 255)
+    }
+
+    // MARK: - Layers
+
+    func testPacksInFullResolutionPixels() throws {
+        var mosaic = layer(shapes: [shape(angle: 90), shape(.rect)])
+        mosaic.size = 0.02
+        let u = try XCTUnwrap(pack([mosaic])).values
+        XCTAssertEqual(u.count, 1)
+        XCTAssertEqual(u.param[0], 80, accuracy: 1e-3)
+        XCTAssertEqual(Array(u.shape.prefix(4)), [2000, 1500, 400, 200])
+        XCTAssertEqual([u.param[2], u.param[3], u.turn[3], u.turn[7]], [0, 2, 0, 1])
+        XCTAssertEqual(u.kind[1], 200, accuracy: 1e-3)  // the covers are averaged over their short radius
+        XCTAssertNil(CensorUniforms.pack([mosaic], imageWidth: 4000, imageHeight: 3000, rasterFor: { _ in nil }, source: nil,
+                                         whiteBalance: Self.identity, exposure: 1, contrast: 1))
+
+        var blur = layer(.blur, shapes: [shape(cx: 0.4, cy: 0.6, angle: 30)])
+        blur.size = 0.02
+        blur.seed = 3
+        let b = try XCTUnwrap(pack([blur], whiteBalance: [1.2, 0.1, 0, 0.05, 0.9, 0.02, 0, 0.1, 1.1])).values
+        for (got, want) in zip(b.kind, [7, 200, 0, 3] as [Float]) { XCTAssertEqual(got, want, accuracy: 1e-3) }
+        for (got, want) in zip(b.param, [338.034, 1, 0, 1] as [Float]) { XCTAssertEqual(got, want, accuracy: 1e-2) }
+        let inverse: [Float] = [0.837217, -0.093212, 0.001695, -0.046606, 1.118549, -0.020337, 0.004237, -0.101686, 0.91094]
+        for (got, want) in zip(b.invWhiteBalance, inverse) { XCTAssertEqual(got, want, accuracy: 1e-4) }
+    }
+
+    func testOnlyLayersThatCoverAreDrawn() {
+        var off = layer(shapes: [shape()]), weak = layer(shapes: [shape()])
+        off.enabled = false
+        weak.strength = 0
+        XCTAssertEqual(Censor.active([layer(shapes: [shape()]), off, weak, layer()]).count, 1)
+        XCTAssertNil(pack([off, weak, layer()]))
+    }
+
+    func testLightLiesOverItsCoverAsOnTheWeb() throws {
+        // cx, cy, w, h of the web's censorLeaks for this cover on a 6000 x 4000 photo.
+        let leaks: [(FilmLeakType, [Float])] = [
+            (.blob, [0.4, 0.6, 0.43108, 0.68686]), (.streak, [0.4, 0.6, 0.7, 1.31129]), (.flare, [0.47993, 0.96899, 0.68973, 1.0346]),
+            (.fog, [0.4, 0.6, 0.43108, 0.62442]), (.edge, [0.43896, 0.77988, 0.56041, 0.68686]),
+        ]
+        for (type, box) in leaks {
+            var l = layer(.leak, shapes: [shape(cx: 0.4, cy: 0.6, angle: 30)])
+            l.light = Censor.leak(type, seed: 0.3)
+            let f = try XCTUnwrap(Censor.leaks([l], 6000, 4000).first)
+            for (got, want) in zip([f.cx, f.cy, f.w, f.h], box) { XCTAssertEqual(got, want, accuracy: 1e-3, "\(type)") }
+            XCTAssertEqual(f.angle, 72, "\(type)")
+        }
+        // x, y, size of its censorFlares.
+        let flares: [(FlareType, [Float])] = [
+            (.ball, [0.4, 0.6, 0.76923]), (.veil, [0.4, 0.6, 0.5]), (.aperture, [0.31657, 0.21482, 0.5]), (.rays, [0.4, 0.6, 0.625]),
+            (.star, [0.4, 0.6, 0.83333]), (.orbs, [0.4, 0.6, 0.33333]),
+        ]
+        for (type, want) in flares {
+            var l = layer(.flare, shapes: [shape(cx: 0.4, cy: 0.6, angle: 30)])
+            l.strength = 50
+            l.flare = Censor.flare(type, seed: 0.3)
+            let f = try XCTUnwrap(Censor.flares([l], 6000, 4000).first)
+            for (got, w) in zip([f.x, f.y, f.size], want) { XCTAssertEqual(Float(got), w, accuracy: 1e-3, "\(type)") }
+            XCTAssertEqual(f.intensity, 30, accuracy: 1e-3)
+        }
+    }
+
+    func testCleansWhatItParses() throws {
+        let parsed = Censor.parse([
+            ["effect": "nope", "size": 9, "strength": -3, "strokes": [["points": [0.1, 0.2, 0.3], "radius": 7, "colour": "red"]]] as [String: Any], 5,
+        ] as [Any])
+        XCTAssertEqual(parsed.count, 1)
+        XCTAssertEqual(parsed[0].effect, .paint)
+        XCTAssertEqual(parsed[0].strength, 0)
+        XCTAssertEqual(parsed[0].strokes[0].points, [0.1, 0.2])
+        XCTAssertNil(parsed[0].strokes[0].colour)
+        XCTAssertEqual(Censor.parse([["effect": "ink"], ["effect": "heal"], ["effect": "hatching"]]).map(\.effect), [.glass, .paint, .hatching])
+        XCTAssertEqual(Censor.parse([[String: Any]](repeating: [:], count: 9)).count, Censor.maxLayers)
+    }
+
+    // MARK: - Scattered light and colours
+
+    func testACoveredLampLeavesTheBloomTail() throws {
+        var pixels = [UInt16](repeating: 0, count: 64 * 48 * 3)
+        for y in 22..<26 { for x in 30..<34 { for c in 0..<3 { pixels[(y * 64 + x) * 3 + c] = Float16(20).bitPattern } } }
+        let halo = PreviewImage(width: 64, height: 48, pixels: pixels, fullWidth: 4000, fullHeight: 3000)
+        let tail = PreviewImage(width: 16, height: 12 * BloomTail.bands,
+                                pixels: [UInt16](repeating: Float16(1).bitPattern, count: 16 * 12 * BloomTail.bands * 3),
+                                fullWidth: 4000, fullHeight: 3000)
+        let scatter = CensorScatter()
+        let over = try XCTUnwrap(pack([layer(shapes: [shape(rx: 0.2, ry: 0.15)])], source: halo))
+        XCTAssertEqual(CensorScatter.cover(over, 64, 48)[24 * 64 + 32], 1)
+        XCTAssertEqual(CensorScatter.cover(over, 64, 48)[24 * 64 + 2], 0)
+        XCTAssertEqual(scatter.tail(over, halo: halo, tail: tail).pixels.max(), 0)
+        let beside = try XCTUnwrap(pack([layer(shapes: [shape(cx: 0.1, rx: 0.05)])], source: halo))
+        XCTAssertGreaterThan(scatter.tail(beside, halo: halo, tail: tail).pixels.max() ?? 0, 0)
+    }
+
+    func testEyedropperMatchesTheWeb() {
+        let d = CensorColour.sceneToDisplay([0.3, 0.18, 0.05], whiteBalance: [1.2, 0.1, 0, 0.05, 0.9, 0.02, 0, 0.1, 1.1], exposure: 1.5, contrast: 1.1)
+        for (got, want) in zip(d, [0.794634, 0.584881, 0.307285] as [Float]) { XCTAssertEqual(got, want, accuracy: 1e-4) }
+        XCTAssertEqual(Censor.parseColour("#ff8000") ?? [], [1, 128 / 255, 0] as [Float])
+        XCTAssertNil(Censor.parseColour("ff8000"))
+        XCTAssertEqual(Censor.colourHex([1, 0.5, 0]), "#ff8000")
+    }
+}

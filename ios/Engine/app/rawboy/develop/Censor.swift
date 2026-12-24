@@ -1,0 +1,478 @@
+import Foundation
+
+/**
+ * Censor (Pro): areas of the photo covered with an effect that hides what is under them (nudity for social media),
+ * applied to the *source* image before anything else develops it (CensorPass), so no later stage (sharpening, clarity,
+ * bloom...) can bring the original back. Port of web/src/engine/develop/Censor.ts: same looks, same edits JSON.
+ *
+ * A layer is one look over its own cover: ellipses and rounded rectangles, and brush strokes (painted or erased, in
+ * order). Positions are fractions of the decoded image (display orientation, before crop and lens), so a layer stays on
+ * the content through crop, rotation, flips and lens corrections.
+ *
+ * What hides is always the same: every look starts from the photo averaged over a good part of the cover's own size
+ * (`coverRadius`), so no shape smaller than the cover is left in it. The look goes on top: paint, tiles, glass, a lens
+ * blur's discs, or light (a generated film leak or lens flare, fitted over the cover by `fitLeak` / `fitFlare` and drawn
+ * with the photo's other leaks and flares, whose places it shares).
+ *
+ * Layers belong to one photo's content: never carried over, never in presets; edits sidecars keep them. There the first
+ * ellipse is still written as `ellipse`, the rest as `shapes`: RawBoy before shapes covers at least that one.
+ */
+public enum CensorEffect: String, CaseIterable, Sendable {
+    case blur, leak, flare, paint, mosaic, smear, glass, halftone, hatching, brush
+
+    public var label: String {
+        switch self {
+        case .blur: "Lens blur"
+        case .leak: "Light leak"
+        case .flare: "Lens flare"
+        case .paint: "Oil paint"
+        case .mosaic: "Mosaic"
+        case .smear: "Smear"
+        case .glass: "Frosted glass"
+        case .halftone: "Halftone"
+        case .hatching: "Hatching"
+        case .brush: "Ink brush"
+        }
+    }
+
+    /** Shader id (censor.frag's uCensorKind.x). */
+    var shaderId: Float {
+        switch self {
+        case .paint: 0
+        case .mosaic: 1
+        case .smear: 2
+        case .glass: 3
+        case .halftone: 4
+        case .hatching: 5
+        case .brush: 6
+        case .blur: 7
+        case .leak: 8
+        case .flare: 9
+        }
+    }
+
+    /** The effect's own default Effect size (fraction of the long side): oil strokes and mosaic read best finer. */
+    public var defaultSize: Float {
+        switch self {
+        case .blur: 0.022
+        case .leak, .flare, .smear, .glass: 0.025
+        case .paint: 0.011
+        case .mosaic: 0.013
+        case .halftone, .hatching, .brush: 0.02
+        }
+    }
+
+    public var defaultContrast: Float { self == .hatching ? 70 : 50 }
+}
+
+public enum MosaicShape: String, CaseIterable, Sendable {
+    case square, hex, shards
+
+    /** Shader id (censor.frag's uCensorKind.z). */
+    var shaderId: Float { Float(MosaicShape.allCases.firstIndex(of: self)!) }
+}
+
+/**
+ * Strokes are vectors: points (flat x, y image fractions) through which a centripetal Catmull-Rom spline is drawn as
+ * capsules (CensorRaster), with an optional radius per point (pen pressure).
+ */
+public struct CensorStroke: Equatable, Identifiable, Sendable {
+    public var id: String
+    public var erase: Bool
+    /** Fraction of the image's long side (at full pressure). */
+    public var radius: Float
+    /** 0..100: the soft part of the radius (100 = a hard edge, as the mask brush's hardness). */
+    public var hardness: Float
+    /** Flat x, y pairs, image fractions. */
+    public var points: [Float]
+    /** Optional radius factor per point (0..1, pen pressure), one per point; nil = 1 everywhere. */
+    public var widths: [Float]?
+    /** Display sRGB "#rrggbb" the effect moves towards, or nil: the area's own colours. */
+    public var colour: String?
+    /** 0..100: how far the effect moves towards `colour`. */
+    public var colourMix: Float?
+
+    public init(id: String = Masks.newId(), erase: Bool = false, radius: Float, hardness: Float, points: [Float],
+                widths: [Float]? = nil, colour: String? = nil, colourMix: Float? = nil) {
+        self.id = id
+        self.erase = erase
+        self.radius = radius
+        self.hardness = hardness
+        self.points = points
+        self.widths = widths
+        self.colour = colour
+        self.colourMix = colourMix
+    }
+}
+
+/** An ellipse or a rounded rectangle: the quickest cover. */
+public struct CensorShape: Equatable, Identifiable, Sendable {
+    public enum Kind: String, Sendable { case ellipse, rect }
+
+    public var id: String
+    public var kind: Kind
+    public var cx: Float
+    public var cy: Float
+    /** Radii (a rectangle's half sides) as fractions of the image's long side (circles stay round). */
+    public var rx: Float
+    public var ry: Float
+    /** Degrees, clockwise. */
+    public var angle: Float
+
+    public init(id: String = Masks.newId(), kind: Kind = .ellipse, cx: Float = 0.5, cy: Float = 0.5, rx: Float = 0.05,
+                ry: Float = 0.04, angle: Float = 0) {
+        self.id = id
+        self.kind = kind
+        self.cx = cx
+        self.cy = cy
+        self.rx = rx
+        self.ry = ry
+        self.angle = angle
+    }
+}
+
+public struct CensorLayer: Equatable, Identifiable, Sendable {
+    public var id: String = Masks.newId()
+    public var name: String
+    public var enabled = true
+    public var effect: CensorEffect
+    /** Effect scale (cell, dab, tile, smear length), fraction of the image's long side. */
+    public var size: Float
+    /** 0..100: how much of the original is replaced (100 = nothing of it). */
+    public var strength: Float = 100
+    /** Pattern seed (New pattern rerolls it). */
+    public var seed: Double
+    public var mosaicShape: MosaicShape = .square
+    /** 0..100, Mosaic: how strongly each piece is tinted like coloured glass (0 = the photo's own colours). */
+    public var glassColour: Float = 0
+    /** 0..100, Halftone and Hatching: how far the print or the lines go from the area's own colour. */
+    public var contrast: Float
+    /** 0..100, Hatching: how much of the area's colour the paper and lines keep (0 = ink on paper). */
+    public var keepColour: Float = 60
+    /** Lens blur: the iris's blades (0 = round), 5..9. */
+    public var blades = 0
+    /** Light leak: the leak laid over the cover (its place comes from the cover, see `fitLeak`; angle adds to it), or nil. */
+    public var light: FilmLeak?
+    /** Lens flare: the flare laid over the cover (placed by `fitFlare`; angle is its own), or nil. */
+    public var flare: LensFlare?
+    /** Ellipses and rectangles; painted strokes add to them or erase from them. */
+    public var shapes: [CensorShape] = []
+    public var strokes: [CensorStroke] = []
+
+    public init(_ effect: CensorEffect = .blur) {
+        name = effect.label
+        self.effect = effect
+        size = effect.defaultSize
+        seed = Censor.newSeed()
+        contrast = effect.defaultContrast
+        light = effect == .leak ? Censor.leak() : nil
+        flare = effect == .flare ? Censor.flare() : nil
+    }
+
+    /** Whether the layer covers anything at all. */
+    public var hasCoverage: Bool { !shapes.isEmpty || strokes.contains { !$0.erase } }
+
+    /** The layer switched to `effect`: the effect's own default size and slider defaults, the rest kept. */
+    public func with(effect: CensorEffect) -> CensorLayer {
+        if effect == self.effect { return self }
+        var l = self
+        if l.name == self.effect.label { l.name = effect.label }
+        l.effect = effect
+        l.size = effect.defaultSize
+        if effect == .hatching || effect == .halftone { l.contrast = effect.defaultContrast }
+        if effect == .leak && l.light == nil { l.light = Censor.leak() }
+        if effect == .flare && l.flare == nil { l.flare = Censor.flare() }
+        return l
+    }
+}
+
+/** What a layer covers, image pixels: centre, half sizes and the angle (radians) of a box round it. */
+public struct CoverBox: Equatable, Sendable {
+    public var cx: Float
+    public var cy: Float
+    public var hx: Float
+    public var hy: Float
+    public var angle: Float
+
+    /** Half the box's extent along direction `a` (radians). */
+    func extent(_ a: Float) -> Float { abs(cos(a - angle)) * hx + abs(sin(a - angle)) * hy }
+}
+
+public enum Censor {
+    /** Layers per photo (one 2x2 atlas, like the mask brush). */
+    public static let maxLayers = 4
+    /** Shapes per layer (their packed arrays hold `maxLayers` times this). */
+    public static let maxShapes = 8
+    /** Strokes per layer and points per stroke (a longer drag stops adding). */
+    public static let maxStrokes = 200
+    public static let maxPoints = 4000
+    /** Brush radius range, fractions of the long side. */
+    public static let radiusMin: Float = 0.002
+    public static let radiusMax: Float = 0.15
+    /** Effect size range, fractions of the long side; the floor keeps every effect coarser than any contour under it. */
+    public static let sizeMin: Float = 0.006
+    public static let sizeMax: Float = 0.08
+    static let defaultSize: Float = 0.025
+    public static let blades = [0, 5, 6, 7, 8, 9]
+    /** Pen pressure scales the radius between this and 1 (size only: opacity stays full, so a cover stays solid). */
+    public static let pressureMinRadius: Float = 0.3
+
+    public static func newSeed() -> Double { Double(Int.random(in: 0..<100_000)) / 100 }
+
+    /** Film leaks and flares that make a cover: broad and bright in their middle. */
+    public static let leakTypes: [FilmLeakType] = [.blob, .streak, .flare, .fog, .edge]
+    public static let flareTypes: [FlareType] = [.ball, .veil, .aperture, .rays, .star, .orbs]
+
+    private static func pick<T>(_ from: [T], _ seed: Double) -> T {
+        from[min(from.count - 1, Int((seed * 7919).truncatingRemainder(dividingBy: 1) * Double(from.count)))]
+    }
+
+    private static func randomAngle(_ seed: Double) -> Float {
+        FilmLeaks.jsRound((seed * 104_729).truncatingRemainder(dividingBy: 1) * 360 - 180)
+    }
+
+    /** A random leak for a cover: `type`, or any that covers well; strong, and with no grade of the whole photo. */
+    public static func leak(_ type: FilmLeakType? = nil, seed: Double = Double.random(in: 0..<1)) -> FilmLeak {
+        var l = FilmLeaks.random(type: type ?? pick(leakTypes, seed), aspect: 1.5, seed: seed, grade: false)
+        (l.cx, l.cy, l.w, l.h) = (0.5, 0.5, 0.3, 0.3)
+        l.turn = 0
+        l.amount = 50
+        l.intensity = max(80, l.intensity)
+        l.angle = randomAngle(seed)
+        return l
+    }
+
+    /** A random flare for a cover: `type`, or any that covers well. */
+    public static func flare(_ type: FlareType? = nil, seed: Double = Double.random(in: 0..<1)) -> LensFlare {
+        var f = LensFlares.random(type: type ?? pick(flareTypes, seed), aspect: 1.5, seed: seed)
+        (f.x, f.y, f.size) = (0.5, 0.5, 1)
+        f.angle = randomAngle(seed)
+        return f
+    }
+
+    /** Layers the GPU pass draws: enabled, covering something, with some strength. */
+    public static func active(_ layers: [CensorLayer]) -> [CensorLayer] {
+        Array(layers.filter { $0.enabled && $0.strength > 0 && $0.hasCoverage }.prefix(maxLayers))
+    }
+
+    // MARK: - The cover
+
+    /** The box round everything `l` covers on an image of `width` x `height` pixels (a lone shape's own, turned box), or nil. */
+    public static func coverBox(_ l: CensorLayer, _ width: Float, _ height: Float) -> CoverBox? {
+        let long = max(width, height)
+        let painted = l.strokes.filter { !$0.erase }
+        if l.shapes.count == 1, painted.isEmpty {
+            let s = l.shapes[0]
+            return CoverBox(cx: s.cx * width, cy: s.cy * height, hx: s.rx * long, hy: s.ry * long, angle: s.angle * .pi / 180)
+        }
+        var (x0, y0, x1, y1) = (Float.infinity, Float.infinity, -Float.infinity, -Float.infinity)
+        func add(_ x: Float, _ y: Float, _ ex: Float, _ ey: Float) {
+            x0 = min(x0, x - ex)
+            y0 = min(y0, y - ey)
+            x1 = max(x1, x + ex)
+            y1 = max(y1, y + ey)
+        }
+        for s in l.shapes {
+            let a = s.angle * .pi / 180
+            let (c, n) = (abs(cos(a)), abs(sin(a)))
+            let round = s.kind == .ellipse
+            let ex = round ? hypot(s.rx * c, s.ry * n) : s.rx * c + s.ry * n
+            let ey = round ? hypot(s.rx * n, s.ry * c) : s.rx * n + s.ry * c
+            add(s.cx * width, s.cy * height, ex * long, ey * long)
+        }
+        for s in painted {
+            let r = s.radius * long
+            for i in stride(from: 0, to: s.points.count - 1, by: 2) { add(s.points[i] * width, s.points[i + 1] * height, r, r) }
+        }
+        guard x1 > x0, y1 > y0 else { return nil }
+        return CoverBox(cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, hx: (x1 - x0) / 2, hy: (y1 - y0) / 2, angle: 0)
+    }
+
+    /**
+     * The short radius of what `l` covers (fraction of the long side): its largest shape's short side or brush radius.
+     * The looks average the photo over this much, so nothing smaller than the cover shows through it.
+     */
+    public static func coverRadius(_ l: CensorLayer) -> Float {
+        var r: Float = 0
+        for s in l.shapes { r = max(r, min(s.rx, s.ry)) }
+        for s in l.strokes where !s.erase { r = max(r, s.radius) }
+        return r
+    }
+
+    /** `l`'s light leak with its box laid over the cover, so that the leak's brightest part lies on it; nil without either. */
+    public static func fitLeak(_ l: CensorLayer, _ width: Float, _ height: Float) -> FilmLeak? {
+        guard l.effect == .leak, var light = l.light, let b = coverBox(l, width, height) else { return nil }
+        let long = max(width, height)
+        let a = light.angle * .pi / 180
+        let (ax, ay) = (b.extent(a), b.extent(a + .pi / 2))
+        let r = max(ax, ay)
+        // Half sizes, and where the cover's middle lies in the box (-1..1 along it).
+        var (hw, hh, at) = (2 * ax, 2.2 * ay, Float(0))
+        switch light.type {
+        case .streak: (hw, hh) = (max(3 * ax, 0.35 * long), 4.2 * ay)
+        case .flare: (hw, hh, at) = (3.2 * r, 3.2 * r, -0.75)
+        case .fog: (hw, hh) = (2 * ax, 2 * ay)
+        case .edge: (hw, hh, at) = (2.6 * ax, 2.2 * ay, -0.45)
+        default: break
+        }
+        light.enabled = true
+        light.turn = 0
+        light.cx = (b.cx - cos(a) * at * hw) / width
+        light.cy = (b.cy - sin(a) * at * hw) / height
+        // The box's w and h are fractions of the image's own width and height.
+        light.w = 2 * hw / width
+        light.h = 2 * hh / height
+        return light
+    }
+
+    /** `l`'s flare with its light, or for an aperture ghost the ghost, laid over the cover; nil without either. */
+    public static func fitFlare(_ l: CensorLayer, _ width: Float, _ height: Float) -> LensFlare? {
+        guard l.effect == .flare, var f = l.flare, let b = coverBox(l, width, height) else { return nil }
+        let long = max(width, height)
+        // How far out (in flare sizes) each type is still bright.
+        let reach: Float = switch f.type {
+        case .ball: 0.13
+        case .rays: 0.16
+        case .star: 0.12
+        case .orbs: 0.3
+        default: 0.2
+        }
+        let size = min(3 * long, max(b.hx, b.hy) / reach)
+        let off = f.type == .aperture ? 0.54 * size : 0
+        let a = f.angle * .pi / 180
+        f.enabled = true
+        f.x = (b.cx - cos(a) * off) / width
+        f.y = (b.cy - sin(a) * off) / height
+        f.size = size / long
+        return f
+    }
+
+    /** Light leaks and flares the censor layers draw: they take places from the Light tool's (maxLeaks, maxFlares). */
+    public static func leakCount(_ layers: [CensorLayer]) -> Int { layers.count { $0.effect == .leak } }
+    public static func flareCount(_ layers: [CensorLayer]) -> Int { layers.count { $0.effect == .flare } }
+
+    /** The fitted leaks of the layers that show, brightness following each layer's Strength. */
+    public static func leaks(_ layers: [CensorLayer], _ width: Float, _ height: Float) -> [FilmLeak] {
+        active(layers).compactMap { l in
+            guard var f = fitLeak(l, width, height), !FilmLeaks.isIdentity(f) else { return nil }
+            f.intensity *= l.strength / 100
+            return f
+        }
+    }
+
+    /** The fitted flares of the layers that show, brightness following each layer's Strength. */
+    public static func flares(_ layers: [CensorLayer], _ width: Float, _ height: Float) -> [LensFlare] {
+        active(layers).compactMap { l in
+            guard var f = fitFlare(l, width, height), !f.isIdentity else { return nil }
+            f.intensity *= l.strength / 100
+            return f
+        }
+    }
+
+    // MARK: - Colours
+
+    /** "#rrggbb" -> display sRGB 0..1, or nil. */
+    public static func parseColour(_ hex: String?) -> [Float]? {
+        guard let hex, hex.utf8.count == 7, hex.hasPrefix("#"), hex.dropFirst().allSatisfy(\.isHexDigit),
+              let v = Int(hex.dropFirst(), radix: 16) else { return nil }
+        return [16, 8, 0].map { Float((v >> $0) & 255) / 255 }
+    }
+
+    public static func colourHex(_ rgb: [Float]) -> String {
+        "#" + rgb.prefix(3).map { String(format: "%02x", Int((min(1, max(0, $0)) * 255).rounded())) }.joined()
+    }
+
+    // MARK: - Edits JSON (web's Censor.ts, ids not stored)
+
+    /** Old effect ids (first web version) and what they open as. */
+    private static let retired: [String: CensorEffect] = ["ink": .glass, "heal": .paint]
+
+    private static func number(_ v: Any?) -> Float? {
+        guard let n = v as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.floatValue.isFinite else { return nil }
+        return n.floatValue
+    }
+
+    private static func num(_ v: Any?, _ lo: Float, _ hi: Float) -> Float? { number(v).map { min(hi, max(lo, $0)) } }
+
+    private static func parseShape(_ raw: Any?, kind: CensorShape.Kind? = nil) -> CensorShape? {
+        guard let e = raw as? [String: Any], let cx = num(e["cx"], -0.5, 1.5), let cy = num(e["cy"], -0.5, 1.5),
+              let rx = num(e["rx"], 0.001, 1), let ry = num(e["ry"], 0.001, 1) else { return nil }
+        return CensorShape(kind: kind ?? (e["kind"] as? String == "rect" ? .rect : .ellipse), cx: cx, cy: cy, rx: rx, ry: ry,
+                           angle: number(e["angle"]) ?? 0)
+    }
+
+    private static func parseStroke(_ raw: Any?) -> CensorStroke? {
+        guard let s = raw as? [String: Any], let values = s["points"] as? [Any], values.count >= 2 else { return nil }
+        let n = min(values.count / 2, maxPoints)
+        let points = values.prefix(n * 2).map { num($0, -0.5, 1.5) ?? 0 }
+        let widths = (s["widths"] as? [Any]).flatMap { w in w.count == n ? w.map { num($0, 0, 1) ?? 1 } : nil }
+        let colour = (s["colour"] as? String).flatMap { parseColour($0) != nil ? $0.lowercased() : nil }
+        return CensorStroke(erase: s["erase"] as? Bool ?? false, radius: num(s["radius"], radiusMin, radiusMax) ?? 0.02,
+                            hardness: num(s["hardness"], 0, 100) ?? 50, points: points, widths: widths, colour: colour,
+                            colourMix: colour == nil ? nil : num(s["colourMix"], 0, 100) ?? 100)
+    }
+
+    /** `raw` (edits JSON, anything) as layers: unknown fields dropped, values clamped, fresh ids. */
+    public static func parse(_ raw: Any?) -> [CensorLayer] {
+        var out: [CensorLayer] = []
+        for item in raw as? [Any] ?? [] {
+            guard let o = item as? [String: Any] else { continue }
+            let id = o["effect"] as? String ?? ""
+            let effect = CensorEffect(rawValue: id) ?? retired[id] ?? .paint
+            var l = CensorLayer(effect)
+            l.name = o["name"] as? String ?? effect.label
+            l.enabled = o["enabled"] as? Bool ?? true
+            l.size = num(o["size"], sizeMin, sizeMax) ?? defaultSize
+            l.strength = num(o["strength"], 0, 100) ?? 100
+            l.seed = number(o["seed"]) == nil ? 0 : (o["seed"] as? NSNumber)?.doubleValue ?? 0
+            l.mosaicShape = (o["mosaicShape"] as? String).flatMap(MosaicShape.init(rawValue:)) ?? .square
+            l.glassColour = num(o["glassColour"], 0, 100) ?? 0
+            l.contrast = num(o["contrast"], 0, 100) ?? effect.defaultContrast
+            l.keepColour = num(o["keepColour"], 0, 100) ?? 60
+            l.blades = number(o["blades"]).flatMap { v in blades.first { Float($0) == v } } ?? 0
+            l.light = FilmLeaks.parseLeak(o["light"]) ?? (effect == .leak ? leak(seed: 0.5) : nil)
+            l.flare = LensFlares.parseFlare(o["flare"]) ?? (effect == .flare ? flare(seed: 0.5) : nil)
+            let shapes = [parseShape(o["ellipse"], kind: .ellipse)] + (o["shapes"] as? [Any] ?? []).map { parseShape($0) }
+            l.shapes = Array(shapes.compactMap { $0 }.prefix(maxShapes))
+            l.strokes = Array((o["strokes"] as? [Any] ?? []).lazy.compactMap(parseStroke).prefix(maxStrokes))
+            out.append(l)
+            if out.count >= maxLayers { break }
+        }
+        return out
+    }
+
+    private static func toJson(_ s: CensorShape) -> [String: Any] {
+        ["cx": Masks.num(s.cx), "cy": Masks.num(s.cy), "rx": Masks.num(s.rx), "ry": Masks.num(s.ry), "angle": Masks.num(s.angle)]
+    }
+
+    private static func toJson(_ s: CensorStroke) -> [String: Any] {
+        func rounded(_ v: Float, _ k: Double) -> Double { (Double(v) * k).rounded() / k }
+        var o: [String: Any] = ["erase": s.erase, "radius": Masks.num(s.radius), "hardness": Masks.num(s.hardness),
+                                "points": s.points.map { rounded($0, 1e5) }]
+        if let w = s.widths { o["widths"] = w.map { rounded($0, 1e3) } }
+        if let c = s.colour { o["colour"] = c }
+        if let m = s.colourMix { o["colourMix"] = Masks.num(m) }
+        return o
+    }
+
+    public static func toJson(_ layers: [CensorLayer]) -> [[String: Any]] {
+        layers.map { l in
+            let first = l.shapes.firstIndex { $0.kind == .ellipse }
+            var o: [String: Any] = [
+                "name": l.name, "enabled": l.enabled, "effect": l.effect.rawValue, "size": Masks.num(l.size),
+                "strength": Masks.num(l.strength), "seed": l.seed, "mosaicShape": l.mosaicShape.rawValue,
+                "glassColour": Masks.num(l.glassColour), "contrast": Masks.num(l.contrast), "keepColour": Masks.num(l.keepColour),
+                "ellipse": first.map { toJson(l.shapes[$0]) as Any } ?? NSNull(), "strokes": l.strokes.map { toJson($0) },
+            ]
+            let rest = l.shapes.indices.filter { $0 != first }.map { i in
+                toJson(l.shapes[i]).merging(["kind": l.shapes[i].kind.rawValue]) { a, _ in a }
+            }
+            if !rest.isEmpty { o["shapes"] = rest }
+            // Only what a look uses: a lens blur's blades, the light of the light looks.
+            if l.blades != 0 { o["blades"] = l.blades }
+            if l.effect == .leak, let light = l.light { o["light"] = FilmLeaks.toJson([light])[0] }
+            if l.effect == .flare, let flare = l.flare { o["flare"] = LensFlares.toJson(flare) }
+            return o
+        }
+    }
+}

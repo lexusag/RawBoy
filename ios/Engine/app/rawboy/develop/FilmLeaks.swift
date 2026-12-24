@@ -8,6 +8,9 @@ import Foundation
  * stretched along its own sides and turned by `angle` (degrees, clockwise) about its centre. `turn` (0..3) says which
  * side of the box the pattern comes from
  * (left, top, right, bottom); `mirror` flips it along that side. The pattern is drawn from `seed` (0..1).
+ *
+ * `hide`: what lies under the leak's bright parts is replaced by a smooth average of the photo before anything develops
+ * it (CensorPass), so nothing shows through the light.
  */
 public enum FilmLeakType: String, CaseIterable, Codable, Sendable {
     case edge, blob, streak, sprocket, fog, rebate, flare, start, end, tear, dust, stain, scratches
@@ -128,6 +131,7 @@ public struct FilmLeak: Equatable, Identifiable, Sendable {
     public var tint: Float
     public var fade: Float
     public var contrast: Float
+    public var hide: Bool
 
     public init(
         id: String = Masks.newId(),
@@ -150,7 +154,8 @@ public struct FilmLeak: Equatable, Identifiable, Sendable {
         warmth: Float = 0,
         tint: Float = 0,
         fade: Float = 0,
-        contrast: Float = 0
+        contrast: Float = 0,
+        hide: Bool = false
     ) {
         self.id = id
         self.enabled = enabled
@@ -173,6 +178,7 @@ public struct FilmLeak: Equatable, Identifiable, Sendable {
         self.tint = tint
         self.fade = fade
         self.contrast = contrast
+        self.hide = hide
     }
 }
 
@@ -208,7 +214,7 @@ public enum FilmLeaks {
     }
 
     /** Mulberry32: portable bit-for-bit with FilmLeaks.ts. */
-    private final class Mulberry32 {
+    final class Mulberry32 {
         private var s: UInt32
         init(_ seed: UInt32) { self.s = seed }
         func next() -> Double {
@@ -220,7 +226,7 @@ public enum FilmLeaks {
         }
     }
 
-    private static func seedBits(_ seed: Double) -> UInt32 {
+    static func seedBits(_ seed: Double) -> UInt32 {
         let clamped = max(0.0, min(seed, 1.0))
         let scaled = Foundation.floor(clamped * 4294967296.0)
         return UInt32(truncatingIfNeeded: Int64(scaled))
@@ -306,7 +312,7 @@ public enum FilmLeaks {
         }
     }
 
-    private static func jsRound(_ v: Double) -> Float {
+    static func jsRound(_ v: Double) -> Float {
         Float(Foundation.floor(v + 0.5))
     }
 
@@ -487,7 +493,11 @@ public enum FilmLeaks {
         return copy
     }
 
-    public static func pack(_ leaks: [FilmLeak], imageWidth: Int, imageHeight: Int) -> FilmLeakUniforms {
+    /**
+     * The uniforms of film_leak.glsl. `free`: ids of the free-standing leaks (the Censor's light, which lies on the photo
+     * itself and fades out on every side).
+     */
+    public static func pack(_ leaks: [FilmLeak], imageWidth: Int, imageHeight: Int, free: Set<String> = []) -> FilmLeakUniforms {
         let on = leaks.filter { !isIdentity($0) }.prefix(maxLeaks)
         if on.isEmpty { return .none }
         var box = [Float](repeating: 0, count: maxLeaks * 4)
@@ -508,7 +518,7 @@ public enum FilmLeaks {
             box[o + 2] = 2.0 / max(l.w * w, 1)
             box[o + 3] = 2.0 / max(l.h * h, 1)
             form[o] = l.type.shaderId
-            form[o + 1] = Float(((l.turn % 4) + 4) % 4)
+            form[o + 1] = Float(((l.turn % 4) + 4) % 4 + (free.contains(l.id) ? 4 : 0))
             form[o + 2] = l.mirror ? 1 : 0
             form[o + 3] = l.seed
             tint[o] = a.0
@@ -609,7 +619,8 @@ public enum FilmLeaks {
             warmth: num(s["warmth"], -100, 100) ?? 0,
             tint: num(s["tint"], -100, 100) ?? 0,
             fade: num(s["fade"], 0, 100) ?? 0,
-            contrast: num(s["contrast"], -100, 100) ?? 0
+            contrast: num(s["contrast"], -100, 100) ?? 0,
+            hide: (s["hide"] as? Bool) ?? false
         )
     }
 
@@ -641,6 +652,7 @@ public enum FilmLeaks {
                 "tint": l.tint,
                 "fade": l.fade,
                 "contrast": l.contrast,
+                "hide": l.hide,
             ]
         }
     }

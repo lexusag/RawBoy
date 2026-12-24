@@ -111,6 +111,7 @@ public final class DevelopRenderer: NSObject, MTKViewDelegate {
         var denoised = false
         var tile: DetailTile?
         if let p = params, let img = image, let preview = previewTexture {
+            textures.bind(p)
             if let c = zoomCenter { tile = usableTile(p, img, c, viewWidth, viewHeight) }
             let zoomed = tile != nil
             let texture = zoomed ? tile!.texture : preview
@@ -124,10 +125,16 @@ public final class DevelopRenderer: NSObject, MTKViewDelegate {
                                          denoise: p.denoise, colorDenoise: p.colorDenoise)
                 denoised = true
             }
+            // Then the censor layers, so the develop shader never reads a censored area's original pixels.
+            if p.censor != nil, let censor = textures.censor, let input = source {
+                let at = tile.map { CensorPass.Placement(x: Float($0.rect.x), y: Float($0.rect.y)) }
+                source = censor.encode(commands, p.censor, zoomed ? .tile : .preview, input: input, identity: texture,
+                                       stamp: denoised ? [Double(p.denoise), Double(p.colorDenoise)] : [],
+                                       at: at ?? .whole(img.width, img.height, of: img))
+            }
         }
         guard let encoder = commands.makeRenderCommandEncoder(descriptor: pass) else { return }
         if let p = params, let img = image, let input = source {
-            textures.bind(p)
             let configure = uniforms(denoised: denoised)
             if let center = zoomCenter {
                 drawZoomed(encoder, p, img, tile, input, center, viewWidth, viewHeight, configure)

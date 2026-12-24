@@ -345,6 +345,7 @@ struct DevelopProgram {
         bindLayers(&u, p.layers)
         bindLeaks(&u, p.leaks)
         bindFilmLeaks(&u, p.filmLeaks)
+        bindFlares(&u, p.flares)
         bindFx(&u, p.fx)
         bindFilm(&u, p, g)
         return u
@@ -392,7 +393,7 @@ struct DevelopProgram {
     }
 
     /** Generated film leaks (shaders/film_leak.glsl): count 0 = off. */
-    private static func bindFilmLeaks(_ u: inout UniformBlock, _ fl: FilmLeakUniforms) {
+    static func bindFilmLeaks(_ u: inout UniformBlock, _ fl: FilmLeakUniforms) {
         u.int("uFlCount", fl.count)
         u.array("uFlBox", fl.box, components: 4)
         u.array("uFlForm", fl.form, components: 4)
@@ -400,6 +401,15 @@ struct DevelopProgram {
         u.array("uFlTint2", fl.tint2, components: 4)
         u.array("uFlLook", fl.look, components: 4)
         u.array("uFlGrade", fl.grade, components: 4)
+    }
+
+    /** Lens flares (shaders/lens_flare.glsl): count 0 = off. */
+    static func bindFlares(_ u: inout UniformBlock, _ f: FlareUniforms) {
+        u.int("uLfCount", f.count)
+        u.array("uLfAt", f.at, components: 4)
+        u.array("uLfForm", f.form, components: 4)
+        u.array("uLfTint", f.tint, components: 4)
+        u.array("uLfLook", f.look, components: 4)
     }
 
     /** Light effects (shaders/light_fx.glsl): count 0 = off; the segment data is the `uFx` texture (DevelopTextures.fx). */
@@ -510,8 +520,11 @@ final class DevelopTextures {
     private(set) var filmLut: MTLTexture
     private(set) var printLut: MTLTexture
     private(set) var shading: MTLTexture
+    /** The base and bloom halo copies as the develop reads them: censored while censor layers are on. */
     private(set) var base: MTLTexture
     private(set) var bloomHalo: MTLTexture
+    private var plainBase: MTLTexture
+    private var plainHalo: MTLTexture
     private(set) var bloomTail: MTLTexture
     private(set) var flare: MTLTexture
     private(set) var skinMask: MTLTexture
@@ -523,6 +536,13 @@ final class DevelopTextures {
     /** The masks' lens blur (BokehTexture): 1x1 transparent until the first blur, so the develop shader then shows none. */
     var bokeh: MTLTexture { bokehTexture.output }
     private let bokehTexture = BokehTexture()
+    /**
+     * The censor pre-pass: `bind` runs it over the base and bloom halo copies, so nothing read around a pixel is
+     * uncensored; the renderers run it over their own input (`encode`, after `bind`). Made with the first censored photo.
+     */
+    private(set) var censor: CensorPass?
+    /** The bloom tail and flare source, made on the CPU, without the light under the censor layers. */
+    private lazy var scatter = CensorScatter()
 
     private var uploadedLut: LutData?
     private var uploadedFilm: LutData?
@@ -568,6 +588,8 @@ final class DevelopTextures {
         shading.replace(region: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0, withBytes: &one, bytesPerRow: 2)
         base = empty(.rgba16Float)
         bloomHalo = empty(.rgba16Float)
+        plainBase = base
+        plainHalo = bloomHalo
         bloomTail = empty(.rgba16Float)
         flare = empty(.rgba16Float)
         skinMask = empty(.r16Float)
@@ -588,19 +610,36 @@ final class DevelopTextures {
             if f.print !== uploadedPrint, let t = Self.lutTexture(f.print) { printLut = t; uploadedPrint = f.print }
         }
         bindShading(p.lens.info.shading)
+        if p.censor != nil && censor == nil { censor = CensorPass() }
+        censor?.prepare(p.censor, inFlight: inFlight)
         if !liveCopies {
-            if let b = p.base { base = upload(b, into: base, uploaded: &uploadedBase) }
-            if let b = p.bloomHalo { bloomHalo = upload(b, into: bloomHalo, uploaded: &uploadedHalo) }
-            if let b = p.bloomTail { bloomTail = upload(b, into: bloomTail, uploaded: &uploadedTail) }
+            if let b = p.base { plainBase = upload(b, into: plainBase, uploaded: &uploadedBase) }
+            if let b = p.bloomHalo { plainHalo = upload(b, into: plainHalo, uploaded: &uploadedHalo) }
+            base = plainBase
+            bloomHalo = plainHalo
+            // Clarity, the extend-canvas fill and bloom read these copies around a pixel: censor them too.
+            if let c = p.censor, let censor {
+                if let b = p.base { base = censor.run(c, .base, input: plainBase, at: .whole(b.width, b.height, of: b)) }
+                if let b = p.bloomHalo, p.bloom > 0 || p.film != nil {
+                    bloomHalo = censor.run(c, .halo, input: plainHalo, at: .whole(b.width, b.height, of: b))
+                }
+            }
+            if var b = p.bloomTail {
+                if let c = p.censor, p.bloom > 0 { b = scatter.tail(c, halo: p.bloomHalo, tail: b) }
+                bloomTail = upload(b, into: bloomTail, uploaded: &uploadedTail)
+            }
         }
-        if let b = p.flareSource { flare = upload(b, into: flare, uploaded: &uploadedFlare) }
+        if var b = p.flareSource {
+            if let c = p.censor, p.anamorphic > 0 { b = scatter.flare(c, b) }
+            flare = upload(b, into: flare, uploaded: &uploadedFlare)
+        }
         // With a Portrait retouch map in use it takes the skin mask's place (RGBA16F: the mask, then the gains).
         let fixing = p.retouchMap != nil && (p.skinFix != 0 || p.layers.retouch.contains { $0 > 0 })
         bindMask(p.skinMask, map: fixing ? p.retouchMap : nil)
         bindBrush(p.layers.brush)
         bindFx(p.fx.data)
         bindDepth(p.depthMap, base: p.base, edge: p.depthEdge)
-        bokehTexture.bind(p, brush: brush, depth: depth, base: base)  // after the brush atlas and depth map: its mask pass reads them
+        bokehTexture.bind(p, brush: brush, depth: depth, base: base, censor: censor)  // after the brush atlas and depth map: its mask pass reads them
     }
 
     /** The colour guided-filter depth coefficients (RGBA16F: mean_a.rgb, mean_b) for `uDepthMap`; re-uploaded when inputs change. */
@@ -654,6 +693,15 @@ final class DevelopTextures {
         tex.replace(region: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0, withBytes: rgba,
                     bytesPerRow: width * 8)
         return tex
+    }
+
+    /** RGB half floats -> an RGBA16F texture (alpha 1) with room for its mip levels (the caller makes them), or nil. */
+    static func mippedTexture(_ img: PreviewImage) -> MTLTexture? {
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: img.width, height: img.height, mipmapped: true)
+        d.usage = .shaderRead
+        d.storageMode = .shared
+        guard let t = MetalContext.shared.device.makeTexture(descriptor: d) else { return nil }
+        return img.pixels.withUnsafeBufferPointer { halfRgbTexture(img.width, img.height, $0.baseAddress!, reuse: t) }
     }
 
     private func upload(_ image: PreviewImage, into tex: MTLTexture, uploaded: inout [UInt16]?) -> MTLTexture {
