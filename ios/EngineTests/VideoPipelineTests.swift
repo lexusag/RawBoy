@@ -5,6 +5,9 @@ import XCTest
 
 /** Clips the Video mode tests make for themselves. */
 enum VideoTestClip {
+    /** The writer took nothing for a long time. */
+    struct Stuck: Error {}
+
     /** A clip of [seconds] whose pixels [colour] gives (x, y in 0..1, time), with a tone of [volume] when above 0. */
     static func make(in folder: URL, _ name: String, width: Int = 320, height: Int = 180, fps: Int32 = 30, seconds: Double = 2, volume: Float = 0,
                      _ colour: @escaping (Double, Double, Double) -> SIMD3<Double>) async throws -> URL {
@@ -28,9 +31,7 @@ enum VideoTestClip {
         if volume > 0 { writer.add(sound) }
         XCTAssertTrue(writer.startWriting(), "\(String(describing: writer.error))")
         writer.startSession(atSourceTime: .zero)
-        let frames = Int(seconds * Double(fps))
-        for f in 0..<frames {
-            while !input.isReadyForMoreMediaData { try await Task.sleep(nanoseconds: 1_000_000) }
+        func appendFrame(_ f: Int) throws {
             var buffer: CVPixelBuffer?
             CVPixelBufferPoolCreatePixelBuffer(nil, try XCTUnwrap(adaptor.pixelBufferPool), &buffer)
             let b = try XCTUnwrap(buffer)
@@ -52,36 +53,52 @@ enum VideoTestClip {
             CVBufferSetAttachment(b, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_709_2, .shouldPropagate)
             XCTAssertTrue(adaptor.append(b, withPresentationTime: CMTime(value: CMTimeValue(f), timescale: fps)))
         }
-        input.markAsFinished()
-        if volume > 0 {
-            let total = Int(seconds * 48_000)
-            var at = 0
-            var asbd = AudioStreamBasicDescription(mSampleRate: 48_000, mFormatID: kAudioFormatLinearPCM,
-                                                   mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked, mBytesPerPacket: 8,
-                                                   mFramesPerPacket: 1, mBytesPerFrame: 8, mChannelsPerFrame: 2, mBitsPerChannel: 32, mReserved: 0)
-            var format: CMAudioFormatDescription?
-            CMAudioFormatDescriptionCreate(allocator: nil, asbd: &asbd, layoutSize: 0, layout: nil, magicCookieSize: 0, magicCookie: nil,
-                                           extensions: nil, formatDescriptionOut: &format)
-            while at < total {
-                while !sound.isReadyForMoreMediaData { try await Task.sleep(nanoseconds: 1_000_000) }
-                let n = min(4800, total - at)
-                let samples = (0..<n).flatMap { i -> [Float] in
-                    let v = volume * Float(sin(2 * .pi * 1000 * Double(at + i) / 48_000))
-                    return [v, v]
-                }
-                var block: CMBlockBuffer?
-                CMBlockBufferCreateWithMemoryBlock(allocator: nil, memoryBlock: nil, blockLength: n * 8, blockAllocator: nil, customBlockSource: nil,
-                                                   offsetToData: 0, dataLength: n * 8, flags: kCMBlockBufferAssureMemoryNowFlag, blockBufferOut: &block)
-                let bb = try XCTUnwrap(block)
-                samples.withUnsafeBytes { _ = CMBlockBufferReplaceDataBytes(with: $0.baseAddress!, blockBuffer: bb, offsetIntoDestination: 0, dataLength: n * 8) }
-                var out: CMSampleBuffer?
-                CMAudioSampleBufferCreateReadyWithPacketDescriptions(allocator: nil, dataBuffer: bb, formatDescription: try XCTUnwrap(format),
-                                                                     sampleCount: n, presentationTimeStamp: CMTime(value: CMTimeValue(at), timescale: 48_000),
-                                                                     packetDescriptions: nil, sampleBufferOut: &out)
-                XCTAssertTrue(sound.append(try XCTUnwrap(out)))
-                at += n
+        var asbd = AudioStreamBasicDescription(mSampleRate: 48_000, mFormatID: kAudioFormatLinearPCM,
+                                               mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked, mBytesPerPacket: 8,
+                                               mFramesPerPacket: 1, mBytesPerFrame: 8, mChannelsPerFrame: 2, mBitsPerChannel: 32, mReserved: 0)
+        var format: CMAudioFormatDescription?
+        CMAudioFormatDescriptionCreate(allocator: nil, asbd: &asbd, layoutSize: 0, layout: nil, magicCookieSize: 0, magicCookie: nil,
+                                       extensions: nil, formatDescriptionOut: &format)
+        func appendSound(at: Int, count n: Int) throws {
+            let samples = (0..<n).flatMap { i -> [Float] in
+                let v = volume * Float(sin(2 * .pi * 1000 * Double(at + i) / 48_000))
+                return [v, v]
             }
-            sound.markAsFinished()
+            var block: CMBlockBuffer?
+            CMBlockBufferCreateWithMemoryBlock(allocator: nil, memoryBlock: nil, blockLength: n * 8, blockAllocator: nil, customBlockSource: nil,
+                                               offsetToData: 0, dataLength: n * 8, flags: kCMBlockBufferAssureMemoryNowFlag, blockBufferOut: &block)
+            let bb = try XCTUnwrap(block)
+            samples.withUnsafeBytes { _ = CMBlockBufferReplaceDataBytes(with: $0.baseAddress!, blockBuffer: bb, offsetIntoDestination: 0, dataLength: n * 8) }
+            var out: CMSampleBuffer?
+            CMAudioSampleBufferCreateReadyWithPacketDescriptions(allocator: nil, dataBuffer: bb, formatDescription: try XCTUnwrap(format),
+                                                                 sampleCount: n, presentationTimeStamp: CMTime(value: CMTimeValue(at), timescale: 48_000),
+                                                                 packetDescriptions: nil, sampleBufferOut: &out)
+            XCTAssertTrue(sound.append(try XCTUnwrap(out)))
+        }
+
+        // Whichever of the two the writer takes next: it stops taking pictures until the sound has caught up, and the other way round.
+        let frames = Int(seconds * Double(fps)), total = volume > 0 ? Int(seconds * 48_000) : 0
+        var f = 0, at = 0
+        var moved = Date()
+        while f < frames || at < total {
+            if f < frames, input.isReadyForMoreMediaData {
+                try appendFrame(f)
+                f += 1
+                if f == frames { input.markAsFinished() }
+                moved = Date()
+            } else if at < total, sound.isReadyForMoreMediaData {
+                let n = min(4800, total - at)
+                try appendSound(at: at, count: n)
+                at += n
+                if at == total { sound.markAsFinished() }
+                moved = Date()
+            } else {
+                guard Date().timeIntervalSince(moved) < 20 else {
+                    writer.cancelWriting()
+                    throw Stuck()
+                }
+                try await Task.sleep(nanoseconds: 1_000_000)
+            }
         }
         await writer.finishWriting()
         XCTAssertEqual(writer.status, .completed, "\(String(describing: writer.error))")
