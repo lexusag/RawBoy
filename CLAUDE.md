@@ -562,7 +562,7 @@ Gradle modules: `:engine` (Android library, namespace `app.rawboy.engine`; Kotli
   a mirror tried before Adobe).
   On main only the quick jobs run; the Mac, Windows and C++ ones only when a cache of theirs has to be made anew (pull requests take caches from main).
   Caches: 10 GB for the whole repository, so the Windows job's crates (gigabytes) are saved on main only and the installers' not at all.
-  `rerun-lost-jobs.yml` starts jobs of `CI` and `Release RawBoy` again that GitHub had no runner for (cancelled without a step), twice at most.
+  `rerun-lost-jobs.yml` starts jobs of `CI` and `Release RawBoy` again that GitHub had no runner for (cancelled without a step): twice at once, then after 30, 60 and 120 minutes.
   GitHub tells it only of `CI`: `Release RawBoy` is started with GitHub's token, so its last job (`lost`) dispatches it.
 - Incremental builds that finish in 1–4 s may not have recompiled; when in doubt use `--rerun-tasks`
   or check the APK (sizes, `strings` on the .so).
