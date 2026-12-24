@@ -27,8 +27,8 @@ the code and changelog say.
   Android apps. Desktop and iOS share the Swift engine and most of `ios/Pro` and `ios/Auto`, so a Swift port
   usually lands on both ("Desktop and iOS" in the changelog); the Mac-only parts (inspector, keyboard, filmstrip,
   sidecars, Packer, Vision skin) are called out. *Windows* = RawBoy Desktop for Windows (`windows/`, Tauri 2 shell
-  around RawBoy Web + native C++ engine; in progress, tracked in the `Windows` column of each table below and in
-  [Desktop (Windows)](#desktop-windows--in-progress)).
+  around RawBoy Web + native C++ engine; v1.32.0 on, see its column in each table below and
+  [Desktop (Windows)](#desktop-windows)).
 - Each table has the columns that make sense for its area (Pro, Auto and Browse each have their own Desktop column).
 - Release dates: v1.0.0 2026-10-18, v1.5.0 10-25, v1.10.0 11-07, v1.14.0 11-11, v1.17.0 (Desktop's first) 11-15,
   v1.18.3 11-17.
@@ -57,139 +57,139 @@ Kotlin lack only `filmLeaks` web-only prototype fields). So most gaps here are *
 
 | Feature | Since | Web | Desktop | Windows | iOS | Android | Notes |
 |---|---|---|---|---|---|---|---|
-| Tone mapper AgX / Filmic / Sigmoid | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ unreleased | ✓ | ✓ | |
-| Tone mappers ACES / Neutral / GT / OpenDRT / Reinhard / Hable / Lottes | unreleased | ✓ | — | ✓ unreleased | — | — | Web only; all middle-grey aligned to AgX (`shaders/develop.glsl`) |
-| Film tone mapper (stocks, grain, halation) | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ unreleased | ✓ | ✓ | Mouse wheel steps stocks: web 1.9.0, Desktop 1.18.3 |
-| Exposure, Contrast, Highlights, Shadows, Whites, Blacks | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ unreleased | ✓ | ✓ | |
-| Luma contrast | 1.12.5 | ✓ | ✓ 1.18.3 | ✓ unreleased | ✓ 1.18.3 | ✓ unreleased | Android: Pro (Light tab) and Auto (Adjust tab); same shader and edits/preset field |
-| Curves (RGB + channels) | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ unreleased | ✓ | ✓ | Mouse version of the touch panel |
-| Temperature / Tint, Pick white balance | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ unreleased | ✓ | ✓ | |
-| Auto WB rectangle, Reset WB | 1.9.0 | ✓ | ✓ 1.17.2 | ✓ unreleased | ✓ 1.17.2 | ✓ | |
-| Saturation, RGB primaries | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ unreleased | ✓ | ✓ | |
-| Luma / Colour denoise (wavelet), Sharpening | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ unreleased | ✓ | ✓ | |
-| AI denoise, experimental (RawNIND Linear Rec.2020, after wavelet denoise) | unreleased | ✓ (Chrome/Edge, WebGPU) | ✓ unreleased | ✓ unreleased (DirectML, else the processor) | — | — | Desktop (Core ML) and Web (ONNX WebGPU): 100% view and export tiles (not the fit view), seamless across tiles; switching it on with Luma/Colour at 0 turns Auto denoise on; not carried over |
-| Local contrast, High-pass contrast | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ unreleased | ✓ | ✓ | |
+| Tone mapper AgX / Filmic / Sigmoid | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ 1.32.0 | ✓ | ✓ | |
+| Tone mappers ACES / Neutral / GT / OpenDRT / Reinhard / Hable / Lottes | unreleased | ✓ | — | ✓ 1.32.0 | — | — | Web only; all middle-grey aligned to AgX (`shaders/develop.glsl`) |
+| Film tone mapper (stocks, grain, halation) | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ 1.32.0 | ✓ | ✓ | Mouse wheel steps stocks: web 1.9.0, Desktop 1.18.3 |
+| Exposure, Contrast, Highlights, Shadows, Whites, Blacks | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ 1.32.0 | ✓ | ✓ | |
+| Luma contrast | 1.12.5 | ✓ | ✓ 1.18.3 | ✓ 1.32.0 | ✓ 1.18.3 | ✓ unreleased | Android: Pro (Light tab) and Auto (Adjust tab); same shader and edits/preset field |
+| Curves (RGB + channels) | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ 1.32.0 | ✓ | ✓ | Mouse version of the touch panel |
+| Temperature / Tint, Pick white balance | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ 1.32.0 | ✓ | ✓ | |
+| Auto WB rectangle, Reset WB | 1.9.0 | ✓ | ✓ 1.17.2 | ✓ 1.32.0 | ✓ 1.17.2 | ✓ | |
+| Saturation, RGB primaries | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ 1.32.0 | ✓ | ✓ | |
+| Luma / Colour denoise (wavelet), Sharpening | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ 1.32.0 | ✓ | ✓ | |
+| AI denoise, experimental (RawNIND Linear Rec.2020, after wavelet denoise) | unreleased | ✓ (Chrome/Edge, WebGPU) | ✓ unreleased | ✓ 1.32.0 (DirectML, else the processor) | — | — | Desktop (Core ML) and Web (ONNX WebGPU): 100% view and export tiles (not the fit view), seamless across tiles; switching it on with Luma/Colour at 0 turns Auto denoise on; not carried over |
+| Local contrast, High-pass contrast | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ 1.32.0 | ✓ | ✓ | |
 | Skin retouch (legacy); Blemish removal on Android/iOS (= web's Auto spots) | ≤1.1.1 | — (sidecar compat) | — (sidecar compat) | — (sidecar compat) | — (sidecar compat) | — (sidecar compat) | Legacy sliders hidden in Pro UI unless `> 0` on existing edits/Auto looks (replaced by modular Portrait retouch & Heal/Clone brush) |
-| **Portrait retouch** (modular live: Blemishes, Skin even, Redness, Under-eyes, Lines, Shine + Skin/Tone/Colour check) | 1.12.0; modular unreleased | ✓ | ✓ 1.17.2 | ✓ unreleased | ✓ unreleased | ✓ unreleased | Real-time cached-basis composition, head-roll-aware anatomical regions, 3-channel colour guided skin refinement (+ optional 512×512 per-face parser `FaceParser` on Web/Desktop/iOS); also per mask layer |
-| Bloom | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ unreleased | ✓ | ✓ | |
-| Anamorphic flare (colours, Ghosts) | 1.9.2 | ✓ | ✓ 1.17.0 | ✓ unreleased | ✓ | ✓ | Magenta coating and Ghosts: 1.10.1 |
-| Grain (size, roughness, colour) | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ unreleased | ✓ | ✓ | Crisper grain 1.14.0 |
-| LUTs: bundled | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ unreleased | ✓ | ✓ | |
-| LUTs: your own | ≤1.1.1 | ✓ choose folder, or drop `.cube`/`.png` on the page | ✓ (after 1.18.3): Add files, Show in Finder, Choose folder (remembered), drop on the panel or window; the folder's path under the list | ✓ unreleased | ✓ Files › RawBoy › LUTs | ✓ choose folder | Desktop copies added files into its folder (`~/Library/Application Support/RawBoy Desktop/LUTs` unless you choose one); a `.png` dropped on the window counts as a LUT only when HaldCLUT-shaped (square, side a whole cube), else it opens as a photo |
-| Lens: embedded DNG profile, Distortion, Crop, Vignetting, CA | ≤1.1.1; CA 1.7.2 | ✓ | ✓ 1.17.0 | ✓ unreleased | ✓ | ✓ | |
-| Lens: Horizontal distortion | 1.9.4 | ✓ | ✓ 1.17.0 | ✓ unreleased | ✓ | ✓ | |
-| Lens: Fisheye, Straighten fisheye, circle finder | 1.13.0 | ✓ | ✓ 1.17.0 | ✓ unreleased | ✓ 1.13.1 | ✓ 1.13.1 | |
-| Lens: **Lensfun database** | 1.14.0 | ✓ | ✓ 1.17.2 | ✓ unreleased | ✓ 1.17.2 | — | |
-| Lens presets (by lens; named for manual lenses) | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ unreleased | ✓ | ✓ | |
-| Crop & rotate, Straighten, Flip | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ unreleased | ✓ | ✓ | Drag outside the crop frame to rotate: web, Desktop and iOS unreleased (Android has only the Straighten slider); the shape starts on Original (Free if already cropped): Desktop and iOS unreleased, web and Android start on Free |
-| Extend canvas (crop past the edges, filled from the picture's edge) | unreleased | ✓ | ✓ | ✓ unreleased | ✓ | ✓ | Fill fades from the mirrored picture to a blur; per-side chips (Left, Right, Top, Bottom); the crop sticks to the photo's edges; `docs/crop-extend.md` |
-| Perspective (Vertical, Horizontal), Scale | 1.9.2 / 1.14.0 | ✓ | ✓ 1.17.0 | ✓ unreleased | ✓ | ✓ | |
-| Masks: brush, linear, radial | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ unreleased | ✓ | ✓ | |
-| Masks: stripe | 1.4.3 | ✓ | ✓ 1.17.0 | ✓ unreleased | ✓ 1.4.7 | ✓ | |
-| Masks: Lens blur | 1.3.0 | ✓ | ✓ 1.17.2 | ✓ unreleased | ✓ 1.17.2 | ✓ | |
-| Portrait blur from a depth map (Detail › Portrait blur, Focus depth, Falloff, Edge softness, pick focus depth) | unreleased | ✓ | ✓ | ✓ unreleased | ✓ | ✓ | Reads the `RBDP` trailer of RawBoy Camera DNGs (Android, experimental). Android Pro (Detail tab, unreleased): the same sliders for DNGs that carry a map, a note on other photos; no pick-focus-depth tool and no estimate yet; Portrait blur, Falloff and Edge softness are in the Detail preset group and edits JSON like the other ports. Desktop and iOS (Portrait section) have no pick-focus-depth tool yet; Desktop estimates a map on any other photo when Portrait blur is first raised (same network as Core ML, no person mask), iOS shows the slider dimmed with a hint on photos without one; on the web any other photo gets a depth map estimated in the browser (Depth Anything V2 Small, ONNX Runtime Web) when Portrait blur is first raised, focused on the person if there is one. Camera DNGs with distances (calibrated dual pixel, trailer v2): Pick focus depth tells the distance |
-| Masks: Portrait retouch inside a layer | 1.13.4 | ✓ | ✓ 1.17.2 | ✓ unreleased | ✓ unreleased | ✓ unreleased | |
-| Light leaks | 1.3.0 | ✓ | ✓ 1.17.0 | ✓ unreleased | ✓ 1.4.7 | ✓ | Outline dots: web 1.11.0, Desktop and iOS 1.17.4, Android — |
-| **Light leaks: procedural generator** (Generate: 13 types, 🎲 Random, colour adjustment, x/y box) | unreleased | ✓ | ✓ | ✓ unreleased | ✓ | ✓ | `shaders/film_leak.glsl`, `FilmLeaks.ts/.swift/.kt`: Edge burn, Blob, Streak, Sprocket holes, Fog, Rebate glow, Flare, Start/End of roll, Film tear, Dust & scratches, Chemical stain, Scratches (↔ Horizontal / ↕ Vertical); shares the `MAX_LEAKS` (4) budget |
-| Light effects (lightning, sparks, trails, swirl) | 1.11.0 | ✓ | ✓ 1.17.0 | ✓ unreleased | ✓ 1.13.0 | ✓ 1.13.0 | |
-| **Auto healing** (Auto spots, Auto bumps sliders; Healing preset group, carry-over, Auto batch export) | unreleased | ✓ | ✓ | ✓ unreleased | ✓ | ✓ | Found again on each photo, so one preset heals spots and shadowed bumps across a series in Pro and Auto; older Retouch presets with Blemish removal migrate into Healing |
-| **Healing brush** (high-pass harmonic Heal / direct Clone, Opacity, nearby clean auto-source, Visualize spots, unhealed Compare) | 1.15.1; overhaul unreleased | ✓ | ✓ 1.17.2 | ✓ unreleased | ✓ unreleased | ✓ unreleased | Up to 512 polyline strokes, incremental dirty-rect updates, live selected-stroke editing; iOS & Android add a horizontally scrollable tool bar and touch **Pick source** |
-| **Censor** (Artistic Paintbrush: oil paint, mosaic/coloured glass, smear, frosted glass, halftone, hatching, ink brush; brush colour, pen pressure) | unreleased | ✓ | — | ✓ unreleased | — | — | Web Pro first; Auto renders censor layers from edits (thumbnails, export) but can't edit them. Model, raster and shader (`Censor.ts`, `CensorRaster.ts`, `shaders/censor.frag`) are written to port |
-| Auto Dev button | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ unreleased | ✓ | ✓ | |
-| Histogram + clipping marks | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ unreleased | ✓ | ✓ | |
-| Undo / Redo | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ unreleased | ✓ | ✓ | |
-| Presets: groups, import / export `.rawboy.json` | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ unreleased | ✓ | ✓ | |
-| Presets: batch select to delete / export | 1.9.2 | ✓ | ✓ 1.17.0 | ✓ unreleased | ✓ | ? | |
-| Presets: **Denoise & sharpening group** | 1.1.3 | ✓ | ✓ unreleased | ✓ unreleased | ✓ unreleased | ✓ unreleased | `PresetGroup.denoise` / `DENOISE`, off by default in Save preset; old Detail-only presets keep their denoise, ones with Light leave it to Auto (as `Presets.ts`). Auto: a preset sets denoise and sharpening only with this group; Auto denoise all drops it |
-| Presets: Masks, Retouch groups | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ unreleased | ✓ | ✓ | |
-| Pro: **Switch a section's edits off / on** (values kept) | unreleased | | ✓ | ✓ unreleased | | ✓ | Desktop: a switch in each inspector section header; web: one per controls tab. `disabledSections` in the edits JSON (`disabled`), not in presets or carry-over; `EditSections.swift/.ts` |
-| Presets: **Light leaks (generated) group** | unreleased | ✓ | ✓ | ✓ unreleased | ✓ | ✓ | `PresetGroup.leaks` / `LEAKS` (`filmLeaks`), off by default in Save preset; layers on top of Auto looks (`replacesLook` false) |
-| **B&W leaks and effects go grey** (`uMonoFx`) | unreleased | ✓ | ✓ | ✓ unreleased | ✓ | ✓ | A black and white picture (Camera's B&W mode, or a bundled mono LUT at full strength and no Film) greys the leaks and effects drawn on it: last line of the shader, `monoFx`. Pro's own Saturation −100 is not B&W here (leaks stay coloured) |
-| Presets with no photo open | 1.17.8 | ✓ | ✓ 1.17.8 | ✓ unreleased | ? | ? | |
-| Look selector (stripes of every LUT / stock over the photo) | 1.10.11 | ✓ | ✓ 1.17.8 | ✓ unreleased | ✓ (shared code) | — | Resizable window: web 1.14.2, Desktop 1.17.8 |
+| **Portrait retouch** (modular live: Blemishes, Skin even, Redness, Under-eyes, Lines, Shine + Skin/Tone/Colour check) | 1.12.0; modular unreleased | ✓ | ✓ 1.17.2 | ✓ 1.32.0 | ✓ unreleased | ✓ unreleased | Real-time cached-basis composition, head-roll-aware anatomical regions, 3-channel colour guided skin refinement (+ optional 512×512 per-face parser `FaceParser` on Web/Desktop/iOS); also per mask layer |
+| Bloom | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ 1.32.0 | ✓ | ✓ | |
+| Anamorphic flare (colours, Ghosts) | 1.9.2 | ✓ | ✓ 1.17.0 | ✓ 1.32.0 | ✓ | ✓ | Magenta coating and Ghosts: 1.10.1 |
+| Grain (size, roughness, colour) | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ 1.32.0 | ✓ | ✓ | Crisper grain 1.14.0 |
+| LUTs: bundled | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ 1.32.0 | ✓ | ✓ | |
+| LUTs: your own | ≤1.1.1 | ✓ choose folder, or drop `.cube`/`.png` on the page | ✓ (after 1.18.3): Add files, Show in Finder, Choose folder (remembered), drop on the panel or window; the folder's path under the list | ✓ 1.32.0 | ✓ Files › RawBoy › LUTs | ✓ choose folder | Desktop copies added files into its folder (`~/Library/Application Support/RawBoy Desktop/LUTs` unless you choose one); a `.png` dropped on the window counts as a LUT only when HaldCLUT-shaped (square, side a whole cube), else it opens as a photo |
+| Lens: embedded DNG profile, Distortion, Crop, Vignetting, CA | ≤1.1.1; CA 1.7.2 | ✓ | ✓ 1.17.0 | ✓ 1.32.0 | ✓ | ✓ | |
+| Lens: Horizontal distortion | 1.9.4 | ✓ | ✓ 1.17.0 | ✓ 1.32.0 | ✓ | ✓ | |
+| Lens: Fisheye, Straighten fisheye, circle finder | 1.13.0 | ✓ | ✓ 1.17.0 | ✓ 1.32.0 | ✓ 1.13.1 | ✓ 1.13.1 | |
+| Lens: **Lensfun database** | 1.14.0 | ✓ | ✓ 1.17.2 | ✓ 1.32.0 | ✓ 1.17.2 | — | |
+| Lens presets (by lens; named for manual lenses) | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ 1.32.0 | ✓ | ✓ | |
+| Crop & rotate, Straighten, Flip | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ 1.32.0 | ✓ | ✓ | Drag outside the crop frame to rotate: web, Desktop and iOS unreleased (Android has only the Straighten slider); the shape starts on Original (Free if already cropped): Desktop and iOS unreleased, web and Android start on Free |
+| Extend canvas (crop past the edges, filled from the picture's edge) | unreleased | ✓ | ✓ | ✓ 1.32.0 | ✓ | ✓ | Fill fades from the mirrored picture to a blur; per-side chips (Left, Right, Top, Bottom); the crop sticks to the photo's edges; `docs/crop-extend.md` |
+| Perspective (Vertical, Horizontal), Scale | 1.9.2 / 1.14.0 | ✓ | ✓ 1.17.0 | ✓ 1.32.0 | ✓ | ✓ | |
+| Masks: brush, linear, radial | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ 1.32.0 | ✓ | ✓ | |
+| Masks: stripe | 1.4.3 | ✓ | ✓ 1.17.0 | ✓ 1.32.0 | ✓ 1.4.7 | ✓ | |
+| Masks: Lens blur | 1.3.0 | ✓ | ✓ 1.17.2 | ✓ 1.32.0 | ✓ 1.17.2 | ✓ | |
+| Portrait blur from a depth map (Detail › Portrait blur, Focus depth, Falloff, Edge softness, pick focus depth) | unreleased | ✓ | ✓ | ✓ 1.32.0 | ✓ | ✓ | Reads the `RBDP` trailer of RawBoy Camera DNGs (Android, experimental). Android Pro (Detail tab, unreleased): the same sliders for DNGs that carry a map, a note on other photos; no pick-focus-depth tool and no estimate yet; Portrait blur, Falloff and Edge softness are in the Detail preset group and edits JSON like the other ports. Desktop and iOS (Portrait section) have no pick-focus-depth tool yet; Desktop estimates a map on any other photo when Portrait blur is first raised (same network as Core ML, no person mask), iOS shows the slider dimmed with a hint on photos without one; on the web any other photo gets a depth map estimated in the browser (Depth Anything V2 Small, ONNX Runtime Web) when Portrait blur is first raised, focused on the person if there is one. Camera DNGs with distances (calibrated dual pixel, trailer v2): Pick focus depth tells the distance |
+| Masks: Portrait retouch inside a layer | 1.13.4 | ✓ | ✓ 1.17.2 | ✓ 1.32.0 | ✓ unreleased | ✓ unreleased | |
+| Light leaks | 1.3.0 | ✓ | ✓ 1.17.0 | ✓ 1.32.0 | ✓ 1.4.7 | ✓ | Outline dots: web 1.11.0, Desktop and iOS 1.17.4, Android — |
+| **Light leaks: procedural generator** (Generate: 13 types, 🎲 Random, colour adjustment, x/y box) | unreleased | ✓ | ✓ | ✓ 1.32.0 | ✓ | ✓ | `shaders/film_leak.glsl`, `FilmLeaks.ts/.swift/.kt`: Edge burn, Blob, Streak, Sprocket holes, Fog, Rebate glow, Flare, Start/End of roll, Film tear, Dust & scratches, Chemical stain, Scratches (↔ Horizontal / ↕ Vertical); shares the `MAX_LEAKS` (4) budget |
+| Light effects (lightning, sparks, trails, swirl) | 1.11.0 | ✓ | ✓ 1.17.0 | ✓ 1.32.0 | ✓ 1.13.0 | ✓ 1.13.0 | |
+| **Auto healing** (Auto spots, Auto bumps sliders; Healing preset group, carry-over, Auto batch export) | unreleased | ✓ | ✓ | ✓ 1.32.0 | ✓ | ✓ | Found again on each photo, so one preset heals spots and shadowed bumps across a series in Pro and Auto; older Retouch presets with Blemish removal migrate into Healing |
+| **Healing brush** (high-pass harmonic Heal / direct Clone, Opacity, nearby clean auto-source, Visualize spots, unhealed Compare) | 1.15.1; overhaul unreleased | ✓ | ✓ 1.17.2 | ✓ 1.32.0 | ✓ unreleased | ✓ unreleased | Up to 512 polyline strokes, incremental dirty-rect updates, live selected-stroke editing; iOS & Android add a horizontally scrollable tool bar and touch **Pick source** |
+| **Censor** (Artistic Paintbrush: oil paint, mosaic/coloured glass, smear, frosted glass, halftone, hatching, ink brush; brush colour, pen pressure) | unreleased | ✓ | — | ✓ 1.32.0 | — | — | Web Pro first; Auto renders censor layers from edits (thumbnails, export) but can't edit them. Model, raster and shader (`Censor.ts`, `CensorRaster.ts`, `shaders/censor.frag`) are written to port |
+| Auto Dev button | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ 1.32.0 | ✓ | ✓ | |
+| Histogram + clipping marks | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ 1.32.0 | ✓ | ✓ | |
+| Undo / Redo | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ 1.32.0 | ✓ | ✓ | |
+| Presets: groups, import / export `.rawboy.json` | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ 1.32.0 | ✓ | ✓ | |
+| Presets: batch select to delete / export | 1.9.2 | ✓ | ✓ 1.17.0 | ✓ 1.32.0 | ✓ | ? | |
+| Presets: **Denoise & sharpening group** | 1.1.3 | ✓ | ✓ unreleased | ✓ 1.32.0 | ✓ unreleased | ✓ unreleased | `PresetGroup.denoise` / `DENOISE`, off by default in Save preset; old Detail-only presets keep their denoise, ones with Light leave it to Auto (as `Presets.ts`). Auto: a preset sets denoise and sharpening only with this group; Auto denoise all drops it |
+| Presets: Masks, Retouch groups | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ 1.32.0 | ✓ | ✓ | |
+| Pro: **Switch a section's edits off / on** (values kept) | unreleased | | ✓ | ✓ 1.32.0 | | ✓ | Desktop: a switch in each inspector section header; web: one per controls tab. `disabledSections` in the edits JSON (`disabled`), not in presets or carry-over; `EditSections.swift/.ts` |
+| Presets: **Light leaks (generated) group** | unreleased | ✓ | ✓ | ✓ 1.32.0 | ✓ | ✓ | `PresetGroup.leaks` / `LEAKS` (`filmLeaks`), off by default in Save preset; layers on top of Auto looks (`replacesLook` false) |
+| **B&W leaks and effects go grey** (`uMonoFx`) | unreleased | ✓ | ✓ | ✓ 1.32.0 | ✓ | ✓ | A black and white picture (Camera's B&W mode, or a bundled mono LUT at full strength and no Film) greys the leaks and effects drawn on it: last line of the shader, `monoFx`. Pro's own Saturation −100 is not B&W here (leaks stay coloured) |
+| Presets with no photo open | 1.17.8 | ✓ | ✓ 1.17.8 | ✓ 1.32.0 | ? | ? | |
+| Look selector (stripes of every LUT / stock over the photo) | 1.10.11 | ✓ | ✓ 1.17.8 | ✓ 1.32.0 | ✓ (shared code) | — | Resizable window: web 1.14.2, Desktop 1.17.8 |
 | Carry edits over to the next photo (Pro) | ≤1.1.1 | ✓ automatic | on demand (by design) | on demand (by design) | ✓ automatic | ✓ automatic | **Not a gap.** Web, iOS and Android open one photo at a time, so edits carry over by themselves. Desktop Pro has a filmstrip and ← / →, so it starts every photo from its own sidecar or as shot (unreleased, #399); the bar's Copy or ⇧C takes the previous photo's settings. Web also has the Copy button and ⇧C since 1.17.10. Auto never carried edits; it has Copy previous (⇧C) on every platform |
-| Edits saved next to the photo (`rawboy:Develop`) | ≤1.1.1 | ◐ opt-in, Chrome/Edge folders | ✓ 1.17.0 always on | ✓ unreleased, always on | — | — | |
-| Compare: hold, `\` toggle | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ unreleased | ◐ hold | ◐ hold | |
-| Before/After slider (Y) | 1.18.3 | ✓ unreleased | ✓ | ✓ unreleased | — | — | Web: Split button or Y; the as-shot render left of a draggable divider, shown at the whole-photo view and with no tool open. Android and iPhone still have hold-to-compare only |
+| Edits saved next to the photo (`rawboy:Develop`) | ≤1.1.1 | ◐ opt-in, Chrome/Edge folders | ✓ 1.17.0 always on | ✓ 1.32.0, always on | — | — | |
+| Compare: hold, `\` toggle | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ 1.32.0 | ◐ hold | ◐ hold | |
+| Before/After slider (Y) | 1.18.3 | ✓ unreleased | ✓ | ✓ 1.32.0 | — | — | Web: Split button or Y; the as-shot render left of a draggable divider, shown at the whole-photo view and with no tool open. Android and iPhone still have hold-to-compare only |
 
 ## RawBoy Pro: view, files, export
 
 | Feature | Since | Web | Desktop | Windows | iOS | Android | Notes |
 |---|---|---|---|---|---|---|---|
-| Open RAW, DNG 1.7 JPEG XL | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ unreleased | ✓ | ✓ | Desktop has no 4 GB WASM limit |
-| Open JPEG / HEIC / PNG / TIFF, Ultra HDR input | 1.4.7 | ✓ | ✓ 1.17.0 | ◐ unreleased, no HEIC | ✓ | ✓ | |
-| Drag and drop, file associations | ≤1.1.1 | ✓ drop | ✓ drop, Open With (opens Browse) | ✓ unreleased: drop, Open With, command line | ✓ | ✓ Open with | |
-| Wheel zoom (also past the whole photo), `Z`, pinch | 1.3.0; 1.13.4 | ✓ | ✓ 1.17.0 | ✓ unreleased | ✓ pinch 1.4.7 | ✓ pinch | |
-| Wheel over a slider (Shift, ⌘ fine) | 1.2.0 | ✓ | ✓ 1.17.0 | ✓ unreleased | n/a | n/a | Mouse wheel only; a trackpad scrolls the panel, Option + scroll moves the slider (unreleased) |
-| Middle button pans, Space pans | 1.15.3 | ✓ | ✓ 1.17.0 | ✓ unreleased | n/a | n/a | |
-| Keyboard shortcuts + non-Latin layouts | 1.2.0 | ✓ | ✓ 1.17.0 (physical key codes) | ✓ unreleased | n/a | n/a | |
-| `D` frame colour | 1.14.0 | ✓ | ✓ 1.17.0 | ✓ unreleased | — | — | tap outside the photo on the phones |
-| `X` Censor (P paint, E erase, I pick colour, `[` `]`) | unreleased | ✓ | — | ✓ unreleased | n/a | n/a | |
-| `C` Crop & rotate, `⇧C` Copy previous, Enter finishes heal | 1.15.10 | ✓ | ✓ | ✓ unreleased | n/a | n/a | |
-| `=` / `-` / `0` exposure keys (1/10 EV; ⇧ 1/3 EV, ⌥ 1/30 EV; Auto: Brightness of the photo or grid selection) | unreleased | n/a | ✓ unreleased | ✓ unreleased | n/a | n/a | Pro and Auto on Desktop; Windows without the 1/30 EV step |
-| Help sheet, version, licences, Ko-fi link | ≤1.1.1; 1.12.2 | ✓ | ✓ 1.17.0; version 1.17.6 | ✓ unreleased | ✓ | ✓ | |
-| Crash report (saved on the device, offered after a crash, Share in the help sheet; Windows: Help › Crash Report…, to copy or attach) | unreleased | — | — | ✓ unreleased | — | ✓ unreleased | Android Pro and Auto; includes Android's record of native crashes and out-of-memory kills |
-| Zoom hint at the foot of the photo | ≤1.1.1 | ✓ | ? | ✓ unreleased | ? | ✓ | |
-| Export JPEG (jpegli 4:4:4), TIFF 8/16, sizes, EXIF | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ unreleased | ✓ | ✓ | |
+| Open RAW, DNG 1.7 JPEG XL | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ 1.32.0 | ✓ | ✓ | Desktop has no 4 GB WASM limit |
+| Open JPEG / HEIC / PNG / TIFF, Ultra HDR input | 1.4.7 | ✓ | ✓ 1.17.0 | ◐ 1.32.0, no HEIC | ✓ | ✓ | |
+| Drag and drop, file associations | ≤1.1.1 | ✓ drop | ✓ drop, Open With (opens Browse) | ✓ 1.32.0: drop, Open With, command line | ✓ | ✓ Open with | |
+| Wheel zoom (also past the whole photo), `Z`, pinch | 1.3.0; 1.13.4 | ✓ | ✓ 1.17.0 | ✓ 1.32.0 | ✓ pinch 1.4.7 | ✓ pinch | |
+| Wheel over a slider (Shift, ⌘ fine) | 1.2.0 | ✓ | ✓ 1.17.0 | ✓ 1.32.0 | n/a | n/a | Mouse wheel only; a trackpad scrolls the panel, Option + scroll moves the slider (unreleased) |
+| Middle button pans, Space pans | 1.15.3 | ✓ | ✓ 1.17.0 | ✓ 1.32.0 | n/a | n/a | |
+| Keyboard shortcuts + non-Latin layouts | 1.2.0 | ✓ | ✓ 1.17.0 (physical key codes) | ✓ 1.32.0 | n/a | n/a | |
+| `D` frame colour | 1.14.0 | ✓ | ✓ 1.17.0 | ✓ 1.32.0 | — | — | tap outside the photo on the phones |
+| `X` Censor (P paint, E erase, I pick colour, `[` `]`) | unreleased | ✓ | — | ✓ 1.32.0 | n/a | n/a | |
+| `C` Crop & rotate, `⇧C` Copy previous, Enter finishes heal | 1.15.10 | ✓ | ✓ | ✓ 1.32.0 | n/a | n/a | |
+| `=` / `-` / `0` exposure keys (1/10 EV; ⇧ 1/3 EV, ⌥ 1/30 EV; Auto: Brightness of the photo or grid selection) | unreleased | n/a | ✓ unreleased | ✓ 1.32.0 | n/a | n/a | Pro and Auto on Desktop; Windows without the 1/30 EV step |
+| Help sheet, version, licences, Ko-fi link | ≤1.1.1; 1.12.2 | ✓ | ✓ 1.17.0; version 1.17.6 | ✓ 1.32.0 | ✓ | ✓ | |
+| Crash report (saved on the device, offered after a crash, Share in the help sheet; Windows: Help › Crash Report…, to copy or attach) | unreleased | — | — | ✓ 1.32.0 | — | ✓ unreleased | Android Pro and Auto; includes Android's record of native crashes and out-of-memory kills |
+| Zoom hint at the foot of the photo | ≤1.1.1 | ✓ | ? | ✓ 1.32.0 | ? | ✓ | |
+| Export JPEG (jpegli 4:4:4), TIFF 8/16, sizes, EXIF | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ 1.32.0 | ✓ | ✓ | |
 | **Export HEIC** (8-bit, EXIF, quality slider) | unreleased | — | ✓ | — | ✓ | ✓ hardware encoder only | Apple: ImageIO. Android: HeifWriter, offered only with a hardware HEIC or constant-quality HEVC encoder (`HeicSupport`) |
-| **Custom export long side** (Export dialog › Size › Custom…: 64–20000 px, whole pixels; Android Pro now has the Size setting too, remembered) | unreleased | ✓ | ✓ | ✓ unreleased | ✓ | ✓ | `ExportSettings.parseLongSide` (Kotlin/TS/Swift), `LongSidePicker` / `LongSideSelect`; photos are never enlarged |
-| **Export to a custom subfolder** (Export dialog › Subfolder: made inside the export folder when missing; `{date}`; remembered; empty = as before) | unreleased | ✓ Chrome / Edge folder export and Google Drive | ✓ | ✓ unreleased | — | — | `ExportSubfolder.swift` / `Subfolder.ts`; Safari / Firefox download only, so no field; Auto's ZIP too |
-| Export Frame **Auto colour** (Pentax / Contax 645 imprint in the complement of, or matching, the photo's main colour; off by default) | unreleased | ✓ | ✓ | ✓ unreleased | ✓ | ✓ | Same picker on every platform (`FrameColorPicker`); built without a compiler here, untested on devices |
-| Export Frame (date stamp, Pentax / Contax 645) | 1.16.12 | ✓ | ✓ 1.17.0 | ✓ unreleased | ✓ | ✓ | Pentax / Contax 645 rebates cover the photo's edges and keep its size (unreleased; before, they added pixels around it) |
-| Film scan 1.5× | 1.10.0 | ✓ | ✓ 1.17.4 | ✓ unreleased | ✓ 1.17.4 | ✓ | |
-| Send to Auto (one photo) / back | ≤1.1.1 | ✓ | ✓ 1.17.8 (To Auto; E in Auto photo view and Pro outside Masks) | ✓ unreleased | — | ✓ | iOS has no edits file |
+| **Custom export long side** (Export dialog › Size › Custom…: 64–20000 px, whole pixels; Android Pro now has the Size setting too, remembered) | unreleased | ✓ | ✓ | ✓ 1.32.0 | ✓ | ✓ | `ExportSettings.parseLongSide` (Kotlin/TS/Swift), `LongSidePicker` / `LongSideSelect`; photos are never enlarged |
+| **Export to a custom subfolder** (Export dialog › Subfolder: made inside the export folder when missing; `{date}`; remembered; empty = as before) | unreleased | ✓ Chrome / Edge folder export and Google Drive | ✓ | ✓ 1.32.0 | — | — | `ExportSubfolder.swift` / `Subfolder.ts`; Safari / Firefox download only, so no field; Auto's ZIP too |
+| Export Frame **Auto colour** (Pentax / Contax 645 imprint in the complement of, or matching, the photo's main colour; off by default) | unreleased | ✓ | ✓ | ✓ 1.32.0 | ✓ | ✓ | Same picker on every platform (`FrameColorPicker`); built without a compiler here, untested on devices |
+| Export Frame (date stamp, Pentax / Contax 645) | 1.16.12 | ✓ | ✓ 1.17.0 | ✓ 1.32.0 | ✓ | ✓ | Pentax / Contax 645 rebates cover the photo's edges and keep its size (unreleased; before, they added pixels around it) |
+| Film scan 1.5× | 1.10.0 | ✓ | ✓ 1.17.4 | ✓ 1.32.0 | ✓ 1.17.4 | ✓ | |
+| Send to Auto (one photo) / back | ≤1.1.1 | ✓ | ✓ 1.17.8 (To Auto; E in Auto photo view and Pro outside Masks) | ✓ 1.32.0 | — | ✓ | iOS has no edits file |
 | Google Drive open / save | 1.5.0 | ✓ | n/a | n/a | n/a | n/a | Drive's desktop folder covers it |
-| "New version available" banner | 1.6.0 | ✓ | — | ✓ unreleased (Help › Check for Updates, and at launch) | n/a | n/a (Play) | **Gap.** Desktop has no updater; releases are DMGs on GitHub |
-| Warning before closing mid-work | 1.14.0 | ✓ | ✓ 1.18.3 (quit) | ✓ unreleased (quit) | n/a | n/a | |
-| **Batch export from Pro** (photos picked in the filmstrip, each with its own edits) | — | — | ✓ unreleased | ✓ unreleased | — | — | Desktop only (Mac and Windows). ⌘-click / ⇧-click / ⌘A in the filmstrip, then ⌘E (Windows: Ctrl); progress, time left and Stop as Auto's Export all. The other platforms' Pro opens one photo; Auto's Export all covers batches there |
-| **Next / previous photo in Pro** (filmstrip of the folder, ← / →) | 1.17.7 | — | ✓ | ✓ unreleased | — | — | Desktop only (Mac and Windows). Web, iOS and Android Pro open a single file; to change photo you open another (web: back to the Browser tab). This is why carry-over is automatic there and on demand on Desktop |
+| "New version available" banner | 1.6.0 | ✓ | — | ✓ 1.32.0 (Help › Check for Updates, and at launch) | n/a | n/a (Play) | **Gap.** Desktop has no updater; releases are DMGs on GitHub |
+| Warning before closing mid-work | 1.14.0 | ✓ | ✓ 1.18.3 (quit) | ✓ 1.32.0 (quit) | n/a | n/a | |
+| **Batch export from Pro** (photos picked in the filmstrip, each with its own edits) | — | — | ✓ unreleased | ✓ 1.32.0 | — | — | Desktop only (Mac and Windows). ⌘-click / ⇧-click / ⌘A in the filmstrip, then ⌘E (Windows: Ctrl); progress, time left and Stop as Auto's Export all. The other platforms' Pro opens one photo; Auto's Export all covers batches there |
+| **Next / previous photo in Pro** (filmstrip of the folder, ← / →) | 1.17.7 | — | ✓ | ✓ 1.32.0 | — | — | Desktop only (Mac and Windows). Web, iOS and Android Pro open a single file; to change photo you open another (web: back to the Browser tab). This is why carry-over is automatic there and on demand on Desktop |
 | Several instances at once (⇧⌘N, Dock menu) | unreleased | n/a (tabs) | ✓ | — (a second start hands its files to the running app) | n/a | n/a | Desktop (Mac). Own window, photo and batch per instance; settings, presets and caches shared |
-| Multi-display, VoiceOver, Reduce Motion | 1.17.4 | n/a | ✓ | ◐ unreleased: the window comes back when its display is gone; screen readers not checked | ✓ (iOS system) | ✓ TalkBack (Camera) | |
+| Multi-display, VoiceOver, Reduce Motion | 1.17.4 | n/a | ✓ | ◐ 1.32.0: the window comes back when its display is gone; screen readers not checked | ✓ (iOS system) | ✓ TalkBack (Camera) | |
 
 ## RawBoy Auto
 
 | Feature | Since | Web | Desktop | Windows | iOS | Android | Notes |
 |---|---|---|---|---|---|---|---|
-| Analysis, auto develop, suggested look | ≤1.1.1 | ✓ | ✓ 1.17.2 | ✓ unreleased | ✓ | ✓ | Desktop analyses up to 3 at once, with a 1 GB analysis cache (1.17.4) |
-| Looks (Color / Experimental / B&W), Strength | ≤1.1.1 | ✓ | ✓ 1.17.2 | ✓ unreleased | ✓ | ✓ | |
-| Film mode (Import as Looks / Film) | ≤1.1.1 | ✓ | ✓ 1.17.2 | ✓ unreleased | ✓ | ✓ | |
-| Import as **As is** | ≤1.1.1 | ✓ | ✓ 1.17.8 | ✓ unreleased | — | — | |
-| Brightness, Warmth, Contrast, Saturation, Tint, Grain, Denoise | ≤1.1.1 | ✓ | ✓ 1.17.2 | ✓ unreleased | ✓ | ✓ | Luma contrast: web 1.12.5, Desktop and iOS 1.18.3, Android unreleased |
-| White balance picker | 1.9.0 | ✓ | ✓ 1.17.2 | ✓ unreleased | ✓ | ✓ | |
-| **Retouch** (portrait retouch adjustment) | 1.12.0 | ✓ | ✓ unreleased | ✓ unreleased | — | — | Desktop: its own Retouch section in the panel. `Adjustments.retouch` is in the Swift engine too (sidecar, Apply to all, Copy previous); iOS has no slider (its MediaPipe skin mask has no face landmarks yet) |
-| Crop & rotate in the photo view | 1.15.3 | ✓ | ✓ 1.17.2 | ✓ unreleased | ✓ 1.15.3 | ✓ 1.15.3 | Drag outside the frame to rotate: web 1.15.5, Desktop and iOS unreleased (open hand cursor on the Mac); Android — |
-| Extend canvas in Auto's Crop & rotate | unreleased | ✓ | ✓ | ✓ unreleased | ✓ | ✓ | Same fill and side chips as Pro |
-| **🎲 Leak** (random generated film leak in the photo view) | unreleased | ✓ | ✓ | ✓ unreleased | ✓ | ✓ | Rolls a procedural film leak (`FilmLeaks.ts/.swift/.kt`) on top of the look, preset or RawBoy edits; Clear removes it |
-| RawBoy preset for the batch / a selection | ≤1.1.1 | ✓ | ✓ 1.17.8 (list of Pro's presets) | ✓ unreleased | ✓ | ✓ | Desktop and iOS keep the selection after a preset or lens preset (unreleased); web and Android clear it |
-| Partial presets (only the groups they hold) | 1.1.2 | ✓ | ✓ 1.17.2 | ✓ unreleased | ✓ | ? | Denoise & sharpening group: unreleased on Desktop, iOS and Android |
-| Lens presets (by lens, per batch / selection / photo) | ≤1.1.1 | ✓ | ✓ 1.17.2; usable unreleased | ✓ unreleased | ✓ | ✓ | Desktop before unreleased: Auto read its own list, which Pro's Lens tab never filled, so the picker didn't show. Now Auto lists the lens presets saved in Pro (one presets file), with a menu in the sidebar (batch), the selection's toolbar and the photo panel; iOS has no per-photo picker. Apply to all and Copy previous carry the lens preset choice: unreleased on all platforms |
-| Edit in RawBoy / Back to Auto (RawBoy edits per photo) | ≤1.1.1 | ✓ | ✓ 1.17.8 | ✓ unreleased | — | ✓ | |
-| Copy / paste edits (Ctrl/⌘ C, Ctrl/⌘ V; C twice picks groups) | unreleased | ✓ | ✓ | ✓ unreleased | — | — | Keyboard only, so not on iOS or Android. Copies the preset-default groups (not Lens, Masks, Denoise, Detail, generated leaks; never geometry); pastes onto the open photo or Auto's selection; shared between Pro and Auto |
-| Apply to all, Copy previous (⇧C) | ≤1.1.1 | ✓ | ✓ 1.17.2; ⇧C 1.17.8 | ✓ unreleased | ✓ | ✓ | |
-| Auto denoise all / selection | 1.4.0 | ✓ | ✓ 1.17.2 | ✓ unreleased | ✓ 1.4.7 | ✓ | |
-| Exposure- & shadows-aware auto denoise (+ Pro Auto denoise toggle) | unreleased | ✓ | ✓ unreleased | ✓ unreleased | ✓ unreleased | ✓ unreleased | Auto adapts denoise to final exposure (Brightness, looks, presets) and positive Shadows; Pro adds a live **Auto** toggle button beside Luma denoise |
-| AI denoise, experimental (after the measured denoise) | unreleased | ✓ (Chrome/Edge, WebGPU) | ✓ unreleased | ✓ unreleased (DirectML, else the processor) | — | — | Desktop (Core ML) and Web (ONNX WebGPU): 100% view and batch export, saved in `rawboy:Auto` sidecars |
-| Remove from batch, Clear batch | 1.2.1 | Remove only | ✓ 1.17.2 | ✓ unreleased | ✓ 1.4.7 | ✓ | Android: Clear batch is a top-bar button that asks first (unreleased); Remove from batch since 1.2.1 |
-| Batch rotate ↺ ↻ | ≤1.1.1 | ✓ | ✓ 1.17.2 | ✓ unreleased | ✓ | ✓ | |
-| Reset all photos | 1.17.5 | ? | ✓ | ✓ unreleased | — | — | |
-| Sort by shoot date / file name | 1.2.0 | ✓ | ✓ 1.17.2 | ✓ unreleased | ✓ | ✓ | |
-| Filter: camera, lens, ISO, date | 1.9.0 | ✓ | ✓ 1.17.8 | ✓ unreleased | — | — | |
-| Filter: focal length, Unedited | 1.12.6; 1.17.10 | ✓ | ✓ 1.17.8 / 1.17.10 | ✓ unreleased | — | — | |
-| **ISO beside each photo** (grid and photo view) | ≤1.1.1 | ✓ | ✓ unreleased | ✓ unreleased | ✓ unreleased | — | Shared SwiftUI cells and photo view |
-| Select: ⌘-click, ⇧-click range, ⌘A, Esc | ≤1.1.1 | ✓ | ✓ 1.17.2 | ✓ unreleased | ✓ long-press | ✓ | Desktop (unreleased): after Esc or Cancel, the first ⇧-click selects only that photo and starts a new range, as on the web |
-| Export all / selected, JPEG / TIFF, sizes, Frame, Film scan | ≤1.1.1 | ✓ | ✓ 1.17.2 | ✓ unreleased | ✓ | ✓ | 5600 px size ≤1.1.1; custom long side (Size › Custom…, 64–20000 px) unreleased; HEIC unreleased (Desktop, iOS, Android with a hardware encoder) |
-| **Export file name template** (`{name}`, `{date}`, `{look}`, `#`…) | 1.14.3 | ✓ | ✓ unreleased | ✓ unreleased | — | — | `NameTemplate.swift`, a port of `NameTemplate.ts` with its tests. Desktop never overwrites now (`-001`, `-002`), as the web; it used to replace `NAME-auto.jpg`. iOS keeps `<name>-auto` (no field in its sheet) |
-| **Export progress: elapsed and time left** | 1.15.1 | ✓ | ✓ unreleased | ✓ unreleased | ✓ unreleased | — | `BatchTime.swift`, the web's estimate |
-| Stop a batch export | 1.1.4 | ✓ | ✓ 1.17.2 | ✓ unreleased | ✓ | ✓ | |
-| Export to a folder / Google Drive / ZIP / Photos | ≤1.1.1; 1.5.0 | ✓ | ✓ folder only | ✓ unreleased, folder only | ✓ Photos | ✓ | Drive and ZIP n/a on Desktop. iOS Pro/Auto: a file Photos refuses is kept in Files › Not saved to Photos (2026-12-12) |
-| Click a waiting photo to analyse it next | 1.1.2 | ✓ | ✓ 1.17.2 | ✓ unreleased | ✓ | ? | |
-| Cached preview while a photo decodes | ≤1.1.1 | ✓ | ✓ 1.17.2 | ✓ unreleased | ✓ | ✓ | |
-| **Neighbour photos decoded ahead** | 1.15.9 | ✓ | ✓ unreleased | ✓ unreleased | — | — | Next photo decoded at full resolution, cached previews of the next 3 / previous 2 read ahead (`PhotoSession.prepare` / `adopt`), when Auto analyses in more than one lane (Macs; the web's rule too). iOS decodes only the shown photo |
-| Settings kept next to each photo (`rawboy:Auto`) | ≤1.1.1 | ◐ opt-in | ✓ 1.17.2 | ✓ always, unreleased | — | — | |
-| Keys: arrows, Return, Esc | ≤1.1.1 | ✓ | ✓ 1.17.2 | ✓ unreleased | n/a | n/a | |
-| **Keys: Space / Backspace** (next / previous), **Delete** (remove), **C** (Crop) | ≤1.1.1; 1.15.10 | ✓ | ✓ unreleased | ✓ unreleased | n/a | n/a | On the Mac: Space / ⌫ (the Delete key), ⌦ (fn-Delete, the web's Delete) and C; C, Return or Esc put Crop down |
-| Wheel zoom and wheel over sliders in the photo view | 1.3.0 | ✓ | ✓ 1.17.8 | ✓ unreleased | n/a | n/a | |
-| Photo view Frame colour | ≤1.1.1 | ✓ | ? | ✓ unreleased | ✓ | ✓ | |
+| Analysis, auto develop, suggested look | ≤1.1.1 | ✓ | ✓ 1.17.2 | ✓ 1.32.0 | ✓ | ✓ | Desktop analyses up to 3 at once, with a 1 GB analysis cache (1.17.4) |
+| Looks (Color / Experimental / B&W), Strength | ≤1.1.1 | ✓ | ✓ 1.17.2 | ✓ 1.32.0 | ✓ | ✓ | |
+| Film mode (Import as Looks / Film) | ≤1.1.1 | ✓ | ✓ 1.17.2 | ✓ 1.32.0 | ✓ | ✓ | |
+| Import as **As is** | ≤1.1.1 | ✓ | ✓ 1.17.8 | ✓ 1.32.0 | — | — | |
+| Brightness, Warmth, Contrast, Saturation, Tint, Grain, Denoise | ≤1.1.1 | ✓ | ✓ 1.17.2 | ✓ 1.32.0 | ✓ | ✓ | Luma contrast: web 1.12.5, Desktop and iOS 1.18.3, Android unreleased |
+| White balance picker | 1.9.0 | ✓ | ✓ 1.17.2 | ✓ 1.32.0 | ✓ | ✓ | |
+| **Retouch** (portrait retouch adjustment) | 1.12.0 | ✓ | ✓ unreleased | ✓ 1.32.0 | — | — | Desktop: its own Retouch section in the panel. `Adjustments.retouch` is in the Swift engine too (sidecar, Apply to all, Copy previous); iOS has no slider (its MediaPipe skin mask has no face landmarks yet) |
+| Crop & rotate in the photo view | 1.15.3 | ✓ | ✓ 1.17.2 | ✓ 1.32.0 | ✓ 1.15.3 | ✓ 1.15.3 | Drag outside the frame to rotate: web 1.15.5, Desktop and iOS unreleased (open hand cursor on the Mac); Android — |
+| Extend canvas in Auto's Crop & rotate | unreleased | ✓ | ✓ | ✓ 1.32.0 | ✓ | ✓ | Same fill and side chips as Pro |
+| **🎲 Leak** (random generated film leak in the photo view) | unreleased | ✓ | ✓ | ✓ 1.32.0 | ✓ | ✓ | Rolls a procedural film leak (`FilmLeaks.ts/.swift/.kt`) on top of the look, preset or RawBoy edits; Clear removes it |
+| RawBoy preset for the batch / a selection | ≤1.1.1 | ✓ | ✓ 1.17.8 (list of Pro's presets) | ✓ 1.32.0 | ✓ | ✓ | Desktop and iOS keep the selection after a preset or lens preset (unreleased); web and Android clear it |
+| Partial presets (only the groups they hold) | 1.1.2 | ✓ | ✓ 1.17.2 | ✓ 1.32.0 | ✓ | ? | Denoise & sharpening group: unreleased on Desktop, iOS and Android |
+| Lens presets (by lens, per batch / selection / photo) | ≤1.1.1 | ✓ | ✓ 1.17.2; usable unreleased | ✓ 1.32.0 | ✓ | ✓ | Desktop before unreleased: Auto read its own list, which Pro's Lens tab never filled, so the picker didn't show. Now Auto lists the lens presets saved in Pro (one presets file), with a menu in the sidebar (batch), the selection's toolbar and the photo panel; iOS has no per-photo picker. Apply to all and Copy previous carry the lens preset choice: unreleased on all platforms |
+| Edit in RawBoy / Back to Auto (RawBoy edits per photo) | ≤1.1.1 | ✓ | ✓ 1.17.8 | ✓ 1.32.0 | — | ✓ | |
+| Copy / paste edits (Ctrl/⌘ C, Ctrl/⌘ V; C twice picks groups) | unreleased | ✓ | ✓ | ✓ 1.32.0 | — | — | Keyboard only, so not on iOS or Android. Copies the preset-default groups (not Lens, Masks, Denoise, Detail, generated leaks; never geometry); pastes onto the open photo or Auto's selection; shared between Pro and Auto |
+| Apply to all, Copy previous (⇧C) | ≤1.1.1 | ✓ | ✓ 1.17.2; ⇧C 1.17.8 | ✓ 1.32.0 | ✓ | ✓ | |
+| Auto denoise all / selection | 1.4.0 | ✓ | ✓ 1.17.2 | ✓ 1.32.0 | ✓ 1.4.7 | ✓ | |
+| Exposure- & shadows-aware auto denoise (+ Pro Auto denoise toggle) | unreleased | ✓ | ✓ unreleased | ✓ 1.32.0 | ✓ unreleased | ✓ unreleased | Auto adapts denoise to final exposure (Brightness, looks, presets) and positive Shadows; Pro adds a live **Auto** toggle button beside Luma denoise |
+| AI denoise, experimental (after the measured denoise) | unreleased | ✓ (Chrome/Edge, WebGPU) | ✓ unreleased | ✓ 1.32.0 (DirectML, else the processor) | — | — | Desktop (Core ML) and Web (ONNX WebGPU): 100% view and batch export, saved in `rawboy:Auto` sidecars |
+| Remove from batch, Clear batch | 1.2.1 | Remove only | ✓ 1.17.2 | ✓ 1.32.0 | ✓ 1.4.7 | ✓ | Android: Clear batch is a top-bar button that asks first (unreleased); Remove from batch since 1.2.1 |
+| Batch rotate ↺ ↻ | ≤1.1.1 | ✓ | ✓ 1.17.2 | ✓ 1.32.0 | ✓ | ✓ | |
+| Reset all photos | 1.17.5 | ? | ✓ | ✓ 1.32.0 | — | — | |
+| Sort by shoot date / file name | 1.2.0 | ✓ | ✓ 1.17.2 | ✓ 1.32.0 | ✓ | ✓ | |
+| Filter: camera, lens, ISO, date | 1.9.0 | ✓ | ✓ 1.17.8 | ✓ 1.32.0 | — | — | |
+| Filter: focal length, Unedited | 1.12.6; 1.17.10 | ✓ | ✓ 1.17.8 / 1.17.10 | ✓ 1.32.0 | — | — | |
+| **ISO beside each photo** (grid and photo view) | ≤1.1.1 | ✓ | ✓ unreleased | ✓ 1.32.0 | ✓ unreleased | — | Shared SwiftUI cells and photo view |
+| Select: ⌘-click, ⇧-click range, ⌘A, Esc | ≤1.1.1 | ✓ | ✓ 1.17.2 | ✓ 1.32.0 | ✓ long-press | ✓ | Desktop (unreleased): after Esc or Cancel, the first ⇧-click selects only that photo and starts a new range, as on the web |
+| Export all / selected, JPEG / TIFF, sizes, Frame, Film scan | ≤1.1.1 | ✓ | ✓ 1.17.2 | ✓ 1.32.0 | ✓ | ✓ | 5600 px size ≤1.1.1; custom long side (Size › Custom…, 64–20000 px) unreleased; HEIC unreleased (Desktop, iOS, Android with a hardware encoder) |
+| **Export file name template** (`{name}`, `{date}`, `{look}`, `#`…) | 1.14.3 | ✓ | ✓ unreleased | ✓ 1.32.0 | — | — | `NameTemplate.swift`, a port of `NameTemplate.ts` with its tests. Desktop never overwrites now (`-001`, `-002`), as the web; it used to replace `NAME-auto.jpg`. iOS keeps `<name>-auto` (no field in its sheet) |
+| **Export progress: elapsed and time left** | 1.15.1 | ✓ | ✓ unreleased | ✓ 1.32.0 | ✓ unreleased | — | `BatchTime.swift`, the web's estimate |
+| Stop a batch export | 1.1.4 | ✓ | ✓ 1.17.2 | ✓ 1.32.0 | ✓ | ✓ | |
+| Export to a folder / Google Drive / ZIP / Photos | ≤1.1.1; 1.5.0 | ✓ | ✓ folder only | ✓ 1.32.0, folder only | ✓ Photos | ✓ | Drive and ZIP n/a on Desktop. iOS Pro/Auto: a file Photos refuses is kept in Files › Not saved to Photos (2026-12-12) |
+| Click a waiting photo to analyse it next | 1.1.2 | ✓ | ✓ 1.17.2 | ✓ 1.32.0 | ✓ | ? | |
+| Cached preview while a photo decodes | ≤1.1.1 | ✓ | ✓ 1.17.2 | ✓ 1.32.0 | ✓ | ✓ | |
+| **Neighbour photos decoded ahead** | 1.15.9 | ✓ | ✓ unreleased | ✓ 1.32.0 | — | — | Next photo decoded at full resolution, cached previews of the next 3 / previous 2 read ahead (`PhotoSession.prepare` / `adopt`), when Auto analyses in more than one lane (Macs; the web's rule too). iOS decodes only the shown photo |
+| Settings kept next to each photo (`rawboy:Auto`) | ≤1.1.1 | ◐ opt-in | ✓ 1.17.2 | ✓ always, 1.32.0 | — | — | |
+| Keys: arrows, Return, Esc | ≤1.1.1 | ✓ | ✓ 1.17.2 | ✓ 1.32.0 | n/a | n/a | |
+| **Keys: Space / Backspace** (next / previous), **Delete** (remove), **C** (Crop) | ≤1.1.1; 1.15.10 | ✓ | ✓ unreleased | ✓ 1.32.0 | n/a | n/a | On the Mac: Space / ⌫ (the Delete key), ⌦ (fn-Delete, the web's Delete) and C; C, Return or Esc put Crop down |
+| Wheel zoom and wheel over sliders in the photo view | 1.3.0 | ✓ | ✓ 1.17.8 | ✓ 1.32.0 | n/a | n/a | |
+| Photo view Frame colour | ≤1.1.1 | ✓ | ? | ✓ 1.32.0 | ✓ | ✓ | |
 
 ## RawBoy Browser / Browse
 
@@ -198,42 +198,42 @@ Web "Browser" tab = culling; Desktop's counterpart is Browse mode, which hosts R
 
 | Feature | Since | Web | Desktop | Windows | Notes |
 |---|---|---|---|---|---|
-| Grid from the cameras' embedded previews, RAW + JPEG as one | ≤1.1.1 | ✓ | ✓ 1.18.0 | ✓ unreleased | |
-| Ratings (1–5, 0), Pick, Reject, Unflag, selection rating, Undo | ≤1.1.1; 1.1.7 | ✓ | ✓ 1.18.0 | ✓ unreleased | XMP sidecars, `rawboy:Pick` |
-| Filters (Picks / Unflagged / Rejects, stars), sort date / name | ≤1.1.1; 1.2.0 | ✓ | ✓ 1.18.0 | ✓ unreleased | |
-| `_bin` (Bin, restore), Trash | ≤1.1.1 | ✓ `_bin` | ✓ 1.18.0 `_bin` and Trash | ✓ unreleased, `_bin` and Recycle Bin | |
-| Auto-advance after rating | ≤1.1.1 | ✓ | ✓ 1.18.0 | ✓ unreleased | |
-| 1:1 zoom, compare, slideshow, crop, rename, copy / move, export | — | ◐ 1:1 only | ✓ 1.18.0 | ✓ unreleased | Viewer features. Windows exports JPEG only |
-| Whole path of the folder at the top; show a photo or the folder in Finder / Explorer | — | n/a (a browser never learns paths) | ✓ 1.18.0 Show in Finder | ✓ unreleased | Right-click a photo or folder; Windows also Ctrl+R |
-| Real preview (`R`, develop with RawBoy) | 1.9.0 | ✓ opt-in | ✓ 1.18.0 (the engine's develop) | ✓ unreleased | |
-| JPEG XL DNG previews (the 6000 px one) | ≤1.1.1 | ✓ | ◐ | ✓ unreleased | On the Mac the Viewer asks ImageIO to decode those DNGs, Adobe's lossy DNGs fall back; Windows decodes them with RawBoy's engine |
-| **Browse: double-click in the viewer goes back to the grid; right-click Send to Pro / Auto** | Viewer 0.2.6 | n/a | ✓ unreleased | ✓ unreleased | Mouse-only use. In the viewer double-click leaves the photo (zoom stays on the wheel, press-and-hold and pinch). Right-click, in the viewer (new menu), the grid and the list: **Send to RawBoy Pro** and **Send to RawBoy Auto** (Looks / Film / As is), any file type (raw, JPEG, HEIC, PNG, TIFF); with several photos selected Pro opens the first |
-| **Send to Auto: picks, ≥ N stars, = N stars, "what the grid shows"** | ≤1.1.1 | ✓ | ◐ 1.18.0 | ◐ unreleased | **Gap.** Only the selection (and the right-click menu); Develop as Looks / Film / As is ✓ (web 1.4.4; Desktop 1.17.8). Desktop's As is carries only the sidecar (crop, turn, RawBoy edits; no measured denoise or presets; unreleased), the web's As is reads `rawboy:Auto` only |
-| Edit in RawBoy (`E`) | ≤1.1.1 | ✓ | ✓ 1.18.0 in-process | ✓ unreleased | |
-| Edits in sidecars (`rawboy:Develop`, `rawboy:Auto`) | ≤1.1.1 | ◐ opt-in | ✓ always | ✓ always, unreleased | |
+| Grid from the cameras' embedded previews, RAW + JPEG as one | ≤1.1.1 | ✓ | ✓ 1.18.0 | ✓ 1.32.0 | |
+| Ratings (1–5, 0), Pick, Reject, Unflag, selection rating, Undo | ≤1.1.1; 1.1.7 | ✓ | ✓ 1.18.0 | ✓ 1.32.0 | XMP sidecars, `rawboy:Pick` |
+| Filters (Picks / Unflagged / Rejects, stars), sort date / name | ≤1.1.1; 1.2.0 | ✓ | ✓ 1.18.0 | ✓ 1.32.0 | |
+| `_bin` (Bin, restore), Trash | ≤1.1.1 | ✓ `_bin` | ✓ 1.18.0 `_bin` and Trash | ✓ 1.32.0, `_bin` and Recycle Bin | |
+| Auto-advance after rating | ≤1.1.1 | ✓ | ✓ 1.18.0 | ✓ 1.32.0 | |
+| 1:1 zoom, compare, slideshow, crop, rename, copy / move, export | — | ◐ 1:1 only | ✓ 1.18.0 | ✓ 1.32.0 | Viewer features. Windows exports JPEG only |
+| Whole path of the folder at the top; show a photo or the folder in Finder / Explorer | — | n/a (a browser never learns paths) | ✓ 1.18.0 Show in Finder | ✓ 1.32.0 | Right-click a photo or folder; Windows also Ctrl+R |
+| Real preview (`R`, develop with RawBoy) | 1.9.0 | ✓ opt-in | ✓ 1.18.0 (the engine's develop) | ✓ 1.32.0 | |
+| JPEG XL DNG previews (the 6000 px one) | ≤1.1.1 | ✓ | ◐ | ✓ 1.32.0 | On the Mac the Viewer asks ImageIO to decode those DNGs, Adobe's lossy DNGs fall back; Windows decodes them with RawBoy's engine |
+| **Browse: double-click in the viewer goes back to the grid; right-click Send to Pro / Auto** | Viewer 0.2.6 | n/a | ✓ unreleased | ✓ 1.32.0 | Mouse-only use. In the viewer double-click leaves the photo (zoom stays on the wheel, press-and-hold and pinch). Right-click, in the viewer (new menu), the grid and the list: **Send to RawBoy Pro** and **Send to RawBoy Auto** (Looks / Film / As is), any file type (raw, JPEG, HEIC, PNG, TIFF); with several photos selected Pro opens the first |
+| **Send to Auto: picks, ≥ N stars, = N stars, "what the grid shows"** | ≤1.1.1 | ✓ | ◐ 1.18.0 | ◐ 1.32.0 | **Gap.** Only the selection (and the right-click menu); Develop as Looks / Film / As is ✓ (web 1.4.4; Desktop 1.17.8). Desktop's As is carries only the sidecar (crop, turn, RawBoy edits; no measured denoise or presets; unreleased), the web's As is reads `rawboy:Auto` only |
+| Edit in RawBoy (`E`) | ≤1.1.1 | ✓ | ✓ 1.18.0 in-process | ✓ 1.32.0 | |
+| Edits in sidecars (`rawboy:Develop`, `rawboy:Auto`) | ≤1.1.1 | ◐ opt-in | ✓ always | ✓ always, 1.32.0 | |
 | **Reopen a folder: photos with Auto settings go back into Auto** | ≤1.1.1 | ✓ | — | — (settings come back when the photos are added to Auto) | **Gap.** Browse reads sidecars for ratings only; Auto restores a photo's settings only when that photo is added to Auto again |
-| Reopen last folder | 1.1.2 | ✓ | ✓ unreleased (#400, at launch; before, only through Viewer settings) | ✓ unreleased | |
-| darktable duplicates (`NAME_01.CR2.xmp`) | ≤1.1.1 | ✓ | ? | ✓ unreleased | The Viewer's sidecar code names `NAME.xmp` and `NAME.EXT.xmp`; no `_01` handling found |
+| Reopen last folder | 1.1.2 | ✓ | ✓ unreleased (#400, at launch; before, only through Viewer settings) | ✓ 1.32.0 | |
+| darktable duplicates (`NAME_01.CR2.xmp`) | ≤1.1.1 | ✓ | ? | ✓ 1.32.0 | The Viewer's sidecar code names `NAME.xmp` and `NAME.EXT.xmp`; no `_01` handling found |
 | Safari / Firefox: pick files, download sidecars as ZIP | ≤1.1.1 | ✓ | n/a | n/a | |
-| Full-screen viewer, edge panels, Compare 2–4 | — | — | ✓ 1.18.0 | ✓ unreleased | Viewer only |
-| Interface size (Settings › Interface size: 85, 100, 115, 130, 150 %) for the whole app | — | n/a (the browser's own zoom) | ✓ unreleased | ✓ unreleased | The Viewer's setting; Browse had it from 1.18.0, now Pro's bar, panel and filmstrip, Auto's grid, sidebar, bar and panel, and the Packer follow it too, live. The photo itself is never scaled |
+| Full-screen viewer, edge panels, Compare 2–4 | — | — | ✓ 1.18.0 | ✓ 1.32.0 | Viewer only |
+| Interface size (Settings › Interface size: 85, 100, 115, 130, 150 %) for the whole app | — | n/a (the browser's own zoom) | ✓ unreleased | ✓ 1.32.0 | The Viewer's setting; Browse had it from 1.18.0, now Pro's bar, panel and filmstrip, Auto's grid, sidebar, bar and panel, and the Packer follow it too, live. The photo itself is never scaled |
 
 ## RawBoy Packer (raws and DNGs to smaller DNGs)
 
 | Feature | Since | Web | Desktop | Windows | iOS | Android | Notes |
 |---|---|---|---|---|---|---|---|
-| Small raw / Lossless / Micro, lens corrections kept, previews | 1.8.0 | ✓ | ✓ 1.17.4 | ✓ unreleased | n/a | n/a | Same C++; sizes within 4% of the web's |
-| Presets, summary, "Opens in" table, Advanced settings | 1.8.3 | ✓ | ✓ 1.17.4 | ✓ unreleased | n/a | n/a | |
-| Group by folder, shoot order | 1.8.17 | ✓ | ✓ 1.17.4 | ✓ unreleased | n/a | n/a | |
-| Sort by shoot date / name, collapse a folder, remove a folder | 1.9.0 | ✓ | ✓ unreleased | ✓ unreleased | n/a | n/a | Collapse state lasts while the window is open, as on the web |
-| **Jump to top, persistent Clear finished, done pop-up** | 1.8.12 / 1.8.16 | ✓ | ◐ | ✓ unreleased | n/a | n/a | Mac: Clear and a result line, no jump to top |
-| Raw details in the list | 1.8.15 | ✓ | ✓ 1.17.4 | ✓ unreleased | n/a | n/a | Desktop: in the row's tooltip |
-| Output names never share a raw's stem (`-packed`), XMP sidecars copied, source dates kept | unreleased | ✓ name | ✓ unreleased | ✓ unreleased | n/a | n/a | Web: names only (the browser can't read sidecars) |
-| Safe writing: name reserved, DNG written to a hidden `.partial` and swapped in, streamed to disk | unreleased | — | ✓ unreleased | ◐ unreleased: a temporary file swapped in at the end | n/a | n/a | Desktop |
-| Stop cancels files being packed, per-file progress, time left, Dock badge, notification | unreleased | — | ✓ unreleased | ✓ unreleased: on the taskbar button | n/a | n/a | Desktop |
-| Output folder keeps the source folders; cloud placeholders skipped; files can join a run | unreleased | — | ✓ unreleased | ✓ unreleased | n/a | n/a | Desktop |
-| Lens range, serial numbers and GPS time kept in the DNG; a DNG's own preview reused | unreleased | ✓ | ✓ unreleased | ✓ unreleased | n/a | n/a | Shared C++ |
-| Selection, context menu, Quick Look, Retry, Pack Again, keys | unreleased | — | ✓ unreleased | ✓ unreleased: Preview in place of Quick Look | n/a | n/a | Desktop |
+| Small raw / Lossless / Micro, lens corrections kept, previews | 1.8.0 | ✓ | ✓ 1.17.4 | ✓ 1.32.0 | n/a | n/a | Same C++; sizes within 4% of the web's |
+| Presets, summary, "Opens in" table, Advanced settings | 1.8.3 | ✓ | ✓ 1.17.4 | ✓ 1.32.0 | n/a | n/a | |
+| Group by folder, shoot order | 1.8.17 | ✓ | ✓ 1.17.4 | ✓ 1.32.0 | n/a | n/a | |
+| Sort by shoot date / name, collapse a folder, remove a folder | 1.9.0 | ✓ | ✓ unreleased | ✓ 1.32.0 | n/a | n/a | Collapse state lasts while the window is open, as on the web |
+| **Jump to top, persistent Clear finished, done pop-up** | 1.8.12 / 1.8.16 | ✓ | ◐ | ✓ 1.32.0 | n/a | n/a | Mac: Clear and a result line, no jump to top |
+| Raw details in the list | 1.8.15 | ✓ | ✓ 1.17.4 | ✓ 1.32.0 | n/a | n/a | Desktop: in the row's tooltip |
+| Output names never share a raw's stem (`-packed`), XMP sidecars copied, source dates kept | unreleased | ✓ name | ✓ unreleased | ✓ 1.32.0 | n/a | n/a | Web: names only (the browser can't read sidecars) |
+| Safe writing: name reserved, DNG written to a hidden `.partial` and swapped in, streamed to disk | unreleased | — | ✓ unreleased | ◐ 1.32.0: a temporary file swapped in at the end | n/a | n/a | Desktop |
+| Stop cancels files being packed, per-file progress, time left, Dock badge, notification | unreleased | — | ✓ unreleased | ✓ 1.32.0: on the taskbar button | n/a | n/a | Desktop |
+| Output folder keeps the source folders; cloud placeholders skipped; files can join a run | unreleased | — | ✓ unreleased | ✓ 1.32.0 | n/a | n/a | Desktop |
+| Lens range, serial numbers and GPS time kept in the DNG; a DNG's own preview reused | unreleased | ✓ | ✓ unreleased | ✓ 1.32.0 | n/a | n/a | Shared C++ |
+| Selection, context menu, Quick Look, Retry, Pack Again, keys | unreleased | — | ✓ unreleased | ✓ 1.32.0: Preview in place of Quick Look | n/a | n/a | Desktop |
 
 ## RawBoy Montage (web only, prototype)
 
@@ -307,22 +307,22 @@ Left out on purpose: Google Drive, Video, ZIP export, the web caches and lanes, 
 - **iOS** has none of: healing brush UI, Portrait retouch sliders, Send to Auto / RawBoy edits in Auto, Auto filter,
   Auto As is, sidecars, Packer.
 
-## Desktop (Windows) — in progress
+## Desktop (Windows)
 
 Phase-level milestones from `docs/windows-port.md` (feature-by-feature porting is tracked in the `Windows` column of
 each table above).
 
 | Area | Step | Status | Notes |
 |---|---|---|---|
-| Tauri 2 shell (`windows/src-tauri`) embedding `web/dist` with COOP/COEP headers, strict CSP and least-privilege capabilities | W0.1 | ✓ unreleased | Debug startup check logs `self.crossOriginIsolated`; `Desktop (Windows) build & tests` CI job on `windows-latest` |
-| Capability probe and measurements | W0.2 | ✓ unreleased | Debug-only probe in `windows/probe/` + `rbprobe://` Range, IPC binary, SSD read and WebView2 shared-buffer prototype (`--features probe`); RTX 3080 Ti WebView2 AI denoise verified (WebGPU 1t worker: 198 ms run / 1.14 s total; carry `numThreads = 1` to Phase 3) |
-| Native C++ engine DLLs (`rawboy_native`, `rawboy_jpeg`), zero-copy hand-over, DirectML AI | Phase N | ✓ unreleased | **WN.1**: `rawboy_native.dll` + `rawboy_jpeg.dll` built for Windows x64 (SSE4.2) & ARM64 with `clang-cl`, DNG SDK (`qWinOS=1`), all logical cores, `rb_*`-only exports, and bit-identical hash harness (`windows/native/`); **WN.2**: Rust binding; **WN.3**: decoded photos reach the page in shared memory; **WN.4**: Pro and Auto decode with it, healing, drafts and JPEG XL previews too (HEIC and PNG still in WebAssembly); **WN.5**: exports are encoded natively (jpegli, LZW TIFF) and written straight into their folder, Auto exports up to three photos at once, native packing for the Pack tab; **WN.6**: AI denoise and the depth estimate run natively on the graphics card (ONNX Runtime with DirectML), or on the processor |
-| Files by path (Recycle Bin, watching, places), one window that comes back where it was, single instance, Open with and drops, command line, menu bar, quit question, taskbar progress, notifications | Phase 2 | ✓ unreleased | W2.1–W2.5: the crates `rawboy-host` and `rawboy-shell` from RawBoy Viewer, `web/src/desktop` |
-| Crash report (Help › Crash Report…), the page starts again after a crash, no sleep during exports and packs, sign-out shows what it would interrupt, less memory used when it runs low | W6.2 | ✓ unreleased | Reports stay on the computer until the user hands them on |
-| Installer (x64, ARM64) for the current user, Open with, `rawboy-desktop://` links, updates from the Help menu | Phase 2 | ◐ unreleased | W2.6: `docs/windows-release.md`; not code-signed yet |
-| Desktop Pro, Auto, modes, sidecars, batch export | Phase 3 | ✓ unreleased | W3.1: Pro, Auto, Browse and Pack in one window (Ctrl+1 to 4), the last folder again in Browse, Help with the app's own keys, Settings with Interface size 85–150 %; W3.2: Pro saves every photo's edits in its sidecar, filmstrip and ← / →; Browse shows the folder's whole path and photos in Explorer; W3.3: in wide windows Pro has the Mac's one-row bar and its panel of sections (dot, switch and reset each), photo only (F or Tab), and the Mac's V, E, Enter and `=` / `-` / `0` keys; W3.4: export beside the photo or into a folder, batch export from the filmstrip; W3.5: Auto's grid with the batch sidebar, its photo view with the bar and sections, settings always kept in `rawboy:Auto`, whole folders, Reset all photos and Clear batch; W3.6: Edit in Pro (E, Ctrl+Enter) and To Auto (E, Ctrl+Shift+A), copied edits shared between the two |
-| Browse mode and standalone RawBoy Viewer for Windows | Phase 4 | ◐ unreleased | W4.1–W4.11: RawBoy Viewer for Windows (grid, viewer, culling, crop, Compare, slideshow, file actions), in its own repository; W4.12: the same screens are Browse mode here, where the app now starts, with Edit in Pro, Send to Auto and Real preview from RawBoy's engine. No videos yet |
-| Pack mode: beside each raw or in a folder with the raws’ own folders, Stop at once, a list to work in, Send to Packer from Browse | Phase 5 | ✓ unreleased | W5.1 |
+| Tauri 2 shell (`windows/src-tauri`) embedding `web/dist` with COOP/COEP headers, strict CSP and least-privilege capabilities | W0.1 | ✓ 1.32.0 | Debug startup check logs `self.crossOriginIsolated`; `Desktop (Windows) build & tests` CI job on `windows-latest` |
+| Capability probe and measurements | W0.2 | ✓ 1.32.0 | Debug-only probe in `windows/probe/` + `rbprobe://` Range, IPC binary, SSD read and WebView2 shared-buffer prototype (`--features probe`); RTX 3080 Ti WebView2 AI denoise verified (WebGPU 1t worker: 198 ms run / 1.14 s total; carry `numThreads = 1` to Phase 3) |
+| Native C++ engine DLLs (`rawboy_native`, `rawboy_jpeg`), zero-copy hand-over, DirectML AI | Phase N | ✓ 1.32.0 | **WN.1**: `rawboy_native.dll` + `rawboy_jpeg.dll` built for Windows x64 (SSE4.2) & ARM64 with `clang-cl`, DNG SDK (`qWinOS=1`), all logical cores, `rb_*`-only exports, and bit-identical hash harness (`windows/native/`); **WN.2**: Rust binding; **WN.3**: decoded photos reach the page in shared memory; **WN.4**: Pro and Auto decode with it, healing, drafts and JPEG XL previews too (HEIC and PNG still in WebAssembly); **WN.5**: exports are encoded natively (jpegli, LZW TIFF) and written straight into their folder, Auto exports up to three photos at once, native packing for the Pack tab; **WN.6**: AI denoise and the depth estimate run natively on the graphics card (ONNX Runtime with DirectML), or on the processor |
+| Files by path (Recycle Bin, watching, places), one window that comes back where it was, single instance, Open with and drops, command line, menu bar, quit question, taskbar progress, notifications | Phase 2 | ✓ 1.32.0 | W2.1–W2.5: the crates `rawboy-host` and `rawboy-shell` from RawBoy Viewer, `web/src/desktop` |
+| Crash report (Help › Crash Report…), the page starts again after a crash, no sleep during exports and packs, sign-out shows what it would interrupt, less memory used when it runs low | W6.2 | ✓ 1.32.0 | Reports stay on the computer until the user hands them on |
+| Installer (x64, ARM64) for the current user, Open with, `rawboy-desktop://` links, updates from the Help menu | Phase 2 | ◐ 1.32.0 | W2.6: `docs/windows-release.md`; not code-signed yet |
+| Desktop Pro, Auto, modes, sidecars, batch export | Phase 3 | ✓ 1.32.0 | W3.1: Pro, Auto, Browse and Pack in one window (Ctrl+1 to 4), the last folder again in Browse, Help with the app's own keys, Settings with Interface size 85–150 %; W3.2: Pro saves every photo's edits in its sidecar, filmstrip and ← / →; Browse shows the folder's whole path and photos in Explorer; W3.3: in wide windows Pro has the Mac's one-row bar and its panel of sections (dot, switch and reset each), photo only (F or Tab), and the Mac's V, E, Enter and `=` / `-` / `0` keys; W3.4: export beside the photo or into a folder, batch export from the filmstrip; W3.5: Auto's grid with the batch sidebar, its photo view with the bar and sections, settings always kept in `rawboy:Auto`, whole folders, Reset all photos and Clear batch; W3.6: Edit in Pro (E, Ctrl+Enter) and To Auto (E, Ctrl+Shift+A), copied edits shared between the two |
+| Browse mode and standalone RawBoy Viewer for Windows | Phase 4 | ◐ 1.32.0 | W4.1–W4.11: RawBoy Viewer for Windows (grid, viewer, culling, crop, Compare, slideshow, file actions), in its own repository; W4.12: the same screens are Browse mode here, where the app now starts, with Edit in Pro, Send to Auto and Real preview from RawBoy's engine. No videos yet |
+| Pack mode: beside each raw or in a folder with the raws’ own folders, Stop at once, a list to work in, Send to Packer from Browse | Phase 5 | ✓ 1.32.0 | W5.1 |
 
 ## Keeping this file honest
 
