@@ -12,9 +12,15 @@ import VideoToolbox
 enum VideoRetime {
     /** Whether this Mac can draw frames. */
     static var canDraw: Bool {
-        guard #available(macOS 15.4, *) else { return false }
+        guard #available(macOS 15.4, *), !isVirtual else { return false }
         return VTFrameRateConversionConfiguration.isSupported
     }
+
+    /** A virtual Mac says it can draw frames, but has no scaler, and then every session fails. */
+    private static let isVirtual: Bool = {
+        var on: Int32 = 0, size = MemoryLayout<Int32>.size
+        return sysctlbyname("kern.hv_vmm_present", &on, &size, nil, 0) == 0 && on != 0
+    }()
 
     /** Seconds of the file a copy holds beyond the clip's ends, so that a small trim doesn't need a new one. */
     static let handle = 0.25
@@ -401,7 +407,12 @@ private final class VideoFrameDrawer {
         CVPixelBufferPoolCreate(nil, nil, attributes as CFDictionary, &pool)
         guard let pool else { throw VideoFrames.Failure(message: "No memory for frames") }
         self.pool = pool
-        try processor.startSession(configuration: c)
+        do {
+            try processor.startSession(configuration: c)
+        } catch {
+            // The system gives a bare number here.
+            throw VideoFrames.Failure(message: "This Mac couldn't start drawing frames (\((error as NSError).code)); blend them instead")
+        }
     }
 
     func end() { processor.endSession() }
