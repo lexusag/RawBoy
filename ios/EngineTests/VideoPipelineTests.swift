@@ -1,6 +1,7 @@
 import AVFoundation
 import CoreVideo
 import RawBoyEngine
+import Vision
 import XCTest
 
 /** Clips the Video mode tests make for themselves. */
@@ -561,6 +562,57 @@ final class VideoPipelineTests: XCTestCase {
         print(String(format: "VIDEO-TEST 4K frame, eight lens blurs: %.1f ms", draw([VideoCover](repeating: everyLook(track)[1].cover, count: 8), 10).ms))
     }
 
+    /** The model that tells skin from clothes, on a drawn figure: what TensorFlow Lite sees in it (tools/clothes_parsing prints that). */
+    func testTheModelTellsSkinFromClothes() throws {
+        let n = 256
+        var picture = [SIMD3<Float>](repeating: .zero, count: n * n)
+        func put(_ colour: SIMD3<Float>, _ inside: (Float, Float) -> Bool) {
+            for j in 0..<n {
+                for i in 0..<n {
+                    let x = (Float(i) + 0.5) / Float(n), y = (Float(j) + 0.5) / Float(n)
+                    if inside(x, y) { picture[j * n + i] = colour * (0.85 + 0.3 * (1 - x)) }
+                }
+            }
+        }
+        func disc(_ cx: Float, _ cy: Float, _ rx: Float, _ ry: Float) -> (Float, Float) -> Bool {
+            { x, y in ((x - cx) / rx) * ((x - cx) / rx) + ((y - cy) / ry) * ((y - cy) / ry) < 1 }
+        }
+        for j in 0..<n {
+            for i in 0..<n {
+                let x = (Float(i) + 0.5) / Float(n), y = (Float(j) + 0.5) / Float(n)
+                picture[j * n + i] = SIMD3(0.55 + 0.2 * y, 0.62 + 0.15 * y, 0.7 + 0.1 * x)
+            }
+        }
+        let skin = SIMD3<Float>(0.85, 0.62, 0.5)
+        put(SIMD3(0.22, 0.13, 0.08), disc(0.5, 0.25, 0.15, 0.19))
+        put(skin) { x, y in abs(x - 0.5) < 0.06 && y > 0.35 && y < 0.55 }
+        let shirt = disc(0.5, 0.82, 0.33, 0.36)
+        put(SIMD3(0.15, 0.25, 0.55)) { x, y in shirt(x, y) && y > 0.46 }
+        put(skin, disc(0.5, 0.46, 0.1, 0.09))
+        put(skin, disc(0.5, 0.27, 0.105, 0.145))
+        for side in [Float(-1), 1] {
+            put(SIMD3(0.1, 0.08, 0.08), disc(0.5 + side * 0.04, 0.25, 0.016, 0.009))
+            put(SIMD3(0.2, 0.12, 0.08), disc(0.5 + side * 0.04, 0.225, 0.022, 0.005))
+            put(skin, disc(0.5 + side * 0.3, 0.75, 0.05, 0.25))
+        }
+        put(SIMD3(0.7, 0.25, 0.25), disc(0.5, 0.345, 0.035, 0.01))
+        put(SIMD3(0.75, 0.5, 0.4), disc(0.5, 0.3, 0.012, 0.02))
+        let bytes = picture.flatMap { c in [c.x, c.y, c.z].map { UInt8(min(255, max(0, ($0 * 255).rounded()))) } + [255] }
+        let image = try XCTUnwrap(CGImage(width: n, height: n, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: n * 4,
+                                          space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+                                          provider: XCTUnwrap(CGDataProvider(data: Data(bytes) as CFData)), decode: nil, shouldInterpolate: false, intent: .defaultIntent))
+        let kinds = try XCTUnwrap(VideoFabricFinder.kinds(VNImageRequestHandler(cgImage: image), CGRect(x: 0, y: 0, width: 1, height: 1)), "the model is in the app")
+        var shares = [Double](repeating: 0, count: 6)
+        for k in kinds { shares[k] += 1 / Double(kinds.count) }
+        print("VIDEO-TEST kinds \(shares)")
+        for (share, should) in zip(shares, [0.91, 0, 0.033, 0.011, 0.039, 0.007]) { XCTAssertEqual(share, should, accuracy: 0.012) }
+        let expected = ["0000000000000000", "0000000500000000", "0000000000000000", "0000000000000000", "0000000000000000", "0000000000000000",
+                        "0000000330000000", "0000002222000000", "0000044224400000", "0000400440040000", "0000000000042000", "0000000000002000",
+                        "0000000000000000", "0000000000000000", "0000000000000000", "0000000000000000"].joined()
+        let seen = (0..<256).map { String(kinds[(8 + 16 * ($0 / 16)) * n + 8 + 16 * ($0 % 16)]) }.joined()
+        XCTAssertGreaterThanOrEqual(zip(seen, expected).filter { $0 == $1 }.count, 250, seen)
+    }
+
     /**
      * Finding people in RAWBOY_BODY_PHOTO (a picture with somebody in it, not kept here), in a photo and all through a clip
      * made of it; prints what was found and with RAWBOY_COVER_OUT draws it.
@@ -570,7 +622,7 @@ final class VideoPipelineTests: XCTestCase {
         for path in paths.split(separator: ":").map(String.init) {
             let file = URL(fileURLWithPath: path)
             let image = try XCTUnwrap(VideoStill.image(file, maxSide: 1280))
-            let seen = try VideoFinder.sightings(in: image, turns: 0, flip: false, Set(VideoBodyPart.allCases))
+            let seen = try VideoFinder.sightings(in: image, turns: 0, flip: false, Set(VideoBodyPart.allCases), fabric: true)
             print("VIDEO-TEST body \(file.lastPathComponent) \(image.width)x\(image.height): \(seen)")
             XCTAssertFalse(seen.isEmpty, path)
             let mirrored = try VideoFinder.sightings(in: image, turns: 0, flip: true, [.groin])

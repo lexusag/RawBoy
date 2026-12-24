@@ -204,6 +204,7 @@ struct VideoEditBar: View {
             }
             .pickerStyle(.inline)
             if let auto = model.project.autoCover {
+                if auto.search != .faces { Toggle("Bare Skin Only", isOn: Binding(get: { auto.bareOnly }, set: { model.setBareOnly($0) })) }
                 Picker("Look", selection: Binding(get: { auto.look.kind }, set: { v in model.changeAutoLook { $0.kind = v } })) {
                     ForEach(VideoCoverKind.allCases, id: \.self) { k in Text(k.label).tag(k) }
                 }

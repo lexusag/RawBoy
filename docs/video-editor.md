@@ -81,6 +81,10 @@ page; the web Video page stays for grading flat clips quickly on a phone.
   it isn't put back unless the clip is trimmed longer. Its look can be changed for all covers at once; a cover with a look of
   its own keeps it.
 
+  **Bare skin only** leaves chests and hips uncovered while they are dressed. A model that tells skin from clothes looks at them
+  twice a second; the cover comes on a moment before the clothes go, and stays wherever it isn't clear. So swimwear and low
+  necklines are covered too. Sheer or tight fabric counts as dressed.
+
   Everything happens on this Mac. Chests and hips are found from how a body stands (Apple's Vision), dressed or not, and both
   men's and women's. **It can miss something:** a close-up that shows no more of the body, somebody small, dark or half
   hidden. Watch a covered video through before you publish it.
