@@ -6,6 +6,9 @@ import SwiftUI
  * and, on the right, the settings of what is selected or of the whole video.
  */
 struct VideoEditorView: View {
+    /** What the side panel's settings have to fit into. */
+    static let panelWidth = 282.0
+
     @ObservedObject var model: VideoEditorModel
     @AppStorage("desktop.video.timelineHeight") private var timelineHeight = 210.0
     @State private var heightFrom: Double?
@@ -19,11 +22,13 @@ struct VideoEditorView: View {
                     .overlay(alignment: .top) { grabber }
                 VideoTimelineStrip(model: model).frame(height: min(520, max(130, timelineHeight)))
             }
+            // Neither side ever takes room from the other, whatever is in it.
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading).clipped()
             Divider()
             ScrollView {
-                VideoInspector(model: model).padding(.horizontal, 14).padding(.vertical, 10)
+                VideoInspector(model: model).frame(width: Self.panelWidth, alignment: .leading).padding(.horizontal, 14).padding(.vertical, 10)
             }
-            .frame(width: 310)
+            .frame(width: Self.panelWidth + 28).clipped()
             .background(Color(nsColor: .windowBackgroundColor))
         }
         .sheet(isPresented: $model.showingExport) { VideoExportSheet(model: model) }
@@ -135,61 +140,94 @@ struct VideoEditBar: View {
     @ObservedObject var model: VideoEditorModel
 
     var body: some View {
-        HStack(spacing: 7) {
-            Menu {
-                Button("Clips, Photos and RAW Takes…") { model.addClipsPanel() }
-                Button("At the Playhead…") { model.insertPanel() }.disabled(model.shown.clips.isEmpty)
-                Button("Logo or Picture Above…") { model.addAbovePanel() }.disabled(model.shown.clips.isEmpty)
-                Divider()
-                Button("Music or Sound…") { model.addSoundPanel() }
-                Button("Light Leak") { model.addLight(.leak) }.disabled(model.shown.clips.isEmpty)
-                Button("Lens Flare") { model.addLight(.flare) }.disabled(model.shown.clips.isEmpty)
-                Divider()
-                Button("New Montage…") { model.showingMontage = true }
-            } label: { Label("Add", systemImage: "plus") }
-                .menuStyle(.borderlessButton).fixedSize()
-                .help("Clips, pictures above the video, music, lights")
-            Menu {
-                ForEach(VideoTitleStyle.allCases, id: \.self) { s in Button(s.label) { model.addTitle(s) } }
-            } label: { Label("Title", systemImage: "textformat") }
-                .menuStyle(.borderlessButton).fixedSize().disabled(model.shown.clips.isEmpty)
-                .help("A title at the playhead, typed right in the picture (T)")
-            button(model.recordingFrom == nil ? "mic" : "stop.circle.fill", "Record a voice-over from the playhead while the video plays") { model.toggleVoiceOver() }
-            line
-            button("backward.fill", "Play backwards, faster each press (J)") { model.shuttle(-1) }
-            button("playpause.fill", "Play or pause (Space; K stops)") { model.togglePlay() }
-            button("forward.fill", "Play forwards, faster each press (L)") { model.shuttle(1) }
-            line
-            button("scissors", "Cut what is under the playhead in two (S)") { model.splitAtPlayhead() }
-            button("arrow.right.to.line", "Start the clip under the playhead here (Q)") { model.trimStartAtPlayhead() }
-            button("arrow.left.to.line", "End the clip under the playhead here (W)") { model.trimEndAtPlayhead() }
-            button("snowflake", "Hold this frame for two seconds") { model.freezeFrame() }
-            button("trash", "Remove what is selected (⌫)", model.selected != nil) { model.deleteSelected() }
-            line
-            button("bookmark", "Add or remove a marker at the playhead (M)") { model.toggleMarker() }
-            button("camera", "Save this frame as a picture (G)") { model.grabFrame() }
-            Spacer(minLength: 6)
-            VideoTimeReadout(model: model, clock: model.clock)
-            Spacer(minLength: 6)
-            Button { model.snapping.toggle() } label: {
-                Image(systemName: "arrow.right.and.line.vertical.and.arrow.left").foregroundStyle(model.snapping ? RawBoyColors.amber : Color.primary)
+        // One row, or two where the window is narrow: a row wider than its place would push the picture and the panel apart.
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 7) {
+                tools
+                Spacer(minLength: 6)
+                VideoTimeReadout(model: model, clock: model.clock)
+                Spacer(minLength: 6)
+                view
             }
-            .help("Edges stick to cuts, markers, beats and the playhead (N)").accessibilityLabel("Snapping")
-            .accessibilityAddTraits(model.snapping ? .isSelected : [])
-            button("minus.magnifyingglass", "Shorter timeline (-)", true) { model.timelineZoom(1 / 1.5) }
-            button("arrow.left.and.right.square", "Show the whole timeline (0)", true) { model.timelineZoom(nil) }
-            button("plus.magnifyingglass", "Longer timeline (=)", true) { model.timelineZoom(1.5) }
-            if let p = model.exportProgress {
-                ProgressView(value: p.progress).frame(width: 50).help("Exporting, pass \(p.pass)")
-            }
-            Button("Export…") { model.showingExport = true }
-                .buttonStyle(.rawboyPrimary).foregroundStyle(Color(red: 0.1, green: 0.07, blue: 0.02))
-                .controlSize(.small).disabled(model.project.clips.isEmpty)
+            .frame(height: 36)
+            twoRows.labelStyle(.titleAndIcon)
+            twoRows.labelStyle(.iconOnly)
         }
         .buttonStyle(.borderless)
         .labelStyle(.titleAndIcon)
         .padding(.horizontal, 12)
-        .frame(height: 36)
+    }
+
+    private var twoRows: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 5) {
+                tools
+                Spacer(minLength: 0)
+            }
+            .frame(height: 32)
+            HStack(spacing: 5) {
+                VideoTimeReadout(model: model, clock: model.clock)
+                Spacer(minLength: 6)
+                view
+            }
+            .frame(height: 32)
+        }
+    }
+
+    /** Adding, playing and cutting. */
+    @ViewBuilder
+    private var tools: some View {
+        Menu {
+            Button("Clips, Photos and RAW Takes…") { model.addClipsPanel() }
+            Button("At the Playhead…") { model.insertPanel() }.disabled(model.shown.clips.isEmpty)
+            Button("Logo or Picture Above…") { model.addAbovePanel() }.disabled(model.shown.clips.isEmpty)
+            Divider()
+            Button("Music or Sound…") { model.addSoundPanel() }
+            Button("Light Leak") { model.addLight(.leak) }.disabled(model.shown.clips.isEmpty)
+            Button("Lens Flare") { model.addLight(.flare) }.disabled(model.shown.clips.isEmpty)
+            Divider()
+            Button("New Montage…") { model.showingMontage = true }
+        } label: { Label("Add", systemImage: "plus") }
+            .menuStyle(.borderlessButton).fixedSize()
+            .help("Clips, pictures above the video, music, lights")
+        Menu {
+            ForEach(VideoTitleStyle.allCases, id: \.self) { s in Button(s.label) { model.addTitle(s) } }
+        } label: { Label("Title", systemImage: "textformat") }
+            .menuStyle(.borderlessButton).fixedSize().disabled(model.shown.clips.isEmpty)
+            .help("A title at the playhead, typed right in the picture (T)")
+        button(model.recordingFrom == nil ? "mic" : "stop.circle.fill", "Record a voice-over from the playhead while the video plays") { model.toggleVoiceOver() }
+        line
+        button("backward.fill", "Play backwards, faster each press (J)") { model.shuttle(-1) }
+        button("playpause.fill", "Play or pause (Space; K stops)") { model.togglePlay() }
+        button("forward.fill", "Play forwards, faster each press (L)") { model.shuttle(1) }
+        line
+        button("scissors", "Cut what is under the playhead in two (S)") { model.splitAtPlayhead() }
+        button("arrow.right.to.line", "Start the clip under the playhead here (Q)") { model.trimStartAtPlayhead() }
+        button("arrow.left.to.line", "End the clip under the playhead here (W)") { model.trimEndAtPlayhead() }
+        button("snowflake", "Hold this frame for two seconds") { model.freezeFrame() }
+        button("trash", "Remove what is selected (⌫)", model.selected != nil) { model.deleteSelected() }
+        line
+        button("bookmark", "Add or remove a marker at the playhead (M)") { model.toggleMarker() }
+        button("camera", "Save this frame as a picture (G)") { model.grabFrame() }
+    }
+
+    /** Snapping, the timeline's zoom and export. */
+    @ViewBuilder
+    private var view: some View {
+        Button { model.snapping.toggle() } label: {
+            Image(systemName: "arrow.right.and.line.vertical.and.arrow.left").foregroundStyle(model.snapping ? RawBoyColors.amber : Color.primary)
+        }
+        .help("Edges stick to cuts, markers, beats and the playhead (N)").accessibilityLabel("Snapping")
+        .accessibilityAddTraits(model.snapping ? .isSelected : [])
+        button("minus.magnifyingglass", "Shorter timeline (-)", true) { model.timelineZoom(1 / 1.5) }
+        button("arrow.left.and.right.square", "Show the whole timeline (0)", true) { model.timelineZoom(nil) }
+        button("plus.magnifyingglass", "Longer timeline (=)", true) { model.timelineZoom(1.5) }
+        if let p = model.exportProgress {
+            ProgressView(value: p.progress).frame(width: 50).help("Exporting, pass \(p.pass)")
+        }
+        Button("Export…") { model.showingExport = true }
+            .buttonStyle(.rawboyPrimary).foregroundStyle(Color(red: 0.1, green: 0.07, blue: 0.02))
+            .controlSize(.small).disabled(model.project.clips.isEmpty)
     }
 
     private var line: some View { Divider().frame(height: 18) }

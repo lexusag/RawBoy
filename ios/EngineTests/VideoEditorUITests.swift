@@ -201,6 +201,71 @@ final class VideoEditorUITests: XCTestCase {
 
     // MARK: Screens
 
+    /** How wide [view] makes itself when it is offered [width]. */
+    private func width<V: View>(of view: V, offered width: Double) -> Double {
+        let host = NSHostingController(rootView: view.environment(\.colorScheme, .dark))
+        return host.sizeThatFits(in: CGSize(width: width, height: 20_000)).width
+    }
+
+    /** A side panel wider than its place slid over the picture and was cut off at the window's edge. */
+    func testNothingIsWiderThanItsPlace() async throws {
+        let m = model()
+        try await three(m)
+        m.addVersion("Vertical 9:16", 1000, 1920)
+        m.versionID = nil
+        m.addTitle(.lowerThird)
+        m.typingTitle = nil
+        let title = try XCTUnwrap(m.project.titles.first?.id), clip = m.project.clips[1].id
+        m.addLight(.leak)
+        let light = try XCTUnwrap(m.project.overlays.first?.id)
+        m.edit { p in
+            p.markers = [VideoMarker(time: 1, name: "A chapter with quite a long name for such a narrow panel")]
+            p.transcripts[p.clips[1].path] = VideoTranscript(language: "en", words: [VideoWord(from: 0.1, to: 0.9, text: "Ready")])
+            p.captions.burnIn = true
+            p.audio = [VideoAudio(path: p.clips[1].path)]
+        }
+        let panel = VideoEditorView.panelWidth
+        func check(_ what: String, _ id: UUID?) {
+            m.selected = id
+            XCTAssertLessThanOrEqual(width(of: VideoInspector(model: m), offered: panel), panel + 0.5, what)
+        }
+        check("the video", nil)
+        check("a title", title)
+        check("a light", light)
+        check("a sound", m.project.audio[0].id)
+        for source in VideoSourceFormat.allCases {
+            m.selected = clip
+            m.editSelected { $0.grade.source = source }
+            check("recorded as \(source)", clip)
+        }
+        for fill in VideoFill.allCases {
+            m.selected = clip
+            m.frameSelected { $0.fill = fill }
+            check("\(fill)", clip)
+        }
+        for kind in VideoLookKind.allCases {
+            m.selected = clip
+            m.editSelected { $0.grade.kind = kind; $0.grade.choice = kind == .film ? m.filmStocks.first?.id : m.looks.first?.id }
+            check("\(kind)", clip)
+        }
+        m.selected = clip
+        m.editSelected { c in
+            VideoEditorModel.setRamp(&c, .slowMiddle, 0.3)
+            c.transition = VideoTransition(kind: .leak, duration: 0.4)
+        }
+        check("a speed ramp and a transition", clip)
+        m.versionID = m.project.versions.first?.id
+        check("a clip in a version", clip)
+        check("a version", nil)
+
+        // The bar under the picture, in the smallest window (720 points) and with the interface at 125%.
+        for room in [720.0 - panel - 29, 720 / 1.25 - panel - 29] {
+            XCTAssertLessThanOrEqual(width(of: VideoEditBar(model: m), offered: room), room + 0.5, "the bar in \(room)")
+        }
+        // The whole mode never asks for more than the window has.
+        XCTAssertLessThanOrEqual(width(of: VideoEditorView(model: m).frame(height: 700), offered: 720), 720.5)
+    }
+
     private func show<V: View>(_ name: String, _ size: CGSize, _ view: V) async throws {
         let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height).background(Color(nsColor: .windowBackgroundColor))
             .environment(\.colorScheme, .dark).tint(RawBoyColors.amber))
@@ -247,6 +312,7 @@ final class VideoEditorUITests: XCTestCase {
         try await show("2-title", CGSize(width: 1280, height: 800), VideoEditorView(model: m))
         m.selected = m.project.clips[0].id
         try await show("3-clip", CGSize(width: 1280, height: 800), VideoEditorView(model: m))
+        try await show("3-clip-small", CGSize(width: 720, height: 620), VideoEditorView(model: m))
         m.versionID = m.project.versions.first?.id
         m.safeAreaOf = "reels"
         m.selected = nil
@@ -261,6 +327,6 @@ final class VideoEditorUITests: XCTestCase {
 
     private func VideoInspectorOf(_ m: VideoEditorModel, _ id: UUID?) -> some View {
         m.selected = id
-        return VideoInspector(model: m).padding(12).background(Color(white: 0.11))
+        return VideoInspector(model: m).padding(14).background(Color(white: 0.11))
     }
 }
