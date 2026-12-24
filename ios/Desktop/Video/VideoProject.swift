@@ -1,11 +1,18 @@
 import Foundation
 
+extension KeyedDecodingContainer {
+    /** The value under [key], or [fallback] when it is missing or of another kind: older and newer projects both open. */
+    func value<T: Decodable>(_ key: Key, _ fallback: T) -> T {
+        ((try? decodeIfPresent(T.self, forKey: key)) ?? nil) ?? fallback
+    }
+}
+
 /**
  * How a clip's pixels are encoded, which decides how the grade turns them back into scene light (the web Video page's
  * `VideoGrade.input`). [auto] is resolved per file by [guess].
  */
 enum VideoSourceFormat: String, Codable, CaseIterable, Sendable {
-    case auto, rec709, appleLog, hlg
+    case auto, rec709, appleLog, hlg, sLog3Cine, sLog3, fLog, fLog2, nLog
 
     var label: String {
         switch self {
@@ -13,15 +20,28 @@ enum VideoSourceFormat: String, Codable, CaseIterable, Sendable {
         case .rec709: "Normal video (Rec.709)"
         case .appleLog: "Flat (Apple Log)"
         case .hlg: "HLG (HDR phone video)"
+        case .sLog3Cine: "Sony S-Log3 (S-Gamut3.Cine)"
+        case .sLog3: "Sony S-Log3 (S-Gamut3)"
+        case .fLog: "Fujifilm F-Log"
+        case .fLog2: "Fujifilm F-Log2"
+        case .nLog: "Nikon N-Log"
         }
     }
 
-    /** The shader's input number (web `render.ts`): 0 Rec.709/sRGB, 1 Apple Log, 2 HLG. */
+    /**
+     * The shader's input number (web `render.ts`): 0 Rec.709/sRGB, 1 Apple Log, 2 HLG; from 3 on the camera makers' logs,
+     * which only the Mac knows ([VideoLogCurve] has their formulas).
+     */
     var shaderInput: Int32 {
         switch self {
         case .auto, .rec709: 0
         case .appleLog: 1
         case .hlg: 2
+        case .sLog3Cine: 3
+        case .sLog3: 4
+        case .fLog: 5
+        case .fLog2: 6
+        case .nLog: 7
         }
     }
 
@@ -29,36 +49,47 @@ enum VideoSourceFormat: String, Codable, CaseIterable, Sendable {
      * The format a file most likely holds, from its name and its transfer function tag (CoreVideo's
      * `kCVImageBufferTransferFunctionKey` value, nil when untagged). RawBoy Camera and RawBoy Video name their flat
      * clips `…_Log_HEVC` / `…_Log_AV1` / `…-flat` (Android's `VideoClipRules.guessTransfer`); PQ is graded as HLG for
-     * now, as on Android. Never returns [auto].
+     * now, as on Android. Sony's, Fujifilm's and Nikon's cameras leave their log untagged, so those are found by name only
+     * (people do name them) and otherwise chosen by hand. Never returns [auto].
      */
     static func guess(fileName: String, transfer: String?) -> VideoSourceFormat {
         let name = fileName.lowercased()
         if name.contains("_log_hevc") || name.contains("_log_av1") || name.contains("-flat") || name.contains("_flat") {
             return .appleLog
         }
+        if name.contains("slog3") || name.contains("s-log3") { return .sLog3Cine }
+        if name.contains("flog2") || name.contains("f-log2") { return .fLog2 }
+        if name.contains("flog") || name.contains("f-log") { return .fLog }
+        if name.contains("nlog") || name.contains("n-log") { return .nLog }
         let t = (transfer ?? "").lowercased()
+        if t.contains("s_log3") || t.contains("slog3") || t.contains("s-log3") { return .sLog3Cine }
         if t.contains("applelog") || t.contains("apple_log") { return .appleLog }
         if t.contains("hlg") || t.contains("2100") || t.contains("2084") || t.contains("pq") { return .hlg }
         return .rec709
     }
 }
 
-/** What the grade does on top of the source: nothing, a display LUT (a look), or a film stock (film + print LUTs). */
+/**
+ * What the grade does on top of the source: nothing, only turning a flat clip into a normal picture, a display LUT (a
+ * look), or a film stock (film + print LUTs).
+ */
 enum VideoLookKind: String, Codable, CaseIterable, Sendable {
-    case original, look, film
+    case original, plain, look, film
 
     var label: String {
         switch self {
         case .original: "Original"
+        case .plain: "Plain"
         case .look: "Look"
         case .film: "Film stock"
         }
     }
 
-    /** The shader's mode number (web `render.ts`): 0 original, 1 look, 2 film stock. */
+    /** The shader's mode number (web `render.ts`): 0 original, 1 look, 2 film stock; 3 plain is the Mac's own. */
     var shaderMode: Int32 {
         switch self {
         case .original: 0
+        case .plain: 3
         case .look: 1
         case .film: 2
         }
@@ -82,10 +113,20 @@ struct VideoGrade: Codable, Equatable, Sendable {
     var contrast: Double = 1
     /** 0..1. */
     var grain: Double = 0
+    /** White balance, -1 (cooler) .. 1 (warmer), and -1 (greener) .. 1 (more magenta). */
+    var temperature: Double = 0
+    var tint: Double = 0
+    /** 0 (grey) .. 2; 1 = unchanged. */
+    var saturation: Double = 1
+    /** -1 (darker) .. 1 (lighter): only the tones below / above middle grey. */
+    var shadows: Double = 0
+    var highlights: Double = 0
 
     init() {}
 
-    private enum CodingKeys: String, CodingKey { case source, kind, choice, strength, exposureEv, contrast, grain }
+    private enum CodingKeys: String, CodingKey {
+        case source, kind, choice, strength, exposureEv, contrast, grain, temperature, tint, saturation, shadows, highlights
+    }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -96,6 +137,11 @@ struct VideoGrade: Codable, Equatable, Sendable {
         exposureEv = try c.decodeIfPresent(Double.self, forKey: .exposureEv) ?? 0
         contrast = try c.decodeIfPresent(Double.self, forKey: .contrast) ?? 1
         grain = try c.decodeIfPresent(Double.self, forKey: .grain) ?? 0
+        temperature = c.value(.temperature, 0)
+        tint = c.value(.tint, 0)
+        saturation = c.value(.saturation, 1)
+        shadows = c.value(.shadows, 0)
+        highlights = c.value(.highlights, 0)
     }
 }
 
@@ -138,14 +184,19 @@ enum VideoClipKind: String, Codable, Sendable {
 
 /** How a clip comes in over the one before it (the web Montage's transitions). */
 enum VideoTransitionKind: String, Codable, CaseIterable, Sendable {
-    case cut, fade, dip, push
+    case cut, fade, dip, white, push, wipe, zoom, leak, flare
 
     var label: String {
         switch self {
         case .cut: "Cut"
         case .fade: "Crossfade"
         case .dip: "Dip to black"
+        case .white: "Dip to white"
         case .push: "Push"
+        case .wipe: "Wipe"
+        case .zoom: "Zoom"
+        case .leak: "Light leak"
+        case .flare: "Lens flare"
         }
     }
 }
@@ -169,6 +220,9 @@ struct VideoRect: Codable, Equatable, Sendable {
     var h: Double
 
     static let full = VideoRect(x: 0, y: 0, w: 1, h: 1)
+
+    var midX: Double { x + w / 2 }
+    var midY: Double { y + h / 2 }
 }
 
 /** A Ken Burns move: the part of a photo the frame shows goes from [from] to [to] over the clip, linearly. */
@@ -209,14 +263,70 @@ struct VideoClip: Codable, Equatable, Identifiable, Sendable {
     var fadeOut: Double = 0
     /** Playback speed: 0.5 = half speed (slow motion), 2 = twice as fast. */
     var speed: Double = 1
+    /** A speed that changes along the clip, multiplying [speed]; nil = steady. */
+    var ramp: VideoSpeedRamp?
+    /** A freeze frame: the picture at [sourceIn] held this many seconds, silent. */
+    var hold: Double?
     /** Clockwise quarter turns and a left-right mirror the person added (on top of the file's own turn). */
     var turns: Int = 0
     var flip = false
     /** How this clip comes in over the previous one; nil = a plain cut. */
     var transition: VideoTransition?
+    /** Left out: it takes no time on the timeline, and stays in the project. */
+    var hidden = false
+    /** What the frame shows around a picture of another shape: nothing (it is cropped), itself blurred, or a colour. */
+    var fill: VideoFill = .crop
+    /** Where the subject is, in the displayed picture; the frame follows it while [followOn]. */
+    var follow: VideoTrack?
+    var followOn = false
+    /** Blurs and lights over a tracked part of the picture, drawn where the version shows covers. */
+    var covers: [VideoCover] = []
+    /** Steady the picture (from an analysis kept in the caches); zooms in by [VideoStabiliser.zoom]. */
+    var stabilise = false
+    /** The clip's own sound with the voice cleaned, mixed in by its amount. */
+    var voice: VideoVoice?
+    /** A copy of a stretch of the file with more frames, made for slow motion. */
+    var smooth: VideoSmoothCopy?
 
     /** Seconds the clip lasts on the timeline. */
-    var duration: Double { max(0, sourceOut - sourceIn) / max(0.05, speed) }
+    var duration: Double {
+        if let hold { return max(0, hold) }
+        guard let ramp else { return max(0, sourceOut - sourceIn) / max(0.05, speed) }
+        return ramp.segments(from: sourceIn, to: sourceOut, speed: speed).reduce(0) { $0 + $1.duration }
+    }
+
+    /** The pieces of the source the clip plays, each at one speed (one piece unless the speed changes along it). */
+    var segments: [VideoSpeedSegment] {
+        if hold != nil { return [] }
+        if let ramp { return ramp.segments(from: sourceIn, to: sourceOut, speed: speed) }
+        return [VideoSpeedSegment(from: sourceIn, to: sourceOut, speed: max(0.05, speed))]
+    }
+
+    /** The source time [within] seconds into the clip. */
+    func sourceTime(at within: Double) -> Double {
+        if hold != nil { return sourceIn }
+        guard ramp != nil else { return sourceIn + min(max(within, 0), duration) * speed }
+        var left = max(0, within)
+        let all = segments
+        for s in all {
+            if left <= s.duration { return s.from + left * s.speed }
+            left -= s.duration
+        }
+        return sourceOut
+    }
+
+    /** How far into the clip source time [source] plays, held inside the clip. */
+    func offset(ofSource source: Double) -> Double {
+        if hold != nil { return 0 }
+        let t = min(max(source, sourceIn), sourceOut)
+        guard ramp != nil else { return (t - sourceIn) / max(0.05, speed) }
+        var sum = 0.0
+        for s in segments {
+            if t <= s.to { return sum + max(0, t - s.from) / s.speed }
+            sum += s.duration
+        }
+        return sum
+    }
     var name: String { (path as NSString).lastPathComponent }
     var isPhoto: Bool { kind == .photo }
 
@@ -239,7 +349,7 @@ struct VideoClip: Codable, Equatable, Identifiable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, path, kind, sourceIn, sourceOut, sourceDuration, grade, crop, motion, volume, fadeIn, fadeOut, speed, turns,
-             flip, transition
+             flip, transition, ramp, hold, hidden, fill, follow, followOn, covers, stabilise, voice, smooth
     }
 
     init(from decoder: Decoder) throws {
@@ -260,6 +370,16 @@ struct VideoClip: Codable, Equatable, Identifiable, Sendable {
         turns = try c.decodeIfPresent(Int.self, forKey: .turns) ?? 0
         flip = try c.decodeIfPresent(Bool.self, forKey: .flip) ?? false
         transition = try? c.decodeIfPresent(VideoTransition.self, forKey: .transition)
+        ramp = c.value(.ramp, nil)
+        hold = c.value(.hold, nil)
+        hidden = c.value(.hidden, false)
+        fill = c.value(.fill, .crop)
+        follow = c.value(.follow, nil)
+        followOn = c.value(.followOn, false)
+        covers = c.value(.covers, [])
+        stabilise = c.value(.stabilise, false)
+        voice = c.value(.voice, nil)
+        smooth = c.value(.smooth, nil)
     }
 }
 
@@ -276,12 +396,25 @@ struct VideoAudio: Codable, Equatable, Identifiable, Sendable {
     var fadeOut: Double = 2
     var loop = true
     var duck: Double = 1
+    /** The part of the file used: from [sourceIn], for [length] seconds (nil = to its end). A loop repeats this part. */
+    var sourceIn: Double = 0
+    var length: Double?
+    /** Speech (a voice-over): the other tracks duck under it, and it is what "without music" keeps. */
+    var isVoice = false
 
     var name: String { (path as NSString).lastPathComponent }
 
+    /** Seconds of the file used when the whole file is [fileDuration] long. */
+    func used(of fileDuration: Double) -> Double {
+        let left = max(0, fileDuration - sourceIn)
+        return min(left, max(0, length ?? left))
+    }
+
     init(path: String) { self.path = path }
 
-    private enum CodingKeys: String, CodingKey { case id, path, start, volume, fadeIn, fadeOut, loop, duck }
+    private enum CodingKeys: String, CodingKey {
+        case id, path, start, volume, fadeIn, fadeOut, loop, duck, sourceIn, length, isVoice
+    }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -293,6 +426,9 @@ struct VideoAudio: Codable, Equatable, Identifiable, Sendable {
         fadeOut = try c.decodeIfPresent(Double.self, forKey: .fadeOut) ?? 2
         loop = try c.decodeIfPresent(Bool.self, forKey: .loop) ?? true
         duck = try c.decodeIfPresent(Double.self, forKey: .duck) ?? 1
+        sourceIn = c.value(.sourceIn, 0)
+        length = c.value(.length, nil)
+        isVoice = c.value(.isVoice, false)
     }
 }
 
@@ -329,29 +465,47 @@ struct VideoFrameSize: Equatable, Hashable, Sendable {
  */
 struct VideoProject: Codable, Equatable, Sendable {
     static let fileExtension = "rbvideo"
-    static let frameRates: [Int] = [24, 25, 30, 50, 60]
+    static let frameRates: [Double] = [23.976, 24, 25, 29.97, 30, 50, 59.94, 60]
 
-    var version = 2
+    var version = 3
     var width = 1920
     var height = 1080
-    var fps = 30
+    /** Frames a second as people name them; [VideoRate.exact] has the broadcast rates' true value. */
+    var fps = 30.0
     /** True while the size follows the first clip ("Automatic"); choosing a size by hand turns it off. */
     var automaticSize = true
     var clips: [VideoClip] = []
     var audio: [VideoAudio] = []
     /** Timeline times the person marked (M). */
-    var markers: [Double] = []
+    var markers: [VideoMarker] = []
     /** The part exported (I and O); nil = from the start / to the end. */
     var rangeIn: Double?
     var rangeOut: Double?
     /** The picture fades in from black and out to black over these many seconds. */
     var fadeIn: Double = 0
     var fadeOut: Double = 0
+    /** The row above the clips: logos, second pictures, lights. */
+    var overlays: [VideoOverlay] = []
+    var titles: [VideoTitle] = []
+    var captions = VideoCaptionSettings()
+    /** What was said in each file, by path, in the file's own time: cuts don't lose it. */
+    var transcripts: [String: VideoTranscript] = [:]
+    /** Where someone speaks in each file, by path, as pairs of source seconds; the music ducks there. */
+    var speech: [String: [[Double]]] = [:]
+    /** The same edit in other shapes. */
+    var versions: [VideoVersion] = []
+    /** Whether the clips' covers are drawn (each version has its own answer). */
+    var coversShown = true
+    /** Behind a picture that doesn't fill the frame, when its fill is a colour: `#RRGGBB`. */
+    var background = "#000000"
+    /** Even the finished video's loudness out to [VideoLoudness.target], peaks held at -1 dB. */
+    var evenLoudness = false
 
     init() {}
 
     private enum CodingKeys: String, CodingKey {
-        case version, width, height, automaticSize, fps, clips, audio, music, markers, rangeIn, rangeOut, fadeIn, fadeOut
+        case version, width, height, automaticSize, fps, clips, audio, music, markers, rangeIn, rangeOut, fadeIn, fadeOut,
+             overlays, titles, captions, transcripts, speech, versions, coversShown, background, evenLoudness
     }
 
     init(from decoder: Decoder) throws {
@@ -359,7 +513,7 @@ struct VideoProject: Codable, Equatable, Sendable {
         version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
         width = try c.decodeIfPresent(Int.self, forKey: .width) ?? 1920
         height = try c.decodeIfPresent(Int.self, forKey: .height) ?? 1080
-        fps = try c.decodeIfPresent(Int.self, forKey: .fps) ?? 30
+        fps = VideoRate.named(try c.decodeIfPresent(Double.self, forKey: .fps) ?? 30)
         automaticSize = try c.decodeIfPresent(Bool.self, forKey: .automaticSize) ?? true
         clips = try c.decodeIfPresent([VideoClip].self, forKey: .clips) ?? []
         audio = try c.decodeIfPresent([VideoAudio].self, forKey: .audio) ?? []
@@ -370,12 +524,21 @@ struct VideoProject: Codable, Equatable, Sendable {
             a.fadeOut = m.fadeOut
             audio = [a]
         }
-        markers = try c.decodeIfPresent([Double].self, forKey: .markers) ?? []
+        markers = try c.decodeIfPresent([VideoMarker].self, forKey: .markers) ?? []
         rangeIn = try c.decodeIfPresent(Double.self, forKey: .rangeIn)
         rangeOut = try c.decodeIfPresent(Double.self, forKey: .rangeOut)
         fadeIn = try c.decodeIfPresent(Double.self, forKey: .fadeIn) ?? 0
         fadeOut = try c.decodeIfPresent(Double.self, forKey: .fadeOut) ?? 0
-        version = 2
+        overlays = c.value(.overlays, [])
+        titles = c.value(.titles, [])
+        captions = c.value(.captions, VideoCaptionSettings())
+        transcripts = c.value(.transcripts, [:])
+        speech = c.value(.speech, [:])
+        versions = c.value(.versions, [])
+        coversShown = c.value(.coversShown, true)
+        background = c.value(.background, "#000000")
+        evenLoudness = c.value(.evenLoudness, false)
+        version = 3
     }
 
     func encode(to encoder: Encoder) throws {
@@ -392,6 +555,15 @@ struct VideoProject: Codable, Equatable, Sendable {
         try c.encodeIfPresent(rangeOut, forKey: .rangeOut)
         try c.encode(fadeIn, forKey: .fadeIn)
         try c.encode(fadeOut, forKey: .fadeOut)
+        try c.encode(overlays, forKey: .overlays)
+        try c.encode(titles, forKey: .titles)
+        try c.encode(captions, forKey: .captions)
+        try c.encode(transcripts, forKey: .transcripts)
+        try c.encode(speech, forKey: .speech)
+        try c.encode(versions, forKey: .versions)
+        try c.encode(coversShown, forKey: .coversShown)
+        try c.encode(background, forKey: .background)
+        try c.encode(evenLoudness, forKey: .evenLoudness)
     }
 
     /** The sequence size a first clip of [width] × [height] gives: even pixels. */
@@ -401,31 +573,58 @@ struct VideoProject: Codable, Equatable, Sendable {
     }
 
     /** The shortest piece a split or trim may leave: one frame. */
-    var minimumClip: Double { 1 / Double(max(1, fps)) }
+    var minimumClip: Double { 1 / VideoRate.exact(fps) }
 
-    /**
-     * How much clip [index] overlaps the one before: its transition's length, at most half of either clip (so no more
-     * than two clips ever show at once); 0 for the first clip and for cuts.
-     */
-    func overlap(_ index: Int) -> Double {
-        guard index > 0, clips.indices.contains(index), let t = clips[index].transition, t.kind != .cut else { return 0 }
-        return max(0, min(t.duration, 0.5 * min(clips[index - 1].duration, clips[index].duration)))
+    /** [t] on the nearest frame of the sequence. */
+    func onFrame(_ t: Double) -> Double {
+        let rate = VideoRate.exact(fps)
+        return (t * rate).rounded() / rate
     }
 
-    /** Where each clip starts on the timeline. */
+    /** Seconds clip [index] takes on the timeline: none while it is hidden. */
+    func length(_ index: Int) -> Double { clips[index].hidden ? 0 : clips[index].duration }
+
+    /** The shown clip before [index], if any. */
+    func shownBefore(_ index: Int) -> Int? {
+        guard index > 0 else { return nil }
+        return clips[..<index].lastIndex { !$0.hidden }
+    }
+
+    /** The project as it plays: hidden clips and hidden rows left out. */
+    var playing: VideoProject {
+        var p = self
+        p.clips.removeAll(where: \.hidden)
+        p.overlays.removeAll(where: \.hidden)
+        p.titles.removeAll(where: \.hidden)
+        return p
+    }
+
+    /**
+     * How much clip [index] overlaps the shown one before: its transition's length, at most half of either clip (so no
+     * more than two clips ever show at once); 0 for the first clip and for cuts.
+     */
+    func overlap(_ index: Int) -> Double {
+        guard clips.indices.contains(index), !clips[index].hidden, let before = shownBefore(index),
+              let t = clips[index].transition, t.kind != .cut
+        else { return 0 }
+        return max(0, min(t.duration, 0.5 * min(clips[before].duration, clips[index].duration)))
+    }
+
+    /** Where each clip starts on the timeline (a hidden one where the clip after it would). */
     var starts: [Double] {
         var out: [Double] = []
         out.reserveCapacity(clips.count)
-        var t = 0.0
+        var end = 0.0
         for i in clips.indices {
-            if i > 0 { t += clips[i - 1].duration - overlap(i) }
-            out.append(t)
+            let start = max(0, end - overlap(i))
+            out.append(start)
+            if !clips[i].hidden { end = start + clips[i].duration }
         }
         return out
     }
 
     var duration: Double {
-        guard let last = clips.indices.last else { return 0 }
+        guard let last = clips.lastIndex(where: { !$0.hidden }) else { return 0 }
         return starts[last] + clips[last].duration
     }
 
@@ -442,13 +641,10 @@ struct VideoProject: Codable, Equatable, Sendable {
      * timeline counts as the last clip's.
      */
     func locate(_ t: Double) -> (index: Int, sourceTime: Double)? {
-        guard !clips.isEmpty else { return nil }
         let s = starts
-        var i = 0
-        while i + 1 < clips.count, s[i + 1] <= t + 1e-9 { i += 1 }
-        let clip = clips[i]
-        let within = min(max(t - s[i], 0), clip.duration)
-        return (i, clip.sourceIn + within * clip.speed)
+        let shown = clips.indices.filter { !clips[$0].hidden }
+        guard let i = shown.last(where: { s[$0] <= t + 1e-9 }) ?? shown.first else { return nil }
+        return (i, clips[i].sourceTime(at: min(max(t - s[i], 0), clips[i].duration)))
     }
 
     /** Splits the clip under [t] in two; false when [t] is within a frame of a cut (nothing to split). */
@@ -456,27 +652,34 @@ struct VideoProject: Codable, Equatable, Sendable {
     mutating func split(at t: Double) -> Bool {
         guard let (i, s) = locate(t) else { return false }
         let clip = clips[i]
-        guard s - clip.sourceIn >= minimumClip * clip.speed, clip.sourceOut - s >= minimumClip * clip.speed else { return false }
+        let within = t - starts[i]
+        guard within >= minimumClip - 1e-9, clip.duration - within >= minimumClip - 1e-9 else { return false }
         var first = clip, second = clip
-        first.sourceOut = s
         first.fadeOut = 0
         second.id = UUID()
-        second.sourceIn = s
         second.transition = nil
         second.fadeIn = 0
+        if let hold = clip.hold {
+            first.hold = within
+            second.hold = hold - within
+        } else {
+            first.sourceOut = s
+            second.sourceIn = s
+        }
         if let m = clip.motion {
             // The move carries on across the cut.
-            let p = (s - clip.sourceIn) / max(1e-9, clip.sourceOut - clip.sourceIn)
+            let p = clip.hold != nil ? within / max(1e-9, clip.duration) : (s - clip.sourceIn) / max(1e-9, clip.sourceOut - clip.sourceIn)
             first.motion = VideoMotion(from: m.from, to: m.at(p))
             second.motion = VideoMotion(from: m.at(p), to: m.to)
         }
         clips.replaceSubrange(i...i, with: [first, second])
+        for v in versions.indices { versions[v].copyClip(clip.id, to: second.id) }
         return true
     }
 
     /** Moves clip [index]'s start to source time [sourceTime], keeping at least a frame. */
     mutating func trimStart(_ index: Int, to sourceTime: Double) {
-        guard clips.indices.contains(index) else { return }
+        guard clips.indices.contains(index), clips[index].hold == nil else { return }
         let c = clips[index]
         let hi = max(0, c.sourceOut - minimumClip * c.speed)
         clips[index].sourceIn = min(max(sourceTime, 0), hi)
@@ -484,7 +687,7 @@ struct VideoProject: Codable, Equatable, Sendable {
 
     /** Moves clip [index]'s end to source time [sourceTime], keeping at least a frame. */
     mutating func trimEnd(_ index: Int, to sourceTime: Double) {
-        guard clips.indices.contains(index) else { return }
+        guard clips.indices.contains(index), clips[index].hold == nil else { return }
         let c = clips[index]
         let limit = c.sourceDuration > 0 ? c.sourceDuration : .greatestFiniteMagnitude
         let lo = min(limit, c.sourceIn + minimumClip * c.speed)
@@ -500,40 +703,53 @@ struct VideoProject: Codable, Equatable, Sendable {
 
     /** Adds a marker at [t], or removes the one within half a frame of it. */
     mutating func toggleMarker(at t: Double) {
-        let half = 0.5 / Double(max(1, fps))
-        if let i = markers.firstIndex(where: { abs($0 - t) <= half }) {
+        let half = 0.5 * minimumClip
+        if let i = markers.firstIndex(where: { abs($0.time - t) <= half }) {
             markers.remove(at: i)
         } else {
-            markers.append(max(0, t))
-            markers.sort()
+            markers.append(VideoMarker(time: max(0, t)))
+            markers.sort { $0.time < $1.time }
         }
     }
 
     /** The next marker or clip boundary after [t] (or before it when [forward] is false), for jumping the playhead. */
     func nextStop(after t: Double, forward: Bool) -> Double? {
         let s = starts
-        var stops = markers + s + [duration]
-        stops += clips.indices.map { s[$0] + clips[$0].duration }
-        let eps = 0.5 / Double(max(1, fps))
+        var stops = markers.map(\.time) + s + [duration]
+        stops += clips.indices.map { s[$0] + length($0) }
+        let eps = 0.5 * minimumClip
         return forward ? stops.filter { $0 > t + eps }.min() : stops.filter { $0 < t - eps }.max()
     }
 
     // MARK: Files
 
     /** The project with every path written relative to [folder] where the file sits inside it (saved form). */
-    func relativized(to folder: URL) -> VideoProject {
+    func relativized(to folder: URL) -> VideoProject { mappingPaths { Self.relativePath($0, from: folder) } }
+
+    /** The project with every relative path resolved against [folder] (the form the editor works with). */
+    func resolved(from folder: URL) -> VideoProject { mappingPaths { Self.absolutePath($0, from: folder) } }
+
+    /** The project with [change] applied to every file it names. */
+    func mappingPaths(_ change: (String) -> String) -> VideoProject {
         var p = self
-        for i in p.clips.indices { p.clips[i].path = Self.relativePath(p.clips[i].path, from: folder) }
-        for i in p.audio.indices { p.audio[i].path = Self.relativePath(p.audio[i].path, from: folder) }
+        func fix(_ c: inout VideoClip) {
+            c.path = change(c.path)
+            if let f = c.voice?.path { c.voice?.path = change(f) }
+            if let f = c.smooth?.path { c.smooth?.path = change(f) }
+        }
+        for i in p.clips.indices { fix(&p.clips[i]) }
+        for i in p.overlays.indices where !p.overlays[i].clip.path.isEmpty { fix(&p.overlays[i].clip) }
+        for i in p.audio.indices { p.audio[i].path = change(p.audio[i].path) }
+        p.transcripts = Dictionary(p.transcripts.map { (change($0.key), $0.value) }, uniquingKeysWith: { a, _ in a })
+        p.speech = Dictionary(p.speech.map { (change($0.key), $0.value) }, uniquingKeysWith: { a, _ in a })
         return p
     }
 
-    /** The project with every relative path resolved against [folder] (the form the editor works with). */
-    func resolved(from folder: URL) -> VideoProject {
-        var p = self
-        for i in p.clips.indices { p.clips[i].path = Self.absolutePath(p.clips[i].path, from: folder) }
-        for i in p.audio.indices { p.audio[i].path = Self.absolutePath(p.audio[i].path, from: folder) }
-        return p
+    /** The files the person put in (not the copies RawBoy made), each once. */
+    var sourcePaths: [String] {
+        var seen = Set<String>()
+        let all = clips.map(\.path) + overlays.map(\.clip.path).filter { !$0.isEmpty } + audio.map(\.path)
+        return all.filter { seen.insert($0).inserted }
     }
 
     static func relativePath(_ path: String, from folder: URL) -> String {

@@ -118,7 +118,7 @@ final class VideoEditorTests: XCTestCase {
         XCTAssertEqual(p.audio[0].volume, 0.5)
         XCTAssertEqual(p.audio[0].fadeOut, 3)
         XCTAssertTrue(p.audio[0].loop)
-        XCTAssertEqual(p.version, 2)
+        XCTAssertEqual(p.version, 3)
         // Saved again, it is a version 2 file with no music key.
         let saved = String(decoding: try p.encoded(), as: UTF8.self)
         XCTAssertFalse(saved.contains("\"music\""))

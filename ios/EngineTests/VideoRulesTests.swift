@@ -1,0 +1,480 @@
+import XCTest
+
+/** Video mode's rules behind formats, versions, captions, covers, sound and dragging (`Desktop/Video/`, pure). */
+final class VideoRulesTests: XCTestCase {
+    private func project(_ durations: [Double]) -> VideoProject {
+        var p = VideoProject()
+        p.clips = durations.enumerated().map { VideoClip(path: "/clips/c\($0.offset).mov", sourceDuration: $0.element) }
+        return p
+    }
+
+    // MARK: Time
+
+    func testBroadcastRatesAreExactAndWholeTicks() {
+        XCTAssertEqual(VideoRate.exact(29.97), 30_000.0 / 1001, accuracy: 1e-12)
+        XCTAssertEqual(VideoRate.exact(23.976), 24_000.0 / 1001, accuracy: 1e-12)
+        XCTAssertEqual(VideoRate.exact(25), 25)
+        for fps in VideoProject.frameRates {
+            let ticks = Double(VideoRate.timescale) / VideoRate.exact(fps)
+            XCTAssertEqual(ticks, ticks.rounded(), accuracy: 1e-9, "\(fps)")
+            XCTAssertEqual(VideoRate.frameTicks(fps), Int64(ticks.rounded()))
+        }
+        XCTAssertEqual(VideoRate.nearest(29.97003), 29.97)
+        XCTAssertEqual(VideoRate.nearest(29.999), 30)
+        XCTAssertEqual(VideoRate.nearest(240), 60)
+        XCTAssertEqual(VideoRate.nearest(0), 30)
+        XCTAssertEqual(VideoRate.label(29.97), "29.97")
+        XCTAssertEqual(VideoRate.label(25), "25")
+    }
+
+    func testOldProjectsKeepTheirRateAndMarkers() throws {
+        let p = try VideoProject.decode(Data(#"{"version":2,"fps":25,"markers":[1,2.5],"clips":[{"path":"a.mov","sourceOut":3}]}"#.utf8))
+        XCTAssertEqual(p.fps, 25)
+        XCTAssertEqual(p.markers, [1, 2.5])
+        XCTAssertEqual(p.clips[0].fill, .crop)
+        XCTAssertTrue(p.versions.isEmpty)
+    }
+
+    func testEverythingSurvivesSaving() throws {
+        var p = project([4, 3])
+        p.fps = 29.97
+        p.markers = [1, VideoMarker(time: 2, name: "Intro")]
+        p.clips[0].ramp = VideoSpeedRamp(shape: .slowMiddle, factor: 0.25, from: 0, to: 4)
+        p.clips[0].covers = [VideoCover(kind: .leak, track: VideoTrack(points: [VideoTrackPoint(t: 0, x: 0.5, y: 0.5, w: 0.1, h: 0.1)]))]
+        p.clips[1].hold = 2
+        p.clips[1].voice = VideoVoice(path: "/clips/RawBoy Proxies/c1.m4a")
+        p.titles = [VideoTitle(start: 1, text: "Привіт", style: .lowerThird)]
+        p.overlays = [VideoOverlay(light: .flare, start: 1, seconds: 2, seed: 4)]
+        p.transcripts = ["/clips/c0.mov": VideoTranscript(language: "uk", words: [VideoWord(from: 0, to: 1, text: "Так.")])]
+        p.speech = ["/clips/c0.mov": [[0, 1]]]
+        var v = VideoVersion(name: "Vertical", width: 1080, height: 1920)
+        v.framings[p.clips[0].id.uuidString] = VideoFraming(crop: VideoCrop(zoom: 1.2, centerX: 0.3, centerY: 0.5), fill: .blur)
+        v.hidden = [p.clips[1].id.uuidString]
+        p.versions = [v]
+        let folder = URL(fileURLWithPath: "/clips")
+        let saved = try p.relativized(to: folder).encoded()
+        XCTAssertFalse(String(decoding: saved, as: UTF8.self).contains("/clips/"))
+        XCTAssertEqual(try VideoProject.decode(saved).resolved(from: folder), p)
+    }
+
+    func testRampSlowsTheMiddleAndKeepsItsSpeedsWhenTrimmed() {
+        var c = VideoClip(path: "/a.mov", sourceDuration: 10)
+        c.ramp = VideoSpeedRamp(shape: .slowMiddle, factor: 0.25, from: 0, to: 10)
+        XCTAssertGreaterThan(c.duration, 15)
+        XCTAssertEqual(c.segments.first?.speed ?? 0, 1, accuracy: 0.01)
+        XCTAssertEqual(c.segments[c.segments.count / 2].speed, 0.25, accuracy: 0.01)
+        XCTAssertEqual(c.segments.map { $0.to - $0.from }.reduce(0, +), 10, accuracy: 1e-9)
+        for t in stride(from: 0.0, through: 10, by: 0.7) {
+            XCTAssertEqual(c.sourceTime(at: c.offset(ofSource: t)), t, accuracy: 1e-6)
+        }
+        let whole = c.duration
+        var p = VideoProject()
+        p.clips = [c]
+        XCTAssertTrue(p.split(at: whole / 2))
+        XCTAssertEqual(p.duration, whole, accuracy: 0.02)
+        XCTAssertEqual(p.clips[1].segments.first?.speed ?? 0, 0.25, accuracy: 0.02)
+    }
+
+    func testFreezeFrameHoldsAndSplits() {
+        var p = project([4, 3])
+        var h = p.clips[0]
+        h.id = UUID()
+        h.sourceIn = 2
+        h.hold = 1.5
+        p.clips.insert(h, at: 1)
+        XCTAssertEqual(p.duration, 8.5, accuracy: 1e-9)
+        XCTAssertEqual(p.locate(5)?.sourceTime ?? 0, 2, accuracy: 1e-9)
+        XCTAssertTrue(p.split(at: 5))
+        XCTAssertEqual(p.clips.map(\.duration), [4, 1, 0.5, 3])
+    }
+
+    func testHiddenClipsTakeNoTime() {
+        var p = project([4, 3, 2])
+        p.clips[1].hidden = true
+        p.clips[2].transition = VideoTransition(kind: .fade, duration: 1)
+        XCTAssertEqual(p.starts, [0, 4, 3])
+        XCTAssertEqual(p.duration, 5)
+        XCTAssertEqual(p.locate(4.5)?.index, 2)
+        XCTAssertEqual(p.playing.starts, [0, 3])
+        XCTAssertEqual(p.playing.duration, p.duration)
+        p.clips[2].hidden = true
+        p.clips[0].hidden = true
+        XCTAssertEqual(p.duration, 0)
+        XCTAssertNil(p.locate(0))
+    }
+
+    // MARK: Staying attached
+
+    func testTitlesAndMarkersMoveWithTheirClip() {
+        var p = project([4, 3, 5])
+        p.titles = [VideoTitle(start: 5, text: "a"), VideoTitle(start: 8, text: "b")]
+        p.markers = [1, 8]
+        var voice = VideoAudio(path: "/v.m4a")
+        voice.loop = false
+        voice.start = 7.5
+        var music = VideoAudio(path: "/m.mp3")
+        music.start = 2
+        p.audio = [voice, music]
+        // The first clip loses its first two seconds.
+        var q = p
+        q.trimStart(0, to: 2)
+        q.carry(from: p)
+        XCTAssertEqual(q.titles.map(\.start), [3, 6])
+        XCTAssertEqual(q.markers, [0, 6])
+        XCTAssertEqual(q.audio[0].start, 5.5, accuracy: 1e-9)
+        XCTAssertEqual(q.audio[1].start, 2)
+        // The last clip goes first: what lay on it goes along.
+        q = p
+        q.move(2, to: 0)
+        q.carry(from: p)
+        XCTAssertEqual(q.titles.map(\.start), [10, 1])
+        XCTAssertEqual(q.markers, [1, 6])
+        // The middle clip goes away: its title goes to where the next one starts now.
+        q = p
+        q.clips.remove(at: 1)
+        q.carry(from: p)
+        XCTAssertEqual(q.titles.map(\.start), [4, 5])
+        // A cut moves nothing, and what the edit itself moved is left alone.
+        q = p
+        q.split(at: 4.5)
+        q.titles[1].start = 0
+        q.carry(from: p)
+        XCTAssertEqual(q.titles.map(\.start), [5, 0])
+    }
+
+    func testDraggingSnapsAndReorders() {
+        var p = project([4, 3, 2])
+        let targets = VideoDrag.targets(p, playhead: 5.1)
+        XCTAssertEqual(VideoDrag.snap([4.95], to: targets, reach: 0.2)?.target, 5.1)
+        XCTAssertEqual(VideoDrag.snap([3.9, 5.9], to: targets, reach: 0.2)?.shift ?? 0, 0.1, accuracy: 1e-9)
+        XCTAssertNil(VideoDrag.snap([6], to: targets, reach: 0.2))
+        XCTAssertEqual(VideoDrag.insertion(p, at: 1), 0)
+        XCTAssertEqual(VideoDrag.insertion(p, at: 3), 1)
+        XCTAssertEqual(VideoDrag.insertion(p, at: 20), 3)
+        VideoDrag.reorder(&p, from: 0, toGap: 3)
+        XCTAssertEqual(p.clips.map(\.name), ["c1.mov", "c2.mov", "c0.mov"])
+        VideoDrag.reorder(&p, from: 2, toGap: 0)
+        XCTAssertEqual(p.clips.map(\.name), ["c0.mov", "c1.mov", "c2.mov"])
+        XCTAssertEqual(VideoDrag.rows([(0, 3), (1, 2), (2, 4), (5, 6)]), [0, 1, 1, 0])
+        XCTAssertEqual(VideoDrag.rulerStep(pps: 10), 10)
+    }
+
+    func testMovedFilesAreFoundByNameAndLength() {
+        let files = ["/new/day 2/A.MOV", "/new/day 1/a.mov", "/new/b.mp4"].map { VideoRelink.Candidate(path: $0, bytes: 1) }
+        let found = VideoRelink.byName(["/old/day 1/A.mov", "/old/c.mov"], among: files)
+        XCTAssertEqual(found, ["/old/day 1/A.mov": "/new/day 1/a.mov"])
+        // Files from a Mac's disk may spell й with a separate breve.
+        XCTAssertEqual(VideoRelink.byName(["/x/Ка\u{0439}.mov"], among: [.init(path: "/y/Ка\u{0438}\u{0306}.mov", bytes: 1)]).count, 1)
+        XCTAssertTrue(VideoRelink.matches(path: "/x/new.mov", length: 12.345, wantedPath: "/x/old.MOV", wanted: 12.34))
+        XCTAssertFalse(VideoRelink.matches(path: "/x/new.mp4", length: 12.345, wantedPath: "/x/old.MOV", wanted: 12.34))
+        XCTAssertFalse(VideoRelink.matches(path: "/x/new.mov", length: 12.5, wantedPath: "/x/old.MOV", wanted: 12.34))
+    }
+
+    // MARK: Framing and versions
+
+    func testTheWholePictureFitsAndZoomingFillsTheFrame() {
+        let fit = VideoPlacement.of(.full, fill: .blur, sourceWidth: 1920, sourceHeight: 1080, outWidth: 1080, outHeight: 1920)
+        XCTAssertEqual(fit.source, .full)
+        XCTAssertEqual(fit.frame.w, 1)
+        XCTAssertEqual(fit.frame.h, 607.5 / 1920, accuracy: 1e-9)
+        XCTAssertEqual(fit.frame.midY, 0.5, accuracy: 1e-9)
+        let filled = VideoPlacement.of(VideoCrop(zoom: 4, centerX: 0, centerY: 0.5), fill: .blur, sourceWidth: 1920, sourceHeight: 1080,
+                                       outWidth: 1080, outHeight: 1920)
+        XCTAssertEqual(filled.frame, .full)
+        XCTAssertEqual(filled.source.w, 0.25, accuracy: 1e-9)
+        XCTAssertEqual(filled.source.x, 0)
+        // Whatever the zoom, pixels stay square.
+        for z in [1, 1.5, 2.2, 3.5] {
+            let p = VideoPlacement.of(VideoCrop(zoom: z, centerX: 0.4, centerY: 0.6), fill: .colour, sourceWidth: 1920, sourceHeight: 1080,
+                                      outWidth: 1080, outHeight: 1350)
+            XCTAssertEqual(p.source.w * 1920 / (p.frame.w * 1080), p.source.h * 1080 / (p.frame.h * 1350), accuracy: 1e-9)
+        }
+    }
+
+    func testVersionsKeepOnlyWhatDiffers() {
+        var p = project([4, 3])
+        p.titles = [VideoTitle(start: 0, text: "a")]
+        let v = VideoVersion(name: "Vertical", width: 1080, height: 1920)
+        p.versions = [v]
+        p.setFraming(p.clips[0].id, in: v.id) { $0.crop.centerX = 0.2 }
+        p.setPlace(p.titles[0].id, in: v.id, VideoPlace(x: 0.5, y: 0.2))
+        p.setHidden(p.clips[1].id, in: v.id, true)
+        p.versions[0].coversShown = false
+        let s = p.applied(v.id)
+        XCTAssertEqual(s.width, 1080)
+        XCTAssertEqual(s.clips[0].crop.centerX, 0.2)
+        XCTAssertEqual(p.clips[0].crop.centerX, 0.5)
+        XCTAssertEqual(s.titles[0].place.y, 0.2)
+        XCTAssertEqual(p.titles[0].place.y, 0.5)
+        XCTAssertEqual(s.duration, 4)
+        XCTAssertEqual(p.duration, 7)
+        XCTAssertFalse(s.coversShown)
+        // A trim is made once for all versions; the second half of a cut keeps the framing.
+        p.trimStart(0, to: 1)
+        XCTAssertEqual(p.applied(v.id).duration, 3)
+        p.split(at: 1)
+        XCTAssertEqual(p.applied(v.id).clips[1].crop.centerX, 0.2)
+        p.setHidden(p.clips[2].id, in: v.id, false)
+        XCTAssertEqual(p.applied(v.id).duration, 6)
+        // Another shape keeps a tracked subject in view by itself.
+        p.clips[2].follow = VideoTrack(points: [VideoTrackPoint(t: 0, x: 0.5, y: 0.5, w: 0.1, h: 0.1)])
+        XCTAssertTrue(p.applied(v.id).clips[2].followOn)
+        XCTAssertFalse(p.clips[2].followOn)
+    }
+
+    func testTracksGlideTurnAndTellWhereTheyAreUnsure() {
+        var t = VideoTrack(points: (0...100).map { i in
+            VideoTrackPoint(t: Double(i) / 10, x: 0.5 + (i % 2 == 0 ? 0.02 : -0.02), y: 0.25, w: 0.1, h: 0.2, sure: (40...50).contains(i) ? 0.2 : 0.9)
+        })
+        XCTAssertEqual(t.at(5.05)?.x ?? 0, 0.5, accuracy: 1e-9)
+        let smooth = t.smoothed(seconds: 0.5)
+        XCTAssertEqual(smooth.points[50].x, 0.5, accuracy: 0.001)
+        let spans = t.unsureSpans(from: 0, to: 12)
+        XCTAssertEqual(spans.count, 2)
+        XCTAssertEqual(spans[0].from, 3.9, accuracy: 1e-9)
+        XCTAssertEqual(spans[0].to, 5.1, accuracy: 1e-9)
+        XCTAssertEqual(spans[1].from, 10, accuracy: 1e-9)
+        t.nudge(at: 4.5, dx: 0.1, dy: 0, reach: 2)
+        XCTAssertEqual(t.points[45].x, 0.58, accuracy: 1e-6)
+        XCTAssertEqual(t.points[45].sure, 1)
+        XCTAssertEqual(t.points[80].x, 0.52, accuracy: 1e-9)
+        let turned = t.turned(1).points[80]
+        XCTAssertEqual(turned.x, 0.75, accuracy: 1e-9)
+        XCTAssertEqual(turned.y, 0.52, accuracy: 1e-9)
+        XCTAssertEqual(turned.w, 0.2)
+        XCTAssertEqual(t.turned(4), t)
+        XCTAssertEqual(t.mirrored.mirrored.points[3].x, t.points[3].x, accuracy: 1e-9)
+        XCTAssertEqual(VideoTrack(points: []).unsureSpans(from: 1, to: 2).count, 1)
+    }
+
+    func testCoversAreCheckedOnTheTimeline() {
+        var p = project([4, 4])
+        let points = (0...40).map { VideoTrackPoint(t: Double($0) / 10, x: 0.5, y: 0.5, w: 0.1, h: 0.1, sure: (10...20).contains($0) ? 0.1 : 1) }
+        p.clips[1].covers = [VideoCover(kind: .blur, track: VideoTrack(points: points))]
+        p.clips[1].speed = 2
+        let d = p.coverDoubts
+        XCTAssertEqual(d.count, 1)
+        XCTAssertEqual(d[0].start, 4 + 0.45, accuracy: 1e-9)
+        XCTAssertEqual(d[0].end, 4 + 1.05, accuracy: 1e-9)
+        p.clips[1].hidden = true
+        XCTAssertTrue(p.coverDoubts.isEmpty)
+    }
+
+    func testAShakyShotIsSteadied() {
+        // The camera drifts right while shaking 1 % up and down every few frames.
+        let n = 120
+        var shifts: [(dx: Double, dy: Double)] = []
+        var last = 0.0
+        for i in 0..<n {
+            let y = 0.01 * sin(Double(i) * 1.3)
+            shifts.append((0.002, y - last))
+            last = y
+        }
+        let s = VideoStabiliser(times: (0..<n).map { Double($0) / 30 }, shifts: shifts)
+        for i in 30..<90 {
+            let y = 0.01 * sin(Double(i) * 1.3)
+            XCTAssertEqual(s.y[i], y, accuracy: 0.0025)
+            XCTAssertEqual(s.x[i], 0, accuracy: 0.001)
+        }
+        XCTAssertLessThanOrEqual(s.x.map(abs).max() ?? 1, VideoStabiliser.margin + 1e-9)
+        XCTAssertEqual(s.shift(at: 1.01).y, s.y[30])
+        // The estimate finds a known shift.
+        let w = 96, h = 64
+        func picture(_ ox: Int, _ oy: Int) -> [UInt8] {
+            var p = [UInt8](repeating: 0, count: w * h)
+            for y in 0..<h {
+                for x in 0..<w {
+                    // Smooth hills of random heights: nothing in it repeats.
+                    let a = Double(x - ox + 40) / 6, b = Double(y - oy + 40) / 6
+                    let i = Int(a), j = Int(b), u = a - Double(i), v = b - Double(j)
+                    func hill(_ i: Int, _ j: Int) -> Double { Double((i &* 73_856_093 ^ j &* 19_349_663) & 0xff) }
+                    let top = hill(i, j) * (1 - u) + hill(i + 1, j) * u, low = hill(i, j + 1) * (1 - u) + hill(i + 1, j + 1) * u
+                    p[y * w + x] = UInt8(top * (1 - v) + low * v)
+                }
+            }
+            return p
+        }
+        let e = VideoStabiliser.estimateShift(picture(0, 0), picture(5, -3), w, h)
+        XCTAssertEqual(e.dx, 5, accuracy: 0.3)
+        XCTAssertEqual(e.dy, -3, accuracy: 0.3)
+        let flat = [UInt8](repeating: 90, count: w * h)
+        XCTAssertEqual(VideoStabiliser.estimateShift(flat, flat, w, h).dx, 0)
+    }
+
+    // MARK: Destinations
+
+    func testDestinationsPickSizesAndSayWhatIsWrong() throws {
+        func place(_ id: String) throws -> VideoDestination { try XCTUnwrap(VideoDestination.all.first { $0.id == id }) }
+        XCTAssertEqual(Set(VideoDestination.all.map(\.id)).count, VideoDestination.all.count)
+        for d in VideoDestination.all { XCTAssertTrue(d.accepts(width: d.bestWidth, height: d.bestHeight), d.id) }
+        let youTube = try place("youtube"), patreon = try place("patreon"), reels = try place("reels"), shorts = try place("shorts")
+        XCTAssertEqual(youTube.bitrate(width: 1920, height: 1080, fps: 30), 8, accuracy: 1e-9)
+        XCTAssertEqual(youTube.bitrate(width: 1920, height: 1080, fps: 59.94), 12, accuracy: 1e-9)
+        XCTAssertEqual(youTube.bitrate(width: 3840, height: 2160, fps: 25), 45, accuracy: 1e-6)
+        XCTAssertEqual(patreon.size(3840, 2160).width, 1920)
+        XCTAssertEqual(patreon.size(3840, 2160).height, 1080)
+        XCTAssertEqual(reels.size(720, 1280).width, 720)
+        XCTAssertLessThan(patreon.bitrate(width: 1920, height: 1080, fps: 60) * 1000 + patreon.audioKbps, 8000)
+        var p = project([100, 100])
+        XCTAssertEqual(shorts.problems(p).count, 2)
+        p.width = 1080
+        p.height = 1920
+        p.rangeOut = 60
+        XCTAssertTrue(shorts.problems(p).isEmpty)
+        XCTAssertEqual(youTube.problems(p).count, 1)
+        XCTAssertEqual(reels.fileName("Осінь 1/2"), "Осінь 1-2 - Reels.mp4")
+    }
+
+    func testChaptersFollowYouTubesRules() {
+        let range = (start: 5.0, end: 125.0)
+        let m = [VideoMarker(time: 5, name: "Intro"), VideoMarker(time: 40, name: "Light"), VideoMarker(time: 60), VideoMarker(time: 95.5, name: "Print")]
+        XCTAssertEqual(VideoExtras.chapters(m, range: range).text, "0:00 Intro\n0:35 Light\n1:30 Print")
+        XCTAssertNil(VideoExtras.chapters(Array(m.prefix(2)), range: range).text)
+        XCTAssertEqual(VideoExtras.chapters(Array(m.dropFirst()), range: range).text, "0:00 Start\n0:35 Light\n1:30 Print")
+        XCTAssertNotNil(VideoExtras.chapters(m + [VideoMarker(time: 100, name: "x")], range: range).problem)
+        XCTAssertNotNil(VideoExtras.chapters([1, 2], range: range).problem)
+    }
+
+    // MARK: Words
+
+    private func words(_ text: String, from: Double, each: Double = 0.4) -> [VideoWord] {
+        text.split(separator: " ").enumerated().map { VideoWord(from: from + Double($0.offset) * each, to: from + Double($0.offset + 1) * each, text: String($0.element)) }
+    }
+
+    func testCaptionsFollowTheCutAndBreakWell() {
+        var p = project([10, 10])
+        p.transcripts["/clips/c0.mov"] = VideoTranscript(language: "en", words: words("One two three four. Five six seven eight.", from: 2) + words("After a pause.", from: 8))
+        p.trimStart(0, to: 1)
+        let c = VideoCaptions.of(p)
+        XCTAssertEqual(c.map(\.text).joined(separator: " ").replacingOccurrences(of: "\n", with: " "),
+                       "One two three four. Five six seven eight. After a pause.")
+        XCTAssertEqual(c.last?.text, "After a pause.")
+        XCTAssertEqual(c[0].from, 1, accuracy: 1e-9)
+        for (a, b) in zip(c, c.dropFirst()) { XCTAssertLessThanOrEqual(a.to, b.from + 1e-9) }
+        XCTAssertEqual(c[0].word(at: 1.5), 1)
+        // The words of a stretch cut out are gone; those kept move with the clip.
+        p.trimEnd(0, to: 5)
+        p.move(0, to: 1)
+        let d = VideoCaptions.of(p)
+        XCTAssertFalse(d.contains { $0.text.contains("pause") })
+        XCTAssertEqual(d[0].from, 11, accuracy: 1e-9)
+        p.clips[1].volume = 0
+        XCTAssertTrue(VideoCaptions.of(p).isEmpty)
+    }
+
+    func testCaptionLinesAreEven() {
+        XCTAssertEqual(VideoCaptions.wrap(["short"], to: 20), [1])
+        XCTAssertEqual(VideoCaptions.wrap(["one", "two", "three", "four", "five", "six"], to: 16), [3, 3])
+        XCTAssertEqual(VideoCaptions.wrap(["a", "verylongwordindeed"], to: 10), [1, 1])
+    }
+
+    func testSubtitleFiles() {
+        var p = project([10])
+        p.transcripts["/clips/c0.mov"] = VideoTranscript(language: "uk", words: words("Добрий день & привіт", from: 1))
+        let c = VideoCaptions.of(p)
+        XCTAssertEqual(VideoCaptions.file(c, vtt: false), "1\n00:00:01,000 --> 00:00:02,850\nДобрий день & привіт\n\n")
+        XCTAssertEqual(VideoCaptions.file(c, vtt: true, range: (0.5, 9)), "WEBVTT\n\n00:00:00.500 --> 00:00:02.350\nДобрий день &amp; привіт\n\n")
+        XCTAssertEqual(VideoCaptions.stamp(3725.0426, vtt: true), "01:02:05.043")
+    }
+
+    func testCorrectingWordsKeepsTheirTimes() {
+        var t = VideoTranscript(language: "en", words: words("the raw boy app", from: 0, each: 1))
+        t.correct(from: 0, to: 4, text: "The Raw Boy app.")
+        XCTAssertEqual(t.words.map(\.text), ["The", "Raw", "Boy", "app."])
+        XCTAssertEqual(t.words[2].from, 2)
+        t.correct(from: 0, to: 4, text: "The RawBoy app.")
+        XCTAssertEqual(t.words.count, 3)
+        XCTAssertEqual(t.words[0].from, 0)
+        XCTAssertEqual(t.words[2].to, 4, accuracy: 1e-9)
+        t.correct(from: 0, to: 4, text: "")
+        XCTAssertTrue(t.words.isEmpty)
+    }
+
+    func testMusicDucksOnlyWhereSomeoneSpeaks() {
+        var p = project([10, 5])
+        XCTAssertEqual(p.talking.count, 1)
+        p.speech = ["/clips/c0.mov": [[1, 2], [2.5, 3], [7, 8]], "/clips/c1.mov": []]
+        XCTAssertEqual(p.talking.map(\.0), [1, 7])
+        XCTAssertEqual(p.talking.map(\.1), [3, 8])
+        p.clips[0].speed = 2
+        XCTAssertEqual(p.talking[0].0, 0.5)
+        let spans = VideoProject.speechSpans([(0, 0.9), (0.5, 0.8), (1, 0.1), (3, 0.9), (5, 0.9), (5.5, 0.9)], window: 0.5)
+        XCTAssertEqual(spans, [[0, 1], [5, 6]])
+    }
+
+    // MARK: Sound
+
+    private func tone(_ hz: Double, _ db: Double, seconds: Double) -> [Float] {
+        let a = pow(10, db / 20)
+        return (0..<Int(48_000 * seconds)).flatMap { i -> [Float] in
+            let v = Float(a * sin(2 * .pi * hz * Double(i) / 48_000))
+            return [v, v]
+        }
+    }
+
+    func testLoudnessAsTheStandardMeasuresIt() throws {
+        // EBU Tech 3341, case 1: a stereo 1 kHz sine at -23 dBFS is -23 LUFS; case 3: quiet ends don't count.
+        var m = VideoLoudness()
+        m.add(tone(1000, -23, seconds: 5))
+        XCTAssertEqual(try XCTUnwrap(m.integrated), -23, accuracy: 0.1)
+        XCTAssertEqual(m.gain, Float(pow(10, 9.0 / 20)), accuracy: 0.05)
+        var g = VideoLoudness()
+        g.add(tone(1000, -36, seconds: 3))
+        g.add(tone(1000, -23, seconds: 10))
+        g.add(tone(1000, -36, seconds: 3))
+        XCTAssertEqual(try XCTUnwrap(g.integrated), -23, accuracy: 0.15)
+        var silent = VideoLoudness()
+        silent.add([Float](repeating: 0, count: 96_000))
+        XCTAssertNil(silent.integrated)
+        XCTAssertEqual(silent.gain, 1)
+    }
+
+    func testTheLimiterHoldsPeaksAndLeavesTheRest() {
+        let quiet = tone(440, -20, seconds: 0.5)
+        var x = quiet + tone(440, 0, seconds: 0.2) + tone(440, -20, seconds: 1)
+        let given = x
+        var limiter = VideoLimiter(gain: 2)
+        limiter.process(&x)
+        let out = Array(x.dropFirst(limiter.delay * 2)) + limiter.flush()
+        XCTAssertEqual(out.count, given.count)
+        let ceiling = Float(pow(10, VideoLoudness.ceiling / 20))
+        XCTAssertLessThanOrEqual(out.map(abs).max() ?? 1, ceiling + 1e-6)
+        // Before the loud part it is only louder, sample for sample.
+        for i in stride(from: 0, to: 40_000, by: 997) { XCTAssertEqual(out[i], given[i] * 2, accuracy: 1e-5) }
+        // Its level is back within a second.
+        let tail = out.suffix(4000).map(abs).max() ?? 0
+        XCTAssertEqual(tail, 0.2, accuracy: 0.003)
+    }
+
+    // MARK: Colour
+
+    func testMakersLogCurves() {
+        // Middle grey where the makers' documents put it: 10-bit codes 420, 470 (45.9 %), 400 (39.1 %) and 372.
+        XCTAssertEqual(VideoLogCurve.encode(0.18, .sLog3Cine) * 1023, 420, accuracy: 0.5)
+        XCTAssertEqual(VideoLogCurve.encode(0.18, .fLog) * 1023, 470, accuracy: 1)
+        XCTAssertEqual(VideoLogCurve.encode(0.18, .fLog2) * 1023, 400, accuracy: 1)
+        XCTAssertEqual(VideoLogCurve.encode(0.18, .nLog) * 1023, 372, accuracy: 1)
+        XCTAssertEqual(VideoLogCurve.encode(0, .sLog3) * 1023, 95, accuracy: 0.01)
+        for f in VideoSourceFormat.allCases {
+            for x in [0.0, 0.0005, 0.005, 0.02, 0.18, 0.32, 0.9, 3] where f.shaderInput > 0 || x <= 1 {
+                XCTAssertEqual(VideoLogCurve.decode(VideoLogCurve.encode(x, f), f), x, accuracy: max(2e-4, x * 1e-3), "\(f) \(x)")
+            }
+            // White stays white in every gamut.
+            for row in VideoLogCurve.toRec2020(f) { XCTAssertEqual(row.reduce(0, +), 1, accuracy: 1e-9) }
+        }
+        XCTAssertEqual(VideoLogCurve.toRec2020(.rec709)[0][0], 0.6274, accuracy: 0.0002)
+        XCTAssertEqual(VideoSourceFormat.guess(fileName: "C0012_SLog3.MP4", transfer: nil), .sLog3Cine)
+        XCTAssertEqual(VideoSourceFormat.guess(fileName: "DSCF1.MOV", transfer: "ITU_R_709_2"), .rec709)
+    }
+
+    func testMatchingAClipToAnother() throws {
+        let look = (0..<400).map { i in SIMD3<Float>(0.2, 0.18, 0.16) * Float(0.5 + Double(i % 20) / 20) }
+        let warmer = look.map { SIMD3($0.x * 1.32, $0.y, $0.z / 1.32) * 0.5 }
+        let a = try XCTUnwrap(VideoColourStats(linear: warmer)), b = try XCTUnwrap(VideoColourStats(linear: look))
+        let m = a.matching(b)
+        XCTAssertEqual(m.ev, 1, accuracy: 0.02)
+        XCTAssertEqual(m.temperature, -0.8, accuracy: 0.02)
+        XCTAssertEqual(m.tint, 0, accuracy: 0.02)
+        XCTAssertNil(VideoColourStats(linear: [SIMD3(0, 0, 0)]))
+    }
+}

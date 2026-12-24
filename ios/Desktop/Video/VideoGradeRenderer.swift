@@ -12,6 +12,11 @@ struct ResolvedVideoGrade: Equatable, Sendable {
     var contrast: Float = 1
     var strength: Float = 1
     var grain: Float = 0
+    var temperature: Float = 0
+    var tint: Float = 0
+    var saturation: Float = 1
+    var shadows: Float = 0
+    var highlights: Float = 0
     /** A look's LUT id (mode 1). */
     var lookId: String?
     /** A film stock id (mode 2). */
@@ -24,10 +29,23 @@ struct ResolvedVideoGrade: Equatable, Sendable {
         contrast = Float(g.contrast)
         strength = Float(g.strength)
         grain = Float(g.grain)
+        temperature = Float(g.temperature)
+        tint = Float(g.tint)
+        saturation = Float(g.saturation)
+        shadows = Float(g.shadows)
+        highlights = Float(g.highlights)
         if g.kind == .look { lookId = g.choice }
         if g.kind == .film { filmId = g.choice }
         // A look or stock with nothing picked shows the source as it is.
         if (g.kind == .look && lookId == nil) || (g.kind == .film && filmId == nil) { mode = 0 }
+    }
+
+    /** The same clip before its grade: a flat one as a normal picture (the divider's left side). */
+    var ungraded: ResolvedVideoGrade {
+        var g = ResolvedVideoGrade(VideoGrade(), source: .rec709)
+        g.input = input
+        g.mode = input == 0 ? 0 : 3
+        return g
     }
 }
 
@@ -39,17 +57,46 @@ private struct VGUniforms {
     var mode: Int32, input: Int32, turns: Int32, flip: Int32
     var dMin: SIMD4<Float>
     var dMax: SIMD4<Float>
-    /** x: opacity (blended over what is drawn), y: gain (towards black), z: sideways shift in frame widths. */
+    /** x: opacity (blended over what is drawn), y: gain (towards black), z: towards white, w: a wipe's edge (> 1 = none). */
     var extra: SIMD4<Float>
+    /** Where the layer lies in the frame: x, y, w, h. */
+    var place: SIMD4<Float>
+    /** x: temperature, y: tint, z: saturation, w: shadows. */
+    var tone: SIMD4<Float>
+    /** x: highlights, y: a light's progress 0..1, z: its seed, w: the frame's width / height. */
+    var more: SIMD4<Float>
+    /** x: what is drawn ([VideoLayerDraw.Kind]), y: covers, z: 1 = the blurred copy, w: bit 0 dither, bit 1 clipping marks. */
+    var kind: SIMD4<Int32>
+    /** Camera primaries to BT.2020, columns. */
+    var gamut0: SIMD4<Float>, gamut1: SIMD4<Float>, gamut2: SIMD4<Float>
+    /** Covers: centre and radii in the displayed picture; then kind, blur level, seed. */
+    var boxes: (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>)
+    var looks: (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>)
 }
 
-/** Where one layer of an output frame comes from: a decoded video frame, or a photo's texture. */
+/** Where one layer of an output frame comes from. */
 enum VideoLayerSource {
+    /** A decoded video frame. */
     case frame(CVPixelBuffer)
     case photo(MTLTexture)
+    /** A title or caption: drawn as it is, premultiplied. */
+    case picture(MTLTexture)
+    case colour(SIMD3<Float>)
+    /** A light, [progress] 0..1 through its time. */
+    case light(VideoLightKind, progress: Float, seed: Int)
 }
 
-/** One layer of an output frame: its picture, grade, turn, mirror and framing, how opaque and how dark, and a shift. */
+/** A cover at one moment: its centre and radii in fractions of the displayed picture. */
+struct VideoCoverDraw: Equatable {
+    var kind: VideoCoverKind
+    var x: Float
+    var y: Float
+    var rx: Float
+    var ry: Float
+    var seed: Int
+}
+
+/** One layer of an output frame: its picture, grade, turn, mirror and framing, how opaque and how dark, and its place. */
 struct VideoLayerDraw {
     var source: VideoLayerSource
     var grade: ResolvedVideoGrade
@@ -58,14 +105,41 @@ struct VideoLayerDraw {
     var rect: SIMD4<Float>
     var opacity: Float = 1
     var gain: Float = 1
-    /** Sideways shift in frame widths (a push transition). */
-    var offsetX: Float = 0
+    /** Towards white, 0..1 (a dip to white). */
+    var white: Float = 0
+    /** x, y, w, h in fractions of the frame. */
+    var place = SIMD4<Float>(0, 0, 1, 1)
+    /** A wipe shows the layer left of this (fraction of the frame); above 1 = all of it. */
+    var wipe: Float = 2
+    var screen = false
+    /** Draws the picture's blurred copy (behind one that doesn't fill the frame). */
+    var blurred = false
+    var covers: [VideoCoverDraw] = []
+
+    init(source: VideoLayerSource, grade: ResolvedVideoGrade = ResolvedVideoGrade(VideoGrade(), source: .rec709), turns: Int = 0,
+         flip: Bool = false, rect: SIMD4<Float> = SIMD4(0, 0, 1, 1)) {
+        self.source = source
+        self.grade = grade
+        self.turns = turns
+        self.flip = flip
+        self.rect = rect
+    }
+}
+
+/** What only the preview shows. */
+struct VideoPreviewAids: Equatable, Sendable {
+    /** Left of this (fraction of the frame) the clips are ungraded; 0 = off. */
+    var divider: Double = 0
+    /** Marks burnt-out and blocked-up parts. */
+    var clipping = false
 }
 
 /**
  * Grades video frames on the GPU: the web Video page's grade (`web/src/video/render.ts`, FRAG: Rec.709 / Apple Log /
  * HLG in, exposure, contrast, a look LUT or a film stock's film + print LUTs, strength, grain) ported to Metal, plus the
- * clip's turn (the track's preferred transform) and its reframing. Keep the maths in step with `render.ts`.
+ * clip's turn (the track's preferred transform) and its reframing. Keep the maths in step with `render.ts`: with the
+ * Mac's own controls (white balance, saturation, shadows, highlights, the makers' logs, covers, titles, lights) untouched
+ * it draws the same pixels.
  * Used by the playback / export compositor from AVFoundation's threads: encoding is serialised by a lock.
  */
 final class VideoGradeRenderer: @unchecked Sendable {
@@ -73,7 +147,13 @@ final class VideoGradeRenderer: @unchecked Sendable {
 
     private let device: MTLDevice
     private let queue: MTLCommandQueue
-    private let pipeline: MTLRenderPipelineState
+    /** By the target's format: 8 bits a channel for the player, half floats for 10-bit exports; normal and screen. */
+    private var pipelines: [MTLPixelFormat: (over: MTLRenderPipelineState, screen: MTLRenderPipelineState)] = [:]
+    private let smallPipeline: MTLRenderPipelineState
+    private let smallSampler: MTLSamplerState
+    /** Small copies are used within one frame; a few turn round. */
+    private var smalls: [MTLTexture] = []
+    private var nextSmall = 0
     private let photoLock = NSLock()
     private var photos: [String: MTLTexture] = [:]
     private var photoOrder: [String] = []
@@ -81,6 +161,7 @@ final class VideoGradeRenderer: @unchecked Sendable {
     private let lutSampler: MTLSamplerState
     private var cache: CVMetalTextureCache?
     private let empty3D: MTLTexture
+    private let emptyPicture: MTLTexture
     private let lock = NSLock()
     private var luts: [String: MTLTexture] = [:]
     private var films: [String: (film: MTLTexture, print: MTLTexture, dMin: [Float], dMax: [Float])] = [:]
@@ -97,19 +178,27 @@ final class VideoGradeRenderer: @unchecked Sendable {
         self.device = device
         self.queue = queue
         let library = try device.makeLibrary(source: Self.source, options: nil)
-        let d = MTLRenderPipelineDescriptor()
-        d.vertexFunction = library.makeFunction(name: "vgVertex")
-        d.fragmentFunction = library.makeFunction(name: "vgFragment")
-        d.colorAttachments[0].pixelFormat = .bgra8Unorm
-        // Layers are drawn over each other with their opacity (crossfades), over black.
-        d.colorAttachments[0].isBlendingEnabled = true
-        d.colorAttachments[0].rgbBlendOperation = .add
-        d.colorAttachments[0].alphaBlendOperation = .add
-        d.colorAttachments[0].sourceRGBBlendFactor = .sourceAlpha
-        d.colorAttachments[0].destinationRGBBlendFactor = .oneMinusSourceAlpha
-        d.colorAttachments[0].sourceAlphaBlendFactor = .one
-        d.colorAttachments[0].destinationAlphaBlendFactor = .oneMinusSourceAlpha
-        pipeline = try device.makeRenderPipelineState(descriptor: d)
+        func pipeline(_ fragment: String, _ format: MTLPixelFormat, blend: Bool, screen: Bool = false) throws -> MTLRenderPipelineState {
+            let d = MTLRenderPipelineDescriptor()
+            d.vertexFunction = library.makeFunction(name: "vgVertex")
+            d.fragmentFunction = library.makeFunction(name: fragment)
+            let c = d.colorAttachments[0]!
+            c.pixelFormat = format
+            // Layers are drawn over each other with their opacity (crossfades), over black; lights are added by Screen,
+            // whose fragments come already multiplied by their opacity.
+            c.isBlendingEnabled = blend
+            c.rgbBlendOperation = .add
+            c.alphaBlendOperation = .add
+            c.sourceRGBBlendFactor = screen ? .one : .sourceAlpha
+            c.destinationRGBBlendFactor = screen ? .oneMinusSourceColor : .oneMinusSourceAlpha
+            c.sourceAlphaBlendFactor = screen ? .zero : .one
+            c.destinationAlphaBlendFactor = screen ? .one : .oneMinusSourceAlpha
+            return try device.makeRenderPipelineState(descriptor: d)
+        }
+        for format in [MTLPixelFormat.bgra8Unorm, .rgba16Float] {
+            pipelines[format] = (try pipeline("vgFragment", format, blend: true), try pipeline("vgFragment", format, blend: true, screen: true))
+        }
+        smallPipeline = try pipeline("vgSmall", .rgba16Float, blend: false)
         let s = MTLSamplerDescriptor()
         s.minFilter = .linear
         s.magFilter = .linear
@@ -119,6 +208,9 @@ final class VideoGradeRenderer: @unchecked Sendable {
         guard let sampler = device.makeSamplerState(descriptor: s), let lutSampler = device.makeSamplerState(descriptor: s) else {
             throw Failure(message: "No Metal sampler")
         }
+        s.mipFilter = .nearest
+        guard let smallSampler = device.makeSamplerState(descriptor: s) else { throw Failure(message: "No Metal sampler") }
+        self.smallSampler = smallSampler
         self.sampler = sampler
         self.lutSampler = lutSampler
         CVMetalTextureCacheCreate(nil, nil, device, nil, &cache)
@@ -126,6 +218,12 @@ final class VideoGradeRenderer: @unchecked Sendable {
                                                                                      0, 0, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1]))
         else { throw Failure(message: "No 3D texture") }
         empty3D = e
+        let p = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: 1, height: 1, mipmapped: false)
+        p.usage = .shaderRead
+        p.storageMode = .shared
+        guard let blank = device.makeTexture(descriptor: p) else { throw Failure(message: "No texture") }
+        blank.replace(region: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0, withBytes: [UInt8](repeating: 0, count: 4), bytesPerRow: 4)
+        emptyPicture = blank
     }
 
     /** Loads the LUTs [grade] needs now, so the first frame that uses them doesn't wait (call off the main thread). */
@@ -137,22 +235,11 @@ final class VideoGradeRenderer: @unchecked Sendable {
     }
 
     /**
-     * Draws [source] (a frame as decoded: 64RGBAHalf or 32BGRA) graded into [destination] (32BGRA, the output frame):
-     * [turns] clockwise quarter turns make the frame upright, [rect] (x, y, w, h in upright fractions) is the part that
-     * fills the output, [frame] seeds the grain. Calls [done] once the GPU has finished (nil error = drawn).
+     * Draws [layers] in order over black into [destination] (32BGRA, or 64RGBAHalf for more than 8 bits): each graded,
+     * turned, mirrored, framed, faded by its opacity over what is under it and darkened by its gain. [frame] seeds the
+     * grain. Calls [done] once the GPU has finished (nil error = drawn).
      */
-    func render(source: CVPixelBuffer, into destination: CVPixelBuffer, grade: ResolvedVideoGrade, turns: Int,
-                rect: SIMD4<Float>, frame: Int, done: @escaping @Sendable (Error?) -> Void) {
-        render(layers: [VideoLayerDraw(source: .frame(source), grade: grade, turns: turns, flip: false, rect: rect)],
-               into: destination, frame: frame, done: done)
-    }
-
-    /**
-     * Draws [layers] in order over black into [destination] (32BGRA): each graded, turned, mirrored, framed, faded by its
-     * opacity over what is under it, darkened by its gain and shifted by its offset. Calls [done] once the GPU has
-     * finished (nil error = drawn).
-     */
-    func render(layers: [VideoLayerDraw], into destination: CVPixelBuffer, frame: Int,
+    func render(layers: [VideoLayerDraw], into destination: CVPixelBuffer, frame: Int, aids: VideoPreviewAids = VideoPreviewAids(),
                 done: @escaping @Sendable (Error?) -> Void) {
         lock.lock()
         defer { lock.unlock() }
@@ -160,28 +247,22 @@ final class VideoGradeRenderer: @unchecked Sendable {
         CVMetalTextureCacheFlush(cache, 0)
         var cvDst: CVMetalTexture?
         let outW = CVPixelBufferGetWidth(destination), outH = CVPixelBufferGetHeight(destination)
-        CVMetalTextureCacheCreateTextureFromImage(nil, cache, destination, nil, .bgra8Unorm, outW, outH, 0, &cvDst)
-        guard let cvDst, let dst = CVMetalTextureGetTexture(cvDst), let commands = queue.makeCommandBuffer() else {
+        let deep = CVPixelBufferGetPixelFormatType(destination) == kCVPixelFormatType_64RGBAHalf
+        let format = deep ? MTLPixelFormat.rgba16Float : .bgra8Unorm
+        CVMetalTextureCacheCreateTextureFromImage(nil, cache, destination, nil, format, outW, outH, 0, &cvDst)
+        guard let cvDst, let dst = CVMetalTextureGetTexture(cvDst), let commands = queue.makeCommandBuffer(), let pipe = pipelines[format] else {
             return done(Failure(message: "Cannot map the frame for Metal"))
         }
-        let pass = MTLRenderPassDescriptor()
-        pass.colorAttachments[0].texture = dst
-        pass.colorAttachments[0].loadAction = .clear
-        pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
-        pass.colorAttachments[0].storeAction = .store
-        guard let encoder = commands.makeRenderCommandEncoder(descriptor: pass) else {
-            return done(Failure(message: "Cannot encode the grade"))
-        }
-        encoder.setRenderPipelineState(pipeline)
-        encoder.setFragmentSamplerState(sampler, index: 0)
-        encoder.setFragmentSamplerState(lutSampler, index: 1)
         // The CoreVideo textures must live until the GPU is done with them.
         var keep: [CVMetalTexture] = [cvDst]
-        for layer in layers where layer.opacity > 0 && layer.gain > 0 && abs(layer.offsetX) < 1 {
-            let src: MTLTexture
+        // The pictures first, and the small copies that blurs are made from (each a pass of its own).
+        var ready: [(layer: VideoLayerDraw, picture: MTLTexture?, small: MTLTexture?)] = []
+        var smallOf: [ObjectIdentifier: MTLTexture] = [:]
+        for layer in layers where layer.opacity > 0 && layer.place.x < 1 && layer.place.x + layer.place.z > 0 {
+            var picture: MTLTexture?
             switch layer.source {
-            case .photo(let texture):
-                src = texture
+            case .photo(let t), .picture(let t): picture = t
+            case .colour, .light: break
             case .frame(let buffer):
                 let format: MTLPixelFormat
                 switch CVPixelBufferGetPixelFormatType(buffer) {
@@ -194,37 +275,41 @@ final class VideoGradeRenderer: @unchecked Sendable {
                                                           CVPixelBufferGetHeight(buffer), 0, &cvSrc)
                 guard let cvSrc, let t = CVMetalTextureGetTexture(cvSrc) else { continue }
                 keep.append(cvSrc)
-                src = t
+                picture = t
             }
-            let grade = layer.grade
-            var lookTex = empty3D, filmTex = empty3D, printTex = empty3D
-            var dMin: [Float] = [0, 0, 0], dMax: [Float] = [1, 1, 1]
-            var mode = grade.mode
-            if mode == 1 {
-                if let id = grade.lookId, let t = look(id) { lookTex = t } else { mode = 0 }
-            } else if mode == 2 {
-                if let id = grade.filmId, let f = film(id) {
-                    filmTex = f.film
-                    printTex = f.print
-                    dMin = f.dMin
-                    dMax = f.dMax
-                } else {
-                    mode = 0
-                }
+            var small: MTLTexture?
+            if let picture, layer.blurred || !layer.covers.isEmpty {
+                small = smallOf[ObjectIdentifier(picture)] ?? makeSmall(picture, commands, index: smallOf.count)
+                // Without the copy a cover couldn't hide anything: rather no picture.
+                guard small != nil else { continue }
+                smallOf[ObjectIdentifier(picture)] = small
             }
-            var u = VGUniforms(
-                rect: layer.rect, ev: grade.exposureEv, contrast: grade.contrast, strength: grade.strength, grain: grade.grain,
-                frame: Float(frame % 100_000), lookSize: Float(lookTex.width), filmSize: Float(filmTex.width),
-                printSize: Float(printTex.width), mode: mode, input: grade.input,
-                turns: Int32(((layer.turns % 4) + 4) % 4), flip: layer.flip ? 1 : 0,
-                dMin: SIMD4(dMin[0], dMin[1], dMin[2], 0), dMax: SIMD4(dMax[0], dMax[1], dMax[2], 1),
-                extra: SIMD4(min(max(layer.opacity, 0), 1), min(max(layer.gain, 0), 1), layer.offsetX, 0))
-            encoder.setFragmentBytes(&u, length: MemoryLayout<VGUniforms>.stride, index: 0)
-            encoder.setFragmentTexture(src, index: 0)
-            encoder.setFragmentTexture(lookTex, index: 1)
-            encoder.setFragmentTexture(filmTex, index: 2)
-            encoder.setFragmentTexture(printTex, index: 3)
-            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            ready.append((layer, picture, small))
+        }
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = dst
+        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
+        pass.colorAttachments[0].storeAction = .store
+        guard let encoder = commands.makeRenderCommandEncoder(descriptor: pass) else {
+            return done(Failure(message: "Cannot encode the grade"))
+        }
+        encoder.setFragmentSamplerState(sampler, index: 0)
+        encoder.setFragmentSamplerState(lutSampler, index: 1)
+        encoder.setFragmentSamplerState(smallSampler, index: 2)
+        for (layer, picture, small) in ready {
+            encoder.setRenderPipelineState(layer.screen ? pipe.screen : pipe.over)
+            let split = Float(aids.divider)
+            var parts: [(grade: ResolvedVideoGrade, x: Int, width: Int)] = [(layer.grade, 0, outW)]
+            if split > 0, case .picture = layer.source {} else if split > 0 {
+                let x = min(outW, max(0, Int((split * Float(outW)).rounded())))
+                parts = [(layer.grade.ungraded, 0, x), (layer.grade, x, outW - x)]
+            }
+            for part in parts where part.width > 0 {
+                encoder.setScissorRect(MTLScissorRect(x: part.x, y: 0, width: part.width, height: outH))
+                draw(layer, part.grade, picture: picture, small: small, encoder, frame: frame, aspect: Float(outW) / Float(max(1, outH)),
+                     flags: (deep ? 0 : 1) | (aids.clipping ? 2 : 0))
+            }
         }
         encoder.endEncoding()
         let held = keep
@@ -233,6 +318,149 @@ final class VideoGradeRenderer: @unchecked Sendable {
             done(buffer.error)
         }
         commands.commit()
+    }
+
+    /** One layer (called under the lock). */
+    private func draw(_ layer: VideoLayerDraw, _ grade: ResolvedVideoGrade, picture: MTLTexture?, small: MTLTexture?,
+                      _ encoder: MTLRenderCommandEncoder, frame: Int, aspect: Float, flags: Int32) {
+        var lookTex = empty3D, filmTex = empty3D, printTex = empty3D
+        var dMin: [Float] = [0, 0, 0], dMax: [Float] = [1, 1, 1]
+        var mode = grade.mode
+        if mode == 1 {
+            if let id = grade.lookId, let t = look(id) { lookTex = t } else { mode = 0 }
+        } else if mode == 2 {
+            if let id = grade.filmId, let f = film(id) {
+                filmTex = f.film
+                printTex = f.print
+                dMin = f.dMin
+                dMax = f.dMax
+            } else {
+                mode = 0
+            }
+        }
+        var kind: Int32 = 0
+        var progress: Float = 0, seed = 0
+        var colour = SIMD3<Float>(0, 0, 0)
+        switch layer.source {
+        case .frame, .photo: break
+        case .picture: kind = 1
+        case .colour(let c):
+            kind = 2
+            colour = c
+        case .light(let light, let p, let s):
+            kind = light == .leak ? 3 : 4
+            progress = p
+            seed = s
+        }
+        let camera = grade.input == 3 ? VideoSourceFormat.sLog3Cine : grade.input == 4 ? .sLog3 : .appleLog
+        let g = Self.gamuts[camera] ?? [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
+        func column(_ k: Int) -> SIMD4<Float> { SIMD4(Float(g[0][k]), Float(g[1][k]), Float(g[2][k]), 0) }
+        var boxes = [SIMD4<Float>](repeating: .zero, count: 4), looks = boxes
+        let turned = ((layer.turns % 2) + 2) % 2 == 1
+        let long = Float(max(picture?.width ?? 1, picture?.height ?? 1))
+        let shownW = Float((turned ? picture?.height : picture?.width) ?? 1) / long
+        let shownH = Float((turned ? picture?.width : picture?.height) ?? 1) / long
+        for (k, c) in layer.covers.prefix(4).enumerated() {
+            boxes[k] = SIMD4(c.x, c.y, max(1e-3, c.rx), max(1e-3, c.ry))
+            // The blur's pixels are a good part of the cover's own radius.
+            let radius = min(c.rx * shownW, c.ry * shownH)
+            let level = max(0, log2(max(1, 0.6 * radius * Float(Self.smallSide)))).rounded(.up)
+            looks[k] = SIMD4(Float(c.kind.number), min(level, Float((small?.mipmapLevelCount ?? 1) - 1)), Float(abs(c.seed) % 1000), 0)
+        }
+        var u = VGUniforms(
+            rect: layer.rect, ev: grade.exposureEv, contrast: grade.contrast, strength: grade.strength, grain: grade.grain,
+            frame: Float(frame % 100_000), lookSize: Float(lookTex.width), filmSize: Float(filmTex.width),
+            printSize: Float(printTex.width), mode: mode, input: grade.input,
+            turns: Int32(((layer.turns % 4) + 4) % 4), flip: layer.flip ? 1 : 0,
+            dMin: SIMD4(dMin[0], dMin[1], dMin[2], 0), dMax: SIMD4(dMax[0], dMax[1], dMax[2], 1),
+            extra: SIMD4(min(max(layer.opacity, 0), 1), min(max(layer.gain, 0), 1), min(max(layer.white, 0), 1), layer.wipe),
+            place: layer.place, tone: SIMD4(grade.temperature, grade.tint, grade.saturation, grade.shadows),
+            more: SIMD4(grade.highlights, progress, layer.screen && kind == 0 ? -1 : Float(abs(seed) % 1000), aspect),
+            kind: SIMD4(kind, Int32(min(4, layer.covers.count)), layer.blurred ? 1 : 0, flags),
+            gamut0: column(0), gamut1: column(1), gamut2: column(2),
+            boxes: (boxes[0], boxes[1], boxes[2], boxes[3]), looks: (looks[0], looks[1], looks[2], looks[3]))
+        if kind == 2 { u.dMin = SIMD4(colour, 1) }
+        encoder.setFragmentBytes(&u, length: MemoryLayout<VGUniforms>.stride, index: 0)
+        encoder.setFragmentTexture(picture ?? emptyPicture, index: 0)
+        encoder.setFragmentTexture(lookTex, index: 1)
+        encoder.setFragmentTexture(filmTex, index: 2)
+        encoder.setFragmentTexture(printTex, index: 3)
+        encoder.setFragmentTexture(small ?? emptyPicture, index: 4)
+        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+    }
+
+    /** The camera primaries the shader needs a matrix for. */
+    private static let gamuts: [VideoSourceFormat: [[Double]]] = [
+        .sLog3Cine: VideoLogCurve.toRec2020(.sLog3Cine), .sLog3: VideoLogCurve.toRec2020(.sLog3),
+    ]
+
+    // MARK: Small copies
+
+    /** Pixels on a small copy's long side. */
+    private static let smallSide = 256
+
+    /** [picture] averaged down to [smallSide], with ever smaller ones under it (the blurs pick one by their size). */
+    private func makeSmall(_ picture: MTLTexture, _ commands: MTLCommandBuffer, index: Int) -> MTLTexture? {
+        let k = Double(Self.smallSide) / Double(max(picture.width, picture.height, 1))
+        let w = max(8, Int((Double(picture.width) * k).rounded())), h = max(8, Int((Double(picture.height) * k).rounded()))
+        // The GPU may still read the last frames' copies, so they take turns.
+        if smalls.count < 24 {
+            smalls.append(emptyPicture)
+            nextSmall = smalls.count - 1
+        } else {
+            nextSmall = (nextSmall + 1) % smalls.count
+        }
+        if smalls[nextSmall].width != w || smalls[nextSmall].height != h || smalls[nextSmall] === emptyPicture {
+            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: w, height: h, mipmapped: true)
+            d.usage = [.renderTarget, .shaderRead]
+            d.storageMode = .private
+            guard let t = device.makeTexture(descriptor: d) else { return nil }
+            smalls[nextSmall] = t
+        }
+        let target = smalls[nextSmall]
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = target
+        pass.colorAttachments[0].loadAction = .dontCare
+        pass.colorAttachments[0].storeAction = .store
+        guard let e = commands.makeRenderCommandEncoder(descriptor: pass) else { return nil }
+        e.setRenderPipelineState(smallPipeline)
+        e.setFragmentTexture(picture, index: 0)
+        e.setFragmentSamplerState(sampler, index: 0)
+        e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        e.endEncoding()
+        guard let blit = commands.makeBlitCommandEncoder() else { return nil }
+        blit.generateMipmaps(for: target)
+        blit.endEncoding()
+        return target
+    }
+
+    /** Draws and waits (stills: looks on the clip's own frame, tests). Off the main thread. */
+    func still(_ layers: [VideoLayerDraw], width: Int, height: Int, deep: Bool = false, aids: VideoPreviewAids = VideoPreviewAids()) -> CVPixelBuffer? {
+        var out: CVPixelBuffer?
+        CVPixelBufferCreate(nil, width, height, deep ? kCVPixelFormatType_64RGBAHalf : kCVPixelFormatType_32BGRA,
+                            [kCVPixelBufferMetalCompatibilityKey: true, kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary] as CFDictionary, &out)
+        guard let out else { return nil }
+        let wait = DispatchSemaphore(value: 0)
+        let failed = FailureBox()
+        render(layers: layers, into: out, frame: 0, aids: aids) { error in
+            failed.error = error
+            wait.signal()
+        }
+        wait.wait()
+        return failed.error == nil ? out : nil
+    }
+
+    private final class FailureBox: @unchecked Sendable { var error: Error? }
+
+    /** A picture drawn by Core Graphics (titles) as a texture. */
+    func texture(of context: CGContext) -> MTLTexture? {
+        guard let data = context.data else { return nil }
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: context.width, height: context.height, mipmapped: false)
+        d.usage = .shaderRead
+        d.storageMode = .shared
+        guard let t = device.makeTexture(descriptor: d) else { return nil }
+        t.replace(region: MTLRegionMake2D(0, 0, context.width, context.height), mipmapLevel: 0, withBytes: data, bytesPerRow: context.bytesPerRow)
+        return t
     }
 
     // MARK: Photos
@@ -341,6 +569,13 @@ final class VideoGradeRenderer: @unchecked Sendable {
         float4 dMin;
         float4 dMax;
         float4 extra;
+        float4 place;
+        float4 tone;
+        float4 more;
+        int4 kind;
+        float4 gamut0, gamut1, gamut2;
+        float4 boxes[4];
+        float4 looks[4];
     };
 
     constant float R0 = -0.05641088, RT = 0.01, LC = 47.28711236, LB = 0.00964052, LG = 0.08550479, BETA = 0.69336945;
@@ -369,6 +604,45 @@ final class VideoGradeRenderer: @unchecked Sendable {
         l = max(l, 0.0);
         return select(l * 12.92, 1.055 * pow(l, float3(1.0 / 2.4)) - 0.055, l >= 0.0031308);
     }
+    // The makers' logs (VideoLogCurve.swift has the sources and the tests).
+    float3 sLog3Decode(float3 y) {
+        float3 c = y * 1023.0;
+        return select((c - 95.0) * 0.01125 / (171.2102946929 - 95.0), pow(float3(10.0), (c - 420.0) / 261.5) * 0.19 - 0.01, c >= 171.2102946929);
+    }
+    float3 sLog3Encode(float3 x) {
+        float3 hi = 420.0 + log10(max((x + 0.01) / 0.19, 1e-6)) * 261.5;
+        return select(x * (171.2102946929 - 95.0) / 0.01125 + 95.0, hi, x >= 0.01125) / 1023.0;
+    }
+    float3 fLogDecode(float3 y, float a, float b, float c, float d, float e, float cut) {
+        return select((y - 0.092864) / e, (pow(float3(10.0), (y - d) / c) - b) / a, y >= cut);
+    }
+    float3 fLogEncode(float3 x, float a, float b, float c, float d, float e, float cut) {
+        return select(e * x + 0.092864, c * log10(max(a * x + b, 1e-6)) + d, x >= cut);
+    }
+    float3 nLogDecode(float3 y) {
+        float3 c = y * 1023.0;
+        float3 t = c / 650.0;
+        return select(exp((c - 619.0) / 150.0), t * t * t - 0.0075, c < 452.0);
+    }
+    float3 nLogEncode(float3 x) {
+        return select(150.0 * log(max(x, 1e-6)) + 619.0, 650.0 * pow(max(x + 0.0075, 0.0), float3(1.0 / 3.0)), x < 0.328) / 1023.0;
+    }
+    /** A log signal to the camera's own scene light. */
+    float3 logDecode(float3 y, int input) {
+        if (input == 1) return appleLogDecode(y);
+        if (input == 2) return hlgDecode(y);
+        if (input <= 4) return sLog3Decode(y);
+        if (input == 5) return fLogDecode(y, 0.555556, 0.009468, 0.344676, 0.790453, 8.735631, 0.100537775223865);
+        if (input == 6) return fLogDecode(y, 5.555556, 0.064829, 0.245281, 0.384316, 8.799461, 0.100686685370811);
+        return nLogDecode(y);
+    }
+    float3 logEncode(float3 x, int input) {
+        if (input == 1) return appleLogEncode(x);
+        if (input <= 4) return sLog3Encode(x);
+        if (input == 5) return fLogEncode(x, 0.555556, 0.009468, 0.344676, 0.790453, 8.735631, 0.00089);
+        if (input == 6) return fLogEncode(x, 5.555556, 0.064829, 0.245281, 0.384316, 8.799461, 0.000889);
+        return nLogEncode(x);
+    }
     constant float3x3 REC709_TO_2020 = float3x3(float3(0.6274, 0.0691, 0.0164), float3(0.3293, 0.9195, 0.0880),
                                                 float3(0.0433, 0.0114, 0.8956));
     constant float3x3 REC2020_TO_709 = float3x3(float3(1.6605, -0.1246, -0.0182), float3(-0.5876, 1.1329, -0.1006),
@@ -387,40 +661,120 @@ final class VideoGradeRenderer: @unchecked Sendable {
         return srgbEncode(l * 1.1 / (1.0 + 0.1 * l));
     }
 
+    /** White balance in stops per channel, shadows and highlights by the light's distance from grey, saturation. */
+    float3 vgTone(float3 lin, constant VGUniforms& u) {
+        float t = u.tone.x, n = u.tone.y;
+        lin *= exp2(float3(0.5 * t + 0.25 * n, -0.25 * n, -0.5 * t + 0.25 * n));
+        float y = max(dot(lin, float3(0.2627, 0.6780, 0.0593)), 1e-6);
+        float x = log2(y / 0.18);
+        float s = u.tone.w * 1.5 * (1.0 - smoothstep(-4.0, 0.0, x)) + u.more.x * 1.2 * smoothstep(0.0, 2.5, x);
+        lin *= exp2(s);
+        return max(mix(float3(y * exp2(s)), lin, u.tone.z), -0.05);
+    }
+    bool vgToned(constant VGUniforms& u) { return any(u.tone != float4(0.0, 0.0, 1.0, 0.0)) || u.more.x != 0.0; }
+
+    /** A cubic B-spline over the pixels of level [lod]: soft, without the squares a plain enlargement shows. */
+    float4 vgSoft(texture2d<float> t, sampler s, float2 uv, float lod) {
+        uint l = uint(lod);
+        float2 size = float2(t.get_width(l), t.get_height(l));
+        float2 p = uv * size - 0.5, f = fract(p), i = floor(p);
+        float2 f2 = f * f, f3 = f2 * f;
+        float2 w0 = (1.0 - 3.0 * f + 3.0 * f2 - f3) / 6.0, w1 = (4.0 - 6.0 * f2 + 3.0 * f3) / 6.0;
+        float2 w3 = f3 / 6.0, w2 = 1.0 - w0 - w1 - w3;
+        float2 g0 = w0 + w1, g1 = w2 + w3;
+        float2 a = (i - 0.5 + w1 / g0) / size, b = (i + 1.5 + w3 / g1) / size;
+        return (t.sample(s, float2(a.x, a.y), level(lod)) * g0.x + t.sample(s, float2(b.x, a.y), level(lod)) * g1.x) * g0.y
+             + (t.sample(s, float2(a.x, b.y), level(lod)) * g0.x + t.sample(s, float2(b.x, b.y), level(lod)) * g1.x) * g1.y;
+    }
+    float vgNoise(float2 p, float seed) {
+        float2 i = floor(p), f = fract(p);
+        f = f * f * (3.0 - 2.0 * f);
+        return mix(mix(vgHash(i, seed), vgHash(i + float2(1, 0), seed), f.x),
+                   mix(vgHash(i + float2(0, 1), seed), vgHash(i + float2(1, 1), seed), f.x), f.y);
+    }
+    /** Light burnt into film: red fills first, then green, blue last, so it goes red, orange, yellow, white. */
+    float3 vgBurn(float e) { return 1.0 - exp(-e * float3(3.0, 1.1, 0.3)); }
+    float3 vgLeak(float2 uv, float p, float seed, float aspect) {
+        // Two soft bands from one side, drifting across while they last.
+        float side = fract(seed * 0.618) < 0.5 ? uv.x : 1.0 - uv.x;
+        float drift = (p - 0.5) * 0.9;
+        float2 q = float2(uv.x * aspect, uv.y);
+        float n = vgNoise(q * 1.7 + float2(seed, p * 1.5), seed) * 0.7 + vgNoise(q * 4.1 + float2(p * 2.0, seed), seed + 3.0) * 0.3;
+        float a = side - 0.15 - drift - 0.35 * (n - 0.5), b = side - 0.75 - drift * 1.4 + 0.3 * (n - 0.5);
+        float e = 2.6 * exp(-a * a * 9.0) + 1.1 * exp(-b * b * 22.0);
+        return vgBurn(e * (0.6 + 0.8 * n));
+    }
+    float3 vgFlare(float2 uv, float p, float seed, float aspect) {
+        // A light crossing the top of the frame; its reflections lie on the line through the middle.
+        float2 light = float2(mix(-0.1, 1.1, fract(seed * 0.618) < 0.5 ? p : 1.0 - p), 0.22 + 0.16 * fract(seed * 0.377));
+        float2 k = float2(aspect, 1.0);
+        float2 d = (uv - light) * k;
+        float r = length(d);
+        float3 c = float3(1.0, 0.94, 0.85) * (1.6 * exp(-r * r * 90.0) + 0.35 * exp(-r * 5.0));
+        c += float3(0.55, 0.7, 1.0) * 0.8 * exp(-abs(d.y) * 60.0) * exp(-abs(d.x) * 1.6);
+        c += float3(1.0, 0.6, 0.35) * 0.18 * exp(-pow((r - 0.42) * 14.0, 2.0));
+        float2 axis = float2(0.5) - light;
+        for (int i = 0; i < 4; i++) {
+            float t = 0.6 + 0.45 * float(i) + 0.2 * fract(seed * 0.23 + float(i) * 0.37);
+            float size = 0.03 + 0.05 * fract(seed * 0.71 + float(i) * 0.53);
+            float g = length((uv - light - axis * t * 1.6) * k);
+            float3 tint = i % 2 == 0 ? float3(0.35, 0.75, 0.6) : float3(0.85, 0.5, 0.75);
+            c += tint * 0.12 * (1.0 - smoothstep(size * 0.8, size, g));
+        }
+        return 1.0 - exp(-c);
+    }
+
     float3 vgGrade(VOut in, constant VGUniforms& u, texture2d<float> video, texture3d<float> look, texture3d<float> film,
-                   texture3d<float> print, sampler s, sampler s3) {
+                   texture3d<float> print, texture2d<float> small, sampler s, sampler s3, sampler sm, thread float& alpha,
+                   thread float2& shown) {
         // Output pixel -> upright source (the reframing; mirrored when flipped) -> the stored frame (its quarter turns).
         float2 up = u.rect.xy + in.uv * u.rect.zw;
+        shown = up;
         if (u.flip != 0) up.x = 1.0 - up.x;
         float2 b;
         if (u.turns == 1) b = float2(up.y, 1.0 - up.x);
         else if (u.turns == 2) b = float2(1.0 - up.x, 1.0 - up.y);
         else if (u.turns == 3) b = float2(1.0 - up.y, up.x);
         else b = up;
-        float3 src = clamp(video.sample(s, b).rgb, 0.0, 1.0);
+        float4 raw = u.kind.z != 0 ? vgSoft(small, sm, b, 4.0) : video.sample(s, b);
+        for (int k = 0; k < u.kind.y; k++) {
+            // Under a cover there is only an average of the picture, whatever is drawn over it.
+            float e = length((shown - u.boxes[k].xy) / u.boxes[k].zw);
+            float w = 1.0 - smoothstep(1.0, 1.3, e);
+            if (w > 0.0) raw = mix(raw, vgSoft(small, sm, b, u.looks[k].y), w);
+        }
+        alpha = raw.a;
+        float3 src = clamp(raw.rgb / max(raw.a, 1e-3), 0.0, 1.0);
         if (u.mode == 0) {
             // Original: the clip as recorded, only the exposure (in its own light) applied.
-            if (u.ev == 0.0) return src;
+            bool toned = vgToned(u);
+            if (u.ev == 0.0 && !toned) return src;
             float3 l;
-            if (u.input == 1) return appleLogEncode(appleLogDecode(src) * exp2(u.ev));
-            if (u.input == 2) { l = hlgDecode(src) * exp2(u.ev); return shoulder(l); }
-            return srgbEncode(srgbDecode(src) * exp2(u.ev));
+            if (u.input == 2) { l = hlgDecode(src) * exp2(u.ev); return shoulder(toned ? vgTone(l, u) : l); }
+            if (u.input > 0) { l = logDecode(src, u.input) * exp2(u.ev); return logEncode(toned ? vgTone(l, u) : l, u.input); }
+            if (!toned) return srgbEncode(srgbDecode(src) * exp2(u.ev));
+            return clamp(srgbEncode(REC2020_TO_709 * vgTone(REC709_TO_2020 * srgbDecode(src) * exp2(u.ev), u)), 0.0, 1.0);
         }
         // Scene-linear BT.2020, 0.18 = middle grey.
         float3 lin;
-        if (u.input == 1) lin = appleLogDecode(src);
-        else if (u.input == 2) lin = hlgDecode(src);
+        if (u.input > 0) lin = logDecode(src, u.input);
         else lin = REC709_TO_2020 * srgbDecode(src);
+        if (u.input == 3 || u.input == 4) lin = float3x3(u.gamut0.xyz, u.gamut1.xyz, u.gamut2.xyz) * lin;
         lin *= exp2(u.ev);
+        if (vgToned(u)) lin = vgTone(lin, u);
         lin *= pow(max(dot(lin, float3(0.2627, 0.6780, 0.0593)), 1e-8) / 0.18, u.contrast - 1.0);
         float3 graded;
         if (u.mode == 2) {
             float3 span = u.dMax.rgb - u.dMin.rgb;
             float3 d = lut3(film, s3, u.filmSize, appleLogEncode(lin)) * span + u.dMin.rgb;
             graded = lut3(print, s3, u.printSize, (d - u.dMin.rgb) / span);
+        } else if (u.mode == 3) {
+            graded = u.input == 0 ? srgbEncode(REC2020_TO_709 * lin) : shoulder(lin);
         } else {
             // A plain Rec.709 picture goes to the look as it is; log and HLG get a soft shoulder first.
-            float3 disp = u.input == 0 ? srgbEncode(srgbDecode(src) * exp2(u.ev)) : shoulder(lin);
+            float3 disp = u.input != 0 ? shoulder(lin)
+                : vgToned(u) ? srgbEncode(REC2020_TO_709 * vgTone(REC709_TO_2020 * srgbDecode(src) * exp2(u.ev), u))
+                : srgbEncode(srgbDecode(src) * exp2(u.ev));
             graded = lut3(look, s3, u.lookSize, disp);
         }
         // Grain: luma noise that moves with the frames, strongest in the midtones.
@@ -428,20 +782,69 @@ final class VideoGradeRenderer: @unchecked Sendable {
         float n = vgHash(in.pos.xy, u.frame) + vgHash(in.pos.xy + 17.0, u.frame) - 1.0;
         graded += n * u.grain * 0.12 * (0.35 + 1.3 * luma * (1.0 - luma));
         // For a log or HLG clip, "strength 0" is the soft-shouldered picture, not the flat one.
-        float3 base = u.input == 0 ? src : shoulder(lin);
+        // White balance and the like stay when a look is mixed down.
+        float3 base = u.input != 0 ? shoulder(lin) : vgToned(u) ? clamp(srgbEncode(REC2020_TO_709 * lin), 0.0, 1.0) : src;
         return mix(base, clamp(graded, 0.0, 1.0), u.strength);
     }
 
     fragment float4 vgFragment(VOut in [[stage_in]], constant VGUniforms& u [[buffer(0)]],
                                texture2d<float> video [[texture(0)]], texture3d<float> look [[texture(1)]],
                                texture3d<float> film [[texture(2)]], texture3d<float> print [[texture(3)]],
-                               sampler s [[sampler(0)]], sampler s3 [[sampler(1)]]) {
-        // A push shifts the layer sideways; what falls outside the frame shows the layer under it.
+                               texture2d<float> small [[texture(4)]], sampler s [[sampler(0)]], sampler s3 [[sampler(1)]],
+                               sampler sm [[sampler(2)]]) {
+        // What falls outside the layer's place shows the layer under it.
         VOut v = in;
-        v.uv.x -= u.extra.z;
-        if (v.uv.x < 0.0 || v.uv.x > 1.0) discard_fragment();
-        float3 c = vgGrade(v, u, video, look, film, print, s, s3);
-        return float4(c * u.extra.y, u.extra.x);
+        v.uv = (in.uv - u.place.xy) / u.place.zw;
+        if (any(v.uv < 0.0) || any(v.uv > 1.0)) discard_fragment();
+        float opacity = u.extra.x * (u.extra.w > 1.0 ? 1.0 : 1.0 - smoothstep(u.extra.w - 0.02, u.extra.w + 0.02, in.uv.x));
+        if (u.kind.x == 1) {
+            float4 t = video.sample(s, u.rect.xy + v.uv * u.rect.zw);
+            return float4(t.rgb / max(t.a, 1e-3) * u.extra.y, t.a * opacity);
+        }
+        if (u.kind.x == 2) return float4(u.dMin.rgb * u.extra.y, opacity);
+        if (u.kind.x >= 3) {
+            float3 l = u.kind.x == 3 ? vgLeak(v.uv, u.more.y, u.more.z, u.more.w) : vgFlare(v.uv, u.more.y, u.more.z, u.more.w);
+            return float4(l * opacity * u.extra.y, opacity);
+        }
+        float alpha = 1.0;
+        float2 shown = float2(0.0);
+        float3 c = vgGrade(v, u, video, look, film, print, small, s, s3, sm, alpha, shown);
+        for (int k = 0; k < u.kind.y; k++) {
+            float2 d = (shown - u.boxes[k].xy) / u.boxes[k].zw;
+            float e = length(d), seed = u.looks[k].z;
+            if (u.looks[k].x == 1.0) {
+                float edge = 1.0 + 0.3 * (vgNoise(d * 1.6 + seed, seed) - 0.5);
+                float l = 3.2 * exp(-pow(e / edge, 2.0) * 1.1);
+                c = 1.0 - (1.0 - c) * (1.0 - vgBurn(l));
+            } else if (u.looks[k].x == 2.0) {
+                float3 l = float3(1.0, 0.95, 0.88) * 3.0 * exp(-e * e * 1.6);
+                l += float3(0.55, 0.7, 1.0) * 1.2 * exp(-abs(d.y) * 7.0) * exp(-abs(d.x) * 0.55);
+                l += float3(1.0, 0.6, 0.35) * 0.35 * exp(-pow((e - 1.7) * 5.0, 2.0));
+                c = 1.0 - (1.0 - c) * exp(-l);
+            }
+        }
+        if ((u.kind.w & 2) != 0) {
+            if (max(c.r, max(c.g, c.b)) >= 0.998) c = float3(1.0, 0.15, 0.1);
+            else if (max(c.r, max(c.g, c.b)) <= 0.004) c = float3(0.1, 0.3, 1.0);
+        }
+        c = mix(c * u.extra.y, float3(1.0), u.extra.z);
+        // In 8 bits a smooth sky steps; half a step of noise hides that. An untouched clip stays untouched.
+        if ((u.kind.w & 1) != 0 && u.mode != 0) c += (vgHash(in.pos.xy + 5.0, u.frame) + vgHash(in.pos.xy + 41.0, u.frame) - 1.0) / 255.0;
+        opacity *= alpha;
+        // The screen pipeline adds what it gets as it is.
+        return float4(u.more.z < 0.0 ? c * opacity : c, opacity);
+    }
+
+    /** One pixel of a small copy: the mean of the part of the picture it stands for. */
+    fragment float4 vgSmall(VOut in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]]) {
+        float2 dx = dfdx(in.uv), dy = dfdy(in.uv);
+        float4 sum = float4(0.0);
+        for (int y = 0; y < 8; y++) {
+            for (int x = 0; x < 8; x++) {
+                sum += t.sample(s, in.uv + dx * ((float(x) + 0.5) / 8.0 - 0.5) + dy * ((float(y) + 0.5) / 8.0 - 0.5));
+            }
+        }
+        return sum / 64.0;
     }
     """
 }

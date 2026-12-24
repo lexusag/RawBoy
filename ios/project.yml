@@ -251,6 +251,8 @@ targets:
           - EngineRealPreviewTests.swift  # Desktop's provider, macOS only
           - FilmstripSelectionTests.swift  # Desktop's filmstrip pick, macOS only
           - VideoEditorTests.swift  # Desktop's Video mode, macOS only
+          - VideoRulesTests.swift
+          - VideoPipelineTests.swift
       # Camera's orientation tracker and rotation math (pure Foundation).
       - path: Camera/capture/CameraOrientation.swift
       # Camera's picture and column rects (pure, CoreGraphics).
@@ -495,10 +497,20 @@ targets:
       - path: Desktop/FilmstripSelection.swift
       # Auto → Pro start develop with the Viewer's turn (pure).
       - path: Desktop/AutoToPro.swift
-      # Video mode's project model and export maths (pure).
+      # Video mode: the project model and its rules (pure), and the picture and sound pipeline (Metal, AVFoundation).
       - path: Desktop/Video/VideoProject.swift
+      - path: Desktop/Video/VideoTime.swift
+      - path: Desktop/Video/VideoFraming.swift
+      - path: Desktop/Video/VideoWords.swift
+      - path: Desktop/Video/VideoVersions.swift
+      - path: Desktop/Video/VideoLoudness.swift
+      - path: Desktop/Video/VideoLogCurve.swift
       - path: Desktop/Video/VideoExportSettings.swift
       - path: Desktop/Video/Montage.swift
+      - path: Desktop/Video/VideoGradeRenderer.swift
+      - path: Desktop/Video/VideoText.swift
+      - path: Desktop/Video/VideoTimeline.swift
+      - path: Desktop/Video/VideoExporter.swift
       # Camera's orientation tracker and rotation math (pure Foundation).
       - path: Camera/capture/CameraOrientation.swift
       # Camera's picture and column rects (pure, CoreGraphics).
