@@ -210,9 +210,9 @@ public enum Presets {
         return Preset(id: preset.id, name: preset.name, groups: groups, values: values, lens: preset.lens)
     }
 
-    /** True when [params] hold per-photo brush work (healing brush strokes, brush mask layers, or strokes on a mask). */
+    /** True when [params] hold per-photo brush work (healing brush strokes, Censor layers, brush mask layers, or strokes on a mask). */
     public static func hasBrush(_ params: DevelopParams) -> Bool {
-        !params.healSpots.isEmpty || params.masks.contains { $0.shape.isBrush || !$0.strokes.isEmpty }
+        !params.healSpots.isEmpty || !params.censor.isEmpty || params.masks.contains { $0.shape.isBrush || !$0.strokes.isEmpty }
     }
 
     /** [params] with the preset's stored fields; fields it doesn't hold (or doesn't know) stay. */

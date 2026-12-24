@@ -1,6 +1,6 @@
 import { shortcutKey } from '../common/shortcutKey';
 
-export type EditorTool = 'geometry' | 'masks' | 'leaks' | 'fx' | 'heal' | 'censor' | 'presets';
+export type EditorTool = 'geometry' | 'masks' | 'leaks' | 'fx' | 'flares' | 'heal' | 'censor' | 'presets';
 
 export type DesktopAction =
   | 'togglePhotoOnly'

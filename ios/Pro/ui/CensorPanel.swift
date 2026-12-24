@@ -1,0 +1,458 @@
+#if os(macOS)
+import AppKit
+import RawBoyEngine
+import SwiftUI
+
+/** The last few brush colours, kept between sessions. */
+enum CensorColours {
+    private static let key = "censor.recentColours"
+    private static let most = 8
+
+    static func load() -> [String] {
+        (UserDefaults.standard.stringArray(forKey: key) ?? []).filter { Censor.parseColour($0) != nil }
+    }
+
+    static func remember(_ colour: String) {
+        UserDefaults.standard.set(Array(([colour] + load().filter { $0 != colour }).prefix(most)), forKey: key)
+    }
+}
+
+/** What the Censor panel can do; the layers live in the params, the selection, the tool and the brush are UI state. */
+struct CensorPanelActions {
+    let onSelect: (String) -> Void
+    let onTool: (CensorTool) -> Void
+    let onBrush: (CensorBrush) -> Void
+    let onAdd: (CensorEffect) -> Void
+    /** A slider ([force] false) or a button ([force] true). */
+    let onUpdate: (String, Bool, (inout CensorLayer) -> Void) -> Void
+    let onRemove: (String) -> Void
+    /** Adds a shape in the middle of the view. */
+    let onAddShape: (CensorShape.Kind) -> Void
+    let onRemoveShape: (String) -> Void
+    let onUndoStroke: (String) -> Void
+    let onClear: (String) -> Void
+    /** Whether a layer can take an effect now (the light looks share the Light tool's leaks and flares). */
+    let hasRoom: (CensorEffect) -> Bool
+    let onShowCover: (Bool) -> Void
+    let onToggleZoom: () -> Void
+    let onDone: () -> Void
+}
+
+/**
+ * Censor (port of the web's CensorPanel): cover parts of the photo, before posting it, with a look that hides what is
+ * under it: a lens blur, a light leak, a lens flare, or a painted, printed or drawn one. Each layer is one look over its
+ * ellipses, rectangles and what is painted on it (CensorOverlay).
+ */
+struct CensorPanel: View {
+    let layers: [CensorLayer]
+    let selectedId: String?
+    let shapeId: String?
+    let tool: CensorTool
+    let brush: CensorBrush
+    let showCover: Bool
+    let zoomed: Bool
+    let actions: CensorPanelActions
+    /** The hex field's text while it is being typed. */
+    @State private var hex: String?
+
+    static let brushSize = LogSlider(lo: Censor.radiusMin, hi: Censor.radiusMax)
+    private static let effectSize = LogSlider(lo: Censor.sizeMin, hi: Censor.sizeMax)
+    /** The looks, plainest first: optics and light, then textures, then painted and printed ones. */
+    private static let groups: [(label: String, effects: [CensorEffect])] = [
+        ("Light", [.blur, .leak, .flare]),
+        ("Texture", [.smear, .glass, .mosaic]),
+        ("Drawn", [.paint, .halftone, .hatching, .brush]),
+    ]
+
+    private var full: Bool { layers.count >= Censor.maxLayers }
+
+    /** The light looks have a size, a pattern and colours of their own. */
+    private func isLight(_ l: CensorLayer) -> Bool { l.effect == .leak || l.effect == .flare }
+
+    private func set(_ l: CensorLayer, _ force: Bool = false, _ change: (inout CensorLayer) -> Void) {
+        actions.onUpdate(l.id, force, change)
+    }
+
+    var body: some View {
+        let layer = layers.first { $0.id == selectedId }
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Text("Censor").font(.headline)
+                Spacer()
+                Button(zoomed ? "Fit" : "100%", action: actions.onToggleZoom).controlSize(.small)
+                Button("Done", action: actions.onDone).fontWeight(.semibold).controlSize(.small)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    tools
+                    layerList(layer)
+                    if let l = layer {
+                        Divider()
+                        look(l)
+                        Divider()
+                        cover(l)
+                        Divider()
+                        brushSection(l)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+            }
+        }
+    }
+
+    private var tools: some View {
+        Picker("Tool", selection: Binding(get: { tool }, set: actions.onTool)) {
+            ForEach([CensorTool.ellipse, .rect, .paint, .erase], id: \.self) { Text($0.label).tag($0) }
+        }
+        .labelsHidden()
+        .pickerStyle(.segmented)
+        .neutralSegments()
+        .controlSize(.small)
+        .help("Ellipse (O) and Rectangle (R): drag one out on the photo, ⇧ for a circle or a square. Paint (P) and Erase (E, or hold ⌥)")
+    }
+
+    // MARK: - Layers
+
+    private func layerList(_ layer: CensorLayer?) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if layers.isEmpty {
+                Note("Cover parts of the photo before you post it: drag out an ellipse or a rectangle on the photo, or paint over the area, then choose a look. What is underneath is averaged away before any other edit, so nothing (sharpening, clarity, bloom) can bring it back. It changes only what you export; the original file is untouched.")
+            } else {
+                LayerCount(title: "Layers", count: layers.count, most: Censor.maxLayers)
+                VStack(spacing: 3) {
+                    ForEach(layers) { l in
+                        LayerRow(noun: "layer", title: l.name, subtitle: summary(l), enabled: l.enabled, selected: l.id == selectedId,
+                                 onSelect: { actions.onSelect(l.id) },
+                                 onToggle: { set(l, true) { $0.enabled.toggle() } },
+                                 onDelete: { actions.onRemove(l.id) })
+                    }
+                }
+            }
+            HStack {
+                Button("+ Layer") { actions.onAdd(layer.map(\.effect).flatMap { actions.hasRoom($0) ? $0 : nil } ?? .blur) }
+                    .disabled(full)
+                    .help(full ? "Up to \(Censor.maxLayers) layers" : "Add a layer with a look of its own")
+                Spacer()
+                Toggle("Show cover", isOn: Binding(get: { showCover }, set: actions.onShowCover))
+                    .toggleStyle(.checkbox)
+                    .disabled(layers.isEmpty)
+                    .help("Mark the covered area on the photo (M): red is fully covered, yellow is the soft edge")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+        }
+    }
+
+    private func summary(_ l: CensorLayer) -> String {
+        func counted(_ n: Int, _ noun: String) -> String { "\(n) \(noun)\(n == 1 ? "" : "s")" }
+        var parts = [l.effect.label]
+        if !l.shapes.isEmpty { parts.append(counted(l.shapes.count, "shape")) }
+        if !l.strokes.isEmpty || l.shapes.isEmpty { parts.append(counted(l.strokes.count, "stroke")) }
+        if l.strength < 100 { parts.append("\(Int(l.strength.rounded()))%") }
+        return parts.joined(separator: " · ")
+    }
+
+    // MARK: - The look
+
+    @ViewBuilder
+    private func look(_ l: CensorLayer) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(Self.groups, id: \.label) { g in
+                // Rows of three: the panel is too narrow for the four drawn looks side by side.
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: g.effects.count > 3 ? 2 : 3), spacing: 6) {
+                    ForEach(g.effects, id: \.self) { e in effectChip(l, e) }
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("\(g.label) looks")
+            }
+            VStack(alignment: .leading, spacing: 0) {
+                if l.effect == .leak, let leak = l.light { leakLook(l, leak) }
+                if l.effect == .flare, let flare = l.flare { flareLook(l, flare) }
+                if l.effect == .blur {
+                    segments("Iris", l.blades, Censor.blades, { $0 == 0 ? "Round" : "\($0)" }) { n in set(l, true) { $0.blades = n } }
+                        .help("The blur discs’ shape: round, or an iris with this many blades")
+                }
+                if l.effect == .mosaic {
+                    segments("Pieces", l.mosaicShape, MosaicShape.allCases, { s in
+                        switch s {
+                        case .square: "Squares"
+                        case .hex: "Hexagons"
+                        case .shards: "Shards"
+                        }
+                    }) { s in set(l, true) { $0.mosaicShape = s } }
+                }
+                if !isLight(l) {
+                    ParamSlider(label: l.effect == .blur ? "Blur" : "Effect size", value: Self.effectSize.to(l.size), range: 0...100,
+                                defaultValue: Self.effectSize.to(l.effect.defaultSize),
+                                format: { String(format: "%.1f%%", Self.effectSize.from($0) * 100) }) { v in
+                        set(l) { $0.size = Self.effectSize.from(v) }
+                    }
+                }
+                ParamSlider(label: "Strength", value: l.strength, range: 0...100, defaultValue: 100, format: formatPlain) { v in
+                    set(l) { $0.strength = v }
+                }
+                if l.strength < 100 {
+                    Note("Below 100 some of what is underneath shows through. Keep Strength at 100 for a cover that hides it.")
+                }
+                if l.effect == .mosaic {
+                    ParamSlider(label: "Glass colour", value: l.glassColour, range: 0...100, defaultValue: 0, format: formatPlain) { v in
+                        set(l) { $0.glassColour = v }
+                    }
+                }
+                if l.effect == .halftone || l.effect == .hatching {
+                    ParamSlider(label: "Contrast", value: l.contrast, range: 0...100, defaultValue: l.effect.defaultContrast,
+                                format: formatPlain) { v in set(l) { $0.contrast = v } }
+                }
+                if l.effect == .hatching {
+                    ParamSlider(label: "Keep colour", value: l.keepColour, range: 0...100, defaultValue: 60, format: formatPlain) { v in
+                        set(l) { $0.keepColour = v }
+                    }
+                }
+            }
+            if l.effect != .blur && !isLight(l) {
+                Button("New pattern") { set(l, true) { $0.seed = Censor.newSeed() } }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("The same look laid out anew")
+            }
+            if isLight(l) && l.shapes.count > 1 {
+                Note("One light covers all of the layer’s shapes. Put shapes far apart on layers of their own.")
+            }
+        }
+    }
+
+    private func effectChip(_ l: CensorLayer, _ e: CensorEffect) -> some View {
+        let on = l.effect == e
+        let blocked = !on && !actions.hasRoom(e)
+        return Text(e.label)
+            .font(.caption)
+            .lineLimit(1)
+            .padding(.vertical, 5)
+            .frame(maxWidth: .infinity)
+            .chipStyle(selected: on)
+            .tapButton(selected: on, hint: "Uses this look") { if !blocked { set(l, true) { $0 = $0.with(effect: e) } } }
+            .opacity(blocked ? 0.4 : 1)
+            .disabled(blocked)
+            .help(blocked ? "The photo already has as many \(e == .leak ? "generated light leaks" : "lens flares") as it takes" : e.label)
+    }
+
+    private func segments<T: Hashable>(_ title: String, _ value: T, _ all: [T], _ name: @escaping (T) -> String,
+                                       _ onPick: @escaping (T) -> Void) -> some View {
+        HStack(spacing: 8) {
+            Text(title).font(.subheadline)
+            Picker(title, selection: Binding(get: { value }, set: onPick)) {
+                ForEach(all, id: \.self) { Text(name($0)).tag($0) }
+            }
+            .labelsHidden()
+            .pickerStyle(.segmented)
+            .neutralSegments()
+            .controlSize(.small)
+        }
+        .padding(.vertical, 4)
+    }
+
+    /** The light leak a cover is made of: its place and size follow the cover. */
+    @ViewBuilder
+    private func leakLook(_ l: CensorLayer, _ leak: FilmLeak) -> some View {
+        let change = { (force: Bool, f: (inout FilmLeak) -> Void) in
+            set(l, force) { if var x = $0.light { f(&x); $0.light = x } }
+        }
+        HStack(spacing: 6) {
+            Picker("Light leak type", selection: Binding(get: { leak.type }, set: { t in
+                change(true) { x in
+                    let (palette, angle) = (x.palette, x.angle)
+                    x = Censor.leak(t, seed: Double(x.seed))
+                    (x.palette, x.angle) = (palette, angle)
+                }
+            })) {
+                ForEach(Censor.leakTypes, id: \.self) { Text($0.label).tag($0) }
+            }
+            Picker("Light leak colours", selection: Binding(get: { leak.palette }, set: { p in change(true) { $0.palette = p } })) {
+                ForEach(FilmPalette.allCases, id: \.self) { Text($0.label).tag($0) }
+            }
+        }
+        .labelsHidden()
+        .pickerStyle(.menu)
+        .controlSize(.small)
+        .padding(.vertical, 4)
+        again(random: { change(true) { $0 = Censor.leak() } },
+              variation: { change(true) { $0 = FilmLeaks.newVariation($0, seed: Float(FilmLeaks.newSeed())) } })
+        ParamSlider(label: "Rotation", value: leak.angle, range: -180...180, defaultValue: 0,
+                    format: { "\(Int($0.rounded()))°" }) { v in change(false) { $0.angle = v } }
+        ParamSlider(label: "Brightness", value: leak.intensity, range: 0...100, defaultValue: 90,
+                    format: { "\(Int($0.rounded()))%" }) { v in change(false) { $0.intensity = v } }
+        ParamSlider(label: "Softness", value: leak.softness, range: 0...100, defaultValue: 50, format: formatPlain) { v in
+            change(false) { $0.softness = v }
+        }
+        ParamSlider(label: "Texture", value: leak.texture, range: 0...100, defaultValue: 65, format: formatPlain) { v in
+            change(false) { $0.texture = v }
+        }
+    }
+
+    /** The lens flare a cover is made of: its light (or its ghost) lies on the cover. */
+    @ViewBuilder
+    private func flareLook(_ l: CensorLayer, _ flare: LensFlare) -> some View {
+        let change = { (force: Bool, f: (inout LensFlare) -> Void) in
+            set(l, force) { if var x = $0.flare { f(&x); $0.flare = x } }
+        }
+        Picker("Lens flare type", selection: Binding(get: { flare.type }, set: { t in
+            change(true) { x in
+                let old = x
+                x = Censor.flare(t, seed: old.seed)
+                (x.hue, x.tint, x.angle) = (old.hue, old.tint, old.angle)
+            }
+        })) {
+            ForEach(Censor.flareTypes, id: \.self) { Text($0.label).tag($0) }
+        }
+        .labelsHidden()
+        .pickerStyle(.menu)
+        .controlSize(.small)
+        .padding(.vertical, 4)
+        again(random: { change(true) { $0 = Censor.flare() } }, variation: { change(true) { $0 = LensFlares.newVariation($0) } })
+        if flare.type.hasDirection {
+            ParamSlider(label: "Direction", value: flare.angle, range: -180...180, defaultValue: 0,
+                        format: { "\(Int($0.rounded()))°" }) { v in change(false) { $0.angle = v } }
+        }
+        ParamSlider(label: "Brightness", value: flare.intensity, range: 0...100, defaultValue: LensFlares.defaultIntensity,
+                    format: { "\(Int($0.rounded()))%" }) { v in change(false) { $0.intensity = v } }
+        FlareLookSliders(flare: flare, set: change)
+    }
+
+    private func again(random: @escaping () -> Void, variation: @escaping () -> Void) -> some View {
+        HStack(spacing: 6) {
+            Button("Random", systemImage: "dice", action: random).help("Another one, of any type")
+            Button("New variation", action: variation).help("The same type and colours, drawn anew")
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .padding(.bottom, 4)
+    }
+
+    // MARK: - The cover
+
+    private func cover(_ l: CensorLayer) -> some View {
+        let shapesFull = l.shapes.count >= Censor.maxShapes
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                ForEach([CensorShape.Kind.ellipse, .rect], id: \.self) { k in
+                    Button(k == .ellipse ? "+ Ellipse" : "+ Rectangle") { actions.onAddShape(k) }
+                        .disabled(shapesFull)
+                        .help(shapesFull ? "Up to \(Censor.maxShapes) shapes on a layer" : "Put one in the middle of the view")
+                }
+                if let shapeId, l.shapes.contains(where: { $0.id == shapeId }) {
+                    Button("Remove shape") { actions.onRemoveShape(shapeId) }.help("Remove the selected shape (⌫)")
+                }
+            }
+            HStack(spacing: 6) {
+                Button("Undo stroke") { actions.onUndoStroke(l.id) }.disabled(l.strokes.isEmpty)
+                Button("Clear") { actions.onClear(l.id) }.disabled(l.strokes.isEmpty && l.shapes.isEmpty)
+                    .help("Remove the layer’s shapes and strokes")
+            }
+            if l.strokes.count >= Censor.maxStrokes {
+                Note("That is the most strokes a layer takes; add another layer to paint more.")
+            }
+            Note("Drag a shape by its middle, pull its dots to size it and its round knob to turn it (⇧: steps of 15°).")
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+    }
+
+    // MARK: - The brush
+
+    private func brushSection(_ l: CensorLayer) -> some View {
+        func change(_ f: (inout CensorBrush) -> Void) {
+            var b = brush
+            f(&b)
+            actions.onBrush(b)
+        }
+        let start = CensorBrush()
+        return VStack(alignment: .leading, spacing: 0) {
+            SectionLabel("Brush")
+            ParamSlider(label: "Brush size", value: Self.brushSize.to(brush.radius), range: 0...100,
+                        defaultValue: Self.brushSize.to(start.radius),
+                        format: { String(format: "%.1f%%", Self.brushSize.from($0) * 200) }) { v in change { $0.radius = Self.brushSize.from(v) } }
+            ParamSlider(label: "Hardness", value: brush.hardness, range: 0...100, defaultValue: start.hardness, format: formatPlain) { v in
+                change { $0.hardness = v }
+            }
+            ParamSlider(label: "Smoothing", value: brush.smoothing, range: 0...100, defaultValue: start.smoothing, format: formatPlain) { v in
+                change { $0.smoothing = v }
+            }
+            if !isLight(l) { colour(change) }
+            Note("Brush settings and colour apply to new strokes. A tablet pen’s pressure changes the brush size. Space pans the zoomed photo.")
+        }
+    }
+
+    @ViewBuilder
+    private func colour(_ change: @escaping ((inout CensorBrush) -> Void) -> Void) -> some View {
+        let recent = CensorColours.load()
+        HStack(spacing: 6) {
+            Text("Colour").font(.subheadline)
+            Text("Auto")
+                .font(.caption)
+                .padding(.horizontal, 9).padding(.vertical, 4)
+                .chipStyle(selected: brush.colour == nil)
+                .tapButton(selected: brush.colour == nil, hint: "The area’s own colours") { change { $0.colour = nil } }
+                .help("The area’s own colours")
+            ColorPicker("Brush colour", selection: Binding(get: { Self.color(brush.colour ?? "#c8a088") }, set: { c in
+                if let picked = Self.hex(c) { change { $0.colour = picked } }
+            }), supportsOpacity: false)
+            .labelsHidden()
+            TextField("#rrggbb", text: Binding(get: { hex ?? brush.colour ?? "" }, set: { text in
+                hex = text
+                let typed = text.trimmingCharacters(in: .whitespaces).lowercased()
+                let c = typed.hasPrefix("#") ? typed : "#" + typed
+                if Censor.parseColour(c) != nil { change { $0.colour = c } }
+            }))
+            .textFieldStyle(.roundedBorder)
+            .font(.caption.monospaced())
+            .frame(width: 76)
+            .onSubmit { hex = nil }
+            .onChange(of: brush.colour) { _, c in if c != hex { hex = nil } }
+            .accessibilityLabel("Colour as hex")
+            Text("Pick")
+                .font(.caption)
+                .padding(.horizontal, 9).padding(.vertical, 4)
+                .chipStyle(selected: tool == .pick)
+                .tapButton(selected: tool == .pick, hint: "Picks the brush colour from the photo") { actions.onTool(tool == .pick ? .paint : .pick) }
+                .help("Pick the brush colour from the photo (I)")
+        }
+        .padding(.vertical, 4)
+        if !recent.isEmpty {
+            HStack(spacing: 6) {
+                ForEach(recent, id: \.self) { c in
+                    Button { change { $0.colour = c } } label: {
+                        RoundedRectangle(cornerRadius: 4)
+                            .fill(Self.color(c))
+                            .frame(width: 20, height: 20)
+                            .overlay(RoundedRectangle(cornerRadius: 4).stroke(brush.colour == c ? Color.accentColor : .white.opacity(0.2),
+                                                                             lineWidth: brush.colour == c ? 2 : 1))
+                    }
+                    .buttonStyle(.plain)
+                    .help(c)
+                    .accessibilityLabel("Recent colour \(c)")
+                }
+            }
+            .padding(.vertical, 2)
+        }
+        if brush.colour != nil {
+            ParamSlider(label: "Colour mix", value: brush.colourMix, range: 0...100, defaultValue: 100, format: formatPlain) { v in
+                change { $0.colourMix = v }
+            }
+        }
+    }
+
+    private static func color(_ hex: String) -> Color {
+        let c = Censor.parseColour(hex) ?? [0, 0, 0]
+        return Color(.sRGB, red: Double(c[0]), green: Double(c[1]), blue: Double(c[2]))
+    }
+
+    private static func hex(_ c: Color) -> String? {
+        guard let s = NSColor(c).usingColorSpace(.sRGB) else { return nil }
+        return Censor.colourHex([Float(s.redComponent), Float(s.greenComponent), Float(s.blueComponent)])
+    }
+}
+#endif

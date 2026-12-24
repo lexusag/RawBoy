@@ -898,8 +898,9 @@ struct MaskOverlay: View {
 }
 
 /**
- * Axis-aligned box overlay for generated film leaks (`FilmLeak`): drag inside to move, 8 handles to stretch along X/Y,
- * and a bright source edge showing `turn` (0 left, 1 top, 2 right, 3 bottom). Outside the box/pins, hits pass through.
+ * Box overlay for generated film leaks (`FilmLeak`): drag inside to move, 8 handles to stretch it along its own sides, a
+ * round knob near its middle to turn it (Shift on the Mac: steps of 15 degrees), and a bright source edge showing
+ * `turn` (0 left, 1 top, 2 right, 3 bottom). Outside the box/pins, hits pass through.
  */
 struct FilmLeakOverlay: View {
     let lens: LensTransform
@@ -913,10 +914,29 @@ struct FilmLeakOverlay: View {
     let onChange: (String, (inout FilmLeak) -> Void) -> Void
 
     @Environment(\.displayScale) private var scale
-    @State private var dragStart: (id: String, cx: Float, cy: Float, w: Float, h: Float)?
+    @State private var dragStart: FilmLeak?
+    /** Distance of the turn knob from the box's middle, points. */
+    private let knobArm: CGFloat = 48
 
     private enum Handle: CaseIterable {
-        case move, tl, t, tr, r, br, b, bl, l
+        case move, turn, tl, t, tr, r, br, b, bl, l
+
+        /** The handle's place in the box: -1, 0 or 1 across and down. */
+        var at: (Float, Float) {
+            switch self {
+            case .move, .turn: (0, 0)
+            case .tl: (-1, -1)
+            case .t: (0, -1)
+            case .tr: (1, -1)
+            case .r: (1, 0)
+            case .br: (1, 1)
+            case .b: (0, 1)
+            case .bl: (-1, 1)
+            case .l: (-1, 0)
+            }
+        }
+
+        static let stretching: [Handle] = [.tl, .t, .tr, .r, .br, .b, .bl, .l]
     }
 
     var body: some View {
@@ -926,6 +946,20 @@ struct FilmLeakOverlay: View {
             let pt = { (x: Float, y: Float) -> CGPoint in
                 let p = g.toScreen(CGFloat(x) * g.w, CGFloat(y) * g.h)
                 return CGPoint(x: p.x / scale, y: p.y / scale)
+            }
+            let at = { (fl: FilmLeak, u: Float, v: Float) -> CGPoint in
+                let i = FilmLeaks.boxPoint(fl, Float(g.w), Float(g.h), u, v)
+                let p = g.toScreen(CGFloat(i.x), CGFloat(i.y))
+                return CGPoint(x: p.x / scale, y: p.y / scale)
+            }
+            // Up from the middle (a leak's box is often larger than the photo, so a knob outside it would be out of
+            // reach), past the top handle when the box is low.
+            let knob = { (fl: FilmLeak) -> CGPoint in
+                let c = pt(fl.cx, fl.cy)
+                let top = at(fl, 0, -1)
+                let reach = max(hypot(top.x - c.x, top.y - c.y), 0.001)
+                let arm = reach > knobArm + 28 ? knobArm : reach + 28
+                return at(fl, 0, Float(-arm / reach))
             }
             ZStack(alignment: .topLeading) {
                 Canvas { ctx, _ in
@@ -938,9 +972,7 @@ struct FilmLeakOverlay: View {
                             ctx.stroke(Path(ellipseIn: rect), with: .color(.white.opacity(fl.enabled ? 1 : 0.5)), lineWidth: 1.5)
                             continue
                         }
-                        let x0 = fl.cx - fl.w / 2, x1 = fl.cx + fl.w / 2
-                        let y0 = fl.cy - fl.h / 2, y1 = fl.cy + fl.h / 2
-                        let tl = pt(x0, y0), tr = pt(x1, y0), br = pt(x1, y1), bl = pt(x0, y1)
+                        let tl = at(fl, -1, -1), tr = at(fl, 1, -1), br = at(fl, 1, 1), bl = at(fl, -1, 1)
                         let edges: [(CGPoint, CGPoint, Int)] = [(bl, tl, 0), (tl, tr, 1), (tr, br, 2), (br, bl, 3)]
                         for (a, b, side) in edges {
                             var p = Path()
@@ -951,8 +983,16 @@ struct FilmLeakOverlay: View {
                             ctx.stroke(p, with: .color(isSource ? .accentColor : .white),
                                        style: StrokeStyle(lineWidth: isSource ? 2.5 : 1.5, dash: isSource ? [] : [5, 4]))
                         }
-                        let handles = [tl, pt(fl.cx, y0), tr, pt(x1, fl.cy), br, pt(fl.cx, y1), bl, pt(x0, fl.cy)]
-                        for h in handles {
+                        let k = knob(fl)
+                        var arm = Path()
+                        arm.move(to: c)
+                        arm.addLine(to: k)
+                        ctx.stroke(arm, with: .color(.black.opacity(0.5)), lineWidth: 3)
+                        ctx.stroke(arm, with: .color(.white), lineWidth: 1.2)
+                        let kRect = CGRect(x: k.x - 7, y: k.y - 7, width: 14, height: 14)
+                        ctx.fill(Path(ellipseIn: kRect), with: .color(.black.opacity(0.35)))
+                        ctx.stroke(Path(ellipseIn: kRect), with: .color(.white), lineWidth: 1.5)
+                        for h in Handle.stretching.map({ at(fl, $0.at.0, $0.at.1) }) {
                             let r: CGFloat = 5
                             let rect = CGRect(x: h.x - r, y: h.y - r, width: 2 * r, height: 2 * r)
                             ctx.fill(Path(rect), with: .color(.black.opacity(0.45)))
@@ -975,20 +1015,16 @@ struct FilmLeakOverlay: View {
                 }
 
                 if let fl = leaks.first(where: { $0.id == selectedId }) {
-                    let x0 = fl.cx - fl.w / 2, x1 = fl.cx + fl.w / 2
-                    let y0 = fl.cy - fl.h / 2, y1 = fl.cy + fl.h / 2
-                    let tl = pt(x0, y0), br = pt(x1, y1)
-                    let boxW = max(24, abs(br.x - tl.x))
-                    let boxH = max(24, abs(br.y - tl.y))
+                    let tl = at(fl, -1, -1), tr = at(fl, 1, -1), bl = at(fl, -1, 1)
+                    let boxW = max(24, hypot(tr.x - tl.x, tr.y - tl.y))
+                    let boxH = max(24, hypot(bl.x - tl.x, bl.y - tl.y))
                     Color.clear.frame(width: boxW, height: boxH)
                         .contentShape(Rectangle())
-                        .position(x: (tl.x + br.x) / 2, y: (tl.y + br.y) / 2)
+                        .rotationEffect(.radians(atan2(tr.y - tl.y, tr.x - tl.x)))
+                        .position(pt(fl.cx, fl.cy))
                         .gesture(dragHandle(.move, for: fl, g: g))
 
-                    let specs: [(Handle, CGPoint)] = [
-                        (.tl, tl), (.t, pt(fl.cx, y0)), (.tr, pt(x1, y0)), (.r, pt(x1, fl.cy)),
-                        (.br, br), (.b, pt(fl.cx, y1)), (.bl, pt(x0, y1)), (.l, pt(x0, fl.cy)),
-                    ]
+                    let specs: [(Handle, CGPoint)] = Handle.stretching.map { ($0, at(fl, $0.at.0, $0.at.1)) } + [(.turn, knob(fl))]
                     ForEach(specs, id: \.0) { handle, pos in
                         Color.clear.frame(width: 26, height: 26)
                             .contentShape(Rectangle())
@@ -1004,41 +1040,40 @@ struct FilmLeakOverlay: View {
     private func dragHandle(_ handle: Handle, for fl: FilmLeak, g: MaskGeometry) -> some Gesture {
         DragGesture(minimumDistance: 1, coordinateSpace: .named("filmLeakBox"))
             .onChanged { val in
-                if dragStart?.id != fl.id {
-                    dragStart = (fl.id, fl.cx, fl.cy, fl.w, fl.h)
-                }
+                if dragStart?.id != fl.id { dragStart = fl }
                 guard let s = dragStart else { return }
                 let a = g.toImage(CGPoint(x: val.startLocation.x * scale, y: val.startLocation.y * scale))
                 let b = g.toImage(CGPoint(x: val.location.x * scale, y: val.location.y * scale))
-                let dx = Float((b.x - a.x) / g.w)
-                let dy = Float((b.y - a.y) / g.h)
+                let w = Float(g.w), h = Float(g.h)
+                let dx = Float(b.x - a.x), dy = Float(b.y - a.y)
                 onChange(fl.id) { l in
-                    var left = s.cx - s.w / 2, right = s.cx + s.w / 2
-                    var top = s.cy - s.h / 2, bottom = s.cy + s.h / 2
                     switch handle {
                     case .move:
-                        l.cx = (s.cx + dx).clamped(-0.5, 1.5)
-                        l.cy = (s.cy + dy).clamped(-0.5, 1.5)
-                        return
-                    case .tl: left += dx; top += dy
-                    case .t: top += dy
-                    case .tr: right += dx; top += dy
-                    case .r: right += dx
-                    case .br: right += dx; bottom += dy
-                    case .b: bottom += dy
-                    case .bl: left += dx; bottom += dy
-                    case .l: left += dx
+                        l.cx = (s.cx + dx / w).clamped(-0.5, 1.5)
+                        l.cy = (s.cy + dy / h).clamped(-0.5, 1.5)
+                    case .turn:
+                        // The knob points up from the middle at 0 degrees.
+                        var deg = atan2(Float(b.y) - s.cy * h, Float(b.x) - s.cx * w) * 180 / .pi + 90
+                        if deg > 180 { deg -= 360 }
+                        l.angle = snapsAngle ? (deg / 15).rounded() * 15 : (deg * 10).rounded() / 10
+                    default:
+                        let r = FilmLeaks.boxStretched(s, w, h, handle.at.0, handle.at.1, dx, dy)
+                        l.cx = r.cx
+                        l.cy = r.cy
+                        l.w = r.w
+                        l.h = r.h
                     }
-                    let nw = max(0.02, right - left)
-                    let nh = max(0.02, bottom - top)
-                    if handle == .tl || handle == .l || handle == .bl { left = right - nw } else { right = left + nw }
-                    if handle == .tl || handle == .t || handle == .tr { top = bottom - nh } else { bottom = top + nh }
-                    l.cx = (left + right) / 2
-                    l.cy = (top + bottom) / 2
-                    l.w = nw
-                    l.h = nh
                 }
             }
             .onEnded { _ in dragStart = nil }
+    }
+
+    /** Shift held (the Mac): the angle goes in steps of 15 degrees. */
+    private var snapsAngle: Bool {
+        #if canImport(AppKit)
+            NSEvent.modifierFlags.contains(.shift)
+        #else
+            false
+        #endif
     }
 }

@@ -16,9 +16,11 @@ import { MasksPanel, radiusToSize, sizeToRadius } from './MasksPanel';
 import { FxPanel } from './FxPanel';
 import { LeaksPanel } from './LeaksPanel';
 import { HealOverlay } from './HealOverlay';
+import { FlareOverlay } from './FlareOverlay';
+import { FlaresPanel } from './FlaresPanel';
 import { CensorOverlay, type CensorBrush, type CensorTool } from './CensorOverlay';
 import { CensorPanel, DEFAULT_CENSOR_BRUSH, censorBrushSize, rememberCensorColour } from './CensorPanel';
-import { colourHex } from '../../engine/develop/Censor';
+import { censorFlareCount, censorLeakCount, colourHex, newCensorShape, type CensorShape } from '../../engine/develop/Censor';
 import { samplePreview, sceneToDisplay } from '../../engine/develop/CensorColour';
 import { HealPanel, checkViewCode, defaultHealBrush, healSize, type HealBrush, type HealPinVisibility, type RetouchCheckMode } from './HealPanel';
 import { HEAL_RADIUS_MAX, HEAL_RADIUS_MIN, newHealSpot } from '../../engine/develop/HealSpots';
@@ -158,6 +160,7 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
   const [masksMode, setMasksMode] = useState(false);
   const [leaksMode, setLeaksMode] = useState(false);
   const [fxMode, setFxMode] = useState(false);
+  const [flaresMode, setFlaresMode] = useState(false);
   const [healMode, setHealMode] = useState(false);
   const [censorMode, setCensorMode] = useState(false);
   // White balance picker: armed from the Color tab, the next click on the photo picks.
@@ -171,7 +174,7 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
     setPickingWhite(false);
     setPickingDepth(false);
     setAutoWb(false);
-  }, [geometryMode, masksMode, leaksMode, fxMode, healMode, censorMode, presetsMode, state.fileName]);
+  }, [geometryMode, masksMode, leaksMode, fxMode, flaresMode, healMode, censorMode, presetsMode, state.fileName]);
   useEffect(() => {
     if (state.controlsTab !== 'Color') {
       setPickingWhite(false);
@@ -191,13 +194,13 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
   useEffect(() => {
     setLooksArmed(false);
     setLooksAt(null);
-  }, [geometryMode, masksMode, leaksMode, fxMode, healMode, censorMode, presetsMode, autoWb, state.fileName]);
+  }, [geometryMode, masksMode, leaksMode, fxMode, flaresMode, healMode, censorMode, presetsMode, autoWb, state.fileName]);
   // Esc puts down the active tool (white picker, depth picker, auto WB rectangle, Looks, Crop & rotate, Masks, Leaks, Light effects,
   // Presets), one per press. Not while typing, over a dialog (they handle Esc themselves) or when something else
   // already took the key.
   const exportOpen = useRef(false);
-  const escState = useRef({ pickingWhite, pickingDepth, autoWb, looksArmed, geometryMode, masksMode, leaksMode, fxMode, healMode, censorMode, presetsMode });
-  escState.current = { pickingWhite, pickingDepth, autoWb, looksArmed, geometryMode, masksMode, leaksMode, fxMode, healMode, censorMode, presetsMode };
+  const escState = useRef({ pickingWhite, pickingDepth, autoWb, looksArmed, geometryMode, masksMode, leaksMode, fxMode, flaresMode, healMode, censorMode, presetsMode });
+  escState.current = { pickingWhite, pickingDepth, autoWb, looksArmed, geometryMode, masksMode, leaksMode, fxMode, flaresMode, healMode, censorMode, presetsMode };
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
@@ -217,6 +220,7 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
       else if (k.masksMode) setMasksMode(false);
       else if (k.leaksMode) setLeaksMode(false);
       else if (k.fxMode) setFxMode(false);
+      else if (k.flaresMode) setFlaresMode(false);
       else if (k.healMode) {
         // The first Esc lets go of the selected stroke, the next one puts the healing brush down.
         if (escHealId.current) setSelectedHeal(null);
@@ -243,11 +247,14 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
   const [selectedLayer, setSelectedLayer] = useState<string | null>(null);
   const [selectedLeak, setSelectedLeak] = useState<string | null>(null);
   const [selectedFx, setSelectedFx] = useState<string | null>(null);
+  const [selectedFlare, setSelectedFlare] = useState<string | null>(null);
   const [selectedHeal, setSelectedHeal] = useState<string | null>(null);
   /** The selected healing stroke, for the Esc handler (it is set up before healId is worked out). */
   const escHealId = useRef<string | null>(null);
   const [selectedCensor, setSelectedCensor] = useState<string | null>(null);
-  const [censorTool, setCensorTool] = useState<CensorTool>('paint');
+  const [selectedShape, setSelectedShape] = useState<string | null>(null);
+  const [showCover, setShowCover] = useState(false);
+  const [censorTool, setCensorTool] = useState<CensorTool>('ellipse');
   const [censorBrush, setCensorBrush] = useState<CensorBrush>(DEFAULT_CENSOR_BRUSH);
   const [healBrush, setHealBrush] = useState<HealBrush>(defaultHealBrush);
   const [healPinVisibility, setHealPinVisibility] = useState<HealPinVisibility>('auto');
@@ -271,6 +278,7 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
     setSelectedLayer(null);
     setSelectedLeak(null);
     setSelectedFx(null);
+    setSelectedFlare(null);
     setSelectedHeal(null);
     setSelectedCensor(null);
   }, [state.fileName]);
@@ -288,9 +296,13 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
   const censorLayers = state.params.censor;
   const censorId = censorLayers.some((l) => l.id === selectedCensor) ? selectedCensor : (censorLayers[censorLayers.length - 1]?.id ?? null);
   const censorLayer = censorLayers.find((l) => l.id === censorId) ?? null;
+  const censorShapes = censorLayer?.shapes ?? [];
+  const shapeId = censorShapes.some((s) => s.id === selectedShape) ? selectedShape : (censorShapes[censorShapes.length - 1]?.id ?? null);
   const fxId = effects.some((e) => e.id === selectedFx) ? selectedFx : (effects[effects.length - 1]?.id ?? null);
+  const flares = state.params.flares;
+  const flareId = flares.some((f) => f.id === selectedFlare) ? selectedFlare : (flares[flares.length - 1]?.id ?? null);
   // Overlay handles, also beyond the photo, in either tool.
-  const shapesMode = masksMode || leaksMode || fxMode || healMode || censorMode;
+  const shapesMode = masksMode || leaksMode || fxMode || flaresMode || healMode || censorMode;
   // Crop and Auto WB work on the fit view only; masks work at 100% too (frame-colour clicks stay off while masking).
   const zoomable = !geometryMode && !autoWb;
   const maskMargin = useMediaQuery('(max-width: 560px)') ? MASK_MARGIN_NARROW : MASK_MARGIN;
@@ -319,6 +331,7 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
       setMasksMode(false);
       setLeaksMode(false);
       setFxMode(false);
+      setFlaresMode(false);
     };
     window.addEventListener('keydown', down);
     return () => window.removeEventListener('keydown', down);
@@ -326,7 +339,7 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
   // The Windows app's own keys, and photo only: the photo without the bar, the panel and the filmstrip.
   const [photoOnly, setPhotoOnly] = useState(false);
   const photoOnlyExplained = useRef(false);
-  const tool: EditorTool | null = geometryMode ? 'geometry' : masksMode ? 'masks' : leaksMode ? 'leaks' : fxMode ? 'fx' : healMode ? 'heal' : censorMode ? 'censor' : presetsMode ? 'presets' : null;
+  const tool: EditorTool | null = geometryMode ? 'geometry' : masksMode ? 'masks' : leaksMode ? 'leaks' : fxMode ? 'fx' : flaresMode ? 'flares' : healMode ? 'heal' : censorMode ? 'censor' : presetsMode ? 'presets' : null;
   useEffect(() => {
     if (tool || !hasImage) setPhotoOnly(false); // tools need their panel
   }, [tool, hasImage]);
@@ -355,6 +368,7 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
       setPresetsMode(false);
       setLeaksMode(false);
       setFxMode(false);
+      setFlaresMode(false);
       setCensorMode(false);
       setMasksMode(action === 'masks');
     } else {
@@ -369,7 +383,7 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
     return () => window.removeEventListener('keydown', down);
   }, [desktop]);
   // Space pans under the light tools too (Masks, Healing and Censor see to it themselves).
-  const lightTool = desktop && (leaksMode || fxMode);
+  const lightTool = desktop && (leaksMode || fxMode || flaresMode);
   useEffect(() => {
     if (!lightTool) return;
     const down = (e: KeyboardEvent) => {
@@ -426,16 +440,17 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
     store.setCrop(cropWithAspect(cropOf(state.params), ratio, frameLens.frameWidth, frameLens.frameHeight, sidesNow));
   };
   const maskView = masksMode && showMask && !showOriginal ? selectedId : null;
-  const inInspector = !healMode && !masksMode && !geometryMode && !leaksMode && !fxMode && !censorMode && !presetsMode;
+  const inInspector = !healMode && !masksMode && !geometryMode && !leaksMode && !fxMode && !flaresMode && !censorMode && !presetsMode;
   const checkView = !showOriginal && !maskView
     ? (healMode ? checkViewCode(retouchCheckMode, spotSensitivity) : inInspector ? portraitCheckView : 0)
     : 0;
+  const censorView = censorMode && showCover && !showOriginal;
   const shaderParams = useMemo(
-    () => (session.preview ? store.session.shaderParams(shown, state.defaults, session.lutData, maskView, session.filmData, session.retouchMap, checkView) : null),
+    () => (session.preview ? store.session.shaderParams(shown, state.defaults, session.lutData, maskView, session.filmData, session.retouchMap, checkView, censorView) : null),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [shown, state.defaults, session.lutData, session.filmData, session.lensInfo, session.base, session.bloomSources, session.bokehSource, session.flareSource, session.depthMap, skinMask, session.retouchMap, session.preview, maskView, checkView],
+    [shown, state.defaults, session.lutData, session.filmData, session.lensInfo, session.base, session.bloomSources, session.bokehSource, session.flareSource, session.depthMap, skinMask, session.retouchMap, session.preview, maskView, checkView, censorView],
   );
-  const splitShown = splitOn && !showOriginal && !autoWb && !geometryMode && !masksMode && !leaksMode && !fxMode && !healMode && !censorMode
+  const splitShown = splitOn && !showOriginal && !autoWb && !geometryMode && !masksMode && !leaksMode && !fxMode && !flaresMode && !healMode && !censorMode
     && !looksArmed && !session.zoomCenter && !!session.preview;
   const splitParams = useMemo(
     () => (splitShown && session.preview
@@ -561,6 +576,7 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
     setCensorMode(open);
     setHealMode(false);
     setFxMode(false);
+    setFlaresMode(false);
     setGeometryMode(false);
     setPresetsMode(false);
     setMasksMode(false);
@@ -602,9 +618,24 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
     return [Math.min(1, Math.max(0, src[0] / lens.width)), Math.min(1, Math.max(0, src[1] / lens.height))];
   };
 
-  // Censor keys: P paint, E erase, I pick a colour, [ ] brush size, Enter finishes, Space pans.
-  const censorKeys = useRef({ censorBrush, censorLayer });
-  censorKeys.current = { censorBrush, censorLayer };
+  /** The layer a press on the photo draws on: the selected one, or a new Lens blur layer. */
+  const censorTarget = (): string | null => {
+    if (censorId) return censorId;
+    const id = store.addCensor('blur');
+    if (id) setSelectedCensor(id);
+    return id;
+  };
+  const addCensorShape = (shape: CensorShape): boolean => {
+    const id = censorTarget();
+    if (!id || !store.addCensorShape(id, shape)) return false;
+    setSelectedShape(shape.id);
+    return true;
+  };
+
+  // Censor keys: O ellipse, R rectangle, P paint, E erase, I pick a colour, M show cover, [ ] brush size, Delete removes the
+  // selected shape, Enter finishes, Space pans.
+  const censorKeys = useRef({ censorBrush, censorId, shapeId });
+  censorKeys.current = { censorBrush, censorId, shapeId };
   useEffect(() => {
     if (!censorMode) return;
     const typing = (t: EventTarget | null) =>
@@ -615,6 +646,14 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
       const key = shortcutKey(e);
       if (key === ' ') {
         setSpaceHeld(true);
+      } else if (key === 'o') {
+        setCensorTool('ellipse');
+      } else if (key === 'r') {
+        setCensorTool('rect');
+      } else if (key === 'm' && !e.repeat) {
+        setShowCover((v) => !v);
+      } else if ((e.key === 'Delete' || e.key === 'Backspace') && k.censorId && k.shapeId) {
+        store.removeCensorShape(k.censorId, k.shapeId);
       } else if (key === 'p') {
         setCensorTool('paint');
       } else if (key === 'e') {
@@ -660,6 +699,7 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
       setHealMode(!healToggle.current.healMode);
       setCensorMode(false);
       setFxMode(false);
+      setFlaresMode(false);
       setGeometryMode(false);
       setPresetsMode(false);
       setLeaksMode(false);
@@ -795,6 +835,7 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
           setMasksMode(false);
           setLeaksMode(false);
           setFxMode(false);
+          setFlaresMode(false);
         }} disabled={!hasImage || busy}>
         <CropRotateIcon />
         <span className="tool-label">Crop</span>
@@ -814,6 +855,7 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
           setMasksMode(false);
           setLeaksMode(false);
           setFxMode(false);
+          setFlaresMode(false);
         }}
         disabled={busy}
       >
@@ -835,6 +877,7 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
           setPresetsMode(false);
           setLeaksMode(false);
           setFxMode(false);
+          setFlaresMode(false);
         }}
         disabled={!hasImage || busy}
       >
@@ -853,6 +896,7 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
           setHealMode(false);
           setCensorMode(false);
           setFxMode(false);
+          setFlaresMode(false);
           setGeometryMode(false);
           setPresetsMode(false);
           setMasksMode(false);
@@ -871,6 +915,7 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
         data-command="effects"
         onClick={() => {
           setFxMode(!fxMode);
+          setFlaresMode(false);
           setHealMode(false);
           setCensorMode(false);
           setGeometryMode(false);
@@ -884,6 +929,28 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
         <span className="tool-label">Effects</span>
       </button>
     ),
+    flares: (
+      <button
+        type="button"
+        className={`icon${flaresMode ? ' active' : ''}`}
+        title="Lens flares: sun stars, ghosts, streaks, glare"
+        data-command="flares"
+        onClick={() => {
+          setFlaresMode(!flaresMode);
+          setFxMode(false);
+          setHealMode(false);
+          setCensorMode(false);
+          setGeometryMode(false);
+          setPresetsMode(false);
+          setMasksMode(false);
+          setLeaksMode(false);
+        }}
+        disabled={!hasImage || busy}
+      >
+        <FlareIcon />
+        <span className="tool-label">Flares</span>
+      </button>
+    ),
     heal: (
       <button
         type="button"
@@ -894,6 +961,7 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
           setHealMode(!healMode);
           setCensorMode(false);
           setFxMode(false);
+          setFlaresMode(false);
           setGeometryMode(false);
           setPresetsMode(false);
           setMasksMode(false);
@@ -909,7 +977,7 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
       <button
         type="button"
         className={`icon${censorMode ? ' active' : ''}`}
-        title="Censor (X): cover parts of the photo with paint, mosaic, smear, frosted glass or ink"
+        title="Censor (X): cover parts of the photo with a lens blur, light or a painted look"
         onClick={() => openCensor(!censorMode)}
         disabled={!hasImage || busy}
       >
@@ -994,7 +1062,7 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
           <AppSwitcher />
           {bar.open}
           {bar.title}
-          <div className="bar-group">{bar.crop}{bar.masks}{bar.leaks}{bar.fx}{bar.heal}{bar.censor}{bar.presets}{bar.looks}</div>
+          <div className="bar-group">{bar.crop}{bar.masks}{bar.leaks}{bar.fx}{bar.flares}{bar.heal}{bar.censor}{bar.presets}{bar.looks}</div>
           <div className="bar-group">{bar.autoDev}{bar.toAuto}{bar.copyPrevious}{bar.reset}{bar.undo}{bar.redo}</div>
           {bar.export}
           <HelpButton />
@@ -1009,6 +1077,7 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
           {bar.masks}
           {bar.leaks}
           {bar.fx}
+          {bar.flares}
           {bar.heal}
           {bar.censor}
           {bar.undo}
@@ -1147,6 +1216,20 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
               onStrokeEnd={() => {}}
             />
           )}
+          {flaresMode && !showOriginal && shaderParams && (
+            <FlareOverlay
+              lens={shaderParams.lens}
+              flares={flares}
+              selectedId={flareId}
+              frame={FRAME_WIDTH + maskMargin}
+              zoomFrame={FRAME_WIDTH}
+              zoomCenter={session.zoomCenter}
+              zoomScale={session.zoomScale}
+              passThrough={spaceHeld}
+              onSelect={setSelectedFlare}
+              onChange={(id, change) => store.updateFlare(id, (f) => ({ ...f, ...change }))}
+            />
+          )}
           {healMode && !showOriginal && shaderParams && (
             <HealOverlay
               lens={shaderParams.lens}
@@ -1201,6 +1284,7 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
             <CensorOverlay
               lens={shaderParams.lens}
               layer={censorLayer}
+              shapeId={shapeId}
               tool={censorTool}
               brush={censorBrush}
               frame={FRAME_WIDTH + maskMargin}
@@ -1209,26 +1293,15 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
               zoomScale={session.zoomScale}
               passThrough={spaceHeld}
               onBegin={(stroke) => {
-                let id = censorId;
-                if (!id) {
-                  id = store.addCensor('paint');
-                  if (!id) return false;
-                  setSelectedCensor(id);
-                }
-                return store.beginCensorStroke(id, stroke);
+                const id = censorTarget();
+                return id != null && store.beginCensorStroke(id, stroke);
               }}
               onExtend={(strokeId, pts, widths) => censorId && store.extendCensorStroke(censorId, strokeId, pts, widths)}
               onEnd={store.endCensorStroke}
               onCancel={store.cancelCensorStroke}
-              onEllipse={(ellipse, force) => {
-                let id = censorId;
-                if (!id) {
-                  id = store.addCensor('paint');
-                  if (!id) return;
-                  setSelectedCensor(id);
-                }
-                store.updateCensor(id, (l) => ({ ...l, ellipse }), force);
-              }}
+              onSelectShape={setSelectedShape}
+              onAddShape={addCensorShape}
+              onShape={(shape) => censorId && store.updateCensor(censorId, (l) => ({ ...l, shapes: l.shapes.map((x) => (x.id === shape.id ? shape : x)) }))}
               onPick={pickCensorColour}
             />
           )}
@@ -1381,6 +1454,7 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
                 }}
                 onUpdateFilm={store.updateFilmLeak}
                 onRemoveFilm={store.removeFilmLeak}
+                taken={censorLeakCount(censorLayers)}
                 onDone={() => setLeaksMode(false)}
               />
             ) : fxMode ? (
@@ -1396,6 +1470,20 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
                 onUpdate={store.updateEffect}
                 onRemove={store.removeEffect}
                 onDone={() => setFxMode(false)}
+              />
+            ) : flaresMode ? (
+              <FlaresPanel
+                flares={flares}
+                taken={censorFlareCount(censorLayers)}
+                selectedId={flareId}
+                onSelect={setSelectedFlare}
+                onAdd={(type) => {
+                  const id = store.addFlare(type, shaderParams ? shaderParams.lens.width / shaderParams.lens.height : undefined);
+                  if (id) setSelectedFlare(id);
+                }}
+                onUpdate={store.updateFlare}
+                onRemove={store.removeFlare}
+                onDone={() => setFlaresMode(false)}
               />
             ) : healMode ? (
               <HealPanel
@@ -1440,7 +1528,12 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
                 onRemove={store.removeCensor}
                 onUndoStroke={store.undoCensorStroke}
                 onClear={store.clearCensor}
-                viewCentre={viewCentre}
+                shapeId={shapeId}
+                onAddShape={(kind) => addCensorShape(newCensorShape(kind, ...viewCentre()))}
+                onRemoveShape={(id) => censorId && store.removeCensorShape(censorId, id)}
+                hasRoom={store.censorRoom}
+                showCover={showCover}
+                onShowCover={setShowCover}
                 onDone={() => setCensorMode(false)}
               />
             ) : presetsMode ? (
@@ -1610,12 +1703,12 @@ const leakLayer = (l: LightLeak) => ({
 const withLeakShape = (l: LightLeak, s: MaskShape): LightLeak =>
   s.kind === 'radial' ? { ...l, cx: s.cx, cy: s.cy, rx: s.rx, ry: s.ry, angle: s.angle } : l;
 
-/** A generated film leak as the overlay draws it: an axis-aligned box with its source side marked. */
+/** A generated film leak as the overlay draws it: its box with the source side marked. */
 const filmLeakLayer = (l: FilmLeak) => ({
   id: l.id,
   enabled: l.enabled,
   strokes: [],
-  box: { cx: l.cx, cy: l.cy, w: l.w, h: l.h, turn: l.turn },
+  box: { cx: l.cx, cy: l.cy, w: l.w, h: l.h, angle: l.angle, turn: l.turn },
   shape: { kind: 'radial' as const, cx: l.cx, cy: l.cy, rx: l.w / 2, ry: l.h / 2, angle: 0, feather: 1 },
 });
 
@@ -1638,6 +1731,18 @@ function FxIcon() {
       <path d="M10.5 16.5L15 19" strokeWidth={1.5} strokeOpacity={0.6} />
       <circle cx={18} cy={6} r={1} fill="currentColor" stroke="none" />
       <circle cx={20} cy={11} r={0.8} fill="currentColor" stroke="none" fillOpacity={0.7} />
+    </svg>
+  );
+}
+
+/** Lens flares: a star of light and two ghosts on its line. */
+function FlareIcon() {
+  return (
+    <svg width={20} height={20} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeLinecap="round" style={{ display: 'block' }} aria-hidden="true">
+      <circle cx={7.5} cy={7.5} r={2} fill="currentColor" stroke="none" />
+      <path d="M7.5 1.5v3M7.5 10.5v3M1.5 7.5h3M10.5 7.5h3M3.3 3.3l1.7 1.7M10 5l1.7 -1.7M3.3 11.7L5 10" strokeWidth={1.6} />
+      <circle cx={13.5} cy={13.5} r={1.8} strokeWidth={1.4} strokeOpacity={0.7} />
+      <circle cx={18.5} cy={18.5} r={3.2} strokeWidth={1.4} />
     </svg>
   );
 }

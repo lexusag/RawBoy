@@ -4,7 +4,7 @@ import Foundation
  * One photo's complete edit as JSON (port of Android's Edits.kt and web's Edits.ts, the same format): what RawBoy
  * Desktop keeps in the photo's XMP sidecar (`rawboy:Develop`, see `XmpSidecar`). Unlike a preset it holds every field:
  * geometry (rotation, flips, straighten, perspective, crop), mask layers with their brush strokes and lens blur, light
- * leaks and light effects. Only fields that differ from the photo's as-shot defaults are kept: absolute values, but a
+ * leaks, lens flares, light effects and censor layers. Only fields that differ from the photo's as-shot defaults are kept: absolute values, but a
  * small sidecar.
  *
  * The web writes a few fields this engine has no counterpart for (heal spots, portrait retouch, luma contrast): they
@@ -20,7 +20,8 @@ public enum Edits {
 
     private static let geometry = [
         "rotation", "flipHorizontal", "flipVertical", "straighten", "perspectiveVertical", "perspectiveHorizontal", "scale",
-        "cropLeft", "cropTop", "cropRight", "cropBottom", "masks", "leaks", "filmLeaks", "fx", "healSpots", "disabled",
+        "cropLeft", "cropTop", "cropRight", "cropBottom", "masks", "leaks", "filmLeaks", "flares", "censor", "fx",
+        "healSpots", "disabled",
     ]
     private static let known = Set(sliders + geometry)
 
@@ -55,6 +56,8 @@ public enum Edits {
         out["masks"] = Masks.toJson(p.masks, strokes: true)
         out["leaks"] = LightLeaks.toJson(p.leaks)
         out["filmLeaks"] = FilmLeaks.toJson(p.filmLeaks)
+        out["flares"] = LensFlares.toJson(p.flares)
+        out["censor"] = Censor.toJson(p.censor)
         out["fx"] = LightEffects.toJson(p.fx)
         out["healSpots"] = HealSpots.toJson(p.healSpots)
         out["disabled"] = p.disabledSections.sorted()
@@ -148,6 +151,8 @@ public enum Edits {
         if v["masks"] != nil { p.masks = Masks.parseLayers(v["masks"], strokes: true) }
         if v["leaks"] != nil { p.leaks = LightLeaks.parseLeaks(v["leaks"]) }
         if v["filmLeaks"] != nil { p.filmLeaks = FilmLeaks.parseLeaks(v["filmLeaks"]) }
+        if v["flares"] != nil { p.flares = LensFlares.parse(v["flares"]) }
+        if v["censor"] != nil { p.censor = Censor.parse(v["censor"]) }
         if v["fx"] != nil { p.fx = LightEffects.parseEffects(v["fx"]) }
         if v["healSpots"] != nil { p.healSpots = HealSpots.parse(v["healSpots"]) }
         if let ids = v["disabled"] as? [String] { p.disabledSections = Set(ids.filter { EditSection(rawValue: $0) != nil }) }

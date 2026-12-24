@@ -9,6 +9,9 @@ import { newBrushLayer, newRadialLayer, newLinearLayer } from '../../web/src/eng
 import { newLightLeak } from '../../web/src/engine/develop/LightLeaks';
 import { newLightEffect } from '../../web/src/engine/develop/LightEffects';
 import { newHealSpot } from '../../web/src/engine/develop/HealSpots';
+import { censorFlare, censorLeak, newCensorLayer, type CensorLayer } from '../../web/src/engine/develop/Censor';
+import { randomFilmLeak } from '../../web/src/engine/develop/FilmLeaks';
+import { randomFlare } from '../../web/src/engine/develop/LensFlares';
 
 const defaults = { ...DEFAULT_PARAMS, temperature: 5200, tint: 4 };
 
@@ -17,6 +20,17 @@ const radial = newRadialLayer('Face');
 const linear = newLinearLayer();
 const leak = { ...newLightLeak(0.3, 0.6, 'glow'), seed: 0.123, texture: 40, cover: 25, bend: -30, radii: [1, 1.2, 1, 0.8, 1, 1.1, 1, 0.9] };
 const fx = { ...newLightEffect('sparks', 0.5, 0.5), seed: 0.123456789 };
+const ellipse = { id: 'e1', kind: 'ellipse' as const, cx: 0.4, cy: 0.6, rx: 0.1, ry: 0.05, angle: 30 };
+const rect = { id: 'r1', kind: 'rect' as const, cx: 0.7, cy: 0.3, rx: 0.08, ry: 0.06, angle: -15 };
+const censor: CensorLayer[] = [
+  { ...newCensorLayer('blur'), id: 'c1', seed: 12.5, blades: 7, shapes: [ellipse, rect], strokes: [
+    { id: 'p1', erase: false, radius: 0.03, hardness: 50, points: [0.1, 0.2, 0.15, 0.25, 0.2, 0.2], widths: [0.3, 1, 0.6], colour: '#c8a088', colourMix: 70 },
+    { id: 'p2', erase: true, radius: 0.01, hardness: 100, points: [0.15, 0.24] },
+  ] },
+  { ...newCensorLayer('leak'), id: 'c2', seed: 3, shapes: [rect], light: { ...censorLeak('streak', 0.4), id: 'l1' } },
+  { ...newCensorLayer('flare'), id: 'c3', seed: 4, strength: 80, shapes: [ellipse], flare: { ...censorFlare('rays', 0.6), id: 'f1' } },
+  { ...newCensorLayer('mosaic'), id: 'c4', seed: 5, mosaicShape: 'hex', glassColour: 30, enabled: false, strokes: [] },
+];
 
 const cases: Record<string, unknown> = {
   basic: { ...defaults, exposure: 0.7, contrast: -12, saturation: 15, temperature: 6100, tint: -3, toneMapper: 'filmic', denoise: 20, sharpening: 33.3 },
@@ -43,6 +57,12 @@ const cases: Record<string, unknown> = {
   leaksFx: { ...defaults, leaks: [leak, { ...newLightLeak(0.8, 0.2, 'streak'), seed: 0.5 }], fx: [fx] },
   // Healing brush strokes: a stroke with a chosen source, and a click with the engine's own pick.
   heal: { ...defaults, healSpots: [{ ...newHealSpot(0.4, 0.5, 0.01, [0.6, 0.5], 25), path: [0.4, 0.5, 0.41, 0.52] }, newHealSpot(0.9, 0.1, 0.0004, null)] },
+  censor: { ...defaults, censor },
+  flares: {
+    ...defaults,
+    flares: [{ ...randomFlare('ghosts', 1.5, 0.37), id: 'f1', hide: true }],
+    filmLeaks: [{ ...randomFilmLeak('streak', 1.5, 0.21), id: 'l1', angle: 30, hide: true }],
+  },
   // Fields only the web had: the Swift port must keep them verbatim (luma contrast is a Swift field now, kept as a regression case).
   portrait: { ...defaults, portraitRetouch: 35, skinRetouch: 20 },
   webOnly: { ...defaults, exposure: 0.3, lumaContrast: 12 },

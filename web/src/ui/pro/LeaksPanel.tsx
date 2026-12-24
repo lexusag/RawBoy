@@ -3,6 +3,7 @@ import {
   FILM_LEAK_LABELS,
   FILM_PALETTES,
   FILM_PALETTE_LABELS,
+  MAX_FILM_LEAKS,
   filmPaletteCss,
   newVariation,
   sideMove,
@@ -70,6 +71,8 @@ interface Props {
   onRollFilm?: (type: FilmLeakType | 'any', shortSideSprockets?: boolean) => void;
   onUpdateFilm?: (id: string, change: (l: FilmLeak) => FilmLeak, force?: boolean) => void;
   onRemoveFilm?: (id: string) => void;
+  /** Generated leaks the photo's Censor layers draw: they take places from these. */
+  taken?: number;
   onDone: () => void;
 }
 
@@ -101,6 +104,7 @@ export function LeaksPanel({
   onRollFilm,
   onUpdateFilm,
   onRemoveFilm,
+  taken = 0,
   onDone,
 }: Props) {
   const [genType, setGenType] = useState<FilmLeakType | 'any'>('any');
@@ -119,7 +123,9 @@ export function LeaksPanel({
   const setFilm = (change: (l: FilmLeak) => FilmLeak, force = false) => filmLeak && onUpdateFilm?.(filmLeak.id, change, force);
   const total = leaks.length + filmLeaks.length;
   const full = total >= MAX_LEAKS;
-  const canRoll = genType === 'any' ? leaks.length < MAX_LEAKS : !full || filmLeak != null || filmLeaks.length > 0;
+  const filmRoom = Math.max(0, Math.min(MAX_LEAKS - leaks.length, MAX_FILM_LEAKS - taken));
+  const filmFull = filmLeaks.length >= filmRoom;
+  const canRoll = genType === 'any' ? filmRoom > 0 : !filmFull || filmLeak != null || filmLeaks.length > 0;
   const showSprocketOption = genType === 'any' || genType === 'sprocket';
   const isLinearDefect = filmLeak?.type === 'scratches' || filmLeak?.type === 'dust';
 
@@ -164,7 +170,7 @@ export function LeaksPanel({
               {onAddFilm && (
                 <button
                   type="button"
-                  disabled={full}
+                  disabled={filmFull}
                   onClick={() => onAddFilm(genType === 'any' ? undefined : genType, shortSideSprockets)}
                   title="Add as a new film leak layer"
                 >
@@ -255,6 +261,7 @@ export function LeaksPanel({
             ))}
           </>
         )}
+        {taken > 0 && <Note>{taken === 1 ? 'One generated leak’s place is' : `${taken} generated leaks’ places are`} taken by the Censor.</Note>}
       </div>
 
       {filmLeak && (
@@ -352,6 +359,15 @@ export function LeaksPanel({
               Flip
             </button>
           </div>
+          <ParamSlider
+            label="Rotation"
+            value={filmLeak.angle}
+            min={-180}
+            max={180}
+            defaultValue={0}
+            format={(v) => `${Math.round(v)}°`}
+            onChange={(v) => setFilm((l) => ({ ...l, angle: v }))}
+          />
 
           <div className="section-label">Look</div>
           <ParamSlider
@@ -399,6 +415,11 @@ export function LeaksPanel({
             format={formatPlain}
             onChange={(v) => setFilm((l) => ({ ...l, variant: v }))}
           />
+
+          <label className="leak-option" title="What lies under the leak’s bright parts is averaged away, so nothing shows through them">
+            <input type="checkbox" checked={filmLeak.hide} onChange={(e) => setFilm((l) => ({ ...l, hide: e.target.checked }), true)} />
+            Hide what’s under
+          </label>
 
           <button
             type="button"
@@ -456,7 +477,7 @@ export function LeaksPanel({
           )}
 
           <Note>
-            Drag the box to move, or its 8 handles to stretch. The solid edge marks where the leak enters.
+            Drag the box to move it, its 8 handles to stretch it and the round knob to turn it (Shift: steps of 15°). The solid edge marks where the leak enters.
           </Note>
         </div>
       )}

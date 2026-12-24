@@ -2,10 +2,10 @@
 // finished, display-encoded picture after the hand-made light leaks (light_leak.glsl, whose leakHash/leakNoise/leakFbm
 // this file reuses, so it is assembled after it) and before the light effects.
 //
-// Every layer lives in an axis-aligned box in image pixels (dragged and stretched along x and y only). Inside the box
-// the pattern is drawn in its own frame q = -1..1, turned in 90° steps and optionally mirrored, so "the source edge"
-// (where light enters, where the roll ends, where the film tore) is always q.x = -1 and the pattern only stretches
-// with the box. Placed in image pixels, so it follows crop, rotation and lens corrections and is seam-free in tiles.
+// Every layer lives in a box in image pixels, stretched along its own two sides and turned to any angle about its
+// centre. Inside the box the pattern is drawn in its own frame q = -1..1, turned in 90° steps and optionally mirrored,
+// so "the source edge" (where light enters, where the roll ends, where the film tore) is always q.x = -1 and the
+// pattern only stretches with the box. Placed in image pixels, so it follows crop, rotation and lens corrections and is seam-free in tiles.
 //
 // Stages, each over all layers: colour grade (global) -> light (per-channel exposure burn 1 - (1 - c) e^-E, so a
 // strong leak burns white through yellow and orange to red; the palette's exposure ratios decide which channel fills
@@ -14,10 +14,10 @@
 #define MAX_FILM_LEAKS 4
 uniform int uFlCount;
 uniform vec4 uFlBox[MAX_FILM_LEAKS];    // centre.xy (image px), 1/half width, 1/half height (image px)
-uniform vec4 uFlForm[MAX_FILM_LEAKS];   // type, quarter turns 0..3, mirror 0/1, seed 0..1
+uniform vec4 uFlForm[MAX_FILM_LEAKS];   // type, quarter turns 0..3 (+ 4: free-standing, see flFree), mirror 0/1, seed 0..1
 uniform vec4 uFlTint[MAX_FILM_LEAKS];   // palette exposure ratios (rgb, the first channel to fill is 1), intensity 0..1
 uniform vec4 uFlTint2[MAX_FILM_LEAKS];  // second palette colour (rgb; flare: unused), variant 0..1 (per-type shape knob)
-uniform vec4 uFlLook[MAX_FILM_LEAKS];   // softness 0..1, texture 0..1, amount 0..1 (per-type: reach / count / position), unused
+uniform vec4 uFlLook[MAX_FILM_LEAKS];   // softness 0..1, texture 0..1, amount 0..1 (per-type: reach / count / position), angle (radians)
 uniform vec4 uFlGrade[MAX_FILM_LEAKS];  // warmth -1..1, tint -1..1, fade 0..1, contrast -1..1 (the whole photo)
 
 const int FL_EDGE = 0;
@@ -34,23 +34,46 @@ const int FL_DUST = 10;
 const int FL_STAIN = 11;
 const int FL_SCRATCH = 12;
 
+// A free-standing layer (the Censor's light leaks): light on the photo itself rather than from the film's edge, so it
+// fades out on every side of its box and a blob sits in the box's middle.
+bool flFree(int i) {
+    return uFlForm[i].y > 3.5;
+}
+
+int flTurns(int i) {
+    int turns = int(uFlForm[i].y + 0.5);
+    return turns > 3 ? turns - 4 : turns;
+}
+
 // The point's place in layer i's own frame: q = -1..1 inside the box, the source edge at q.x = -1.
 vec2 flFrame(int i, vec2 p) {
     vec4 b = uFlBox[i];
-    vec2 q = (p - b.xy) * b.zw;
-    int turns = int(uFlForm[i].y + 0.5);
+    vec2 d = p - b.xy;
+    float a = uFlLook[i].w;
+    if (a != 0.0) d = mat2(cos(a), -sin(a), sin(a), cos(a)) * d;
+    vec2 q = d * b.zw;
+    int turns = flTurns(i);
     // Turn the frame so the source edge is left (0), top (1), right (2) or bottom (3) of the box.
     if (turns == 1) q = vec2(q.y, -q.x);
     else if (turns == 2) q = -q;
     else if (turns == 3) q = vec2(-q.y, q.x);
     if (uFlForm[i].z > 0.5) q.y = -q.y;
+    if (a != 0.0 && !flFree(i)) {
+        // A box turned freely no longer sits on the photo's edge, so its corners would show there. What burns in from
+        // an edge carries on behind the box's source side (thin glows and beams fade out there instead, see below), and
+        // what runs along an edge repeats, mirrored, past the box's ends.
+        int type = int(uFlForm[i].x + 0.5);
+        bool along = type == FL_EDGE || type == FL_SPROCKET || type == FL_REBATE || type == FL_START || type == FL_END || type == FL_TEAR;
+        if (type == FL_EDGE || type == FL_START || type == FL_END || type == FL_TEAR || type == FL_BLOB) q.x = max(q.x, -0.98);
+        if (along) q.y = 1.0 - abs(mod(q.y + 1.0, 4.0) - 2.0);
+    }
     return q;
 }
 
 // The box's size in image px along the frame's x (across from the source edge) and y (along it).
 vec2 flSpan(int i) {
     vec2 h = 1.0 / max(uFlBox[i].zw, vec2(1e-6));
-    int turns = int(uFlForm[i].y + 0.5);
+    int turns = flTurns(i);
     return (turns == 1 || turns == 3) ? h.yx : h;
 }
 
@@ -167,19 +190,8 @@ vec2 flLight(int type, vec2 q, vec2 so, float soft, float tex, float amount, flo
     return vec2(max(L, 0.0), clamp(shift, 0.0, 1.0));
 }
 
-vec3 applyFilmLeaks(vec3 c, vec2 p, vec2 fullPx) {
-    vec3 before = c;
-    // 1. Colour grade: the whole photo, as the film / lab would have shifted it.
-    for (int i = 0; i < MAX_FILM_LEAKS; ++i) {
-        if (i >= uFlCount) break;
-        vec4 g = uFlGrade[i];
-        if (g == vec4(0.0)) continue;
-        c *= vec3(1.0 + 0.12 * g.x - 0.04 * g.y, 1.0 + 0.08 * g.y, 1.0 - 0.14 * g.x - 0.04 * g.y);
-        c = mix(vec3(0.5), c, 1.0 + 0.35 * g.w);                     // contrast around mid grey
-        c = c * (1.0 - 0.22 * g.z) + vec3(0.2, 0.18, 0.16) * 0.22 * g.z * (1.0 + 0.5 * g.x); // faded, warm-lifted blacks
-        c = clamp(c, 0.0, 1.0);
-    }
-    // 2. Light.
+// Stage 2: the light of every layer exposed into display colour c at image pixel p.
+vec3 flExposeLight(vec3 c, vec2 p) {
     for (int i = 0; i < MAX_FILM_LEAKS; ++i) {
         if (i >= uFlCount) break;
         int type = int(uFlForm[i].x + 0.5);
@@ -192,6 +204,18 @@ vec3 applyFilmLeaks(vec3 c, vec2 p, vec2 fullPx) {
         vec2 aspect = span / (0.5 * (span.x + span.y));
         vec2 so = vec2(37.0, 17.0) * uFlForm[i].w + vec2(3.1, 7.3);
         float fade = type == FL_FOG || type == FL_START ? flBoxFade(q, 0.25) : flBoxFade(q, 0.12 + 0.3 * look.x);
+        if (flFree(i)) {
+            fade = type == FL_BLOB || type == FL_FOG ? 1.0 - smoothstep(0.4, 1.3, length(q)) : flBoxFade(q, 0.55) * smoothstep(-1.5, -0.8, q.x);
+            if (type == FL_BLOB) q += vec2(-0.85, (uFlTint2[i].w - 0.5) * 1.6);
+        } else if (look.w != 0.0) {
+            // Turned: what runs along an edge has no ends, and a blob's ends lie on the photo, so they fade out longer.
+            if (type == FL_EDGE || type == FL_SPROCKET || type == FL_REBATE || type == FL_START) fade = flBoxFade(vec2(q.x, 0.0), type == FL_START ? 0.25 : 0.12 + 0.3 * look.x);
+            if (type == FL_SPROCKET || type == FL_REBATE || type == FL_FLARE) {
+                fade *= smoothstep(-1.6, -1.0, q.x);
+                if (type != FL_FLARE) q.x = max(q.x, -0.98);
+            }
+            if (type == FL_BLOB) fade = flBoxFade(q, mix(0.12 + 0.3 * look.x, 0.7, min(abs(look.w) * 6.0, 1.0)));
+        }
         vec2 ls = flLight(type, q, so, look.x, look.y, look.z, uFlTint2[i].w, aspect);
         float L = ls.x * tint.a * fade;
         if (L <= 0.0) continue;
@@ -209,6 +233,22 @@ vec3 applyFilmLeaks(vec3 c, vec2 p, vec2 fullPx) {
         }
         c = 1.0 - (1.0 - c) * exp(-L * ratio * 1.6 - L * 0.03);
     }
+    return c;
+}
+
+vec3 applyFilmLeaks(vec3 c, vec2 p, vec2 fullPx) {
+    vec3 before = c;
+    // 1. Colour grade: the whole photo, as the film / lab would have shifted it.
+    for (int i = 0; i < MAX_FILM_LEAKS; ++i) {
+        if (i >= uFlCount) break;
+        vec4 g = uFlGrade[i];
+        if (g == vec4(0.0)) continue;
+        c *= vec3(1.0 + 0.12 * g.x - 0.04 * g.y, 1.0 + 0.08 * g.y, 1.0 - 0.14 * g.x - 0.04 * g.y);
+        c = mix(vec3(0.5), c, 1.0 + 0.35 * g.w);                     // contrast around mid grey
+        c = c * (1.0 - 0.22 * g.z) + vec3(0.2, 0.18, 0.16) * 0.22 * g.z * (1.0 + 0.5 * g.x); // faded, warm-lifted blacks
+        c = clamp(c, 0.0, 1.0);
+    }
+    c = flExposeLight(c, p);
     // 3. Opaque damage: the end of the roll (unexposed, clear base: black in the positive) and tears.
     for (int i = 0; i < MAX_FILM_LEAKS; ++i) {
         if (i >= uFlCount) break;

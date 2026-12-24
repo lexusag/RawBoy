@@ -145,6 +145,10 @@ public struct DevelopParams: Equatable, Sendable {
     public var leaks: [LightLeak] = []
     /** Up to FilmLeaks.maxLeaks generated film leaks (see FilmLeaks.swift); shares the leaks budget with `leaks`. */
     public var filmLeaks: [FilmLeak] = []
+    /** Up to LensFlares.maxFlares lens flares over the leaks (see LensFlares.swift); per photo, not in presets. */
+    public var flares: [LensFlare] = []
+    /** Up to Censor.maxLayers censor layers (see Censor.swift), applied to the source image before anything develops it; per photo, not in presets. */
+    public var censor: [CensorLayer] = []
     /** Up to LightEffects.maxEffects light (lomo) effects over the leaks (see LightEffects.swift); per photo, not in presets. */
     public var fx: [LightEffect] = []
     /** Up to HealSpots.maxSpots healing brush strokes (see HealSpots.swift), healed in the full-resolution image; per photo, not in presets. */

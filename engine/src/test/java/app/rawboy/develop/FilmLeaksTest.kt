@@ -145,6 +145,35 @@ class FilmLeaksTest {
         assertEquals(FilmLeakType.SCRATCHES, applied.filmLeaks[0].type)
     }
 
+    /** As in web's filmleaks.test.ts: a turned box stretches along its own sides, and its opposite side stays. */
+    @Test
+    fun turnedBoxStretchesAlongItsOwnSides() {
+        val leak = FilmLeak(cx = 0.5f, cy = 0.5f, w = 0.4f, h = 0.3f, angle = 30f)
+        val before = FilmLeaks.boxPoint(leak, 3000f, 2000f, -1f, 0f)
+        val pulled = FilmLeaks.boxStretched(leak, 3000f, 2000f, 1, 0, 200f, 90f)
+        val after = FilmLeaks.boxPoint(pulled, 3000f, 2000f, -1f, 0f)
+        assertEquals(before.first, after.first, 0.01f)
+        assertEquals(before.second, after.second, 0.01f)
+        assertTrue(pulled.w > leak.w)
+        assertEquals(leak.h, pulled.h, 0f)
+        val inside = FilmLeaks.boxLocal(leak, 3000f, 2000f, before.first, before.second)
+        assertEquals(-1f, inside.first, 1e-4f)
+        assertEquals(0f, inside.second, 1e-4f)
+    }
+
+    /** Hide what's under isn't drawn on Android, but a photo's edits must not lose it here. */
+    @Test
+    fun angleAndHideAreKept() {
+        val leak = FilmLeak(type = FilmLeakType.BLOB, angle = -35f, hide = true)
+        val json = Edits.encode(DevelopParams(filmLeaks = listOf(leak)), DevelopParams())
+        val back = Edits.decode(json!!, DevelopParams())!!.filmLeaks[0]
+        assertEquals(-35f, back.angle, 0f)
+        assertTrue(back.hide)
+        val old = FilmLeaks.parseLeaks(JSONArray("[{\"type\":\"blob\",\"cx\":0.5,\"cy\":0.5,\"w\":1,\"h\":1}]"))[0]
+        assertEquals(0f, old.angle, 0f)
+        assertFalse(old.hide)
+    }
+
     @Test
     fun sprocketLongSidesByDefaultAndShortSidesWhenEnabled() {
         val landscapeLong = mutableSetOf<Int>()

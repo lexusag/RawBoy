@@ -185,7 +185,7 @@ enum AutoBatchProbe {
             if let closedSections { UserDefaults.standard.set(closedSections, forKey: "pro.closedSections") } else {
                 UserDefaults.standard.removeObject(forKey: "pro.closedSections")
             }
-            for mode in [EditorMode.geometry, .masks, .leaks, .fx, .heal, .presets] {
+            for mode in [EditorMode.geometry, .masks, .leaks, .flares, .fx, .heal, .censor, .presets] {
                 measure("tool \(mode)")
                 model.commands.send(.toggleMode(mode))
                 try? await Task.sleep(for: .milliseconds(700))

@@ -5,6 +5,8 @@ import {
   FILM_LEAK_TYPES,
   MAX_FILM_LEAKS,
   newVariation,
+  boxLocal,
+  boxPoint,
   packFilmLeaks,
   parseFilmLeaks,
   randomFilmLeak,
@@ -77,6 +79,24 @@ describe('film leaks (generated)', () => {
     expect(parsed[0].warmth).toBe(-100);
   });
 
+  it('turns: the angle is packed, kept, and 0 in older edits', () => {
+    const l = { ...randomFilmLeak('streak', 1.5, 0.5, false), angle: 30, hide: true };
+    expect(packFilmLeaks([l], 4000, 3000).look[3]).toBeCloseTo((30 * Math.PI) / 180, 6);
+    const back = parseFilmLeaks(JSON.parse(JSON.stringify([l])))[0];
+    expect([back.angle, back.hide]).toEqual([30, true]);
+    const { angle: _a, hide: _h, ...old } = l;
+    const [was] = parseFilmLeaks([old]);
+    expect([was.angle, was.hide]).toEqual([0, false]);
+  });
+
+  it('finds points in a turned box and back', () => {
+    const box = { cx: 0.4, cy: 0.6, w: 0.3, h: 0.2, angle: 35 };
+    const p = boxPoint(box, 4000, 3000, 1, -1);
+    const q = boxLocal(box, 4000, 3000, p[0], p[1]);
+    expect(q[0]).toBeCloseTo(1, 6);
+    expect(q[1]).toBeCloseTo(-1, 6);
+  });
+
   it('round-trips through edits and the opt-in leaks preset group without replacing Auto looks', () => {
     const defaults = developParams();
     const leak = randomFilmLeak('tear', 1.5, 0.33);
@@ -98,6 +118,19 @@ describe('film leaks (generated)', () => {
     expect(applied.filmLeaks.length).toBe(1);
     const { id: _c, ...fromPreset } = applied.filmLeaks[0];
     expect(fromPreset).toEqual(was);
+  });
+
+  it('leaves places to the Censor’s light looks', () => {
+    const store = new ProStore();
+    for (let i = 0; i < 3; i++) expect(store.addCensor('leak')).not.toBeNull();
+    expect(store.addFilmLeak('edge')).not.toBeNull();
+    expect(store.addFilmLeak('edge')).toBeNull();
+    expect(store.censorRoom('leak')).toBe(false);
+    expect(store.addCensor('leak')).toBeNull();
+    for (let i = 0; i < 4; i++) expect(store.addFlare()).not.toBeNull();
+    expect(store.addFlare()).toBeNull();
+    expect(store.addCensor('flare')).toBeNull();
+    expect(store.addCensor('blur')).not.toBeNull();
   });
 
   it('shares the MAX_LEAKS budget with hand-made leaks in ProStore and round-trips in AutoSidecar', () => {

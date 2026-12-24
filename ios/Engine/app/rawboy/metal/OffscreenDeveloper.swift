@@ -133,6 +133,13 @@ final class OffscreenDeveloper {
             ? denoiser.encode(commands, src: image, srcKey: uploads, pixelScale: pixelScale, denoise: params.denoise,
                               colorDenoise: params.colorDenoise)
             : image
+        // The censor layers, so nothing after this reads a censored area's original pixels.
+        if params.censor != nil, let censor = textures.censor {
+            let r = geometry.input
+            input = censor.encode(commands, params.censor, .export, input: input, stamp: [Double(uploads)],
+                                  at: .init(x: Float(r.x), y: Float(r.y), scaleX: Float(r.width) / Float(input.width),
+                                            scaleY: Float(r.height) / Float(input.height)))
+        }
         // Local tone: the gain map (whole image) times this tile's pixels, after the denoise has seen the raw's own noise.
         if let map = params.localTone, let origin = localToneOrigin {
             input = localTonePass.encode(commands, src: input, map: map, origin: origin,

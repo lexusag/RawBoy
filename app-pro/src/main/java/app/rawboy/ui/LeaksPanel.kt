@@ -226,6 +226,9 @@ fun LeaksPanel(
                         Text(if (selectedFilm.mirror) "Flipped" else "Flip")
                     }
                 }
+                ParamSlider("Rotation", selectedFilm.angle, -180f..180f, 0f, format = { "${it.roundToInt()}°" }) { v ->
+                    setFilm { it.copy(angle = v) }
+                }
                 ParamSlider("Intensity", selectedFilm.intensity, 0f..100f, 80f, format = { "${it.roundToInt()}%" }) { v ->
                     setFilm { it.copy(intensity = v) }
                 }
@@ -254,7 +257,7 @@ fun LeaksPanel(
                     setFilm { it.copy(contrast = v) }
                 }
                 LeakNote(
-                    "Drag inside the box to move, or drag any of its 8 handles to stretch along X/Y. The bright edge marks where light enters or the film ends.",
+                    "Drag inside the box to move it, its 8 handles to stretch it, or the round knob to turn it. The bright edge marks where light enters or the film ends.",
                     Modifier.padding(top = 8.dp),
                 )
             }

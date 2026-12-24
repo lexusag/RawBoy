@@ -59,6 +59,8 @@ final class BokehTexture {
      * next photo's array of the same size, which then skipped the upload and blurred the previous photo.
      */
     private var uploaded: [UInt16]?
+    /** `source` has its smaller levels (not made while its censored copy stands in for it). */
+    private var mipped = false
     private var radii: MTLTexture?
     /** The result, sampled by the develop shader; 1x1 transparent until the first blur. */
     private(set) var output: MTLTexture
@@ -91,50 +93,41 @@ final class BokehTexture {
 
     /**
      * Brings the blur up to date for [p]; [brush] is the brush atlas the masks read, [depth] the portrait depth map
-     * and [base] the 512 px copy that guides it along the photo's edges (all already uploaded).
+     * and [base] the 512 px copy that guides it along the photo's edges (all already uploaded); [censor]: the pre-pass,
+     * prepared for [p].
      */
-    func bind(_ p: ShaderParams, brush: MTLTexture, depth: MTLTexture, base: MTLTexture) {
+    func bind(_ p: ShaderParams, brush: MTLTexture, depth: MTLTexture, base: MTLTexture, censor: CensorPass?) {
         guard let g = Self.geometry(p), let src = p.bokehSource else { return }
-        render(p, src, g, brush, depth, base)
+        render(p, src, g, brush, depth, base, censor)
     }
 
     private func upload(_ src: PreviewImage) -> Bool {
         let base = src.pixels.withUnsafeBufferPointer { $0.baseAddress }
         if let u = uploaded, u.withUnsafeBufferPointer({ $0.baseAddress }) == base, let t = source, t.width == src.width, t.height == src.height { return false }
-        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: src.width, height: src.height,
-                                                         mipmapped: true)
-        d.usage = .shaderRead
-        d.storageMode = .shared
-        guard let t = ctx.device.makeTexture(descriptor: d) else { return false }
-        // RGB half floats -> RGBA (alpha 1): Metal has no 3-channel formats.
-        var rgba = [UInt16](repeating: 0x3C00, count: src.width * src.height * 4)
-        src.pixels.withUnsafeBufferPointer { px in
-            rgba.withUnsafeMutableBufferPointer { dst in
-                for i in 0..<(src.width * src.height) {
-                    dst[i * 4] = px[i * 3]
-                    dst[i * 4 + 1] = px[i * 3 + 1]
-                    dst[i * 4 + 2] = px[i * 3 + 2]
-                }
-            }
-        }
-        t.replace(region: MTLRegionMake2D(0, 0, src.width, src.height), mipmapLevel: 0, withBytes: rgba,
-                  bytesPerRow: src.width * 8)
+        guard let t = DevelopTextures.mippedTexture(src) else { return false }
         source = t
         uploaded = src.pixels
         key = ""
+        mipped = false
         return true
     }
 
     private func render(_ p: ShaderParams, _ src: PreviewImage, _ g: Geometry, _ brush: MTLTexture,
-                        _ depth: MTLTexture, _ base: MTLTexture) {
-        let fresh = upload(src)
-        guard let source else { return }
+                        _ depth: MTLTexture, _ base: MTLTexture, _ censor: CensorPass?) {
+        _ = upload(src)
+        guard var source else { return }
+        // Censored areas are blurred from their censored copy, never from the original.
+        if p.censor != nil, let censor, let commands = ctx.queue.makeCommandBuffer() {
+            source = censor.encode(commands, p.censor, .bokeh, input: source, at: .whole(src.width, src.height, of: src), mipmapped: true)
+            commands.commit()
+        }
+        let censored = p.censor == nil ? 0 : censor?.generation(.bokeh) ?? 0
         let l = p.layers
         let brushes = l.brush.map { r in r.map { "\(ObjectIdentifier($0).hashValue)@\($0.version)" } ?? "-" }
         let depthKey = p.depthMap.map { String(ObjectIdentifier($0).hashValue) } ?? "-"
         // base.width: the depth map follows the photo's edges by the 512 px copy, a stand-in until it is uploaded.
         let newKey = "\(g.width)x\(g.height)|\(l.count)|\(l.geom)|\(l.shape)|\(l.form)|\(l.color)|\(l.blur)|\(brushes)"
-            + "|\(depthKey)|\(p.depthBlurPx)|\(p.depthFocus)|\(p.depthFalloff)|\(p.depthEdge)|\(base.width)"
+            + "|\(depthKey)|\(p.depthBlurPx)|\(p.depthFocus)|\(p.depthFalloff)|\(p.depthEdge)|\(base.width)|\(censored)"
         if newKey == key { return }
         if g.width != width || g.height != height || radii == nil {
             let usage: MTLTextureUsage = [.renderTarget, .shaderRead]
@@ -146,9 +139,10 @@ final class BokehTexture {
             height = g.height
         }
         guard let radii, let commands = ctx.queue.makeCommandBuffer() else { return }
-        if fresh, source.mipmapLevelCount > 1, let blit = commands.makeBlitCommandEncoder() {
+        if !mipped, p.censor == nil, source.mipmapLevelCount > 1, let blit = commands.makeBlitCommandEncoder() {
             blit.generateMipmaps(for: source)
             blit.endEncoding()
+            mipped = true
         }
         let lod = max(0, log2(Float(max(src.width, src.height)) / Float(max(g.width, g.height))))
 

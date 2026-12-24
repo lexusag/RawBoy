@@ -52,8 +52,8 @@ struct LeakPanelActions {
     let onRandomFilm: (FilmLeakType, Bool) -> Void
     let onUpdateFilm: (String, Bool, (inout FilmLeak) -> Void) -> Void
     let onRemoveFilm: (String) -> Void
-    /** Switches to the light effects tool (they share one top-bar button). */
-    let onFx: () -> Void
+    /** Switches to another light tool (they share one top-bar button). */
+    let onTool: (EditorMode) -> Void
     let onToggleZoom: () -> Void
     let onDone: () -> Void
 }
@@ -95,6 +95,8 @@ struct LeaksPanel: View {
     let selectedId: String?
     let filmLeaks: [FilmLeak]
     let selectedFilmId: String?
+    /** Generated leaks the photo takes: fewer while the Censor draws some. */
+    let filmRoom: Int
     let zoomed: Bool
     let actions: LeakPanelActions
     @State private var genType: FilmLeakType? = nil
@@ -106,6 +108,7 @@ struct LeaksPanel: View {
     #endif
 
     private var budgetLeft: Bool { leaks.count + filmLeaks.count < LightLeaks.maxLeaks }
+    private var filmBudgetLeft: Bool { filmLeaks.count < filmRoom }
     private var totalLayers: Int { leaks.count + filmLeaks.count }
 
     var body: some View {
@@ -122,13 +125,7 @@ struct LeaksPanel: View {
         let selectedManual = leaks.first { $0.id == selectedId }
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
-                Picker("", selection: Binding(get: { false }, set: { if $0 { actions.onFx() } })) {
-                    Text("Light leaks").tag(false)
-                    Text("Effects").tag(true)
-                }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-                .neutralSegments()
+                LightToolPicker(tool: .leaks, onTool: actions.onTool)
                 Button(zoomed ? "Fit" : "100%", action: actions.onToggleZoom)
                     .controlSize(.small)
                 Button("Done", action: actions.onDone)
@@ -174,7 +171,7 @@ struct LeaksPanel: View {
     }
 
     private var macCreateSection: some View {
-        let canRoll = leaks.count < LightLeaks.maxLeaks
+        let canRoll = filmRoom > 0
         let showSprockets = genType == nil || genType == .sprocket
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
@@ -209,7 +206,7 @@ struct LeaksPanel: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-                .disabled(!budgetLeft)
+                .disabled(!filmBudgetLeft)
                 .help("Add as a new film leak layer")
             }
 
@@ -442,6 +439,8 @@ struct LeaksPanel: View {
                 .buttonStyle(.plain)
                 .help(fl.mirror ? "Flipped — click to unflip" : "Flip along the source edge")
             }
+            ParamSlider(label: "Rotation", value: fl.angle, range: -180...180, defaultValue: 0,
+                        format: { "\(Int($0.rounded()))°" }) { v in setFilm(fl) { $0.angle = v } }
 
             VStack(alignment: .leading, spacing: 0) {
                 SectionLabel("Look")
@@ -456,6 +455,12 @@ struct LeaksPanel: View {
                 ParamSlider(label: "Variant", value: fl.variant, range: 0...100, defaultValue: 50,
                             format: formatPlain) { v in setFilm(fl) { $0.variant = v } }
             }
+
+            Toggle("Hide what’s under", isOn: Binding(get: { fl.hide }, set: { v in setFilm(fl, true) { $0.hide = v } }))
+                .toggleStyle(.checkbox)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .help("What lies under the leak’s bright parts is averaged away, so nothing shows through them")
 
             Divider()
 
@@ -496,7 +501,7 @@ struct LeaksPanel: View {
                 }
             }
 
-            Note("Drag the box to move, or its 8 handles to stretch. The bright edge marks where light enters or the film ends.")
+            Note("Drag the box to move, its 8 handles to stretch or its round knob to turn. The bright edge marks where light enters or the film ends.")
         }
     }
 
@@ -637,12 +642,7 @@ struct LeaksPanel: View {
     private var iosBody: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Picker("", selection: Binding(get: { false }, set: { if $0 { actions.onFx() } })) {
-                    Text("Light leaks").tag(false)
-                    Text("Effects").tag(true)
-                }
-                .pickerStyle(.segmented)
-                .neutralSegments()
+                LightToolPicker(tool: .leaks, onTool: actions.onTool)
                 Button(zoomed ? "Fit" : "100%", action: actions.onToggleZoom)
                 Button("Done", action: actions.onDone).fontWeight(.semibold)
             }
@@ -743,10 +743,10 @@ struct LeaksPanel: View {
                         if let t = genType { actions.onRandomFilm(t, shortSideSprockets) } else { actions.onRandomRoll(shortSideSprockets) }
                     }
                         .font(.subheadline).fontWeight(.medium)
-                        .disabled(leaks.count >= LightLeaks.maxLeaks)
+                        .disabled(filmRoom == 0)
                     Button("Roll") { actions.onRandomRoll(shortSideSprockets) }
                         .font(.subheadline)
-                        .disabled(leaks.count >= LightLeaks.maxLeaks)
+                        .disabled(filmRoom == 0)
                     Text("Short-side sprockets")
                         .font(.caption)
                         .padding(.horizontal, 9).padding(.vertical, 4)
@@ -760,7 +760,7 @@ struct LeaksPanel: View {
                         }
                         .font(.subheadline)
                     }
-                    if budgetLeft, let t = genType {
+                    if filmBudgetLeft, let t = genType {
                         Button("+ Add \(t.label)") { actions.onAddFilm(t, shortSideSprockets) }
                             .font(.subheadline)
                     }
@@ -804,6 +804,11 @@ struct LeaksPanel: View {
             Spacer()
         }
         .padding(.vertical, 2)
+        ParamSlider(label: "Rotation", value: fl.angle, range: -180...180, defaultValue: 0,
+                    format: { "\(Int($0.rounded()))°" }) { v in setFilm(fl) { $0.angle = v } }
+        Toggle("Hide what’s under", isOn: Binding(get: { fl.hide }, set: { v in setFilm(fl, true) { $0.hide = v } }))
+            .font(.subheadline)
+            .padding(.vertical, 4)
         ParamSlider(label: "Intensity", value: fl.intensity, range: 0...100, defaultValue: 80,
                     format: { "\(Int($0.rounded()))%" }) { v in setFilm(fl) { $0.intensity = v } }
         ParamSlider(label: "Softness", value: fl.softness, range: 0...100, defaultValue: 50,
@@ -822,7 +827,7 @@ struct LeaksPanel: View {
                     format: formatPlain) { v in setFilm(fl) { $0.fade = v } }
         ParamSlider(label: "Contrast", value: fl.contrast, range: -100...100, defaultValue: 0,
                     format: formatPlain) { v in setFilm(fl) { $0.contrast = v } }
-        Note("Drag inside the box to move, or drag any of its 8 handles to stretch along X/Y. The bright edge marks where light enters or the film ends.")
+        Note("Drag inside the box to move it, its 8 handles to stretch it, or the round knob to turn it. The bright edge marks where light enters or the film ends.")
     }
 
     @ViewBuilder

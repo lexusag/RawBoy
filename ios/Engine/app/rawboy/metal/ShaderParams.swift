@@ -54,6 +54,10 @@ public final class ShaderParams: @unchecked Sendable {
     public let leaks: LeakUniforms
     /** Generated film leaks over the finished picture (shaders/film_leak.glsl). */
     public let filmLeaks: FilmLeakUniforms
+    /** Lens flares over the finished picture, after the film leaks (shaders/lens_flare.glsl). */
+    public let flares: FlareUniforms
+    /** Censor layers for the censor pre-pass (CensorPass), or nil: nothing censored. */
+    public let censor: CensorUniforms?
     /** Light effects over the finished picture, after the leaks (shaders/light_fx.glsl). */
     public let fx: FxUniforms
     /** Film stock (shaders/film_form.glsl) matching DevelopParams.film, or nil for none. */
@@ -98,7 +102,7 @@ public final class ShaderParams: @unchecked Sendable {
                 base: PreviewImage?, bloom: Float, bloomHalo: PreviewImage?, bloomTail: PreviewImage?,
                 skinRetouch: Float, skinMask: SkinMask?, grainSizeScale: Float = 1, gamutSoft: Float = 1,
                 toneMapper: Int = 0, displaySource: Float = 0, layers: LayerUniforms = .none, leaks: LeakUniforms = .none,
-                filmLeaks: FilmLeakUniforms = .none, fx: FxUniforms = .none,
+                filmLeaks: FilmLeakUniforms = .none, flares: FlareUniforms = .none, censor: CensorUniforms? = nil, fx: FxUniforms = .none,
                 film: FilmData? = nil, filmAmount: Float = 0,
                 filmGrain: Float = 1, halation: Float = 1, curve: [Float]? = nil, clipLevel: Float = 0,
                 anamorphic: Float = 0, anamorphicTint: [Float] = AnamorphicColor.neutral.tintVec(ghosts: false),
@@ -142,6 +146,8 @@ public final class ShaderParams: @unchecked Sendable {
         self.layers = layers
         self.leaks = leaks
         self.filmLeaks = filmLeaks
+        self.flares = flares
+        self.censor = censor
         self.fx = fx
         self.film = film
         self.filmAmount = filmAmount
@@ -211,7 +217,9 @@ public final class ShaderParams: @unchecked Sendable {
      * [grainSizeScale] / [grainStrength]: grain cell size and amplitude factors, for apps that size grain
      * differently. [maskView]: mask layer whose mask is shown in red (Masks tool), or nil. [brushFor]: each layer's
      * painted mask (the session's cache); none by default (Auto, Camera). [film]: the loaded film stock for
-     * DevelopParams.film (Pro, Auto, Camera).
+     * DevelopParams.film (Pro, Auto, Camera). [censorFor]: painted coverage of each censor layer (the session's cache);
+     * [censorSource]: whole-image copy the censor effects average (the session preview), nil: nothing censored;
+     * [censorView]: the Censor panel's Show cover.
      */
     public static func from(_ p: DevelopParams, asShot: DevelopParams, lut: LutData?, lens: LensTransform,
                             base: PreviewImage?, bloomSources: BloomSources?, skinMask: SkinMask?,
@@ -219,17 +227,26 @@ public final class ShaderParams: @unchecked Sendable {
                             brushFor: (MaskLayer) -> BrushRaster? = { _ in nil },
                             film: FilmData? = nil, flareSource: PreviewImage? = nil,
                             bokehSource: PreviewImage? = nil, retouchMap: RetouchMap? = nil,
-                            depthMap: DepthMap? = nil, checkView: Int = 0) -> ShaderParams {
+                            depthMap: DepthMap? = nil, checkView: Int = 0,
+                            censorFor: (CensorLayer) -> CensorRaster? = { _ in nil }, censorSource: PreviewImage? = nil,
+                            censorView: Bool = false) -> ShaderParams {
         let filmUsed = film.flatMap { $0.stock.id == p.film ? $0 : nil }
         let sourceWhite = WhiteBalance.xyFromTempTint(Double(asShot.temperature), Double(asShot.tint))
         let targetWhite = WhiteBalance.xyFromTempTint(Double(p.temperature), Double(p.tint))
+        // White balance, then the RGB primaries adjustment, then the B&W filter; all 3x3 in linear Rec.2020.
+        let whiteBalance = Mat3.toGlColumnMajor(
+            Mat3.multiply(p.bwFilter.matrix(),
+                          Mat3.multiply(Primaries.fromParams(p), WhiteBalance.rebalanceMatrix(asShotXY: sourceWhite, targetXY: targetWhite))))
+        let exposure = powf(2, p.exposure + baseExposureEv)
+        let contrast = powf(2, p.contrast / 100 * 0.7)
+        let (w, h) = (lens.width, lens.height)
+        // The Censor's light first: when all places are taken, a cover never goes without.
+        let coveringLeaks = Censor.leaks(p.censor, Float(w), Float(h))
+        let coveringFlares = Censor.flares(p.censor, Float(w), Float(h))
         return ShaderParams(
-            // White balance, then the RGB primaries adjustment, then the B&W filter; all 3x3 in linear Rec.2020.
-            whiteBalance: Mat3.toGlColumnMajor(
-                Mat3.multiply(p.bwFilter.matrix(),
-                              Mat3.multiply(Primaries.fromParams(p), WhiteBalance.rebalanceMatrix(asShotXY: sourceWhite, targetXY: targetWhite)))),
-            exposure: powf(2, p.exposure + baseExposureEv),
-            contrast: powf(2, p.contrast / 100 * 0.7),
+            whiteBalance: whiteBalance,
+            exposure: exposure,
+            contrast: contrast,
             saturation: 1 + p.saturation / 100,
             shadows: p.shadows / 100,
             highlights: p.highlights / 100,
@@ -263,7 +280,11 @@ public final class ShaderParams: @unchecked Sendable {
                                tint: p.tint, clarityReady: base != nil, viewId: maskView, brushFor: brushFor,
                                retouchMapStrength: retouchMap?.strength ?? 0, checkView: checkView),
             leaks: LightLeaks.pack(p.leaks, imageWidth: lens.width, imageHeight: lens.height),
-            filmLeaks: FilmLeaks.pack(p.filmLeaks, imageWidth: lens.width, imageHeight: lens.height),
+            filmLeaks: FilmLeaks.pack(coveringLeaks + p.filmLeaks, imageWidth: w, imageHeight: h, free: Set(coveringLeaks.map(\.id))),
+            flares: LensFlares.pack(coveringFlares + p.flares, imageWidth: w, imageHeight: h),
+            censor: CensorUniforms.pack(p.censor, imageWidth: w, imageHeight: h, rasterFor: censorFor, source: censorSource,
+                                        whiteBalance: whiteBalance, exposure: exposure, contrast: contrast, leaks: p.filmLeaks,
+                                        flares: p.flares, view: censorView),
             fx: LightEffects.pack(p.fx, imageWidth: lens.width, imageHeight: lens.height),
             film: filmUsed,
             filmAmount: filmUsed != nil ? (p.filmAmount / 100).clamped(0, 1) : 0,

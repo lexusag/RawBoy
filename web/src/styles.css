@@ -112,6 +112,19 @@ button.icon.active {
   box-shadow: inset 0 -2px 0 var(--accent);
 }
 
+/* Small laptops and landscape tablets: Pro's tools move closer together, or Export and Help end up past the edge. */
+@media (max-width: 1400px) and (min-width: 701px) {
+  .pro-toolbar {
+    gap: 2px;
+  }
+
+  .pro-toolbar button.icon,
+  .pro-toolbar button.text {
+    padding-left: 5px;
+    padding-right: 5px;
+  }
+}
+
 /* Tablets: a little tighter, so the file name keeps some room. */
 @media (max-width: 900px) {
   .toolbar .app-switcher button {
@@ -2293,6 +2306,11 @@ line.curve-grid,
 }
 
 /* Censor panel: brush colour row (Auto, swatch, hex, Pick) and recent colours. */
+.censor-iris {
+  display: grid;
+  grid-template-columns: 40px 1fr;
+  align-items: center;
+}
 .censor-colour {
   display: flex;
   flex-direction: column;

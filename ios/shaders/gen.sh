@@ -22,23 +22,24 @@ header() {  # header <out declaration>
     printf '%s\n' "$1"
 }
 
-body() {  # develop.glsl, the film formation, lens_blur.glsl, light_leak.glsl, film_leak.glsl, light_fx.glsl, main_body.glsl
+body() {  # develop.glsl, the film formation, lens_blur.glsl, light_leak.glsl, film_leak.glsl, lens_flare.glsl, light_fx.glsl, main_body.glsl
     cat "$SRC/develop.glsl"
     cat "$SRC/film_form.glsl"
     cat "$SRC/lens_blur.glsl"
     cat "$SRC/light_leak.glsl"
     cat "$SRC/film_leak.glsl"
+    cat "$SRC/lens_flare.glsl"
     cat "$SRC/light_fx.glsl"
     cat "$SRC/main_body.glsl"
 }
 
 { header "out vec4 fragColor;"; body
-  printf '    if (uLutAmount > 0.0) c = clamp(applyLut(c), 0.0, 1.0);\n    if (uCurveOn > 0.0) c = applyCurves(c);\n    if (uLeakCount > 0) c = applyLeaks(c, srcG, outPx);\n    if (uFlCount > 0) c = applyFilmLeaks(c, srcG, outPx);\n    if (uFxCount > 0) c = applyLightFx(c, srcG, outPx);\n    if (uMonoFx > 0.0) c = monoFx(c);\n'
+  printf '    if (uLutAmount > 0.0) c = clamp(applyLut(c), 0.0, 1.0);\n    if (uCurveOn > 0.0) c = applyCurves(c);\n    if (uLeakCount > 0) c = applyLeaks(c, srcG, outPx);\n    if (uFlCount > 0) c = applyFilmLeaks(c, srcG, outPx);\n    if (uLfCount > 0) c = applyFlares(c, srcG, outPx);\n    if (uFxCount > 0) c = applyLightFx(c, srcG, outPx);\n    if (uMonoFx > 0.0) c = monoFx(c);\n'
   printf '    float fm = uClipFrame > 0.5 ? frameMask(srcG) : 1.0;\n    if (uClipWarn > 0.0 && fm >= 1.0) c = clipWarning(c);\n    fragColor = vec4(c * fm, 1.0);\n}\n'
 } > "$TMP/develop_frag.frag"
 
 { header "out uvec4 fragColor;"; body
-  printf '    if (uLutAmount > 0.0) c = clamp(applyLut(c), 0.0, 1.0);\n    if (uCurveOn > 0.0) c = applyCurves(c);\n    if (uLeakCount > 0) c = applyLeaks(c, srcG, outPx);\n    if (uFlCount > 0) c = applyFilmLeaks(c, srcG, outPx);\n    if (uFxCount > 0) c = applyLightFx(c, srcG, outPx);\n    if (uMonoFx > 0.0) c = monoFx(c);\n'
+  printf '    if (uLutAmount > 0.0) c = clamp(applyLut(c), 0.0, 1.0);\n    if (uCurveOn > 0.0) c = applyCurves(c);\n    if (uLeakCount > 0) c = applyLeaks(c, srcG, outPx);\n    if (uFlCount > 0) c = applyFilmLeaks(c, srcG, outPx);\n    if (uLfCount > 0) c = applyFlares(c, srcG, outPx);\n    if (uFxCount > 0) c = applyLightFx(c, srcG, outPx);\n    if (uMonoFx > 0.0) c = monoFx(c);\n'
   # 16-bit unsigned integer target, as Android's export: exact, no float rounding of the output.
   printf '    if (uClipFrame > 0.5) c *= frameMask(srcG);\n    fragColor = uvec4(uvec3(c * 65535.0 + 0.5), 65535u);\n}\n'
 } > "$TMP/develop_export.frag"
@@ -48,6 +49,14 @@ body() {  # develop.glsl, the film formation, lens_blur.glsl, light_leak.glsl, f
 
 # The film scan export's upscale pre-pass (shaders/scan.frag: one complete program, run in six passes).
 sed 's/#version 300 es/#version 310 es/' "$SRC/scan.frag" > "$TMP/scan.frag"
+
+# The censor pre-pass (shaders/censor.frag: one complete program) with the leaks' and flares' own code at its lights line, as
+# web's CensorPass.ts puts it there, so that it knows where light that hides what is under it is bright.
+{ sed '/^\/\/@lights$/,$d; s/#version 300 es/#version 310 es/' "$SRC/censor.frag"
+  printf 'const float uGrain = 0.0;\nconst float uGrainSize = 1.0;\nvec3 grainNoise(vec2 p, float tone) { return vec3(0.0); }\n'
+  cat "$SRC/light_leak.glsl" "$SRC/film_leak.glsl" "$SRC/lens_flare.glsl"
+  sed '1,/^\/\/@lights$/d' "$SRC/censor.frag"
+} > "$TMP/censor.frag"
 
 sed 's/#version 300 es/#version 310 es/' "$SRC/develop.vert" > "$TMP/develop_vert.vert"
 
@@ -62,6 +71,7 @@ translate develop_frag develop_frag.frag developFragment frag
 translate develop_export develop_export.frag developExportFragment frag
 translate bokeh_prep bokeh_prep.frag bokehPrepFragment frag
 translate scan scan.frag scanFragment frag
+translate censor censor.frag censorFragment frag
 
 python3 -I - "$TMP" "$OUT/DevelopLayout.swift" << 'EOF'
 import json, sys
@@ -81,6 +91,7 @@ fsize, fbuf, funi, ftex = layout("develop_frag")
 esize, ebuf, euni, etex = layout("develop_export")
 psize, pbuf, puni, ptex = layout("bokeh_prep")
 ssize, sbuf, suni, stex = layout("scan")
+csize, cbuf, cuni, ctex = layout("censor")
 if (fsize, funi, ftex) != (esize, euni, etex):
     sys.exit("gen.sh: preview and export fragment shaders have different layouts")
 
@@ -135,6 +146,16 @@ enum DevelopLayout {{
     ]
     static let scanTextures: [String: Int] = [
 {chr(10).join(f'        "{n}": {b},' for n, b in sorted(stex.items(), key=lambda kv: kv[1]))}
+    ]
+
+    /** The censor pre-pass (censor.frag). */
+    static let censorBlockSize = {csize}
+    static let censorBufferIndex = {cbuf}
+    static let censorUniforms: [String: Uniform] = [
+{table(cuni)}
+    ]
+    static let censorTextures: [String: Int] = [
+{chr(10).join(f'        "{n}": {b},' for n, b in sorted(ctex.items(), key=lambda kv: kv[1]))}
     ]
 }}
 """

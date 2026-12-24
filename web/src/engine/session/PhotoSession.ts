@@ -456,13 +456,14 @@ export class PhotoSession {
     film: FilmData | null = this._state.filmData,
     retouch: RetouchMap | null = this._state.retouchMap,
     checkView = 0,
+    censorView = false,
   ): ShaderParams {
     const s = this._state;
     p = effectiveParams(p, defaults);
     return ShaderParams.from(
       p, defaults, lut, this.lensFor(p), s.base, s.bloomSources, s.skin.kind === 'ready' ? s.skin.mask : null, 1, 1, maskView,
       (l) => this.brushRaster(l), film, s.bokehSource, s.flareSource, retouch, s.depthMap,
-      (l) => this.censorRaster(l), s.preview, checkView,
+      (l) => this.censorRaster(l), s.preview, checkView, censorView,
     );
   }
 
@@ -1127,7 +1128,7 @@ export async function editTexturesOf(image: RawImage, p: DevelopParams): Promise
   const blurs = p.masks.some((l) => l.enabled && l.opacity > 0 && l.adjust.lensBlur > 0);
   const bokehSource = blurs ? await image.createPreview(BOKEH_SOURCE_MAX_DIMENSION) : null;
   const flareSource = p.anamorphic > 0 ? makeFlareSource(await image.createPreview(FLARE_SOURCE_MAX_DIMENSION, true)) : null;
-  const censors = (p.censor ?? []).some((l) => l.enabled);
+  const censors = (p.censor ?? []).some((l) => l.enabled) || (p.filmLeaks ?? []).some((l) => l.enabled && l.hide) || (p.flares ?? []).some((f) => f.enabled && f.hide);
   const painted = p.masks.some((l) => l.strokes.length);
   const preview = censors || painted ? await image.createPreview(PREVIEW_MAX_DIMENSION) : null;
   return {

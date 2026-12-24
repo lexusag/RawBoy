@@ -1,7 +1,9 @@
 import { useState } from 'react';
 import {
+  CENSOR_BLADES,
   CENSOR_EFFECT_NAMES,
-  CENSOR_EFFECTS,
+  CENSOR_FLARES,
+  CENSOR_LEAKS,
   CENSOR_RADIUS_MAX,
   CENSOR_RADIUS_MIN,
   CENSOR_SIZE_MAX,
@@ -12,19 +14,25 @@ import {
   DEFAULT_HATCHING_CONTRAST,
   DEFAULT_KEEP_COLOUR,
   MAX_CENSOR_LAYERS,
+  MAX_CENSOR_SHAPES,
   MAX_CENSOR_STROKES,
   MOSAIC_SHAPES,
-  newCensorEllipse,
+  censorFlare,
+  censorLeak,
   newCensorSeed,
   parseColour,
   type CensorEffect,
   type CensorLayer,
+  type CensorShapeKind,
   type MosaicShape,
   withCensorEffect,
 } from '../../engine/develop/Censor';
-import { ParamSlider } from '../common/ParamSlider';
+import { FILM_LEAK_LABELS, FILM_PALETTES, FILM_PALETTE_LABELS, filmPaletteCss, newVariation, type FilmLeak, type FilmLeakType, type FilmPalette } from '../../engine/develop/FilmLeaks';
+import { FLARE_DEFAULT_INTENSITY, FLARE_DEFAULT_SOFTNESS, FLARE_LABELS, flareHasDirection, newFlareVariation, type FlareType, type LensFlare } from '../../engine/develop/LensFlares';
+import { ParamSlider, formatPlain } from '../common/ParamSlider';
 import type { CensorBrush, CensorTool } from './CensorOverlay';
 import { Note } from './Controls';
+import { DiceIcon, HUE_TRACK, hueName } from './FxPanel';
 
 /** Exponential 0..100 slider <-> a value in [lo, hi], so small sizes are easy to set. */
 const logScale = (lo: number, hi: number) => ({
@@ -51,14 +59,24 @@ const TOOL_NAMES: Record<CensorTool, string> = {
   paint: 'Paint',
   erase: 'Erase',
   ellipse: 'Ellipse',
+  rect: 'Rectangle',
   pick: 'Pick colour',
 };
 const TOOL_TITLES: Record<CensorTool, string> = {
   paint: 'Paint the effect on (P)',
   erase: 'Take it away again (E, or hold Alt; a pen’s eraser end)',
-  ellipse: 'Drag out an ellipse, the quickest cover (Shift: a circle)',
+  ellipse: 'Drag out an ellipse, the quickest cover (O; Shift: a circle)',
+  rect: 'Drag out a rectangle from corner to corner (R; Shift: a square)',
   pick: 'Pick the brush colour from the photo (I)',
 };
+/** The looks, plainest first: optics and light, then painted and printed ones. */
+const EFFECT_GROUPS: readonly { label: string; effects: readonly CensorEffect[] }[] = [
+  { label: 'Light', effects: ['blur', 'leak', 'flare'] },
+  { label: 'Texture', effects: ['smear', 'glass', 'mosaic'] },
+  { label: 'Drawn', effects: ['paint', 'halftone', 'hatching', 'brush'] },
+];
+/** The light looks: they have a size, a pattern and colours of their own. */
+const LIGHT_LOOKS: readonly CensorEffect[] = ['leak', 'flare'];
 const RECENT_KEY = 'rawboy.censor.recentColours';
 const RECENT_MAX = 8;
 
@@ -94,15 +112,22 @@ interface Props {
   onRemove: (id: string) => void;
   onUndoStroke: (id: string) => void;
   onClear: (id: string) => void;
-  /** Image fractions of the view's middle, for a new ellipse. */
-  viewCentre: () => [number, number];
+  shapeId: string | null;
+  /** Adds an ellipse or a rectangle in the middle of the view. */
+  onAddShape: (kind: CensorShapeKind) => void;
+  onRemoveShape: (shapeId: string) => void;
+  /** Whether a layer can take [effect] now (the light looks share the Light tool's leaks and flares). */
+  hasRoom: (effect: CensorEffect) => boolean;
+  /** Show cover: the covered area marked on the photo. */
+  showCover: boolean;
+  onShowCover: (on: boolean) => void;
   onDone: () => void;
 }
 
 /**
- * Censor (the Artistic Paintbrush): cover parts of the photo (nudity, for posting) with a painterly effect that hides
- * what is under it completely: oil paint strokes, mosaic, a smear, frosted glass, halftone print, pen hatching or a dry ink brush. Each layer is one
- * effect over what is painted on it (CensorOverlay) and an optional ellipse. A top-bar mode like Healing brush.
+ * Censor: cover parts of the photo (nudity, for posting) with a look that hides what is under it: a lens blur, a light
+ * leak, a lens flare, or a painted, printed or drawn one. Each layer is one look over its ellipses, rectangles and what is
+ * painted on it (CensorOverlay). A top-bar mode like Healing brush.
  */
 export function CensorPanel(props: Props) {
   const { layers, selectedId, tool, brush, onSelect, onTool, onBrush, onAdd, onUpdate, onRemove } = props;
@@ -130,8 +155,8 @@ export function CensorPanel(props: Props) {
       </div>
       {layers.length === 0 && (
         <Note>
-          Cover parts of the photo before you post it: add a layer, then paint over the area on the photo, or drag out an ellipse. The effect replaces
-          what is underneath completely, before any other edit, so nothing (sharpening, clarity, bloom) can bring it back. It changes only what you
+          Cover parts of the photo before you post it: drag out an ellipse or a rectangle on the photo, or paint over the area, then choose a look. What
+          is underneath is averaged away before any other edit, so nothing (sharpening, clarity, bloom) can bring it back. It changes only what you
           export; the original file is untouched.
         </Note>
       )}
@@ -147,7 +172,7 @@ export function CensorPanel(props: Props) {
             <span className="preset-name">{l.name}</span>
             <span className="preset-groups">
               {CENSOR_EFFECT_NAMES[l.effect]} · {l.strokes.length} {l.strokes.length === 1 ? 'stroke' : 'strokes'}
-              {l.ellipse ? ' · ellipse' : ''}
+              {l.shapes.length > 0 ? ` · ${l.shapes.length} ${l.shapes.length === 1 ? 'shape' : 'shapes'}` : ''}
               {l.strength < 100 ? ` · ${Math.round(l.strength)}%` : ''}
             </span>
           </button>
@@ -168,28 +193,68 @@ export function CensorPanel(props: Props) {
           type="button"
           className="text"
           disabled={full}
-          onClick={() => onAdd(layer?.effect ?? 'paint')}
+          onClick={() => onAdd(layer && props.hasRoom(layer.effect) ? layer.effect : 'blur')}
           title={full ? `Up to ${MAX_CENSOR_LAYERS} layers` : undefined}
         >
           + Layer
+        </button>
+        <button
+          type="button"
+          className={`text${props.showCover ? ' active' : ''}`}
+          aria-pressed={props.showCover}
+          disabled={layers.length === 0}
+          onClick={() => props.onShowCover(!props.showCover)}
+          title="Mark the covered area on the photo (M): red is fully covered, yellow is the soft edge"
+        >
+          Show cover
         </button>
       </div>
 
       {layer && (
         <>
-          <div className="chips" role="group" aria-label="Effect">
-            {CENSOR_EFFECTS.map((e) => (
-              <button
-                key={e}
-                type="button"
-                className={`chip${layer.effect === e ? ' active' : ''}`}
-                aria-pressed={layer.effect === e}
-                onClick={() => set((l) => withCensorEffect(l, e), true)}
-              >
-                {CENSOR_EFFECT_NAMES[e]}
-              </button>
-            ))}
-          </div>
+          {EFFECT_GROUPS.map((g) => (
+            <div key={g.label} className="chips" role="group" aria-label={`${g.label} looks`}>
+              {g.effects.map((e) => {
+                const blocked = layer.effect !== e && !props.hasRoom(e);
+                return (
+                  <button
+                    key={e}
+                    type="button"
+                    className={`chip${layer.effect === e ? ' active' : ''}`}
+                    aria-pressed={layer.effect === e}
+                    disabled={blocked}
+                    title={blocked ? `The photo already has as many ${e === 'leak' ? 'generated light leaks' : 'lens flares'} as it takes` : undefined}
+                    onClick={() => set((l) => withCensorEffect(l, e), true)}
+                  >
+                    {CENSOR_EFFECT_NAMES[e]}
+                  </button>
+                );
+              })}
+            </div>
+          ))}
+          {layer.effect === 'leak' && layer.light && <LeakLook leak={layer.light} onChange={(f, force) => set((l) => (l.light ? { ...l, light: f(l.light) } : l), force)} />}
+          {layer.effect === 'flare' && layer.flare && <FlareLook flare={layer.flare} onChange={(f, force) => set((l) => (l.flare ? { ...l, flare: f(l.flare) } : l), force)} />}
+          {LIGHT_LOOKS.includes(layer.effect) && layer.shapes.length > 1 && (
+            <Note>One light covers all of the layer’s shapes. Put shapes far apart on layers of their own.</Note>
+          )}
+          {layer.effect === 'blur' && (
+            <div className="censor-iris">
+              <span className="leak-inline-label">Iris</span>
+              <div className="segmented" role="group" aria-label="Iris blades">
+                {CENSOR_BLADES.map((n) => (
+                  <button
+                    key={n}
+                    type="button"
+                    className={layer.blades === n ? 'active' : ''}
+                    title={n === 0 ? 'Round blur discs' : `Blur discs of a ${n}-bladed iris`}
+                    onClick={() => set((l) => ({ ...l, blades: n }), true)}
+                  >
+                    {n === 0 ? 'Round' : n}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
           {layer.effect === 'mosaic' && (
             <div className="segmented" role="group" aria-label="Mosaic shape">
               {MOSAIC_SHAPES.map((s) => (
@@ -205,15 +270,15 @@ export function CensorPanel(props: Props) {
             </div>
           )}
           <>
-            <ParamSlider
-              label="Effect size"
+            {!LIGHT_LOOKS.includes(layer.effect) && <ParamSlider
+              label={layer.effect === 'blur' ? 'Blur' : 'Effect size'}
               value={effectSize.to(layer.size)}
               min={0}
               max={100}
               defaultValue={effectSize.to(CENSOR_DEFAULT_SIZES[layer.effect])}
               format={(v) => `${(effectSize.from(v) * 100).toFixed(1)}%`}
               onChange={(v) => set((l) => ({ ...l, size: effectSize.from(v) }))}
-            />
+            />}
             <ParamSlider
               label="Strength"
               value={layer.strength}
@@ -258,35 +323,38 @@ export function CensorPanel(props: Props) {
               />
             )}
             <div className="button-row">
-              <button
-                type="button"
-                className="text"
-                onClick={() => set((l) => ({ ...l, seed: newCensorSeed() }), true)}
-                title="The same effect laid out anew"
-              >
-                New pattern
-              </button>
-              {layer.ellipse ? (
-                <button type="button" className="text" onClick={() => set((l) => ({ ...l, ellipse: null }), true)}>
-                  Remove ellipse
-                </button>
-              ) : (
+              {layer.effect !== 'blur' && !LIGHT_LOOKS.includes(layer.effect) && (
                 <button
                   type="button"
                   className="text"
-                  onClick={() => {
-                    const [x, y] = props.viewCentre();
-                    set((l) => ({ ...l, ellipse: newCensorEllipse(x, y) }), true);
-                  }}
+                  onClick={() => set((l) => ({ ...l, seed: newCensorSeed() }), true)}
+                  title="The same effect laid out anew"
                 >
-                  + Ellipse
+                  New pattern
+                </button>
+              )}
+              {(['ellipse', 'rect'] as const).map((k) => (
+                <button
+                  key={k}
+                  type="button"
+                  className="text"
+                  disabled={layer.shapes.length >= MAX_CENSOR_SHAPES}
+                  onClick={() => props.onAddShape(k)}
+                  title={layer.shapes.length >= MAX_CENSOR_SHAPES ? `Up to ${MAX_CENSOR_SHAPES} shapes on a layer` : 'Put one in the middle of the view'}
+                >
+                  + {TOOL_NAMES[k]}
+                </button>
+              ))}
+              {layer.shapes.some((x) => x.id === props.shapeId) && (
+                <button type="button" className="text" onClick={() => props.shapeId && props.onRemoveShape(props.shapeId)} title="Remove the selected shape (Delete)">
+                  Remove shape
                 </button>
               )}
             </div>
           </>
 
           <div className="segmented mask-tools" role="group" aria-label="Tool">
-            {(['paint', 'erase', 'ellipse', 'pick'] as const).map((t) => (
+            {(['ellipse', 'rect', 'paint', 'erase'] as const).map((t) => (
               <button key={t} type="button" className={tool === t ? 'active' : ''} onClick={() => onTool(t)} title={TOOL_TITLES[t]}>
                 {TOOL_NAMES[t]}
               </button>
@@ -322,7 +390,7 @@ export function CensorPanel(props: Props) {
             onChange={(v) => onBrush({ ...brush, smoothing: v })}
           />
 
-          {
+          {!LIGHT_LOOKS.includes(layer.effect) && (
             <div className="censor-colour">
               <div className="censor-colour-row">
                 <span className="censor-colour-label">Colour</span>
@@ -394,7 +462,7 @@ export function CensorPanel(props: Props) {
                 />
               )}
             </div>
-          }
+          )}
 
           <div className="button-row">
             <button
@@ -406,17 +474,96 @@ export function CensorPanel(props: Props) {
             >
               Undo stroke
             </button>
-            <button type="button" className="text" onClick={() => props.onClear(layer.id)} disabled={layer.strokes.length === 0 && !layer.ellipse}>
+            <button type="button" className="text" onClick={() => props.onClear(layer.id)} disabled={layer.strokes.length === 0 && layer.shapes.length === 0}>
               Clear
             </button>
           </div>
           {layer.strokes.length >= MAX_CENSOR_STROKES && <Note>That is the most strokes a layer takes; add another layer to paint more.</Note>}
           <Note>
-            Brush settings and colour apply to new strokes. [ and ] change the brush size, P paints, E erases, I picks a colour, Alt erases while
-            held; a pen’s pressure changes the brush size. Zoom (double-click or Z) for edges; Space pans.
+            Drag a shape by its middle, pull its dots to size it and its round knob to turn it (Shift: steps of 15°). Brush settings and colour apply to
+            new strokes. O and R draw shapes, P paints, E erases, [ and ] change the brush size, I picks a colour, M shows the cover; a pen’s pressure
+            changes the brush size. Zoom (double-click or Z) for edges; Space pans.
           </Note>
         </>
       )}
     </div>
+  );
+}
+
+const degrees = (v: number) => `${Math.round(v)}°`;
+const percent = (v: number) => `${Math.round(v)}%`;
+
+/** The light leak a cover is made of: its place and size follow the cover. */
+function LeakLook({ leak, onChange }: { leak: FilmLeak; onChange: (f: (l: FilmLeak) => FilmLeak, force?: boolean) => void }) {
+  return (
+    <>
+      <div className="leak-gen-row">
+        <select
+          aria-label="Light leak type"
+          value={leak.type}
+          onChange={(e) => onChange((l) => ({ ...censorLeak(e.target.value as FilmLeakType, l.seed), palette: l.palette, angle: l.angle }), true)}
+        >
+          {CENSOR_LEAKS.map((t) => (
+            <option key={t} value={t}>
+              {FILM_LEAK_LABELS[t]}
+            </option>
+          ))}
+        </select>
+        <select aria-label="Light leak colours" value={leak.palette} onChange={(e) => onChange((l) => ({ ...l, palette: e.target.value as FilmPalette }), true)}>
+          {FILM_PALETTES.map((p) => (
+            <option key={p} value={p}>
+              {FILM_PALETTE_LABELS[p]}
+            </option>
+          ))}
+        </select>
+        <span className="leak-swatch" style={{ background: filmPaletteCss(leak.palette) }} />
+      </div>
+      <div className="button-row">
+        <button type="button" onClick={() => onChange(() => censorLeak(), true)} title="Another leak, of any type">
+          <DiceIcon /> Random
+        </button>
+        <button type="button" onClick={() => onChange((l) => newVariation(l, Math.random()), true)} title="The same type and colours, drawn anew">
+          New variation
+        </button>
+      </div>
+      <ParamSlider label="Rotation" value={leak.angle} min={-180} max={180} defaultValue={0} format={degrees} onChange={(v) => onChange((l) => ({ ...l, angle: v }))} />
+      <ParamSlider label="Brightness" value={leak.intensity} min={0} max={100} defaultValue={90} format={percent} onChange={(v) => onChange((l) => ({ ...l, intensity: v }))} />
+      <ParamSlider label="Softness" value={leak.softness} min={0} max={100} defaultValue={50} format={formatPlain} onChange={(v) => onChange((l) => ({ ...l, softness: v }))} />
+      <ParamSlider label="Texture" value={leak.texture} min={0} max={100} defaultValue={65} format={formatPlain} onChange={(v) => onChange((l) => ({ ...l, texture: v }))} />
+    </>
+  );
+}
+
+/** The lens flare a cover is made of: its light (or its ghost) lies on the cover. */
+function FlareLook({ flare, onChange }: { flare: LensFlare; onChange: (f: (l: LensFlare) => LensFlare, force?: boolean) => void }) {
+  return (
+    <>
+      <div className="leak-gen-row">
+        <select
+          aria-label="Lens flare type"
+          value={flare.type}
+          onChange={(e) => onChange((f) => ({ ...censorFlare(e.target.value as FlareType, f.seed), hue: f.hue, tint: f.tint, angle: f.angle }), true)}
+        >
+          {CENSOR_FLARES.map((t) => (
+            <option key={t} value={t}>
+              {FLARE_LABELS[t]}
+            </option>
+          ))}
+        </select>
+        <button type="button" onClick={() => onChange(() => censorFlare(), true)} title="Another flare, of any type">
+          <DiceIcon /> Random
+        </button>
+        <button type="button" onClick={() => onChange((f) => newFlareVariation(f, Math.random()), true)} title="The same type, drawn anew">
+          New variation
+        </button>
+      </div>
+      {flareHasDirection(flare.type) && (
+        <ParamSlider label="Direction" value={flare.angle} min={-180} max={180} defaultValue={0} format={degrees} onChange={(v) => onChange((f) => ({ ...f, angle: v }))} />
+      )}
+      <ParamSlider label="Brightness" value={flare.intensity} min={0} max={100} defaultValue={FLARE_DEFAULT_INTENSITY} format={percent} onChange={(v) => onChange((f) => ({ ...f, intensity: v }))} />
+      <ParamSlider label="Softness" value={flare.softness} min={0} max={100} defaultValue={FLARE_DEFAULT_SOFTNESS} format={formatPlain} onChange={(v) => onChange((f) => ({ ...f, softness: v }))} />
+      <ParamSlider label="Colour" value={flare.hue} min={0} max={360} defaultValue={30} format={hueName} trackGradient={HUE_TRACK} onChange={(v) => onChange((f) => ({ ...f, hue: v, tint: f.tint || 60 }))} />
+      <ParamSlider label="Colour mix" value={flare.tint} min={0} max={100} defaultValue={0} format={formatPlain} onChange={(v) => onChange((f) => ({ ...f, tint: v }))} />
+    </>
   );
 }

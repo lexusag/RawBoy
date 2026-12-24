@@ -2,7 +2,14 @@ import RawBoyEngine
 import SwiftUI
 
 /** The editor's top-bar tools; at most one replaces the slider tabs. */
-enum EditorMode { case none, geometry, masks, leaks, fx, heal, presets }
+enum EditorMode {
+    case none, geometry, masks, leaks, flares, fx, heal, censor, presets
+
+    /** Light leaks, lens flares and light effects: one button in the bar. */
+    var isLight: Bool { self == .leaks || self == .flares || self == .fx }
+    /** Something is placed or drawn on the photo, perhaps beyond its edges: a margin is left around it. */
+    var drawsOnPhoto: Bool { self == .masks || self == .heal || self == .censor || isLight }
+}
 
 /** Frame around the photo in the fit view, points (tap outside the photo to change its colour). */
 private let frameWidthPt: CGFloat = 12
@@ -53,6 +60,15 @@ struct EditorScreen: View {
     @State private var selectedFilmLeak: String?
     // Light effects, the same way: radial shapes (an ellipse round the effect's box, no feather ring).
     @State private var selectedFx: String?
+    #if os(macOS)
+    // Lens flares and Censor (UI state; the flares and layers are in the params).
+    @State private var selectedFlare: String?
+    @State private var selectedCensor: String?
+    @State private var selectedCensorShape: String?
+    @State private var censorTool = CensorTool.ellipse
+    @State private var censorBrush = CensorBrush()
+    @State private var showCover = false
+    #endif
     // Healing brush (UI state; the strokes are in the params): the stroke picked in the list, and what new strokes start with.
     @State private var selectedHeal: String?
     @State private var healBrush = HealBrush()
@@ -103,10 +119,22 @@ struct EditorScreen: View {
         let l = frameLens
         return Float(l.width) / Float(max(1, l.height))
     }
+    #if os(macOS)
+    private var flares: [LensFlare] { state.params.flares }
+    private var selectedFlareId: String? {
+        selectedFlare.flatMap { id in flares.contains { $0.id == id } ? id : nil } ?? flares.last?.id
+    }
+    private var censor: [CensorLayer] { state.params.censor }
+    private var censorLayer: CensorLayer? { censor.first { $0.id == selectedCensor } ?? censor.last }
+    private var censorShapeId: String? {
+        let shapes = censorLayer?.shapes ?? []
+        return (shapes.first { $0.id == selectedCensorShape } ?? shapes.last)?.id
+    }
+    #endif
     private var healSpots: [HealSpot] { state.params.healSpots }
     private var healId: String? { healSpots.contains { $0.id == selectedHeal } ? selectedHeal : nil }
     private var framePx: Int { Int(frameWidthPt * scale) }
-    private var marginPx: Int { mode == .masks || mode == .leaks || mode == .fx || mode == .heal ? Int(maskMarginPt * scale) : 0 }
+    private var marginPx: Int { mode.drawsOnPhoto ? Int(maskMarginPt * scale) : 0 }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -152,15 +180,20 @@ struct EditorScreen: View {
         .onChange(of: mode) { _, m in
             commands.masksOpen = m == .masks
             commands.healOpen = m == .heal
+            commands.censorOpen = m == .censor
             commands.cropOpen = m == .geometry
             if m != .heal {
                 retouchCheckMode = .off
                 pickingHealSource = false
             }
+            #if os(macOS)
+            if m == .censor, censorTool == .pick { censorTool = .paint }
+            #endif
         }
         .onDisappear {
             commands.masksOpen = false
             commands.healOpen = false
+            commands.censorOpen = false
             commands.cropOpen = false
             commands.looksOpen = false
         }
@@ -172,6 +205,11 @@ struct EditorScreen: View {
             selectedLeak = nil
             selectedFx = nil
             selectedHeal = nil
+            #if os(macOS)
+            selectedFlare = nil
+            selectedCensor = nil
+            selectedCensorShape = nil
+            #endif
             pickingHealSource = false
             pickingWhite = false
             autoWb = false
@@ -239,6 +277,13 @@ struct EditorScreen: View {
                 if let sel { vm.updateHeal(sel.id) { $0.radius = radius } }
                 return
             }
+            #if os(macOS)
+            if mode == .censor {
+                let size = CensorPanel.brushSize.to(censorBrush.radius) + (direction > 0 ? 4 : -4)
+                censorBrush.radius = CensorPanel.brushSize.from(size.clamped(0, 100))
+                return
+            }
+            #endif
             var b = vm.brush
             b.radius = min(max(b.radius * (direction > 0 ? 1.15 : 1 / 1.15), Masks.minBrushRadius), Masks.maxBrushRadius)
             vm.setBrush(b)
@@ -266,6 +311,18 @@ struct EditorScreen: View {
                 vm.removeHeal(id)
                 selectedHeal = nil
             }
+            #if os(macOS)
+            if mode == .censor, let layer = censorLayer, let shape = censorShapeId { vm.removeCensorShape(layer.id, shape) }
+            if mode == .flares, let id = selectedFlareId { vm.removeFlare(id) }
+            #endif
+        #if os(macOS)
+        case let .censorTool(tool):
+            guard mode == .censor else { return }
+            censorTool = tool
+        case .toggleCover:
+            guard mode == .censor else { return }
+            showCover.toggle()
+        #endif
         case .done:
             if looksArmed {
                 closeLooks()
@@ -338,7 +395,12 @@ struct EditorScreen: View {
                 ? (mode == .heal ? retouchCheckMode.shaderCode(spotSensitivity: spotSensitivity)
                    : mode == .none ? portraitCheckView : 0)
                 : 0
-            let shader = session.hasImage ? session.shaderParams(shownParams, defaults: state.defaults, maskView: maskView, checkView: checkView) : nil
+            #if os(macOS)
+            let censorView = mode == .censor && showCover && !showOriginal
+            #else
+            let censorView = false
+            #endif
+            let shader = session.hasImage ? session.shaderParams(shownParams, defaults: state.defaults, maskView: maskView, checkView: checkView, censorView: censorView) : nil
             ZStack {
                 #if os(macOS)
                 PointerSurface(
@@ -422,6 +484,10 @@ struct EditorScreen: View {
                         onPaintAt: { _ in },
                         grabInside: true))
                 }
+                #if os(macOS)
+                if let shader, mode == .flares, session.preview != nil, !showOriginal { flareOverlay(shader) }
+                if let shader, mode == .censor, session.preview != nil, !showOriginal { censorOverlay(shader) }
+                #endif
                 if let shader, mode == .heal, session.preview != nil, !showOriginal {
                     HealOverlay(
                         lens: shader.lens, spots: healSpots, selectedId: healId, resolvedSources: session.resolvedHealSources,
@@ -538,6 +604,15 @@ struct EditorScreen: View {
         }
     }
 
+    /** A tool panel's 100% / Fit button. */
+    private func toggleZoomInMiddle() {
+        if session.zoomCenter != nil {
+            vm.exitZoom()
+        } else {
+            vm.toggleZoom(Float(viewSize.width * scale / 2), Float(viewSize.height * scale / 2), extra: marginPx)
+        }
+    }
+
     /** Two fingers on the mask or leak handles' layer pinched (view pixels). */
     private func pinchZoom(_ x: Float, _ y: Float, _ factor: Float) {
         vm.zoomBy(x, y, factor: factor, extra: marginPx)
@@ -559,7 +634,7 @@ struct EditorScreen: View {
             if mode != .geometry && !autoWb { vm.toggleZoom(Float(e.location.x * scale), Float(e.location.y * scale), extra: marginPx) }
         }
         let tap = SpatialTapGesture().onEnded { e in
-            guard mode != .geometry && mode != .masks && mode != .leaks && mode != .fx && mode != .heal else { return }
+            guard mode != .geometry && !mode.drawsOnPhoto else { return }
             let x = Float(e.location.x * scale)
             let y = Float(e.location.y * scale)
             if looksArmed {
@@ -596,6 +671,111 @@ struct EditorScreen: View {
         return doubleTap.exclusively(before: tap).simultaneously(with: hold.simultaneously(with: pan))
             .simultaneously(with: pinch)
     }
+
+    #if os(macOS)
+    // MARK: - Lens flares and Censor
+
+    private func flareOverlay(_ shader: ShaderParams) -> some View {
+        FlareOverlay(lens: shader.lens, flares: flares, selectedId: selectedFlareId, frame: framePx + marginPx,
+                     zoomCenter: session.zoomCenter, zoomScale: session.zoomScale, zoomFrame: framePx,
+                     onSelect: { selectedFlare = $0 }, onChange: { id, change in vm.updateFlare(id, change) })
+    }
+
+    private var flaresPanel: some View {
+        FlaresPanel(
+            flares: flares, taken: Censor.flareCount(censor), selectedId: selectedFlareId, zoomed: session.zoomCenter != nil,
+            actions: FlarePanelActions(
+                onSelect: { selectedFlare = $0 },
+                onAdd: { type in if let id = vm.addFlare(type, aspect: photoAspect) { selectedFlare = id } },
+                onUpdate: { id, force, change in vm.updateFlare(id, force: force, change) },
+                onRemove: vm.removeFlare,
+                onTool: { mode = $0 },
+                onToggleZoom: toggleZoomInMiddle,
+                onDone: { mode = .none }))
+    }
+
+    private func censorOverlay(_ shader: ShaderParams) -> some View {
+        CensorOverlay(
+            lens: shader.lens, layer: censorLayer, shapeId: censorShapeId, tool: censorTool, brush: censorBrush,
+            frame: framePx + marginPx, zoomCenter: session.zoomCenter, zoomScale: session.zoomScale, zoomFrame: framePx,
+            actions: CensorOverlayActions(
+                onBegin: { stroke in
+                    guard let id = censorTarget(), vm.beginCensorStroke(id, stroke) else { return nil }
+                    if let c = stroke.colour { CensorColours.remember(c) }
+                    return id
+                },
+                onExtend: vm.extendCensorStroke,
+                onSelectShape: { selectedCensorShape = $0 },
+                onAddShape: addCensorShape,
+                onShape: { id, shape in
+                    vm.updateCensor(id) { l in
+                        if let i = l.shapes.firstIndex(where: { $0.id == shape.id }) { l.shapes[i] = shape }
+                    }
+                },
+                onPick: { x, y in pickCensorColour(shader, x, y) },
+                onPan: { dx, dy in if session.zoomCenter != nil { vm.pan(dx, dy) } },
+                onZoom: pinchZoom),
+            panning: { commands.spaceHeld })
+    }
+
+    private var censorPanel: some View {
+        CensorPanel(
+            layers: censor, selectedId: censorLayer?.id, shapeId: censorShapeId, tool: censorTool, brush: censorBrush,
+            showCover: showCover, zoomed: session.zoomCenter != nil,
+            actions: CensorPanelActions(
+                onSelect: { selectedCensor = $0 },
+                onTool: { censorTool = $0 },
+                onBrush: { censorBrush = $0 },
+                onAdd: { effect in if let id = vm.addCensor(effect) { selectedCensor = id } },
+                onUpdate: { id, force, change in vm.updateCensor(id, force: force, change) },
+                onRemove: vm.removeCensor,
+                onAddShape: { kind in
+                    let (x, y) = viewCentre
+                    _ = addCensorShape(CensorShape(kind: kind, cx: x, cy: y))
+                },
+                onRemoveShape: { shape in if let layer = censorLayer { vm.removeCensorShape(layer.id, shape) } },
+                onUndoStroke: vm.undoCensorStroke,
+                onClear: vm.clearCensor,
+                hasRoom: vm.censorRoom,
+                onShowCover: { showCover = $0 },
+                onToggleZoom: toggleZoomInMiddle,
+                onDone: { mode = .none }))
+    }
+
+    /** The layer a press on the photo draws on: the selected one, or a new Lens blur layer. */
+    private func censorTarget() -> String? {
+        if let layer = censorLayer { return layer.id }
+        let id = vm.addCensor()
+        if let id { selectedCensor = id }
+        return id
+    }
+
+    /** Puts [shape] on the layer; the layer's id, nil when it is full. */
+    private func addCensorShape(_ shape: CensorShape) -> String? {
+        guard let id = censorTarget(), vm.addCensorShape(id, shape) else { return nil }
+        selectedCensorShape = shape.id
+        return id
+    }
+
+    /** Image fractions at the middle of what the preview shows. */
+    private var viewCentre: (Float, Float) {
+        let lens = vm.lensFor(state.params)
+        let c = session.zoomCenter ?? (Float(lens.outputWidth) / 2, Float(lens.outputHeight) / 2)
+        let p = lens.source(Double(c.0), Double(c.1))
+        return (Float(p[0] / Double(lens.width)).clamped(0, 1), Float(p[1] / Double(lens.height)).clamped(0, 1))
+    }
+
+    /** The eyedropper: the photo's colour, as it develops, at image fractions (x, y) becomes the brush colour. */
+    private func pickCensorColour(_ shader: ShaderParams, _ x: Float, _ y: Float) {
+        guard let preview = session.preview else { return }
+        let scene = CensorColour.sample(preview, x: x, y: y)
+        let colour = Censor.colourHex(CensorColour.sceneToDisplay(scene, whiteBalance: shader.whiteBalance, exposure: shader.exposure,
+                                                                  contrast: shader.contrast))
+        CensorColours.remember(colour)
+        censorBrush.colour = colour
+        censorTool = .paint
+    }
+    #endif
 
     // MARK: - Panels
 
@@ -664,19 +844,13 @@ struct EditorScreen: View {
                         onShowMask: { showMask = $0 },
                         onUndoStroke: vm.undoStroke,
                         onClearBrush: vm.clearBrush,
-                        onToggleZoom: {
-                            if session.zoomCenter != nil {
-                                vm.exitZoom()
-                            } else {
-                                vm.toggleZoom(Float(viewSize.width * scale / 2), Float(viewSize.height * scale / 2), extra: marginPx)
-                            }
-                        },
+                        onToggleZoom: toggleZoomInMiddle,
                         onDone: { mode = .none }))
                 .frame(maxHeight: maxHeight)
             case .leaks:
                 LeaksPanel(
                     leaks: leaks, selectedId: selectedLeakId,
-                    filmLeaks: filmLeaks, selectedFilmId: selectedFilmId,
+                    filmLeaks: filmLeaks, selectedFilmId: selectedFilmId, filmRoom: vm.filmLeakRoom,
                     zoomed: session.zoomCenter != nil,
                     actions: LeakPanelActions(
                         onSelect: { selectedLeak = $0; selectedFilmLeak = nil },
@@ -701,14 +875,8 @@ struct EditorScreen: View {
                         },
                         onUpdateFilm: { id, force, change in vm.updateFilmLeak(id, force: force, change) },
                         onRemoveFilm: vm.removeFilmLeak,
-                        onFx: { mode = .fx },
-                        onToggleZoom: {
-                            if session.zoomCenter != nil {
-                                vm.exitZoom()
-                            } else {
-                                vm.toggleZoom(Float(viewSize.width * scale / 2), Float(viewSize.height * scale / 2), extra: marginPx)
-                            }
-                        },
+                        onTool: { mode = $0 },
+                        onToggleZoom: toggleZoomInMiddle,
                         onDone: { mode = .none }))
                 .frame(maxHeight: maxHeight)
             case .fx:
@@ -719,14 +887,8 @@ struct EditorScreen: View {
                         onAdd: { kind in if let id = vm.addEffect(kind, aspect: photoAspect) { selectedFx = id } },
                         onUpdate: { id, force, change in vm.updateEffect(id, force: force, change) },
                         onRemove: vm.removeEffect,
-                        onLeaks: { mode = .leaks },
-                        onToggleZoom: {
-                            if session.zoomCenter != nil {
-                                vm.exitZoom()
-                            } else {
-                                vm.toggleZoom(Float(viewSize.width * scale / 2), Float(viewSize.height * scale / 2), extra: marginPx)
-                            }
-                        },
+                        onTool: { mode = $0 },
+                        onToggleZoom: toggleZoomInMiddle,
                         onDone: { mode = .none }))
                 .frame(maxHeight: maxHeight)
             case .heal:
@@ -750,15 +912,15 @@ struct EditorScreen: View {
                             vm.clearHeal()
                             selectedHeal = nil
                         },
-                        onToggleZoom: {
-                            if session.zoomCenter != nil {
-                                vm.exitZoom()
-                            } else {
-                                vm.toggleZoom(Float(viewSize.width * scale / 2), Float(viewSize.height * scale / 2), extra: marginPx)
-                            }
-                        },
+                        onToggleZoom: toggleZoomInMiddle,
                         onDone: { mode = .none }))
                 .frame(maxHeight: maxHeight)
+            case .flares, .censor:
+                #if os(macOS)
+                if mode == .flares { flaresPanel } else { censorPanel }
+                #else
+                EmptyView()  // the phones draw a photo's flares and Censor but have no tools for them
+                #endif
             case .presets:
                 PresetsPanel(vm: vm, onDone: { mode = .none }, hasStrokes: layers.contains { !$0.strokes.isEmpty })
                     .frame(maxHeight: maxHeight)
@@ -903,6 +1065,7 @@ struct EditorTopBar: View {
             modeButton(.masks, "square.stack.3d.down.forward", "Masks", "Masks")
             lightButton
             modeButton(.heal, "bandage", "Heal", "Healing brush (B)")
+            modeButton(.censor, "eye.slash", "Censor", "Censor: cover parts of the photo (X)")
             modeButton(.presets, "bookmark", "Presets", "Presets", withoutPhoto: true)
             if let onLooks {
                 Button(action: onLooks) {
@@ -996,16 +1159,22 @@ struct EditorTopBar: View {
     }
     #endif
 
-    /** Light leaks and light effects share one button (the phone's row is full); each panel has a switch to the other. */
+    #if os(macOS)
+    private static let lightTools = "Light leaks, lens flares and effects"
+    #else
+    private static let lightTools = "Light leaks and effects"
+    #endif
+
+    /** Light leaks, lens flares and light effects share one button (the phone's row is full); each panel has a switch to the others. */
     private var lightButton: some View {
-        Button { onMode(mode == .leaks || mode == .fx ? .none : .leaks) } label: {
+        Button { onMode(mode.isLight ? .none : .leaks) } label: {
             ToolLabel(icon: "rays", label: "Light")
-                .foregroundStyle(mode == .leaks || mode == .fx ? Color.accentColor : Color.primary)
+                .foregroundStyle(mode.isLight ? Color.accentColor : Color.primary)
         }
-        .buttonStyle(ToolButtonStyle(name: "Light leaks and effects", tip: $tip))
+        .buttonStyle(ToolButtonStyle(name: Self.lightTools, tip: $tip))
         .disabled(!enabled)
-        .accessibilityLabel("Light leaks and effects")
-        .accessibilityAddTraits(mode == .leaks || mode == .fx ? .isSelected : [])
+        .accessibilityLabel(Self.lightTools)
+        .accessibilityAddTraits(mode.isLight ? .isSelected : [])
     }
 
     /** [withoutPhoto]: the tool works with no photo open too (Presets: import, export and manage them). */

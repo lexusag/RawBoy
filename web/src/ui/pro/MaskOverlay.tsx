@@ -1,5 +1,6 @@
 import { useId, useRef, useState } from 'react';
 import { CURVE_SCALE, curveOffset, newId, type BrushStroke, type MaskLayer, type MaskShape } from '../../engine/develop/Masks';
+import { boxLocal, boxPoint, boxStretched, type LeakBox } from '../../engine/develop/FilmLeaks';
 import { ZoomMath } from '../../engine/gl/Zoom';
 import type { LensTransform } from '../../engine/lens/LensTransform';
 import { LEAK_RADIUS_MAX, LEAK_RADIUS_MIN, ROUND_RADII, bendCurvature, leakEdge, leakRadius, radiusAngle, taperWidth, type LeakKind } from '../../engine/develop/LightLeaks';
@@ -27,6 +28,9 @@ type Handle =
   | 'box' // a generated film leak's 8 stretch handles (drag.index: which)
   | 'curve'; // linear centre line's bend
 
+/** Distance of a box's turn knob from its middle, CSS pixels. */
+const BOX_KNOB = 48;
+
 const BOX_HANDLES: readonly [number, number][] = [
   [-1, -1], [0, -1], [1, -1], [1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0],
 ];
@@ -50,19 +54,13 @@ export interface LeakForm {
   radii?: readonly number[];
 }
 
-/** An axis-aligned box for generated film leaks: stretched along x and y only, with its source side (0..3) marked. */
-export interface BoxForm {
-  cx: number;
-  cy: number;
-  w: number;
-  h: number;
-  turn: number;
-}
+/** A generated film leak's box: stretched along its own sides and turned, with its source side (0..3) marked. */
+export type BoxForm = LeakBox & { turn: number };
 
 /**
  * What the overlay draws of a layer: also light leaks, as radial shapes (LeaksPanel) with [leak] set: drawn and
  * hit-tested as that leak's outline (glow, streak or triangle, bent and tapered like the shader), with a bend handle;
- * or generated film leaks with [box] set (an axis-aligned box with 8 stretch handles and no rotation or mesh warp).
+ * or generated film leaks with [box] set (a box with 8 stretch handles and a turn knob near its middle).
  */
 export type OverlayLayer = Pick<MaskLayer, 'id' | 'enabled' | 'shape' | 'strokes'> & { leak?: LeakForm; box?: BoxForm };
 
@@ -95,8 +93,8 @@ interface Props {
   onBend?: (id: string, bend: number) => void;
   /** A glow leak's outline point was dragged: its new 8 radii. */
   onReshape?: (id: string, radii: number[]) => void;
-  /** A generated film leak's box was moved or stretched along x/y. */
-  onBoxChange?: (id: string, box: Pick<BoxForm, 'cx' | 'cy' | 'w' | 'h'>) => void;
+  /** A generated film leak's box was moved, stretched or turned. */
+  onBoxChange?: (id: string, box: LeakBox) => void;
   onStrokeBegin: (layerId: string, stroke: BrushStroke) => void;
   onStrokeExtend: (layerId: string, strokeId: string, points: number[]) => void;
   onStrokeEnd: () => void;
@@ -120,6 +118,12 @@ const dist2ToSegment = (p: Pt, a: Pt, b: Pt) => {
 };
 
 const nearPolyline = (p: Pt, line: Pt[], d: number) => line.some((a, i) => i > 0 && dist2ToSegment(p, line[i - 1], a) < d * d);
+/** Degrees (-180..180) that turn a shape's knob, above its middle ([cx], [cy]), towards [to]; [snap]: steps of 15. */
+const angleAbout = (cx: number, cy: number, to: Pt, snap: boolean): number => {
+  let deg = (Math.atan2(to[1] - cy, to[0] - cx) * 180) / Math.PI + 90;
+  if (deg > 180) deg -= 360;
+  return snap ? Math.round(deg / 15) * 15 : Math.round(deg * 10) / 10;
+};
 const near = (p: Pt, q: Pt, d: number) => (p[0] - q[0]) ** 2 + (p[1] - q[1]) ** 2 < d * d;
 const path = (pts: Pt[], close = false) => (pts.length ? `M${pts.map((p) => `${p[0]},${p[1]}`).join(' L')}${close ? ' Z' : ''}` : '');
 
@@ -197,15 +201,24 @@ export function MaskOverlay(props: Props) {
     });
   };
 
-  /** Lines (linear), ellipses (radial), axis-aligned boxes (generated film leaks) or just a pin (brush) of one layer, in overlay pixels. */
+  /**
+   * Where a box's turn knob sits: a short arm up from its middle (a leak's box is often larger than the photo, so a
+   * knob outside it would be out of reach), past its top when the box is so low that it would sit on that handle.
+   */
+  const boxKnob = (b: BoxForm): Pt => {
+    const c = toScreen(b.cx * W, b.cy * H);
+    const top = toScreen(...boxPoint(b, W, H, 0, -1));
+    const reach = Math.max(Math.hypot(top[0] - c[0], top[1] - c[1]), 1e-3);
+    const arm = reach > BOX_KNOB + 2 * GRAB ? BOX_KNOB : reach + 2 * GRAB;
+    return toScreen(...boxPoint(b, W, H, 0, -arm / reach));
+  };
+
+  /** Lines (linear), ellipses (radial), boxes (generated film leaks) or just a pin (brush) of one layer, in overlay pixels. */
   const geometry = (l: OverlayLayer) => {
     if (l.box) {
       const b = l.box;
-      const x0 = (b.cx - b.w / 2) * W;
-      const x1 = (b.cx + b.w / 2) * W;
-      const y0 = (b.cy - b.h / 2) * H;
-      const y1 = (b.cy + b.h / 2) * H;
-      const corners: Pt[] = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+      const at = (u: number, v: number) => boxPoint(b, W, H, u, v);
+      const corners: Pt[] = [at(-1, -1), at(1, -1), at(1, 1), at(-1, 1)];
       const edgeLine = (a: Pt, c: Pt): Pt[] =>
         Array.from({ length: STEPS + 1 }, (_, j) => toScreen(a[0] + ((c[0] - a[0]) * j) / STEPS, a[1] + ((c[1] - a[1]) * j) / STEPS));
       const edges = [
@@ -220,7 +233,8 @@ export function MaskOverlay(props: Props) {
         edges,
         sourceEdge: edges[t],
         pin: toScreen(b.cx * W, b.cy * H) as Pt | null,
-        handles: BOX_HANDLES.map(([hx, hy]) => toScreen((b.cx + (hx * b.w) / 2) * W, (b.cy + (hy * b.h) / 2) * H)),
+        handles: BOX_HANDLES.map(([hx, hy]) => toScreen(...at(hx, hy))),
+        knob: boxKnob(b),
       };
     }
     const s = l.shape;
@@ -315,8 +329,8 @@ export function MaskOverlay(props: Props) {
   /** Overlay point [p] lies inside a radial shape's outer ellipse (a leak: its outline; a generated leak: its box). */
   const inside = (l: OverlayLayer, p: Pt): boolean => {
     if (l.box) {
-      const [x, y] = toImage(p[0], p[1]);
-      return Math.abs(x / W - l.box.cx) <= l.box.w / 2 && Math.abs(y / H - l.box.cy) <= l.box.h / 2;
+      const [u, v] = boxLocal(l.box, W, H, ...toImage(p[0], p[1]));
+      return Math.abs(u) <= 1 && Math.abs(v) <= 1;
     }
     const s = l.shape;
     if (s.kind !== 'radial' && s.kind !== 'stripe') return false;
@@ -353,6 +367,7 @@ export function MaskOverlay(props: Props) {
     if (selected) {
       const g = geometry(selected);
       if (g.kind === 'box') {
+        if (near(p, g.knob, GRAB)) return { id: selected.id, handle: 'rotate' };
         const hi = g.handles.findIndex((q) => near(p, q, GRAB));
         if (hi >= 0) return { id: selected.id, handle: 'box', index: hi };
         if (near(p, g.pin!, GRAB * 1.5)) return { id: selected.id, handle: 'move' };
@@ -400,7 +415,7 @@ export function MaskOverlay(props: Props) {
   };
 
   /** The shape after dragging [handle] from image point [from] to [to]. */
-  const dragShape = (s: MaskShape, handle: Handle, from: Pt, to: Pt, radii?: readonly number[]): MaskShape => {
+  const dragShape = (s: MaskShape, handle: Handle, from: Pt, to: Pt, radii?: readonly number[], snap = false): MaskShape => {
     const dx = (to[0] - from[0]) / W;
     const dy = (to[1] - from[1]) / H;
     if (s.kind === 'brush') return s;
@@ -424,11 +439,7 @@ export function MaskOverlay(props: Props) {
     const vx = to[0] - s.cx * W;
     const vy = to[1] - s.cy * H;
     const a = (s.angle * Math.PI) / 180;
-    if (handle === 'rotate') {
-      let deg = (Math.atan2(vy, vx) * 180) / Math.PI + 90;
-      if (deg > 180) deg -= 360;
-      return { ...s, angle: Math.round(deg * 10) / 10 };
-    }
+    if (handle === 'rotate') return { ...s, angle: angleAbout(s.cx * W, s.cy * H, to, snap) };
     // Radius along the ellipse's own (rotated) axis; a reshaped glow's dot sits on its outline, [radii] times out.
     const su = Math.cos(a) * vx + Math.sin(a) * vy;
     const sv = -Math.sin(a) * vx + Math.cos(a) * vy;
@@ -490,6 +501,8 @@ export function MaskOverlay(props: Props) {
                     {g.edges.map((e, i) => <g key={i}>{line(path(e), 1.5, '6 5')}</g>)}
                     {line(path(g.sourceEdge), 3)}
                   </g>
+                  {line(`M${g.pin![0]},${g.pin![1]} L${g.knob[0]},${g.knob[1]}`, 1.2)}
+                  {dot(g.knob, 6, false)}
                   {g.handles.map((p, i) => <g key={i}>{dot(p, 5, true)}</g>)}
                   {dot(g.pin!, 6.5, true)}
                 </g>
@@ -625,24 +638,12 @@ export function MaskOverlay(props: Props) {
         e.stopPropagation();
         if (d.startBox) {
           const to = toImage(p[0], p[1]);
-          const dx = (to[0] - d.from[0]) / W;
-          const dy = (to[1] - d.from[1]) / H;
-          const b0 = d.startBox;
-          if (d.handle === 'move') {
-            props.onBoxChange?.(d.id, { cx: b0.cx + dx, cy: b0.cy + dy, w: b0.w, h: b0.h });
-          } else {
-            const [hx, hy] = BOX_HANDLES[d.index] ?? [0, 0];
-            let left = b0.cx - b0.w / 2;
-            let right = b0.cx + b0.w / 2;
-            let top = b0.cy - b0.h / 2;
-            let bottom = b0.cy + b0.h / 2;
-            const min = 0.02;
-            if (hx < 0) left = Math.min(left + dx, right - min);
-            if (hx > 0) right = Math.max(right + dx, left + min);
-            if (hy < 0) top = Math.min(top + dy, bottom - min);
-            if (hy > 0) bottom = Math.max(bottom + dy, top + min);
-            props.onBoxChange?.(d.id, { cx: (left + right) / 2, cy: (top + bottom) / 2, w: right - left, h: bottom - top });
-          }
+          const dx = to[0] - d.from[0];
+          const dy = to[1] - d.from[1];
+          const { turn: _turn, ...b0 } = d.startBox;
+          if (d.handle === 'move') props.onBoxChange?.(d.id, { ...b0, cx: b0.cx + dx / W, cy: b0.cy + dy / H });
+          else if (d.handle === 'rotate') props.onBoxChange?.(d.id, { ...b0, angle: angleAbout(b0.cx * W, b0.cy * H, to, e.shiftKey) });
+          else props.onBoxChange?.(d.id, boxStretched(b0, W, H, ...(BOX_HANDLES[d.index] ?? [0, 0]), dx, dy));
           return;
         }
         if (d.handle === 'outline') {
@@ -667,7 +668,7 @@ export function MaskOverlay(props: Props) {
         }
         const dl = layers.find((x) => x.id === d.id);
         const form = dl && formOf(dl);
-        onChange(d.id, dragShape(d.start, d.handle, d.from, toImage(p[0], p[1]), form?.kind === 'glow' ? form.radii : undefined));
+        onChange(d.id, dragShape(d.start, d.handle, d.from, toImage(p[0], p[1]), form?.kind === 'glow' ? form.radii : undefined, e.shiftKey));
       }}
       onPointerUp={(e) => {
         pointerUp(e.pointerId);
