@@ -540,6 +540,47 @@ final class VideoPipelineTests: XCTestCase {
         }
     }
 
+    /** Several clips in one file, with sound in all, some or none of them, at each kind of frame rate, in one pass and in several. */
+    func testSeveralClipsAreWritten() async throws {
+        let silent = try await makeClip("silent.mov", width: 160, height: 90, fps: 15, seconds: 1) { x, _, t in SIMD3(x, t, 0.4) }
+        let loud = try await makeClip("loud.mov", width: 160, height: 90, fps: 15, seconds: 1, volume: 0.3) { x, _, t in SIMD3(0.4, x, t) }
+        let m = try await material([silent, loud])
+        let orders: [(String, [URL])] = [("sound in the middle", [silent, loud, silent]), ("sound first", [loud, silent]), ("sound last", [silent, loud]),
+                                         ("sound in all", [loud, loud]), ("no sound", [silent, silent])]
+        for (name, urls) in orders {
+            for fps in [30, 24_000 / 1001.0] {
+                var p = project(urls, m, width: 160, height: 90)
+                p.fps = fps
+                for multiPass in [false, true] {
+                    let what = "\(name), \(String(format: "%.3f", fps)) fps, \(multiPass ? "multi-pass" : "one pass")"
+                    do {
+                        let url = try await export(p, m, VideoExportSettings(codec: .h264, rateMode: .bitrate, bitrateMbps: 2, multiPass: multiPass), name: what)
+                        let seconds = try await AVURLAsset(url: url).load(.duration).seconds
+                        XCTAssertEqual(seconds, Double(urls.count), accuracy: 0.12, what)
+                        print("VIDEO-TEST written: \(what)")
+                    } catch {
+                        print("VIDEO-TEST not written: \(what): \(error as NSError)")
+                        XCTFail("\(what): \(error as NSError)")
+                    }
+                }
+            }
+            guard urls.contains(loud) else { continue }
+            // What the writer is given as sound, for when one of the above fails.
+            let t = try VideoTimeline.build(project(urls, m, width: 160, height: 90), m)
+            let reader = try AVAssetReader(asset: t.composition)
+            let out = VideoExporter.soundOutput(t, float: false)
+            reader.add(out)
+            XCTAssertTrue(reader.startReading())
+            var lines: [String] = []
+            while let s = out.copyNextSampleBuffer() {
+                let at = CMSampleBufferGetPresentationTimeStamp(s), long = CMSampleBufferGetDuration(s)
+                lines.append("\(at.value)/\(at.timescale)+\(long.value)/\(long.timescale) n\(CMSampleBufferGetNumSamples(s)) b\(CMSampleBufferGetTotalSampleSize(s))"
+                    + (CMCopyDictionaryOfAttachments(allocator: nil, target: s, attachmentMode: kCMAttachmentMode_ShouldPropagate).map { " \($0)" } ?? ""))
+            }
+            print("VIDEO-TEST sound of \(name), \(reader.status.rawValue): \(lines.prefix(14).joined(separator: " | ")) ... \(lines.suffix(3).joined(separator: " | "))")
+        }
+    }
+
     // MARK: Sound
 
     func testSoundIsEvenedOutAndDucksUnderSpeech() async throws {

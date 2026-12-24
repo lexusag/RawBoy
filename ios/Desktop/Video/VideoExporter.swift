@@ -196,7 +196,7 @@ final class VideoExporter: @unchecked Sendable {
     }
 
     /** The timeline's mixed sound, 48 kHz stereo. */
-    private static func soundOutput(_ timeline: BuiltTimeline, float: Bool) -> AVAssetReaderAudioMixOutput {
+    static func soundOutput(_ timeline: BuiltTimeline, float: Bool) -> AVAssetReaderAudioMixOutput {
         let out = AVAssetReaderAudioMixOutput(audioTracks: timeline.audioTracks, audioSettings: [
             AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 48_000, AVNumberOfChannelsKey: 2,
             AVLinearPCMBitDepthKey: float ? 32 : 16, AVLinearPCMIsFloatKey: float, AVLinearPCMIsBigEndianKey: false,
