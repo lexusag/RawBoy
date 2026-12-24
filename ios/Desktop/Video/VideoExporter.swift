@@ -327,7 +327,14 @@ final class VideoExporter: @unchecked Sendable {
             guard let description = input.currentPassDescription else { return finish() }
             passes.count += 1
             let pass = passes.count
-            if pass > 1 { output.reset(forReadingTimeRanges: description.sourceTimeRanges) }
+            if pass > 1 {
+                // The encoder counts the last frame's whole length, which at 23.976 fps ends after the timeline does; the reader
+                // fails when it is asked for anything past its own range.
+                let ranges = description.sourceTimeRanges.map { CMTimeRangeGetIntersection($0.timeRangeValue, otherRange: reader.timeRange) }
+                    .filter { CMTimeCompare($0.duration, .zero) > 0 }
+                guard !ranges.isEmpty else { return input.markCurrentPassAsFinished() }
+                output.reset(forReadingTimeRanges: ranges.map { NSValue(timeRange: $0) })
+            }
             let ended = Flag()
             input.requestMediaDataWhenReady(on: queue) { [self] in
                 guard !ended.value, !left.value else { return }
