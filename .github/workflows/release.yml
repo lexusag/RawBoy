@@ -738,3 +738,19 @@ jobs:
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           workingDirectory: web
           command: pages deploy dist-packer --project-name rawboy-packer --branch main
+
+  # GitHub had no Mac for the DMG: rerun-lost-jobs.yml looks at this run once it is over and starts the job again. After all
+  # others, so that it is over at once.
+  lost:
+    name: Ask for lost jobs to be started again
+    needs: [apk-changes, apks-reuse, apks, desktop, windows-wasm, windows-native, windows-version, windows, windows-attach, web-changes, web]
+    if: always() && needs.desktop.result != 'success' && needs.desktop.result != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run rerun-lost-jobs.yml --repo "$GITHUB_REPOSITORY" --ref "$DEFAULT_BRANCH" -f run="$GITHUB_RUN_ID"

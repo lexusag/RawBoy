@@ -7,10 +7,18 @@ name: Re-run lost jobs
 #
 # Runs from the default branch with a token that can start runs: it checks out no code, and what it is told about the run
 # goes through `env`.
+#
+# A finished `CI` starts this by itself. `Release RawBoy` has to ask (its last job): it is started with GitHub's own token, and
+# GitHub starts nothing after such runs but what is dispatched.
 on:
   workflow_run:
-    workflows: [CI, Release RawBoy]
+    workflows: [CI]
     types: [completed]
+  workflow_dispatch:
+    inputs:
+      run:
+        description: Id of the run whose lost jobs to start again (the number in its address)
+        required: true
 
 permissions:
   actions: write
@@ -21,18 +29,13 @@ jobs:
   rerun:
     name: Re-run jobs that got no runner
     if: >-
-      github.event.workflow_run.run_attempt < 3 &&
-      (github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'cancelled')
+      github.event_name == 'workflow_dispatch' ||
+      github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'cancelled'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
       GH_TOKEN: ${{ github.token }}
-      RUN: ${{ github.event.workflow_run.id }}
-      ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
-      WORKFLOW: ${{ github.event.workflow_run.workflow_id }}
-      EVENT: ${{ github.event.workflow_run.event }}
-      BRANCH: ${{ github.event.workflow_run.head_branch }}
-      OWNER: ${{ github.event.workflow_run.head_repository.owner.login }}
+      RUN: ${{ inputs.run || github.event.workflow_run.id }}
       # The job that sums up the others, and fails with them.
       GATE: pr-check
     steps:
@@ -42,7 +45,17 @@ jobs:
           api="repos/$GITHUB_REPOSITORY"
           leave() { echo "Left alone: $1"; exit 0; }
 
-          jobs=$(gh api "$api/actions/runs/$RUN/attempts/$ATTEMPT/jobs?per_page=100" | jq -c --arg gate "$GATE" '
+          # A run that asks for this is still finishing.
+          for _ in $(seq 30); do
+            run=$(gh api "$api/actions/runs/$RUN")
+            [ "$(jq -r .status <<< "$run")" = completed ] && break
+            sleep 5
+          done
+          [ "$(jq -r .status <<< "$run")" = completed ] || leave "it is still running"
+          attempt=$(jq -r .run_attempt <<< "$run")
+          [ "$attempt" -lt 3 ] || leave "it was started again twice already"
+
+          jobs=$(gh api "$api/actions/runs/$RUN/attempts/$attempt/jobs?per_page=100" | jq -c --arg gate "$GATE" '
             .jobs[] | select(.name != $gate and (.conclusion | IN("success", "skipped", "neutral") | not))
             | { id, name, conclusion, steps: (.steps | length) }')
           [ -n "$jobs" ] || leave "no job failed"
@@ -54,10 +67,11 @@ jobs:
             echo "No runner for: $name"
           done <<< "$jobs"
 
-          if [ "$EVENT" = pull_request ]; then
-            open=$(gh api -X GET "$api/pulls" -f state=open -f head="$OWNER:$BRANCH" --jq length)
+          if [ "$(jq -r .event <<< "$run")" = pull_request ]; then
+            branch=$(jq -r .head_branch <<< "$run")
+            open=$(gh api -X GET "$api/pulls" -f state=open -f head="$(jq -r .head_repository.owner.login <<< "$run"):$branch" --jq length)
             [ "$open" -gt 0 ] || leave "the pull request is closed"
-            newest=$(gh api -X GET "$api/actions/workflows/$WORKFLOW/runs" -f event=pull_request -f branch="$BRANCH" -F per_page=1 \
+            newest=$(gh api -X GET "$api/actions/workflows/$(jq -r .workflow_id <<< "$run")/runs" -f event=pull_request -f branch="$branch" -F per_page=1 \
               --jq '.workflow_runs[0].id')
             [ "$newest" = "$RUN" ] || leave "the pull request has a newer run"
           fi
