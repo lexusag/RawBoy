@@ -60,6 +60,88 @@ struct VideoSighting: Equatable, Sendable {
     var part: VideoBodyPart
     var rect: VideoRect
     var sure = 1.0
+    /** How much of it is under fabric, 0...1; nil where nobody looked or it can't be told. */
+    var fabric: Double?
+}
+
+/** How much of a part was under fabric at one moment. */
+struct VideoFabric: Equatable, Sendable {
+    var t: Double
+    var share: Double
+
+    /** From here on the part is dressed. Less may be a low neckline, or half of it bare. */
+    static let dressed = 0.7
+    /** Seconds between two moments that are both dressed for which it is taken to be dressed in between. */
+    static let gap = 3.0
+    /** The shortest time a cover is left out for, so that it doesn't flicker. */
+    static let least = 1.0
+}
+
+/** Something found in a clip: its path, and where anybody looked, how far it is dressed. */
+struct VideoFound: Sendable {
+    var part: VideoBodyPart
+    var track: VideoTrack
+    var fabric: [VideoFabric] = []
+
+    /**
+     * The path only where the part is bare, or may be: it has nothing to cover while everything that was seen of it was
+     * fabric. nil when it is dressed all along.
+     */
+    var bare: VideoTrack? {
+        guard part != .face else { return track }
+        var points: [VideoTrackPoint] = []
+        let moment = 0.002
+        for stretch in track.points.split(whereSeparator: \.isAbsent) {
+            let a = stretch[stretch.startIndex].t, b = stretch[stretch.endIndex - 1].t
+            let spans = dressed(from: a, to: b)
+            func isBare(_ t: Double) -> Bool { !spans.contains { $0.from <= t && t <= $0.to } }
+            var own = stretch.filter { isBare($0.t) }
+            for s in spans {
+                if s.from > a, var p = track.at(s.from) {
+                    p.t = s.from - moment
+                    own.append(p)
+                    own.append(.absent(p, at: s.from))
+                }
+                if s.to < b, var p = track.at(s.to) {
+                    own.append(.absent(p, at: s.to))
+                    p.t = s.to + moment
+                    own.append(p)
+                }
+            }
+            guard own.contains(where: { !$0.isAbsent }) else { continue }
+            own.sort { $0.t < $1.t }
+            // Nothing before and after it, whatever was cut off.
+            if own[0].t > track.points[0].t { own.insert(.absent(own[0], at: own[0].t - moment), at: 0) }
+            if let last = own.last, last.t < track.points[track.points.count - 1].t { own.append(.absent(last, at: last.t + moment)) }
+            points += own
+        }
+        guard let first = points.first, let last = points.last else { return nil }
+        // Known to have nothing to cover from the very beginning, and to the very end.
+        if first.t > track.points[0].t { points.insert(.absent(first, at: track.points[0].t), at: 0) }
+        let end = track.points[track.points.count - 1].t
+        if last.t < end { points.append(.absent(last, at: end)) }
+        return VideoTrack(points: points)
+    }
+
+    /** When the part is dressed between [a] and [b], where it is in the picture without a break. */
+    private func dressed(from a: Double, to b: Double) -> [(from: Double, to: Double)] {
+        let looks = fabric.filter { $0.t >= a - 0.01 && $0.t <= b + 0.01 }.sorted { $0.t < $1.t }
+        var spans: [(from: Double, to: Double)] = []
+        var before: VideoFabric?
+        for l in looks {
+            defer { before = l }
+            guard l.share >= VideoFabric.dressed else { continue }
+            if let p = before, p.share >= VideoFabric.dressed, l.t - p.t <= VideoFabric.gap {
+                spans[spans.count - 1].to = l.t
+            } else {
+                spans.append((l.t, l.t))
+            }
+        }
+        // To its ends, if nothing else was seen there: a path starts before it was first seen and stays a while.
+        if let first = looks.first, first.share >= VideoFabric.dressed, first.t - a <= VideoFabric.gap { spans[0].from = a }
+        if let last = looks.last, last.share >= VideoFabric.dressed, b - last.t <= VideoFabric.gap { spans[spans.count - 1].to = b }
+        return spans.filter { ($0.from <= a && $0.to >= b) || $0.to - $0.from >= VideoFabric.least }
+    }
 }
 
 /**
@@ -186,6 +268,7 @@ struct VideoSightings {
         var seen = 1
         var last: Double
         var open = true
+        var fabric: [VideoFabric] = []
 
         var box: VideoRect {
             let p = points[points.count - 1]
@@ -235,6 +318,7 @@ struct VideoSightings {
             paths[m.path].points.append(Self.point(found[m.sighting].rect, found[m.sighting].sure, t))
             paths[m.path].seen += 1
             paths[m.path].last = t
+            if let f = found[m.sighting].fabric { paths[m.path].fabric.append(VideoFabric(t: t, share: f)) }
         }
         let missing = paths.indices.filter { paths[$0].open && !taken.contains($0) }
         for (k, s) in found.enumerated() where !used.contains(k) {
@@ -243,7 +327,7 @@ struct VideoSightings {
             let start = max(from, t - Self.lead)
             if start < t - 0.01 { points.append(Self.point(s.rect, Self.held, start)) }
             points.append(Self.point(s.rect, s.sure, t))
-            paths.append(Path(part: s.part, points: points, last: t))
+            paths.append(Path(part: s.part, points: points, last: t, fabric: s.fabric.map { [VideoFabric(t: t, share: $0)] } ?? []))
         }
         return missing
     }
@@ -269,9 +353,9 @@ struct VideoSightings {
      * one another share a track, which has nothing to cover in between, so a clip needs as many covers as there are parts
      * in the picture at once. Those that are covered longest come first.
      */
-    func tracks() -> [(part: VideoBodyPart, track: VideoTrack)] {
+    func tracks() -> [VideoFound] {
         let gap = 0.002
-        var lanes: [(part: VideoBodyPart, points: [VideoTrackPoint], shown: Double)] = []
+        var lanes: [(part: VideoBodyPart, points: [VideoTrackPoint], shown: Double, fabric: [VideoFabric])] = []
         for p in paths.filter({ $0.seen >= min(2, frames) }).sorted(by: { $0.points[0].t < $1.points[0].t }) {
             let start = p.points[0], end = p.points[p.points.count - 1]
             var points = p.points
@@ -280,8 +364,9 @@ struct VideoSightings {
             if let k = lanes.firstIndex(where: { $0.part == p.part && $0.points[$0.points.count - 1].t < points[0].t }) {
                 lanes[k].points += points
                 lanes[k].shown += end.t - start.t
+                lanes[k].fabric += p.fabric
             } else {
-                lanes.append((p.part, points, end.t - start.t))
+                lanes.append((p.part, points, end.t - start.t, p.fabric))
             }
         }
         return lanes.sorted { $0.shown > $1.shown }.map { l in
@@ -289,7 +374,7 @@ struct VideoSightings {
             // Absent from the very beginning, and to the very end.
             if points[0].isAbsent { points.insert(.absent(points[0], at: from), at: 0) }
             if let last = points.last, last.isAbsent { points.append(.absent(last, at: to)) }
-            return (l.part, VideoTrack(points: VideoTrack(points: points).steadied(seconds: 0.1).points.map(\.rounded)))
+            return VideoFound(part: l.part, track: VideoTrack(points: VideoTrack(points: points).steadied(seconds: 0.1).points.map(\.rounded)), fabric: l.fabric)
         }
     }
 }

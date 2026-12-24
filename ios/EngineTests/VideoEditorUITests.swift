@@ -296,7 +296,7 @@ final class VideoEditorUITests: XCTestCase {
             asked.append(clip.name + " " + parts.map(\.rawValue).sorted().joined(separator: "+"))
             if slow { try await Task.sleep(nanoseconds: 400_000_000) }
             let track = VideoTrack(points: [VideoTrackPoint(t: 0, x: 0.5, y: 0.5, w: 0.2, h: 0.2)])
-            return VideoCoverFinds(found: clip.name.hasPrefix("Rehearsal") ? [] : parts.sorted { $0.rawValue < $1.rawValue }.map { ($0, track) }, from: 0, to: 2)
+            return VideoCoverFinds(found: clip.name.hasPrefix("Rehearsal") ? [] : parts.sorted { $0.rawValue < $1.rawValue }.map { VideoFound(part: $0, track: track) }, from: 0, to: 2)
         }
         try await three(m)
         XCTAssertTrue(asked.isEmpty)
@@ -342,6 +342,36 @@ final class VideoEditorUITests: XCTestCase {
         XCTAssertTrue(m.works.isEmpty)
     }
 
+    /** Bare skin only: the clips are looked through once more, and only what isn't dressed is covered. */
+    func testBareSkinOnlyLeavesWhatIsDressed() async throws {
+        let m = model()
+        var asked = 0
+        m.coverFinder = { clip, parts in
+            asked += 1
+            let track = VideoTrack(points: [VideoTrackPoint(t: 0, x: 0.5, y: 0.5, w: 0.2, h: 0.2)])
+            return VideoCoverFinds(found: [VideoFound(part: .chest, track: track, fabric: [VideoFabric(t: 0, share: clip.name.hasPrefix("Morning") ? 0.1 : 1)])],
+                                   from: 0, to: 2)
+        }
+        try await three(m)
+        m.setAutoCover(.intimate)
+        try await wait("the clips") { m.project.unsearched.isEmpty && !m.isRebuilding }
+        XCTAssertEqual(m.project.clips.map(\.covers.count), [1, 1, 1])
+        m.setBareOnly(true)
+        XCTAssertEqual(m.project.clips.map(\.covers.count), [1, 1, 1], "until it is known they stay covered")
+        try await wait("the clips again") { m.project.unsearched.isEmpty && !m.isRebuilding }
+        XCTAssertEqual(m.project.clips.map(\.covers.count), [1, 0, 0])
+        XCTAssertEqual(asked, 6)
+        m.setBareOnly(false)
+        try await wait("all of them") { m.project.unsearched.isEmpty && !m.isRebuilding }
+        XCTAssertEqual(m.project.clips.map(\.covers.count), [1, 1, 1])
+        XCTAssertEqual(asked, 6, "known already")
+        // The next video starts as this one ended.
+        m.setBareOnly(true)
+        m.setAutoCover(nil)
+        m.setAutoCover(.intimate)
+        XCTAssertEqual(m.project.autoCover?.bareOnly, true)
+    }
+
     /** A clip that can't be looked through stops the export, not the editing. */
     func testAutoCoverLetsNothingOutThatItCouldNotSee() async throws {
         struct Broken: LocalizedError { var errorDescription: String? { "No picture." } }
@@ -383,7 +413,7 @@ final class VideoEditorUITests: XCTestCase {
         let m = model()
         m.coverFinder = { clip, _ in
             if clip.name.hasPrefix("Rehearsal") { throw CancellationError() }
-            return VideoCoverFinds(found: [(.face, VideoTrack(points: [VideoTrackPoint(t: 0, x: 0.5, y: 0.5, w: 0.2, h: 0.2)]))], from: 0, to: 2)
+            return VideoCoverFinds(found: [VideoFound(part: .face, track: VideoTrack(points: [VideoTrackPoint(t: 0, x: 0.5, y: 0.5, w: 0.2, h: 0.2)]))], from: 0, to: 2)
         }
         try await three(m)
         m.setAutoCover(.faces)
@@ -495,11 +525,14 @@ final class VideoEditorUITests: XCTestCase {
         }
         check("the video", nil)
         m.coverFinder = { _, parts in
-            VideoCoverFinds(found: parts.map { ($0, VideoTrack(points: [VideoTrackPoint(t: 0, x: 0.5, y: 0.5, w: 0.2, h: 0.2)])) }, from: 0, to: 60)
+            VideoCoverFinds(found: parts.map { VideoFound(part: $0, track: VideoTrack(points: [VideoTrackPoint(t: 0, x: 0.5, y: 0.5, w: 0.2, h: 0.2)])) }, from: 0, to: 60)
         }
         m.setAutoCover(.both)
         try await wait("Auto Cover") { m.project.unsearched.isEmpty }
         check("the video with Auto Cover", nil)
+        m.setBareOnly(true)
+        try await wait("bare skin only") { m.project.unsearched.isEmpty }
+        check("the video with bare skin only", nil)
         for kind in VideoCoverKind.allCases {
             m.changeAutoLook { $0.kind = kind }
             check("the video with Auto Cover's \(kind)", nil)
@@ -597,7 +630,7 @@ final class VideoEditorUITests: XCTestCase {
         try await show("3-clip-small", CGSize(width: 720, height: 620), VideoEditorView(model: m))
         m.coverFinder = { _, parts in
             let at: [VideoBodyPart: Double] = [.chest: 0.4, .groin: 0.65]
-            return VideoCoverFinds(found: parts.map { ($0, VideoTrack(points: [VideoTrackPoint(t: 0, x: 0.45, y: at[$0] ?? 0.2, w: 0.2, h: 0.15)])) }, from: 0, to: 60)
+            return VideoCoverFinds(found: parts.map { VideoFound(part: $0, track: VideoTrack(points: [VideoTrackPoint(t: 0, x: 0.45, y: at[$0] ?? 0.2, w: 0.2, h: 0.15)])) }, from: 0, to: 60)
         }
         m.setAutoCover(.intimate)
         try await wait("Auto Cover") { m.project.unsearched.isEmpty }

@@ -59,7 +59,7 @@ struct VideoCoversSection: View {
             if let auto {
                 if let why = model.coverTrouble[clip.path] {
                     VideoHint("Auto Cover can't look through this clip: \(why)")
-                } else if !clip.unsearched(auto.search.parts).isEmpty {
+                } else if !clip.unsearched(auto.search.parts, bareOnly: auto.bareOnly).isEmpty {
                     VideoHint("Auto Cover will look through this clip.")
                 } else if !clip.covers.contains(where: { $0.found != nil }) {
                     VideoHint("Auto Cover looked through this clip and has nothing covered in it.")
@@ -115,6 +115,10 @@ struct VideoAutoCoverSection: View {
             VideoChoice("Cover", Binding(get: { auto?.search }, set: { model.setAutoCover($0) }),
                         VideoAutoCover.searches.map { ($0, $0.label) }, first: (nil, "Off"))
             if let auto {
+                if auto.search != .faces {
+                    Toggle("Bare skin only", isOn: Binding(get: { auto.bareOnly }, set: { model.setBareOnly($0) }))
+                        .help("Leaves chests and hips uncovered while they are dressed")
+                }
                 HStack {
                     VideoChoice("Look", Binding(get: { auto.look.kind }, set: { v in model.changeAutoLook { $0.kind = v } }), name: \.label)
                     VideoCoverMore(open: $open)
@@ -141,8 +145,12 @@ struct VideoAutoCoverSection: View {
     }
 
     private var limits: String {
-        auto?.search == .faces ? "Watch the video through before you publish it: a face can be missed."
-            : "Chests and hips are found from how a body stands, dressed or not. A close-up that shows no more of the body can be missed: "
+        if auto?.search == .faces { return "Watch the video through before you publish it: a face can be missed." }
+        if auto?.bareOnly == true {
+            return "Whatever isn't clearly dressed is covered, swimwear and low necklines too. Sheer or tight fabric counts as dressed, and a close-up "
+                + "that shows little of the body can be missed: watch the video through before you publish it."
+        }
+        return "Chests and hips are found from how a body stands, dressed or not. A close-up that shows no more of the body can be missed: "
                 + "watch the video through before you publish it."
     }
 }

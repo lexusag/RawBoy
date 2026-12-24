@@ -87,7 +87,7 @@ final class VideoBodyTests: XCTestCase {
 
     /** Runs [frames] at 10 a second; a missing path is lost by the tracker unless [follow] says where it is. */
     private func paths(_ seconds: Double, follow: (Int, Double) -> VideoRect? = { _, _ in nil }, _ frames: (Double) -> [VideoSighting])
-        -> [(part: VideoBodyPart, track: VideoTrack)] {
+        -> [VideoFound] {
         var s = VideoSightings(aspect: 16.0 / 9, from: 0, to: seconds)
         for i in 0...Int(seconds * 10) {
             let t = Double(i) / 10
@@ -144,6 +144,80 @@ final class VideoBodyTests: XCTestCase {
         var s = VideoSightings(aspect: 1, from: 0, to: 0)
         _ = s.add([sight(.face, 0.5)], at: 0)
         XCTAssertEqual(s.tracks().count, 1, "unless there is only one")
+    }
+
+    // MARK: Bare or dressed
+
+    /** A chest in the picture from 0 to [seconds], whose fabric at the times looked at is [fabric]. */
+    private func chest(_ seconds: Double, _ fabric: [(Double, Double)]) -> VideoFound {
+        VideoFound(part: .chest, track: VideoTrack(points: (0...Int(seconds * 10)).map { VideoTrackPoint(t: Double($0) / 10, x: 0.5, y: 0.4, w: 0.2, h: 0.1) }),
+                   fabric: fabric.map { VideoFabric(t: $0.0, share: $0.1) })
+    }
+
+    private func every(_ seconds: Double, _ share: (Double) -> Double) -> [(Double, Double)] {
+        stride(from: 0, through: seconds, by: 0.5).map { ($0, share($0)) }
+    }
+
+    func testWhatIsDressedAllAlongNeedsNoCover() {
+        XCTAssertNil(chest(10, every(10) { _ in 0.95 }).bare)
+        // Looked at from a little after it was there until a little before it goes.
+        XCTAssertNil(chest(10, [(1, 1), (3.5, 0.9), (6, 1), (8, 1)]).bare)
+        // A photo.
+        XCTAssertNil(chest(0, [(0, 1)]).bare)
+        XCTAssertNotNil(chest(0, [(0, 0.3)]).bare)
+        // Faces are never dressed.
+        var face = chest(10, every(10) { _ in 1 })
+        face.part = .face
+        XCTAssertEqual(face.bare, face.track)
+    }
+
+    func testInDoubtItIsCovered() {
+        let never = chest(10, [])
+        XCTAssertEqual(never.bare, never.track, "nobody could tell")
+        let half = chest(10, every(10) { _ in 0.5 })
+        XCTAssertEqual(half.bare, half.track)
+        // Dressed, then nothing known for six seconds, then dressed again.
+        let gap = chest(12, every(12) { _ in 1 }.filter { $0.0 <= 3 || $0.0 >= 9 }).bare
+        XCTAssertEqual(gap?.at(2)?.isAbsent, true)
+        XCTAssertEqual(gap?.at(6)?.isAbsent, false)
+        XCTAssertEqual(gap?.at(10)?.isAbsent, true)
+        // A single dressed moment among bare ones doesn't make the cover flicker.
+        let once = chest(10, every(10) { $0 == 5 ? 1 : 0.1 })
+        XCTAssertEqual(once.bare?.at(5)?.isAbsent, false)
+    }
+
+    func testTheCoverComesBeforeTheClothesGo() throws {
+        let bare = try XCTUnwrap(chest(12, every(12) { $0 >= 5 && $0 < 8 ? 0.2 : 1 }).bare)
+        for t in stride(from: 0, through: 12, by: 0.05) {
+            let covered = try XCTUnwrap(bare.at(t)).isAbsent == false
+            if t >= 4.55 && t <= 7.95 { XCTAssertTrue(covered, "\(t)") }
+            if t < 4.45 || t > 8.05 { XCTAssertFalse(covered, "\(t)") }
+        }
+        XCTAssertEqual(bare.at(6)?.w ?? 0, 0.2, accuracy: 1e-9)
+        XCTAssertTrue(zip(bare.points, bare.points.dropFirst()).allSatisfy { $0.t <= $1.t })
+        XCTAssertTrue(bare.unsureSpans(from: 0, to: 12).isEmpty)
+        // Someone who comes in later, dressed: their own stretch goes, the other's stays.
+        var two = chest(4, every(4) { _ in 0 })
+        two.track.points += [.absent(two.track.points[40], at: 4.002), .absent(two.track.points[40], at: 5.998)]
+        two.track.points += (60...100).map { VideoTrackPoint(t: Double($0) / 10, x: 0.2, y: 0.4, w: 0.2, h: 0.1) }
+        two.fabric += stride(from: 6, through: 10, by: 0.5).map { VideoFabric(t: $0, share: 1) }
+        XCTAssertEqual(two.bare?.at(3)?.isAbsent, false)
+        XCTAssertEqual(two.bare?.at(5)?.isAbsent, true)
+        XCTAssertEqual(two.bare?.at(8)?.isAbsent, true)
+        XCTAssertEqual(two.bare?.at(10)?.isAbsent, true)
+    }
+
+    func testWhatIsSeenOfTheClothesStaysWithItsPath() {
+        let found = paths(4) { t in
+            [VideoSighting(part: .chest, rect: VideoRect(x: 0.1, y: 0.3, w: 0.1, h: 0.1), fabric: 1),
+             VideoSighting(part: .chest, rect: VideoRect(x: 0.7, y: 0.3, w: 0.1, h: 0.1), fabric: Int(t * 10) % 5 == 0 ? 0 : nil)]
+        }
+        XCTAssertEqual(found.count, 2)
+        for f in found {
+            let left = (f.track.at(2)?.x ?? 0) < 0.5
+            XCTAssertEqual(f.bare == nil, left)
+            XCTAssertEqual(f.fabric.count, left ? 41 : 9)
+        }
     }
 
     // MARK: Covers
@@ -231,6 +305,32 @@ final class VideoBodyTests: XCTestCase {
         XCTAssertTrue(d.unsearched(both).isEmpty)
         d.cover([], parts: [.face], from: 1, to: 7)
         XCTAssertEqual(d.unsearched(both), intimate)
+    }
+
+    func testBareSkinOnlyLooksAgain() throws {
+        let intimate = VideoBodySearch.intimate.parts, both = VideoBodySearch.both.parts
+        var c = clip(3, 5)
+        c.cover([], parts: both, from: 2, to: 6)
+        XCTAssertEqual(c.unsearched(both, bareOnly: true), intimate, "a face is a face")
+        c.cover([], parts: intimate, from: 2, to: 6, bareOnly: true)
+        XCTAssertTrue(c.unsearched(both, bareOnly: true).isEmpty)
+        XCTAssertEqual(c.unsearched(both), intimate)
+        // A search for faces leaves that as it is.
+        c.cover([], parts: [.face], from: 2, to: 6)
+        XCTAssertTrue(c.unsearched(both, bareOnly: true).isEmpty)
+
+        var p = VideoProject()
+        p.clips = [c]
+        p.setAutoCover(.both, look: found(.chest, x: 0), bareOnly: true)
+        XCTAssertTrue(p.unsearched.isEmpty)
+        let back = try VideoProject.decode(p.encoded())
+        XCTAssertEqual(back.autoCover?.bareOnly, true)
+        XCTAssertTrue(back.unsearched.isEmpty)
+        p.autoCover?.bareOnly = false
+        XCTAssertEqual(p.unsearched.first?.parts, intimate)
+        // Projects from before there was a choice.
+        let old = try JSONDecoder().decode(VideoCoverSearch.self, from: Data(#"{"parts":["chest"],"from":0,"to":2}"#.utf8))
+        XCTAssertFalse(old.bareOnly)
     }
 
     func testSearchingAgainKeepsWhatWasChangedByHand() {

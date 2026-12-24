@@ -3,7 +3,7 @@ import RawBoyEngine
 
 /** What was found in a clip to be covered, between two times of its file. */
 struct VideoCoverFinds: Sendable {
-    var found: [(part: VideoBodyPart, track: VideoTrack)]
+    var found: [VideoFound]
     var from: Double
     var to: Double
 }
@@ -15,12 +15,22 @@ struct VideoCoverFinds: Sendable {
 extension VideoEditorModel {
     /** The look Auto Cover starts with: the one last chosen for it. */
     private static let kindKey = "desktop.video.autoCoverKind"
+    private static let bareKey = "desktop.video.autoCoverBare"
 
     func setAutoCover(_ search: VideoBodySearch?) {
         guard search != project.autoCover?.search else { return }
         coverTrouble = [:]
         let kind = store.string(forKey: Self.kindKey).flatMap(VideoCoverKind.init) ?? .leak
-        edit { $0.setAutoCover(search, look: .automatic(kind)) }
+        let bareOnly = store.bool(forKey: Self.bareKey)
+        edit { $0.setAutoCover(search, look: .automatic(kind), bareOnly: bareOnly) }
+    }
+
+    /** Covers private parts only where they are bare; the clips are looked through again for that. */
+    func setBareOnly(_ on: Bool) {
+        guard let auto = project.autoCover, auto.bareOnly != on else { return }
+        store.set(on, forKey: Self.bareKey)
+        coverTrouble = [:]
+        edit { $0.autoCover?.bareOnly = on }
     }
 
     /** Changes the look of what Auto Cover found, except where a cover was given a look of its own. */
@@ -65,8 +75,11 @@ extension VideoEditorModel {
             defer { coveringByItself = false }
             while let next = waiting(shown, material).first(where: { coverTrouble[$0.clip.path] == nil }) {
                 do {
-                    let finds = try await finds(next.parts, in: next.clip)
-                    if project.autoCover != nil { take(finds, for: next.clip, next.parts) }
+                    let bareOnly = project.autoCover?.bareOnly ?? false
+                    let finds = try await finds(next.parts, in: next.clip, bareOnly: bareOnly)
+                    // Switched meanwhile: once more.
+                    guard project.autoCover?.bareOnly ?? bareOnly == bareOnly else { continue }
+                    if project.autoCover != nil { take(finds, for: next.clip, next.parts, bareOnly: bareOnly) }
                     // What came of it has to be in the project, or this would go on for ever.
                     if let now = project.clip(next.clip.id), now == next.clip { return }
                 } catch is CancellationError {
@@ -86,8 +99,8 @@ extension VideoEditorModel {
     }
 
     /** [parts] in all of [clip], from an earlier search if there was one, else looked for now. */
-    private func finds(_ parts: Set<VideoBodyPart>, in clip: VideoClip, work: VideoWork = VideoWork()) async throws -> VideoCoverFinds {
-        let key = "\(clip.path)|\(clip.turns)|\(clip.flip)|\(clip.sourceIn)|\(clip.sourceOut)|\(clip.hold != nil)|\(parts.map(\.rawValue).sorted())"
+    private func finds(_ parts: Set<VideoBodyPart>, in clip: VideoClip, bareOnly: Bool, work: VideoWork = VideoWork()) async throws -> VideoCoverFinds {
+        let key = "\(bareOnly)|\(clip.path)|\(clip.turns)|\(clip.flip)|\(clip.sourceIn)|\(clip.sourceOut)|\(clip.hold != nil)|\(parts.map(\.rawValue).sorted())"
         // The export and the preview may want the same clip.
         while coverSearches.contains(key) {
             try work.check()
@@ -97,19 +110,19 @@ extension VideoEditorModel {
         coverSearches.insert(key)
         defer { coverSearches.remove(key) }
         let finds: VideoCoverFinds
-        if let coverFinder { finds = try await coverFinder(clip, parts) } else { finds = try await find(parts, in: clip, work: work) }
+        if let coverFinder { finds = try await coverFinder(clip, parts) } else { finds = try await find(parts, in: clip, fabric: bareOnly, work: work) }
         coverFinds[key] = finds
         return finds
     }
 
     /** Covers what was found in [clip], unless it has become another picture meanwhile. It belongs to the clip, not to an undo step. */
-    private func take(_ finds: VideoCoverFinds, for clip: VideoClip, _ parts: Set<VideoBodyPart>) {
+    private func take(_ finds: VideoCoverFinds, for clip: VideoClip, _ parts: Set<VideoBodyPart>, bareOnly: Bool) {
         guard let look = project.autoCover?.look else { return }
         var left = 0
         learn { p in
             p.changeClip(clip.id) { c in
                 guard c.path == clip.path, c.turns == clip.turns, c.flip == clip.flip else { return }
-                left = c.cover(covers(finds, in: clip) { look }, parts: parts, from: finds.from, to: finds.to)
+                left = c.cover(covers(finds, in: clip, bareOnly: bareOnly) { look }, parts: parts, from: finds.from, to: finds.to, bareOnly: bareOnly)
             }
         }
         if left > 0 { tooMany(left, clip) }
@@ -117,18 +130,18 @@ extension VideoEditorModel {
 
     /** [p] with everything covered that Auto Cover has to: for an export, which mustn't be written without. */
     func withCovers(_ p: VideoProject, _ m: VideoMaterial, work: VideoWork) async throws -> VideoProject {
-        guard let look = p.autoCover?.look else { return p }
+        guard let auto = p.autoCover else { return p }
         var p = p
         for next in waiting(p, m) {
             let found: VideoCoverFinds
             do {
-                found = try await finds(next.parts, in: next.clip, work: work)
+                found = try await finds(next.parts, in: next.clip, bareOnly: auto.bareOnly, work: work)
             } catch let e where !(e is CancellationError) {
                 throw VideoFinder.Trouble(message: "Auto Cover couldn't look through \(next.clip.name), so nothing was written. \(e.localizedDescription)")
             }
-            let made = covers(found, in: next.clip) { look }
+            let made = covers(found, in: next.clip, bareOnly: auto.bareOnly) { auto.look }
             var left = 0
-            p.changeClip(next.clip.id) { left = $0.cover(made, parts: next.parts, from: found.from, to: found.to) }
+            p.changeClip(next.clip.id) { left = $0.cover(made, parts: next.parts, from: found.from, to: found.to, bareOnly: auto.bareOnly) }
             if left > 0 { tooMany(left, next.clip) }
         }
         return p

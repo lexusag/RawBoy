@@ -13,7 +13,8 @@ extension VideoFinder {
     }
 
     /** The [parts] in a picture that needs [turns] quarter turns to be upright; [size] is its upright size. */
-    private static func sightings(_ handler: VNImageRequestHandler, size: CGSize, flip: Bool, _ parts: Set<VideoBodyPart>) throws -> [VideoSighting] {
+    private static func sightings(_ handler: VNImageRequestHandler, size: CGSize, flip: Bool, _ parts: Set<VideoBodyPart>,
+                                  fabric: Bool) throws -> [VideoSighting] {
         let faces = VNDetectFaceRectanglesRequest(), bodies = VNDetectHumanBodyPoseRequest()
         try handler.perform((parts.contains(.face) ? [faces] : []) + [bodies])
         let w = Double(size.width), h = Double(size.height)
@@ -26,6 +27,7 @@ extension VideoFinder {
                 found.append(face)
             }
         }
+        if fabric { for i in found.indices where found[i].part != .face { found[i].fabric = VideoFabricFinder.share(handler, found[i], size: size, flip: flip) } }
         return found
     }
 
@@ -41,32 +43,33 @@ extension VideoFinder {
                          leftHip: at(.leftHip), rightHip: at(.rightHip), leftKnee: at(.leftKnee), rightKnee: at(.rightKnee))
     }
 
-    /** The [parts] in a stored frame. */
-    static func sightings(in frame: CVPixelBuffer, turns: Int, flip: Bool, _ parts: Set<VideoBodyPart>) throws -> [VideoSighting] {
+    /** The [parts] in a stored frame; with [fabric] also how far the private ones are dressed. */
+    static func sightings(in frame: CVPixelBuffer, turns: Int, flip: Bool, _ parts: Set<VideoBodyPart>, fabric: Bool = false) throws -> [VideoSighting] {
         let w = CVPixelBufferGetWidth(frame), h = CVPixelBufferGetHeight(frame)
         return try sightings(VNImageRequestHandler(cvPixelBuffer: frame, orientation: orientation(turns)),
-                             size: turns % 2 == 0 ? CGSize(width: w, height: h) : CGSize(width: h, height: w), flip: flip, parts)
+                             size: turns % 2 == 0 ? CGSize(width: w, height: h) : CGSize(width: h, height: w), flip: flip, parts, fabric: fabric)
     }
 
     /** The [parts] in a photo. */
-    static func sightings(in image: CGImage, turns: Int, flip: Bool, _ parts: Set<VideoBodyPart>) throws -> [VideoSighting] {
+    static func sightings(in image: CGImage, turns: Int, flip: Bool, _ parts: Set<VideoBodyPart>, fabric: Bool = false) throws -> [VideoSighting] {
         try sightings(VNImageRequestHandler(cgImage: image, orientation: orientation(turns)),
                       size: turns % 2 == 0 ? CGSize(width: image.width, height: image.height) : CGSize(width: image.height, height: image.width),
-                      flip: flip, parts)
+                      flip: flip, parts, fabric: fabric)
     }
 
     /**
      * Looks for [parts] in every fifteenth of a second between [from] and [to]: a track for each that is in the picture at the
      * same time as others like it. Where one isn't seen, an object tracker goes on from where it was; those stretches are
-     * marked as unsure.
+     * marked as unsure. With [fabric] it is looked twice a second how far the private ones are dressed.
      */
     static func find(_ parts: Set<VideoBodyPart>, in media: VideoMedia, turns: Int, flip: Bool, from: Double, to: Double,
-                     work: VideoWork) throws -> [(part: VideoBodyPart, track: VideoTrack)] {
+                     fabric: Bool = false, work: VideoWork) throws -> [VideoFound] {
         let o = orientation(media.turns + turns)
         let aspect = media.width / max(1, media.height)
         var seen = VideoSightings(aspect: (turns % 2 == 0) ? aspect : 1 / aspect, from: from, to: to)
         var followers: [Int: (sequence: VNSequenceRequestHandler, last: VNDetectedObjectObservation)] = [:]
         var before: CVPixelBuffer?
+        var nextLook = from
 
         /** Where path [i] went between the last frame and this one; nil when it is lost. */
         func follow(_ i: Int, _ frame: CVPixelBuffer) -> VideoRect? {
@@ -98,7 +101,9 @@ extension VideoFinder {
 
         try VideoFrames.read(media, from: from, to: to, longSide: 960, format: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, rate: 15) { frame, t in
             try work.check()
-            let missing = seen.add(try sightings(in: frame, turns: media.turns + turns, flip: flip, parts), at: t)
+            let look = fabric && t >= nextLook
+            if look { nextLook = t + 0.45 }
+            let missing = seen.add(try sightings(in: frame, turns: media.turns + turns, flip: flip, parts, fabric: look), at: t)
             for i in followers.keys where !missing.contains(i) { followers[i] = nil }
             for i in missing { seen.follow(i, follow(i, frame), at: t) }
             before = frame
