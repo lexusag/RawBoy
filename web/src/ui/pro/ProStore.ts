@@ -15,6 +15,7 @@ import {
   MAX_CENSOR_STROKES,
   censorFlareCount,
   censorLeakCount,
+  withCover,
   newCensorLayer,
   type CensorEffect,
   type CensorLayer,
@@ -1014,7 +1015,7 @@ export class ProStore {
     this.flushCensorStroke();
     const layer = this._state.params.censor.find((l) => l.id === layerId);
     if (!layer || layer.strokes.length >= MAX_CENSOR_STROKES) return false;
-    this.updateCensor(layerId, (l) => ({ ...l, strokes: [...l.strokes, stroke] }), true);
+    this.updateCensor(layerId, (l) => withCover(l, { ...l, strokes: [...l.strokes, stroke] }), true);
     return true;
   };
 
@@ -1071,7 +1072,7 @@ export class ProStore {
   addCensorShape = (layerId: string, shape: CensorShape): boolean => {
     const layer = this._state.params.censor.find((l) => l.id === layerId);
     if (!layer || layer.shapes.length >= MAX_CENSOR_SHAPES) return false;
-    this.updateCensor(layerId, (l) => ({ ...l, shapes: [...l.shapes, shape] }), true);
+    this.updateCensor(layerId, (l) => withCover(l, { ...l, shapes: [...l.shapes, shape] }), true);
     return true;
   };
 

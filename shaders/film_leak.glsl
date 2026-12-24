@@ -33,9 +33,10 @@ const int FL_TEAR = 9;
 const int FL_DUST = 10;
 const int FL_STAIN = 11;
 const int FL_SCRATCH = 12;
+const int FL_BEAM = 13; // a streak that stands free (flFree)
 
 // A free-standing layer (the Censor's light leaks): light on the photo itself rather than from the film's edge, so it
-// fades out on every side of its box and a blob sits in the box's middle.
+// fades out on every side of its box, a blob sits in the box's middle and a streak is a beam with a point.
 bool flFree(int i) {
     return uFlForm[i].y > 3.5;
 }
@@ -150,6 +151,18 @@ vec2 flLight(int type, vec2 q, vec2 so, float soft, float tex, float amount, flo
         float along = smoothstep(-1.05, -0.5, q.x) * (1.0 - smoothstep(0.5, 1.05, q.x));
         L = (2.4 * exp(-d * d * (2.2 - 1.2 * soft)) + 0.3 * exp(-abs(d) * 1.2)) * along * mottle * rays;
         shift = smoothstep(0.2, 1.4, abs(d));
+    } else if (type == FL_BEAM) {
+        // A lens-shaped beam from behind the photo's edge to a point, as a back door ajar draws it: burnt white in the
+        // middle, through yellow and orange to a thin red rim; one side ends almost sharply, the other falls off. Fitted
+        // to beams used by hand to cover a photo: exposure ~ e^2, e falling evenly from the middle, so the light thins out towards the point.
+        float t = max((q.x + 0.6) / 1.6, 0.0); // 0 at the photo's edge (fitLeak's STREAK_LEAD), 1 at the point
+        float bend = (leakHash(so) - 0.5) * 0.3 * t * t + (leakFbm(vec2(pn.x * 1.2, 0.7) + so) - 0.5) * 0.25 * tex;
+        float v = y - bend;
+        float sharp = mix(0.62, 0.85, variant); // the sharper side's width, of the soft one's
+        float side = v > 0.0 ? pow(v, mix(3.2, 1.3, soft)) : pow(-v / sharp, mix(9.0, 3.5, soft));
+        float e = max(1.0 - pow(t, 1.5) - side, 0.0);
+        L = 15.0 * e * e * mottle * mix(1.0, rays, 0.5);
+        shift = 1.0 - smoothstep(0.1, 0.85, e);
     } else if (type == FL_SPROCKET) {
         // Light through the perforations: a row of rounded slots along the source edge with light needles shooting
         // inward from each perforation and a warm bleed along the margin.
@@ -207,6 +220,10 @@ vec3 flExposeLight(vec3 c, vec2 p) {
         if (flFree(i)) {
             fade = type == FL_BLOB || type == FL_FOG ? 1.0 - smoothstep(0.4, 1.3, length(q)) : flBoxFade(q, 0.55) * smoothstep(-1.5, -0.8, q.x);
             if (type == FL_BLOB) q += vec2(-0.85, (uFlTint2[i].w - 0.5) * 1.6);
+            if (type == FL_STREAK) {
+                type = FL_BEAM; // ends by itself
+                fade = 1.0;
+            }
         } else if (look.w != 0.0) {
             // Turned: what runs along an edge has no ends, and a blob's ends lie on the photo, so they fade out longer.
             if (type == FL_EDGE || type == FL_SPROCKET || type == FL_REBATE || type == FL_START) fade = flBoxFade(vec2(q.x, 0.0), type == FL_START ? 0.25 : 0.12 + 0.3 * look.x);
@@ -230,6 +247,8 @@ vec3 flExposeLight(vec3 c, vec2 p) {
             float drift = smoothstep(0.3, 0.8, leakFbm(q * 1.3 + so + 8.3)) * look.y;
             ratio = mix(ratio, uFlTint2[i].rgb, clamp(ls.y * 0.9 + drift * 0.5, 0.0, 1.0));
             if (type == FL_FOG) ratio = mix(ratio, vec3(1.0), 0.55); // fog is a milky veil, only faintly coloured
+            // A beam's rim is a purer red, and its middle burns out in every channel.
+            if (type == FL_BEAM) ratio = mix(mix(ratio, vec3(1.0), 0.25), pow(ratio, vec3(1.4)) + 0.04, ls.y);
         }
         c = 1.0 - (1.0 - c) * exp(-L * ratio * 1.6 - L * 0.03);
     }

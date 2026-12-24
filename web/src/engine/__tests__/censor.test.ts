@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   activeCensorLayers,
   CENSOR_DEFAULT_SIZES,
+  CENSOR_DEFAULT_SOFTNESS,
   CENSOR_FLARES,
   CENSOR_LEAKS,
   censorFlare,
@@ -10,6 +11,7 @@ import {
   censorLeaks,
   coverBox,
   coverRadius,
+  facingCover,
   colourHex,
   MAX_CENSOR_LAYERS,
   MAX_CENSOR_SHAPES,
@@ -17,6 +19,7 @@ import {
   parseCensor,
   parseColour,
   withCensorEffect,
+  withCover,
   type CensorLayer,
   type CensorShape,
   type CensorStroke,
@@ -209,6 +212,35 @@ describe('censor layers', () => {
     }
   });
 
+  it('shoots a streak in from the photo\'s edge and past the cover', () => {
+    for (let i = 0; i < 40; i++) {
+      const angle = censorLeak('streak', i / 40).angle;
+      expect(Math.min(Math.abs(angle), 180 - Math.abs(angle))).toBeLessThanOrEqual(25);
+    }
+    const bare = { ...newCensorLayer('leak'), light: { ...censorLeak('streak', 0.3), angle: 0 } };
+    const left = withCover(bare, { ...bare, shapes: [shape({ cx: 0.3 })] });
+    const right = withCover(bare, { ...bare, shapes: [shape({ cx: 0.7 })] });
+    // It comes from the nearer side, and only the first cover turns it.
+    expect([left.light?.angle, right.light?.angle]).toEqual([0, 180]);
+    expect(withCover(left, { ...left, shapes: [shape({ cx: 0.9 })] }).light?.angle).toBe(0);
+    expect(facingCover({ ...left, effect: 'blur', shapes: [shape({ cx: 0.9 })] }).light?.angle).toBe(0);
+    const [f] = censorLeaks([left], 4000, 2000);
+    // Its light starts 0.6 half lengths before the box's middle: at the photo's edge; it ends well past the cover.
+    expect((f.cx - 0.6 * (f.w / 2)) * 4000).toBeCloseTo(0, 6);
+    expect((f.cx + f.w / 2) * 4000).toBeGreaterThan(1600 * 1.3);
+  });
+
+  it('gives each look its own edge softness and leaves saved edits as they were', () => {
+    expect(newCensorLayer('blur').softness).toBe(CENSOR_DEFAULT_SOFTNESS.blur);
+    expect(withCensorEffect(newCensorLayer('blur'), 'mosaic').softness).toBe(0);
+    expect(withCensorEffect(newCensorLayer('mosaic'), 'wash')).toMatchObject({ softness: 60, name: 'Soft colour' });
+    const defaults = developParams();
+    const wash = { ...newCensorLayer('wash'), softness: 35, shapes: [shape()] };
+    const [back] = decodeEdits(encodeEdits({ ...defaults, censor: [wash] }, defaults)!, defaults)!.censor;
+    expect([back.effect, back.softness]).toEqual(['wash', 35]);
+    expect(parseCensor([{ effect: 'blur' }])[0].softness).toBe(0);
+  });
+
   it('draws only enabled, covering, strong layers', () => {
     const layers = [layer({}), layer({ enabled: false }), layer({ strength: 0 }), layer({ strokes: [] })];
     expect(activeCensorLayers(layers)).toHaveLength(1);
@@ -222,6 +254,16 @@ describe('censor layers', () => {
     const oil = withCensorEffect(newCensorLayer('mosaic'), 'paint');
     expect(oil.size).toBe(CENSOR_DEFAULT_SIZES.paint);
     expect(oil.name).toBe('Oil paint');
+  });
+
+  it('blurs a small cover by its size and a large one as a lens does', () => {
+    const src = { width: 4, height: 3, pixels: new Uint16Array(36), fullWidth: 4000, fullHeight: 3000 };
+    const disc = (ry: number, size: number) => packCensor([{ ...newCensorLayer('blur'), size, shapes: [shape({ rx: 0.4, ry })] }], 4000, 3000, () => null, src, IDENTITY, 1, 1)!;
+    expect(disc(0.01, 0.006).param[0]).toBeCloseTo(36, 3);
+    expect(disc(0.3, 0.006).param[0]).toBeCloseTo(112, 3);
+    expect(disc(0.3, CENSOR_DEFAULT_SIZES.blur).param[0]).toBeCloseTo(189.63, 1);
+    expect(disc(0.3, 0.08).param[0]).toBeCloseTo(320, 3);
+    expect(disc(0.3, 0.02).edge[0]).toBeCloseTo(0.75, 6);
   });
 
   it('packs sizes in full-resolution pixels', () => {
@@ -270,6 +312,10 @@ describe('light scattered from under a cover', () => {
     expect(c[24 * 64 + 2]).toBe(0);
     const r = censorCover(pack([shape({ kind: 'rect', rx: 0.2, ry: 0.1 })]), 64, 48);
     expect(r.reduce((a, b) => a + b)).toBeGreaterThan(c.reduce((a, b) => a + b));
+    // Edge softness fades out past the outline and uncovers nothing inside it.
+    const soft = censorCover(packCensor([{ ...layerOf([shape({ rx: 0.2, ry: 0.1 })]), softness: 50 }], 4000, 3000, () => null, halo, IDENTITY, 1, 1)!, 64, 48);
+    expect(soft.every((v, i) => v >= c[i])).toBe(true);
+    expect(soft.reduce((a, b) => a + b)).toBeGreaterThan(1.5 * c.reduce((a, b) => a + b));
   });
 
   it('leaves a covered lamp out of the bloom tail', () => {

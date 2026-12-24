@@ -186,6 +186,7 @@ final class CensorPass {
         u.array("uCensorShape", v.shape, components: 4)
         u.array("uCensorTurn", v.turn, components: 4)
         u.array("uCensorExtra", v.extra, components: 4)
+        u.vec4("uCensorEdge", v.edge[0], v.edge[1], v.edge[2], v.edge[3])
         u.mat3("uInvWhiteBalance", v.invWhiteBalance)
         u.float("uExposure", v.exposure)
         u.float("uContrast", v.contrast)

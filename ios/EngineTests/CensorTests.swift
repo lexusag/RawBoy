@@ -118,9 +118,53 @@ final class CensorTests: XCTestCase {
         blur.seed = 3
         let b = try XCTUnwrap(pack([blur], whiteBalance: [1.2, 0.1, 0, 0.05, 0.9, 0.02, 0, 0.1, 1.1])).values
         for (got, want) in zip(b.kind, [7, 200, 0, 3] as [Float]) { XCTAssertEqual(got, want, accuracy: 1e-3) }
-        for (got, want) in zip(b.param, [338.034, 1, 0, 1] as [Float]) { XCTAssertEqual(got, want, accuracy: 1e-2) }
+        for (got, want) in zip(b.param, [182.4476, 1, 0, 1] as [Float]) { XCTAssertEqual(got, want, accuracy: 1e-2) }
         let inverse: [Float] = [0.837217, -0.093212, 0.001695, -0.046606, 1.118549, -0.020337, 0.004237, -0.101686, 0.91094]
         for (got, want) in zip(b.invWhiteBalance, inverse) { XCTAssertEqual(got, want, accuracy: 1e-4) }
+    }
+
+    func testBlursASmallCoverByItsSizeAndALargeOneAsALensDoes() throws {
+        func disc(_ ry: Float, _ size: Float) throws -> CensorUniforms.Values {
+            var l = layer(.blur, shapes: [shape(rx: 0.4, ry: ry)])
+            l.size = size
+            return try XCTUnwrap(pack([l])).values
+        }
+        XCTAssertEqual(try disc(0.01, 0.006).param[0], 36, accuracy: 1e-2)
+        XCTAssertEqual(try disc(0.3, 0.006).param[0], 112, accuracy: 1e-2)
+        XCTAssertEqual(try disc(0.3, CensorEffect.blur.defaultSize).param[0], 189.63, accuracy: 0.05)
+        XCTAssertEqual(try disc(0.3, 0.08).param[0], 320, accuracy: 1e-1)
+        XCTAssertEqual(try disc(0.3, 0.02).edge, [0.75, 0, 0, 0])
+    }
+
+    func testAStreakComesInFromTheNearerSide() throws {
+        for i in 0..<40 {
+            let angle = abs(Censor.leak(.streak, seed: Double(i) / 40).angle)
+            XCTAssertLessThanOrEqual(min(angle, 180 - angle), 25)
+        }
+        var bare = layer(.leak)
+        bare.light?.angle = 0
+        func placed(_ l: CensorLayer, _ cx: Float) -> CensorLayer {
+            var next = l
+            next.shapes = [shape(cx: cx)]
+            return Censor.withCover(l, next)
+        }
+        let left = placed(bare, 0.3)
+        XCTAssertEqual([left.light?.angle, placed(bare, 0.7).light?.angle], [0, 180])
+        XCTAssertEqual(placed(left, 0.9).light?.angle, 0)  // only the first cover turns it
+        let f = try XCTUnwrap(Censor.leaks([left], 4000, 2000).first)
+        XCTAssertEqual((f.cx - 0.6 * f.w / 2) * 4000, 0, accuracy: 0.01)
+        XCTAssertGreaterThan((f.cx + f.w / 2) * 4000, 1600 * 1.3)
+    }
+
+    func testEachLookHasItsOwnEdgeSoftnessAndSavedEditsKeepTheirs() {
+        XCTAssertEqual(CensorLayer(.blur).with(effect: .mosaic).softness, 0)
+        XCTAssertEqual(CensorLayer(.mosaic).with(effect: .wash).softness, 60)
+        var wash = layer(.wash, shapes: [shape()])
+        wash.softness = 35
+        let back = Censor.parse(Censor.toJson([wash]))
+        XCTAssertEqual(back.map(\.effect), [.wash])
+        XCTAssertEqual(back.map(\.softness), [35])
+        XCTAssertEqual(Censor.parse([["effect": "blur"]]).map(\.softness), [0])
     }
 
     func testOnlyLayersThatCoverAreDrawn() {
@@ -134,7 +178,7 @@ final class CensorTests: XCTestCase {
     func testLightLiesOverItsCoverAsOnTheWeb() throws {
         // cx, cy, w, h of the web's censorLeaks for this cover on a 6000 x 4000 photo.
         let leaks: [(FilmLeakType, [Float])] = [
-            (.blob, [0.4, 0.6, 0.43108, 0.68686]), (.streak, [0.4, 0.6, 0.7, 1.31129]), (.flare, [0.47993, 0.96899, 0.68973, 1.0346]),
+            (.blob, [0.4, 0.6, 0.43108, 0.68686]), (.streak, [0.57046, 0.57763, 1.43727, 0.5604]), (.flare, [0.47993, 0.96899, 0.68973, 1.0346]),
             (.fog, [0.4, 0.6, 0.43108, 0.62442]), (.edge, [0.43896, 0.77988, 0.56041, 0.68686]),
         ]
         for (type, box) in leaks {
@@ -142,7 +186,7 @@ final class CensorTests: XCTestCase {
             l.light = Censor.leak(type, seed: 0.3)
             let f = try XCTUnwrap(Censor.leaks([l], 6000, 4000).first)
             for (got, want) in zip([f.cx, f.cy, f.w, f.h], box) { XCTAssertEqual(got, want, accuracy: 1e-3, "\(type)") }
-            XCTAssertEqual(f.angle, 72, "\(type)")
+            XCTAssertEqual(f.angle, type == .streak ? 175 : 72, "\(type)")
         }
         // x, y, size of its censorFlares.
         let flares: [(FlareType, [Float])] = [
@@ -186,6 +230,11 @@ final class CensorTests: XCTestCase {
         XCTAssertEqual(CensorScatter.cover(over, 64, 48)[24 * 64 + 32], 1)
         XCTAssertEqual(CensorScatter.cover(over, 64, 48)[24 * 64 + 2], 0)
         XCTAssertEqual(scatter.tail(over, halo: halo, tail: tail).pixels.max(), 0)
+        var soft = layer(shapes: [shape(rx: 0.2, ry: 0.15)])
+        soft.softness = 50
+        let (wide, tight) = (CensorScatter.cover(try XCTUnwrap(pack([soft], source: halo)), 64, 48), CensorScatter.cover(over, 64, 48))
+        XCTAssertTrue(zip(wide, tight).allSatisfy { $0 >= $1 })
+        XCTAssertGreaterThan(wide.reduce(0, +), 1.5 * tight.reduce(0, +))
         let beside = try XCTUnwrap(pack([layer(shapes: [shape(cx: 0.1, rx: 0.05)])], source: halo))
         XCTAssertGreaterThan(scatter.tail(beside, halo: halo, tail: tail).pixels.max() ?? 0, 0)
     }
