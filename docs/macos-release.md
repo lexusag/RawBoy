@@ -59,7 +59,8 @@ You do not need a separate secret for the signing identity name: the workflow re
 ## Releasing via CI
 
 - **Automatic:** publishing a GitHub release (tag `vX.Y.Z`) dispatches `.github/workflows/release.yml`, whose `desktop` job builds, signs, notarizes, staples, verifies, and uploads `RawBoy-Desktop-vX.Y.Z.dmg` to the release.
-- **Re-signing / rebuilding only the DMG for an existing release:** Actions → **Release RawBoy** → **Run workflow**, enter the existing tag (e.g. `v1.6.2`), and tick **Skip building the APKs** (leave **Skip building RawBoy Desktop's DMG** unticked).
+- **Unchanged:** when nothing the DMG is made from changed since the tag it was last built for, that DMG is attached instead, under its old name (`desktop-changes` and `desktop-reuse`; the run's summary says why). So a release can carry `RawBoy-Desktop-v1.32.3.dmg` although it is newer: it is the same app. A new certificate or secret isn't such a change: tick **Build RawBoy Desktop even if unchanged**.
+- **Re-signing / rebuilding only the DMG for an existing release:** Actions → **Release RawBoy** → **Run workflow**, enter the existing tag (e.g. `v1.6.2`), tick **Skip building the APKs** and **Build RawBoy Desktop (DMG and Windows installers) even if unchanged**, and set `windows` to *skip*. If the release carried an older DMG, delete that one from it.
 - **Safety check:** if `MACOS_CERT_P12` is set, the job requires all four remaining secrets and fails if signing or notarization fails, so a misconfiguration never silently uploads an unnotarized DMG. If `MACOS_CERT_P12` is unset, it falls back to an ad-hoc signed DMG with a warning.
 
 ## Building, signing, and notarizing locally on a Mac

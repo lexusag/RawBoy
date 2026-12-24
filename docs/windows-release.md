@@ -7,10 +7,13 @@ in that run.
 
 ## A release
 
-Every release attaches `RawBoy-Desktop-<tag>-x64-setup.exe` and `…-arm64-setup.exe`, and tells installed apps. By hand: Actions →
+Every release attaches `RawBoy-Desktop-<tag>-x64-setup.exe` and `…-arm64-setup.exe`, and tells installed apps. When nothing the
+installers are made from changed since the tag they were last built for, it attaches those instead, under their old names, and
+installed apps aren't told anything: it is the app they have. "Build RawBoy Desktop even if unchanged" builds them anyway, for example after
+a new update key. By hand: Actions →
 **Release RawBoy** → Run workflow, with the release's tag and `windows` set to
 
-- **attach to the release** (the default);
+- **attach to the release** (the default; unchanged ones are reused);
 - **build only**: the installers with the tag's version, as artifacts of the run (a dry run; tick "Skip building the APKs" and "Skip
   building RawBoy Desktop's DMG" with it);
 - **skip**: leave Windows out.
