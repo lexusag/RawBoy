@@ -710,12 +710,16 @@ final class VideoPipelineTests: XCTestCase {
 
     func testPitchStaysOrGoesWithTheSpeed() async throws {
         let url = try await makeClip("tone.mov", seconds: 2, volume: 0.3) { _, _, _ in SIMD3(repeating: 0.4) }
-        let m = try await material([url])
+        var m = try await material([url])
         var p = project([url], m)
         p.clips[0].speed = 0.5
         var s = VideoExportSettings()
         s.codec = .proRes422HQ
         func tone(_ name: String) async throws -> Double {
+            for w in VideoTape.wanted(p, m) {
+                try await w.tape.make(from: w.source)
+                m.media[w.tape.file(for: w.source).path] = try await VideoMedia.load(w.tape.file(for: w.source))
+            }
             let sound = try await read(try await export(p, m, s, name: name)).sound
             // Left samples of the middle two seconds, how often they rise through zero.
             let left = stride(from: 96_000, to: 288_000, by: 2).map { sound[$0] }
@@ -726,6 +730,19 @@ final class VideoPipelineTests: XCTestCase {
         p.clips[0].keepPitch = false
         let tape = try await tone("tape")
         XCTAssertEqual(tape, 500, accuracy: 15)
+        // Along a ramp the pitch goes down and comes back, and the sound still ends with the picture.
+        p.clips[0].speed = 1
+        p.clips[0].ramp = VideoSpeedRamp(shape: .slowMiddle, factor: 0.25, from: 0, to: 2)
+        _ = try await tone("ramp")
+        let r = try await read(folder.appendingPathComponent("ramp.mov")).sound
+        XCTAssertEqual(Double(r.count) / 96_000, p.clips[0].duration, accuracy: 0.05)
+        func hertz(_ from: Double, _ to: Double) -> Double {
+            let left = stride(from: Int(from * 48_000) * 2, to: Int(to * 48_000) * 2, by: 2).map { r[$0] }
+            return Double(zip(left, left.dropFirst()).filter { $0 < 0 && $1 >= 0 }.count) / (to - from)
+        }
+        let middle = p.clips[0].duration / 2
+        XCTAssertEqual(hertz(0.05, 0.25), 1000, accuracy: 30)
+        XCTAssertEqual(hertz(middle - 0.2, middle + 0.2), 250, accuracy: 15)
     }
 
     /** `RAWBOY_VIDEO_BENCH=1`: how long a second of 1080p and 4K takes to blend and to draw (the first drawing loads the model). */

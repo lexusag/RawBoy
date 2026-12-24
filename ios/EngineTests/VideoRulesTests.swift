@@ -532,6 +532,63 @@ final class VideoRulesTests: XCTestCase {
         XCTAssertEqual(VideoSourceFormat.guess(fileName: "DSCF1.MOV", transfer: "ITU_R_709_2"), .rec709)
     }
 
+    // MARK: Sound as on a tape
+
+    private func tone(_ hz: Double, _ count: Int) -> [Float] {
+        (0..<count).flatMap { i in [Float(sin(2 * .pi * hz * Double(i) / 48_000)), Float(0.25)] }
+    }
+
+    func testATapePlaysAtAnySpeed() {
+        for (speed, hz) in [(0.5, 1000.0), (0.1, 3000), (2, 1000), (8, 500), (1.37, 440)] {
+            let input = tone(hz, 48_000), count = Int(48_000 / speed)
+            var whole = VideoTapeResampler(count: count) { Double($0) * speed }
+            let out = whole.feed(input, last: true)
+            XCTAssertEqual(out.count, count * 2)
+            // Away from the ends every sample is where the slowed or hurried tone is, and the steady side stays steady.
+            var worst: Float = 0, steady: Float = 0
+            for n in stride(from: count / 10, to: count * 9 / 10, by: 7) {
+                worst = max(worst, abs(out[n * 2] - Float(sin(2 * .pi * hz * Double(n) * speed / 48_000))))
+                steady = max(steady, abs(out[n * 2 + 1] - 0.25))
+            }
+            XCTAssertLessThan(worst, 0.01, "\(speed)")
+            XCTAssertLessThan(steady, 1e-4, "\(speed)")
+            // However the input arrives.
+            var parts = VideoTapeResampler(count: count) { Double($0) * speed }
+            var again: [Float] = []
+            for i in stride(from: 0, to: input.count, by: 2_222) { again += parts.feed(Array(input[i..<min(input.count, i + 2_222)])) }
+            again += parts.feed([], last: true)
+            XCTAssertEqual(again, out, "\(speed)")
+        }
+        // Eight times as fast, 9 kHz would be far above what can be heard; it must not come back as something else.
+        var fast = VideoTapeResampler(count: 6_000) { Double($0) * 8 }
+        let left = fast.feed(tone(9_000, 48_000), last: true).enumerated().filter { $0.offset % 2 == 0 }.map { abs($0.element) }
+        XCTAssertLessThan(left[600..<5_400].max() ?? 1, 0.01)
+    }
+
+    func testWhichSoundAClipNeeds() throws {
+        var c = VideoClip(path: "/a.mov", sourceDuration: 60)
+        c.sourceIn = 12
+        c.sourceOut = 21
+        c.speed = 0.5
+        XCTAssertNil(VideoTape(c, length: 60))
+        c.keepPitch = false
+        let t = try XCTUnwrap(VideoTape(c, length: 60))
+        XCTAssertEqual([t.from, t.to, t.duration], [10, 25, 30])
+        XCTAssertEqual(t.offset(ofSource: 12), 4, accuracy: 1e-9)
+        XCTAssertEqual(t.sourceTime(at: 4), 12, accuracy: 1e-9)
+        // A small trim keeps it, another speed doesn't.
+        c.sourceIn = 13
+        XCTAssertEqual(VideoTape(c, length: 60)?.recipe, t.recipe)
+        c.speed = 0.6
+        XCTAssertNotEqual(VideoTape(c, length: 60)?.recipe, t.recipe)
+        c.sourceOut = 24
+        XCTAssertEqual(try XCTUnwrap(VideoTape(c, length: 24.3)).to, 24.3, accuracy: 1e-9)
+        c.speed = 1
+        XCTAssertNil(VideoTape(c, length: 60))
+        c.ramp = VideoSpeedRamp(shape: .slowMiddle, factor: 0.3, from: 13, to: 24)
+        XCTAssertNotNil(VideoTape(c, length: 60))
+    }
+
     func testMatchingAClipToAnother() throws {
         let look = (0..<400).map { i in SIMD3<Float>(0.2, 0.18, 0.16) * Float(0.5 + Double(i % 20) / 20) }
         let warmer = look.map { SIMD3($0.x * 1.32, $0.y, $0.z / 1.32) * 0.5 }

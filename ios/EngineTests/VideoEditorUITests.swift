@@ -338,6 +338,27 @@ final class VideoEditorUITests: XCTestCase {
         XCTAssertNil(m.message)
     }
 
+    /** Sound whose pitch goes with the speed is worked out by itself and taken along by an export. */
+    func testThePitchFollowsTheSpeed() async throws {
+        let m = model()
+        m.addFiles([try await clip("Talk.mov", SIMD3(0.8, 0.7, 0.6), volume: 0.3)])
+        try await wait("the clip") { m.project.clips.count == 1 }
+        m.selected = m.project.clips[0].id
+        m.editSelected { $0.speed = 0.5; $0.keepPitch = false }
+        func isThere(_ p: VideoProject, _ all: VideoMaterial) -> Bool {
+            let w = VideoTape.wanted(p, all)
+            return !w.isEmpty && w.allSatisfy { all.media[$0.tape.file(for: $0.source).path]?.audio != nil }
+        }
+        try await wait("the sound") { isThere(m.shown, m.material) && !m.isRebuilding }
+        m.editSelected { $0.speed = 2 }
+        let (p, material) = try await m.withCopies(m.project, m.material, work: VideoWork())
+        XCTAssertTrue(isThere(p, material))
+        m.editSelected { $0.keepPitch = true }
+        XCTAssertTrue(VideoTape.wanted(m.project, m.material).isEmpty)
+        try await wait("the preview") { !m.isRebuilding }
+        XCTAssertNil(m.message)
+    }
+
     func testTypedLengths() {
         XCTAssertEqual(VideoLengthField.read("4"), 4)
         XCTAssertEqual(VideoLengthField.read(" 4,5 "), 4.5)

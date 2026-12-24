@@ -164,6 +164,7 @@ extension VideoEditorModel {
     /** Finds out in the background what [p] needs to know about its files: movement, speech, beats, frames in between. */
     func lookInto(_ p: VideoProject) {
         makeBetween()
+        makeTapes(p)
         for path in Set(p.clips.filter { $0.stabilise && !$0.isPhoto }.map(\.path)) where material.steady[path] == nil {
             guard let m = material.media[path], lookingInto.insert("steady|\(path)").inserted else { continue }
             Task {
@@ -330,6 +331,28 @@ extension VideoEditorModel {
         }
     }
 
+    /** Works out the sound of clips whose pitch goes with their speed; it takes a moment, and is heard once it is there. */
+    private func makeTapes(_ p: VideoProject) {
+        for w in VideoTape.wanted(p, material) {
+            let file = w.tape.file(for: w.source)
+            guard material.media[file.path] == nil, lookingInto.insert(file.path).inserted else { continue }
+            Task {
+                // A slider may still be moving.
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                defer { lookingInto.remove(file.path) }
+                guard VideoTape.wanted(shown, material).contains(where: { $0.tape.file(for: $0.source) == file }) else { return }
+                let made = await Task.detached(priority: .userInitiated) { () -> VideoMedia? in
+                    try? await w.tape.make(from: w.source)
+                    return try? await VideoMedia.load(file)
+                }.value
+                // Without it the sound keeps its pitch.
+                guard let made else { return }
+                material.media[file.path] = made
+                rebuildAnew()
+            }
+        }
+    }
+
     private func writeCopy(_ clip: VideoClip, _ copy: VideoSmoothCopy, _ media: VideoMedia, _ times: [Double], _ work: VideoWork) async -> Bool {
         let url = URL(fileURLWithPath: copy.path), between = clip.between
         let done: Bool? = await perform(between == .drawn ? "Drawing frames for \(clip.name)" : "Blending \(clip.name)", work: work) { work in
@@ -381,6 +404,13 @@ extension VideoEditorModel {
                 p.clips[i].smooth = w.copy
             }
             if let path = p.clips[i].smooth?.path, m.media[path] == nil { m.media[path] = try await VideoMedia.load(URL(fileURLWithPath: path)) }
+        }
+        for w in VideoTape.wanted(p, m) {
+            let file = w.tape.file(for: w.source)
+            guard m.media[file.path] == nil else { continue }
+            try work.check()
+            try await w.tape.make(from: w.source)
+            m.media[file.path] = try await VideoMedia.load(file)
         }
         return (p, m)
     }

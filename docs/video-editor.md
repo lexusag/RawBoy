@@ -80,7 +80,8 @@ page; the web Video page stays for grading flat clips quickly on a phone.
     time-lapses). Works on every Mac.
   - **Drawn in** makes new frames with Apple's frame interpolation (macOS 15.4 or later on Apple silicon). Clips recorded at
     30 fps usually hold up to about half speed; the slower, the more hands, water and things that cross each other smear.
-    Recording at 60 or 120 fps is always better.
+    Recording at 60 or 120 fps is always better. On an M4 a second of finished video takes about a second in 1080p and two
+    in 4K, and the first clip a few seconds more.
 
   The frames are made for exactly the moments the video shows, on this Mac, into a ProRes copy in `RawBoy Proxies` next to
   the clip. After a change of speed or a longer trim they are made again by themselves, and an export waits for them.
@@ -159,7 +160,8 @@ exact ones: 23.976, 24, 25, 29.97, 30, 50, 59.94, 60.
 
 - `VideoProject.swift`: clips, sound tracks, the export range, timeline edits (`starts` with overlaps, `locate`, `split`,
   trims), relative paths, the `.rbvideo` coding. `VideoTime.swift`: exact frame rates, speed ramps, markers, snapping,
-  dragging, finding files again (`VideoRelink`). `VideoFraming.swift`: crops, fills, tracks (follow, covers,
+  dragging, finding files again (`VideoRelink`). `VideoTape.swift`: sound whose pitch goes with the speed, resampled here
+  because AVFoundation's own (`.varispeed`) never ends when an `AVAssetReader` reads it. `VideoFraming.swift`: crops, fills, tracks (follow, covers,
   steadying). `VideoWords.swift`: titles, pictures above, lights, transcripts, captions, SRT / VTT.
   `VideoVersions.swift`: versions (`applied(_:)` = the project as a version shows it), sites, extras.
 - `VideoLogCurve.swift` (the camera makers' published formulas), `VideoLoudness.swift` (BS.1770 loudness, limiter, where
@@ -181,6 +183,7 @@ the timeline's mouse methods and the screens in `VideoEditorUITests.swift`; `RAW
 - `VideoAnalysis.swift`: Vision's people and object tracking, shake, speech (SoundAnalysis), waveforms, voice isolation
   (Apple's AUSoundIsolation), thumbnails, the microphone. `VideoRetime.swift`: the copies with frames in between
   (blended, or drawn by VideoToolbox's frame interpolation); `VideoClip.shownMoments` says which moments they hold.
+  The interpolation takes half-float RGB alone (an M4 on macOS 27 lists no other format).
   `Desktop/Speech/VideoCaptioner.swift`: Whisper through WhisperKit, the only code that needs it.
 - `VideoConverter.swift`: ffmpeg discovery and proxy conversion (`Process`).
 - Engine `pack/RawTakeConverter.swift` (macOS) + `ios/native/rawboy_rbraw.cpp` (`rb_rbraw_*`, macOS slice only, wraps

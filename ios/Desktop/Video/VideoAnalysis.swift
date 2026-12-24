@@ -444,6 +444,100 @@ enum VideoSound {
     }
 }
 
+extension VideoTape {
+    private static let mark = "tape-v1-"
+
+    /** Where the sound made from [source] is kept. */
+    func file(for source: URL) -> URL { VideoCache.file(for: source, kind: Self.mark + recipe, extension: "caf") }
+
+    /** Works the sound out from [source] and keeps it. */
+    func make(from source: URL) async throws {
+        let to = file(for: source), fm = FileManager.default
+        guard !fm.fileExists(atPath: to.path) else {
+            // Used again: [tidy] leaves it.
+            try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: to.path)
+            return
+        }
+        let asset = AVURLAsset(url: source), rate = Self.rate
+        guard let track = try await asset.loadTracks(withMediaType: .audio).first,
+              let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2)
+        else { throw VideoFrames.Failure(message: "\(source.lastPathComponent) has no sound") }
+        let reader = try AVAssetReader(asset: asset)
+        let start = max(0, from - 0.1)
+        reader.timeRange = CMTimeRange(start: VideoTimeline.time(start), end: VideoTimeline.time(self.to + 0.1))
+        let out = AVAssetReaderTrackOutput(track: track, outputSettings: [
+            AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: rate, AVNumberOfChannelsKey: 2, AVLinearPCMBitDepthKey: 32,
+            AVLinearPCMIsFloatKey: true, AVLinearPCMIsBigEndianKey: false, AVLinearPCMIsNonInterleaved: false,
+        ])
+        guard reader.canAdd(out) else { throw VideoFrames.Failure(message: "Cannot read the sound") }
+        reader.add(out)
+        guard reader.startReading() else { throw reader.error ?? VideoFrames.Failure(message: "Cannot read the sound") }
+        let part = to.deletingPathExtension().appendingPathExtension("\(UUID().uuidString.prefix(8)).part.caf")
+        defer { try? fm.removeItem(at: part) }
+        do {
+            let file = try AVAudioFile(forWriting: part, settings: [
+                AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: rate, AVNumberOfChannelsKey: 2, AVLinearPCMBitDepthKey: 16,
+                AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false, AVLinearPCMIsNonInterleaved: false,
+            ], commonFormat: .pcmFormatFloat32, interleaved: false)
+            /** Reads the sound whose first sample is at [first] seconds of the file. */
+            func resampler(first: Double) -> VideoTapeResampler {
+                // A little silence at the end, so that rounding never asks for more than there is.
+                VideoTapeResampler(count: Int((duration + 0.1) * rate)) { n in
+                    let at = Double(n) / rate
+                    return (sourceTime(at: at) + max(0, at - duration) - first) * rate
+                }
+            }
+            var tape: VideoTapeResampler?
+            func write(_ samples: [Float]) throws {
+                let n = samples.count / 2
+                guard n > 0 else { return }
+                guard let b = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(n)), let c = b.floatChannelData else {
+                    throw VideoFrames.Failure(message: "No memory for sound")
+                }
+                for i in 0..<n {
+                    c[0][i] = samples[i * 2]
+                    c[1][i] = samples[i * 2 + 1]
+                }
+                b.frameLength = AVAudioFrameCount(n)
+                try file.write(from: b)
+            }
+            while let sample = out.copyNextSampleBuffer() {
+                try Task.checkCancellation()
+                if tape == nil {
+                    // A track may begin later than its file does.
+                    let t = CMSampleBufferGetPresentationTimeStamp(sample).seconds
+                    tape = resampler(first: t.isFinite ? t : start)
+                }
+                try write(tape?.feed(VideoExporter.floats(sample)) ?? [])
+            }
+            if reader.status == .failed { throw reader.error ?? VideoFrames.Failure(message: "Cannot read the sound") }
+            // Silence, where the sound ends before the picture does.
+            var rest = tape ?? resampler(first: start)
+            try write(rest.feed([], last: true))
+        }
+        if !fm.fileExists(atPath: to.path) { try fm.moveItem(at: part, to: to) }
+        Self.tidy()
+    }
+
+    /** Sounds not used for some days go; they are made again in a moment. */
+    private static func tidy() {
+        let fm = FileManager.default
+        for f in (try? fm.contentsOfDirectory(at: VideoCache.folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        where f.lastPathComponent.contains("-" + mark) {
+            let made = (try? f.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? Date()
+            if made.timeIntervalSinceNow < -3 * 86_400 { try? fm.removeItem(at: f) }
+        }
+    }
+
+    /** The files [p]'s clips take their sound from and what it is made into; [m] knows how long they are. */
+    static func wanted(_ p: VideoProject, _ m: VideoMaterial) -> [(tape: VideoTape, source: URL)] {
+        p.clips.filter { !$0.hidden && $0.volume > 0 }.flatMap { clip -> [(tape: VideoTape, source: URL)] in
+            guard let media = m.media[clip.path], media.audio != nil, let tape = VideoTape(clip, length: media.duration) else { return [] }
+            return [clip.path, clip.voice?.path].compactMap { $0 }.filter { m.media[$0]?.audio != nil }.map { (tape, URL(fileURLWithPath: $0)) }
+        }
+    }
+}
+
 /** Colour statistics of a clip's own frame, to bring one clip to another. */
 enum VideoColour {
     static func stats(_ frame: CVPixelBuffer, source: VideoSourceFormat) -> VideoColourStats? {
