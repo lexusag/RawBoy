@@ -215,7 +215,8 @@ struct VideoPickView: View {
                             .frame(width: f.rect.w * w, height: f.rect.h * h)
                             .contentShape(Rectangle())
                             .onTapGesture { model.picked(f.rect, f.subject) }
-                            .accessibilityLabel(f.subject == .face ? "Face" : "Person").accessibilityAddTraits(.isButton)
+                            .help(f.subject.label)
+                            .accessibilityLabel(f.subject.label).accessibilityAddTraits(.isButton)
                             .offset(x: f.rect.x * w, y: f.rect.y * h)
                     }
                     if let d = drawn {
@@ -291,8 +292,12 @@ struct VideoPreviewTools: View {
             Button("Follow Someone…") { model.startPicking(.follow) }.disabled(model.selectedClip?.isPhoto != false)
             Menu("Cover…") {
                 ForEach(VideoCoverKind.allCases, id: \.self) { k in Button(k.label) { model.startPicking(.cover(k)) } }
+                Divider()
+                ForEach(VideoBodySearch.allCases, id: \.self) { s in
+                    Button("Find \(s.label)") { if let id = model.selected { model.coverFound(s, in: id) } }
+                }
             }
-            .disabled(model.selectedClip == nil)
+            .disabled(model.selectedClip.map { $0.covers.count >= VideoCover.most } ?? true)
             Divider()
             Button("Save This Frame…") { model.grabFrame() }
         }
@@ -370,7 +375,7 @@ struct VideoPreviewTools: View {
         if let (clip, start) = framed, clip.id == model.selected, p.coversShown, !clip.covers.isEmpty {
             let place = placement(clip, start), at = clip.sourceTime(at: t - start)
             ForEach(clip.covers) { c in
-                if let b = c.track.at(at) {
+                if let b = c.track.at(at), !b.isAbsent {
                     cover(clip, c, b, place, at)
                 }
             }
@@ -505,6 +510,7 @@ struct VideoPreviewTools: View {
                         scale: { k, done in resize(done) { model.drag(live: true) { p in
                             p.changeCover(clip.id, c.id) { $0.size = min(4, max(0.5, $0.size * k)) }
                         } } })
+            .contextMenu { Button("Remove This Cover") { model.removeCover(clip.id, c.id) } }
     }
 
     // MARK: Aids

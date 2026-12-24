@@ -1,0 +1,313 @@
+import Foundation
+
+// What hides a face, a body part or a sign in a clip, and follows it. Pure: how a cover is drawn is VideoCoverLooks.swift's
+// and VideoGradeRenderer's part, how things are found and followed VideoAnalysis.swift's.
+
+enum VideoCoverKind: String, Codable, CaseIterable, Sendable {
+    case blur, leak, flare
+
+    var label: String {
+        switch self {
+        case .blur: "Lens blur"
+        case .leak: "Light leak"
+        case .flare: "Lens flare"
+        }
+    }
+
+    /** Edge softness a cover starts with, as Pro's Censor has it. */
+    var softness: Double { self == .blur ? 50 : 30 }
+}
+
+/** The light leak of a cover, in the Censor's terms: type and palette are `FilmLeakType`'s and `FilmPalette`'s names. */
+struct VideoCoverLeak: Codable, Equatable, Sendable {
+    var type = "streak"
+    var palette = "warm"
+    var seed = 0.5
+    /** Degrees, clockwise: where a beam points. */
+    var angle = -15.0
+    var brightness = 100.0
+    var softness = 50.0
+    var texture = 15.0
+
+    init() {}
+
+    private enum CodingKeys: String, CodingKey { case type, palette, seed, angle, brightness, softness, texture }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init()
+        type = c.value(.type, type)
+        palette = c.value(.palette, palette)
+        seed = c.value(.seed, seed)
+        angle = c.value(.angle, angle)
+        brightness = c.value(.brightness, brightness)
+        softness = c.value(.softness, softness)
+        texture = c.value(.texture, texture)
+    }
+}
+
+/** The lens flare of a cover: type is a `FlareType`'s name. */
+struct VideoCoverFlare: Codable, Equatable, Sendable {
+    var type = "ball"
+    var seed = 0.5
+    var angle = 0.0
+    var brightness = 60.0
+    var softness = 25.0
+    var hue = 30.0
+    /** How far the flare's own colours go to [hue], 0...100. */
+    var tint = 0.0
+
+    init() {}
+
+    private enum CodingKeys: String, CodingKey { case type, seed, angle, brightness, softness, hue, tint }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init()
+        type = c.value(.type, type)
+        seed = c.value(.seed, seed)
+        angle = c.value(.angle, angle)
+        brightness = c.value(.brightness, brightness)
+        softness = c.value(.softness, softness)
+        hue = c.value(.hue, hue)
+        tint = c.value(.tint, tint)
+    }
+}
+
+/**
+ * Hides a tracked part of a clip with one of the looks of Pro's Censor. Whatever the look, the picture under it is averaged
+ * away first over a good part of the cover's own size, so a light never lets the original through. [size] scales the tracked
+ * box. The settings of every look are kept, so trying another one loses nothing.
+ */
+struct VideoCover: Codable, Equatable, Identifiable, Sendable {
+    /** Covers a clip can have: as many as are drawn. */
+    static let most = 8
+    static let sizes = 0.5...4.0
+    /** The range of [blur], fractions of the picture's long side (Censor's Effect size). */
+    static let blurs = 0.006...0.08
+
+    var id = UUID()
+    var kind: VideoCoverKind = .blur
+    var track: VideoTrack
+    var size: Double = 1.4
+    /** What it was put on by itself, nil when it was picked by hand. */
+    var found: VideoBodyPart?
+    /** 0...100, how far it fades out past its outline; nil = as the kind has it. What is inside stays covered. */
+    var edge: Double?
+    /** Lens blur: how strong, and the iris's blades (0 = round). */
+    var blur = 0.022
+    var blades = 0
+    var leak = VideoCoverLeak()
+    var flare = VideoCoverFlare()
+
+    init(kind: VideoCoverKind, track: VideoTrack) {
+        self.kind = kind
+        self.track = track
+    }
+
+    var softness: Double { edge ?? kind.softness }
+
+    /** The moment it first has something to cover. */
+    var firstSeen: Double { track.points.first { !$0.isAbsent }?.t ?? 0 }
+
+    /** The same look as [other]'s; what it covers and how large stay. */
+    mutating func takeLook(of other: VideoCover) {
+        kind = other.kind
+        edge = other.edge
+        blur = other.blur
+        blades = other.blades
+        leak = other.leak
+        flare = other.flare
+    }
+
+    /** Whether it has [other]'s look, whichever way its light points. */
+    func looks(like other: VideoCover) -> Bool {
+        var a = self
+        a.takeLook(of: other)
+        a.leak.angle = leak.angle
+        a.flare.angle = flare.angle
+        return a == self
+    }
+
+    /** The cover in the picture turned by [turns] clockwise quarter turns: its light turns with it. */
+    func turned(_ turns: Int) -> VideoCover {
+        var c = self
+        c.track = track.turned(turns)
+        c.leak.angle = Self.angle(leak.angle + 90 * Double(turns))
+        c.flare.angle = Self.angle(flare.angle + 90 * Double(turns))
+        return c
+    }
+
+    var mirrored: VideoCover {
+        var c = self
+        c.track = track.mirrored
+        c.leak.angle = Self.angle(180 - leak.angle)
+        c.flare.angle = Self.angle(180 - flare.angle)
+        return c
+    }
+
+    /** Degrees between -180 and 180. */
+    private static func angle(_ a: Double) -> Double {
+        let d = (a + 180).truncatingRemainder(dividingBy: 360)
+        return (d < 0 ? d + 360 : d) - 180
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, kind, track, size, found, edge, blur, blades, leak, flare }
+    /** What covers had before they had looks of their own. */
+    private enum OldKeys: String, CodingKey { case seed }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = c.value(.id, UUID())
+        kind = c.value(.kind, .blur)
+        track = c.value(.track, VideoTrack(points: []))
+        size = c.value(.size, 1.4)
+        found = c.value(.found, nil)
+        edge = c.value(.edge, nil)
+        blur = c.value(.blur, 0.022)
+        blades = c.value(.blades, 0)
+        leak = c.value(.leak, VideoCoverLeak())
+        flare = c.value(.flare, VideoCoverFlare())
+        if let old = try? decoder.container(keyedBy: OldKeys.self).decode(Int.self, forKey: .seed) {
+            leak.seed = Double(abs(old) % 1000) / 1000
+            flare.seed = leak.seed
+        }
+    }
+
+    /**
+     * How much larger the cover is where the tracker says [sure]: a third where it may have lost what it follows, growing to
+     * that gradually, so that a light doesn't jump.
+     */
+    static func margin(sure: Double) -> Double {
+        let t = min(1, max(0, (0.65 - sure) / (0.65 - VideoTrack.unsure)))
+        return 1 + 0.35 * t
+    }
+}
+
+/** What a clip was looked through for, and which part of its file (seconds). What was found is among the clip's covers. */
+struct VideoCoverSearch: Codable, Equatable, Sendable {
+    var parts: [VideoBodyPart]
+    var from: Double
+    var to: Double
+}
+
+/** Auto Cover: every clip is looked through for [search] by itself, and what is found gets [look]. */
+struct VideoAutoCover: Codable, Equatable, Sendable {
+    static let searches: [VideoBodySearch] = [.intimate, .faces, .both]
+
+    var search: VideoBodySearch
+    /** The look of all of them; what else a cover has means nothing here. */
+    var look: VideoCover
+}
+
+extension VideoClip {
+    /** Which of [parts] the shown part of the clip has yet to be looked through for. */
+    func unsearched(_ parts: Set<VideoBodyPart>) -> Set<VideoBodyPart> {
+        guard let s = searched else { return parts }
+        // A hundredth of a second: times in files are rounded.
+        let whole = isPhoto || (s.from <= sourceIn + 0.01 && (hold != nil ? sourceIn : sourceOut) <= s.to + 0.01)
+        return whole ? parts.subtracting(s.parts) : parts
+    }
+
+    /**
+     * Puts [new], what a search for [parts] between [from] and [to] found, in place of what an earlier one had found. A
+     * cover that is still about the same thing keeps its look and size. Returns how many were too many.
+     */
+    @discardableResult
+    mutating func cover(_ new: [VideoCover], parts: Set<VideoBodyPart>, from: Double, to: Double) -> Int {
+        func isOld(_ c: VideoCover) -> Bool { c.found.map(parts.contains) ?? false }
+        var old = covers.filter(isOld)
+        covers.removeAll(where: isOld)
+        let room = max(0, VideoCover.most - covers.count)
+        covers += new.prefix(room).map { c in
+            guard let k = old.firstIndex(where: { $0.found == c.found && $0.track.meets(c.track) }) else { return c }
+            var c = c
+            let was = old.remove(at: k)
+            c.id = was.id
+            c.size = was.size
+            c.takeLook(of: was)
+            return c
+        }
+        let before = searched.map { $0.from <= from + 0.01 && $0.to >= to - 0.01 ? Set($0.parts) : [] } ?? []
+        searched = VideoCoverSearch(parts: VideoBodyPart.allCases.filter(before.union(parts).contains), from: from, to: to)
+        return max(0, new.count - room)
+    }
+
+    /** Takes away the covers that were found for [parts], as if nobody had looked. */
+    mutating func uncover(_ parts: Set<VideoBodyPart>) {
+        covers.removeAll { $0.found.map(parts.contains) ?? false }
+        searched?.parts.removeAll(where: parts.contains)
+    }
+}
+
+extension VideoTrack {
+    /** Whether both are in the same place at some moment. */
+    func meets(_ other: VideoTrack) -> Bool {
+        points.contains { p in
+            guard !p.isAbsent, let o = other.at(p.t), !o.isAbsent else { return false }
+            return p.box.touches(o.box)
+        }
+    }
+}
+
+extension VideoTrackPoint {
+    var box: VideoRect { VideoRect(x: x - w / 2, y: y - h / 2, w: w, h: h) }
+}
+
+extension VideoProject {
+    /** The clip [id], on the timeline or in the row above it. */
+    func clip(_ id: UUID) -> VideoClip? { clips.first { $0.id == id } ?? overlays.first { $0.light == nil && $0.clip.id == id }?.clip }
+
+    mutating func changeClip(_ id: UUID, _ change: (inout VideoClip) -> Void) { changeClips { if $0.id == id { change(&$0) } } }
+
+    /** Changes every clip, the ones in the row above too. */
+    mutating func changeClips(_ change: (inout VideoClip) -> Void) {
+        for i in clips.indices { change(&clips[i]) }
+        for i in overlays.indices where overlays[i].light == nil { change(&overlays[i].clip) }
+    }
+
+    /** What Auto Cover still has to do before nothing uncovered can be in the video. */
+    var unsearched: [(clip: VideoClip, parts: Set<VideoBodyPart>)] {
+        guard let auto = autoCover, coversShown else { return [] }
+        let all = clips.filter { !$0.hidden } + overlays.filter { !$0.hidden && $0.light == nil }.map(\.clip)
+        return all.map { ($0, $0.unsearched(auto.search.parts)) }.filter { !$0.1.isEmpty }
+    }
+
+    /** Switches Auto Cover to [search], or off; covers that it isn't there for any more go. [look] is for its first time. */
+    mutating func setAutoCover(_ search: VideoBodySearch?, look: @autoclosure () -> VideoCover) {
+        let gone = (autoCover?.search.parts ?? []).subtracting(search?.parts ?? [])
+        if !gone.isEmpty { changeClips { $0.uncover(gone) } }
+        autoCover = search.map { VideoAutoCover(search: $0, look: autoCover?.look ?? look()) }
+        guard search != nil else { return }
+        // Covered everywhere to begin with; a version can still be told to show everything.
+        coversShown = true
+        for v in versions.indices { versions[v].coversShown = true }
+    }
+}
+
+/** A stretch of the timeline where a cover may have come off what it hides: to be looked at before publishing. */
+struct VideoCoverDoubt: Equatable, Identifiable, Sendable {
+    var clip: UUID
+    var cover: UUID
+    var start: Double
+    var end: Double
+    var id: String { "\(clip)-\(cover)-\(start)" }
+}
+
+extension VideoProject {
+    /** Every stretch where a shown clip's cover has an unsure track, in timeline order. */
+    var coverDoubts: [VideoCoverDoubt] {
+        let starts = starts
+        var out: [VideoCoverDoubt] = []
+        for (i, c) in clips.enumerated() where !c.hidden {
+            let to = c.hold != nil ? c.sourceIn + 0.001 : c.sourceOut
+            for cover in c.covers {
+                for s in cover.track.unsureSpans(from: c.sourceIn, to: to) {
+                    out.append(VideoCoverDoubt(clip: c.id, cover: cover.id, start: starts[i] + c.offset(ofSource: s.from),
+                                               end: starts[i] + (c.hold ?? c.offset(ofSource: s.to))))
+                }
+            }
+        }
+        return out.sorted { $0.start < $1.start }
+    }
+}

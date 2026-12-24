@@ -230,7 +230,7 @@ public enum Censor {
     public static let sizeMax: Float = 0.08
     static let defaultSize: Float = 0.025
     /** How far past its outline a shape fades out at Edge softness 100 (fraction of its radius). */
-    static let fadeMax: Float = 1.5
+    public static let fadeMax: Float = 1.5
     public static let blades = [0, 5, 6, 7, 8, 9]
     /** Pen pressure scales the radius between this and 1 (size only: opacity stays full, so a cover stays solid). */
     public static let pressureMinRadius: Float = 0.3
@@ -269,7 +269,7 @@ public enum Censor {
     }
 
     /** What a Light leak starts with: the beam people put over a photo by hand, in warm light. */
-    static func firstLeak() -> FilmLeak {
+    public static func firstLeak() -> FilmLeak {
         var l = leak(.streak)
         l.palette = .warm
         return l
@@ -330,6 +330,16 @@ public enum Censor {
         for s in l.shapes { r = max(r, min(s.rx, s.ry)) }
         for s in l.strokes where !s.erase { r = max(r, s.radius) }
         return r
+    }
+
+    /**
+     * A lens blur's disc for a layer covering `cover` pixels: Size goes from about the cover's radius to 2.6 times it, so
+     * a small cover is always blurred enough. Over a large one it stops at what a lens does to a photo (2.8% to 8% of the
+     * long side, 4.7% by default; blurs made by hand for posting measured 2% to 3.5%, but at 2% a small detail still showed).
+     */
+    public static func blurRadius(_ size: Float, cover: Float, long: Float) -> Float {
+        let t = log(size.clamped(sizeMin, sizeMax) / sizeMin) / log(sizeMax / sizeMin)
+        return max(2, size * long, min(cover * (0.9 + 1.7 * t), long * 0.028 * pow(0.08 / 0.028, t)))
     }
 
     /** Where film_leak.glsl's free streak starts in its box (behind the middle, in half lengths), and how much of its length still covers. */

@@ -89,7 +89,27 @@ enum VideoFrames {
 /** Finding and following people, faces and things. */
 enum VideoFinder {
     enum Subject: String, Sendable {
-        case person, face, thing
+        case person, face, chest, groin, thing
+
+        init(_ part: VideoBodyPart) {
+            switch part {
+            case .face: self = .face
+            case .chest: self = .chest
+            case .groin: self = .groin
+            }
+        }
+
+        /** The part this is, nil for a person or a thing. */
+        var part: VideoBodyPart? {
+            switch self {
+            case .face: .face
+            case .chest: .chest
+            case .groin: .groin
+            case .person, .thing: nil
+            }
+        }
+
+        var label: String { part?.label ?? (self == .person ? "Person" : "Something") }
     }
 
     struct Found: Equatable, Identifiable, Sendable {
@@ -110,11 +130,11 @@ enum VideoFinder {
     }
 
     /** Vision's box (from the bottom left) in our coordinates, mirrored like the clip when [flip]. */
-    private static func rect(_ b: CGRect, flip: Bool) -> VideoRect {
+    static func rect(_ b: CGRect, flip: Bool) -> VideoRect {
         VideoRect(x: flip ? 1 - b.maxX : b.minX, y: 1 - b.maxY, w: b.width, h: b.height)
     }
 
-    private static func box(_ r: VideoRect, flip: Bool) -> CGRect {
+    static func box(_ r: VideoRect, flip: Bool) -> CGRect {
         let c = CGRect(x: flip ? 1 - r.x - r.w : r.x, y: 1 - r.y - r.h, width: r.w, height: r.h)
         return c.intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
     }
@@ -165,7 +185,7 @@ enum VideoFinder {
             // Lost: the nearest one like it, if there is one about where it was.
             let was = f.last.boundingBox
             var again: CGRect?
-            if subject != .thing {
+            if subject == .face || subject == .person {
                 let look: VNImageBasedRequest = subject == .face ? VNDetectFaceRectanglesRequest() : VNDetectHumanRectanglesRequest()
                 try? VNImageRequestHandler(cvPixelBuffer: buffer, orientation: o).perform([look])
                 let near = (look.results as? [VNDetectedObjectObservation] ?? []).map(\.boundingBox).min {

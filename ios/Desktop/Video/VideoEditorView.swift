@@ -195,6 +195,24 @@ struct VideoEditBar: View {
         } label: { Label("Title", systemImage: "textformat") }
             .menuStyle(.borderlessButton).fixedSize().disabled(model.shown.clips.isEmpty)
             .help("A title at the playhead, typed right in the picture (T)")
+        Menu {
+            Picker("Cover", selection: Binding(get: { model.project.autoCover?.search }, set: { model.setAutoCover($0) })) {
+                Text("Off").tag(VideoBodySearch?.none)
+                ForEach(VideoAutoCover.searches, id: \.self) { s in Text(s.label).tag(VideoBodySearch?.some(s)) }
+            }
+            .pickerStyle(.inline)
+            if let auto = model.project.autoCover {
+                Picker("Look", selection: Binding(get: { auto.look.kind }, set: { v in model.changeAutoLook { $0.kind = v } })) {
+                    ForEach(VideoCoverKind.allCases, id: \.self) { k in Text(k.label).tag(k) }
+                }
+                .pickerStyle(.inline)
+                if auto.look.kind != .blur { Button("Another One") { model.varyAutoLook() } }
+            }
+        } label: { Label("Auto Cover", systemImage: model.project.autoCover == nil ? "eye.slash" : "eye.slash.fill") }
+            .menuStyle(.borderlessButton).fixedSize().disabled(model.project.clips.isEmpty)
+            .foregroundStyle(model.project.autoCover == nil ? Color.primary : RawBoyColors.amber)
+            .help("Finds private parts or faces in every clip and covers them by itself")
+            .accessibilityValue(model.project.autoCover?.search.label ?? "Off")
         button(model.recordingFrom == nil ? "mic" : "stop.circle.fill", "Record a voice-over from the playhead while the video plays") { model.toggleVoiceOver() }
         line
         button("backward.fill", "Play backwards, faster each press (J)") { model.shuttle(-1) }

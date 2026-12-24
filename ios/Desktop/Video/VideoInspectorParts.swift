@@ -290,6 +290,7 @@ struct VideoOverlayPanel: View {
                 }
                 .controlSize(.small)
             }
+            VideoCoversSection(model: model, clip: overlay.clip, above: true)
         }
     }
 

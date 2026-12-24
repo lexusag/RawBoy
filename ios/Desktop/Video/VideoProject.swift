@@ -281,6 +281,8 @@ struct VideoClip: Codable, Equatable, Identifiable, Sendable {
     var followOn = false
     /** Blurs and lights over a tracked part of the picture, drawn where the version shows covers. */
     var covers: [VideoCover] = []
+    /** What RawBoy has looked for in the clip to cover it. */
+    var searched: VideoCoverSearch?
     /** Steady the picture (from an analysis kept in the caches); zooms in by [VideoStabiliser.zoom]. */
     var stabilise = false
     /** The clip's own sound with the voice cleaned, mixed in by its amount. */
@@ -353,7 +355,7 @@ struct VideoClip: Codable, Equatable, Identifiable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, path, kind, sourceIn, sourceOut, sourceDuration, grade, crop, motion, volume, fadeIn, fadeOut, speed, turns,
-             flip, transition, ramp, hold, hidden, fill, follow, followOn, covers, stabilise, voice, smooth, between, keepPitch
+             flip, transition, ramp, hold, hidden, fill, follow, followOn, covers, searched, stabilise, voice, smooth, between, keepPitch
     }
 
     init(from decoder: Decoder) throws {
@@ -381,6 +383,7 @@ struct VideoClip: Codable, Equatable, Identifiable, Sendable {
         follow = c.value(.follow, nil)
         followOn = c.value(.followOn, false)
         covers = c.value(.covers, [])
+        searched = c.value(.searched, nil)
         stabilise = c.value(.stabilise, false)
         voice = c.value(.voice, nil)
         smooth = c.value(.smooth, nil)
@@ -503,6 +506,8 @@ struct VideoProject: Codable, Equatable, Sendable {
     var versions: [VideoVersion] = []
     /** Whether the clips' covers are drawn (each version has its own answer). */
     var coversShown = true
+    /** Faces or private parts are found and covered in every clip by themselves. */
+    var autoCover: VideoAutoCover?
     /** Behind a picture that doesn't fill the frame, when its fill is a colour: `#RRGGBB`. */
     var background = "#000000"
     /** Even the finished video's loudness out to [VideoLoudness.target], peaks held at -1 dB. */
@@ -517,7 +522,7 @@ struct VideoProject: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case version, width, height, automaticSize, fps, clips, audio, music, markers, rangeIn, rangeOut, fadeIn, fadeOut,
-             overlays, titles, captions, transcripts, speech, versions, coversShown, background, evenLoudness
+             overlays, titles, captions, transcripts, speech, versions, coversShown, autoCover, background, evenLoudness
     }
 
     init(from decoder: Decoder) throws {
@@ -550,6 +555,7 @@ struct VideoProject: Codable, Equatable, Sendable {
         speech = c.value(.speech, [:])
         versions = c.value(.versions, [])
         coversShown = c.value(.coversShown, true)
+        autoCover = c.value(.autoCover, nil)
         background = c.value(.background, "#000000")
         evenLoudness = c.value(.evenLoudness, false)
         version = 3
@@ -576,6 +582,7 @@ struct VideoProject: Codable, Equatable, Sendable {
         try c.encode(speech, forKey: .speech)
         try c.encode(versions, forKey: .versions)
         try c.encode(coversShown, forKey: .coversShown)
+        try c.encodeIfPresent(autoCover, forKey: .autoCover)
         try c.encode(background, forKey: .background)
         try c.encode(evenLoudness, forKey: .evenLoudness)
     }

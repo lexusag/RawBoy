@@ -148,8 +148,7 @@ extension VideoProject {
 
     /** Changes cover [id] of clip [clip]. */
     mutating func changeCover(_ clip: UUID, _ id: UUID, _ change: (inout VideoCover) -> Void) {
-        guard let i = clips.firstIndex(where: { $0.id == clip }), let k = clips[i].covers.firstIndex(where: { $0.id == id }) else { return }
-        change(&clips[i].covers[k])
+        changeClip(clip) { c in if let k = c.covers.firstIndex(where: { $0.id == id }) { change(&c.covers[k]) } }
     }
 
     /** The project without its music: only voice-overs stay under the clips' own sound. */

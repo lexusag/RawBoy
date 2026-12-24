@@ -41,6 +41,12 @@ final class VideoRulesTests: XCTestCase {
         p.markers = [1, VideoMarker(time: 2, name: "Intro")]
         p.clips[0].ramp = VideoSpeedRamp(shape: .slowMiddle, factor: 0.25, from: 0, to: 4)
         p.clips[0].covers = [VideoCover(kind: .leak, track: VideoTrack(points: [VideoTrackPoint(t: 0, x: 0.5, y: 0.5, w: 0.1, h: 0.1)]))]
+        p.clips[0].covers[0].found = .groin
+        p.clips[0].covers[0].edge = 10
+        p.clips[0].covers[0].blades = 6
+        p.clips[0].covers[0].leak.type = "fog"
+        p.clips[0].covers[0].leak.angle = 77
+        p.clips[0].covers[0].flare.tint = 40
         p.clips[1].hold = 2
         p.clips[1].voice = VideoVoice(path: "/clips/RawBoy Proxies/c1.m4a")
         p.titles = [VideoTitle(start: 1, text: "Привіт", style: .lowerThird)]

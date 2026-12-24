@@ -69,7 +69,7 @@ public struct CensorUniforms: @unchecked Sendable {
             let cover = Censor.coverRadius(l) * long
             v.kind.replaceSubrange(o, with: [l.effect.shaderId, cover, l.mosaicShape.shaderId, Float(l.seed)])
             v.extra.replaceSubrange(o, with: [l.glassColour / 100, l.contrast / 100, l.keepColour / 100, Float(l.blades)])
-            let size = l.effect == .blur ? blurRadius(l.size, cover: cover, long: long) : max(2, l.size * long)
+            let size = l.effect == .blur ? Censor.blurRadius(l.size, cover: cover, long: long) : max(2, l.size * long)
             v.param.replaceSubrange(o, with: [size, l.strength / 100, Float(next), Float(l.shapes.count)])
             for e in l.shapes {
                 let s = next * 4..<next * 4 + 4
@@ -83,16 +83,6 @@ public struct CensorUniforms: @unchecked Sendable {
             rasters.append(l.strokes.isEmpty ? nil : rasterFor(l))
         }
         return CensorUniforms(values: v, rasters: rasters, source: source, view: view)
-    }
-
-    /**
-     * A lens blur's disc for a layer covering `cover` pixels: Size goes from about the cover's radius to 2.6 times it, so
-     * a small cover is always blurred enough. Over a large one it stops at what a lens does to a photo (2.8% to 8% of the
-     * long side, 4.7% by default; blurs made by hand for posting measured 2% to 3.5%, but at 2% a small detail still showed).
-     */
-    static func blurRadius(_ size: Float, cover: Float, long: Float) -> Float {
-        let t = log(size.clamped(Censor.sizeMin, Censor.sizeMax) / Censor.sizeMin) / log(Censor.sizeMax / Censor.sizeMin)
-        return max(2, size * long, min(cover * (0.9 + 1.7 * t), long * 0.028 * pow(0.08 / 0.028, t)))
     }
 
     private static func inverted(_ m: [Float]) -> [Float] {

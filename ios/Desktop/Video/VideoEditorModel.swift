@@ -85,6 +85,11 @@ final class VideoEditorModel: ObservableObject {
     @Published var copiedClip: VideoClip?
     /** Waiting for a click or a box on the preview. */
     @Published var picking: VideoPick?
+    /** The look a new cover gets: the one last chosen. */
+    var coverKind: VideoCoverKind {
+        get { store.string(forKey: "desktop.video.coverKind").flatMap(VideoCoverKind.init) ?? .blur }
+        set { store.set(newValue.rawValue, forKey: "desktop.video.coverKind") }
+    }
     /** People and faces outlined while picking. */
     @Published var found: [VideoFinder.Found] = []
     /** The clip's whole graded picture, shown while picking: the frame may crop the very person to pick. */
@@ -142,6 +147,15 @@ final class VideoEditorModel: ObservableObject {
     var betweenJobs: [UUID: VideoBetweenJob] = [:]
     /** The files of such copies made since the app started. */
     var betweenMade = Set<String>()
+    /** Auto Cover is looking through a clip. */
+    var coveringByItself = false
+    /** What it found, by clip file and stretch, so that undoing something doesn't have it look again; and the searches going on. */
+    var coverFinds: [String: VideoCoverFinds] = [:]
+    var coverSearches = Set<String>()
+    /** Looks through a clip in place of [find]: for tests. */
+    var coverFinder: ((VideoClip, Set<VideoBodyPart>) async throws -> VideoCoverFinds)?
+    /** The files it couldn't look through, and why. */
+    @Published var coverTrouble: [String: String] = [:]
     private(set) var built: BuiltTimeline?
     private var builtStructure: Structure?
     private var undoStack: [VideoProject] = []
@@ -185,6 +199,7 @@ final class VideoEditorModel: ObservableObject {
                 c.follow = nil
                 c.followOn = false
                 c.covers = []
+                c.searched = nil
                 c.stabilise = false
                 c.turns = 0
                 c.flip = false
@@ -304,6 +319,17 @@ final class VideoEditorModel: ObservableObject {
         coalesceAt = now
         project = next
         changed()
+    }
+
+    /** Takes in what was found out about the clips: saved with the project, but no step to undo. */
+    func learn(_ change: (inout VideoProject) -> Void) {
+        var next = project
+        change(&next)
+        guard next != project else { return }
+        project = next
+        dirty = true
+        scheduleRebuild()
+        scheduleSave()
     }
 
     private func remember(_ p: VideoProject) {
@@ -900,8 +926,12 @@ final class VideoEditorModel: ObservableObject {
 
     /** Writes the frame under the playhead to [url], without what only the preview shows. */
     func writeFrame(to url: URL, quiet: Bool) async {
-        guard let built, built.videoComposition != nil else { return }
         let t = currentTime
+        guard await untilCovered() else {
+            message = "The frame isn't saved: Auto Cover couldn't look through every clip."
+            return
+        }
+        guard let built, built.videoComposition != nil else { return }
         let generator = AVAssetImageGenerator(asset: built.composition)
         generator.videoComposition = VideoTimeline.videoComposition(shown, material, trackIDs: built.trackIDs, overlayIDs: built.overlayIDs)
         generator.requestedTimeToleranceBefore = .zero

@@ -27,21 +27,6 @@ private func fxColor(_ hue: Float) -> Color {
 /** The full hue circle for the Colour slider (light effects, lens flares). */
 let hueWheelTrack: [Color] = [0, 60, 120, 180, 240, 300, 360].map { fxColor(Float($0)) }
 
-func hueWheelName(_ h: Float) -> String {
-    let d = (h.truncatingRemainder(dividingBy: 360) + 360).truncatingRemainder(dividingBy: 360)
-    switch d {
-    case ..<15: return "Red"
-    case ..<45: return "Orange"
-    case ..<70: return "Yellow"
-    case ..<160: return "Green"
-    case ..<200: return "Cyan"
-    case ..<250: return "Blue"
-    case ..<290: return "Violet"
-    case ..<335: return "Magenta"
-    default: return "Red"
-    }
-}
-
 private func amountName(_ k: FxKind) -> String {
     switch k {
     case .lightning: "Branches"
