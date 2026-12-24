@@ -648,8 +648,8 @@ struct CameraScreen: View {
             readout(infoState, narrow: narrow,
                     tight: width < Self.centredHeldWidth && (infoState.evHeld || vm.recordingSeconds != nil))
                 .padding(.leading, width < Self.centredHeldWidth && infoState.held && !mergeSlotUsed
-                    ? cameraHitSize : 2 * cameraHitSize + (vm.stackProgress != nil ? Self.stackCountRoom : 0))
-                .padding(.trailing, 2 * cameraHitSize + (vm.stackProgress != nil ? Self.stackCountRoom : 0))
+                    ? cameraHitSize : 2 * cameraHitSize + stackCountRoom)
+                .padding(.trailing, 2 * cameraHitSize + stackCountRoom)
         }
         // The buttons' 44 pt boxes already stand clear of the edges.
         .padding(.horizontal, 8)
@@ -673,7 +673,8 @@ struct CameraScreen: View {
      * Shutter speed, ISO and white balance of the next photo, one line: in the top bar, or over the picture in
      * landscape. A tap on a value opens the manual panel at it. Held values are yellow, with a ✕ that goes back to auto.
      * It is always on screen, photo and video. `tight`: a narrow bar with more than usual in it, so the targets give up
-     * their minimum width and the text shrinks.
+     * their minimum width and the text shrinks. While frames stack it gives way to the count: the three values alone,
+     * without the EV and the ✕, and tight.
      */
     private func readout(_ info: InfoReadout, narrow: Bool, tight: Bool = false) -> some View {
         // The camera's exposure and white balance aren't published: read a few times a second, as the panel does.
@@ -687,8 +688,9 @@ struct CameraScreen: View {
             } ?? "—"
             let iso = values.exposure.map { "ISO \($0.iso)" } ?? "ISO —"
             let kelvin = values.kelvin.map(InfoReadout.kelvinText) ?? "—"
+            let stacking = vm.stackProgress != nil
             // Video always says its EV: it is what a swipe on the picture changes there.
-            let ev = info.evHeld || vm.videoMode ? evLabel : nil
+            let ev = !stacking && (info.evHeld || vm.videoMode) ? evLabel : nil
             let exposureColor = info.exposureHeld ? NoticeColors.lock : Color.white
             // Video's auto ISO under a held shutter is not held.
             let autoIso = vm.manualExposure?.autoIso == true
@@ -698,7 +700,7 @@ struct CameraScreen: View {
             let shutterSpoken = "\(tr("Shutter speed")) \(shutter)"
             let exposureState = info.exposureHeld ? tr("Locked") : tr("Auto")
             let wbState = info.whiteBalanceHeld ? tr("Locked") : tr("Auto")
-            let width = tight ? nil : Optional(cameraHitSize)
+            let width = tight || stacking ? nil : Optional(cameraHitSize)
             HStack(spacing: 0) {
                 if let ev {
                     readoutValue(ev + " ·", info.evHeld ? NoticeColors.lock : .white, font, "\(tr("Exposure")) \(ev)",
@@ -709,7 +711,7 @@ struct CameraScreen: View {
                 readoutValue(shutter + " ·", exposureColor, font, shutterSpoken, exposureState, width) { openPanel(.shutter) }
                 readoutValue(iso + " ·", isoColor, font, iso, autoIso ? tr("Auto") : exposureState, width) { openPanel(.iso) }
                 readoutValue(kelvin, wbColor, font, "\(tr("White balance")) \(kelvin)", wbState, width) { openPanel(.wb) }
-                if info.held { releaseButton(font, width: tight ? 28 : cameraHitSize) }
+                if info.held, !stacking { releaseButton(font, width: tight ? 28 : cameraHitSize) }
             }
             .buttonStyle(.plain)
         }
@@ -852,11 +854,12 @@ struct CameraScreen: View {
         .frame(width: cameraHitSize, height: cameraHitSize)
     }
 
-    /** Where the count starts from the slot's leading edge (just past the layers) and the room it takes, however many
-     frames there are: fixed, so that no digit moves anything. */
-    private static let stackCountStart: CGFloat = 38, stackCountWidth: CGFloat = 36
+    /** Where the count starts from the slot's leading edge (just past the layers). */
+    private static let stackCountStart: CGFloat = 38
+    /** The room the count takes, fixed for the whole stack so that no digit moves anything: LONG counts in hundreds. */
+    private static func stackCountWidth(_ total: Int) -> CGFloat { total < 100 ? 36 : 52 }
     /** What the readout gives up on each side while the count shows, so that it stays centred and clear of it. */
-    private static let stackCountRoom: CGFloat = 28
+    private var stackCountRoom: CGFloat { vm.stackProgress.map { Self.stackCountWidth($0.total) - 8 } ?? 0 }
 
     /** The frames in, of the frames planned; LONG, which plans no seconds, adds the time passed under them. */
     private func stackCount(_ progress: StackProgress, centred: Bool) -> some View {
@@ -870,7 +873,7 @@ struct CameraScreen: View {
         }
         .foregroundStyle(.white)
         .lineLimit(1).minimumScaleFactor(0.7)
-        .frame(width: Self.stackCountWidth, alignment: centred ? .center : .leading)
+        .frame(width: Self.stackCountWidth(progress.total), alignment: centred ? .center : .leading)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
@@ -3381,7 +3384,7 @@ private struct MergeLayersIcon: View {
                         ZStack {
                             ForEach(sheets.indices, id: \.self) { index in
                                 LayerSheet(offset: sheets[index].offset,
-                                           above: index > 0 ? sheets[index - 1].offset : nil)
+                                           above: index > 0 && sheets[index - 1].opacity > 0 ? sheets[index - 1].offset : nil)
                                     .stroke(style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
                                     .opacity(sheets[index].opacity)
                             }
