@@ -28,6 +28,10 @@ packages:
     url: https://github.com/lexusag/RawBoyImageViewer
     exactVersion: 0.7.9
   # viewer-package:end
+  # Captions in RawBoy Desktop's Video mode (MIT; Desktop/Speech is the only code that uses it).
+  WhisperKitPackage:
+    url: https://github.com/argmaxinc/argmax-oss-swift.git
+    exactVersion: 1.2.0
 targets:
   RawBoyEngine:
     type: framework
@@ -251,6 +255,9 @@ targets:
           - EngineRealPreviewTests.swift  # Desktop's provider, macOS only
           - FilmstripSelectionTests.swift  # Desktop's filmstrip pick, macOS only
           - VideoEditorTests.swift  # Desktop's Video mode, macOS only
+          - VideoRulesTests.swift
+          - VideoPipelineTests.swift
+          - VideoEditorUITests.swift
       # Camera's orientation tracker and rotation math (pure Foundation).
       - path: Camera/capture/CameraOrientation.swift
       # Camera's picture and column rects (pure, CoreGraphics).
@@ -428,6 +435,8 @@ targets:
         product: ViewerImaging
       - package: RawBoyViewerPackages
         product: ViewerUI
+      - package: WhisperKitPackage
+        product: WhisperKit
       - target: RawBoyEngineMac
       - framework: native/out/RawBoyNative.xcframework
       - framework: native/out/RawBoyJpeg.xcframework
@@ -440,6 +449,7 @@ targets:
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         LSApplicationCategoryType: public.app-category.photography
         NSHumanReadableCopyright: RawBoy
+        NSMicrophoneUsageDescription: RawBoy Desktop records your voice-over while the video plays. The recording is saved next to your project.
         # Rank Alternate: Desktop is listed and can be chosen (Open With, Always Open With, Get Info > Change All; rank None
         # greys it out in the "Choose an application" dialog) but is never the default on its own. It takes the types RawBoy Viewer's Browse shows (RawBoyBrowseKit's PhotoFileType). Photos handed
         # over by the Finder open in Browse while Browse shows, else in Pro.
@@ -495,10 +505,8 @@ targets:
       - path: Desktop/FilmstripSelection.swift
       # Auto → Pro start develop with the Viewer's turn (pure).
       - path: Desktop/AutoToPro.swift
-      # Video mode's project model and export maths (pure).
-      - path: Desktop/Video/VideoProject.swift
-      - path: Desktop/Video/VideoExportSettings.swift
-      - path: Desktop/Video/Montage.swift
+      # Video mode, all of it but the captions' speech model (Desktop/Speech).
+      - path: Desktop/Video
       # Camera's orientation tracker and rotation math (pure Foundation).
       - path: Camera/capture/CameraOrientation.swift
       # Camera's picture and column rects (pure, CoreGraphics).

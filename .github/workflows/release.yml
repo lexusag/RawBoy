@@ -443,7 +443,8 @@ jobs:
                 codesign --force --timestamp --options runtime --keychain "$keychain" --sign "$identity" "$item"
               done
           fi
-          codesign --force --timestamp --options runtime --keychain "$keychain" --sign "$identity" "$app"
+          # The entitlement is the microphone's (Video mode's voice-over), which the Hardened Runtime closes otherwise.
+          codesign --force --timestamp --options runtime --entitlements ios/Desktop.entitlements --keychain "$keychain" --sign "$identity" "$app"
           codesign --verify --deep --strict --verbose=2 "$app"
 
           ditto "$app" "dmg/RawBoy Desktop.app"

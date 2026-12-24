@@ -13,7 +13,7 @@ struct VideoMontageSheet: View {
     @State private var pace: MontagePace = .medium
     @State private var style: MontageStyle = .mixed
     @State private var size = VideoFrameSize.presets[0]
-    @State private var fps = 30
+    @State private var fps = 30.0
     @State private var clipSound = false
     @State private var seed = UInt32.random(in: 1...UInt32.max)
 
@@ -42,7 +42,7 @@ struct VideoMontageSheet: View {
                 ForEach(VideoFrameSize.presets, id: \.self) { Text($0.label).tag($0) }
             }
             Picker("Frame rate", selection: $fps) {
-                ForEach(VideoProject.frameRates, id: \.self) { Text("\($0) fps").tag($0) }
+                ForEach(VideoProject.frameRates, id: \.self) { Text("\(VideoRate.label($0)) fps").tag($0) }
             }
             Toggle("Keep the clips' own sound under the song", isOn: $clipSound)
             HStack {

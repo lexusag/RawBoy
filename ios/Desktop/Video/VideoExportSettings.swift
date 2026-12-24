@@ -1,6 +1,6 @@
 import Foundation
 
-/** The encoders the prototype offers (VideoToolbox through AVAssetWriter). */
+/** The encoders offered (VideoToolbox through AVAssetWriter). */
 enum VideoCodecChoice: String, Codable, CaseIterable, Sendable {
     case h264, hevc, proRes422HQ
 
@@ -43,13 +43,16 @@ struct VideoExportSettings: Codable, Equatable, Sendable {
     var audioKbps: Double = 192
     /** Bitrate and file size modes: let the encoder look at the video more than once (better quality for the bits). */
     var multiPass = false
+    /** 10 bits a channel where the codec has them: a sky or a wall keeps its steps apart. H.264 has 8 only. */
+    var tenBit = true
 
+    var writesTenBit: Bool { codec != .h264 && (tenBit || codec == .proRes422HQ) }
     var audioBitsPerSecond: Double { audioKbps * 1000 }
 
     init() {}
 
     init(codec: VideoCodecChoice, rateMode: VideoRateMode, quality: Double = 0.75, bitrateMbps: Double = 20,
-         targetMB: Double = 100, audioKbps: Double = 192, multiPass: Bool = false) {
+         targetMB: Double = 100, audioKbps: Double = 192, multiPass: Bool = false, tenBit: Bool = true) {
         self.codec = codec
         self.rateMode = rateMode
         self.quality = quality
@@ -57,9 +60,10 @@ struct VideoExportSettings: Codable, Equatable, Sendable {
         self.targetMB = targetMB
         self.audioKbps = audioKbps
         self.multiPass = multiPass
+        self.tenBit = tenBit
     }
 
-    private enum CodingKeys: String, CodingKey { case codec, rateMode, quality, bitrateMbps, targetMB, audioKbps, multiPass }
+    private enum CodingKeys: String, CodingKey { case codec, rateMode, quality, bitrateMbps, targetMB, audioKbps, multiPass, tenBit }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -70,6 +74,7 @@ struct VideoExportSettings: Codable, Equatable, Sendable {
         targetMB = try c.decodeIfPresent(Double.self, forKey: .targetMB) ?? 100
         audioKbps = try c.decodeIfPresent(Double.self, forKey: .audioKbps) ?? 192
         multiPass = try c.decodeIfPresent(Bool.self, forKey: .multiPass) ?? false
+        tenBit = c.value(.tenBit, true)
     }
 }
 
@@ -118,8 +123,8 @@ enum VideoExportMath {
     }
 
     /** A bitrate under which the picture breaks up visibly, for the sheet's warning. */
-    static func minimumSensibleBitrate(width: Int, height: Int, fps: Int, codec: VideoCodecChoice) -> Double {
-        Double(width * height * fps) * codec.minimumBitsPerPixel
+    static func minimumSensibleBitrate(width: Int, height: Int, fps: Double, codec: VideoCodecChoice) -> Double {
+        Double(width * height) * fps * codec.minimumBitsPerPixel
     }
 
     /**
@@ -140,9 +145,9 @@ enum VideoExportMath {
      * A stand-in bitrate for Quality mode where the encoder takes no quality setting: from about 0.05 (quality 0) to
      * 0.25 (quality 1) bits per pixel per frame.
      */
-    static func bitrateForQuality(_ quality: Double, width: Int, height: Int, fps: Int) -> Double {
+    static func bitrateForQuality(_ quality: Double, width: Int, height: Int, fps: Double) -> Double {
         let q = min(max(quality, 0), 1)
-        return Double(width * height * fps) * (0.05 + 0.2 * q)
+        return Double(width * height) * fps * (0.05 + 0.2 * q)
     }
 
     /**

@@ -179,6 +179,9 @@ struct DesktopCommands: Commands {
     private var video: VideoEditorModel { model.video }
     // Exports run from snapshots in a queue, so editing goes on while they run.
     private var videoReady: Bool { videoMode }
+    private var hasClips: Bool { !video.project.clips.isEmpty }
+    private var hasVideo: Bool { videoReady && hasClips }
+    private var clip: VideoClip? { video.selectedClip }
     private var ready: Bool { proMode && state.hasImage && !state.busy }
     /** Photos picked in Pro's filmstrip for a batch export (0 or 2+). */
     private var proBatch: Int { model.filmstrip.batch.count }
@@ -254,30 +257,63 @@ struct DesktopCommands: Commands {
                 .disabled(!videoReady || video.project.clips.isEmpty)
             Divider()
             Button("Add Clips, Photos and RAW Takes…") { video.addClipsPanel() }.disabled(!videoReady)
-            Button("Add Sound Track…") { video.addSoundPanel() }.disabled(!videoReady)
+            Button("Insert at Playhead…") { video.insertPanel() }.disabled(!hasVideo)
+            Button("Replace Clip…") { video.replacePanel() }.disabled(!videoReady || clip == nil)
+            Menu("Add Above the Clips") {
+                Button("Title (T)") { video.addTitle(.plain) }
+                ForEach(VideoTitleStyle.allCases.filter { $0 != .plain }, id: \.self) { style in
+                    Button(style.label) { video.addTitle(style) }
+                }
+                Divider()
+                Button("Picture or Clip…") { video.addAbovePanel() }
+                ForEach(VideoLightKind.allCases, id: \.self) { kind in Button(kind.label) { video.addLight(kind) } }
+            }.disabled(!hasVideo)
+            Button("Add Sound…") { video.addSoundPanel() }.disabled(!videoReady)
+            Button(video.recordingFrom == nil ? "Record a Voice-over" : "Stop Recording") { video.toggleVoiceOver() }.disabled(!hasVideo)
             Button("New Montage…") { video.showingMontage = true }.disabled(!videoReady)
             Divider()
-            Button("Play / Pause (Space)") { video.togglePlay() }.disabled(!videoMode || video.project.clips.isEmpty)
-            Button("Play Backwards / Stop / Forwards (J K L)") { video.shuttle(1) }.disabled(!videoMode || video.project.clips.isEmpty)
-            Button("Next Marker or Cut (↓)") { video.jump(forward: true) }.disabled(!videoMode || video.project.clips.isEmpty)
-            Button("Previous Marker or Cut (↑)") { video.jump(forward: false) }.disabled(!videoMode || video.project.clips.isEmpty)
-            Button("Add or Remove Marker (M)") { video.toggleMarker() }.disabled(!videoReady || video.project.clips.isEmpty)
-            Button("Export From Here (I)") { video.markIn() }.disabled(!videoReady || video.project.clips.isEmpty)
-            Button("Export Up To Here (O)") { video.markOut() }.disabled(!videoReady || video.project.clips.isEmpty)
-            Button("Export the Whole Timeline (X)") { video.clearRange() }
-                .disabled(!videoReady || (video.project.rangeIn == nil && video.project.rangeOut == nil))
-            Button("Save Frame as Picture… (G)") { video.grabFrame() }.disabled(!videoMode || video.project.clips.isEmpty)
+            Menu("Play") {
+                Button("Play / Pause (Space)") { video.togglePlay() }
+                Button("Play Backwards (J)") { video.shuttle(-1) }
+                Button("Stop (K)") { video.shuttle(0) }
+                Button("Play Forwards (L)") { video.shuttle(1) }
+                Button("Next Marker or Cut (↓)") { video.jump(forward: true) }
+                Button("Previous Marker or Cut (↑)") { video.jump(forward: false) }
+                Button("Full Screen (F)") { video.toggleFullScreen() }
+            }.disabled(!videoMode || !hasClips)
+            Menu("Timeline") {
+                Button("Zoom In (=)") { video.timelineZoom(1.5) }
+                Button("Zoom Out (−)") { video.timelineZoom(1 / 1.5) }
+                Button("Show the Whole Video (0)") { video.timelineZoom(nil) }
+                Toggle("Snapping (N)", isOn: Binding { video.snapping } set: { video.snapping = $0 })
+                Divider()
+                Button("Add or Remove Marker (M)") { video.toggleMarker() }
+                Button("Export From Here (I)") { video.markIn() }
+                Button("Export Up To Here (O)") { video.markOut() }
+                Button("Export the Whole Timeline (X)") { video.clearRange() }
+                    .disabled(video.project.rangeIn == nil && video.project.rangeOut == nil)
+            }.disabled(!videoReady || !hasClips)
+            Menu("Version") {
+                Button("Whole Edit") { video.versionID = nil }
+                ForEach(video.project.versions) { v in Button(v.name) { video.versionID = v.id } }
+            }.disabled(!videoReady || video.project.versions.isEmpty)
+            Button("Before and After (B)") { video.toggleDivider() }.disabled(!videoMode || !hasClips)
+            Button("Save Frame as Picture… (G)") { video.grabFrame() }.disabled(!videoMode || !hasClips)
             Divider()
-            Button("Split at Playhead (S)") { video.splitAtPlayhead() }.disabled(!videoReady || video.project.clips.isEmpty)
-            Button("Trim Start to Playhead (Q)") { video.trimStartAtPlayhead() }.disabled(!videoReady || video.project.clips.isEmpty)
-            Button("Trim End to Playhead (W)") { video.trimEndAtPlayhead() }.disabled(!videoReady || video.project.clips.isEmpty)
-            Button("Delete Clip (⌫)") { video.deleteSelected() }.disabled(!videoReady || video.selected == nil)
+            Button("Split at Playhead (S)") { video.splitAtPlayhead() }.disabled(!hasVideo)
+            Button("Trim Start to Playhead (Q)") { video.trimStartAtPlayhead() }.disabled(!hasVideo)
+            Button("Trim End to Playhead (W)") { video.trimEndAtPlayhead() }.disabled(!hasVideo)
+            Button("Freeze Frame") { video.freezeFrame() }.disabled(!hasVideo)
+            Button("Duplicate (⌘D)") { video.duplicateSelected() }.disabled(!videoReady || video.selected == nil)
+            Button("Hide or Show (H)") { video.toggleHidden() }.disabled(!videoReady || video.selected == nil)
+            Button("Delete (⌫)") { video.deleteSelected() }.disabled(!videoReady || video.selected == nil)
             Divider()
-            Button("Copy Grade (⌘C)") { video.copyGrade() }.disabled(!videoReady || video.selected == nil)
-            Button("Paste Grade (⌘V)") { video.pasteGrade() }.disabled(!videoReady || video.selected == nil || video.copiedGrade == nil)
-            Button("Turn Clip Right") { video.rotateSelected(1) }.disabled(!videoReady || video.selected == nil)
-            Button("Turn Clip Left") { video.rotateSelected(-1) }.disabled(!videoReady || video.selected == nil)
-            Button("Mirror Clip") { video.flipSelected() }.disabled(!videoReady || video.selected == nil)
+            Button("Copy Look and Settings (⌘C)") { video.copyGrade() }.disabled(!videoReady || clip == nil)
+            Button("Paste Look (⌘V)") { video.pasteGrade() }.disabled(!videoReady || clip == nil || video.copiedClip == nil)
+            Button("Paste Settings… (⌥⌘V)") { video.showingPaste = true }.disabled(!videoReady || clip == nil || video.copiedClip == nil)
+            Button("Turn Clip Right") { video.rotateSelected(1) }.disabled(!videoReady || clip == nil)
+            Button("Turn Clip Left") { video.rotateSelected(-1) }.disabled(!videoReady || clip == nil)
+            Button("Mirror Clip") { video.flipSelected() }.disabled(!videoReady || clip == nil)
         }
         CommandMenu("Photo") {
             Button("Crop & Rotate") { model.commands.send(.toggleMode(.geometry)) }.keyboardShortcut("c", modifiers: []).disabled(!ready)

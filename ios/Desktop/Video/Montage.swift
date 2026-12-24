@@ -578,7 +578,7 @@ enum MontagePlanner {
      * transitions, fades from and to black, and the music looped under it all, fading out. [paths] are the items' files;
      * [clipSound] keeps the clips' own sound (off by default, as the web montage: the music carries it).
      */
-    static func project(_ plan: MontagePlan, items: [MontageItem], paths: [String], music: String?, fps: Int,
+    static func project(_ plan: MontagePlan, items: [MontageItem], paths: [String], music: String?, fps: Double,
                         clipSound: Bool = false) -> VideoProject {
         var p = VideoProject()
         p.automaticSize = false

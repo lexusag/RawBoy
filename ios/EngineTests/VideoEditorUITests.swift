@@ -1,0 +1,266 @@
+import AppKit
+import AVFoundation
+import RawBoyEngine
+import SwiftUI
+import XCTest
+
+/**
+ * Video mode as a person uses it: the model with real files behind it, the timeline moved by its own mouse methods, and
+ * its screens. `RAWBOY_VIDEO_SNAPSHOTS=<folder>` also keeps pictures of the screens there (the player's own picture is
+ * missing in them: it is drawn by the system, not by the view).
+ */
+@MainActor
+final class VideoEditorUITests: XCTestCase {
+    private var folder: URL!
+    private var store: UserDefaults!
+
+    override func setUp() async throws {
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent("rawboy-video-ui-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        store = UserDefaults(suiteName: folder.lastPathComponent)
+    }
+
+    override func tearDown() async throws {
+        try? FileManager.default.removeItem(at: folder)
+        store.removePersistentDomain(forName: folder.lastPathComponent)
+    }
+
+    private var recoveryFolder: URL { folder.appendingPathComponent("Autosave", isDirectory: true) }
+    private func model() -> VideoEditorModel { VideoEditorModel(store: store, recovery: recoveryFolder) }
+
+    private func wait(_ what: String, seconds: Double = 20, _ done: () -> Bool) async throws {
+        let end = Date().addingTimeInterval(seconds)
+        while !done() {
+            if Date() > end { return XCTFail("Waited too long: \(what)") }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+    }
+
+    /** A gradient with a lighter shape in it that moves, so frames and clips differ. */
+    private func clip(_ name: String, _ tint: SIMD3<Double>, width: Int = 480, height: Int = 270, seconds: Double = 2, volume: Float = 0) async throws -> URL {
+        try await VideoTestClip.make(in: folder, name, width: width, height: height, fps: 15, seconds: seconds, volume: volume) { x, y, t in
+            let d = hypot(x - 0.3 - 0.2 * t, (y - 0.5) * Double(height) / Double(width))
+            return tint * (0.25 + 0.5 * x) + (d < 0.12 ? SIMD3(0.35, 0.3, 0.25) : SIMD3(0, 0, 0))
+        }
+    }
+
+    private func three(_ m: VideoEditorModel) async throws {
+        let a = try await clip("Morning.mov", SIMD3(0.9, 0.7, 0.5)), b = try await clip("Rehearsal.mov", SIMD3(0.5, 0.7, 0.9), volume: 0.3)
+        let c = try await clip("Portrait.mov", SIMD3(0.8, 0.5, 0.6), width: 270, height: 480)
+        m.addFiles([a, b, c])
+        try await wait("three clips") { m.project.clips.count == 3 }
+        XCTAssertNil(m.message)
+    }
+
+    private func canvas(_ m: VideoEditorModel) -> VideoTimelineCanvas {
+        let c = VideoTimelineCanvas(model: m)
+        c.reload()
+        return c
+    }
+
+    private func drag(_ c: VideoTimelineCanvas, from a: CGPoint, by dx: CGFloat, dy: CGFloat = 0, option: Bool = false) {
+        c.press(a, option: option)
+        for k in 1...8 { c.drag(to: CGPoint(x: a.x + dx * CGFloat(k) / 8, y: a.y + dy * CGFloat(k) / 8), snap: false) }
+        c.release(CGPoint(x: a.x + dx, y: a.y + dy))
+        c.reload()
+    }
+
+    private func rect(_ c: VideoTimelineCanvas, _ id: UUID) throws -> CGRect { try XCTUnwrap(c.layout.items.first { $0.id == id }?.rect) }
+
+    func testTimelineByMouse() async throws {
+        let m = model()
+        try await three(m)
+        XCTAssertEqual(m.project.duration, 6, accuracy: 0.05)
+        let c = canvas(m), ids = m.project.clips.map(\.id)
+
+        // An edge trims, the rest closes up, and it is one undo step.
+        var r = try rect(c, ids[0])
+        let scale = c.scale
+        drag(c, from: CGPoint(x: r.maxX - 2, y: r.midY), by: -CGFloat(0.8 * scale))
+        XCTAssertEqual(m.project.clips[0].duration, 1.2, accuracy: 0.05)
+        XCTAssertEqual(m.project.starts[1], 1.2, accuracy: 0.05)
+        m.undo()
+        XCTAssertEqual(m.project.clips[0].duration, 2, accuracy: 0.02)
+        c.reload()
+
+        // The middle moves: the last clip to the front.
+        r = try rect(c, ids[2])
+        drag(c, from: CGPoint(x: r.midX, y: r.midY), by: -r.midX + 16)
+        XCTAssertEqual(m.project.clips.map(\.id), [ids[2], ids[0], ids[1]])
+
+        // ⌥ slips what a trimmed clip shows and leaves its place and length alone.
+        m.selected = ids[0]
+        m.editSelected { $0.sourceIn = 0.5; $0.sourceOut = 1.5 }
+        c.reload()
+        r = try rect(c, ids[0])
+        drag(c, from: CGPoint(x: r.midX, y: r.midY), by: CGFloat(0.3 * c.scale), option: true)
+        let slipped = try XCTUnwrap(m.project.clips.first { $0.id == ids[0] })
+        XCTAssertEqual(slipped.duration, 1, accuracy: 0.02)
+        XCTAssertEqual(slipped.sourceIn, 0.2, accuracy: 0.05)
+
+        // Esc gives up a drag.
+        let before = m.project
+        c.reload()
+        r = try rect(c, ids[1])
+        c.press(CGPoint(x: r.midX, y: r.midY))
+        c.drag(to: CGPoint(x: r.midX - 200, y: r.midY))
+        c.cancel()
+        XCTAssertEqual(m.project, before)
+    }
+
+    func testDropsAndPlayheadEdits() async throws {
+        let m = model()
+        try await three(m)
+        let extra = try await clip("Extra.mov", SIMD3(0.6, 0.8, 0.5), seconds: 1)
+        let c = canvas(m), ids = m.project.clips.map(\.id)
+        let second = try rect(c, ids[1])
+        XCTAssertTrue(c.drop([extra], at: CGPoint(x: second.minX + 1, y: second.midY), option: false))
+        try await wait("the dropped clip") { m.project.clips.count == 4 }
+        XCTAssertEqual(m.project.clips[1].path, extra.path)
+
+        m.seek(to: 1)
+        m.splitAtPlayhead()
+        XCTAssertEqual(m.project.clips.count, 5)
+        m.seek(to: 0.5)
+        m.freezeFrame()
+        XCTAssertTrue(m.project.clips.contains { $0.hold != nil })
+        m.addTitle(.headline)
+        XCTAssertEqual(m.project.titles.count, 1)
+        XCTAssertEqual(m.typingTitle, m.selected)
+        m.typingTitle = nil
+        let title = m.project.titles[0].id
+        c.reload()
+        let r = try rect(c, title)
+        drag(c, from: CGPoint(x: r.midX, y: r.midY), by: CGFloat(0.5 * c.scale))
+        XCTAssertGreaterThan(m.project.titles[0].start, 0.5)
+        try await wait("the player's timeline") { !m.isRebuilding && m.built != nil }
+        XCTAssertNil(m.message)
+    }
+
+    func testSavesByItselfAndComesBackAfterACrash() async throws {
+        let m = model()
+        try await three(m)
+        m.saveNow()
+        XCTAssertNil(m.projectURL)
+        // Nothing was saved and the app is gone: the next one offers the edit.
+        let next = model()
+        let kept = try XCTUnwrap(next.recovery)
+        XCTAssertEqual(kept.project.clips.count, 3)
+        next.openRecovery()
+        XCTAssertEqual(next.project.clips.count, 3)
+        // Saved once, changes go to the file by themselves.
+        let file = folder.appendingPathComponent("Reel.rbvideo")
+        XCTAssertTrue(next.write(to: file))
+        next.selected = next.project.clips[0].id
+        next.deleteSelected()
+        next.saveNow()
+        let read = model()
+        read.open(file)
+        XCTAssertEqual(read.project.clips.count, 2)
+        XCTAssertFalse(next.dirty)
+    }
+
+    func testFindsMovedAndRenamedFiles() async throws {
+        let m = model()
+        try await three(m)
+        let file = folder.appendingPathComponent("Reel.rbvideo")
+        XCTAssertTrue(m.write(to: file))
+        let sub = folder.appendingPathComponent("Sorted", isDirectory: true)
+        try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+        try FileManager.default.moveItem(at: folder.appendingPathComponent("Morning.mov"), to: sub.appendingPathComponent("Morning.mov"))
+        let next = model()
+        next.open(file)
+        try await wait("the moved clip") { next.missing.isEmpty && next.project.clips[0].path.contains("/Sorted/") }
+    }
+
+    func testEverySiteGetsItsFile() async throws {
+        let m = model()
+        try await three(m)
+        m.addVersion("Vertical 9:16", 270, 480)
+        m.versionID = nil
+        var choice = VideoSiteChoice()
+        choice.sites = ["youtube", "reels"]
+        choice.withoutMusic = true
+        let out = folder.appendingPathComponent("Out", isDirectory: true)
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        m.exportForSites(choice, to: out)
+        XCTAssertEqual(m.jobs.count, 3)
+        m.runQueue()
+        try await wait("three files", seconds: 90) { !m.exporting }
+        let files = try FileManager.default.contentsOfDirectory(at: out, includingPropertiesForKeys: nil).filter { $0.pathExtension == "mp4" }
+        XCTAssertEqual(files.count, 3, "\(m.jobs.map { "\($0)" })")
+        for f in files {
+            let media = try await VideoMedia.load(f)
+            XCTAssertEqual(media.duration, 6, accuracy: 0.15)
+            let tall = f.lastPathComponent.contains("Reels")
+            let v = try XCTUnwrap(media.video)
+            let size = try await v.load(.naturalSize)
+            XCTAssertEqual(size.height > size.width, tall, f.lastPathComponent)
+        }
+    }
+
+    // MARK: Screens
+
+    private func show<V: View>(_ name: String, _ size: CGSize, _ view: V) async throws {
+        let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height).background(Color(nsColor: .windowBackgroundColor))
+            .environment(\.colorScheme, .dark).tint(RawBoyColors.amber))
+        let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.contentView = host
+        host.frame = CGRect(origin: .zero, size: size)
+        for _ in 0..<15 {
+            host.layoutSubtreeIfNeeded()
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: bitmap)
+        XCTAssertGreaterThan(bitmap.pixelsWide, 0)
+        if let to = ProcessInfo.processInfo.environment["RAWBOY_VIDEO_SNAPSHOTS"] {
+            try FileManager.default.createDirectory(atPath: to, withIntermediateDirectories: true)
+            let jpeg = try XCTUnwrap(bitmap.representation(using: .jpeg, properties: [.compressionFactor: 0.6]))
+            try jpeg.write(to: URL(fileURLWithPath: to).appendingPathComponent("\(name).jpg"))
+        }
+        window.contentView = nil
+        window.close()
+    }
+
+    func testScreens() async throws {
+        let empty = model()
+        try await show("1-start", CGSize(width: 1280, height: 800), VideoEditorView(model: empty))
+
+        let m = model()
+        try await three(m)
+        m.edit { p in
+            p.clips[1].transition = VideoTransition(kind: .fade, duration: 0.4)
+            p.markers = [VideoMarker(time: 0, name: "Start"), VideoMarker(time: 3, name: "On stage")]
+            p.transcripts[p.clips[1].path] = VideoTranscript(language: "en", words: [
+                VideoWord(from: 0.1, to: 0.5, text: "We"), VideoWord(from: 0.5, to: 0.9, text: "are"), VideoWord(from: 0.9, to: 1.6, text: "ready."),
+            ])
+            p.captions.burnIn = true
+        }
+        m.addVersion("Vertical 9:16", 1080, 1920)
+        m.versionID = nil
+        m.seek(to: 0.4)
+        m.addTitle(.lowerThird)
+        m.typingTitle = nil
+        try await show("2-title", CGSize(width: 1280, height: 800), VideoEditorView(model: m))
+        m.selected = m.project.clips[0].id
+        try await show("3-clip", CGSize(width: 1280, height: 800), VideoEditorView(model: m))
+        m.versionID = m.project.versions.first?.id
+        m.safeAreaOf = "reels"
+        m.selected = nil
+        try await show("4-vertical", CGSize(width: 1280, height: 800), VideoEditorView(model: m))
+        try await show("5-clip-panel", CGSize(width: 310, height: 2200), VideoInspectorOf(m, m.project.clips[0].id))
+        try await show("6-video-panel", CGSize(width: 310, height: 1700), VideoInspectorOf(m, nil))
+        try await show("7-export", CGSize(width: 560, height: 760), VideoExportSheet(model: m))
+        m.copiedClip = m.project.clips[0]
+        try await show("8-paste", CGSize(width: 420, height: 380), VideoPasteSheet(model: m))
+        try await show("9-looks", CGSize(width: 600, height: 520), VideoLookBrowser(model: m, clip: m.project.clips[0]))
+    }
+
+    private func VideoInspectorOf(_ m: VideoEditorModel, _ id: UUID?) -> some View {
+        m.selected = id
+        return VideoInspector(model: m).padding(12).background(Color(white: 0.11))
+    }
+}

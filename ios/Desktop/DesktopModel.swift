@@ -81,13 +81,17 @@ final class DesktopModel: ObservableObject {
             browse.writePendingNow()
             // A window of Browse's own must not stay over the other modes (or their menus and keys).
             if oldValue == .browse && mode != .browse { browse.closeOwnWindows() }
-            if oldValue == .video && mode != .video { video.pause() }
+            if oldValue == .video && mode != .video {
+                video.pause()
+                video.saveNow()
+            }
         }
     }
     private var bag: Set<AnyCancellable> = []
 
     /** What quitting now would cut short or lose (see `QuitWork`); asked by the app delegate before it terminates. */
     var quitWork: QuitWork {
+        video.saveNow()  // a project with a file is up to date again, and needs no question
         var w = QuitWork()
         w.proExporting = vm.state.exporting
         w.proBatchExporting = batchExport.running
@@ -107,6 +111,7 @@ final class DesktopModel: ObservableObject {
     init() {
         // Photos the viewer or the browser hand over open here, with no round trip through the system.
         ViewerHost.handOff = DesktopHandOff(model: self)
+        video.captioner = VideoCaptioner()
         vm.persistence = sidecars
         sidecars.onError = { [weak vm] in vm?.fail($0) }
         auto.persistence = autoSidecars

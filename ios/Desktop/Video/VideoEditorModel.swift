@@ -6,64 +6,120 @@ import RawBoyEngine
 import SwiftUI
 import UniformTypeIdentifiers
 
-/** One file waiting in, going through or done with the export queue. */
-struct VideoExportJob: Identifiable, Sendable {
-    enum State: Equatable, Sendable {
-        case waiting
-        case running(progress: Double, pass: Int)
-        case done(String)
-        case failed(String)
-        case cancelled
-    }
-
+/** A long job in the corner of the preview: what it is doing, how far it is, and its Cancel. */
+struct VideoTaskLine: Identifiable {
     let id = UUID()
-    let url: URL
-    let project: VideoProject
-    let settings: VideoExportSettings
-    let media: [String: VideoMedia]
-    let stills: [String: VideoStill]
-    let filler: VideoMedia?
-    var state: State = .waiting
+    let name: String
+    let work: VideoWork
+    var progress = 0.0
+}
 
-    var isActive: Bool {
-        switch state {
-        case .waiting, .running: true
-        default: false
-        }
-    }
+/** The playhead, apart from the rest of the model: it moves 20 times a second, and only what shows it needs to follow. */
+@MainActor
+final class VideoClock: ObservableObject {
+    @Published var time: Double = 0
+}
+
+/** What a click on the preview is for, when it isn't framing or picking things. */
+enum VideoPick: Equatable {
+    /** The person or thing the frame should follow. */
+    case follow
+    /** What to cover. */
+    case cover(VideoCoverKind)
 }
 
 /**
  * Video mode's state (RawBoy Desktop, ⌘4): the open `.rbvideo` project, the selection, the player that previews the
- * timeline through the grade compositor, undo, imports (photos, RAW takes, other formats), the auto montage and the
- * export queue. Every change goes through [edit], which keeps undo and rebuilds the preview: a change of clips, trims,
- * speed, transitions or sound rebuilds the composition; a grade, framing or fade change only swaps the video
- * composition, so sliders stay quick.
+ * timeline through the grade compositor, undo, imports (photos, RAW takes, other formats) and the auto montage. Every
+ * change goes through [edit] (or [drag] while the mouse is down), which keeps undo, autosaves and rebuilds the preview: a
+ * change of clips, trims, speed, transitions or sound rebuilds the composition; a grade, framing, title or fade change only
+ * swaps the video composition, so sliders stay quick. [project] is the whole edit, [shown] what the version on screen
+ * makes of it. Its other parts: VideoEditing.swift (the timeline's operations), VideoStudio.swift (finding and making
+ * things from the clips), VideoSaving.swift (files, autosave, moved files), VideoExporting.swift (the queue).
  */
 @MainActor
 final class VideoEditorModel: ObservableObject {
-    @Published private(set) var project = VideoProject()
-    @Published var selected: UUID?
-    @Published private(set) var projectURL: URL?
-    @Published private(set) var dirty = false
-    /** The playhead, seconds on the timeline (follows the player). */
-    @Published private(set) var currentTime: Double = 0
+    /** The whole edit. Change it through [edit] or [drag] only. */
+    @Published var project = VideoProject() {
+        didSet { refreshShown() }
+    }
+    /** The edit as the version on screen shows it (the edit itself when none is). */
+    @Published private(set) var shown = VideoProject()
+    /** The version on screen, nil for the edit's own frame. */
+    @Published var versionID: UUID? {
+        didSet {
+            guard versionID != oldValue else { return }
+            refreshShown()
+            scheduleRebuild()
+        }
+    }
+    /** The selected clip, title, picture above or sound. */
+    @Published var selected: UUID? {
+        didSet {
+            guard selected != oldValue else { return }
+            picking = nil
+            if typingTitle != nil, typingTitle != selected { typingTitle = nil }
+        }
+    }
+    @Published var projectURL: URL?
+    @Published var dirty = false
+    let clock = VideoClock()
     @Published var message: String?
     @Published var exportSettings: VideoExportSettings {
-        didSet { if let data = try? JSONEncoder().encode(exportSettings) { UserDefaults.standard.set(data, forKey: Self.exportKey) } }
+        didSet { if let data = try? JSONEncoder().encode(exportSettings) { store.set(data, forKey: Self.exportKey) } }
     }
-    @Published private(set) var userPresets: [VideoExportPreset] = []
+    @Published var userPresets: [VideoExportPreset] = []
     @Published var showingExport = false
     @Published var showingMontage = false
-    @Published private(set) var jobs: [VideoExportJob] = []
-    @Published private(set) var lastExport: URL?
+    @Published var showingPaste = false
+    @Published var jobs: [VideoExportJob] = []
+    @Published var lastExport: URL?
     /** What a long import is doing ("Developing VID_… 40 %"), nil when idle. */
     @Published private(set) var busy: String?
+    /** Long jobs running beside the editing. */
+    @Published var works: [VideoTaskLine] = []
     @Published private(set) var canUndo = false
     @Published private(set) var canRedo = false
-    /** The grade ⌘C copied, for ⌘V onto other clips. */
-    @Published private(set) var copiedGrade: VideoGrade?
+    /** The clip ⌘C copied, whose settings ⌘V and ⌥⌘V give to other clips. */
+    @Published var copiedClip: VideoClip?
+    /** Waiting for a click or a box on the preview. */
+    @Published var picking: VideoPick?
+    /** People and faces outlined while picking. */
+    @Published var found: [VideoFinder.Found] = []
+    /** The clip's whole graded picture, shown while picking: the frame may crop the very person to pick. */
+    @Published var pickPicture: CGImage?
+    /** The source frame at the edge being trimmed, shown over the preview meanwhile. */
+    @Published var peek: CGImage?
+    /** Zooms the timeline by a factor, or shows all of it (nil); set by the timeline. */
+    var timelineZoom: (Double?) -> Void = { _ in }
+    /** Whether dragged edges stick to cuts, markers and the playhead. */
+    @Published var snapping = true
+    /** The site whose own buttons and captions are outlined over the preview. */
+    @Published var safeAreaOf: String?
+    /** The preview is covered by a title being typed. */
+    @Published var typingTitle: UUID?
+    @Published var scopesShown = false {
+        didSet {
+            aids.tap = scopesShown ? VideoScopeTap() : nil
+        }
+    }
+    /** What only the preview shows (divider, clipping, scopes). */
+    @Published var aids = VideoPreviewAids() {
+        didSet { if aids != oldValue { scheduleRebuild() } }
+    }
+    /** Files the project names that aren't where they were. */
+    @Published var missing: [String] = []
+    /** An unsaved video from a run that ended without saving it. */
+    @Published var recovery: VideoRecovery?
+    /** The microphone is recording a voice-over that starts at this time. */
+    @Published var recordingFrom: Double?
 
+    /** Writes captions from speech; set by the app (it brings its own speech model). */
+    var captioner: VideoCaptioning?
+    let thumbs = VideoThumbs()
+    let recorder = VideoRecorder()
+    let fullScreen = VideoFullScreen()
+    let store: UserDefaults
     let player = AVPlayer()
     /** Bundled and the user's LUTs, for a clip's look. */
     private(set) lazy var looks: [LutEntry] = {
@@ -73,20 +129,29 @@ final class VideoEditorModel: ObservableObject {
     /** Film stocks, for a clip's film grade. */
     private(set) lazy var filmStocks: [FilmStock] = (try? FilmStocks.all()) ?? []
 
-    private static let exportKey = "desktop.video.export"
-    private static let presetsKey = "desktop.video.presets"
-    private var media: [String: VideoMedia] = [:]
-    private var stills: [String: VideoStill] = [:]
-    private var filler: VideoMedia?
-    private var built: BuiltTimeline?
+    static let exportKey = "desktop.video.export"
+    static let presetsKey = "desktop.video.presets"
+    /** What is known about the project's files. */
+    var material = VideoMaterial()
+    /** Beats of each sound file, for snapping. */
+    var beats: [String: [Double]] = [:]
+    /** Files being looked into for speech, beats or movement, so none is twice. */
+    var lookingInto = Set<String>()
+    private(set) var built: BuiltTimeline?
     private var builtStructure: Structure?
     private var undoStack: [VideoProject] = []
     private var redoStack: [VideoProject] = []
     private var coalesceKey: String?
     private var coalesceAt = Date.distantPast
-    private var rebuildTask: Task<Void, Never>?
-    private var exporter: VideoExporter?
-    private var queueRunning = false
+    private var dragBase: VideoProject?
+    private var rebuildWanted = false
+    private var keptCaptions: (of: VideoProject, captions: [VideoCaption])?
+    private var rebuilding = false
+    var saveTask: Task<Void, Never>?
+    var peekTask: Task<Void, Never>?
+    let recoveryFile: URL
+    var exporter: VideoExporter?
+    var queueRunning = false
     private var timeObserver: Any?
     private let importCancel = CancelFlag()
 
@@ -98,47 +163,69 @@ final class VideoEditorModel: ObservableObject {
         func set(_ v: Bool) { lock.withLock { value = v } }
     }
 
-    /** What forces a new composition (as opposed to a new video composition only). */
+    /** What forces a new composition (as opposed to a new video composition only): the project without what is only drawn. */
     private struct Structure: Equatable {
-        struct Piece: Equatable {
-            let path: String
-            let kind: VideoClipKind
-            let sourceIn: Double
-            let sourceOut: Double
-            let speed: Double
-            let volume: Double
-            let fadeIn: Double
-            let fadeOut: Double
-            let transition: VideoTransition?
-        }
-        let pieces: [Piece]
-        let audio: [VideoAudio]
-        init(_ p: VideoProject) {
-            pieces = p.clips.map {
-                Piece(path: $0.path, kind: $0.kind, sourceIn: $0.sourceIn, sourceOut: $0.sourceOut, speed: $0.speed,
-                      volume: $0.volume, fadeIn: $0.fadeIn, fadeOut: $0.fadeOut, transition: $0.transition)
+        let project: VideoProject
+        let talking: [[Double]]
+        init(_ shown: VideoProject) {
+            var p = shown.playing
+            talking = p.audio.contains { $0.duck < 1 } ? p.talking.map { [$0.0, $0.1] } : []
+            func plain(_ c: inout VideoClip) {
+                c.grade = VideoGrade()
+                c.crop = .full
+                c.fill = .crop
+                c.motion = nil
+                c.follow = nil
+                c.followOn = false
+                c.covers = []
+                c.stabilise = false
+                c.turns = 0
+                c.flip = false
             }
-            audio = p.audio
+            for i in p.clips.indices { plain(&p.clips[i]) }
+            p.overlays.removeAll { $0.light != nil }
+            for i in p.overlays.indices {
+                plain(&p.overlays[i].clip)
+                p.overlays[i].place = VideoPlace()
+                p.overlays[i].opacity = 1
+                p.overlays[i].blend = .normal
+            }
+            var bare = VideoProject()
+            bare.clips = p.clips
+            bare.audio = p.audio
+            bare.overlays = p.overlays
+            project = bare
         }
     }
 
-    init() {
-        if let data = UserDefaults.standard.data(forKey: Self.exportKey),
-           let s = try? JSONDecoder().decode(VideoExportSettings.self, from: data) {
+    /** [store] and [recovery] are the app's own unless a test brings others. */
+    init(store: UserDefaults = .standard, recovery folder: URL = VideoRecovery.folder) {
+        self.store = store
+        recoveryFile = folder.appendingPathComponent("\(UUID().uuidString).json")
+        if let data = store.data(forKey: Self.exportKey), let s = try? JSONDecoder().decode(VideoExportSettings.self, from: data) {
             exportSettings = s
         } else {
             exportSettings = VideoExportSettings()
         }
-        if let data = UserDefaults.standard.data(forKey: Self.presetsKey),
-           let p = try? JSONDecoder().decode([VideoExportPreset].self, from: data) {
+        if let data = store.data(forKey: Self.presetsKey), let p = try? JSONDecoder().decode([VideoExportPreset].self, from: data) {
             userPresets = p
         }
-        timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 20), queue: .main) { [weak self] t in
+        recovery = VideoRecovery.newest(in: folder)
+        timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 30), queue: .main) { [weak self] t in
             MainActor.assumeIsolated {
-                guard let self, t.isValid, t.seconds.isFinite else { return }
-                self.currentTime = t.seconds
+                guard let self, t.isValid, t.seconds.isFinite, self.player.rate != 0 || abs(t.seconds - self.clock.time) > 0.5 else { return }
+                self.clock.time = min(t.seconds, max(self.shown.duration, 0))
             }
         }
+    }
+
+    private func refreshShown() {
+        if let v = versionID, !project.versions.contains(where: { $0.id == v }) {
+            versionID = nil
+            return
+        }
+        let next = project.applied(versionID)
+        if next != shown { shown = next }
     }
 
     // MARK: Reading the project
@@ -148,8 +235,29 @@ final class VideoEditorModel: ObservableObject {
         return dirty ? name + " (edited)" : name
     }
 
-    var selectedIndex: Int? { selected.flatMap { id in project.clips.firstIndex { $0.id == id } } }
-    var selectedClip: VideoClip? { selectedIndex.map { project.clips[$0] } }
+    /** The playhead, seconds on the timeline. */
+    var currentTime: Double { clock.time }
+    /** The version on screen. */
+    var version: VideoVersion? { project.versions.first { $0.id == versionID } }
+
+    var selectedIndex: Int? { selected.flatMap { id in shown.clips.firstIndex { $0.id == id } } }
+    /** The selected clip as the version on screen shows it. */
+    var selectedClip: VideoClip? { selectedIndex.map { shown.clips[$0] } }
+    var selectedTitle: VideoTitle? { selected.flatMap { id in shown.titles.first { $0.id == id } } }
+    var selectedOverlay: VideoOverlay? { selected.flatMap { id in shown.overlays.first { $0.id == id } } }
+    var selectedSound: VideoAudio? { selected.flatMap { id in shown.audio.first { $0.id == id } } }
+    /** The captions as the version on screen has them. */
+    var captions: [VideoCaption] {
+        if let c = keptCaptions, c.of == shown { return c.captions }
+        let all = shown.transcripts.isEmpty ? [] : VideoCaptions.of(shown)
+        keptCaptions = (shown, all)
+        return all
+    }
+
+    /** The clip under the playhead. */
+    var clipAtPlayhead: VideoClip? { shown.duration > 0 ? shown.locate(currentTime).map { shown.clips[$0.index] } : nil }
+    /** Where a time of the version on screen is in the whole edit. */
+    func editTime(_ t: Double) -> Double { versionID == nil ? t : project.moved(t, from: shown) }
     /** An export is running or waiting. */
     var exporting: Bool { jobs.contains { $0.isActive } }
     /** The running export's progress (0...1) and pass, else nil. */
@@ -162,16 +270,16 @@ final class VideoEditorModel: ObservableObject {
     func resolvedSource(_ clip: VideoClip) -> VideoSourceFormat {
         guard clip.grade.source == .auto else { return clip.grade.source }
         if clip.isPhoto { return .rec709 }
-        return VideoSourceFormat.guess(fileName: clip.name, transfer: media[clip.path]?.transfer)
+        return VideoSourceFormat.guess(fileName: clip.name, transfer: material.media[clip.path]?.transfer)
     }
 
     /** The upright picture size of a clip's file (after its own turns), once opened. */
     func pictureSize(_ clip: VideoClip) -> (width: Double, height: Double)? {
-        VideoTimeline.pictureSize(clip, media: media, stills: stills).map { ($0.0, $0.1) }
+        VideoTimeline.pictureSize(clip, media: material.media, stills: material.stills).map { ($0.0, $0.1) }
     }
 
     /** A clip file's own frame rate (0 for photos and unknown). */
-    func sourceFps(_ clip: VideoClip) -> Double { clip.isPhoto ? 0 : media[clip.path]?.fps ?? 0 }
+    func sourceFps(_ clip: VideoClip) -> Double { clip.isPhoto ? 0 : material.media[clip.path]?.fps ?? 0 }
 
     // MARK: Editing
 
@@ -182,24 +290,80 @@ final class VideoEditorModel: ObservableObject {
         var next = project
         change(&next)
         guard next != project else { return }
+        next.carry(from: project)
         let now = Date()
-        if key == nil || key != coalesceKey || now.timeIntervalSince(coalesceAt) > 1.5 {
-            undoStack.append(project)
-            if undoStack.count > 200 { undoStack.removeFirst() }
-            redoStack.removeAll()
-        }
+        if key == nil || key != coalesceKey || now.timeIntervalSince(coalesceAt) > 1.5 { remember(project) }
         coalesceKey = key
         coalesceAt = now
         project = next
+        changed()
+    }
+
+    private func remember(_ p: VideoProject) {
+        undoStack.append(p)
+        if undoStack.count > 200 { undoStack.removeFirst() }
+        redoStack.removeAll()
+    }
+
+    private func changed() {
         dirty = true
         updateUndoState()
         scheduleRebuild()
+        scheduleSave()
     }
+
+    // MARK: Dragging
+
+    /** The mouse went down on something: what follows is one undo step, each move worked out from here. */
+    func beginDrag() {
+        if dragBase == nil { dragBase = project }
+    }
+
+    /** The project as it was when the drag began. */
+    var beforeDrag: VideoProject { dragBase ?? project }
+
+    /** Shows [change] made to the project as it was at the start of the drag; [live] redraws the preview meanwhile. */
+    func drag(live: Bool = false, _ change: (inout VideoProject) -> Void) {
+        guard let base = dragBase else { return }
+        var next = base
+        change(&next)
+        next.carry(from: base)
+        guard next != project else { return }
+        project = next
+        if live { scheduleRebuild() }
+    }
+
+    func endDrag() {
+        guard let base = dragBase else { return }
+        dragBase = nil
+        endPeek()
+        guard project != base else { return }
+        remember(base)
+        coalesceKey = nil
+        changed()
+    }
+
+    /** Esc while dragging: everything back to where it was. */
+    func cancelDrag() {
+        guard let base = dragBase else { return }
+        dragBase = nil
+        endPeek()
+        project = base
+        scheduleRebuild()
+    }
+
+    var isDragging: Bool { dragBase != nil }
 
     /** Changes the selected clip (nothing when none is selected). */
     func editSelected(_ key: String? = nil, _ change: @escaping (inout VideoClip) -> Void) {
         guard let i = selectedIndex else { return }
         edit(key.map { "\($0)-\(project.clips[i].id)" }) { change(&$0.clips[i]) }
+    }
+
+    /** Changes how the selected clip is framed in the version on screen. */
+    func frameSelected(_ key: String? = nil, _ change: (inout VideoFraming) -> Void) {
+        guard let clip = selectedClip else { return }
+        edit(key.map { "\($0)-\(clip.id)" }) { $0.setFraming(clip.id, in: versionID, change) }
     }
 
     func undo() {
@@ -215,47 +379,19 @@ final class VideoEditorModel: ObservableObject {
     }
 
     private func restore(_ p: VideoProject) {
+        var p = p
+        // What was heard in the files stays known.
+        p.speech.merge(project.speech) { _, new in new }
         project = p
         coalesceKey = nil
-        dirty = true
-        if let id = selected, !p.clips.contains(where: { $0.id == id }) { selected = nil }
-        updateUndoState()
-        scheduleRebuild()
+        if let id = selected, !p.clips.contains(where: { $0.id == id }), !p.titles.contains(where: { $0.id == id }),
+           !p.overlays.contains(where: { $0.id == id }), !p.audio.contains(where: { $0.id == id }) { selected = nil }
+        changed()
     }
 
     private func updateUndoState() {
         canUndo = !undoStack.isEmpty
         canRedo = !redoStack.isEmpty
-    }
-
-    func splitAtPlayhead() {
-        let t = currentTime
-        edit { _ = $0.split(at: t) }
-    }
-
-    /** Moves the start of the clip under the playhead to the playhead. */
-    func trimStartAtPlayhead() {
-        guard let (i, s) = project.locate(currentTime) else { return }
-        let start = project.starts[i]
-        edit { $0.trimStart(i, to: s) }
-        seek(to: start)
-    }
-
-    /** Moves the end of the clip under the playhead to the playhead. */
-    func trimEndAtPlayhead() {
-        guard let (i, s) = project.locate(currentTime) else { return }
-        edit { $0.trimEnd(i, to: s) }
-    }
-
-    func deleteSelected() {
-        guard let i = selectedIndex else { return }
-        edit { $0.clips.remove(at: i) }
-        selected = nil
-    }
-
-    func moveSelected(_ by: Int) {
-        guard let i = selectedIndex else { return }
-        edit { $0.move(i, to: i + by) }
     }
 
     func setFrameSize(_ size: VideoFrameSize) {
@@ -271,46 +407,7 @@ final class VideoEditorModel: ObservableObject {
         }
     }
 
-    func setFps(_ fps: Int) { edit { $0.fps = fps } }
-
-    /** Gives every clip the selected clip's grade (not its source format, which belongs to the file). */
-    func applyGradeToAll() {
-        guard let clip = selectedClip else { return }
-        edit { p in
-            for i in p.clips.indices {
-                let source = p.clips[i].grade.source
-                p.clips[i].grade = clip.grade
-                p.clips[i].grade.source = source
-            }
-        }
-    }
-
-    /** ⌘C: the selected clip's grade. */
-    func copyGrade() {
-        guard let clip = selectedClip else { return }
-        copiedGrade = clip.grade
-        message = nil
-    }
-
-    /** ⌘V: the copied grade onto the selected clip (which keeps its own source format). */
-    func pasteGrade() {
-        guard let grade = copiedGrade else { return }
-        editSelected { c in
-            let source = c.grade.source
-            c.grade = grade
-            c.grade.source = source
-        }
-    }
-
-    /** Turns the selected clip by quarter turns (clockwise for positive [by]); a photo's move is dropped (it no longer fits). */
-    func rotateSelected(_ by: Int) {
-        editSelected { c in
-            c.turns = ((c.turns + by) % 4 + 4) % 4
-            if by % 2 != 0 { c.motion = nil }
-        }
-    }
-
-    func flipSelected() { editSelected { $0.flip.toggle() } }
+    func setFps(_ fps: Double) { edit { $0.fps = fps } }
 
     /** Gives the selected photo a Ken Burns move (a new one each time), or takes it away. */
     func toggleKenBurns() {
@@ -319,7 +416,7 @@ final class VideoEditorModel: ObservableObject {
             editSelected { $0.motion = nil }
         } else {
             let random = MontagePlanner.rng(UInt32.random(in: 1...UInt32.max))
-            let m = MontagePlanner.kenBurns(size.width, size.height, Double(project.width), Double(project.height), random)
+            let m = MontagePlanner.kenBurns(size.width, size.height, Double(shown.width), Double(shown.height), random)
             editSelected { $0.motion = m }
         }
     }
@@ -328,35 +425,25 @@ final class VideoEditorModel: ObservableObject {
     func conformSelected() {
         guard let clip = selectedClip else { return }
         let fps = sourceFps(clip)
-        guard fps > Double(project.fps) * 1.2 else { return }
-        let speed = Double(project.fps) / fps
-        editSelected { $0.speed = speed; $0.volume = 0 }
-    }
-
-    func setTransition(_ kind: VideoTransitionKind?) {
-        editSelected { c in
-            if let kind, kind != .cut {
-                c.transition = VideoTransition(kind: kind, duration: c.transition?.duration ?? 0.5)
-            } else {
-                c.transition = nil
-            }
-        }
+        guard fps > project.fps * 1.2 else { return }
+        let speed = VideoRate.exact(project.fps) / fps
+        editSelected { $0.speed = speed; $0.ramp = nil; $0.volume = 0 }
     }
 
     // MARK: Marks and markers
 
     func toggleMarker() {
-        let t = currentTime
+        let t = editTime(currentTime)
         edit { $0.toggleMarker(at: t) }
     }
 
     /** Jumps to the next (or previous) marker or clip boundary. */
     func jump(forward: Bool) {
-        if let t = project.nextStop(after: currentTime, forward: forward) { seek(to: t) }
+        if let t = shown.nextStop(after: currentTime, forward: forward) { seek(to: t) }
     }
 
     func markIn() {
-        let t = currentTime
+        let t = editTime(currentTime)
         edit { p in
             p.rangeIn = t
             if let out = p.rangeOut, out <= t { p.rangeOut = nil }
@@ -364,7 +451,7 @@ final class VideoEditorModel: ObservableObject {
     }
 
     func markOut() {
-        let t = currentTime
+        let t = editTime(currentTime)
         edit { p in
             p.rangeOut = t
             if let i = p.rangeIn, i >= t { p.rangeIn = nil }
@@ -384,8 +471,8 @@ final class VideoEditorModel: ObservableObject {
         for url in panel.urls { addAudio(url) }
     }
 
-    /** Adds a sound track at the playhead (at 0 for the first one, looped to the end). */
-    func addAudio(_ url: URL) {
+    /** Adds a sound track at [at], else at the playhead (the first at 0, looped to the end); [voice] makes it a voice-over. */
+    func addAudio(_ url: URL, at: Double? = nil, voice: Bool = false) {
         Task {
             do {
                 let m = try await load(url)
@@ -393,13 +480,15 @@ final class VideoEditorModel: ObservableObject {
                     message = "\(url.lastPathComponent) has no sound."
                     return
                 }
-                let at = project.audio.isEmpty ? 0 : currentTime
-                edit { p in
-                    var a = VideoAudio(path: url.path)
-                    a.start = at
-                    a.loop = p.audio.isEmpty
-                    p.audio.append(a)
-                }
+                let first = !project.audio.contains { !$0.isVoice }
+                let start = at ?? (first ? 0 : editTime(currentTime))
+                var a = VideoAudio(path: url.path)
+                a.start = start
+                a.loop = first && !voice && at == nil
+                a.isVoice = voice
+                if voice { a.fadeOut = 0 }
+                edit { $0.audio.append(a) }
+                selected = a.id
             } catch {
                 message = "Cannot open \(url.lastPathComponent): this Mac does not read that format."
             }
@@ -413,7 +502,7 @@ final class VideoEditorModel: ObservableObject {
 
     func removeAudio(_ id: UUID) { edit { $0.audio.removeAll { $0.id == id } } }
 
-    func soundLength(_ a: VideoAudio) -> Double { media[a.path]?.duration ?? 0 }
+    func soundLength(_ a: VideoAudio) -> Double { a.used(of: material.media[a.path]?.duration ?? 0) }
 
     // MARK: Adding media
 
@@ -434,9 +523,9 @@ final class VideoEditorModel: ObservableObject {
 
     /**
      * Video files, photos and RAW takes become clips at the end of the timeline (RAW takes and foreign formats are
-     * converted first); sound-only files become sound tracks.
+     * converted first), or at place [gap] in the row; sound-only files become sound tracks.
      */
-    func addFiles(_ urls: [URL]) {
+    func addFiles(_ urls: [URL], at gap: Int? = nil) {
         Task {
             var added: [VideoClip] = []
             var first: (width: Double, height: Double, fps: Double)?
@@ -444,29 +533,9 @@ final class VideoEditorModel: ObservableObject {
             defer { busy = nil }
             for url in urls {
                 if importCancel.isSet { break }
-                if url.pathExtension.lowercased() == "rbraw" {
-                    guard let (clip, m) = await importTake(url) else { continue }
-                    if first == nil { first = (m.width, m.height, m.fps) }
-                    added.append(clip)
-                    continue
-                }
-                if VideoStill.isPhoto(url) {
-                    guard let still = VideoStill.load(url) else {
-                        message = "Cannot read \(url.lastPathComponent)."
-                        continue
-                    }
-                    stills[url.path] = still
-                    if first == nil { first = (still.width, still.height, 0) }
-                    added.append(VideoClip(photo: url.path, seconds: 3))
-                    continue
-                }
-                guard let m = await openVideo(url) else { continue }
-                if m.video == nil {
-                    if m.audio != nil { addAudio(m.url) } else { message = "\(url.lastPathComponent) has no picture or sound." }
-                    continue
-                }
-                if first == nil { first = (m.width, m.height, m.fps) }
-                added.append(VideoClip(path: m.url.path, sourceDuration: m.duration))
+                guard let clip = await clip(from: url) else { continue }
+                if first == nil, let size = pictureSize(clip) { first = (size.width, size.height, sourceFps(clip)) }
+                added.append(clip)
             }
             guard !added.isEmpty else { return }
             let wasEmpty = project.clips.isEmpty
@@ -475,12 +544,31 @@ final class VideoEditorModel: ObservableObject {
                 if wasEmpty, p.automaticSize, let f = first, let size = VideoProject.automaticSize(forPicture: f.width, f.height) {
                     p.width = size.width
                     p.height = size.height
-                    if f.fps > 0 { p.fps = VideoProject.frameRates.min { abs(Double($0) - f.fps) < abs(Double($1) - f.fps) } ?? 30 }
+                    if f.fps > 0 { p.fps = VideoRate.nearest(f.fps) }
                 }
-                p.clips.append(contentsOf: added)
+                p.clips.insert(contentsOf: added, at: min(gap ?? p.clips.count, p.clips.count))
             }
-            if selected == nil { selected = added.first?.id }
+            if selected == nil || gap != nil { selected = added.first?.id }
         }
+    }
+
+    /** A clip of a whole file or a photo; sound files become sound tracks instead (nil), as do files that can't be read. */
+    func clip(from url: URL) async -> VideoClip? {
+        if url.pathExtension.lowercased() == "rbraw" { return await importTake(url) }
+        if VideoStill.isPhoto(url) {
+            guard let still = VideoStill.load(url) else {
+                message = "Cannot read \(url.lastPathComponent)."
+                return nil
+            }
+            material.stills[url.path] = still
+            return VideoClip(photo: url.path, seconds: 3)
+        }
+        guard let m = await openVideo(url) else { return nil }
+        if m.video == nil {
+            if m.audio != nil { addAudio(m.url) } else { message = "\(url.lastPathComponent) has no picture or sound." }
+            return nil
+        }
+        return VideoClip(path: m.url.path, sourceDuration: m.duration)
     }
 
     /** Opens a video file, converting it through ffmpeg first when AVFoundation can't show its picture. */
@@ -502,7 +590,7 @@ final class VideoEditorModel: ObservableObject {
     }
 
     /** Develops a RawBoy Video take into an Apple Log ProRes file next to it (reused when already there). */
-    private func importTake(_ take: URL) async -> (VideoClip, VideoMedia)? {
+    private func importTake(_ take: URL) async -> VideoClip? {
         let output = RawTakeConverter.outputURL(for: take)
         let fm = FileManager.default
         let made = (try? fm.attributesOfItem(atPath: output.path))?[.modificationDate] as? Date
@@ -537,7 +625,7 @@ final class VideoEditorModel: ObservableObject {
         }
         var clip = VideoClip(path: output.path, sourceDuration: m.duration)
         clip.grade.source = .appleLog
-        return (clip, m)
+        return clip
     }
 
     func cancelImport() { importCancel.set(true) }
@@ -552,10 +640,10 @@ final class VideoEditorModel: ObservableObject {
         }
     }
 
-    private func load(_ url: URL) async throws -> VideoMedia {
-        if let m = media[url.path] { return m }
+    func load(_ url: URL) async throws -> VideoMedia {
+        if let m = material.media[url.path] { return m }
         let m = try await VideoMedia.load(url)
-        media[url.path] = m
+        material.media[url.path] = m
         return m
     }
 
@@ -565,7 +653,7 @@ final class VideoEditorModel: ObservableObject {
      * Lays [files] (photos and clips, in name order) out on [music]'s beats (a steady 120 BPM without it) as the web
      * Montage page does, and opens the result as a new, ordinary project.
      */
-    func makeMontage(files: [URL], music: URL?, pace: MontagePace, style: MontageStyle, size: VideoFrameSize, fps: Int,
+    func makeMontage(files: [URL], music: URL?, pace: MontagePace, style: MontageStyle, size: VideoFrameSize, fps: Double,
                      seed: UInt32, clipSound: Bool) {
         guard !files.isEmpty, confirmDiscard() else { return }
         showingMontage = false
@@ -577,7 +665,7 @@ final class VideoEditorModel: ObservableObject {
             for url in files.sorted(by: { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }) {
                 if VideoStill.isPhoto(url) {
                     guard let still = VideoStill.load(url) else { continue }
-                    stills[url.path] = still
+                    material.stills[url.path] = still
                     items.append(MontageItem(kind: .photo, width: still.width, height: still.height))
                     paths.append(url.path)
                 } else if let m = await openVideo(url), m.video != nil {
@@ -605,120 +693,39 @@ final class VideoEditorModel: ObservableObject {
             let plan = MontagePlanner.plan(items, grid: grid, pace: pace, style: style, width: Double(size.width),
                                            height: Double(size.height), seed: seed)
             let p = MontagePlanner.project(plan, items: items, paths: paths, music: music?.path, fps: fps, clipSound: clipSound)
-            rebuildTask?.cancel()
-            rebuildTask = nil
-            player.replaceCurrentItem(with: nil)
-            currentTime = 0
-            coalesceKey = nil
-            project = p
-            projectURL = nil
-            selected = nil
-            dirty = true
-            undoStack.removeAll()
-            redoStack.removeAll()
-            updateUndoState()
-            builtStructure = nil
-            built = nil
-            scheduleRebuild()
+            use(p, url: nil, dirty: true)
+            scheduleSave()
             message = "Montage of \(p.clips.count) shots at \(Int(grid.bpm.rounded())) BPM, \(VideoEditBar.clock(p.duration)). "
                 + "Every cut, move and transition can be changed."
         }
     }
 
-    // MARK: Files
-
-    func newProject() {
-        guard confirmDiscard() else { return }
-        rebuildTask?.cancel()
-        rebuildTask = nil
+    /** Opens [p] in place of what was there. */
+    func use(_ p: VideoProject, url: URL?, dirty: Bool) {
         player.replaceCurrentItem(with: nil)
-        currentTime = 0
+        clock.time = 0
         coalesceKey = nil
-        project = VideoProject()
-        projectURL = nil
+        dragBase = nil
+        versionID = nil
         selected = nil
-        dirty = false
+        picking = nil
+        missing = []
+        project = p
+        projectURL = url
+        self.dirty = dirty
         undoStack.removeAll()
         redoStack.removeAll()
         updateUndoState()
         built = nil
         builtStructure = nil
-    }
-
-    func openPanel() {
-        guard confirmDiscard() else { return }
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [UTType(filenameExtension: VideoProject.fileExtension) ?? .json]
-        panel.message = "Open a RawBoy video project"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        open(url)
-    }
-
-    func open(_ url: URL) {
-        do {
-            let p = try VideoProject.decode(Data(contentsOf: url)).resolved(from: url.deletingLastPathComponent())
-            rebuildTask?.cancel()
-            rebuildTask = nil
-            player.replaceCurrentItem(with: nil)
-            currentTime = 0
-            coalesceKey = nil
-            project = p
-            projectURL = url
-            selected = p.clips.first?.id
-            dirty = false
-            undoStack.removeAll()
-            redoStack.removeAll()
-            updateUndoState()
-            built = nil
-            builtStructure = nil
-            scheduleRebuild()
-        } catch {
-            message = "Cannot open \(url.lastPathComponent): \(error.localizedDescription)"
-        }
-    }
-
-    func save() {
-        guard let url = projectURL else { return saveAs() }
-        write(to: url)
-    }
-
-    func saveAs() {
-        let panel = NSSavePanel()
-        panel.allowedContentTypes = [UTType(filenameExtension: VideoProject.fileExtension) ?? .json]
-        panel.nameFieldStringValue = (projectURL?.deletingPathExtension().lastPathComponent ?? "Untitled video") + "." + VideoProject.fileExtension
-        // Next to the media: the first clip's folder.
-        if let first = project.clips.first { panel.directoryURL = URL(fileURLWithPath: first.path).deletingLastPathComponent() }
-        panel.message = "Projects are saved next to the clips, which they name by relative path"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        write(to: url)
-    }
-
-    private func write(to url: URL) {
-        do {
-            try project.relativized(to: url.deletingLastPathComponent()).encoded().write(to: url, options: .atomic)
-            projectURL = url
-            dirty = false
-        } catch {
-            message = "Cannot save \(url.lastPathComponent): \(error.localizedDescription)"
-        }
-    }
-
-    /** True when there is nothing unsaved, or the person chose to discard it. */
-    private func confirmDiscard() -> Bool {
-        guard dirty, !project.clips.isEmpty else { return true }
-        let alert = NSAlert()
-        alert.messageText = "Discard the changes to \(projectURL?.lastPathComponent ?? "this video")?"
-        alert.informativeText = "They are not saved to a project file."
-        alert.addButton(withTitle: "Discard")
-        alert.addButton(withTitle: "Cancel")
-        return alert.runModal() == .alertFirstButtonReturn
+        scheduleRebuild()
     }
 
     // MARK: Playback
 
     func togglePlay() {
         if player.rate == 0 {
-            if currentTime >= project.duration - 0.05 { seek(to: 0) }
+            if currentTime >= shown.duration - 0.05 { seek(to: 0) }
             player.play()
         } else {
             player.pause()
@@ -750,78 +757,101 @@ final class VideoEditorModel: ObservableObject {
     /** One frame forward or back. */
     func step(_ frames: Int) {
         player.pause()
-        if let item = player.currentItem, item.canStepForward || item.canStepBackward {
-            item.step(byCount: frames)
-        } else {
-            seek(to: currentTime + Double(frames) / Double(max(1, project.fps)))
-        }
+        seek(to: shown.onFrame(currentTime + Double(frames) / VideoRate.exact(shown.fps)))
     }
 
     func seek(to seconds: Double) {
-        let t = min(max(seconds, 0), project.duration)
-        currentTime = t
+        let t = min(max(seconds, 0), shown.duration)
+        clock.time = t
+        // While the mouse drags the playhead a new place overtakes the last one.
         player.seek(to: VideoTimeline.time(t), toleranceBefore: .zero, toleranceAfter: .zero)
     }
 
-    private func scheduleRebuild() {
-        rebuildTask?.cancel()
-        rebuildTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 80_000_000)
-            guard !Task.isCancelled else { return }
-            await self?.rebuild()
+    /** Lays the preview out again soon; changes that come meanwhile are taken in one go. */
+    func scheduleRebuild() {
+        rebuildWanted = true
+        guard !rebuilding else { return }
+        rebuilding = true
+        Task { [weak self] in
+            while let self, self.rebuildWanted {
+                self.rebuildWanted = false
+                try? await Task.sleep(nanoseconds: 25_000_000)
+                // A new composition replaces what plays: it waits until the changes pause.
+                while Structure(self.shown) != self.builtStructure {
+                    self.rebuildWanted = false
+                    try? await Task.sleep(nanoseconds: 90_000_000)
+                    if !self.rebuildWanted { break }
+                }
+                await self.rebuild()
+            }
+            self?.rebuilding = false
         }
     }
 
-    /** Opens every file the project names that isn't open yet; returns the names that couldn't be. */
+    /** True while the preview doesn't show the last change yet. */
+    var isRebuilding: Bool { rebuilding }
+
+    /** Opens every file the project names that isn't open yet; returns the paths that couldn't be. */
     private func openAll() async -> [String] {
-        var missing: [String] = []
-        for clip in project.clips {
+        var lost: [String] = []
+        for clip in project.clips + project.overlays.filter({ $0.light == nil }).map(\.clip) {
+            let url = URL(fileURLWithPath: clip.path)
             if clip.isPhoto {
-                if stills[clip.path] == nil {
-                    if let s = VideoStill.load(URL(fileURLWithPath: clip.path)) { stills[clip.path] = s } else { missing.append(clip.name) }
+                if material.stills[clip.path] == nil {
+                    if let s = VideoStill.load(url) { material.stills[clip.path] = s } else { lost.append(clip.path) }
                 }
-            } else if media[clip.path] == nil {
-                do { _ = try await load(URL(fileURLWithPath: clip.path)) } catch { missing.append(clip.name) }
+            } else if material.media[clip.path] == nil {
+                do { _ = try await load(url) } catch { lost.append(clip.path) }
+            }
+            // Copies made from the clip are done without when they are gone.
+            for made in [clip.smooth?.path, clip.voice?.path].compactMap({ $0 }) where material.media[made] == nil {
+                _ = try? await load(URL(fileURLWithPath: made))
             }
         }
-        for a in project.audio where media[a.path] == nil {
-            do { _ = try await load(URL(fileURLWithPath: a.path)) } catch { missing.append(a.name) }
+        for a in project.audio where material.media[a.path] == nil {
+            do { _ = try await load(URL(fileURLWithPath: a.path)) } catch { lost.append(a.path) }
         }
-        if project.clips.contains(where: \.isPhoto), filler == nil { filler = await VideoFiller.media() }
-        return missing
+        if material.filler == nil { material.filler = await VideoFiller.media() }
+        var seen = Set<String>()
+        return lost.filter { seen.insert($0).inserted }
     }
 
     private func rebuild() async {
-        let missing = await openAll()
-        guard !Task.isCancelled else { return }
-        if !missing.isEmpty { message = "Missing or unreadable: " + missing.joined(separator: ", ") }
+        let lost = await openAll()
+        if lost != missing {
+            missing = lost
+            if !lost.isEmpty { lookForMissing() }
+        }
         await preloadLuts()
-        guard !Task.isCancelled else { return }
-        guard !project.clips.isEmpty else {
+        let p = shown
+        guard !p.playing.clips.isEmpty else {
             player.replaceCurrentItem(with: nil)
             built = nil
-            builtStructure = nil
+            builtStructure = Structure(p)
             return
         }
-        let structure = Structure(project)
+        lookInto(p)
+        let structure = Structure(p)
         if structure == builtStructure, let built, let item = player.currentItem {
-            let video = VideoTimeline.videoComposition(project, media: media, stills: stills, trackIDs: built.trackIDs)
+            let video = VideoTimeline.videoComposition(p, material, trackIDs: built.trackIDs, overlayIDs: built.overlayIDs, aids: aids)
             item.videoComposition = video
             self.built = BuiltTimeline(composition: built.composition, videoComposition: video, audioMix: built.audioMix,
-                                       videoTracks: built.videoTracks, trackIDs: built.trackIDs,
+                                       videoTracks: built.videoTracks, trackIDs: built.trackIDs, overlayIDs: built.overlayIDs,
                                        audioTracks: built.audioTracks, duration: built.duration)
-            if player.rate == 0 { await player.seek(to: item.currentTime(), toleranceBefore: .zero, toleranceAfter: .zero) }
+            if player.rate == 0 { await player.seek(to: VideoTimeline.time(currentTime), toleranceBefore: .zero, toleranceAfter: .zero) }
             return
         }
         do {
-            let b = try VideoTimeline.build(project, media: media, stills: stills, filler: filler)
-            let at = min(player.currentTime(), b.duration)
+            let b = try VideoTimeline.build(p, material, aids: aids)
+            let at = min(VideoTimeline.time(currentTime), b.duration)
+            let playing = player.rate
             let item = AVPlayerItem(asset: b.composition)
             item.videoComposition = b.videoComposition
             item.audioMix = b.audioMix
             item.audioTimePitchAlgorithm = .spectral
             player.replaceCurrentItem(with: item)
-            await player.seek(to: at.isValid ? at : .zero, toleranceBefore: .zero, toleranceAfter: .zero)
+            await player.seek(to: at, toleranceBefore: .zero, toleranceAfter: .zero)
+            if playing != 0 { player.rate = playing }
             built = b
             builtStructure = structure
         } catch {
@@ -831,7 +861,8 @@ final class VideoEditorModel: ObservableObject {
 
     /** Reads every LUT the clips use before the player needs them (off the main thread). */
     private func preloadLuts() async {
-        let grades = project.clips.map { ResolvedVideoGrade($0.grade, source: .rec709) }.filter { $0.lookId != nil || $0.filmId != nil }
+        let grades = (project.clips + project.overlays.map(\.clip)).map { ResolvedVideoGrade($0.grade, source: .rec709) }
+            .filter { $0.lookId != nil || $0.filmId != nil }
         guard !grades.isEmpty, let renderer = VideoGradeRenderer.shared else { return }
         await Task.detached(priority: .userInitiated) {
             for g in grades { renderer.preload(g) }
@@ -842,154 +873,42 @@ final class VideoEditorModel: ObservableObject {
 
     /** Saves the frame under the playhead, graded, as TIFF, PNG or JPEG. */
     func grabFrame() {
-        guard let built, let video = built.videoComposition else { return }
+        guard let built, built.videoComposition != nil else { return }
         player.pause()
-        let t = currentTime
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.tiff, .png, .jpeg]
-        let stamp = VideoEditBar.clock(t).replacingOccurrences(of: ":", with: "m").replacingOccurrences(of: ".", with: "s")
+        let stamp = VideoEditBar.clock(currentTime).replacingOccurrences(of: ":", with: "m").replacingOccurrences(of: ".", with: "s")
         panel.nameFieldStringValue = (projectURL?.deletingPathExtension().lastPathComponent ?? "Frame") + " \(stamp).tiff"
         if let first = project.clips.first { panel.directoryURL = URL(fileURLWithPath: first.path).deletingLastPathComponent() }
         panel.message = "Saves the frame under the playhead, graded, at the sequence size"
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task { await writeFrame(to: url, quiet: false) }
+    }
+
+    /** Writes the frame under the playhead to [url], without what only the preview shows. */
+    func writeFrame(to url: URL, quiet: Bool) async {
+        guard let built, built.videoComposition != nil else { return }
+        let t = currentTime
         let generator = AVAssetImageGenerator(asset: built.composition)
-        generator.videoComposition = video
+        generator.videoComposition = VideoTimeline.videoComposition(shown, material, trackIDs: built.trackIDs, overlayIDs: built.overlayIDs)
         generator.requestedTimeToleranceBefore = .zero
         generator.requestedTimeToleranceAfter = .zero
         generator.appliesPreferredTrackTransform = false
-        Task {
-            do {
-                let (image, _) = try await generator.image(at: VideoTimeline.time(t))
-                let ext = url.pathExtension.lowercased()
-                let type: UTType = ext == "png" ? .png : (ext == "jpg" || ext == "jpeg") ? .jpeg : .tiff
-                guard let dest = CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, 1, nil) else {
-                    throw VideoGradeRenderer.Failure(message: "Cannot write \(url.lastPathComponent)")
-                }
-                CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: 0.95] as CFDictionary)
-                guard CGImageDestinationFinalize(dest) else { throw VideoGradeRenderer.Failure(message: "Cannot write \(url.lastPathComponent)") }
+        do {
+            let (image, _) = try await generator.image(at: VideoTimeline.time(t))
+            let ext = url.pathExtension.lowercased()
+            let type: UTType = ext == "png" ? .png : (ext == "jpg" || ext == "jpeg") ? .jpeg : .tiff
+            guard let dest = CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, 1, nil) else {
+                throw VideoGradeRenderer.Failure(message: "Cannot write \(url.lastPathComponent)")
+            }
+            CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: 0.95] as CFDictionary)
+            guard CGImageDestinationFinalize(dest) else { throw VideoGradeRenderer.Failure(message: "Cannot write \(url.lastPathComponent)") }
+            if !quiet {
                 lastExport = url
                 message = "Saved \(url.lastPathComponent)."
-            } catch {
-                message = "Cannot grab the frame: \(error.localizedDescription)"
             }
-        }
-    }
-
-    // MARK: Export
-
-    func applyPreset(_ preset: VideoExportPreset) { exportSettings = preset.settings }
-
-    /** Keeps the sheet's settings under [name] (replacing a preset of that name). */
-    func savePreset(named name: String) {
-        let trimmed = name.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty else { return }
-        userPresets.removeAll { $0.name == trimmed }
-        userPresets.append(VideoExportPreset(name: trimmed, settings: exportSettings))
-        storePresets()
-    }
-
-    func deletePreset(_ preset: VideoExportPreset) {
-        userPresets.removeAll { $0.name == preset.name }
-        storePresets()
-    }
-
-    private func storePresets() {
-        if let data = try? JSONEncoder().encode(userPresets) { UserDefaults.standard.set(data, forKey: Self.presetsKey) }
-    }
-
-    /**
-     * Asks where to write the file, then adds the timeline (its In-Out range, or all of it) to the export queue with
-     * [exportSettings]. Edits made afterwards don't change a queued export.
-     */
-    func export() {
-        guard !project.clips.isEmpty else { return }
-        let panel = NSSavePanel()
-        let ext = exportSettings.codec.fileExtension
-        panel.allowedContentTypes = [UTType(filenameExtension: ext) ?? .movie]
-        panel.nameFieldStringValue = (projectURL?.deletingPathExtension().lastPathComponent ?? "RawBoy video") + "." + ext
-        if let first = project.clips.first { panel.directoryURL = URL(fileURLWithPath: first.path).deletingLastPathComponent() }
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        jobs.removeAll { !$0.isActive && $0.url == url }
-        jobs.append(VideoExportJob(url: url, project: project, settings: exportSettings, media: media, stills: stills,
-                                   filler: filler))
-        player.pause()
-        runQueue()
-    }
-
-    private func runQueue() {
-        guard !queueRunning, let job = jobs.first(where: { $0.state == .waiting }) else { return }
-        queueRunning = true
-        Task {
-            await run(job)
-            queueRunning = false
-            runQueue()
-        }
-    }
-
-    private func setState(_ id: UUID, _ state: VideoExportJob.State) {
-        guard let i = jobs.firstIndex(where: { $0.id == id }) else { return }
-        // A cancelled job stays cancelled.
-        if jobs[i].state == .cancelled, state != .cancelled { return }
-        jobs[i].state = state
-    }
-
-    private func run(_ job: VideoExportJob) async {
-        let id = job.id
-        setState(id, .running(progress: 0, pass: 1))
-        let exporter = VideoExporter()
-        self.exporter = exporter
-        defer { self.exporter = nil }
-        let report: @Sendable (Double, Int) -> Void = { p, pass in
-            Task { @MainActor [weak self] in
-                guard let self, let j = self.jobs.first(where: { $0.id == id }), case .running = j.state else { return }
-                self.setState(id, .running(progress: p, pass: pass))
-            }
-        }
-        do {
-            // A timeline of its own: the player keeps its composition.
-            let timeline = try VideoTimeline.build(job.project, media: job.media, stills: job.stills, filler: job.filler)
-            let r = job.project.exportRange
-            let end = min(r.end, timeline.duration.seconds)
-            let range = CMTimeRange(start: VideoTimeline.time(r.start), end: VideoTimeline.time(end))
-            var result = try await exporter.export(timeline, project: job.project, settings: job.settings, range: range,
-                                                   to: job.url, onProgress: report)
-            var passes = "\(result.passes) pass\(result.passes == 1 ? "" : "es")"
-            // A size target the encoder could do in one pass only: RawBoy's own second pass corrects the bitrate.
-            let s = job.settings
-            if s.multiPass, s.codec.hasRateControl, s.rateMode == .fileSize, result.passes <= 1 {
-                let duration = range.duration.seconds
-                let target = s.targetMB * 1_000_000
-                if let first = VideoExportMath.videoBitrate(s, duration: duration), target > 0,
-                   abs(Double(result.bytes) - target) / target > 0.04 {
-                    let corrected = VideoExportMath.correctedBitrate(previous: first, actualBytes: Double(result.bytes),
-                                                                     targetBytes: target, duration: duration,
-                                                                     audioBitsPerSecond: s.audioBitsPerSecond)
-                    let again = try VideoTimeline.build(job.project, media: job.media, stills: job.stills, filler: job.filler)
-                    let second: @Sendable (Double, Int) -> Void = { p, _ in report(p, 2) }
-                    result = try await exporter.export(again, project: job.project, settings: s, range: range,
-                                                       bitrate: corrected, to: job.url, onProgress: second)
-                    passes = "2 passes"
-                }
-            }
-            let mb = Double(result.bytes) / 1_000_000
-            setState(id, .done(String(format: "%.1f MB", mb) + ", " + passes))
-            lastExport = job.url
-        } catch is CancellationError {
-            setState(id, .cancelled)
         } catch {
-            setState(id, .failed(error.localizedDescription))
+            message = "Cannot save the frame: \(error.localizedDescription)"
         }
-    }
-
-    /** Stops the running export and drops the waiting ones. */
-    func cancelExport() {
-        for i in jobs.indices where jobs[i].isActive { jobs[i].state = .cancelled }
-        exporter?.cancel()
-    }
-
-    func clearFinishedJobs() { jobs.removeAll { !$0.isActive } }
-
-    func showLastExportInFinder() {
-        if let url = lastExport { NSWorkspace.shared.activateFileViewerSelecting([url]) }
     }
 }

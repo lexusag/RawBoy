@@ -110,6 +110,10 @@ final class VideoEditorTests: XCTestCase {
         XCTAssertNil(q.clips[0].transition)
     }
 
+    func testAProjectOfANewerRawBoyIsLeftAlone() {
+        XCTAssertThrowsError(try VideoProject.decode(Data(#"{"version": 4, "clips": []}"#.utf8))) { XCTAssertTrue($0 is VideoProject.Newer) }
+    }
+
     func testVersion1MusicOpensAsASoundTrack() throws {
         let json = #"{"clips":[],"music":{"path":"song.mp3","volume":0.5,"fadeOut":3}}"#
         let p = try VideoProject.decode(Data(json.utf8))
@@ -118,7 +122,7 @@ final class VideoEditorTests: XCTestCase {
         XCTAssertEqual(p.audio[0].volume, 0.5)
         XCTAssertEqual(p.audio[0].fadeOut, 3)
         XCTAssertTrue(p.audio[0].loop)
-        XCTAssertEqual(p.version, 2)
+        XCTAssertEqual(p.version, 3)
         // Saved again, it is a version 2 file with no music key.
         let saved = String(decoding: try p.encoded(), as: UTF8.self)
         XCTAssertFalse(saved.contains("\"music\""))

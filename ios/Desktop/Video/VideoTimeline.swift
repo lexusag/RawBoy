@@ -133,6 +133,7 @@ enum VideoFiller {
         var frame = 0
         while frame < 60 {
             if !input.isReadyForMoreMediaData {
+                guard writer.status == .writing else { throw writer.error ?? CancellationError() }
                 try await Task.sleep(nanoseconds: 2_000_000)
                 continue
             }
@@ -154,25 +155,87 @@ enum VideoFiller {
     }
 }
 
-/** One layer of a stretch of the timeline: which clip, from where, graded and framed how. */
+/** One clip or picture above in a stretch of the timeline: where its frames come from, and how they are graded and framed. */
 struct VideoLayerSpec: @unchecked Sendable {
     let trackID: CMPersistentTrackID
-    /** A photo clip's file (drawn from its texture), nil for video. */
-    let photoPath: String?
+    let clip: VideoClip
+    /** Pixels a photo is read at; 0 for video. */
     let photoSide: Int
     /** The clip's file is missing: nothing is drawn. */
     let missing: Bool
     let grade: ResolvedVideoGrade
+    /** Quarter turns that make the stored frame upright, the person's own included. */
     let turns: Int
-    let flip: Bool
-    let rect: SIMD4<Float>
-    let motion: VideoMotion?
-    /** The clip's span on the timeline, seconds (for the move's progress). */
-    let clipStart: Double
-    let clipEnd: Double
+    /** The displayed picture's size. */
+    let width: Double
+    let height: Double
+    /** The subject's path with its jitter out, when the frame follows it. */
+    let follow: VideoTrack?
+    let steady: VideoStabiliser?
+    let covers: [VideoCover]
+    /** The clip's span on the timeline, seconds. */
+    let start: Double
+    let end: Double
+
+    /** Where the picture lies at timeline time [t] in a frame of [outW] × [outH]. */
+    func placement(at t: Double, outW: Double, outH: Double) -> VideoPlacement {
+        if let m = clip.motion, clip.isPhoto {
+            return VideoPlacement(source: m.at((t - start) / max(1e-6, end - start)), frame: .full)
+        }
+        let source = clip.sourceTime(at: t - start)
+        var crop = clip.crop
+        if let p = follow?.at(source) {
+            crop.centerX = p.x
+            crop.centerY = p.y
+        }
+        guard let steady, clip.fill == .crop else {
+            return VideoPlacement.of(crop, fill: clip.fill, sourceWidth: width, sourceHeight: height, outWidth: outW, outHeight: outH)
+        }
+        // A little closer, so the frame has room to move against the shake.
+        crop.zoom = max(crop.zoom, 1) * VideoStabiliser.zoom
+        var p = VideoPlacement.of(crop, fill: .crop, sourceWidth: width, sourceHeight: height, outWidth: outW, outHeight: outH)
+        let s = steady.shift(at: source)
+        p.source.x = min(max(p.source.x + s.x, 0), 1 - p.source.w)
+        p.source.y = min(max(p.source.y + s.y, 0), 1 - p.source.h)
+        return p
+    }
+
+    /** The clip's covers at timeline time [t]. */
+    func covers(at t: Double) -> [VideoCoverDraw] {
+        let source = clip.sourceTime(at: t - start)
+        return covers.compactMap { c in
+            guard let p = c.track.at(source) else { return nil }
+            // Unsure of the place: a larger cover.
+            let k = c.size * (p.sure < VideoTrack.unsure ? 1.35 : 1) * 0.5
+            return VideoCoverDraw(kind: c.kind, x: Float(p.x), y: Float(p.y), rx: Float(p.w * k), ry: Float(p.h * k), seed: c.seed)
+        }
+    }
 }
 
-/** A stretch of the timeline where the same one or two clips show: how the compositor draws its frames. */
+/** Everything above the clips, for the whole timeline (shared by all its stretches). */
+final class VideoStage: @unchecked Sendable {
+    let overlays: [(overlay: VideoOverlay, layer: VideoLayerSpec?)]
+    let titles: [VideoTitle]
+    let captions: [VideoCaption]
+    let captionSettings: VideoCaptionSettings
+    let background: SIMD3<Float>
+    let aids: VideoPreviewAids
+    let width: Double
+    let height: Double
+
+    init(overlays: [(overlay: VideoOverlay, layer: VideoLayerSpec?)], project: VideoProject, aids: VideoPreviewAids) {
+        self.overlays = overlays
+        titles = project.titles
+        captions = project.captions.burnIn ? VideoCaptions.of(project) : []
+        captionSettings = project.captions
+        background = VideoText.colour(project.background)
+        self.aids = aids
+        width = Double(project.width)
+        height = Double(project.height)
+    }
+}
+
+/** A stretch of the timeline where the same clips show: how the compositor draws its frames. */
 final class VideoGradeInstruction: NSObject, AVVideoCompositionInstructionProtocol, @unchecked Sendable {
     let timeRange: CMTimeRange
     let enablePostProcessing = false
@@ -190,13 +253,14 @@ final class VideoGradeInstruction: NSObject, AVVideoCompositionInstructionProtoc
     let fadeOut: Double
     let total: Double
     let fps: Double
+    let stage: VideoStage
 
-    init(timeRange: CMTimeRange, layers: [VideoLayerSpec], transition: VideoTransitionKind, transitionStart: Double,
-         transitionEnd: Double, fadeIn: Double, fadeOut: Double, total: Double, fps: Double) {
+    init(timeRange: CMTimeRange, layers: [VideoLayerSpec], above: [VideoLayerSpec], transition: VideoTransitionKind,
+         transitionStart: Double, transitionEnd: Double, fadeIn: Double, fadeOut: Double, total: Double, fps: Double, stage: VideoStage) {
         self.timeRange = timeRange
         self.layers = layers
         var ids: [NSValue] = []
-        for l in layers where !l.missing && l.trackID != kCMPersistentTrackID_Invalid {
+        for l in layers + above where !l.missing && l.trackID != kCMPersistentTrackID_Invalid {
             let id = NSNumber(value: l.trackID)
             if !ids.contains(id) { ids.append(id) }
         }
@@ -208,16 +272,17 @@ final class VideoGradeInstruction: NSObject, AVVideoCompositionInstructionProtoc
         self.fadeOut = fadeOut
         self.total = total
         self.fps = fps
+        self.stage = stage
     }
 }
 
 /**
  * The custom compositor behind playback and export: each output frame is its one or two clips through
- * [VideoGradeRenderer] (crossfaded, dipped or pushed during a transition), faded from and to black at the ends. It takes
- * HDR and wide-colour frames untouched (log and HLG clips are decoded by the grade, not by AVFoundation's tone mapping)
- * and hands back BT.709 frames.
+ * [VideoGradeRenderer] (mixed during a transition), the pictures, lights, titles and captions above them, faded from and to
+ * black at the ends. It takes HDR and wide-colour frames untouched (log and HLG clips are decoded by the grade, not by
+ * AVFoundation's tone mapping) and hands back BT.709 frames.
  */
-final class VideoGradeCompositor: NSObject, AVVideoCompositing, @unchecked Sendable {
+class VideoGradeCompositor: NSObject, AVVideoCompositing, @unchecked Sendable {
     var sourcePixelBufferAttributes: [String: any Sendable]? {
         [kCVPixelBufferPixelFormatTypeKey as String: [kCVPixelFormatType_64RGBAHalf],
          kCVPixelBufferMetalCompatibilityKey as String: true]
@@ -248,37 +313,148 @@ final class VideoGradeCompositor: NSObject, AVVideoCompositing, @unchecked Senda
         CVBufferSetAttachment(out, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_709_2, .shouldPropagate)
         CVBufferSetAttachment(out, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2, .shouldPropagate)
         let t = request.compositionTime.seconds
-        let frame = Int((t * inst.fps).rounded())
-        let p = VideoTimeline.transitionProgress(t, start: inst.transitionStart, end: inst.transitionEnd)
-        var mix = VideoTimeline.layerMix(inst.transition, progress: p, layers: inst.layers.count)
-        let fade = Float(VideoTimeline.fadeGain(t, fadeIn: inst.fadeIn, fadeOut: inst.fadeOut, total: inst.total))
-        var draws: [VideoLayerDraw] = []
-        for (k, layer) in inst.layers.enumerated() where !layer.missing && k < mix.count {
-            let source: VideoLayerSource
-            if let path = layer.photoPath {
-                guard let texture = renderer.photo(path, maxSide: layer.photoSide) else { continue }
-                source = .photo(texture)
-            } else {
-                guard let buffer = request.sourceFrame(byTrackID: layer.trackID) else { continue }
-                source = .frame(buffer)
-            }
-            var rect = layer.rect
-            if let m = layer.motion {
-                let r = m.at((t - layer.clipStart) / max(1e-6, layer.clipEnd - layer.clipStart))
-                rect = SIMD4(Float(r.x), Float(r.y), Float(r.w), Float(r.h))
-            }
-            mix[k].gain *= fade
-            draws.append(VideoLayerDraw(source: source, grade: layer.grade, turns: layer.turns, flip: layer.flip, rect: rect,
-                                        opacity: mix[k].opacity, gain: mix[k].gain, offsetX: mix[k].offset))
-        }
-        renderer.render(layers: draws, into: out, frame: frame) { error in
+        let draws = Self.draws(inst, at: t, renderer: renderer) { request.sourceFrame(byTrackID: $0) }
+        renderer.render(layers: draws, into: out, frame: Int((t * inst.fps).rounded()), aids: inst.stage.aids) { error in
             if let error {
                 request.finish(with: error)
             } else {
+                inst.stage.aids.tap?.put(out)
                 request.finish(withComposedVideoFrame: out)
             }
         }
     }
+
+    /** What the frame at [t] is made of, bottom first; [frame] gives a track's decoded picture. */
+    static func draws(_ inst: VideoGradeInstruction, at t: Double, renderer: VideoGradeRenderer,
+                      frame: (CMPersistentTrackID) -> CVPixelBuffer?) -> [VideoLayerDraw] {
+        let stage = inst.stage
+        let p = VideoTimeline.transitionProgress(t, start: inst.transitionStart, end: inst.transitionEnd)
+        let mix = VideoTimeline.layerMix(inst.transition, progress: p, layers: inst.layers.count)
+        let fade = Float(VideoTimeline.fadeGain(t, fadeIn: inst.fadeIn, fadeOut: inst.fadeOut, total: inst.total))
+
+        func source(_ layer: VideoLayerSpec) -> VideoLayerSource? {
+            if layer.missing { return nil }
+            if layer.clip.isPhoto { return renderer.photo(layer.clip.path, maxSide: layer.photoSide).map { .photo($0) } }
+            return frame(layer.trackID).map { .frame($0) }
+        }
+        var draws: [VideoLayerDraw] = []
+        for (k, layer) in inst.layers.enumerated() where k < mix.count && mix[k].opacity > 0 {
+            guard let source = source(layer) else { continue }
+            let m = mix[k]
+            /** The transition's zoom and slide on a place in the frame. */
+            func moved(_ r: VideoRect) -> SIMD4<Float> {
+                let x = Float(r.x) * m.zoom + (1 - m.zoom) / 2 + m.offset, y = Float(r.y) * m.zoom + (1 - m.zoom) / 2
+                return SIMD4(x, y, Float(r.w) * m.zoom, Float(r.h) * m.zoom)
+            }
+            func finish(_ d: inout VideoLayerDraw) {
+                d.opacity = m.opacity
+                d.gain = m.gain * fade
+                d.white = m.white * fade
+                d.wipe = m.wipe
+            }
+            let place = layer.placement(at: t, outW: stage.width, outH: stage.height)
+            let covers = layer.covers(at: t)
+            if place.frame != .full {
+                var behind = VideoLayerDraw(source: .colour(stage.background))
+                if layer.clip.fill == .blur {
+                    let r = VideoCrop.full.sampleRect(sourceWidth: layer.width, sourceHeight: layer.height, outWidth: stage.width, outHeight: stage.height)
+                    behind = VideoLayerDraw(source: source, grade: layer.grade, turns: layer.turns, flip: layer.clip.flip,
+                                            rect: SIMD4(Float(r.x), Float(r.y), Float(r.width), Float(r.height)))
+                    behind.blurred = true
+                    behind.covers = covers
+                }
+                behind.place = moved(.full)
+                finish(&behind)
+                // Darker than the picture on it, so the eye stays there.
+                if layer.clip.fill == .blur { behind.gain *= 0.7 }
+                draws.append(behind)
+            }
+            let s = place.source
+            var d = VideoLayerDraw(source: source, grade: layer.grade, turns: layer.turns, flip: layer.clip.flip,
+                                   rect: SIMD4(Float(s.x), Float(s.y), Float(s.w), Float(s.h)))
+            d.place = moved(place.frame)
+            d.covers = covers
+            finish(&d)
+            draws.append(d)
+        }
+        func light(_ kind: VideoLightKind, _ progress: Double, _ opacity: Double, seed: Int) {
+            var d = VideoLayerDraw(source: .light(kind, progress: Float(progress), seed: seed))
+            d.opacity = Float(opacity)
+            d.gain = fade
+            d.screen = true
+            draws.append(d)
+        }
+        if inst.layers.count > 1, inst.transition == .leak || inst.transition == .flare {
+            // At its brightest over the cut under it.
+            let seed = Int(inst.transitionStart * 10) + 1
+            light(inst.transition == .leak ? .leak : .flare, p, pow(sin(.pi * p), 0.7), seed: seed)
+        }
+        for (o, layer) in stage.overlays {
+            let opacity = o.opacity(at: t)
+            guard opacity > 0 else { continue }
+            if let kind = o.light {
+                light(kind, (t - o.start) / max(0.01, o.duration), opacity, seed: o.seed)
+                continue
+            }
+            guard let layer, let source = source(layer) else { continue }
+            let r = layer.clip.crop.sampleRect(sourceWidth: layer.width, sourceHeight: layer.height, outWidth: layer.width, outHeight: layer.height)
+            var d = VideoLayerDraw(source: source, grade: layer.grade, turns: layer.turns, flip: layer.clip.flip,
+                                   rect: SIMD4(Float(r.x), Float(r.y), Float(r.width), Float(r.height)))
+            let h = o.place.width * stage.width / stage.height * layer.height / max(1, layer.width)
+            d.place = SIMD4(Float(o.place.x - o.place.width / 2), Float(o.place.y - h / 2), Float(o.place.width), Float(h))
+            d.covers = layer.covers(at: t)
+            d.opacity = Float(opacity)
+            d.gain = fade
+            d.screen = o.blend == .screen
+            draws.append(d)
+        }
+        func words(_ picture: VideoText.Picture, x: Double, y: Double, opacity: Double) {
+            var d = VideoLayerDraw(source: .picture(picture.texture))
+            d.place = SIMD4(Float(x - picture.width / 2), Float(y - picture.height / 2), Float(picture.width), Float(picture.height))
+            d.opacity = Float(opacity)
+            d.gain = fade
+            draws.append(d)
+        }
+        if let c = stage.captions.last(where: { $0.from <= t + 1e-6 && $0.to > t + 1e-6 }) {
+            let word = stage.captionSettings.highlight ? c.word(at: t) : nil
+            if let picture = VideoText.caption(c, word: word, settings: stage.captionSettings, width: stage.width, height: stage.height, renderer: renderer) {
+                words(picture, x: 0.5, y: stage.captionSettings.y, opacity: 1)
+            }
+        }
+        for title in stage.titles {
+            guard let pose = title.pose(at: t), pose.opacity > 0,
+                  let picture = VideoText.title(title, letters: pose.letters, width: stage.width, height: stage.height, renderer: renderer)
+            else { continue }
+            words(picture, x: title.place.x, y: title.place.y + pose.drop * picture.letter, opacity: pose.opacity)
+        }
+        return draws
+    }
+}
+
+/** The same for 10-bit exports: frames leave in half floats and are cut to 10 bits only by the encoder. */
+final class VideoGradeDeepCompositor: VideoGradeCompositor, @unchecked Sendable {
+    override var requiredPixelBufferAttributesForRenderContext: [String: any Sendable] {
+        [kCVPixelBufferPixelFormatTypeKey as String: [kCVPixelFormatType_64RGBAHalf],
+         kCVPixelBufferMetalCompatibilityKey as String: true]
+    }
+}
+
+/** How opaque, dark, white, shifted, enlarged and wiped a clip is at one moment of a transition. */
+struct VideoLayerMix: Equatable {
+    var opacity: Float = 1
+    var gain: Float = 1
+    var offset: Float = 0
+    var white: Float = 0
+    var zoom: Float = 1
+    var wipe: Float = 2
+}
+
+/** What of a project AVFoundation has to be told: the files opened, and what was found out about them. */
+struct VideoMaterial: @unchecked Sendable {
+    var media: [String: VideoMedia] = [:]
+    var stills: [String: VideoStill] = [:]
+    var filler: VideoMedia?
+    var steady: [String: VideoStabiliser] = [:]
 }
 
 /** The project laid into AVFoundation's objects: what the player plays and the exporter reads. */
@@ -287,14 +463,15 @@ struct BuiltTimeline: @unchecked Sendable {
     let videoComposition: AVMutableVideoComposition?
     let audioMix: AVMutableAudioMix
     let videoTracks: [AVMutableCompositionTrack]
-    /** The two alternating video tracks' ids (invalid where a track held nothing), for [VideoTimeline.videoComposition]. */
+    /** The track each shown clip's picture is on, and each overlay's by its id, for [VideoTimeline.videoComposition]. */
     let trackIDs: [CMPersistentTrackID]
+    let overlayIDs: [UUID: CMPersistentTrackID]
     let audioTracks: [AVMutableCompositionTrack]
     let duration: CMTime
 }
 
 enum VideoTimeline {
-    static let timescale: CMTimeScale = 600
+    static let timescale: CMTimeScale = VideoRate.timescale
 
     static func time(_ seconds: Double) -> CMTime { CMTime(seconds: max(0, seconds), preferredTimescale: timescale) }
 
@@ -320,21 +497,25 @@ enum VideoTimeline {
     }
 
     /**
-     * Opacity, gain and shift of each of [layers] (1 or 2, older first) at [progress] through a transition of [kind]
-     * (web `compose.ts`): a crossfade lays the new clip over the old, a dip goes through black, a push slides both.
+     * How each of [layers] (1 or 2, older first) shows at [progress] through a transition of [kind] (web `compose.ts`): a
+     * crossfade lays the new clip over the old, a dip goes through black or white, a push slides both, a wipe uncovers the
+     * new one from the left, a zoom moves through the cut; a light leak and a flare hide a quick crossfade.
      */
-    static func layerMix(_ kind: VideoTransitionKind, progress p: Double, layers: Int)
-        -> [(opacity: Float, gain: Float, offset: Float)]
-    {
-        guard layers >= 2 else { return Array(repeating: (1, 1, 0), count: max(0, layers)) }
+    static func layerMix(_ kind: VideoTransitionKind, progress p: Double, layers: Int) -> [VideoLayerMix] {
+        guard layers >= 2 else { return Array(repeating: VideoLayerMix(), count: max(0, layers)) }
         let q = Float(p)
+        let e = q * q * (3 - 2 * q)
         switch kind {
-        case .fade: return [(1, 1, 0), (q, 1, 0)]
-        case .dip: return q < 0.5 ? [(1, 1 - q * 2, 0), (0, 0, 0)] : [(0, 0, 0), (1, q * 2 - 1, 0)]
-        case .push:
-            let e = q * q * (3 - 2 * q)
-            return [(1, 1, -e), (1, 1, 1 - e)]
-        case .cut: return [(0, 0, 0), (1, 1, 0)]
+        case .fade: return [VideoLayerMix(), VideoLayerMix(opacity: q)]
+        case .dip:
+            return q < 0.5 ? [VideoLayerMix(gain: 1 - q * 2), VideoLayerMix(opacity: 0)] : [VideoLayerMix(opacity: 0), VideoLayerMix(gain: q * 2 - 1)]
+        case .white:
+            return q < 0.5 ? [VideoLayerMix(white: q * 2), VideoLayerMix(opacity: 0)] : [VideoLayerMix(opacity: 0), VideoLayerMix(white: 2 - q * 2)]
+        case .push: return [VideoLayerMix(offset: -e), VideoLayerMix(offset: 1 - e)]
+        case .wipe: return [VideoLayerMix(), VideoLayerMix(wipe: e * 1.04 - 0.02)]
+        case .zoom: return [VideoLayerMix(zoom: 1 + 0.35 * q * q), VideoLayerMix(opacity: e, zoom: 1 + 0.35 * (1 - q) * (1 - q))]
+        case .leak, .flare: return [VideoLayerMix(), VideoLayerMix(opacity: min(1, max(0, (q - 0.35) / 0.3)))]
+        case .cut: return [VideoLayerMix(opacity: 0), VideoLayerMix()]
         }
     }
 
@@ -346,115 +527,175 @@ enum VideoTimeline {
         return ((clip.turns % 2 + 2) % 2 == 1) ? (s.1, s.0) : s
     }
 
-    /**
-     * Lays [project] out: clips alternate between two video tracks and two sound tracks (so a transition can overlap
-     * them), photos play the filler clip under their picture, speeds scale the pieces, and each [VideoAudio] gets a track
-     * of its own (looped to the end when asked). Volumes follow each piece's fades and ducking.
-     */
-    static func build(_ project: VideoProject, media: [String: VideoMedia], stills: [String: VideoStill],
-                      filler: VideoMedia?) throws -> BuiltTimeline {
-        let composition = AVMutableComposition()
-        var videoTracks: [AVMutableCompositionTrack] = []
-        var clipSound: [AVMutableCompositionTrack] = []
-        for _ in 0..<2 {
-            if let v = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) { videoTracks.append(v) }
-            if let a = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) { clipSound.append(a) }
+    /** The file a clip's frames come from and how its source times map into it: its smooth copy where that has them all. */
+    private static func pictureFile(_ clip: VideoClip, _ m: VideoMaterial) -> (media: VideoMedia, shift: Double)? {
+        if let s = clip.smooth, clip.hold == nil, s.covers(clip.sourceIn, clip.sourceOut), let copy = m.media[s.path], copy.video != nil {
+            return (copy, -s.from)
         }
-        guard videoTracks.count == 2, clipSound.count == 2 else { throw VideoGradeRenderer.Failure(message: "Cannot make tracks") }
+        return m.media[clip.path].map { ($0, 0) }
+    }
+
+    /** One composition track being filled from left to right. */
+    private struct Lane {
+        let track: AVMutableCompositionTrack
+        var end = CMTime.zero
+
+        /**
+         * Puts [clip]'s source on the track over [span]: piece by piece where its speed changes, one frame stretched for a
+         * freeze. [shift] is added to its source times; [length] is the file's length.
+         */
+        mutating func add(_ clip: VideoClip, _ source: AVAssetTrack, over span: CMTimeRange, shift: Double, length: Double, frame: Double) throws {
+            let gap = CMTimeSubtract(span.start, end)
+            if CMTimeCompare(gap, .zero) > 0 { track.insertEmptyTimeRange(CMTimeRange(start: end, duration: gap)) }
+            let limit = length > 0 ? length : .greatestFiniteMagnitude
+            if clip.hold != nil {
+                let at = min(max(0, clip.sourceIn + shift), max(0, limit - frame * 1.5))
+                try place(source, from: at, to: at + frame, start: span.start, end: span.end)
+            } else {
+                let segments = clip.segments
+                var done = 0.0
+                var at = span.start
+                for (k, s) in segments.enumerated() {
+                    done += s.duration
+                    let next = k == segments.count - 1 ? span.end : min(span.end, CMTimeAdd(span.start, time(done)))
+                    if CMTimeCompare(next, at) <= 0 { continue }
+                    let from = min(s.from + shift, limit), to = min(s.to + shift, limit)
+                    try place(source, from: from, to: max(to, from + 1e-3), start: at, end: next)
+                    at = next
+                }
+            }
+            end = span.end
+        }
+
+        private func place(_ source: AVAssetTrack, from: Double, to: Double, start: CMTime, end: CMTime) throws {
+            let range = CMTimeRange(start: time(from), end: time(to))
+            try track.insertTimeRange(range, of: source, at: start)
+            let wanted = CMTimeSubtract(end, start)
+            if CMTimeCompare(range.duration, wanted) != 0 {
+                track.scaleTimeRange(CMTimeRange(start: start, duration: range.duration), toDuration: wanted)
+            }
+        }
+    }
+
+    /**
+     * Lays [project] out (hidden clips left out): clips alternate between two video tracks and two sound tracks (so a
+     * transition can overlap them), photos play the filler clip under their picture, pictures above get tracks of their
+     * own, and so does each [VideoAudio] (looped to the end when asked). Volumes follow each piece's fades and the ducking
+     * under speech. With [deep] the picture leaves the compositor in half floats.
+     */
+    static func build(_ project: VideoProject, _ material: VideoMaterial, deep: Bool = false,
+                      aids: VideoPreviewAids = VideoPreviewAids()) throws -> BuiltTimeline {
+        let project = project.playing
+        let media = material.media
+        let composition = AVMutableComposition()
+        func newTrack(_ type: AVMediaType) throws -> AVMutableCompositionTrack {
+            guard let t = composition.addMutableTrack(withMediaType: type, preferredTrackID: kCMPersistentTrackID_Invalid) else {
+                throw VideoGradeRenderer.Failure(message: "Cannot make tracks")
+            }
+            return t
+        }
+        var pictures = [Lane(track: try newTrack(.video)), Lane(track: try newTrack(.video))]
+        // Sound: the clips as recorded, and the same with the voice cleaned, each on two alternating tracks.
+        var sound = [Lane(track: try newTrack(.audio)), Lane(track: try newTrack(.audio)), Lane(track: try newTrack(.audio)),
+                     Lane(track: try newTrack(.audio))]
+        var soundKeys: [[(time: Double, level: Double)]] = [[], [], [], []]
         let spans = spans(project)
         let starts = project.starts
-        var videoEnd = [CMTime.zero, CMTime.zero]
-        var soundEnd = [CMTime.zero, CMTime.zero]
-        var soundKeys: [[(time: Double, level: Double)]] = [[], []]
-        var soundUsed = [false, false]
-        var talking: [(Double, Double)] = []  // stretches where a clip's own sound plays (music ducks)
         for (i, clip) in project.clips.enumerated() {
             let k = i % 2, span = spans[i]
-            let m = clip.isPhoto ? nil : media[clip.path]
-            let source: AVAssetTrack?
-            let range: CMTimeRange
-            if let m, let v = m.video {
-                source = v
-                let end = min(clip.sourceOut, m.duration > 0 ? m.duration : clip.sourceOut)
-                range = CMTimeRange(start: time(clip.sourceIn), end: time(max(end, clip.sourceIn + project.minimumClip)))
-            } else if let f = filler?.video {
-                source = f
-                range = CMTimeRange(start: .zero, duration: time(min(1, max(0.1, filler?.duration ?? 1))))
-            } else {
-                source = nil
-                range = span
-            }
-            if let source {
-                let gap = CMTimeSubtract(span.start, videoEnd[k])
-                if CMTimeCompare(gap, .zero) > 0 { videoTracks[k].insertEmptyTimeRange(CMTimeRange(start: videoEnd[k], duration: gap)) }
-                try videoTracks[k].insertTimeRange(range, of: source, at: span.start)
-                if CMTimeCompare(range.duration, span.duration) != 0 {
-                    videoTracks[k].scaleTimeRange(CMTimeRange(start: span.start, duration: range.duration), toDuration: span.duration)
-                }
-                videoEnd[k] = span.end
+            let picture = clip.isPhoto ? nil : pictureFile(clip, material)
+            if let picture, let v = picture.media.video {
+                try pictures[k].add(clip, v, over: span, shift: picture.shift, length: picture.media.duration,
+                                    frame: 1 / max(1, picture.media.fps > 0 ? picture.media.fps : 30))
+            } else if let f = material.filler, let v = f.video {
+                var still = clip
+                still.hold = 1
+                still.sourceIn = 0
+                try pictures[k].add(still, v, over: span, shift: 0, length: f.duration, frame: 0.5)
             }
             // The clip's own sound, faded at its ends and across its transitions.
-            if let m, let audio = m.audio, clip.volume > 0, m.video != nil {
-                let gap = CMTimeSubtract(span.start, soundEnd[k])
-                if CMTimeCompare(gap, .zero) > 0 { clipSound[k].insertEmptyTimeRange(CMTimeRange(start: soundEnd[k], duration: gap)) }
-                try clipSound[k].insertTimeRange(range, of: audio, at: span.start)
-                if CMTimeCompare(range.duration, span.duration) != 0 {
-                    clipSound[k].scaleTimeRange(CMTimeRange(start: span.start, duration: range.duration), toDuration: span.duration)
-                }
-                soundEnd[k] = span.end
-                soundUsed[k] = true
-                let start = starts[i], end = starts[i] + clip.duration
-                let fadeIn = max(clip.fadeIn, project.overlap(i))
-                let fadeOut = max(clip.fadeOut, i + 1 < project.clips.count ? project.overlap(i + 1) : 0)
-                soundKeys[k] += VideoSoundEnvelope.keys(start: start, end: end, volume: clip.volume, fadeIn: fadeIn, fadeOut: fadeOut)
-                talking.append((start, end))
+            guard !clip.isPhoto, clip.hold == nil, clip.volume > 0, let m = media[clip.path], m.video != nil, let own = m.audio else { continue }
+            let clean = clip.voice.flatMap { media[$0.path]?.audio }
+            let amount = clean == nil ? 0 : min(1, max(0, clip.voice?.amount ?? 0))
+            let fadeIn = max(clip.fadeIn, project.overlap(i))
+            let fadeOut = max(clip.fadeOut, i + 1 < project.clips.count ? project.overlap(i + 1) : 0)
+            for (lane, track, level) in [(k, own, clip.volume * (1 - amount)), (k + 2, clean ?? own, clip.volume * amount)] where level > 0 {
+                try sound[lane].add(clip, track, over: span, shift: 0, length: m.duration, frame: 1 / 30)
+                soundKeys[lane] += VideoSoundEnvelope.keys(start: starts[i], end: starts[i] + clip.duration, volume: level, fadeIn: fadeIn, fadeOut: fadeOut)
             }
         }
         let total = spans.last?.end ?? .zero
-        var audioTracks: [AVMutableCompositionTrack] = []
-        var params: [AVMutableAudioMixInputParameters] = []
-        for k in 0..<2 {
-            if soundUsed[k] {
-                let p = AVMutableAudioMixInputParameters(track: clipSound[k])
-                apply(soundKeys[k], to: p)
-                p.audioTimePitchAlgorithm = .spectral
-                audioTracks.append(clipSound[k])
-                params.append(p)
-            } else {
-                composition.removeTrack(clipSound[k])
+        let totalSeconds = total.seconds
+
+        // Pictures above: as many tracks as there are files at once.
+        var overlayIDs: [UUID: CMPersistentTrackID] = [:]
+        let files = project.overlays.filter { o in
+            o.light == nil && !o.clip.isPhoto && o.start < totalSeconds - 0.01 && media[o.clip.path]?.video != nil
+        }.sorted { $0.start < $1.start }
+        let rows = VideoDrag.rows(files.map { ($0.start, $0.start + $0.duration) })
+        var above: [Lane] = []
+        var aboveSound: [Int: Lane] = [:]
+        var aboveKeys: [Int: [(time: Double, level: Double)]] = [:]
+        for (o, row) in zip(files, rows) {
+            while above.count <= row { above.append(Lane(track: try newTrack(.video))) }
+            guard let picture = pictureFile(o.clip, material), let v = picture.media.video else { continue }
+            var clip = o.clip
+            let room = totalSeconds - o.start
+            if clip.duration > room { clip.sourceOut = clip.sourceTime(at: room) }
+            let span = CMTimeRange(start: time(o.start), end: min(total, time(o.start + clip.duration)))
+            guard CMTimeCompare(span.duration, .zero) > 0 else { continue }
+            try above[row].add(clip, v, over: span, shift: picture.shift, length: picture.media.duration, frame: 1 / max(1, picture.media.fps))
+            overlayIDs[o.id] = above[row].track.trackID
+            if clip.volume > 0, clip.hold == nil, let own = media[clip.path]?.audio {
+                var lane = try aboveSound[row] ?? Lane(track: newTrack(.audio))
+                try lane.add(clip, own, over: span, shift: 0, length: media[clip.path]?.duration ?? 0, frame: 1 / 30)
+                aboveSound[row] = lane
+                aboveKeys[row, default: []] += VideoSoundEnvelope.keys(start: o.start, end: span.end.seconds, volume: clip.volume,
+                                                                      fadeIn: max(clip.fadeIn, o.fade), fadeOut: max(clip.fadeOut, o.fade))
             }
         }
+
+        var audioTracks: [AVMutableCompositionTrack] = []
+        var params: [AVMutableAudioMixInputParameters] = []
+        func use(_ track: AVMutableCompositionTrack, _ keys: [(time: Double, level: Double)]) {
+            let p = AVMutableAudioMixInputParameters(track: track)
+            apply(keys, to: p)
+            p.audioTimePitchAlgorithm = .spectral
+            audioTracks.append(track)
+            params.append(p)
+        }
+        for k in sound.indices {
+            if soundKeys[k].isEmpty { composition.removeTrack(sound[k].track) } else { use(sound[k].track, soundKeys[k]) }
+        }
+        for (row, lane) in aboveSound.sorted(by: { $0.key < $1.key }) { use(lane.track, aboveKeys[row] ?? []) }
         // Sound tracks under the clips.
-        let totalSeconds = total.seconds
+        let talking = project.talking
         for a in project.audio {
-            guard let m = media[a.path], let audio = m.audio, m.duration > 0.05, a.start < totalSeconds,
-                  let track = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
-            else { continue }
+            guard let m = media[a.path], let audio = m.audio, a.used(of: m.duration) > 0.05, a.start < totalSeconds else { continue }
+            let track = try newTrack(.audio)
+            let used = a.used(of: m.duration)
             let begin = time(a.start)
-            let end = a.loop ? total : min(total, time(a.start + m.duration))
-            let length = time(m.duration)
+            let end = a.loop ? total : min(total, time(a.start + used))
+            let length = time(used)
             if CMTimeCompare(begin, .zero) > 0 { track.insertEmptyTimeRange(CMTimeRange(start: .zero, duration: begin)) }
             var at = begin
             while CMTimeCompare(at, end) < 0 {
                 let left = CMTimeSubtract(end, at)
                 let piece = CMTimeCompare(left, length) < 0 ? left : length
-                try track.insertTimeRange(CMTimeRange(start: .zero, duration: piece), of: audio, at: at)
+                try track.insertTimeRange(CMTimeRange(start: time(a.sourceIn), duration: piece), of: audio, at: at)
                 at = CMTimeAdd(at, piece)
             }
-            let p = AVMutableAudioMixInputParameters(track: track)
-            apply(VideoSoundEnvelope.keys(start: a.start, end: end.seconds, volume: a.volume, fadeIn: a.fadeIn,
-                                          fadeOut: a.fadeOut, duck: a.duck, duckIntervals: talking), to: p)
-            audioTracks.append(track)
-            params.append(p)
+            use(track, VideoSoundEnvelope.keys(start: a.start, end: end.seconds, volume: a.volume, fadeIn: a.fadeIn, fadeOut: a.fadeOut,
+                                               duck: a.isVoice ? 1 : a.duck, duckIntervals: a.isVoice ? [] : talking))
         }
         let mix = AVMutableAudioMix()
         mix.inputParameters = params
-        for k in 0..<2 where videoTracks[k].segments.isEmpty { composition.removeTrack(videoTracks[k]) }
-        let usedVideo = videoTracks.filter { !$0.segments.isEmpty }
-        let ids = videoTracks.map { $0.segments.isEmpty ? kCMPersistentTrackID_Invalid : $0.trackID }
-        let video = usedVideo.isEmpty ? nil : videoComposition(project, media: media, stills: stills, trackIDs: ids)
-        return BuiltTimeline(composition: composition, videoComposition: video, audioMix: mix, videoTracks: usedVideo,
-                             trackIDs: ids, audioTracks: audioTracks, duration: total)
+        let ids = project.clips.indices.map { i in pictures[i % 2].track.segments.isEmpty ? kCMPersistentTrackID_Invalid : pictures[i % 2].track.trackID }
+        for lane in pictures + above where lane.track.segments.isEmpty { composition.removeTrack(lane.track) }
+        let used = (pictures + above).map(\.track).filter { !$0.segments.isEmpty }
+        let video = used.isEmpty ? nil : videoComposition(project, material, trackIDs: ids, overlayIDs: overlayIDs, deep: deep, aids: aids)
+        return BuiltTimeline(composition: composition, videoComposition: video, audioMix: mix, videoTracks: used,
+                             trackIDs: ids, overlayIDs: overlayIDs, audioTracks: audioTracks, duration: total)
     }
 
     /** Volume keyframes onto a track's mix parameters: held levels and linear ramps between them. */
@@ -479,48 +720,68 @@ enum VideoTimeline {
         if let last = sorted.last { p.setVolume(Float(last.level), at: time(last.time)) }
     }
 
+    /** How a clip is drawn in [project]'s frame. */
+    static func layer(_ clip: VideoClip, _ project: VideoProject, _ material: VideoMaterial, track: CMPersistentTrackID,
+                              start: Double) -> VideoLayerSpec {
+        let outW = Double(project.width), outH = Double(project.height)
+        let size = pictureSize(clip, media: material.media, stills: material.stills)
+        let (w, h) = size ?? (outW, outH)
+        let source: VideoSourceFormat
+        if clip.grade.source != .auto {
+            source = clip.grade.source
+        } else if clip.isPhoto {
+            source = .rec709
+        } else {
+            source = VideoSourceFormat.guess(fileName: clip.name, transfer: material.media[clip.path]?.transfer)
+        }
+        var side = 0
+        if clip.isPhoto {
+            // Enough pixels for the tightest part shown (a move's tight end or the zoom), at most 4096.
+            let r = clip.crop.sampleRect(sourceWidth: w, sourceHeight: h, outWidth: outW, outHeight: outH)
+            let tight = clip.motion.map { min($0.from.w, $0.to.w, $0.from.h, $0.to.h) } ?? min(r.width, r.height)
+            let need = max(outW, outH) / max(0.05, tight)
+            side = Int(min(4096, need, max(w, h)).rounded(.up))
+        }
+        return VideoLayerSpec(
+            trackID: track, clip: clip, photoSide: side, missing: size == nil || track == kCMPersistentTrackID_Invalid,
+            grade: ResolvedVideoGrade(clip.grade, source: source),
+            turns: (clip.isPhoto ? 0 : (material.media[clip.path]?.turns ?? 0)) + clip.turns, width: w, height: h,
+            follow: clip.followOn ? clip.follow?.smoothed(seconds: 0.5) : nil,
+            steady: clip.stabilise && !clip.isPhoto ? material.steady[clip.path].map { $0.displayed(turns: clip.turns, flip: clip.flip) } : nil,
+            covers: project.coversShown ? clip.covers : [], start: start, end: start + clip.duration)
+    }
+
     /**
-     * The video composition for [project], laid out exactly as [build] inserts the clips ([trackIDs]: the two video
-     * tracks' ids): grade, framing or fade changes swap only this, without rebuilding the composition.
+     * The video composition for [project], laid out exactly as [build] inserts the clips ([trackIDs]: each shown clip's
+     * video track, [overlayIDs]: each overlay's): grade, framing, title or fade changes swap only this, without rebuilding
+     * the composition.
      */
-    static func videoComposition(_ project: VideoProject, media: [String: VideoMedia], stills: [String: VideoStill],
-                                 trackIDs: [CMPersistentTrackID]) -> AVMutableVideoComposition {
+    static func videoComposition(_ project: VideoProject, _ material: VideoMaterial, trackIDs: [CMPersistentTrackID],
+                                 overlayIDs: [UUID: CMPersistentTrackID], deep: Bool = false,
+                                 aids: VideoPreviewAids = VideoPreviewAids()) -> AVMutableVideoComposition {
+        let project = project.playing
         let spans = spans(project)
         let starts = project.starts
-        let outW = Double(project.width), outH = Double(project.height)
         let total = project.duration
-        var layers: [VideoLayerSpec] = []
-        for (i, clip) in project.clips.enumerated() {
-            let track = trackIDs.count > i % 2 ? trackIDs[i % 2] : kCMPersistentTrackID_Invalid
-            let size = pictureSize(clip, media: media, stills: stills)
-            let missing = size == nil || track == kCMPersistentTrackID_Invalid
-            let (w, h) = size ?? (outW, outH)
-            let r = clip.crop.sampleRect(sourceWidth: w, sourceHeight: h, outWidth: outW, outHeight: outH)
-            let source: VideoSourceFormat
-            if clip.grade.source != .auto {
-                source = clip.grade.source
-            } else if clip.isPhoto {
-                source = .rec709
-            } else {
-                source = VideoSourceFormat.guess(fileName: clip.name, transfer: media[clip.path]?.transfer)
-            }
-            var side = 0
-            if clip.isPhoto {
-                // Enough pixels for the tightest part shown (a move's tight end or the zoom), at most 4096.
-                let tight = clip.motion.map { min($0.from.w, $0.to.w, $0.from.h, $0.to.h) } ?? min(r.width, r.height)
-                let need = max(outW, outH) / max(0.05, tight)
-                side = Int(min(4096, need, max(w, h)).rounded(.up))
-            }
-            layers.append(VideoLayerSpec(
-                trackID: track, photoPath: clip.isPhoto ? clip.path : nil, photoSide: side, missing: missing,
-                grade: ResolvedVideoGrade(clip.grade, source: source),
-                turns: (clip.isPhoto ? 0 : (media[clip.path]?.turns ?? 0)) + clip.turns, flip: clip.flip,
-                rect: SIMD4(Float(r.x), Float(r.y), Float(r.width), Float(r.height)), motion: clip.isPhoto ? clip.motion : nil,
-                clipStart: starts[i], clipEnd: starts[i] + clip.duration))
+        let layers = project.clips.enumerated().map { i, clip in
+            layer(clip, project, material, track: trackIDs.indices.contains(i) ? trackIDs[i] : kCMPersistentTrackID_Invalid, start: starts[i])
         }
+        let overlays: [(overlay: VideoOverlay, layer: VideoLayerSpec?)] = project.overlays.map { o in
+            guard o.light == nil else { return (o, nil) }
+            // A photo needs no track; any valid number tells it is there.
+            let track = o.clip.isPhoto ? CMPersistentTrackID(1) : overlayIDs[o.id] ?? kCMPersistentTrackID_Invalid
+            var scaled = project
+            scaled.width = max(2, Int(Double(project.width) * o.place.width))
+            return (o, layer(o.clip, scaled, material, track: track, start: o.start))
+        }
+        let stage = VideoStage(overlays: overlays, project: project, aids: aids)
         // Stretches between every clip start and end; each shows the clips that cover it (one, or two in a transition).
         var bounds: [CMTime] = []
-        for s in spans { bounds.append(s.start); bounds.append(s.end) }
+        for s in spans { bounds += [s.start, s.end] }
+        let end = spans.last?.end ?? .zero
+        for (o, l) in overlays where l != nil && !o.clip.isPhoto {
+            bounds += [min(end, time(o.start)), min(end, time(o.start + o.duration))]
+        }
         bounds.sort { CMTimeCompare($0, $1) < 0 }
         var unique: [CMTime] = []
         for b in bounds where unique.last.map({ CMTimeCompare($0, b) != 0 }) ?? true { unique.append(b) }
@@ -539,14 +800,18 @@ enum VideoTimeline {
                 tStart = starts[incoming]
                 tEnd = starts[shown[0]] + project.clips[shown[0]].duration
             }
+            let above = overlays.compactMap { o, l -> VideoLayerSpec? in
+                guard let l, !o.clip.isPhoto, CMTimeCompare(time(o.start), b) < 0, CMTimeCompare(time(o.start + o.duration), a) > 0 else { return nil }
+                return l
+            }
             instructions.append(VideoGradeInstruction(
-                timeRange: CMTimeRange(start: a, end: b), layers: shown.map { layers[$0] }, transition: kind,
+                timeRange: CMTimeRange(start: a, end: b), layers: shown.map { layers[$0] }, above: above, transition: kind,
                 transitionStart: tStart, transitionEnd: tEnd, fadeIn: project.fadeIn, fadeOut: project.fadeOut, total: total,
-                fps: Double(project.fps)))
+                fps: VideoRate.exact(project.fps), stage: stage))
         }
         let vc = AVMutableVideoComposition()
-        vc.customVideoCompositorClass = VideoGradeCompositor.self
-        vc.frameDuration = CMTime(value: 1, timescale: CMTimeScale(max(1, project.fps)))
+        vc.customVideoCompositorClass = deep ? VideoGradeDeepCompositor.self : VideoGradeCompositor.self
+        vc.frameDuration = CMTime(value: VideoRate.frameTicks(project.fps), timescale: timescale)
         vc.renderSize = CGSize(width: project.width, height: project.height)
         vc.instructions = instructions
         return vc
@@ -557,7 +822,7 @@ enum VideoTimeline {
         let asset = AVURLAsset(url: url)
         guard let track = try await asset.loadTracks(withMediaType: .audio).first else { return [] }
         let reader = try AVAssetReader(asset: asset)
-        reader.timeRange = CMTimeRange(start: .zero, duration: CMTime(seconds: maxSeconds, preferredTimescale: 600))
+        reader.timeRange = CMTimeRange(start: .zero, duration: CMTime(seconds: maxSeconds, preferredTimescale: timescale))
         let out = AVAssetReaderTrackOutput(track: track, outputSettings: [
             AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: sampleRate, AVNumberOfChannelsKey: 1,
             AVLinearPCMBitDepthKey: 32, AVLinearPCMIsFloatKey: true, AVLinearPCMIsBigEndianKey: false,

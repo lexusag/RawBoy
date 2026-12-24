@@ -248,14 +248,24 @@ API key) or local rules choose, order and time the shots from those words only; 
 
 Grade clips with RawBoy's looks (`web/src/video/`; 1.13.0 added export quality and format). The web page stays for grading
 flat clips quickly on a phone; editing moves to **RawBoy Desktop's Video mode** (⌘4, prototype, unreleased;
-[video-editor.md](video-editor.md)): a timeline of clips (split, trim, reorder, delete, undo), a grade per clip (source
-Rec.709 / Apple Log / HLG, a look or a film stock, strength, exposure, contrast, grain: the web page's grade in Metal),
-reframing to any sequence size (16:9, 9:16, 1:1, 4:5, 4K), turns, mirror and speed per clip, transitions (crossfade, dip to
-black, push), photos with Ken Burns moves, sound tracks (fades, loop, ducking under speech), markers, J/K/L, frame grabs,
-projects saved as `.rbvideo` next to the media, an auto montage to music (the web Montage page's planner), RawBoy Video's
-`.rbraw` takes (developed into Apple Log ProRes), other formats (MKV, MPG, AVI…) through ProRes proxies made by a
-separately installed ffmpeg, and export to H.264 / HEVC / ProRes 422 HQ by quality, bitrate or file size, multi-pass,
-with presets, a queue and an In/Out range. Not yet: gyro stabilisation, temporal denoise, titles, scopes. Not planned for iOS for now (iPad later). On Android the **RawBoy Video** app (`app-video`, prototype) records and plays RAW video
+[video-editor.md](video-editor.md)):
+
+- **Timeline:** drag to trim, move and slip, thumbnails and waveforms, snapping, markers, insert / replace / duplicate /
+  hide / freeze frame, J/K/L, frame grabs, undo; projects as `.rbvideo` that save themselves, offer the last state after a
+  crash and find moved files.
+- **Versions:** 16:9, 9:16, 4:5, 1:1 or any size from one edit, each with its own framing; follow the subject, steady the
+  picture, whole picture over a blurred copy, safe areas; covers (blur, leak, flare) that follow what they hide.
+- **Words and sound:** titles, pictures and clips above, captions in Ukrainian and English written on the Mac (SRT / VTT),
+  music that goes down under speech, even loudness (-14 LUFS), voice clean-up, voice-over.
+- **Looks and movement:** the web page's grade in Metal plus white balance, highlights, shadows, saturation; Rec.709, Apple
+  Log, HLG, Sony S-Log3, Fujifilm F-Log / F-Log2, Nikon N-Log; looks shown on your own frame, matching two clips, histogram and
+  clipping; speed ramps, smooth slow motion, nine transitions, light leaks and lens flares, photos with Ken Burns moves.
+- **Export:** YouTube, Shorts, Reels, TikTok and Patreon in one go with chapters, cover, preview and captions; or one file in
+  H.264 / HEVC (8 or 10 bit) / ProRes 422 HQ by quality, bitrate or file size, multi-pass, presets, queue, In/Out range.
+- An auto montage to music (the web Montage page's planner), RawBoy Video's `.rbraw` takes (developed into Apple Log
+  ProRes), other formats (MKV, MPG, AVI…) through ProRes proxies made by a separately installed ffmpeg.
+
+Not yet: steadying from motion data, temporal denoise. Not planned for iOS for now (iPad later). On Android the **RawBoy Video** app (`app-video`, prototype) records and plays RAW video
 ([raw-video.md](raw-video.md)), and RawBoy Camera records graded video ([features-camera.md](features-camera.md)).
 
 RAW takes from the RawBoy Video Android app (`take.rbraw` + `take.wav`, e.g. on the SSD they were recorded to) open,

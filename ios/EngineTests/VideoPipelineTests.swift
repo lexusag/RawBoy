@@ -1,232 +1,592 @@
-import Foundation
+import AVFoundation
+import CoreVideo
 import RawBoyEngine
 import XCTest
 
-/**
- * Unit tests for the iOS tiered video pipeline (`Camera/capture/VideoFormatSelection.swift`):
- * - Format selection across Pro iPhones (Apple Log), non-Pro 10-bit (HLG BT.2020), and legacy SDR (P3 / sRGB),
- *   including 4K-only Log lenses, stabilization/fps ranking, and Debug tier overrides.
- * - Transfer function & 10-bit `x420` math parity with `Helpers.metal` (Apple Log, HLG, BT.2020/BT.709, DisplayInverse).
- * - "Real camera" video develop policy (no AutoTone pumping, hardware exposure bias residual, decoupled video grain).
- */
+/** Clips the Video mode tests make for themselves. */
+enum VideoTestClip {
+    /** The writer took nothing for a long time. */
+    struct Stuck: Error {}
+
+    /** A clip of [seconds] whose pixels [colour] gives (x, y in 0..1, time), with a tone of [volume] when above 0. */
+    static func make(in folder: URL, _ name: String, width: Int = 320, height: Int = 180, fps: Int32 = 30, seconds: Double = 2, volume: Float = 0,
+                     _ colour: @escaping (Double, Double, Double) -> SIMD3<Double>) async throws -> URL {
+        let url = folder.appendingPathComponent(name)
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.proRes422, AVVideoWidthKey: width, AVVideoHeightKey: height,
+            AVVideoColorPropertiesKey: [AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
+                                        AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
+                                        AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2],
+        ])
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_64RGBAHalf,
+            kCVPixelBufferWidthKey as String: width, kCVPixelBufferHeightKey as String: height,
+        ])
+        writer.add(input)
+        let sound = AVAssetWriterInput(mediaType: .audio, outputSettings: [
+            AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 48_000, AVNumberOfChannelsKey: 2, AVLinearPCMBitDepthKey: 16,
+            AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false, AVLinearPCMIsNonInterleaved: false,
+        ])
+        if volume > 0 { writer.add(sound) }
+        XCTAssertTrue(writer.startWriting(), "\(String(describing: writer.error))")
+        writer.startSession(atSourceTime: .zero)
+        func appendFrame(_ f: Int) throws {
+            var buffer: CVPixelBuffer?
+            CVPixelBufferPoolCreatePixelBuffer(nil, try XCTUnwrap(adaptor.pixelBufferPool), &buffer)
+            let b = try XCTUnwrap(buffer)
+            CVPixelBufferLockBaseAddress(b, [])
+            let row = CVPixelBufferGetBytesPerRow(b)
+            let base = try XCTUnwrap(CVPixelBufferGetBaseAddress(b))
+            for y in 0..<height {
+                let line = base.advanced(by: y * row).assumingMemoryBound(to: Float16.self)
+                for x in 0..<width {
+                    let c = colour((Double(x) + 0.5) / Double(width), (Double(y) + 0.5) / Double(height), Double(f) / Double(fps))
+                    line[x * 4] = Float16(c.x)
+                    line[x * 4 + 1] = Float16(c.y)
+                    line[x * 4 + 2] = Float16(c.z)
+                    line[x * 4 + 3] = 1
+                }
+            }
+            CVPixelBufferUnlockBaseAddress(b, [])
+            CVBufferSetAttachment(b, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2, .shouldPropagate)
+            CVBufferSetAttachment(b, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_709_2, .shouldPropagate)
+            XCTAssertTrue(adaptor.append(b, withPresentationTime: CMTime(value: CMTimeValue(f), timescale: fps)))
+        }
+        var asbd = AudioStreamBasicDescription(mSampleRate: 48_000, mFormatID: kAudioFormatLinearPCM,
+                                               mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked, mBytesPerPacket: 8,
+                                               mFramesPerPacket: 1, mBytesPerFrame: 8, mChannelsPerFrame: 2, mBitsPerChannel: 32, mReserved: 0)
+        var format: CMAudioFormatDescription?
+        CMAudioFormatDescriptionCreate(allocator: nil, asbd: &asbd, layoutSize: 0, layout: nil, magicCookieSize: 0, magicCookie: nil,
+                                       extensions: nil, formatDescriptionOut: &format)
+        func appendSound(at: Int, count n: Int) throws {
+            let samples = (0..<n).flatMap { i -> [Float] in
+                let v = volume * Float(sin(2 * .pi * 1000 * Double(at + i) / 48_000))
+                return [v, v]
+            }
+            var block: CMBlockBuffer?
+            CMBlockBufferCreateWithMemoryBlock(allocator: nil, memoryBlock: nil, blockLength: n * 8, blockAllocator: nil, customBlockSource: nil,
+                                               offsetToData: 0, dataLength: n * 8, flags: kCMBlockBufferAssureMemoryNowFlag, blockBufferOut: &block)
+            let bb = try XCTUnwrap(block)
+            samples.withUnsafeBytes { _ = CMBlockBufferReplaceDataBytes(with: $0.baseAddress!, blockBuffer: bb, offsetIntoDestination: 0, dataLength: n * 8) }
+            var out: CMSampleBuffer?
+            CMAudioSampleBufferCreateReadyWithPacketDescriptions(allocator: nil, dataBuffer: bb, formatDescription: try XCTUnwrap(format),
+                                                                 sampleCount: n, presentationTimeStamp: CMTime(value: CMTimeValue(at), timescale: 48_000),
+                                                                 packetDescriptions: nil, sampleBufferOut: &out)
+            XCTAssertTrue(sound.append(try XCTUnwrap(out)))
+        }
+
+        // Whichever of the two the writer takes next: it stops taking pictures until the sound has caught up, and the other way round.
+        let frames = Int(seconds * Double(fps)), total = volume > 0 ? Int(seconds * 48_000) : 0
+        var f = 0, at = 0
+        var moved = Date()
+        while f < frames || at < total {
+            if f < frames, input.isReadyForMoreMediaData {
+                try appendFrame(f)
+                f += 1
+                if f == frames { input.markAsFinished() }
+                moved = Date()
+            } else if at < total, sound.isReadyForMoreMediaData {
+                let n = min(4800, total - at)
+                try appendSound(at: at, count: n)
+                at += n
+                if at == total { sound.markAsFinished() }
+                moved = Date()
+            } else {
+                guard Date().timeIntervalSince(moved) < 20 else {
+                    writer.cancelWriting()
+                    throw Stuck()
+                }
+                try await Task.sleep(nanoseconds: 1_000_000)
+            }
+        }
+        await writer.finishWriting()
+        XCTAssertEqual(writer.status, .completed, "\(String(describing: writer.error))")
+        return url
+    }
+}
+
+/** Video mode's picture and sound pipeline on real AVFoundation and Metal, with clips made here (macOS only). */
 final class VideoPipelineTests: XCTestCase {
-    private static let fourCC420f: UInt32 = 0x34323066  // '420f' (8-bit full range)
-    private static let fourCCX420: UInt32 = VideoFormatCandidate.fourCCX420
+    private var folder: URL!
 
-    private func candidate(
-        index: Int,
-        width: Int = 1920,
-        height: Int = 1080,
-        subType: UInt32,
-        spaces: Set<VideoFormatCandidate.ColorSpace>,
-        fps: Bool = true,
-        stab: Bool = true,
-        binned: Bool = false,
-        hdr: Bool = false
-    ) -> VideoFormatCandidate {
-        VideoFormatCandidate(
-            index: index,
-            width: width,
-            height: height,
-            mediaSubType: subType,
-            colorSpaces: spaces,
-            supportsTargetFps: fps,
-            supportsStabilization: stab,
-            isBinned: binned,
-            isVideoHDRSupported: hdr
-        )
-    }
-
-    // MARK: - VideoFormatSelection
-
-    func testProIphonePrefers1080pAppleLogOver4KLogHlgAndSdr() {
-        let formats = [
-            candidate(index: 0, width: 1920, height: 1080, subType: Self.fourCC420f, spaces: [.sRGB, .p3D65]),
-            candidate(index: 1, width: 1920, height: 1080, subType: Self.fourCCX420, spaces: [.hlgBT2020], hdr: true),
-            candidate(index: 2, width: 3840, height: 2160, subType: Self.fourCCX420, spaces: [.hlgBT2020, .appleLog]),
-            candidate(index: 3, width: 1920, height: 1080, subType: Self.fourCCX420, spaces: [.hlgBT2020, .appleLog]),
-        ]
-
-        let choice = VideoFormatSelection.choose(candidates: formats, preferredTier: .auto, wantStabilization: true)
-        XCTAssertEqual(choice, VideoFormatChoice(formatIndex: 3, tier: .appleLog, colorSpace: .appleLog, isTenBitYuv: true))
-    }
-
-    func testFourKOnlyAppleLogWinsOver1080pHlg() {
-        let formats = [
-            candidate(index: 0, width: 1920, height: 1080, subType: Self.fourCC420f, spaces: [.sRGB, .p3D65]),
-            candidate(index: 1, width: 1920, height: 1080, subType: Self.fourCCX420, spaces: [.hlgBT2020], hdr: true),
-            candidate(index: 2, width: 3840, height: 2160, subType: Self.fourCCX420, spaces: [.hlgBT2020, .appleLog]),
-        ]
-
-        let choice = VideoFormatSelection.choose(candidates: formats, preferredTier: .auto, wantStabilization: true)
-        XCTAssertEqual(choice, VideoFormatChoice(formatIndex: 2, tier: .appleLog, colorSpace: .appleLog, isTenBitYuv: true))
-    }
-
-    func testNonProIphoneSelects10BitHlgOverSdr() {
-        let formats = [
-            candidate(index: 0, width: 1920, height: 1080, subType: Self.fourCC420f, spaces: [.sRGB, .p3D65]),
-            candidate(index: 1, width: 1920, height: 1080, subType: Self.fourCCX420, spaces: [.hlgBT2020], hdr: true),
-            candidate(index: 2, width: 3840, height: 2160, subType: Self.fourCCX420, spaces: [.hlgBT2020], hdr: true),
-        ]
-
-        let choice = VideoFormatSelection.choose(candidates: formats, preferredTier: .auto, wantStabilization: true)
-        XCTAssertEqual(choice, VideoFormatChoice(formatIndex: 1, tier: .hlg, colorSpace: .hlgBT2020, isTenBitYuv: true))
-    }
-
-    func testLegacyIphoneSelectsDisplayP3OverSrgbInSdrTier() {
-        let formats = [
-            candidate(index: 0, width: 1920, height: 1080, subType: Self.fourCC420f, spaces: [.sRGB]),
-            candidate(index: 1, width: 1920, height: 1080, subType: Self.fourCC420f, spaces: [.sRGB, .p3D65]),
-        ]
-
-        let choice = VideoFormatSelection.choose(candidates: formats, preferredTier: .auto, wantStabilization: true)
-        XCTAssertEqual(choice, VideoFormatChoice(formatIndex: 1, tier: .sdr, colorSpace: .p3D65, isTenBitYuv: false))
-    }
-
-    func testDebugTierOverridesAndGracefulFallback() {
-        let proFormats = [
-            candidate(index: 0, width: 1920, height: 1080, subType: Self.fourCC420f, spaces: [.sRGB, .p3D65]),
-            candidate(index: 1, width: 1920, height: 1080, subType: Self.fourCCX420, spaces: [.hlgBT2020], hdr: true),
-            candidate(index: 2, width: 1920, height: 1080, subType: Self.fourCCX420, spaces: [.hlgBT2020, .appleLog]),
-        ]
-
-        let forcedHlg = VideoFormatSelection.choose(candidates: proFormats, preferredTier: .hlg)
-        XCTAssertEqual(forcedHlg?.tier, .hlg)
-        XCTAssertEqual(forcedHlg?.colorSpace, .hlgBT2020)
-        XCTAssertTrue(forcedHlg?.isTenBitYuv == true)
-
-        let forcedSdr = VideoFormatSelection.choose(candidates: proFormats, preferredTier: .sdr)
-        XCTAssertEqual(forcedSdr?.tier, .sdr)
-        XCTAssertEqual(forcedSdr?.colorSpace, .p3D65)
-        XCTAssertTrue(forcedSdr?.isTenBitYuv == false)
-
-        // Forcing Apple Log on a legacy lens gracefully falls back to SDR instead of failing.
-        let legacyFormats = [
-            candidate(index: 0, width: 1920, height: 1080, subType: Self.fourCC420f, spaces: [.sRGB]),
-        ]
-        let fallback = VideoFormatSelection.choose(candidates: legacyFormats, preferredTier: .appleLog)
-        XCTAssertEqual(fallback, VideoFormatChoice(formatIndex: 0, tier: .sdr, colorSpace: .sRGB, isTenBitYuv: false))
-    }
-
-    func testPrefersStabilizedAndTargetFpsFormat() {
-        let formats = [
-            candidate(index: 0, width: 1920, height: 1080, subType: Self.fourCCX420, spaces: [.appleLog], fps: false, stab: true),
-            candidate(index: 1, width: 1920, height: 1080, subType: Self.fourCCX420, spaces: [.appleLog], fps: true, stab: false),
-            candidate(index: 2, width: 1920, height: 1080, subType: Self.fourCCX420, spaces: [.appleLog], fps: true, stab: true),
-        ]
-        let choice = VideoFormatSelection.choose(candidates: formats, preferredTier: .auto, wantStabilization: true)
-        XCTAssertEqual(choice?.formatIndex, 2)
-    }
-
-    // MARK: - VideoTransferMath
-
-    func testAppleLogRoundTripAndPhotometricAlignment() {
-        for linear in [0.0, 0.005, 0.01, 0.05, 0.18, 0.9, 1.0, 4.0, 12.0] {
-            let encoded = VideoTransferMath.appleLogEncode(linear)
-            let decoded = VideoTransferMath.appleLogDecode(encoded)
-            XCTAssertEqual(decoded, linear, accuracy: 1e-6, "Apple Log roundtrip at \(linear)")
-        }
-        // 18% middle grey in Apple Log must land on exact 0.18 after RawBoy's +0.7 EV baseExposureEv lift.
-        let greyLog = VideoTransferMath.appleLogEncode(0.18)
-        let rawUnits = VideoTransferMath.appleLogToRawUnits(greyLog)
-        let afterBaseExposure = rawUnits * pow(2.0, VideoTransferMath.baseExposureEv)
-        XCTAssertEqual(afterBaseExposure, 0.18, accuracy: 1e-5)
-    }
-
-    func testHlgPhotometricAlignmentAndHighlightHeadroom() {
-        let diffuseWhiteRaw = VideoTransferMath.hlgToRawUnits(0.75)
-        let diffuseWhiteExposed = diffuseWhiteRaw * pow(2.0, VideoTransferMath.baseExposureEv)
-        XCTAssertEqual(diffuseWhiteExposed, 1.0, accuracy: 1e-4)
-
-        let peakExposed = VideoTransferMath.hlgToRawUnits(1.0) * pow(2.0, VideoTransferMath.baseExposureEv)
-        // HLG preserves ~3.77x (+1.92 stops) of real highlight headroom above diffuse white.
-        XCTAssertGreaterThan(peakExposed, 3.7)
-        XCTAssertLessThan(peakExposed, 3.85)
-    }
-
-    func testX420TenBitUnpackAndPackRoundTrip() {
-        let k = 64.0 / 65535.0
-        // BT.2020 video-range black (64, 512, 512) and white (940, 512, 512).
-        let (r0, g0, b0) = VideoTransferMath.yuv10VideoRangeBT2020ToRgb(
-            yUnorm: 64.0 * k, cbUnorm: 512.0 * k, crUnorm: 512.0 * k)
-        XCTAssertEqual(r0, 0.0, accuracy: 1e-5)
-        XCTAssertEqual(g0, 0.0, accuracy: 1e-5)
-        XCTAssertEqual(b0, 0.0, accuracy: 1e-5)
-
-        let (r1, g1, b1) = VideoTransferMath.yuv10VideoRangeBT2020ToRgb(
-            yUnorm: 940.0 * k, cbUnorm: 512.0 * k, crUnorm: 512.0 * k)
-        XCTAssertEqual(r1, 1.0, accuracy: 1e-5)
-        XCTAssertEqual(g1, 1.0, accuracy: 1e-5)
-        XCTAssertEqual(b1, 1.0, accuracy: 1e-5)
-
-        // BT.709 RGB -> x420 10-bit packing: black, white, mid-grey.
-        let black = VideoTransferMath.rgbBT709ToYuv10VideoRange(r: 0, g: 0, b: 0)
-        XCTAssertEqual(black.yUnorm / k, 64.0, accuracy: 1e-4)
-        XCTAssertEqual(black.cbUnorm / k, 512.0, accuracy: 1e-4)
-        XCTAssertEqual(black.crUnorm / k, 512.0, accuracy: 1e-4)
-
-        let white = VideoTransferMath.rgbBT709ToYuv10VideoRange(r: 1, g: 1, b: 1)
-        XCTAssertEqual(white.yUnorm / k, 940.0, accuracy: 1e-4)
-        XCTAssertEqual(white.cbUnorm / k, 512.0, accuracy: 1e-4)
-        XCTAssertEqual(white.crUnorm / k, 512.0, accuracy: 1e-4)
-
-        let grey = VideoTransferMath.rgbBT709ToYuv10VideoRange(r: 0.5, g: 0.5, b: 0.5)
-        XCTAssertEqual(grey.yUnorm / k, 502.0, accuracy: 1e-4)
-        XCTAssertEqual(grey.cbUnorm / k, 512.0, accuracy: 1e-4)
-        XCTAssertEqual(grey.crUnorm / k, 512.0, accuracy: 1e-4)
-    }
-
-    func testInverseAgxSigmoidRoundTrip() {
-        for x in stride(from: 0.05, through: 0.95, by: 0.05) {
-            let y = VideoTransferMath.agxSigmoid(x)
-            let x2 = VideoTransferMath.inverseAgxSigmoid(y)
-            XCTAssertEqual(x2, x, accuracy: 1e-4, "inverseAgxSigmoid at \(x)")
+    override func setUpWithError() throws {
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent("rawboy-video-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        guard VideoGradeRenderer.shared != nil else {
+            // The shader is compiled at run time, so a mistake in it shows only here.
+            XCTAssertNoThrow(try VideoGradeRenderer())
+            throw XCTSkip("No Metal device")
         }
     }
 
-    private func sdrShadowsHighlights(_ asShot: DevelopParams) -> Float {
-        let p = VideoDevelopPolicy.baseParams(tier: .sdr, asShot: asShot, isFilmLook: false, appliedHardwareBiasEv: 0)
-        return p.shadows + p.highlights
+    override func tearDown() { try? FileManager.default.removeItem(at: folder) }
+
+    private func makeClip(_ name: String, width: Int = 320, height: Int = 180, fps: Int32 = 30, seconds: Double = 2, volume: Float = 0,
+                          _ colour: @escaping (Double, Double, Double) -> SIMD3<Double>) async throws -> URL {
+        try await VideoTestClip.make(in: folder, name, width: width, height: height, fps: fps, seconds: seconds, volume: volume, colour)
     }
 
-    // MARK: - VideoDevelopPolicy
+    private func material(_ urls: [URL]) async throws -> VideoMaterial {
+        var m = VideoMaterial()
+        for u in urls { m.media[u.path] = try await VideoMedia.load(u) }
+        m.filler = await VideoFiller.media()
+        return m
+    }
 
-    func testRealCameraVideoDevelopPolicy() {
-        var asShot = DevelopParams()
-        asShot.temperature = 5200
-        asShot.tint = 4
+    private func project(_ urls: [URL], _ m: VideoMaterial, width: Int = 320, height: Int = 180) -> VideoProject {
+        var p = VideoProject()
+        p.automaticSize = false
+        p.width = width
+        p.height = height
+        p.clips = urls.map { VideoClip(path: $0.path, sourceDuration: m.media[$0.path]?.duration ?? 0) }
+        return p
+    }
 
-        // Apple Log + Film stock: pure negative->print conversion, no AutoTone pumping.
-        let logFilm = VideoDevelopPolicy.baseParams(tier: .appleLog, asShot: asShot, isFilmLook: true, appliedHardwareBiasEv: -1.0)
-        XCTAssertFalse(logFilm.displaySource)
-        XCTAssertEqual(logFilm.exposure, 1.0 + VideoDevelopPolicy.appleLogExposureOffsetEv, accuracy: 1e-5)
-        XCTAssertEqual(logFilm.highlights, VideoDevelopPolicy.toneHighlights)
-        XCTAssertEqual(logFilm.shadows, VideoDevelopPolicy.toneShadows)
-        XCTAssertEqual(logFilm.contrast, 0)
-        XCTAssertEqual(logFilm.saturation, 0)
-        XCTAssertEqual(logFilm.denoise, 0)
-        XCTAssertEqual(logFilm.colorDenoise, 0)
+    private struct Read {
+        var frames: [(time: Double, pixel: (Double, Double) -> SIMD3<Float>, row: (Double) -> [SIMD3<Float>])] = []
+        var sound: [Float] = []
+    }
 
-        // Apple Log + AgX/LUT look: fixed AgX base contrast/saturation, zero dynamic highlights/shadows.
-        let logLut = VideoDevelopPolicy.baseParams(tier: .appleLog, asShot: asShot, isFilmLook: false, appliedHardwareBiasEv: 0)
-        XCTAssertFalse(logLut.displaySource)
-        XCTAssertEqual(logLut.contrast, VideoDevelopPolicy.agxBaseContrast)
-        XCTAssertEqual(logLut.saturation, VideoDevelopPolicy.agxBaseSaturation)
-        XCTAssertEqual(logLut.exposure, VideoDevelopPolicy.appleLogExposureOffsetEv, accuracy: 1e-5)
-        XCTAssertEqual(logLut.highlights, VideoDevelopPolicy.toneHighlights)
-        XCTAssertEqual(logLut.shadows, VideoDevelopPolicy.toneShadows)
-        XCTAssertEqual(sdrShadowsHighlights(asShot), 0)
+    /** A written file's frames in half floats, and its sound. */
+    private func read(_ url: URL) async throws -> Read {
+        let asset = AVURLAsset(url: url)
+        let reader = try AVAssetReader(asset: asset)
+        let video = try await asset.loadTracks(withMediaType: .video).first
+        let out = AVAssetReaderTrackOutput(track: try XCTUnwrap(video), outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_64RGBAHalf])
+        reader.add(out)
+        var audio: AVAssetReaderTrackOutput?
+        if let track = try await asset.loadTracks(withMediaType: .audio).first {
+            let a = AVAssetReaderTrackOutput(track: track, outputSettings: [
+                AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 48_000, AVNumberOfChannelsKey: 2, AVLinearPCMBitDepthKey: 32,
+                AVLinearPCMIsFloatKey: true, AVLinearPCMIsBigEndianKey: false, AVLinearPCMIsNonInterleaved: false,
+            ])
+            reader.add(a)
+            audio = a
+        }
+        XCTAssertTrue(reader.startReading(), "\(String(describing: reader.error))")
+        var result = Read()
+        while let s = out.copyNextSampleBuffer() {
+            guard let b = CMSampleBufferGetImageBuffer(s) else { continue }
+            let p = Self.pixels(b)
+            result.frames.append((CMSampleBufferGetPresentationTimeStamp(s).seconds, p.at, p.row))
+        }
+        while let s = audio?.copyNextSampleBuffer() { result.sound += VideoExporter.floats(s) }
+        return result
+    }
 
-        // SDR tier: DisplayInverse with displaySource = true, no double tone-mapping.
-        let sdr = VideoDevelopPolicy.baseParams(tier: .sdr, asShot: asShot, isFilmLook: true, appliedHardwareBiasEv: 0.33)
-        XCTAssertTrue(sdr.displaySource)
-        XCTAssertEqual(sdr.contrast, 0)
-        XCTAssertEqual(sdr.saturation, 0)
-        XCTAssertEqual(sdr.exposure, -0.33, accuracy: 1e-5)
+    /** A half-float or BGRA buffer's pixels, copied out. */
+    private static func pixels(_ b: CVPixelBuffer) -> (at: (Double, Double) -> SIMD3<Float>, row: (Double) -> [SIMD3<Float>]) {
+        CVPixelBufferLockBaseAddress(b, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(b, .readOnly) }
+        let w = CVPixelBufferGetWidth(b), h = CVPixelBufferGetHeight(b), row = CVPixelBufferGetBytesPerRow(b)
+        var all = [SIMD3<Float>](repeating: .zero, count: w * h)
+        guard let base = CVPixelBufferGetBaseAddress(b) else { return ({ _, _ in .zero }, { _ in [] }) }
+        let half = CVPixelBufferGetPixelFormatType(b) == kCVPixelFormatType_64RGBAHalf
+        for y in 0..<h {
+            let line = base.advanced(by: y * row)
+            for x in 0..<w {
+                if half {
+                    let p = line.assumingMemoryBound(to: Float16.self)
+                    all[y * w + x] = SIMD3(Float(p[x * 4]), Float(p[x * 4 + 1]), Float(p[x * 4 + 2]))
+                } else {
+                    let p = line.assumingMemoryBound(to: UInt8.self)
+                    all[y * w + x] = SIMD3(Float(p[x * 4 + 2]), Float(p[x * 4 + 1]), Float(p[x * 4])) / 255
+                }
+            }
+        }
+        return ({ x, y in all[min(h - 1, Int(y * Double(h))) * w + min(w - 1, Int(x * Double(w)))] },
+                { y in Array(all[(min(h - 1, Int(y * Double(h))) * w)..<((min(h - 1, Int(y * Double(h))) + 1) * w)]) })
+    }
 
-        // Video grain is decoupled from photo-only ProRAW (3x) and smallExport (1.34x).
-        XCTAssertEqual(VideoDevelopPolicy.grainStrength(tier: .appleLog, monoMode: false, filmMono: false), 1.0, accuracy: 1e-5)
-        XCTAssertEqual(VideoDevelopPolicy.grainStrength(tier: .sdr, monoMode: false, filmMono: false), 0.6, accuracy: 1e-5)
-        XCTAssertGreaterThan(VideoDevelopPolicy.grainStrength(tier: .appleLog, monoMode: true, filmMono: true), 1.5)
+    private func export(_ p: VideoProject, _ m: VideoMaterial, _ s: VideoExportSettings, even: Bool = false, name: String = "out") async throws -> URL {
+        let t = try VideoTimeline.build(p, m, deep: s.writesTenBit)
+        let url = folder.appendingPathComponent(name + "." + s.codec.fileExtension)
+        _ = try await VideoExporter().export(t, project: p, settings: s, range: CMTimeRange(start: .zero, duration: t.duration), evenLoudness: even,
+                                             to: url) { _, _ in }
+        return url
+    }
+
+    /** The timeline's frame at [t], drawn as the player draws it. */
+    private func frame(_ p: VideoProject, _ m: VideoMaterial, at t: Double, aids: VideoPreviewAids = VideoPreviewAids()) async throws
+        -> (at: (Double, Double) -> SIMD3<Float>, row: (Double) -> [SIMD3<Float>]) {
+        let built = try VideoTimeline.build(p, m, aids: aids)
+        let g = AVAssetImageGenerator(asset: built.composition)
+        g.videoComposition = built.videoComposition
+        g.requestedTimeToleranceBefore = .zero
+        g.requestedTimeToleranceAfter = .zero
+        let image = try await g.image(at: VideoTimeline.time(t)).image
+        let w = image.width, h = image.height
+        let c = try XCTUnwrap(CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: image.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!,
+                                        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        c.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        let data = try XCTUnwrap(c.data).assumingMemoryBound(to: UInt8.self)
+        var all = [SIMD3<Float>](repeating: .zero, count: w * h)
+        for i in all.indices { all[i] = SIMD3(Float(data[i * 4]), Float(data[i * 4 + 1]), Float(data[i * 4 + 2])) / 255 }
+        return ({ x, y in all[min(h - 1, Int(y * Double(h))) * w + min(w - 1, Int(x * Double(w)))] },
+                { y in Array(all[(min(h - 1, Int(y * Double(h))) * w)..<((min(h - 1, Int(y * Double(h))) + 1) * w)]) })
+    }
+
+    private func assertNear(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ accuracy: Float, _ what: String = "", line: UInt = #line) {
+        XCTAssertEqual(a.x, b.x, accuracy: accuracy, "red \(what): \(a) \(b)", line: line)
+        XCTAssertEqual(a.y, b.y, accuracy: accuracy, "green \(what): \(a) \(b)", line: line)
+        XCTAssertEqual(a.z, b.z, accuracy: accuracy, "blue \(what): \(a) \(b)", line: line)
+    }
+
+    // MARK: 10 bits
+
+    func testTenBitExportsKeepLevelsAndSteps() async throws {
+        // A sky: from 0.40 to 0.46 across the frame, about 15 steps in 8 bits and 60 in 10.
+        let url = try await makeClip("sky.mov", width: 1280, height: 64, seconds: 0.5) { x, _, _ in SIMD3(repeating: 0.4 + 0.06 * x) }
+        let m = try await material([url])
+        let p = project([url], m, width: 1280, height: 64)
+        func steps(_ row: [SIMD3<Float>]) -> Int { Set(row.map { Int(($0.y * 4096).rounded()) }).count }
+        for s in [VideoExportSettings(codec: .proRes422HQ, rateMode: .quality), VideoExportSettings(codec: .hevc, rateMode: .bitrate, bitrateMbps: 20)] {
+            let r = try await read(try await export(p, m, s, name: s.codec.rawValue))
+            XCTAssertEqual(r.frames.count, 15)
+            let f = try XCTUnwrap(r.frames.dropFirst(3).first)
+            for x in [0.1, 0.5, 0.9] { assertNear(f.pixel(x, 0.5), SIMD3(repeating: Float(0.4 + 0.06 * x)), 0.004, "\(s.codec) \(x)") }
+            print("VIDEO-TEST \(s.codec) steps \(steps(f.row(0.5)))")
+            XCTAssertGreaterThan(steps(f.row(0.5)), 35, "\(s.codec)")
+        }
+        // The 8-bit way for comparison, and that its levels agree.
+        let e = try await read(try await export(p, m, VideoExportSettings(codec: .h264, rateMode: .bitrate, bitrateMbps: 20), name: "eight"))
+        assertNear(e.frames[3].pixel(0.5, 0.5), SIMD3(repeating: 0.43), 0.006)
+        let track = try await AVURLAsset(url: folder.appendingPathComponent("hevc.mp4")).loadTracks(withMediaType: .video)[0]
+        let format = try await track.load(.formatDescriptions)[0]
+        XCTAssertEqual(CMFormatDescriptionGetExtension(format, extensionKey: kCMFormatDescriptionExtension_TransferFunction) as? String,
+                       kCMFormatDescriptionTransferFunction_ITU_R_709_2 as String)
+        XCTAssertEqual((CMFormatDescriptionGetExtension(format, extensionKey: kCMFormatDescriptionExtension_BitsPerComponent) as? NSNumber)?.intValue ?? 10, 10)
+    }
+
+    func testBroadcastRateWritesEveryFrame() async throws {
+        let url = try await makeClip("a.mov", seconds: 2) { _, _, t in SIMD3(repeating: t / 2) }
+        let m = try await material([url])
+        var p = project([url], m)
+        p.fps = 29.97
+        let out = try await export(p, m, VideoExportSettings(codec: .hevc, rateMode: .bitrate, bitrateMbps: 5))
+        let track = try await AVURLAsset(url: out).loadTracks(withMediaType: .video)[0]
+        let rate = try await track.load(.nominalFrameRate)
+        XCTAssertEqual(Double(rate), 30_000 / 1001, accuracy: 0.02)
+        let frames = try await read(out).frames.count
+        XCTAssertEqual(Double(frames), 60, accuracy: 1)
+    }
+
+    // MARK: Timeline
+
+    func testFreezeRampHiddenAndTransitions() async throws {
+        let ramp = try await makeClip("ramp.mov", seconds: 4) { _, _, t in SIMD3(repeating: t / 4) }
+        let red = try await makeClip("red.mov", seconds: 2) { _, _, _ in SIMD3(0.8, 0.1, 0.1) }
+        let m = try await material([ramp, red])
+        var p = project([ramp, red, red], m)
+        p.clips[1].hidden = true
+        var hold = p.clips[0]
+        hold.id = UUID()
+        hold.sourceIn = 2
+        hold.hold = 1.5
+        p.clips.insert(hold, at: 1)
+        XCTAssertEqual(p.duration, 7.5, accuracy: 0.01)
+        let a = try await frame(p, m, at: 1)
+        assertNear(a.at(0.5, 0.5), SIMD3(repeating: 0.25), 0.02, "plain")
+        for t in [4.1, 4.8, 5.4] {
+            let f = try await frame(p, m, at: t)
+            assertNear(f.at(0.5, 0.5), SIMD3(repeating: 0.5), 0.02, "held \(t)")
+        }
+        let r = try await frame(p, m, at: 6)
+        assertNear(r.at(0.5, 0.5), SIMD3(0.8, 0.1, 0.1), 0.03, "after the hidden clip")
+        // The ramp shows each source moment when the model says it does.
+        p.clips[0].ramp = VideoSpeedRamp(shape: .slowMiddle, factor: 0.25, from: 0, to: 4)
+        for t in [0.5, 2, 4, 6] {
+            let f = try await frame(p, m, at: t)
+            assertNear(f.at(0.5, 0.5), SIMD3(repeating: Float(p.clips[0].sourceTime(at: t) / 4)), 0.02, "ramp \(t)")
+        }
+        p.clips[0].ramp = nil
+        // Halfway through each transition.
+        p.clips.remove(at: 1)
+        for kind in VideoTransitionKind.allCases where kind != .cut {
+            p.clips[2].transition = VideoTransition(kind: kind, duration: 1)
+            let at = p.starts[2] + 0.5
+            let f = try await frame(p, m, at: at)
+            let old = SIMD3<Float>(repeating: Float((4 - 0.5) / 4)), new = SIMD3<Float>(0.8, 0.1, 0.1)
+            switch kind {
+            case .fade, .zoom: assertNear(f.at(0.5, 0.5), (old + new) / 2, 0.04, kind.rawValue)
+            case .dip: XCTAssertLessThan(f.at(0.5, 0.5).x, 0.1, kind.rawValue)
+            case .white: XCTAssertGreaterThan(f.at(0.5, 0.5).y, 0.9, kind.rawValue)
+            case .push: assertNear(f.at(0.8, 0.5), new, 0.03, kind.rawValue); assertNear(f.at(0.2, 0.5), old, 0.03, kind.rawValue)
+            case .wipe: assertNear(f.at(0.2, 0.5), new, 0.03, kind.rawValue); assertNear(f.at(0.8, 0.5), old, 0.03, kind.rawValue)
+            case .leak, .flare: XCTAssertGreaterThan(f.at(0.5, 0.5).x, ((old + new) / 2).x - 0.02, kind.rawValue)
+            case .cut: break
+            }
+        }
+    }
+
+    // MARK: Framing
+
+    func testFitOverBlurCropAndTrackedFrame() async throws {
+        // Left third red, middle green, right blue; a white square runs along the middle.
+        let url = try await makeClip("bars.mov", seconds: 2) { x, y, t in
+            if abs(x - (0.2 + 0.3 * t)) < 0.05, abs(y - 0.5) < 0.1 { return SIMD3(1, 1, 1) }
+            return x < 0.33 ? SIMD3(0.7, 0.1, 0.1) : x < 0.66 ? SIMD3(0.1, 0.6, 0.1) : SIMD3(0.1, 0.1, 0.7)
+        }
+        let m = try await material([url])
+        var p = project([url], m, width: 180, height: 320)
+        p.clips[0].fill = .colour
+        p.background = "#336699"
+        var f = try await frame(p, m, at: 1)
+        assertNear(f.at(0.5, 0.1), SIMD3(0.2, 0.4, 0.6), 0.02, "colour above")
+        assertNear(f.at(0.1, 0.45), SIMD3(0.7, 0.1, 0.1), 0.03, "whole picture")
+        assertNear(f.at(0.9, 0.45), SIMD3(0.1, 0.1, 0.7), 0.03, "whole picture")
+        p.clips[0].fill = .blur
+        f = try await frame(p, m, at: 1)
+        let above = f.at(0.5, 0.05)
+        XCTAssertGreaterThan(above.y, above.x, "the blurred middle is green: \(above)")
+        XCTAssertLessThan(above.y, 0.6)
+        p.clips[0].fill = .crop
+        p.clips[0].follow = VideoTrack(points: (0...20).map { VideoTrackPoint(t: Double($0) / 10, x: 0.2 + 0.03 * Double($0), y: 0.5, w: 0.1, h: 0.2) })
+        p.clips[0].followOn = true
+        for t in [0.6, 1.0, 1.4] {
+            f = try await frame(p, m, at: t)
+            assertNear(f.at(0.5, 0.5), SIMD3(1, 1, 1), 0.03, "followed \(t)")
+        }
+        // Turned and mirrored, the picture is what the person sees.
+        p = project([url], m, width: 180, height: 320)
+        p.clips[0].turns = 1
+        f = try await frame(p, m, at: 0)
+        assertNear(f.at(0.5, 0.1), SIMD3(0.7, 0.1, 0.1), 0.03, "turned right: the left side is on top")
+        p.clips[0].turns = 0
+        p.clips[0].flip = true
+        p.width = 320
+        p.height = 180
+        f = try await frame(p, m, at: 0)
+        assertNear(f.at(0.1, 0.1), SIMD3(0.1, 0.1, 0.7), 0.03, "mirrored")
+    }
+
+    func testCoversLetNothingThrough() async throws {
+        // A fine black and white pattern in a box, on grey.
+        let inside: (Double, Double) -> Bool = { abs($0 - 0.5) < 0.12 && abs($1 - 0.5) < 0.2 }
+        let url = try await makeClip("secret.mov", width: 640, height: 360, seconds: 0.5) { x, y, _ in
+            guard inside(x, y) else { return SIMD3(repeating: 0.5) }
+            return SIMD3(repeating: (Int(x * 640) / 12 + Int(y * 360) / 12) % 2 == 0 ? 0.95 : 0.05)
+        }
+        let m = try await material([url])
+        var p = project([url], m, width: 640, height: 360)
+        func contrast(_ f: (at: (Double, Double) -> SIMD3<Float>, row: (Double) -> [SIMD3<Float>])) -> Float {
+            var worst: Float = 0
+            for y in stride(from: 0.32, to: 0.68, by: 0.02) {
+                let row = Array(f.row(y)[250..<390]).map(\.y)
+                // The steepest change over 12 pixels: the pattern has 0.9, a soft light little.
+                for i in 0..<(row.count - 12) { worst = max(worst, abs(row[i + 12] - row[i])) }
+            }
+            return worst
+        }
+        var open = try await frame(p, m, at: 0.2)
+        XCTAssertGreaterThan(contrast(open), 0.7)
+        let track = VideoTrack(points: [VideoTrackPoint(t: 0, x: 0.5, y: 0.5, w: 0.24, h: 0.4)])
+        for kind in VideoCoverKind.allCases {
+            p.clips[0].covers = [VideoCover(kind: kind, track: track)]
+            for i in p.clips[0].covers.indices { p.clips[0].covers[i].size = 1.5 }
+            let f = try await frame(p, m, at: 0.2)
+            print("VIDEO-TEST cover \(kind) contrast \(contrast(f))")
+            XCTAssertLessThan(contrast(f), kind == .flare ? 0.35 : 0.2, kind.rawValue)
+            assertNear(f.at(0.02, 0.05), open.at(0.02, 0.05), kind == .blur ? 0.02 : 0.15, "outside \(kind)")
+        }
+        p.coversShown = false
+        open = try await frame(p, m, at: 0.2)
+        XCTAssertGreaterThan(contrast(open), 0.7)
+    }
+
+    // MARK: Words and pictures above
+
+    func testTitlesCaptionsAndLogosAreDrawn() async throws {
+        let url = try await makeClip("grey.mov", width: 640, height: 360, seconds: 2, volume: 0.1) { _, _, _ in SIMD3(repeating: 0.2) }
+        let m = try await material([url])
+        var p = project([url], m, width: 640, height: 360)
+        var title = VideoTitle(start: 0.5, text: "Привіт, RawBoy", style: .headline)
+        title.duration = 1
+        title.move = .none
+        p.titles = [title]
+        func bright(_ f: (at: (Double, Double) -> SIMD3<Float>, row: (Double) -> [SIMD3<Float>]), _ y: ClosedRange<Double>) -> Int {
+            stride(from: y.lowerBound, to: y.upperBound, by: 1.0 / 360).reduce(0) { $0 + f.row($1).filter { $0.x > 0.9 }.count }
+        }
+        var f = try await frame(p, m, at: 1)
+        XCTAssertGreaterThan(bright(f, 0.35...0.65), 300)
+        XCTAssertEqual(bright(f, 0...0.25), 0)
+        f = try await frame(p, m, at: 1.7)
+        XCTAssertEqual(bright(f, 0...1), 0)
+        p.titles = []
+        p.transcripts[url.path] = VideoTranscript(language: "en", words: [VideoWord(from: 0.2, to: 0.8, text: "Hello"), VideoWord(from: 0.8, to: 1.4, text: "there.")])
+        f = try await frame(p, m, at: 1)
+        XCTAssertEqual(bright(f, 0...1), 0, "captions are drawn only when asked")
+        p.captions.burnIn = true
+        p.captions.highlight = true
+        f = try await frame(p, m, at: 1)
+        XCTAssertGreaterThan(bright(f, 0.7...0.86), 40)
+        let amber = stride(from: 0.7, to: 0.86, by: 1.0 / 360).reduce(0) { $0 + f.row($1).filter { $0.x > 0.8 && $0.z < 0.45 }.count }
+        XCTAssertGreaterThan(amber, 40, "the word being said")
+        // A see-through logo: a red disc, nothing around it.
+        let logo = folder.appendingPathComponent("logo.png")
+        let c = try XCTUnwrap(CGContext(data: nil, width: 100, height: 100, bitsPerComponent: 8, bytesPerRow: 400, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        c.setFillColor(CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
+        c.fillEllipse(in: CGRect(x: 10, y: 10, width: 80, height: 80))
+        let d = try XCTUnwrap(CGImageDestinationCreateWithURL(logo as CFURL, "public.png" as CFString, 1, nil))
+        CGImageDestinationAddImage(d, try XCTUnwrap(c.makeImage()), nil)
+        XCTAssertTrue(CGImageDestinationFinalize(d))
+        var mm = m
+        mm.stills[logo.path] = try XCTUnwrap(VideoStill.load(logo))
+        p.captions.burnIn = false
+        var o = VideoOverlay(start: 0, clip: VideoClip(photo: logo.path, seconds: 2))
+        o.place = VideoPlace(x: 0.25, y: 0.5, width: 0.2)
+        o.opacity = 0.5
+        o.fade = 0
+        p.overlays = [o]
+        f = try await frame(p, mm, at: 1)
+        assertNear(f.at(0.25, 0.5), SIMD3(0.6, 0.1, 0.1), 0.02, "half a logo")
+        assertNear(f.at(0.155, 0.5 - 0.17), SIMD3(repeating: 0.2), 0.02, "its corner")
+        // A clip above, from its own track, and a light.
+        let blue = try await makeClip("blue.mov", seconds: 1) { _, _, _ in SIMD3(0.1, 0.1, 0.8) }
+        mm.media[blue.path] = try await VideoMedia.load(blue)
+        var v = VideoOverlay(start: 0.5, clip: VideoClip(path: blue.path, sourceDuration: 1))
+        v.place = VideoPlace(x: 0.75, y: 0.5, width: 0.3)
+        v.fade = 0
+        p.overlays = [v, VideoOverlay(light: .leak, start: 0, seconds: 0.5, seed: 3)]
+        f = try await frame(p, mm, at: 1)
+        assertNear(f.at(0.75, 0.5), SIMD3(0.1, 0.1, 0.8), 0.03, "picture in picture")
+        assertNear(f.at(0.3, 0.5), SIMD3(repeating: 0.2), 0.02, "beside it")
+        f = try await frame(p, mm, at: 0.25)
+        XCTAssertGreaterThan(f.row(0.5).map(\.x).max() ?? 0, 0.5, "the leak")
+        assertNear(f.at(0.75, 0.5), f.at(0.75, 0.5), 1)
+    }
+
+    // MARK: Colour
+
+    func testLogClipsComeOutAsTheyWere() async throws {
+        // A grey wedge and three colours recorded in each log come back near what a normal picture of them is.
+        let patches: [SIMD3<Double>] = [SIMD3(repeating: 0.02), SIMD3(repeating: 0.18), SIMD3(repeating: 0.5), SIMD3(0.3, 0.12, 0.08), SIMD3(0.08, 0.2, 0.1), SIMD3(0.06, 0.1, 0.3)]
+        func times(_ m: [[Double]], _ v: SIMD3<Double>) -> SIMD3<Double> {
+            SIMD3(m[0][0] * v.x + m[0][1] * v.y + m[0][2] * v.z, m[1][0] * v.x + m[1][1] * v.y + m[1][2] * v.z, m[2][0] * v.x + m[2][1] * v.y + m[2][2] * v.z)
+        }
+        for format in [VideoSourceFormat.sLog3Cine, .sLog3, .fLog, .fLog2, .nLog, .appleLog] {
+            let toCamera = VideoLogCurve.multiply(VideoLogCurve.inverse(VideoLogCurve.toRec2020(format)), VideoLogCurve.toRec2020(.rec709))
+            let url = try await makeClip("\(format.rawValue).mov", seconds: 0.2) { x, _, _ in
+                let c = times(toCamera, patches[min(5, Int(x * 6))])
+                return SIMD3(VideoLogCurve.encode(c.x, format), VideoLogCurve.encode(c.y, format), VideoLogCurve.encode(c.z, format))
+            }
+            let m = try await material([url])
+            var p = project([url], m)
+            p.clips[0].grade.source = format
+            p.clips[0].grade.kind = .plain
+            let f = try await frame(p, m, at: 0.1)
+            for (i, c) in patches.enumerated() {
+                func shown(_ v: Double) -> Float { Float(VideoLogCurve.encode(v * 1.1 / (1 + 0.1 * v), .rec709)) }
+                assertNear(f.at((Double(i) + 0.5) / 6, 0.5), SIMD3(shown(c.x), shown(c.y), shown(c.z)), 0.02, "\(format) patch \(i)")
+            }
+        }
+    }
+
+    func testGradeControlsDoWhatTheySay() async throws {
+        let url = try await makeClip("grey.mov", seconds: 0.2) { x, _, _ in x < 0.5 ? SIMD3(repeating: 0.2) : SIMD3(0.6, 0.45, 0.35) }
+        let m = try await material([url])
+        var p = project([url], m)
+        let before = try await frame(p, m, at: 0.1)
+        assertNear(before.at(0.25, 0.5), SIMD3(repeating: 0.2), 0.01)
+        p.clips[0].grade.temperature = 0.5
+        var f = try await frame(p, m, at: 0.1)
+        XCTAssertGreaterThan(f.at(0.25, 0.5).x, f.at(0.25, 0.5).z + 0.02)
+        p.clips[0].grade = VideoGrade()
+        p.clips[0].grade.saturation = 0
+        f = try await frame(p, m, at: 0.1)
+        let g = f.at(0.75, 0.5)
+        XCTAssertEqual(g.x, g.z, accuracy: 0.015)
+        p.clips[0].grade = VideoGrade()
+        p.clips[0].grade.shadows = 1
+        f = try await frame(p, m, at: 0.1)
+        XCTAssertGreaterThan(f.at(0.25, 0.5).x, 0.24)
+        assertNear(f.at(0.75, 0.5), before.at(0.75, 0.5), 0.03, "lighter tones stay")
+        // The divider shows the ungraded clip on its left.
+        p.clips[0].grade = VideoGrade()
+        p.clips[0].grade.exposureEv = 1
+        f = try await frame(p, m, at: 0.1, aids: VideoPreviewAids(divider: 0.2))
+        assertNear(f.at(0.1, 0.5), SIMD3(repeating: 0.2), 0.01, "left of the divider")
+        XCTAssertGreaterThan(f.at(0.3, 0.5).x, 0.25)
+    }
+
+    /** Every codec, in one pass and in several, with each sound rate the app offers: the encoder refuses some only when the file is finished. */
+    func testEveryCodecPassAndSoundRateIsWritten() async throws {
+        let a = try await makeClip("codec.mov", width: 480, height: 270, seconds: 2, volume: 0.2) { x, y, t in SIMD3(x, y, 0.5 + 0.4 * sin(t * 6)) }
+        let m = try await material([a])
+        let rates = Set(VideoDestination.all.map(\.audioKbps) + [128, 192, 256, 320])
+        for upright in [false, true] {
+            let p = project([a], m, width: upright ? 270 : 480, height: upright ? 480 : 270)
+            for codec in [VideoCodecChoice.h264, .hevc] {
+                for multiPass in [false, true] {
+                    for kbps in multiPass ? [256] : rates.sorted() {
+                        let what = "\(codec) \(p.width)x\(p.height) passes \(multiPass) sound \(kbps)"
+                        do {
+                            let url = try await export(p, m, VideoExportSettings(codec: codec, rateMode: .bitrate, bitrateMbps: 2, audioKbps: kbps, multiPass: multiPass),
+                                                       name: what)
+                            let asset = AVURLAsset(url: url)
+                            let picture = try await asset.loadTracks(withMediaType: .video), sound = try await asset.loadTracks(withMediaType: .audio)
+                            let seconds = try await asset.load(.duration).seconds
+                            XCTAssertEqual(picture.count, 1, what)
+                            XCTAssertEqual(sound.count, 1, what)
+                            XCTAssertEqual(seconds, 2, accuracy: 0.1, what)
+                        } catch {
+                            XCTFail("\(what): \(error as NSError)")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /** Several clips in one file, with sound in all, some or none of them, at each kind of frame rate, in one pass and in several. */
+    func testSeveralClipsAreWritten() async throws {
+        let silent = try await makeClip("silent.mov", width: 160, height: 90, fps: 15, seconds: 1) { x, _, t in SIMD3(x, t, 0.4) }
+        let loud = try await makeClip("loud.mov", width: 160, height: 90, fps: 15, seconds: 1, volume: 0.3) { x, _, t in SIMD3(0.4, x, t) }
+        let m = try await material([silent, loud])
+        let orders: [(String, [URL])] = [("sound in the middle", [silent, loud, silent]), ("sound first", [loud, silent]), ("sound last", [silent, loud]),
+                                         ("sound in all", [loud, loud]), ("no sound", [silent, silent])]
+        for (name, urls) in orders {
+            for fps in [30, 24_000 / 1001.0] {
+                var p = project(urls, m, width: 160, height: 90)
+                p.fps = fps
+                for multiPass in [false, true] {
+                    let what = "\(name), \(String(format: "%.3f", fps)) fps, \(multiPass ? "multi-pass" : "one pass")"
+                    do {
+                        let url = try await export(p, m, VideoExportSettings(codec: .h264, rateMode: .bitrate, bitrateMbps: 2, multiPass: multiPass), name: what)
+                        let seconds = try await AVURLAsset(url: url).load(.duration).seconds
+                        XCTAssertEqual(seconds, Double(urls.count), accuracy: 0.12, what)
+                    } catch {
+                        XCTFail("\(what): \(error as NSError)")
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: Sound
+
+    func testSoundIsEvenedOutAndDucksUnderSpeech() async throws {
+        let quiet = try await makeClip("quiet.mov", seconds: 4, volume: 0.02) { _, _, _ in SIMD3(repeating: 0.3) }
+        let m = try await material([quiet])
+        var p = project([quiet], m)
+        let s = VideoExportSettings(codec: .hevc, rateMode: .bitrate, bitrateMbps: 2)
+        let r = try await read(try await export(p, m, s, even: true))
+        var meter = VideoLoudness()
+        meter.add(r.sound)
+        XCTAssertEqual(try XCTUnwrap(meter.integrated), VideoLoudness.target, accuracy: 0.6)
+        XCTAssertEqual(Double(r.sound.count) / 2 / 48_000, 4, accuracy: 0.1)
+        // Music under the first two seconds, where someone speaks, and at its full level after them.
+        var a = VideoAudio(path: quiet.path)
+        a.duck = 0.1
+        a.fadeOut = 0
+        p.audio = [a]
+        p.clips[0].volume = 0.0001
+        p.speech = [quiet.path: [[0, 2]]]
+        let d = try await read(try await export(p, m, s, name: "duck"))
+        func level(_ from: Double, _ to: Double) -> Float { d.sound[Int(from * 96_000)..<Int(to * 96_000)].map(abs).max() ?? 0 }
+        XCTAssertEqual(level(0.5, 1.5), 0.002, accuracy: 0.001)
+        XCTAssertEqual(level(2.8, 3.6), 0.02, accuracy: 0.004)
     }
 }
