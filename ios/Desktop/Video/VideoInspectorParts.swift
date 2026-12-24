@@ -41,6 +41,73 @@ struct VideoSlider: View {
     static func seconds(_ v: Double) -> String { String(format: "%.1f s", v) }
 }
 
+/**
+ * A menu of choices, its label beside it or, where the two don't fit, above it. A system pop-up button is always as wide as
+ * its longest choice, and one long name made the whole side panel wider than its place; this one shortens the name it shows.
+ */
+struct VideoChoice<Value: Hashable>: View {
+    let label: String
+    var labelShown = true
+    let choices: [(Value, String)]
+    let selection: Binding<Value>
+
+    /** [first] is a choice before the others, such as "None". */
+    init(_ label: String, _ selection: Binding<Value>, _ choices: [(Value, String)], first: (Value, String)? = nil, labelShown: Bool = true) {
+        self.label = label
+        self.labelShown = labelShown
+        self.choices = (first.map { [$0] } ?? []) + choices
+        self.selection = selection
+    }
+
+    private var name: String { choices.first { $0.0 == selection.wrappedValue }?.1 ?? "" }
+
+    var body: some View {
+        if labelShown {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) {
+                    Text(label).font(.callout).fixedSize()
+                    Spacer(minLength: 0)
+                    menu(whole: true)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(label).font(.callout)
+                    menu(whole: false)
+                }
+            }
+        } else {
+            menu(whole: false)
+        }
+    }
+
+    private func menu(whole: Bool) -> some View {
+        Menu {
+            Picker(label, selection: selection) {
+                ForEach(choices, id: \.0) { Text($0.1).tag($0.0) }
+            }
+            .pickerStyle(.inline).labelsHidden()
+        } label: {
+            HStack(spacing: 6) {
+                Text(name).font(.callout).lineLimit(1).truncationMode(.tail).fixedSize(horizontal: whole, vertical: false)
+                if !whole { Spacer(minLength: 0) }
+                Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 8).padding(.vertical, 4)
+            .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.08)))
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+        .help(name)
+        .accessibilityLabel(label).accessibilityValue(name)
+    }
+}
+
+extension VideoChoice where Value: CaseIterable {
+    /** Every case, by [name]. */
+    init(_ label: String, _ selection: Binding<Value>, name: (Value) -> String, labelShown: Bool = true) {
+        self.init(label, selection, Value.allCases.map { ($0, name($0)) }, labelShown: labelShown)
+    }
+}
+
 /** A part of the side panel that folds away; which ones are closed is kept. */
 struct VideoSection<Content: View>: View {
     let title: String
@@ -101,27 +168,19 @@ struct VideoTitlePanel: View {
         VideoPanelTitle(model: model, text: "Title")
         VideoSection("Text") {
             TextField("Text", text: bind("text", title.text) { $0.text = $1 }, axis: .vertical).lineLimit(1...5).textFieldStyle(.roundedBorder)
-            Picker("Style", selection: bind("style", title.style) { $0.style = $1 }) {
-                ForEach(VideoTitleStyle.allCases, id: \.self) { Text($0.label).tag($0) }
-            }
-            Picker("Font", selection: bind("font", title.font ?? "") { $0.font = $1.isEmpty ? nil : $1 }) {
-                Text("The style's own").tag("")
-                Divider()
-                ForEach(Self.families, id: \.self) { Text($0).tag($0) }
-            }
+            VideoChoice("Style", bind("style", title.style) { $0.style = $1 }, name: \.label)
+            VideoChoice("Font", bind("font", title.font ?? "") { $0.font = $1.isEmpty ? nil : $1 }, Self.fonts, first: ("", "The style's own"))
             VideoSlider("Size", bind("scale", title.scale * 100) { $0.scale = $1 / 100 }, 30...400, reset: 100, format: VideoSlider.percent)
             VideoColourWell("Colour", bind("colour", title.colour) { $0.colour = $1 })
         }
         VideoSection("Movement and time") {
-            Picker("Comes in", selection: bind("move", title.move) { $0.move = $1 }) {
-                ForEach(VideoTitleMove.allCases, id: \.self) { Text($0.label).tag($0) }
-            }
+            VideoChoice("Comes in", bind("move", title.move) { $0.move = $1 }, name: \.label)
             VideoSlider("Shown for", bind("duration", title.duration) { $0.duration = $1 }, 0.5...20, reset: 3, format: VideoSlider.seconds)
             VideoHint("Drag the title in the picture to move it, its corner to resize it, and its ends on the timeline to change when it shows.")
         }
     }
 
-    private static let families = NSFontManager.shared.availableFontFamilies.filter { !$0.hasPrefix(".") }
+    private static let fonts: [(String, String)] = NSFontManager.shared.availableFontFamilies.filter { !$0.hasPrefix(".") }.map { ($0, $0) }
 }
 
 /** A colour kept as `#RRGGBB`. */
@@ -161,9 +220,7 @@ struct VideoOverlayPanel: View {
         VideoPanelTitle(model: model, text: overlay.light?.label ?? overlay.clip.name)
         if let light = overlay.light {
             VideoSection("Light") {
-                Picker("Kind", selection: bind("light", light) { $0.light = $1 }) {
-                    ForEach(VideoLightKind.allCases, id: \.self) { Text($0.label).tag($0) }
-                }
+                VideoChoice("Kind", bind("light", light) { $0.light = $1 }, name: \.label)
                 Button("Another One") { model.editOverlay(overlay.id) { $0.seed = Int.random(in: 1...9999) } }.controlSize(.small)
                 strength
                 VideoSlider("Lasts", bind("length", overlay.clip.sourceOut) { $0.clip.sourceOut = $1; $0.fade = $1 / 2 }, 0.3...6, reset: 1.2,
@@ -180,9 +237,7 @@ struct VideoOverlayPanel: View {
                     }
                 }), 3...150, reset: 35, format: VideoSlider.percent)
                 strength
-                Picker("Blend", selection: bind("blend", overlay.blend) { $0.blend = $1 }) {
-                    ForEach(VideoBlend.allCases, id: \.self) { Text($0.label).tag($0) }
-                }
+                VideoChoice("Blend", bind("blend", overlay.blend) { $0.blend = $1 }, name: \.label)
                 VideoSlider("Fades over", bind("fade", overlay.fade) { $0.fade = $1 }, 0...3, reset: 0.2, format: VideoSlider.seconds)
                 if overlay.clip.isPhoto {
                     VideoSlider("Shown for", bind("length", overlay.clip.sourceOut) { $0.clip.sourceOut = $1 }, 0.5...60, reset: 3, format: VideoSlider.seconds)
@@ -269,11 +324,7 @@ struct VideoCaptionPanel: View {
     var body: some View {
         let captions = model.captions
         VideoSection("Captions") {
-            Picker("Spoken language", selection: $language) {
-                Text("Ukrainian").tag("uk")
-                Text("English").tag("en")
-                Text("Find out").tag("")
-            }
+            VideoChoice("Spoken language", $language, [("uk", "Ukrainian"), ("en", "English"), ("", "Find out")])
             HStack {
                 Button(captions.isEmpty ? "Write Captions" : "Write Missing Ones") { model.makeCaptions(language: language.isEmpty ? nil : language) }
                     .disabled(model.captioner == nil || model.shown.clips.isEmpty)
@@ -288,9 +339,7 @@ struct VideoCaptionPanel: View {
             } else {
                 Toggle("Show them in the picture", isOn: bind("burn", s.burnIn) { $0.burnIn = $1 })
                 if s.burnIn {
-                    Picker("Style", selection: bind("style", s.style) { $0.style = $1 }) {
-                        ForEach(VideoCaptionStyle.allCases, id: \.self) { Text($0.label).tag($0) }
-                    }
+                    VideoChoice("Style", bind("style", s.style) { $0.style = $1 }, name: \.label)
                     Toggle("Colour the word being said", isOn: bind("highlight", s.highlight) { $0.highlight = $1 })
                     VideoSlider("Size", bind("scale", s.scale * 100) { $0.scale = $1 / 100 }, 50...200, reset: 100, format: VideoSlider.percent)
                     VideoHint("Drag the captions up or down in the picture.")

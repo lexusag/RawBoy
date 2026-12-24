@@ -75,13 +75,9 @@ struct VideoInspector: View {
             }
             .pickerStyle(.segmented).labelsHidden().neutralSegments()
             if clip.grade.kind == .look {
-                Picker("Look", selection: bind("choice", clip.grade.choice ?? "") { $0.grade.choice = $1 }) {
-                    ForEach(model.looks, id: \.id) { Text($0.name).tag($0.id) }
-                }
+                VideoChoice("Look", bind("choice", clip.grade.choice ?? "") { $0.grade.choice = $1 }, model.looks.map { ($0.id, $0.name) })
             } else if clip.grade.kind == .film {
-                Picker("Stock", selection: bind("choice", clip.grade.choice ?? "") { $0.grade.choice = $1 }) {
-                    ForEach(model.filmStocks, id: \.id) { Text($0.name).tag($0.id) }
-                }
+                VideoChoice("Stock", bind("choice", clip.grade.choice ?? "") { $0.grade.choice = $1 }, model.filmStocks.map { ($0.id, $0.name) })
             }
             Button("Choose on This Picture…") { browsing = true }.controlSize(.small)
                 .popover(isPresented: $browsing, arrowEdge: .leading) {
@@ -133,10 +129,7 @@ struct VideoInspector: View {
                 if let i = p.clips.firstIndex(where: { $0.id == clip.id }) { p.clips[i].stabilise = false }
             }
         }) {
-            Picker("Shape", selection: frame("fill", clip.fill) { $0.fill = $1 }) {
-                ForEach(VideoFill.allCases, id: \.self) { Text($0.label).tag($0) }
-            }
-            .labelsHidden()
+            VideoChoice("Shape", frame("fill", clip.fill) { $0.fill = $1 }, name: \.label, labelShown: false)
             if clip.fill == .colour {
                 VideoColourWell("Colour behind", Binding(get: { model.project.background }, set: { v in model.edit("background") { $0.background = v } }))
             }
@@ -172,10 +165,7 @@ struct VideoInspector: View {
         return VideoSection("Covers", edited: !clip.covers.isEmpty) {
             ForEach(clip.covers) { c in
                 HStack {
-                    Picker("", selection: Binding(get: { c.kind }, set: { v in model.editCover(clip.id, c.id) { $0.kind = v } })) {
-                        ForEach(VideoCoverKind.allCases, id: \.self) { Text($0.label).tag($0) }
-                    }
-                    .labelsHidden()
+                    VideoChoice("Cover", Binding(get: { c.kind }, set: { v in model.editCover(clip.id, c.id) { $0.kind = v } }), name: \.label, labelShown: false)
                     Button { model.editCover(clip.id, c.id) { $0.seed = Int.random(in: 1...9999) } } label: { Image(systemName: "dice") }
                         .help("Another one").accessibilityLabel("Another one").disabled(c.kind == .blur)
                     Button { model.edit { p in
@@ -214,12 +204,9 @@ struct VideoInspector: View {
         let fps = model.sourceFps(clip), times = model.smoothTimes
         return VideoSection("Speed", edited: clip.speed != 1 || clip.ramp != nil, onReset: { model.editSelected { $0.speed = 1; $0.ramp = nil; $0.smooth?.on = false } }) {
             VideoSlider("Speed", bind("speed", clip.speed * 100) { $0.speed = $1 / 100 }, 10...400, reset: 100, format: VideoSlider.percent)
-            Picker("Change along the clip", selection: Binding(get: { clip.ramp?.shape }, set: { s in
+            VideoChoice("Change along the clip", Binding<VideoRampShape?>(get: { clip.ramp?.shape }, set: { s in
                 model.editSelected { VideoEditorModel.setRamp(&$0, s, s == .fastMiddle ? 3 : 0.3) }
-            })) {
-                Text("None").tag(VideoRampShape?.none)
-                ForEach(VideoRampShape.allCases, id: \.self) { Text($0.label).tag(Optional($0)) }
-            }
+            }), VideoRampShape.allCases.map { ($0, $0.label) }, first: (nil, "None"))
             if let r = clip.ramp {
                 VideoSlider("Down or up to", bind("ramp", r.factor * 100) { $0.ramp?.factor = $1 / 100 }, 10...500, reset: r.shape == .fastMiddle ? 300 : 30,
                             format: VideoSlider.percent)
@@ -256,10 +243,8 @@ struct VideoInspector: View {
     private func transition(_ clip: VideoClip) -> some View {
         let first = model.selectedIndex.map { model.shown.shownBefore($0) == nil } ?? true
         return VideoSection("Transition in", edited: clip.transition != nil) {
-            Picker("Into this clip", selection: Binding(get: { clip.transition?.kind ?? .cut }, set: { model.setTransition($0) })) {
-                ForEach(VideoTransitionKind.allCases, id: \.self) { Text($0.label).tag($0) }
-            }
-            .disabled(first)
+            VideoChoice("Into this clip", Binding(get: { clip.transition?.kind ?? .cut }, set: { model.setTransition($0) }), name: \.label)
+                .disabled(first)
             if let t = clip.transition {
                 VideoSlider("Length", bind("transition", t.duration) { $0.transition?.duration = $1 }, 0.1...3, reset: 0.5, format: VideoSlider.seconds)
             }
@@ -269,11 +254,9 @@ struct VideoInspector: View {
 
     private func file(_ clip: VideoClip) -> some View {
         VideoSection("File") {
-            Picker("Recorded as", selection: bind("source", clip.grade.source) { $0.grade.source = $1 }) {
-                ForEach(VideoSourceFormat.allCases, id: \.self) { f in
-                    Text(f == .auto ? "Automatic: " + String(model.resolvedSource(clip).label.prefix { $0 != "(" }).trimmingCharacters(in: .whitespaces) : f.label).tag(f)
-                }
-            }
+            VideoChoice("Recorded as", bind("source", clip.grade.source) { $0.grade.source = $1 }, name: { f in
+                f == .auto ? "Automatic: " + String(model.resolvedSource(clip).label.prefix { $0 != "(" }).trimmingCharacters(in: .whitespaces) : f.label
+            })
             if let size = model.pictureSize(clip) {
                 let fps = model.sourceFps(clip)
                 VideoHint("\(Int(size.width)) × \(Int(size.height)), \(fps > 0 ? VideoRate.label(fps) + " fps, " : "")\(VideoEditBar.clock(clip.sourceDuration)) long; uses \(VideoEditBar.clock(clip.sourceIn)) to \(VideoEditBar.clock(clip.sourceOut))")
@@ -293,25 +276,20 @@ struct VideoInspector: View {
         Text(model.title).font(.headline).padding(.vertical, 4)
         VideoSection("Video") {
             if let v = model.version {
-                Picker("Size", selection: Binding(get: { "\(v.width)x\(v.height)" }, set: { s in
+                let known = VideoFrameSize.presets.contains { $0.width == v.width && $0.height == v.height }
+                VideoChoice("Size", Binding(get: { "\(v.width)x\(v.height)" }, set: { s in
                     let n = s.split(separator: "x").compactMap { Int($0) }
                     if n.count == 2 { model.editVersion(v.id) { $0.width = n[0]; $0.height = n[1] } }
-                })) {
-                    let known = VideoFrameSize.presets.contains { $0.width == v.width && $0.height == v.height }
-                    if !known { Text("\(v.width) × \(v.height)").tag("\(v.width)x\(v.height)") }
-                    ForEach(VideoFrameSize.presets, id: \.self) { Text($0.label).tag("\($0.width)x\($0.height)") }
-                }
+                }), VideoFrameSize.presets.map { ("\($0.width)x\($0.height)", $0.label) },
+                    first: known ? nil : ("\(v.width)x\(v.height)", "\(v.width) × \(v.height)"))
             } else {
-                Picker("Size", selection: Binding<VideoFrameSize?>(
+                VideoChoice("Size", Binding<VideoFrameSize?>(
                     get: { model.project.automaticSize ? nil : VideoFrameSize.presets.first { $0.width == model.project.width && $0.height == model.project.height } },
-                    set: { if let s = $0 { model.setFrameSize(s) } else { model.setAutomaticSize() } })) {
-                    Text("Automatic, first clip (\(model.project.width) × \(model.project.height))").tag(VideoFrameSize?.none)
-                    ForEach(VideoFrameSize.presets, id: \.self) { Text($0.label).tag(Optional($0)) }
-                }
+                    set: { if let s = $0 { model.setFrameSize(s) } else { model.setAutomaticSize() } }),
+                    VideoFrameSize.presets.map { ($0, $0.label) },
+                    first: (nil, "Automatic, first clip (\(model.project.width) × \(model.project.height))"))
             }
-            Picker("Frame rate", selection: Binding(get: { model.project.fps }, set: { model.setFps($0) })) {
-                ForEach(VideoProject.frameRates, id: \.self) { Text("\(VideoRate.label($0)) fps").tag($0) }
-            }
+            VideoChoice("Frame rate", Binding(get: { model.project.fps }, set: { model.setFps($0) }), VideoProject.frameRates.map { ($0, "\(VideoRate.label($0)) fps") })
             VideoSlider("Fade from black", all("fade-in", model.project.fadeIn) { $0.fadeIn = $1 }, 0...5, reset: 0, format: VideoSlider.seconds)
             VideoSlider("Fade to black", all("fade-out", model.project.fadeOut) { $0.fadeOut = $1 }, 0...5, reset: 0, format: VideoSlider.seconds)
             VideoHint("\(model.shown.clips.filter { !$0.hidden }.count) clips, \(VideoEditBar.clock(model.shown.duration)).")

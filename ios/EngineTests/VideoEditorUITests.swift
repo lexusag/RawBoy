@@ -108,6 +108,51 @@ final class VideoEditorUITests: XCTestCase {
         XCTAssertEqual(m.project, before)
     }
 
+    /** The scroll bar stays while the timeline is longer than its view, can be moved, and goes when all of it shows. */
+    func testScrollBarStaysWhileThereIsMoreToSee() async throws {
+        let m = model()
+        try await three(m)
+        let scroll = VideoTimelineScroll(), c = VideoTimelineCanvas(model: m)
+        scroll.frame = CGRect(x: 0, y: 0, width: 800, height: 210)
+        scroll.documentView = c
+        c.watch(scroll)
+        c.reload()
+        XCTAssertFalse(scroll.hasHorizontalScroller, "the whole video shows")
+        XCTAssertFalse(scroll.hasVerticalScroller)
+        for _ in 0..<4 { c.zoom(by: 1.5) }
+        XCTAssertGreaterThan(c.frame.width, 1600)
+        scroll.scrollerStyle = .overlay // what AppKit does when a trackpad is connected
+        XCTAssertEqual(scroll.scrollerStyle, .legacy)
+        let bar = try XCTUnwrap(scroll.horizontalScroller)
+        XCTAssertTrue(scroll.hasHorizontalScroller)
+        XCTAssertFalse(bar.isHidden)
+        XCTAssertGreaterThan(bar.frame.height, 8)
+        XCTAssertLessThanOrEqual(scroll.contentView.frame.maxY, bar.frame.minY + 0.5, "the bar lies beside the clips, not over them")
+        XCTAssertLessThan(bar.knobProportion, 0.6)
+        // Its knob can be seen, and moves with the timeline.
+        func brightness(_ x: CGFloat) throws -> CGFloat {
+            let picture = try XCTUnwrap(bar.bitmapImageRepForCachingDisplay(in: bar.bounds))
+            bar.cacheDisplay(in: bar.bounds, to: picture)
+            let k = CGFloat(picture.pixelsWide) / bar.bounds.width
+            return try XCTUnwrap(picture.colorAt(x: Int(x * k), y: picture.pixelsHigh / 2)?.usingColorSpace(.sRGB)).redComponent
+        }
+        let first = bar.rect(for: .knob)
+        XCTAssertGreaterThan(try brightness(first.midX), try brightness(bar.bounds.width - 20) + 0.15)
+        scroll.contentView.scroll(to: NSPoint(x: c.frame.width - scroll.contentView.bounds.width, y: 0))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        XCTAssertGreaterThan(bar.rect(for: .knob).midX, first.midX + 100)
+        XCTAssertGreaterThan(try brightness(bar.rect(for: .knob).midX), try brightness(20) + 0.15)
+        // A short window needs the other one too.
+        scroll.setFrameSize(CGSize(width: 800, height: 90))
+        c.reload()
+        XCTAssertTrue(scroll.hasVerticalScroller)
+        scroll.setFrameSize(CGSize(width: 800, height: 210))
+        c.zoom(by: nil)
+        XCTAssertFalse(scroll.hasHorizontalScroller, "all of it shows again")
+        XCTAssertFalse(scroll.hasVerticalScroller)
+        XCTAssertLessThanOrEqual(c.layout.width, 800.5)
+    }
+
     func testDropsAndPlayheadEdits() async throws {
         let m = model()
         try await three(m)
@@ -201,7 +246,71 @@ final class VideoEditorUITests: XCTestCase {
 
     // MARK: Screens
 
-    private func show<V: View>(_ name: String, _ size: CGSize, _ view: V) async throws {
+    /** How wide [view] makes itself when it is offered [width]. */
+    private func width<V: View>(of view: V, offered width: Double) -> Double {
+        let host = NSHostingController(rootView: view.environment(\.colorScheme, .dark))
+        return host.sizeThatFits(in: CGSize(width: width, height: 20_000)).width
+    }
+
+    /** A side panel wider than its place slid over the picture and was cut off at the window's edge. */
+    func testNothingIsWiderThanItsPlace() async throws {
+        let m = model()
+        try await three(m)
+        m.addVersion("Vertical 9:16", 1000, 1920)
+        m.versionID = nil
+        m.addTitle(.lowerThird)
+        m.typingTitle = nil
+        let title = try XCTUnwrap(m.project.titles.first?.id), clip = m.project.clips[1].id
+        m.addLight(.leak)
+        let light = try XCTUnwrap(m.project.overlays.first?.id)
+        m.edit { p in
+            p.markers = [VideoMarker(time: 1, name: "A chapter with quite a long name for such a narrow panel")]
+            p.transcripts[p.clips[1].path] = VideoTranscript(language: "en", words: [VideoWord(from: 0.1, to: 0.9, text: "Ready")])
+            p.captions.burnIn = true
+            p.audio = [VideoAudio(path: p.clips[1].path)]
+        }
+        let panel = VideoEditorView.panelWidth
+        func check(_ what: String, _ id: UUID?) {
+            m.selected = id
+            XCTAssertLessThanOrEqual(width(of: VideoInspector(model: m), offered: panel), panel + 0.5, what)
+        }
+        check("the video", nil)
+        check("a title", title)
+        check("a light", light)
+        check("a sound", m.project.audio[0].id)
+        for source in VideoSourceFormat.allCases {
+            m.selected = clip
+            m.editSelected { $0.grade.source = source }
+            check("recorded as \(source)", clip)
+        }
+        for fill in VideoFill.allCases {
+            m.selected = clip
+            m.frameSelected { $0.fill = fill }
+            check("\(fill)", clip)
+        }
+        for kind in VideoLookKind.allCases {
+            m.selected = clip
+            m.editSelected { $0.grade.kind = kind; $0.grade.choice = kind == .film ? m.filmStocks.first?.id : m.looks.first?.id }
+            check("\(kind)", clip)
+        }
+        m.selected = clip
+        m.editSelected { c in
+            VideoEditorModel.setRamp(&c, .slowMiddle, 0.3)
+            c.transition = VideoTransition(kind: .leak, duration: 0.4)
+        }
+        check("a speed ramp and a transition", clip)
+        m.versionID = m.project.versions.first?.id
+        check("a clip in a version", clip)
+        check("a version", nil)
+
+        // The bar under the picture, in the smallest window (720 points; Interface size doesn't change Video mode).
+        let room = 720 - panel - 29
+        XCTAssertLessThanOrEqual(width(of: VideoEditBar(model: m), offered: room), room + 0.5)
+        // The whole mode never asks for more than the window has.
+        XCTAssertLessThanOrEqual(width(of: VideoEditorView(model: m).frame(height: 700), offered: 720), 720.5)
+    }
+
+    private func show<V: View>(_ name: String, _ size: CGSize, _ view: V, then act: () -> Void = {}) async throws {
         let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height).background(Color(nsColor: .windowBackgroundColor))
             .environment(\.colorScheme, .dark).tint(RawBoyColors.amber))
         let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: false)
@@ -213,6 +322,8 @@ final class VideoEditorUITests: XCTestCase {
             host.layoutSubtreeIfNeeded()
             try await Task.sleep(nanoseconds: 100_000_000)
         }
+        act()
+        try await Task.sleep(nanoseconds: 300_000_000)
         let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
         host.cacheDisplay(in: host.bounds, to: bitmap)
         XCTAssertGreaterThan(bitmap.pixelsWide, 0)
@@ -247,6 +358,8 @@ final class VideoEditorUITests: XCTestCase {
         try await show("2-title", CGSize(width: 1280, height: 800), VideoEditorView(model: m))
         m.selected = m.project.clips[0].id
         try await show("3-clip", CGSize(width: 1280, height: 800), VideoEditorView(model: m))
+        try await show("3-clip-zoomed", CGSize(width: 1280, height: 800), VideoEditorView(model: m)) { m.timelineZoom(4) }
+        try await show("3-clip-small", CGSize(width: 720, height: 620), VideoEditorView(model: m))
         m.versionID = m.project.versions.first?.id
         m.safeAreaOf = "reels"
         m.selected = nil
@@ -261,6 +374,6 @@ final class VideoEditorUITests: XCTestCase {
 
     private func VideoInspectorOf(_ m: VideoEditorModel, _ id: UUID?) -> some View {
         m.selected = id
-        return VideoInspector(model: m).padding(12).background(Color(white: 0.11))
+        return VideoInspector(model: m).padding(14).background(Color(white: 0.11))
     }
 }

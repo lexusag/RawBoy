@@ -9,14 +9,7 @@ struct VideoTimelineStrip: NSViewRepresentable {
     @ObservedObject var model: VideoEditorModel
 
     func makeNSView(context: Context) -> NSScrollView {
-        let scroll = NSScrollView()
-        scroll.hasHorizontalScroller = true
-        scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
-        scroll.scrollerStyle = .overlay
-        scroll.drawsBackground = true
-        scroll.backgroundColor = NSColor(calibratedWhite: 0.11, alpha: 1)
-        scroll.contentView.postsBoundsChangedNotifications = true
+        let scroll = VideoTimelineScroll()
         let canvas = VideoTimelineCanvas(model: model)
         scroll.documentView = canvas
         canvas.watch(scroll)
@@ -26,6 +19,62 @@ struct VideoTimelineStrip: NSViewRepresentable {
     func updateNSView(_ scroll: NSScrollView, context: Context) { (scroll.documentView as? VideoTimelineCanvas)?.reload() }
 
     static func dismantleNSView(_ scroll: NSScrollView, coordinator: ()) { (scroll.documentView as? VideoTimelineCanvas)?.stop() }
+}
+
+/**
+ * Scroll bars that stay while there is something to scroll to, whatever the Mac's own setting: the ones that fade away
+ * can't be taken hold of with a mouse. The canvas says when they are needed.
+ */
+final class VideoTimelineScroll: NSScrollView {
+    // A scroller lies or stands by the shape it is made with.
+    private let acrossBar = VideoTimelineScroller(frame: NSRect(x: 0, y: 0, width: 100, height: 15))
+    private let downBar = VideoTimelineScroller(frame: NSRect(x: 0, y: 0, width: 15, height: 100))
+
+    init() {
+        super.init(frame: .zero)
+        super.scrollerStyle = .legacy
+        autohidesScrollers = false
+        drawsBackground = true
+        backgroundColor = NSColor(calibratedWhite: 0.11, alpha: 1)
+        contentView.postsBoundsChangedNotifications = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("made in code") }
+
+    /** AppKit sets the Mac's own style here again whenever that changes. */
+    override var scrollerStyle: NSScroller.Style {
+        get { super.scrollerStyle }
+        set { super.scrollerStyle = .legacy }
+    }
+
+    /** True when that changed something, and with it the room for the timeline. */
+    func showBars(across: Bool, down: Bool) -> Bool {
+        guard hasHorizontalScroller != across || hasVerticalScroller != down else { return false }
+        if across { horizontalScroller = acrossBar }
+        if down { verticalScroller = downBar }
+        hasHorizontalScroller = across
+        hasVerticalScroller = down
+        tile()
+        reflectScrolledClipView(contentView)
+        return true
+    }
+}
+
+/** A scroll bar in the timeline's own greys: always drawn, lighter while it is held. */
+final class VideoTimelineScroller: NSScroller {
+    override func drawKnobSlot(in slotRect: NSRect, highlight flag: Bool) {
+        NSColor(calibratedWhite: 0.15, alpha: 1).setFill()
+        bounds.fill()
+    }
+
+    override func drawKnob() {
+        let r = rect(for: .knob).insetBy(dx: 3, dy: 3)
+        guard r.width > 0, r.height > 0 else { return }
+        NSColor(calibratedWhite: hitPart == .knob ? 0.62 : 0.45, alpha: 1).setFill()
+        let round = min(r.width, r.height) / 2
+        NSBezierPath(roundedRect: r, xRadius: round, yRadius: round).fill()
+    }
 }
 
 /** Where everything on the timeline is, worked out from the project alone. */
@@ -46,6 +95,8 @@ struct VideoTimelineLayout {
     static let ruler: CGFloat = 34, above: CGFloat = 24, captions: CGFloat = 18, clip: CGFloat = 66, sound: CGFloat = 30, gap: CGFloat = 4
     /** Room before 0, so its edge can be grabbed. */
     static let lead: CGFloat = 14
+    /** Room after the end, for the same reason. */
+    static let tail: CGFloat = 40
 
     var items: [Item] = []
     var clipRow = CGRect.zero
@@ -91,7 +142,7 @@ struct VideoTimelineLayout {
             y += Self.sound + Self.gap
         }
         height = y + 6
-        width = max(x(total), items.map(\.rect.maxX).max() ?? 0) + 60
+        width = max(x(total), items.map(\.rect.maxX).max() ?? 0) + Self.tail
     }
 
     func time(_ x: CGFloat) -> Double { max(0, Double(x - Self.lead) / pps) }
@@ -169,19 +220,29 @@ final class VideoTimelineCanvas: NSView {
     // MARK: Layout
 
     private var visibleWidth: CGFloat { enclosingScrollView?.contentSize.width ?? 800 }
-    private var fitting: Double { Double(max(100, visibleWidth - VideoTimelineLayout.lead - 40)) / max(1, model.shown.duration) }
+    private var fitting: Double { Double(max(100, visibleWidth - VideoTimelineLayout.lead - VideoTimelineLayout.tail)) / max(1, model.shown.duration) }
     /** The scale a drag began with: "the whole video fits" would otherwise zoom under the mouse as the video gets shorter. */
     private var dragScale: Double?
     var scale: Double { dragScale ?? pps ?? min(200, fitting) }
 
     func reload() {
-        layout = VideoTimelineLayout(model.shown, captions: model.captions, pps: scale) { [model] in model.soundLength($0) }
+        arrange()
+        // A bar takes room, which can call for the other one, and changes the scale at which the whole video fits.
+        if let scroll = enclosingScrollView as? VideoTimelineScroll {
+            for _ in 0..<3 where scroll.showBars(across: layout.width > scroll.contentSize.width + 0.5, down: layout.height > scroll.contentSize.height + 0.5) {
+                arrange()
+            }
+        }
         let size = NSSize(width: max(layout.width, visibleWidth), height: max(layout.height, enclosingScrollView?.contentSize.height ?? 0))
         if frame.size != size { setFrameSize(size) }
         playhead(to: model.currentTime)
         needsDisplay = true
         window?.invalidateCursorRects(for: self)
         model.timelineZoom = { [weak self] in self?.zoom(by: $0) }
+    }
+
+    private func arrange() {
+        layout = VideoTimelineLayout(model.shown, captions: model.captions, pps: scale) { [model] in model.soundLength($0) }
     }
 
     /** Zooms by [factor] about [x] (the playhead when nil); nil factor = the whole video. */
