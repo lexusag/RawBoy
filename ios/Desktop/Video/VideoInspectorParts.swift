@@ -478,7 +478,7 @@ struct VideoLookBrowser: View {
             VStack(spacing: 4) {
                 VideoLookPicture(model: model, clip: clip, grade: grade, frame: frame)
                     .frame(height: 90).frame(maxWidth: .infinity).clipShape(RoundedRectangle(cornerRadius: 6))
-                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(on ? Color.accentColor : .clear, lineWidth: 2))
+                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(on ? RawBoyColors.amber : .clear, lineWidth: 2))
                 Text(name).font(.caption).lineLimit(1).foregroundStyle(on ? Color.primary : Color.secondary)
             }
             .contentShape(Rectangle())
@@ -496,11 +496,10 @@ private struct VideoLookPicture: View {
     @State private var image: CGImage?
 
     var body: some View {
-        ZStack {
-            Color(white: 0.12)
-            if let image { Image(decorative: image, scale: 1).resizable().scaledToFill() }
-        }
-        .clipped()
-        .task { image = await model.graded(frame, clip, grade, height: 180) }
+        // An overlay: a picture that fills would make the cell itself wider than its column.
+        Color(white: 0.12)
+            .overlay { if let image { Image(decorative: image, scale: 1).resizable().scaledToFill() } }
+            .clipped()
+            .task { image = await model.graded(frame, clip, grade, height: 180) }
     }
 }

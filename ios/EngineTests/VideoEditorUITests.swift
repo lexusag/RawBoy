@@ -185,6 +185,7 @@ final class VideoEditorUITests: XCTestCase {
         try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
         m.exportForSites(choice, to: out)
         XCTAssertEqual(m.jobs.count, 3)
+        m.runQueue()
         try await wait("three files", seconds: 90) { !m.exporting }
         let files = try FileManager.default.contentsOfDirectory(at: out, includingPropertiesForKeys: nil).filter { $0.pathExtension == "mp4" }
         XCTAssertEqual(files.count, 3, "\(m.jobs.map { "\($0)" })")
@@ -201,7 +202,8 @@ final class VideoEditorUITests: XCTestCase {
     // MARK: Screens
 
     private func show<V: View>(_ name: String, _ size: CGSize, _ view: V) async throws {
-        let host = NSHostingView(rootView: view.environment(\.colorScheme, .dark).preferredColorScheme(.dark).tint(Color(red: 0.91, green: 0.64, blue: 0.24)))
+        let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height).background(Color(nsColor: .windowBackgroundColor))
+            .environment(\.colorScheme, .dark).tint(RawBoyColors.amber))
         let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.appearance = NSAppearance(named: .darkAqua)
@@ -253,7 +255,7 @@ final class VideoEditorUITests: XCTestCase {
         try await show("6-video-panel", CGSize(width: 310, height: 1700), VideoInspectorOf(m, nil))
         try await show("7-export", CGSize(width: 560, height: 760), VideoExportSheet(model: m))
         try await show("8-paste", CGSize(width: 420, height: 380), VideoPasteSheet(model: m))
-        try await show("9-looks", CGSize(width: 520, height: 520), VideoLookBrowser(model: m, clip: m.project.clips[0]))
+        try await show("9-looks", CGSize(width: 600, height: 520), VideoLookBrowser(model: m, clip: m.project.clips[0]))
     }
 
     private func VideoInspectorOf(_ m: VideoEditorModel, _ id: UUID?) -> some View {

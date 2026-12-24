@@ -135,7 +135,7 @@ final class VideoTimelineCanvas: NSView {
     private var pointer = CGPoint.zero
     private var subscriptions: Set<AnyCancellable> = []
     private let playhead = PlayheadView()
-    private static let accent = NSColor.controlAccentColor
+    fileprivate static let accent = NSColor(RawBoyColors.amber)
 
     init(model: VideoEditorModel) {
         self.model = model
@@ -168,7 +168,9 @@ final class VideoTimelineCanvas: NSView {
 
     private var visibleWidth: CGFloat { enclosingScrollView?.contentSize.width ?? 800 }
     private var fitting: Double { Double(max(100, visibleWidth - VideoTimelineLayout.lead - 40)) / max(1, model.shown.duration) }
-    var scale: Double { pps ?? min(200, fitting) }
+    /** The scale a drag began with: "the whole video fits" would otherwise zoom under the mouse as the video gets shorter. */
+    private var dragScale: Double?
+    var scale: Double { dragScale ?? pps ?? min(200, fitting) }
 
     func reload() {
         layout = VideoTimelineLayout(model.shown, captions: model.captions, pps: scale) { [model] in model.soundLength($0) }
@@ -215,7 +217,7 @@ final class VideoTimelineCanvas: NSView {
         override var isFlipped: Bool { true }
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
         override func draw(_ dirtyRect: NSRect) {
-            NSColor.controlAccentColor.setFill()
+            VideoTimelineCanvas.accent.setFill()
             NSRect(x: 5, y: 8, width: 2, height: bounds.height).fill()
             let p = NSBezierPath()
             p.move(to: NSPoint(x: 0, y: 0))
@@ -234,6 +236,8 @@ final class VideoTimelineCanvas: NSView {
         drawRuler(dirtyRect)
         let p = model.shown
         for i in layout.items where i.rect.insetBy(dx: -3, dy: -3).intersects(dirtyRect) { draw(i, p, dirtyRect) }
+        // Its outline once more: in a transition the next clip lies over the selected one's end.
+        if let i = layout.items.first(where: { $0.id == model.selected && !$0.hidden }) { outlineSelected(shownRect(i)) }
         if case .gap(_, let x) = target {
             Self.accent.setFill()
             NSRect(x: x - 2, y: layout.clipRow.minY - 3, width: 4, height: layout.clipRow.height + 6).fill()
@@ -299,8 +303,7 @@ final class VideoTimelineCanvas: NSView {
 
     private func draw(_ i: VideoTimelineLayout.Item, _ p: VideoProject, _ dirty: NSRect) {
         let selected = i.id == model.selected
-        var r = i.rect
-        if case .move(let m) = drag, moved, m.id == i.id, case .clip = i.kind { r.origin.x += pointer.x - from.x }
+        let r = shownRect(i)
         NSGraphicsContext.saveGraphicsState()
         defer { NSGraphicsContext.restoreGraphicsState() }
         let shape = NSBezierPath(roundedRect: r, xRadius: 4, yRadius: 4)
@@ -364,14 +367,28 @@ final class VideoTimelineCanvas: NSView {
             NSGraphicsContext.restoreGraphicsState()
             label((a.isVoice ? "Voice-over: " : "♪ ") + a.name + (a.duck < 1 ? ", dips under speech" : ""), NSRect(x: r.minX + 6, y: r.minY + 3, width: r.width - 10, height: 14), size: 10)
         }
-        (selected ? Self.accent : NSColor(calibratedWhite: 1, alpha: 0.22)).setStroke()
-        shape.lineWidth = selected ? 2 : 1
-        shape.stroke()
-        if selected, r.width > 24 {
-            // Something to take hold of at each end.
-            Self.accent.setFill()
-            for x in [r.minX, r.maxX - 5] { NSBezierPath(roundedRect: NSRect(x: x, y: r.midY - r.height * 0.28, width: 5, height: r.height * 0.56), xRadius: 2, yRadius: 2).fill() }
+        if !selected {
+            NSColor(calibratedWhite: 1, alpha: 0.22).setStroke()
+            shape.lineWidth = 1
+            shape.stroke()
         }
+    }
+
+    /** Where [i] is drawn: a clip being moved is under the mouse. */
+    private func shownRect(_ i: VideoTimelineLayout.Item) -> NSRect {
+        guard case .move(let m) = drag, moved, m.id == i.id, case .clip = i.kind else { return i.rect }
+        return i.rect.offsetBy(dx: pointer.x - from.x, dy: 0)
+    }
+
+    private func outlineSelected(_ r: NSRect) {
+        let shape = NSBezierPath(roundedRect: r, xRadius: 4, yRadius: 4)
+        Self.accent.setStroke()
+        shape.lineWidth = 2
+        shape.stroke()
+        guard r.width > 24 else { return }
+        // Something to take hold of at each end.
+        Self.accent.setFill()
+        for x in [r.minX, r.maxX - 5] { NSBezierPath(roundedRect: NSRect(x: x, y: r.midY - r.height * 0.28, width: 5, height: r.height * 0.56), xRadius: 2, yRadius: 2).fill() }
     }
 
     private func image(_ i: CGImage, _ r: NSRect, alpha: CGFloat = 1) {
@@ -503,6 +520,7 @@ final class VideoTimelineCanvas: NSView {
         if !moved {
             guard hypot(p.x - from.x, p.y - from.y) > 3 else { return }
             moved = true
+            dragScale = scale
             model.pause()
             model.beginDrag()
         }
@@ -662,6 +680,7 @@ final class VideoTimelineCanvas: NSView {
             snapLine = nil
             hint = nil
             moved = false
+            dragScale = nil
             reload()
         }
         guard let drag else { return }
@@ -695,6 +714,7 @@ final class VideoTimelineCanvas: NSView {
         target = nil
         snapLine = nil
         hint = nil
+        dragScale = nil
         reload()
     }
 

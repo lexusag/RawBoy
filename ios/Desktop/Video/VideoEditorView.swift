@@ -106,7 +106,7 @@ struct VideoVersionBar: View {
     }
 
     private func toggle(_ symbol: String, _ on: Bool, _ help: String, _ run: @escaping () -> Void) -> some View {
-        Button(action: run) { Image(systemName: symbol).foregroundStyle(on ? Color.accentColor : Color.primary).frame(width: 22, height: 22) }
+        Button(action: run) { Image(systemName: symbol).foregroundStyle(on ? RawBoyColors.amber : Color.primary).frame(width: 22, height: 22) }
             .help(help).accessibilityLabel(help).accessibilityAddTraits(on ? .isSelected : [])
     }
 
@@ -172,7 +172,7 @@ struct VideoEditBar: View {
             VideoTimeReadout(model: model, clock: model.clock)
             Spacer(minLength: 6)
             Button { model.snapping.toggle() } label: {
-                Image(systemName: "arrow.right.and.line.vertical.and.arrow.left").foregroundStyle(model.snapping ? Color.accentColor : Color.primary)
+                Image(systemName: "arrow.right.and.line.vertical.and.arrow.left").foregroundStyle(model.snapping ? RawBoyColors.amber : Color.primary)
             }
             .help("Edges stick to cuts, markers, beats and the playhead (N)").accessibilityLabel("Snapping")
             .accessibilityAddTraits(model.snapping ? .isSelected : [])

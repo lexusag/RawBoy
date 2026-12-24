@@ -219,7 +219,7 @@ struct VideoPickView: View {
                             .offset(x: f.rect.x * w, y: f.rect.y * h)
                     }
                     if let d = drawn {
-                        Rectangle().strokeBorder(Color.accentColor, lineWidth: 2).frame(width: d.width, height: d.height).offset(x: d.minX, y: d.minY)
+                        Rectangle().strokeBorder(RawBoyColors.amber, lineWidth: 2).frame(width: d.width, height: d.height).offset(x: d.minX, y: d.minY)
                     }
                 }
                 .frame(width: w, height: h)
@@ -464,7 +464,7 @@ struct VideoPreviewTools: View {
         .padding(8)
         .frame(width: bw, height: bh + 24)
         .background(Color.black.opacity(0.85), in: RoundedRectangle(cornerRadius: 6))
-        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.accentColor))
+        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(RawBoyColors.amber))
         .offset(x: x, y: y)
         .onAppear { typing = true }
     }
@@ -573,7 +573,7 @@ private struct VideoBox: View {
                 .onEnded { _ in move(nil, true) })
             .onHover { hovering = $0 }
             if selected, let scale {
-                Circle().fill(Color.accentColor).frame(width: 11, height: 11)
+                Circle().fill(RawBoyColors.amber).frame(width: 11, height: 11)
                     .overlay(Circle().strokeBorder(Color.black.opacity(0.6)))
                     .padding(4).contentShape(Rectangle()).offset(x: 9, y: 9)
                     .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .named("frame"))
@@ -598,5 +598,5 @@ private struct VideoBox: View {
         .accessibilityAction { tap() }
     }
 
-    private var line: Color { selected ? .accentColor : hovering ? .white.opacity(0.8) : .clear }
+    private var line: Color { selected ? RawBoyColors.amber : hovering ? .white.opacity(0.8) : .clear }
 }

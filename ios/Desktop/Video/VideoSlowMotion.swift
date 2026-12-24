@@ -68,6 +68,10 @@ enum VideoSlowMotion {
         func write(_ b: CVPixelBuffer, _ t: Double) async throws {
             while !input.isReadyForMoreMediaData {
                 try work.check()
+                // A writer that failed never gets ready again.
+                guard writer.status == .writing else {
+                    throw writer.error ?? VideoFrames.Failure(message: "Cannot write \(url.lastPathComponent)")
+                }
                 try await Task.sleep(nanoseconds: 2_000_000)
             }
             guard adaptor.append(b, withPresentationTime: VideoTimeline.time(max(0, t - from))) else {

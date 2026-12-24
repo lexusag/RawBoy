@@ -133,6 +133,7 @@ enum VideoFiller {
         var frame = 0
         while frame < 60 {
             if !input.isReadyForMoreMediaData {
+                guard writer.status == .writing else { throw writer.error ?? CancellationError() }
                 try await Task.sleep(nanoseconds: 2_000_000)
                 continue
             }
