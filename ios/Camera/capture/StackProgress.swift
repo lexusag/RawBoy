@@ -103,9 +103,9 @@ struct StackProgress: Equatable, Sendable {
 
 /**
  * The motion of the stacking icon, a bar of five even beats: the bottom sheet snaps up onto the middle one (tick), the
- * top sheet snaps down onto both (tick), the pile rests for a whole beat more (the pause), it springs open. Drawn after the animator's rules: each move
- * has a wind-up the other way, gathers speed, lands on the beat, squashes and rings out; the sheet that is hit gives
- * way. A function of time alone, so that it never stutters. All its numbers are here.
+ * top sheet snaps down onto both (tick), the pile rests for a whole beat more (the pause), it springs open. Drawn after
+ * the animator's rules: each move has a wind-up the other way, gathers speed, lands on the beat, squashes and rings out;
+ * the sheet that is hit gives way. A function of time alone, so that it never stutters. All its numbers are here.
  */
 enum LayersBeat {
     /** One sheet: how far below the middle of the icon it is, in points, and how it is stretched. */
@@ -189,8 +189,8 @@ enum LayersBeat {
     }
 
     /**
-     * When the icon may go back to the symbol after the stacking ended at `ended`: a pile half made is finished
-     * first, both ticks (a wind-up that has only just begun springs back instead), so that the move never breaks off in the middle.
+     * When the icon may go back to the symbol after the stacking ended at `ended`: a pile half made is finished first,
+     * both ticks (a wind-up that has only just begun springs back instead), so that the move never breaks off.
      */
     static func restAt(_ ended: Double) -> Double {
         let phase = max(ended, 0).truncatingRemainder(dividingBy: cycle), piled = 2 * beat + 0.15

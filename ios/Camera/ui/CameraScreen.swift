@@ -892,8 +892,8 @@ struct CameraScreen: View {
 
     /**
      Burst merge's icon: a small A on Auto, struck through when Off, neither while Night decides (it merges whatever
-     Burst merge says). While frames stack the sheets land on one another, never struck through, and the A makes room
-     for the count.
+     Burst merge says). While frames stack the sheets snap together and open, never struck through, and the A makes
+     room for the count.
      */
     private func mergeIcon(merging: Bool) -> some View {
         let mode = vm.settings.burstMode
@@ -3360,7 +3360,8 @@ private struct FrameShade: View {
 
 /**
  * The merge button's layers. While frames stack, the outer sheets snap onto the middle one in turn and spring open
- * again, to `LayersBeat`'s rhythm, in the symbol's own box; with Reduce Motion the symbol stays still and the count alone tells. Nothing redraws at rest.
+ * again, to `LayersBeat`'s rhythm, in the symbol's own box; with Reduce Motion the symbol stays still and the count
+ * alone tells. Nothing redraws at rest.
  */
 private struct MergeLayersIcon: View {
     let struck: Bool
