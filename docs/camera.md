@@ -174,6 +174,8 @@ correctly); **Settings › Mirror selfies** (Android; iOS: *Mirror front camera*
   manually on the Pixel, are metered by RawBoy (the iPhone's flash is exposed by its own AE, so it is kept too). You can keep shooting meanwhile;
   "Saving N…" shows the queue. Exposure is metered on the middle half of the
   frame (width and height); a focus lock meters at its point instead.
+- **While a photo saves** (iOS): a save over a second dims the thumbnail button, shows a loader on it and holds its tap until the
+  photo is saved; the shutter stays free. The Burst merge button's layers fold and spread only while a burst merges.
 - **Internal gallery** (Android and iOS): tapping the thumbnail opens your recent photos and videos directly inside the
   camera without leaving the app or restarting the camera session. Opens straight on the latest shot with pinch-to-zoom,
   double-tap zoom, horizontal paging, **swipe down** to jump to the All Photos grid, **swipe up** for EXIF details
