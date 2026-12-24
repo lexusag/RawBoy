@@ -15,6 +15,8 @@
 # Each app's APK is built only when something it reads changed since the last release with APKs: its own module, or
 # anything shared (engine, shaders, luts, licences, Gradle files, third_party). The other apps' APKs from that release
 # (named with the tag they were built for) are attached to this one. "Build the APKs even if unchanged" forces all three.
+# RawBoy Desktop's DMG and its Windows installers work the same way (desktop-changes, desktop-reuse): each is built only when
+# something it is made from changed since the tag it was last built for. "Build RawBoy Desktop even if unchanged" forces both.
 # Publishing a release only dispatches this workflow on the default branch: caches saved by a run on a tag
 # can't be restored by later tags, so the builds run on main (sources still come from the tag).
 # RawBoy Desktop for Windows is built and attached too (input "windows" skips it; secrets WINDOWS_UPDATE_KEY and
@@ -43,6 +45,10 @@ on:
         default: false
       skip_desktop:
         description: Skip building RawBoy Desktop's DMG
+        type: boolean
+        default: false
+      force_desktop:
+        description: Build RawBoy Desktop (DMG and Windows installers) even if unchanged
         type: boolean
         default: false
       windows:
@@ -296,12 +302,120 @@ jobs:
         if: always()
         run: rm -f keystore.properties "$RUNNER_TEMP/release.jks"
 
+  # Compares the tag with the one that RawBoy Desktop's newest DMG, and the newest Windows installers, on another release were
+  # built for (it is in their names). Only paths that surely aren't in them are left out, so anything new counts as a change.
+  desktop-changes:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      dmg: ${{ steps.check.outputs.dmg }}
+      dmg_from: ${{ steps.check.outputs.dmg_from }}
+      dmg_files: ${{ steps.check.outputs.dmg_files }}
+      windows: ${{ steps.check.outputs.windows }}
+      windows_from: ${{ steps.check.outputs.windows_from }}
+      windows_files: ${{ steps.check.outputs.windows_files }}
+    env:
+      TAG: ${{ inputs.tag }}
+      FORCE: ${{ inputs.force_desktop }}
+      SKIP_DMG: ${{ inputs.skip_desktop }}
+      WINDOWS: ${{ inputs.windows }}
+      GH_TOKEN: ${{ github.token }}
+      # In neither. The _ALSO lists take back parts of what the others leave out.
+      NOT_DESKTOP: >-
+        :!.github :!.claude :!.impeccable :!.gitignore :!.dockerignore :!docs :!changelog :!design :!branding :!tools
+        :!AGENTS.md :!CHANGELOG.md :!CLAUDE.md :!CONTRIBUTING.md :!DESIGN.md :!GEMINI.md :!PRODUCT.md :!Readme.md :!UI.md
+        :!app-pro :!app-auto :!app-camera :!app-video :!gradle :!gradlew :!gradlew.bat :!gradle.properties
+        :!build.gradle.kts :!settings.gradle.kts :!engine/build.gradle.kts :!engine/src/main/java :!engine/src/test
+      NOT_DMG: :!web :!windows :!ios/Camera :!ios/CameraUITests :!ios/EngineTests
+      DMG_ALSO: web/public/lensfun app-video/src/main/cpp tools/ci .github/workflows/release.yml
+      NOT_WINDOWS: :!ios :!windows/probe
+      WINDOWS_ALSO: >-
+        ios/native app-camera/src/main/assets tools/ci .github/workflows/windows-installer.yml
+        .github/workflows/windows-native.yml .github/workflows/web-wasm-full.yml
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ env.TAG }}
+
+      - name: Check for changes in RawBoy Desktop
+        id: check
+        run: |
+          releases=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100")
+          echo "### Installers of $TAG" >> "$GITHUB_STEP_SUMMARY"
+          set_output() {  # set_output <key> <build | reuse | skip> <why> [<release> <files>]
+            { echo "$1=$2"; echo "$1_from=${4:-}"; echo "$1_files=${5:-}"; } >> "$GITHUB_OUTPUT"
+            echo "- $1: $2 ($3)" | tee -a "$GITHUB_STEP_SUMMARY"
+          }
+          decide() {  # decide <key> <how many files> <their names> <paths that matter> <paths that matter though left out before>
+            local key=$1 count=$2 names=$3 paths=$4 also=$5 found from built files changed
+            [ "$FORCE" = true ] && { set_output "$key" build "forced"; return; }
+            if jq -e --arg tag "$TAG" --arg names "$names" 'any(.[] | select(.tag_name == $tag) | .assets[].name;
+                  test($names) and "v" + capture($names).version == $tag)' <<< "$releases" > /dev/null; then
+              set_output "$key" build "$TAG has its own already, so this is a rebuild"; return
+            fi
+            # <release> <tag its files were built for> <files>
+            found=$(jq -r --arg tag "$TAG" --arg names "$names" --argjson count "$count" '
+              first(.[] | select(.draft | not) | select(.tag_name != $tag)
+                | [.assets[] | select(.state == "uploaded") | .name | select(test($names))] as $files
+                | ([$files[] | "v" + capture($names).version] | unique) as $built
+                | select(($files | length) == $count and ($built | length) == 1)
+                | [.tag_name, $built[0]] + $files | join(" "))' <<< "$releases")
+            [ -n "$found" ] || { set_output "$key" build "no other release has any"; return; }
+            read -r from built files <<< "$found"
+            git fetch --quiet --depth 1 origin tag "$built" || { set_output "$key" build "no tag $built"; return; }
+            # shellcheck disable=SC2086
+            changed=$(git diff --name-only "$built" HEAD -- . $paths; git diff --name-only "$built" HEAD -- $also)
+            if [ -n "$changed" ]; then
+              echo "Changed since $built:"; echo "$changed"
+              set_output "$key" build "$(wc -l <<< "$changed") files changed since $built"
+            else
+              set_output "$key" reuse "nothing changed since $built" "$from" "$files"
+            fi
+          }
+          if [ "$SKIP_DMG" = true ]; then set_output dmg skip "as asked"
+          else decide dmg 1 '^RawBoy-Desktop-v(?<version>[0-9.]+)\.dmg$' "$NOT_DESKTOP $NOT_DMG" "$DMG_ALSO"; fi
+          case "$WINDOWS" in
+            skip) set_output windows skip "as asked" ;;
+            "build only") set_output windows build "as asked" ;;
+            *) decide windows 2 '^RawBoy-Desktop-v(?<version>[0-9.]+)-(x64|arm64)-setup\.exe$' "$NOT_DESKTOP $NOT_WINDOWS" "$WINDOWS_ALSO" ;;
+          esac
+
+  # Unchanged ones: the files of the release that has them, under their old names. What installed apps are told about updates
+  # stays as it is, so they aren't offered the same app again.
+  desktop-reuse:
+    name: Reuse installers (unchanged ones only)
+    needs: desktop-changes
+    if: needs.desktop-changes.outputs.dmg == 'reuse' || needs.desktop-changes.outputs.windows == 'reuse'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ inputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      DMG_FROM: ${{ needs.desktop-changes.outputs.dmg_from }}
+      DMG_FILES: ${{ needs.desktop-changes.outputs.dmg_files }}
+      WINDOWS_FROM: ${{ needs.desktop-changes.outputs.windows_from }}
+      WINDOWS_FILES: ${{ needs.desktop-changes.outputs.windows_files }}
+    steps:
+      - name: Copy them
+        run: |
+          mkdir dist
+          for file in $DMG_FILES; do gh release download "$DMG_FROM" --pattern "$file" --dir dist; done
+          for file in $WINDOWS_FILES; do gh release download "$WINDOWS_FROM" --pattern "$file" --dir dist; done
+          gh release upload "$TAG" dist/* --clobber
+
   # RawBoy Desktop (macOS, arm64): Developer ID signed, notarized and stapled DMG when MACOS_CERT_P12 is set
   # (see docs/macos-release.md); falls back to ad-hoc signing otherwise. Built on every tag build unless
   # "Skip building RawBoy Desktop's DMG" is ticked (independent of skip_apks, so a DMG can be rebuilt for an
   # existing tag with the APKs skipped). The Mac engine has no MediaPipe, so only the macOS native slice is built.
   desktop:
-    if: github.event_name == 'workflow_dispatch' && !inputs.skip_desktop
+    needs: desktop-changes
+    if: needs.desktop-changes.outputs.dmg == 'build'
     runs-on: macos-26
     timeout-minutes: 60
     env:
@@ -512,7 +626,8 @@ jobs:
 
   windows-wasm:
     name: RawBoy Desktop (Windows) WASM decoder
-    if: github.event_name == 'workflow_dispatch' && inputs.windows != 'skip'
+    needs: desktop-changes
+    if: needs.desktop-changes.outputs.windows == 'build'
     permissions:
       contents: read
     uses: ./.github/workflows/web-wasm-full.yml
@@ -521,7 +636,8 @@ jobs:
 
   windows-native:
     name: RawBoy Desktop (Windows) native engine
-    if: github.event_name == 'workflow_dispatch' && inputs.windows != 'skip'
+    needs: desktop-changes
+    if: needs.desktop-changes.outputs.windows == 'build'
     permissions:
       contents: read
     uses: ./.github/workflows/windows-native.yml
@@ -529,7 +645,8 @@ jobs:
       ref: ${{ inputs.tag }}
 
   windows-version:
-    if: github.event_name == 'workflow_dispatch' && inputs.windows != 'skip'
+    needs: desktop-changes
+    if: needs.desktop-changes.outputs.windows == 'build'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
@@ -744,7 +861,7 @@ jobs:
   # others, so that it is over at once.
   lost:
     name: Ask for lost jobs to be started again
-    needs: [apk-changes, apks-reuse, apks, desktop, windows-wasm, windows-native, windows-version, windows, windows-attach, web-changes, web]
+    needs: [apk-changes, apks-reuse, apks, desktop-changes, desktop-reuse, desktop, windows-wasm, windows-native, windows-version, windows, windows-attach, web-changes, web]
     if: always() && needs.desktop.result != 'success' && needs.desktop.result != 'skipped'
     runs-on: ubuntu-latest
     timeout-minutes: 5
