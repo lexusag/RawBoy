@@ -1,128 +1,202 @@
-import AVKit
 import RawBoyEngine
 import SwiftUI
 
 /**
- * Video mode's window content: the preview (AVPlayerView over the graded composition), the edit bar, the timeline strip
- * and, on the right, the inspector for the selected clip or the sequence.
+ * Video mode's window content: the versions and what the preview shows, the preview itself, the edit bar, the timeline
+ * and, on the right, the settings of what is selected or of the whole video.
  */
 struct VideoEditorView: View {
     @ObservedObject var model: VideoEditorModel
+    @AppStorage("desktop.video.timelineHeight") private var timelineHeight = 210.0
+    @State private var heightFrom: Double?
 
     var body: some View {
         HStack(spacing: 0) {
             VStack(spacing: 0) {
-                ZStack {
-                    Color.black
-                    VideoPlayerSurface(player: model.player)
-                    if model.project.clips.isEmpty {
-                        VStack(spacing: 10) {
-                            Text("Drop clips, photos or RAW takes here, or").foregroundStyle(.secondary)
-                            HStack {
-                                Button("Add Clips…") { model.addClipsPanel() }
-                                Button("New Montage…") { model.showingMontage = true }
-                            }
-                            Text("MOV and MP4 (H.264, HEVC, ProRes), flat Log and HLG clips, RawBoy Video takes (take.rbraw), photos; MKV, WebM, MPG and others through ffmpeg")
-                                .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(.horizontal)
-                        }
-                    }
-                    if let busy = model.busy {
-                        HStack(spacing: 8) {
-                            ProgressView().controlSize(.small)
-                            Text(busy).font(.caption)
-                            Button("Cancel") { model.cancelImport() }.controlSize(.small)
-                        }
-                        .padding(8)
-                        .background(Color.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 6))
-                        .padding()
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                    }
-                }
+                VideoVersionBar(model: model)
+                VideoPreview(model: model).frame(minHeight: 200)
                 VideoEditBar(model: model)
-                VideoTimelineStrip(model: model).frame(height: 128 + CGFloat(model.project.audio.count) * 22)
+                    .overlay(alignment: .top) { grabber }
+                VideoTimelineStrip(model: model).frame(height: min(520, max(130, timelineHeight)))
             }
             Divider()
             ScrollView {
-                VideoInspector(model: model).padding(14)
+                VideoInspector(model: model).padding(.horizontal, 14).padding(.vertical, 10)
             }
-            .frame(width: 300)
+            .frame(width: 310)
             .background(Color(nsColor: .windowBackgroundColor))
         }
         .sheet(isPresented: $model.showingExport) { VideoExportSheet(model: model) }
         .sheet(isPresented: $model.showingMontage) { VideoMontageSheet(model: model) }
+        .sheet(isPresented: $model.showingPaste) { VideoPasteSheet(model: model) }
         .alert(model.message ?? "", isPresented: Binding(get: { model.message != nil }, set: { if !$0 { model.message = nil } })) {
             Button("OK") { model.message = nil }
         }
     }
-}
 
-/** AVKit's player view: play, pause and scrub with the system controls. */
-struct VideoPlayerSurface: NSViewRepresentable {
-    let player: AVPlayer
-
-    func makeNSView(context: Context) -> AVPlayerView {
-        let view = AVPlayerView()
-        view.player = player
-        view.controlsStyle = .inline
-        view.showsFullScreenToggleButton = true
-        view.videoGravity = .resizeAspect
-        return view
-    }
-
-    func updateNSView(_ view: AVPlayerView, context: Context) {
-        if view.player !== player { view.player = player }
+    /** Drags the timeline higher or lower. */
+    private var grabber: some View {
+        Color.clear.frame(height: 6).contentShape(Rectangle())
+            .onHover { if $0 { NSCursor.resizeUpDown.push() } else { NSCursor.pop() } }
+            .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                .onChanged { g in
+                    let from = heightFrom ?? timelineHeight
+                    heightFrom = from
+                    timelineHeight = min(520, max(130, from - g.translation.height))
+                }
+                .onEnded { _ in heightFrom = nil })
+            .accessibilityHidden(true)
     }
 }
 
-/** The row under the preview: adding media, cutting at the playhead, the selected clip's order, export. */
+/** Over the preview: the shapes the video goes out in, and what the preview shows besides the picture. */
+struct VideoVersionBar: View {
+    @ObservedObject var model: VideoEditorModel
+    @State private var renaming: UUID?
+    @State private var name = ""
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ScrollView(.horizontal) {
+                HStack(spacing: 4) {
+                    tab(nil, "Main", model.project.width, model.project.height)
+                    ForEach(model.project.versions) { v in
+                        tab(v.id, v.name, v.width, v.height).contextMenu {
+                            Button("Rename…") {
+                                name = v.name
+                                renaming = v.id
+                            }
+                            Button("Frame Every Clip Afresh") { model.editVersion(v.id) { $0.framings = [:]; $0.places = [:]; $0.captionY = nil } }
+                            Button("Delete This Version") { model.removeVersion(v.id) }
+                        }
+                    }
+                    Menu {
+                        ForEach(VideoVersion.offered, id: \.name) { o in Button(o.name) { model.addVersion(o.name, o.width, o.height) } }
+                    } label: { Image(systemName: "plus") }
+                        .menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 22)
+                        .help("Add a version of this video in another shape. Cuts, looks and sound stay shared; framing is each version's own")
+                        .accessibilityLabel("Add a version")
+                }
+            }
+            .scrollIndicators(.never)
+            Spacer(minLength: 4)
+            Menu {
+                Button("None") { model.safeAreaOf = nil }
+                ForEach(VideoDestination.all.filter { $0.safe != nil }) { d in Button(d.name) { model.safeAreaOf = d.id } }
+            } label: { Image(systemName: model.safeAreaOf == nil ? "rectangle.dashed" : "rectangle.inset.filled") }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 24)
+                .help("Show what an app's buttons and text cover").accessibilityLabel("Safe areas")
+            toggle("square.split.2x1", model.aids.divider > 0, "Before and after: drag the line (B)") { model.toggleDivider() }
+            toggle("exclamationmark.triangle", model.aids.clipping, "Mark burnt-out (red) and blocked-up (blue) parts") { model.aids.clipping.toggle() }
+            toggle("chart.bar.xaxis", model.scopesShown, "Histogram and waveform of the picture") { model.scopesShown.toggle() }
+            toggle("arrow.up.left.and.arrow.down.right", false, "Full screen (F)") { model.toggleFullScreen() }
+        }
+        .buttonStyle(.borderless)
+        .padding(.horizontal, 10)
+        .frame(height: 34)
+        .alert("Rename Version", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+            TextField("Name", text: $name)
+            Button("Rename") {
+                let n = name.trimmingCharacters(in: .whitespaces)
+                if let id = renaming, !n.isEmpty { model.editVersion(id) { $0.name = n } }
+                renaming = nil
+            }
+            Button("Cancel", role: .cancel) { renaming = nil }
+        }
+    }
+
+    private func toggle(_ symbol: String, _ on: Bool, _ help: String, _ run: @escaping () -> Void) -> some View {
+        Button(action: run) { Image(systemName: symbol).foregroundStyle(on ? Color.accentColor : Color.primary).frame(width: 22, height: 22) }
+            .help(help).accessibilityLabel(help).accessibilityAddTraits(on ? .isSelected : [])
+    }
+
+    private func tab(_ id: UUID?, _ name: String, _ width: Int, _ height: Int) -> some View {
+        let on = model.versionID == id
+        let k = 13 / Double(max(width, height, 1))
+        return Button { model.versionID = id } label: {
+            HStack(spacing: 5) {
+                RoundedRectangle(cornerRadius: 1).strokeBorder(lineWidth: 1.2).frame(width: Double(width) * k, height: Double(height) * k)
+                Text(name)
+            }
+            .font(.callout)
+            .padding(.horizontal, 9).padding(.vertical, 4)
+            .foregroundStyle(on ? Color.primary : Color.secondary)
+            .background(on ? Color.white.opacity(0.13) : .clear, in: RoundedRectangle(cornerRadius: 6))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("\(width) × \(height)")
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
+
+/** The row under the preview: adding, playing, cutting at the playhead, the time, the timeline's zoom, export. */
 struct VideoEditBar: View {
     @ObservedObject var model: VideoEditorModel
 
     var body: some View {
-        HStack(spacing: 8) {
-            Button { model.newProject() } label: { Label("New", systemImage: "doc") }
-                .help("Start a new empty project (⌘N); asks first if there are unsaved changes")
-            Button { model.addClipsPanel() } label: { Label("Add", systemImage: "plus") }
-                .help("Add clips, photos, RAW takes or sound files")
-            Button { model.addSoundPanel() } label: { Label("Sound", systemImage: "music.note") }
-                .help("Add a sound track (music, voice-over) at the playhead")
-            Button { model.showingMontage = true } label: { Label("Montage", systemImage: "wand.and.stars") }
-                .help("Make a montage cut to the beat of a song from photos and clips")
-            Divider().frame(height: 18)
-            Button { model.shuttle(-1) } label: { Image(systemName: "backward.fill") }.help("Play backwards, faster each press (J)")
-            Button { model.togglePlay() } label: { Image(systemName: "playpause.fill") }
-                .help("Play or pause (Space; K stops)")
-            Button { model.shuttle(1) } label: { Image(systemName: "forward.fill") }.help("Play forwards, faster each press (L)")
-            Button { model.splitAtPlayhead() } label: { Label("Split", systemImage: "scissors") }
-                .help("Cut the clip under the playhead in two (S)")
-            Button { model.trimStartAtPlayhead() } label: { Image(systemName: "arrow.right.to.line") }
-                .help("Start the clip under the playhead here (Q)")
-            Button { model.trimEndAtPlayhead() } label: { Image(systemName: "arrow.left.to.line") }
-                .help("End the clip under the playhead here (W)")
-            Divider().frame(height: 18)
-            Button { model.moveSelected(-1) } label: { Image(systemName: "chevron.left") }
-                .help("Move the selected clip earlier").disabled(model.selectedIndex == nil)
-            Button { model.moveSelected(1) } label: { Image(systemName: "chevron.right") }
-                .help("Move the selected clip later").disabled(model.selectedIndex == nil)
-            Button { model.deleteSelected() } label: { Image(systemName: "trash") }
-                .help("Remove the selected clip from the timeline (⌫)").disabled(model.selectedIndex == nil)
-            Divider().frame(height: 18)
-            Button { model.toggleMarker() } label: { Image(systemName: "bookmark") }.help("Add or remove a marker at the playhead (M)")
-            Button { model.markIn() } label: { Image(systemName: "chevron.left.to.line") }.help("Export from here (I)")
-            Button { model.markOut() } label: { Image(systemName: "chevron.right.to.line") }.help("Export up to here (O)")
-            Button { model.grabFrame() } label: { Image(systemName: "camera") }.help("Save this frame as a picture (G)")
-            Spacer()
-            Text("\(Self.clock(model.currentTime)) / \(Self.clock(model.project.duration))")
-                .font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
+        HStack(spacing: 7) {
+            Menu {
+                Button("Clips, Photos and RAW Takes…") { model.addClipsPanel() }
+                Button("At the Playhead…") { model.insertPanel() }.disabled(model.shown.clips.isEmpty)
+                Button("Logo or Picture Above…") { model.addAbovePanel() }.disabled(model.shown.clips.isEmpty)
+                Divider()
+                Button("Music or Sound…") { model.addSoundPanel() }
+                Button("Light Leak") { model.addLight(.leak) }.disabled(model.shown.clips.isEmpty)
+                Button("Lens Flare") { model.addLight(.flare) }.disabled(model.shown.clips.isEmpty)
+                Divider()
+                Button("New Montage…") { model.showingMontage = true }
+            } label: { Label("Add", systemImage: "plus") }
+                .menuStyle(.borderlessButton).fixedSize()
+                .help("Clips, pictures above the video, music, lights")
+            Menu {
+                ForEach(VideoTitleStyle.allCases, id: \.self) { s in Button(s.label) { model.addTitle(s) } }
+            } label: { Label("Title", systemImage: "textformat") }
+                .menuStyle(.borderlessButton).fixedSize().disabled(model.shown.clips.isEmpty)
+                .help("A title at the playhead, typed right in the picture (T)")
+            button(model.recordingFrom == nil ? "mic" : "stop.circle.fill", "Record a voice-over from the playhead while the video plays") { model.toggleVoiceOver() }
+            line
+            button("backward.fill", "Play backwards, faster each press (J)") { model.shuttle(-1) }
+            button("playpause.fill", "Play or pause (Space; K stops)") { model.togglePlay() }
+            button("forward.fill", "Play forwards, faster each press (L)") { model.shuttle(1) }
+            line
+            button("scissors", "Cut what is under the playhead in two (S)") { model.splitAtPlayhead() }
+            button("arrow.right.to.line", "Start the clip under the playhead here (Q)") { model.trimStartAtPlayhead() }
+            button("arrow.left.to.line", "End the clip under the playhead here (W)") { model.trimEndAtPlayhead() }
+            button("snowflake", "Hold this frame for two seconds") { model.freezeFrame() }
+            button("trash", "Remove what is selected (⌫)", model.selected != nil) { model.deleteSelected() }
+            line
+            button("bookmark", "Add or remove a marker at the playhead (M)") { model.toggleMarker() }
+            button("camera", "Save this frame as a picture (G)") { model.grabFrame() }
+            Spacer(minLength: 6)
+            VideoTimeReadout(model: model, clock: model.clock)
+            Spacer(minLength: 6)
+            Button { model.snapping.toggle() } label: {
+                Image(systemName: "arrow.right.and.line.vertical.and.arrow.left").foregroundStyle(model.snapping ? Color.accentColor : Color.primary)
+            }
+            .help("Edges stick to cuts, markers, beats and the playhead (N)").accessibilityLabel("Snapping")
+            .accessibilityAddTraits(model.snapping ? .isSelected : [])
+            button("minus.magnifyingglass", "Shorter timeline (-)", true) { model.timelineZoom(1 / 1.5) }
+            button("arrow.left.and.right.square", "Show the whole timeline (0)", true) { model.timelineZoom(nil) }
+            button("plus.magnifyingglass", "Longer timeline (=)", true) { model.timelineZoom(1.5) }
             if let p = model.exportProgress {
-                ProgressView(value: p.progress).frame(width: 60).help("Exporting, pass \(p.pass)")
+                ProgressView(value: p.progress).frame(width: 50).help("Exporting, pass \(p.pass)")
             }
             Button("Export…") { model.showingExport = true }
-                .disabled(model.project.clips.isEmpty)
+                .buttonStyle(.borderedProminent).foregroundStyle(Color(red: 0.1, green: 0.07, blue: 0.02))
+                .controlSize(.small).disabled(model.project.clips.isEmpty)
         }
         .buttonStyle(.borderless)
+        .labelStyle(.titleAndIcon)
         .padding(.horizontal, 12)
-        .padding(.vertical, 6)
+        .frame(height: 36)
+    }
+
+    private var line: some View { Divider().frame(height: 18) }
+
+    private func button(_ symbol: String, _ help: String, _ enabled: Bool? = nil, _ run: @escaping () -> Void) -> some View {
+        Button(action: run) { Image(systemName: symbol).frame(width: 18) }.help(help).accessibilityLabel(help)
+            .disabled(!(enabled ?? !model.shown.clips.isEmpty))
     }
 
     /** m:ss.ff (hundredths). */
@@ -134,141 +208,48 @@ struct VideoEditBar: View {
     }
 }
 
-/**
- * The timeline: clips in two lanes (alternating, so a transition shows as the overlap between them), sound tracks
- * under them, markers and the export range on the ruler, the playhead over all.
- */
-struct VideoTimelineStrip: View {
+struct VideoTimeReadout: View {
     @ObservedObject var model: VideoEditorModel
-    @State private var zoom: Double = 1
-
-    private let laneHeight: CGFloat = 40
+    @ObservedObject var clock: VideoClock
 
     var body: some View {
-        GeometryReader { geo in
-            let total = max(model.project.duration, 1)
-            let width = max(geo.size.width - 24, 100) * zoom
-            let pps = width / total
-            let starts = model.project.starts
-            ScrollView(.horizontal) {
-                ZStack(alignment: .topLeading) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        ruler(width: width, pps: pps)
-                        ZStack(alignment: .topLeading) {
-                            Color.clear.frame(width: width, height: laneHeight * 2 + 4)
-                            ForEach(Array(model.project.clips.enumerated()), id: \.element.id) { i, clip in
-                                clipBox(clip, index: i, width: clip.duration * pps)
-                                    .offset(x: (starts.indices.contains(i) ? starts[i] : 0) * pps,
-                                            y: CGFloat(i % 2) * (laneHeight + 4))
-                            }
-                        }
-                        ForEach(model.project.audio) { a in
-                            soundRow(a, width: width, pps: pps)
-                        }
-                    }
-                    Rectangle().fill(Color.accentColor).frame(width: 2, height: 110 + CGFloat(model.project.audio.count) * 22)
-                        .offset(x: model.currentTime * pps - 1)
-                        .allowsHitTesting(false)
+        Text("\(VideoEditBar.clock(clock.time)) / \(VideoEditBar.clock(model.shown.duration))")
+            .font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary).lineLimit(1).fixedSize()
+            .accessibilityLabel("Playhead")
+    }
+}
+
+/** ⌥⌘V: which of the copied clip's settings to paste, and onto what. */
+struct VideoPasteSheet: View {
+    @ObservedObject var model: VideoEditorModel
+    @State private var parts = VideoPasteParts()
+    @State private var all = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Paste Settings").font(.headline)
+            Text("From \(model.copiedClip?.name ?? "")").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            Toggle("Look: grade, exposure, colour", isOn: $parts.look)
+            Toggle("Framing", isOn: $parts.framing)
+            Toggle("Speed", isOn: $parts.speed)
+            Toggle("Sound: volume and fades", isOn: $parts.sound)
+            Picker("Onto", selection: $all) {
+                Text("The selected clip").tag(false)
+                Text("Every clip").tag(true)
+            }
+            .pickerStyle(.segmented)
+            HStack {
+                Spacer()
+                Button("Cancel") { model.showingPaste = false }.keyboardShortcut(.cancelAction)
+                Button("Paste") {
+                    model.showingPaste = false
+                    model.paste(parts, all: all)
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .contentShape(Rectangle())
-                // Empty timeline: deselect (clips and the ruler take their own taps first).
-                .onTapGesture { model.selected = nil }
+                .keyboardShortcut(.defaultAction).disabled(parts == VideoPasteParts(look: false))
             }
         }
-        .overlay(alignment: .bottomTrailing) {
-            HStack(spacing: 4) {
-                Image(systemName: "minus.magnifyingglass").font(.caption)
-                Slider(value: $zoom, in: 1...20).frame(width: 110).controlSize(.mini)
-                Image(systemName: "plus.magnifyingglass").font(.caption)
-            }
-            .padding(6)
-        }
-        .background(Color(nsColor: .underPageBackgroundColor))
-    }
-
-    /** Click or drag to move the playhead; the export range is shaded, markers are ticks. */
-    private func ruler(width: Double, pps: Double) -> some View {
-        let range = model.project.exportRange
-        let ranged = model.project.rangeIn != nil || model.project.rangeOut != nil
-        return ZStack(alignment: .topLeading) {
-            Rectangle().fill(Color.white.opacity(0.06)).frame(width: width, height: 18)
-            if ranged {
-                Rectangle().fill(Color.accentColor.opacity(0.3))
-                    .frame(width: max(1, (range.end - range.start) * pps), height: 18)
-                    .offset(x: range.start * pps)
-            }
-            ForEach(Array(model.project.markers.enumerated()), id: \.offset) { _, t in
-                Rectangle().fill(Color.yellow).frame(width: 2, height: 18).offset(x: t * pps - 1)
-            }
-            Text(ranged ? "Exports the shaded part (I and O; X clears)" : "Click here to move the playhead")
-                .font(.caption2).foregroundStyle(.tertiary).padding(.leading, 6).padding(.top, 2)
-        }
-        .frame(width: width, height: 18, alignment: .topLeading)
-        .contentShape(Rectangle())
-        .gesture(DragGesture(minimumDistance: 0).onChanged { model.seek(to: $0.location.x / pps) })
-    }
-
-    private func clipBox(_ clip: VideoClip, index: Int, width: Double) -> some View {
-        let selected = clip.id == model.selected
-        let tint = clip.isPhoto ? Color.blue : Color.white
-        return RoundedRectangle(cornerRadius: 4)
-            .fill(tint.opacity(selected ? 0.3 : 0.15))
-            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(selected ? Color.accentColor : Color.white.opacity(0.25),
-                                                                    lineWidth: selected ? 2 : 1))
-            .overlay(alignment: .topLeading) {
-                VStack(alignment: .leading, spacing: 1) {
-                    HStack(spacing: 3) {
-                        if clip.isPhoto { Image(systemName: "photo").font(.caption2) }
-                        if clip.transition != nil { Image(systemName: "square.on.square").font(.caption2) }
-                        if clip.speed != 1 { Text(String(format: "%.2g×", clip.speed)).font(.caption2) }
-                        Text(clip.name).font(.caption).lineLimit(1)
-                    }
-                    Text(gradeLabel(clip)).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                }
-                .padding(4)
-            }
-            .frame(width: max(2, width), height: laneHeight)
-            .clipped()
-            .contentShape(Rectangle())
-            .onTapGesture {
-                model.selected = clip.id
-                let starts = model.project.starts
-                guard starts.indices.contains(index) else { return }
-                let start = starts[index]
-                let now = model.currentTime
-                if now < start || now >= start + clip.duration { model.seek(to: start) }
-            }
-            .help(clip.isPhoto ? "\(clip.name): \(VideoEditBar.clock(clip.duration))"
-                               : "\(clip.name): \(VideoEditBar.clock(clip.sourceIn))–\(VideoEditBar.clock(clip.sourceOut)) of the file")
-    }
-
-    private func soundRow(_ a: VideoAudio, width: Double, pps: Double) -> some View {
-        let total = model.project.duration
-        let length = a.loop ? max(0, total - a.start) : min(max(0, total - a.start), model.soundLength(a))
-        return ZStack(alignment: .topLeading) {
-            Color.clear.frame(width: width, height: 18)
-            RoundedRectangle(cornerRadius: 4).fill(Color.green.opacity(0.25))
-                .frame(width: max(2, length * pps), height: 18)
-                .overlay(alignment: .leading) {
-                    Label(a.name + (a.duck < 1 ? " · ducks" : ""), systemImage: "music.note")
-                        .font(.caption).lineLimit(1).padding(.leading, 6)
-                }
-                .offset(x: a.start * pps)
-        }
-        .frame(width: width, height: 18, alignment: .topLeading)
-        .contentShape(Rectangle())
-        .onTapGesture { model.selected = nil }
-        .help("\(a.name): from \(VideoEditBar.clock(a.start))\(a.loop ? ", looped to the end" : ""). Its settings are in the sequence panel.")
-    }
-
-    private func gradeLabel(_ clip: VideoClip) -> String {
-        switch clip.grade.kind {
-        case .original: return clip.motion != nil ? "Original · Ken Burns" : "Original"
-        case .look: return model.looks.first { $0.id == clip.grade.choice }?.name ?? "Look"
-        case .film: return model.filmStocks.first { $0.id == clip.grade.choice }?.name ?? "Film stock"
-        }
+        .padding(20)
+        .frame(width: 340)
+        .onAppear { all = model.selectedClip == nil }
     }
 }

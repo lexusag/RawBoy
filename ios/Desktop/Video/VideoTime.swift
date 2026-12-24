@@ -173,6 +173,17 @@ extension VideoProject {
         return nil
     }
 
+    /** Where what [old] shows at [t] is now: it goes with its clip; past the end it keeps its distance from it. */
+    func moved(_ t: Double, from old: VideoProject) -> Double {
+        let now = starts
+        guard let a = old.anchor(t, starts: old.starts) else { return max(0, t + duration - old.duration) }
+        if let p = place(a, starts: now) { return p }
+        for k in old.clips.indices where k > a.index {
+            if let i = clips.firstIndex(where: { $0.id == old.clips[k].id }) { return now[i] }
+        }
+        return duration
+    }
+
     /**
      * After an edit of the clips: titles, pictures above, markers and placed sounds move with the clip they lay on in
      * [old]. What the edit itself moved, and looped music, stays where it is. An item whose clip went away goes to where
@@ -180,18 +191,7 @@ extension VideoProject {
      */
     mutating func carry(from old: VideoProject) {
         guard old.clips != clips else { return }
-        let was = old.starts, now = starts
-        func moved(_ t: Double) -> Double {
-            guard let a = old.anchor(t, starts: was) else {
-                // Past the end: keeps its distance from it.
-                return max(0, t + duration - old.duration)
-            }
-            if let p = place(a, starts: now) { return p }
-            for k in old.clips.indices where k > a.index {
-                if let i = clips.firstIndex(where: { $0.id == old.clips[k].id }) { return now[i] }
-            }
-            return duration
-        }
+        func moved(_ t: Double) -> Double { self.moved(t, from: old) }
         for i in titles.indices {
             guard let before = old.titles.first(where: { $0.id == titles[i].id }), before.start == titles[i].start else { continue }
             titles[i].start = moved(before.start)

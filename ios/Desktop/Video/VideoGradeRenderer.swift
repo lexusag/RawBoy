@@ -132,6 +132,26 @@ struct VideoPreviewAids: Equatable, Sendable {
     var divider: Double = 0
     /** Marks burnt-out and blocked-up parts. */
     var clipping = false
+    /** Is handed each finished frame (the scopes). */
+    var tap: VideoScopeTap?
+}
+
+/** Keeps the last frame the preview drew, for the scopes to read when they like. */
+final class VideoScopeTap: Equatable, @unchecked Sendable {
+    private let lock = NSLock()
+    private var frame: CVPixelBuffer?
+
+    static func == (a: VideoScopeTap, b: VideoScopeTap) -> Bool { a === b }
+
+    func put(_ f: CVPixelBuffer) { lock.withLock { frame = f } }
+
+    /** The newest frame since the last call, nil when none came. */
+    func take() -> CVPixelBuffer? {
+        lock.withLock {
+            defer { frame = nil }
+            return frame
+        }
+    }
 }
 
 /**

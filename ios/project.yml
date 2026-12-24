@@ -28,6 +28,10 @@ packages:
     url: https://github.com/lexusag/RawBoyImageViewer
     exactVersion: 0.7.8
   # viewer-package:end
+  # Captions in RawBoy Desktop's Video mode (MIT; Desktop/Speech is the only code that uses it).
+  WhisperKitPackage:
+    url: https://github.com/argmaxinc/argmax-oss-swift.git
+    exactVersion: 1.2.0
 targets:
   RawBoyEngine:
     type: framework
@@ -430,6 +434,8 @@ targets:
         product: ViewerImaging
       - package: RawBoyViewerPackages
         product: ViewerUI
+      - package: WhisperKitPackage
+        product: WhisperKit
       - target: RawBoyEngineMac
       - framework: native/out/RawBoyNative.xcframework
       - framework: native/out/RawBoyJpeg.xcframework
@@ -442,6 +448,7 @@ targets:
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         LSApplicationCategoryType: public.app-category.photography
         NSHumanReadableCopyright: RawBoy
+        NSMicrophoneUsageDescription: RawBoy Desktop records your voice-over while the video plays. The recording is saved next to your project.
         # Rank Alternate: Desktop is listed and can be chosen (Open With, Always Open With, Get Info > Change All; rank None
         # greys it out in the "Choose an application" dialog) but is never the default on its own. It takes the types RawBoy Viewer's Browse shows (RawBoyBrowseKit's PhotoFileType). Photos handed
         # over by the Finder open in Browse while Browse shows, else in Pro.

@@ -650,9 +650,14 @@ struct VideoProject: Codable, Equatable, Sendable {
     /** Splits the clip under [t] in two; false when [t] is within a frame of a cut (nothing to split). */
     @discardableResult
     mutating func split(at t: Double) -> Bool {
-        guard let (i, s) = locate(t) else { return false }
-        let clip = clips[i]
-        let within = t - starts[i]
+        guard let (i, _) = locate(t) else { return false }
+        return split(i, within: t - starts[i])
+    }
+
+    /** Cuts clip [i] [within] seconds after its start; false when that would leave less than a frame. */
+    @discardableResult
+    mutating func split(_ i: Int, within: Double) -> Bool {
+        let clip = clips[i], s = clip.sourceTime(at: within)
         guard within >= minimumClip - 1e-9, clip.duration - within >= minimumClip - 1e-9 else { return false }
         var first = clip, second = clip
         first.fadeOut = 0

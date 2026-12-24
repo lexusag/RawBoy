@@ -19,7 +19,7 @@ final class KeyboardShortcuts {
         case a = 0, y = 16, z = 6, d = 2, c = 8, b = 11, e = 14, v = 9, o = 31, f = 3, h = 4, tab = 48
         case leftBracket = 33, rightBracket = 30, backslash = 42
         case left = 123, right = 124, down = 125, up = 126, one = 18, two = 19
-        case j = 38, k = 40, l = 37, i = 34, m = 46, x = 7, g = 5
+        case j = 38, k = 40, l = 37, i = 34, m = 46, x = 7, g = 5, t = 17, n = 45
         case three = 20, four = 21, five = 23, r = 15, p = 35, s = 1, q = 12, w = 13, zero = 29, minus = 27, equal = 24, delete = 51, forwardDelete = 117, space = 49, `return` = 36, keypadEnter = 76, escape = 53, slash = 44
     }
 
@@ -191,32 +191,42 @@ final class KeyboardShortcuts {
 
     /**
      * Video: Space plays and pauses, S splits the clip under the playhead, Q / W trim its start / end to the playhead,
-     * ⌫ / ⌦ delete the selected clip; ⌘Z / ⌘⇧Z, ⌘S, ⌘E and ⌘O are the menu's. Nothing fires while typing or a sheet is open.
+     * ⌫ / ⌦ delete what is selected; ⌘Z / ⌘⇧Z, ⌘S, ⌘E and ⌘O are the menu's. Nothing fires while typing (a title in the
+     * picture too) or a sheet is open.
      */
     private func handleVideo(_ event: NSEvent, _ key: Key) -> NSEvent? {
         guard event.type == .keyDown, !typing else { return event }
         let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
         let video = model.video
+        if flags == [.command, .option], key == .v {
+            guard video.selectedClip != nil, video.copiedClip != nil else { return event }
+            video.showingPaste = true
+            return nil
+        }
         if flags == [.command] {
             switch key {
             case .one: model.mode = .pro
             case .two: model.mode = .auto
             case .three: model.mode = .browse
             case .five: model.mode = .packer
-            // Copy and paste a clip's grade.
+            // Copy a clip and paste its look and colours; ⌥⌘V asks what to paste.
             case .c:
-                guard video.selected != nil else { return event }
+                guard video.selectedClip != nil else { return event }
                 video.copyGrade()
             case .v:
-                guard video.selected != nil, video.copiedGrade != nil else { return event }
+                guard video.selectedClip != nil, video.copiedClip != nil else { return event }
                 video.pasteGrade()
+            case .d:
+                guard video.selected != nil else { return event }
+                video.duplicateSelected()
             default: return event
             }
             return nil
         }
-        // The arrows repeat while held: a frame at a time, or (⇧) marker to marker.
+        // The arrows repeat while held: a frame at a time, or (⇧) marker to marker. So does the timeline's zoom.
         let arrow = key == .left || key == .right
-        guard flags.isEmpty || (flags == [.shift] && arrow), !event.isARepeat || arrow else { return event }
+        let repeats = arrow || key == .equal || key == .minus
+        guard flags.isEmpty || (flags == [.shift] && arrow), !event.isARepeat || repeats else { return event }
         switch key {
         case .space: video.togglePlay()
         case .s: video.splitAtPlayhead()
@@ -230,6 +240,14 @@ final class KeyboardShortcuts {
         case .x: video.clearRange()
         case .m: video.toggleMarker()
         case .g: video.grabFrame()
+        case .t: video.addTitle(.plain)
+        case .h: video.toggleHidden()
+        case .n: video.snapping.toggle()
+        case .b: video.toggleDivider()
+        case .f: video.toggleFullScreen()
+        case .equal: video.timelineZoom(1.5)
+        case .minus: video.timelineZoom(1 / 1.5)
+        case .zero: video.timelineZoom(nil)
         case .left: if flags == [.shift] { video.jump(forward: false) } else { video.step(-1) }
         case .right: if flags == [.shift] { video.jump(forward: true) } else { video.step(1) }
         case .up: video.jump(forward: false)
@@ -237,10 +255,19 @@ final class KeyboardShortcuts {
         case .delete, .forwardDelete:
             guard video.selected != nil else { return event }
             video.deleteSelected()
-        // Esc deselects the clip and returns to the sequence settings.
+        // Esc ends what is going on first (a drag, picking a subject, the full screen), then deselects.
         case .escape:
-            guard video.selected != nil else { return event }
-            video.selected = nil
+            if video.isDragging {
+                video.cancelDrag()
+            } else if video.picking != nil {
+                video.picking = nil
+            } else if video.fullScreen.isShown {
+                video.toggleFullScreen()
+            } else if video.selected != nil {
+                video.selected = nil
+            } else {
+                return event
+            }
         default: return event
         }
         return nil

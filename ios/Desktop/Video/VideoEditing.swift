@@ -1,0 +1,493 @@
+import AppKit
+import AVFoundation
+import RawBoyEngine
+import UniformTypeIdentifiers
+
+/** Which of a copied clip's settings go to another clip (⌥⌘V). */
+struct VideoPasteParts: Equatable {
+    var look = true
+    var framing = false
+    var speed = false
+    var sound = false
+}
+
+// The timeline's operations. Times are the version's on screen; clips are changed in the whole edit, so a trim shows in
+// every version, while framing, places and what is left out belong to the version.
+extension VideoEditorModel {
+    // MARK: Cutting
+
+    /** Cuts what is under the playhead in two: the selected sound, else the clip. */
+    func splitAtPlayhead() {
+        let t = currentTime
+        if let a = selectedSound, !a.loop, t > a.start + 0.05, t < a.start + soundLength(a) - 0.05 {
+            edit { p in
+                guard let i = p.audio.firstIndex(where: { $0.id == a.id }) else { return }
+                var second = p.audio[i]
+                second.id = UUID()
+                second.start = t
+                second.sourceIn = a.sourceIn + t - a.start
+                second.length = a.length.map { $0 - (t - a.start) }
+                second.fadeIn = 0
+                p.audio[i].length = t - a.start
+                p.audio[i].fadeOut = 0
+                p.audio.insert(second, at: i + 1)
+            }
+            return
+        }
+        guard let (i, _) = shown.locate(t) else { return }
+        let within = t - shown.starts[i]
+        edit { _ = $0.split(i, within: within) }
+    }
+
+    /** Moves the start of the clip under the playhead to the playhead. */
+    func trimStartAtPlayhead() {
+        guard let (i, s) = shown.locate(currentTime) else { return }
+        let start = shown.starts[i]
+        let into = currentTime - start
+        edit { p in
+            if let hold = p.clips[i].hold { p.clips[i].hold = max(p.minimumClip, hold - into) } else { p.trimStart(i, to: s) }
+        }
+        seek(to: start)
+    }
+
+    /** Moves the end of the clip under the playhead to the playhead. */
+    func trimEndAtPlayhead() {
+        guard let (i, s) = shown.locate(currentTime) else { return }
+        let into = currentTime - shown.starts[i]
+        edit { p in
+            if p.clips[i].hold != nil { p.clips[i].hold = max(p.minimumClip, into) } else { p.trimEnd(i, to: s) }
+        }
+    }
+
+    func deleteSelected() {
+        guard let id = selected else { return }
+        edit { p in
+            p.clips.removeAll { $0.id == id }
+            p.titles.removeAll { $0.id == id }
+            p.overlays.removeAll { $0.id == id }
+            p.audio.removeAll { $0.id == id }
+        }
+        selected = nil
+        seek(to: min(currentTime, shown.duration))
+    }
+
+    func moveSelected(_ by: Int) {
+        guard let i = selectedIndex else { return }
+        edit { $0.move(i, to: i + by) }
+    }
+
+    /** A copy of the selected item right after it (a sound or something above: at the playhead). */
+    func duplicateSelected() {
+        let id = UUID()
+        let t = editTime(currentTime)
+        if let i = selectedIndex {
+            edit { p in
+                var c = p.clips[i]
+                let was = c.id
+                c.id = id
+                p.clips.insert(c, at: i + 1)
+                for v in p.versions.indices { p.versions[v].copyClip(was, to: id) }
+            }
+        } else if let title = selectedTitle {
+            edit { p in
+                var c = title
+                c.id = id
+                c.start = t
+                p.titles.append(c)
+            }
+        } else if let o = selectedOverlay {
+            edit { p in
+                var c = o
+                c.id = id
+                c.start = t
+                p.overlays.append(c)
+            }
+        } else if let a = selectedSound {
+            edit { p in
+                var c = a
+                c.id = id
+                c.start = t
+                c.loop = false
+                p.audio.append(c)
+            }
+        } else {
+            return
+        }
+        selected = id
+    }
+
+    /** Leaves the selected item out (of the version on screen, else of the edit) without deleting it, or takes it back in. */
+    func toggleHidden(_ id: UUID? = nil) {
+        guard let id = id ?? selected else { return }
+        let hidden = shown.clips.first { $0.id == id }?.hidden ?? shown.titles.first { $0.id == id }?.hidden
+            ?? shown.overlays.first { $0.id == id }?.hidden
+        guard let hidden else { return }
+        edit { $0.setHidden(id, in: versionID, !hidden) }
+        seek(to: min(currentTime, shown.duration))
+    }
+
+    /** Holds the frame under the playhead for two seconds, the clip going on after it. */
+    func freezeFrame() {
+        guard let (i, s) = shown.locate(currentTime), !shown.clips[i].isPhoto, shown.clips[i].hold == nil else { return }
+        let within = currentTime - shown.starts[i]
+        var made: UUID?
+        edit { p in
+            var hold = p.clips[i]
+            let was = hold.id
+            hold.id = UUID()
+            hold.sourceIn = s
+            hold.hold = 2
+            hold.transition = nil
+            hold.fadeIn = 0
+            hold.fadeOut = 0
+            made = hold.id
+            let cut = p.split(i, within: within)
+            p.clips.insert(hold, at: within < p.minimumClip && !cut ? i : i + 1)
+            for v in p.versions.indices { p.versions[v].copyClip(was, to: hold.id) }
+        }
+        selected = made
+    }
+
+    /** Shows another part of the file for the same length (⌥-drag): the source moves by [seconds]. */
+    static func slip(_ c: inout VideoClip, by seconds: Double) {
+        guard !c.isPhoto else { return }
+        let end = c.sourceDuration > 0 ? c.sourceDuration : c.sourceOut
+        let d = min(max(seconds, -c.sourceIn), end - c.sourceOut)
+        c.sourceIn += d
+        c.sourceOut += d
+        if c.ramp != nil {
+            c.ramp?.from += d
+            c.ramp?.to += d
+        }
+    }
+
+    // MARK: Adding and replacing
+
+    /** Clips chosen in a panel, put in at the playhead: between two clips, or by cutting the one it is in. */
+    func insertPanel() {
+        guard let urls = Self.choose("Choose what goes in at the playhead") else { return }
+        insert(urls, at: currentTime)
+    }
+
+    func insert(_ urls: [URL], at t: Double) {
+        guard let (i, _) = shown.locate(t), t < shown.duration - 0.02 else { return addFiles(urls) }
+        let within = t - shown.starts[i], length = shown.clips[i].duration
+        if within < 0.05 { return addFiles(urls, at: i) }
+        if within > length - 0.05 { return addFiles(urls, at: i + 1) }
+        edit { _ = $0.split(i, within: within) }
+        addFiles(urls, at: i + 1)
+    }
+
+    func replacePanel() {
+        guard let clip = selectedClip, let url = Self.choose("Choose the file that takes this clip's place", many: false)?.first else { return }
+        replace(clip.id, with: url)
+    }
+
+    /** Puts [url] in a clip's place: its look, framing, transition and, as far as the file goes, its length stay. */
+    func replace(_ id: UUID, with url: URL) {
+        Task {
+            guard let fresh = await clip(from: url) else { return }
+            edit { p in
+                guard let i = p.clips.firstIndex(where: { $0.id == id }) else { return }
+                var c = p.clips[i]
+                let length = c.sourceOut - c.sourceIn
+                let shownFor = c.duration
+                c.path = fresh.path
+                c.kind = fresh.kind
+                c.sourceDuration = fresh.sourceDuration
+                c.sourceIn = 0
+                c.sourceOut = fresh.isPhoto ? shownFor : min(length, fresh.sourceOut)
+                c.grade.source = fresh.grade.source
+                if fresh.isPhoto { c.speed = 1 } else { c.motion = nil }
+                // What was found in the old picture means nothing in this one.
+                c.ramp = nil
+                c.hold = nil
+                c.follow = nil
+                c.followOn = false
+                c.covers = []
+                c.voice = nil
+                c.smooth = nil
+                p.clips[i] = c
+            }
+            selected = id
+        }
+    }
+
+    static func choose(_ message: String, many: Bool = true) -> [URL]? {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = many
+        panel.canChooseDirectories = false
+        var types: [UTType] = [.movie, .image]
+        if let raw = UTType(filenameExtension: "rbraw") { types.append(raw) }
+        for ext in VideoConverter.foreign { if let t = UTType(filenameExtension: ext) { types.append(t) } }
+        panel.allowedContentTypes = types
+        panel.message = message
+        return panel.runModal() == .OK ? panel.urls : nil
+    }
+
+    // MARK: Rows above
+
+    /** Files shown over the video from [t] on (a logo, a second clip). */
+    func addAbove(_ urls: [URL], at t: Double) {
+        Task {
+            var at = editTime(t)
+            for url in urls {
+                guard let c = await clip(from: url) else { continue }
+                var o = VideoOverlay(start: at, clip: c)
+                o.clip.volume = 0
+                if c.isPhoto { o.clip.sourceOut = max(3, min(10, shown.duration - t)) }
+                edit { $0.overlays.append(o) }
+                selected = o.id
+                at += o.duration
+            }
+        }
+    }
+
+    func addAbovePanel() {
+        guard let urls = Self.choose("Choose a logo, photo or clip to lay over the video") else { return }
+        addAbove(urls, at: currentTime)
+    }
+
+    func addTitle(_ style: VideoTitleStyle) {
+        var t = VideoTitle(start: editTime(currentTime), text: style == .lowerThird ? "Name\nRole" : "Title", style: style)
+        if style == .typewriter { t.move = .letters }
+        edit { $0.titles.append(t) }
+        selected = t.id
+        // Where the title is fully there, so it can be typed over.
+        if currentTime < t.start + 0.5 { seek(to: min(currentTime + 0.5, shown.duration)) }
+        typingTitle = t.id
+    }
+
+    /** A light leak or a lens flare over the cut nearest the playhead (or at the playhead, far from any). */
+    func addLight(_ kind: VideoLightKind) {
+        let cut = shown.starts.dropFirst().min { abs($0 - currentTime) < abs($1 - currentTime) }
+        let middle = cut.flatMap { abs($0 - currentTime) < 1 ? $0 : nil } ?? currentTime
+        let o = VideoOverlay(light: kind, start: max(0, editTime(middle) - 0.6), seconds: 1.2, seed: Int.random(in: 1...9999))
+        edit { $0.overlays.append(o) }
+        selected = o.id
+    }
+
+    /** The selected clip goes to the row above, over what follows it; the first clip has nothing under it and stays. */
+    func liftSelected() {
+        guard let i = selectedIndex, shown.clips.count > 1 else { return }
+        let start = project.starts[i]
+        let o = VideoOverlay(start: start, clip: project.clips[i])
+        edit { p in
+            p.clips.remove(at: i)
+            p.overlays.append(o)
+        }
+        selected = o.id
+    }
+
+    /** Something above goes into the clip row, at the cut nearest to where it was. */
+    func dropSelected() {
+        guard let o = selectedOverlay, o.light == nil else { return }
+        let gap = VideoDrag.insertion(shown, at: o.start)
+        edit { p in
+            p.overlays.removeAll { $0.id == o.id }
+            p.clips.insert(o.clip, at: min(gap, p.clips.count))
+        }
+        selected = o.clip.id
+    }
+
+    func editTitle(_ id: UUID, _ key: String? = nil, _ change: @escaping (inout VideoTitle) -> Void) {
+        edit(key.map { "\($0)-\(id)" }) { p in
+            guard let i = p.titles.firstIndex(where: { $0.id == id }) else { return }
+            change(&p.titles[i])
+        }
+    }
+
+    func editOverlay(_ id: UUID, _ key: String? = nil, _ change: @escaping (inout VideoOverlay) -> Void) {
+        edit(key.map { "\($0)-\(id)" }) { p in
+            guard let i = p.overlays.firstIndex(where: { $0.id == id }) else { return }
+            change(&p.overlays[i])
+        }
+    }
+
+    func renameMarker(at t: Double, to name: String) {
+        edit("marker-\(t)") { p in
+            guard let i = p.markers.firstIndex(where: { abs($0.time - t) < 0.001 }) else { return }
+            p.markers[i].name = name
+        }
+    }
+
+    /** A marker on every beat of the music under the video. */
+    func markBeats() {
+        let times = beatTimes
+        guard !times.isEmpty else { return }
+        edit { p in
+            for t in times where !p.markers.contains(where: { abs($0.time - t) < 0.02 }) { p.markers.append(VideoMarker(time: t)) }
+            p.markers.sort { $0.time < $1.time }
+        }
+    }
+
+    /** The beats of the music, on the timeline. */
+    var beatTimes: [Double] {
+        let end = shown.duration
+        return shown.audio.filter { !$0.isVoice }.flatMap { a -> [Double] in
+            guard let b = beats[a.path] else { return [] }
+            let used = soundLength(a)
+            var out: [Double] = [], at = a.start
+            repeat {
+                out += b.filter { $0 >= a.sourceIn && $0 < a.sourceIn + used }.map { at + $0 - a.sourceIn }.filter { $0 < end }
+                at += max(1, used)
+            } while a.loop && at < end
+            return out
+        }.sorted()
+    }
+
+    // MARK: Copy and paste
+
+    /** ⌘C: the selected clip's settings. */
+    func copyGrade() {
+        guard let clip = selectedClip else { return }
+        copiedClip = clip
+    }
+
+    /** ⌘V: the copied look onto the selected clip. */
+    func pasteGrade() { paste(VideoPasteParts()) }
+
+    /** The chosen settings of the copied clip onto the selected one (it keeps its own source format) or onto [all]. */
+    func paste(_ parts: VideoPasteParts, all: Bool = false) {
+        guard let from = copiedClip else { return }
+        let ids = all ? Set(shown.clips.map(\.id)) : Set([selected].compactMap { $0 })
+        edit { p in
+            for i in p.clips.indices where ids.contains(p.clips[i].id) {
+                if parts.look {
+                    let source = p.clips[i].grade.source
+                    p.clips[i].grade = from.grade
+                    p.clips[i].grade.source = source
+                }
+                if parts.framing {
+                    p.setFraming(p.clips[i].id, in: versionID) { f in
+                        f.crop = from.crop
+                        f.fill = from.fill
+                    }
+                }
+                if parts.speed, !p.clips[i].isPhoto {
+                    p.clips[i].speed = from.speed
+                    if let ramp = from.ramp { Self.setRamp(&p.clips[i], ramp.shape, ramp.factor) } else { p.clips[i].ramp = nil }
+                }
+                if parts.sound {
+                    p.clips[i].volume = from.volume
+                    p.clips[i].fadeIn = from.fadeIn
+                    p.clips[i].fadeOut = from.fadeOut
+                }
+            }
+        }
+    }
+
+    // MARK: Turning, speed, transitions
+
+    /** Turns the selected clip by quarter turns (clockwise for positive [by]) with all that was placed on its picture. */
+    func rotateSelected(_ by: Int) {
+        let n = ((by % 4) + 4) % 4
+        func turned(_ c: VideoCrop) -> VideoCrop {
+            var c = c
+            for _ in 0..<n { (c.centerX, c.centerY) = (1 - c.centerY, c.centerX) }
+            return c
+        }
+        guard let id = selectedClip?.id else { return }
+        edit { p in
+            guard let i = p.clips.firstIndex(where: { $0.id == id }) else { return }
+            p.clips[i].turns = (p.clips[i].turns + n) % 4
+            // A photo's move no longer fits a picture on its side.
+            if n % 2 != 0 { p.clips[i].motion = nil }
+            p.clips[i].crop = turned(p.clips[i].crop)
+            p.clips[i].follow = p.clips[i].follow?.turned(n)
+            for k in p.clips[i].covers.indices { p.clips[i].covers[k].track = p.clips[i].covers[k].track.turned(n) }
+            for v in p.versions.indices {
+                if let f = p.versions[v].framings[id.uuidString] { p.versions[v].framings[id.uuidString]?.crop = turned(f.crop) }
+            }
+        }
+    }
+
+    func flipSelected() {
+        guard let id = selectedClip?.id else { return }
+        edit { p in
+            guard let i = p.clips.firstIndex(where: { $0.id == id }) else { return }
+            p.clips[i].flip.toggle()
+            p.clips[i].crop.centerX = 1 - p.clips[i].crop.centerX
+            p.clips[i].follow = p.clips[i].follow?.mirrored
+            for k in p.clips[i].covers.indices { p.clips[i].covers[k].track = p.clips[i].covers[k].track.mirrored }
+            for v in p.versions.indices {
+                if let f = p.versions[v].framings[id.uuidString] { p.versions[v].framings[id.uuidString]?.crop.centerX = 1 - f.crop.centerX }
+            }
+        }
+    }
+
+    /** A speed that changes along the used part of [c]; nil shape = the same speed throughout. */
+    static func setRamp(_ c: inout VideoClip, _ shape: VideoRampShape?, _ factor: Double) {
+        c.ramp = shape.map { VideoSpeedRamp(shape: $0, factor: factor, from: c.sourceIn, to: c.sourceOut) }
+    }
+
+    func setTransition(_ kind: VideoTransitionKind?) {
+        editSelected { c in
+            if let kind, kind != .cut {
+                c.transition = VideoTransition(kind: kind, duration: c.transition?.duration ?? (kind == .leak || kind == .flare ? 1 : 0.5))
+            } else {
+                c.transition = nil
+            }
+        }
+    }
+
+    /** Gives every clip the selected clip's grade (not its source format, which belongs to the file). */
+    func applyGradeToAll() {
+        guard let clip = selectedClip else { return }
+        let kept = copiedClip
+        copiedClip = clip
+        paste(VideoPasteParts(), all: true)
+        copiedClip = kept
+    }
+
+    // MARK: Versions
+
+    func addVersion(_ name: String, _ width: Int, _ height: Int) {
+        let v = VideoVersion(name: name, width: width, height: height)
+        edit { $0.versions.append(v) }
+        versionID = v.id
+    }
+
+    func removeVersion(_ id: UUID) {
+        if versionID == id { versionID = nil }
+        edit { $0.versions.removeAll { $0.id == id } }
+    }
+
+    func editVersion(_ id: UUID, _ key: String? = nil, _ change: (inout VideoVersion) -> Void) {
+        edit(key.map { "\($0)-\(id)" }) { p in
+            guard let i = p.versions.firstIndex(where: { $0.id == id }) else { return }
+            change(&p.versions[i])
+        }
+    }
+
+    // MARK: While trimming
+
+    /** Shows [clip]'s own frame at source time [t] over the preview (soon; a newer place overtakes it). */
+    func showPeek(_ clip: VideoClip, at t: Double) {
+        peekTask?.cancel()
+        peekTask = Task { [weak self] in
+            guard let self else { return }
+            let image: CGImage?
+            if clip.isPhoto {
+                image = nil
+            } else if let asset = self.material.media[clip.path]?.asset {
+                let g = AVAssetImageGenerator(asset: asset)
+                g.appliesPreferredTrackTransform = true
+                g.maximumSize = CGSize(width: 960, height: 960)
+                g.requestedTimeToleranceBefore = CMTime(value: 1, timescale: 30)
+                g.requestedTimeToleranceAfter = CMTime(value: 1, timescale: 30)
+                image = try? await g.image(at: VideoTimeline.time(max(0, t))).image
+            } else {
+                image = nil
+            }
+            guard !Task.isCancelled, self.isDragging, let image else { return }
+            self.peek = image
+        }
+    }
+
+    func endPeek() {
+        peekTask?.cancel()
+        peekTask = nil
+        peek = nil
+    }
+}

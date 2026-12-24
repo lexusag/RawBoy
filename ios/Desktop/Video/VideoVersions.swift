@@ -91,6 +91,16 @@ extension VideoProject {
             if let place = v.places[id] { p.overlays[i].place = place }
             if v.hidden.contains(id) { p.overlays[i].hidden = true }
         }
+        guard clips.contains(where: { !$0.hidden && v.hidden.contains($0.id.uuidString) }) else { return p }
+        // Clips are left out here: what lies over them goes too, the rest closes up with the video.
+        func gone(_ t: Double) -> Bool { locate(t).map { t < duration && v.hidden.contains(clips[$0.index].id.uuidString) } ?? false }
+        for i in p.titles.indices where gone(titles[i].start) { p.titles[i].hidden = true }
+        for i in p.overlays.indices where gone(overlays[i].start) { p.overlays[i].hidden = true }
+        p.markers.removeAll { gone($0.time) }
+        for i in p.markers.indices { p.markers[i].time = p.moved(p.markers[i].time, from: self) }
+        p.carry(from: self)
+        p.rangeIn = rangeIn.map { p.moved($0, from: self) }
+        p.rangeOut = rangeOut.map { p.moved($0, from: self) }
         return p
     }
 
@@ -129,6 +139,17 @@ extension VideoProject {
         if let i = clips.firstIndex(where: { $0.id == id }) { clips[i].hidden = hidden }
         if let i = titles.firstIndex(where: { $0.id == id }) { titles[i].hidden = hidden }
         if let i = overlays.firstIndex(where: { $0.id == id }) { overlays[i].hidden = hidden }
+    }
+
+    /** Moves the captions to height [y] in [version], or in the project itself without one. */
+    mutating func setCaptionY(_ y: Double, in version: UUID?) {
+        if let v = versions.firstIndex(where: { $0.id == version }) { versions[v].captionY = y } else { captions.y = y }
+    }
+
+    /** Changes cover [id] of clip [clip]. */
+    mutating func changeCover(_ clip: UUID, _ id: UUID, _ change: (inout VideoCover) -> Void) {
+        guard let i = clips.firstIndex(where: { $0.id == clip }), let k = clips[i].covers.firstIndex(where: { $0.id == id }) else { return }
+        change(&clips[i].covers[k])
     }
 
     /** The project without its music: only voice-overs stay under the clips' own sound. */

@@ -317,6 +317,7 @@ class VideoGradeCompositor: NSObject, AVVideoCompositing, @unchecked Sendable {
             if let error {
                 request.finish(with: error)
             } else {
+                inst.stage.aids.tap?.put(out)
                 request.finish(withComposedVideoFrame: out)
             }
         }
@@ -719,7 +720,7 @@ enum VideoTimeline {
     }
 
     /** How a clip is drawn in [project]'s frame. */
-    private static func layer(_ clip: VideoClip, _ project: VideoProject, _ material: VideoMaterial, track: CMPersistentTrackID,
+    static func layer(_ clip: VideoClip, _ project: VideoProject, _ material: VideoMaterial, track: CMPersistentTrackID,
                               start: Double) -> VideoLayerSpec {
         let outW = Double(project.width), outH = Double(project.height)
         let size = pictureSize(clip, media: material.media, stills: material.stills)

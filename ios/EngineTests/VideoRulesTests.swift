@@ -477,4 +477,25 @@ final class VideoRulesTests: XCTestCase {
         XCTAssertEqual(m.tint, 0, accuracy: 0.02)
         XCTAssertNil(VideoColourStats(linear: [SIMD3(0, 0, 0)]))
     }
+
+    func testAVersionThatLeavesAClipOutClosesUp() {
+        var p = VideoProject()
+        p.clips = [3, 2, 4].map { VideoClip(path: "/c\($0).mov", sourceDuration: $0) }
+        p.titles = [VideoTitle(start: 3.5, text: "over the second"), VideoTitle(start: 6, text: "over the third")]
+        p.markers = [VideoMarker(time: 4, name: "gone"), VideoMarker(time: 7, name: "kept")]
+        p.rangeIn = 5
+        var v = VideoVersion(name: "9:16", width: 1080, height: 1920)
+        v.hidden = [p.clips[1].id.uuidString]
+        p.versions = [v]
+        let q = p.applied(v.id)
+        XCTAssertEqual(q.duration, 7, accuracy: 1e-9)
+        XCTAssertTrue(q.titles[0].hidden)
+        XCTAssertFalse(q.titles[1].hidden)
+        XCTAssertEqual(q.titles[1].start, 4, accuracy: 1e-6)
+        XCTAssertEqual(q.markers.map(\.name), ["kept"])
+        XCTAssertEqual(q.markers[0].time, 5, accuracy: 1e-6)
+        XCTAssertEqual(q.rangeIn ?? 0, 3, accuracy: 1e-6)
+        // And back: where a moment of the version is in the whole edit.
+        XCTAssertEqual(p.moved(4, from: q), 6, accuracy: 1e-6)
+    }
 }

@@ -1,128 +1,157 @@
+import RawBoyEngine
 import SwiftUI
 
 /**
- * Export: presets, codec, how bits are spent (quality, bitrate or file size), passes, sound bitrate; the queue with each
- * file's progress, and Cancel.
+ * Export: for the sites (ticked ones get a file each, in the version, size and bitrate they want, with the extras), or one
+ * file with chosen settings: presets, codec, how bits are spent (quality, bitrate or file size), passes, sound bitrate; and
+ * the queue with each file's progress, and Cancel.
  */
 struct VideoExportSheet: View {
     @ObservedObject var model: VideoEditorModel
     @State private var presetName = ""
+    @AppStorage("desktop.video.exportForSites") private var forSites = true
 
     private var s: Binding<VideoExportSettings> { $model.exportSettings }
     private var settings: VideoExportSettings { model.exportSettings }
-    private var project: VideoProject { model.project }
+    private var project: VideoProject { model.shown }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Export Video").font(.headline)
-            let range = project.exportRange
-            Text("\(project.width) × \(project.height), \(project.fps) fps, \(VideoEditBar.clock(range.end - range.start))\(project.rangeIn != nil || project.rangeOut != nil ? " (the In–Out range)" : ""), \(project.clips.count) clip\(project.clips.count == 1 ? "" : "s")")
-                .font(.caption).foregroundStyle(.secondary)
-
             HStack {
-                Menu("Presets") {
-                    ForEach(VideoExportPreset.builtIn) { p in Button(p.name) { model.applyPreset(p) } }
-                    if !model.userPresets.isEmpty {
-                        Divider()
-                        ForEach(model.userPresets) { p in Button(p.name) { model.applyPreset(p) } }
-                        Divider()
-                        Menu("Delete") {
-                            ForEach(model.userPresets) { p in Button(p.name) { model.deletePreset(p) } }
-                        }
-                    }
+                Text("Export Video").font(.headline)
+                Spacer()
+                Picker("", selection: $forSites) {
+                    Text("For sites").tag(true)
+                    Text("One file").tag(false)
                 }
-                .frame(width: 110)
-                TextField("Preset name", text: $presetName).frame(width: 150)
-                Button("Save Preset") {
-                    model.savePreset(named: presetName)
-                    presetName = ""
-                }
-                .disabled(presetName.trimmingCharacters(in: .whitespaces).isEmpty)
+                .pickerStyle(.segmented).labelsHidden().neutralSegments().frame(width: 180)
             }
-            .controlSize(.small)
-
-            Picker("Codec", selection: s.codec) {
-                ForEach(VideoCodecChoice.allCases, id: \.self) { Text($0.label).tag($0) }
-            }
-
-            if settings.codec.hasRateControl {
-                Picker("Size by", selection: s.rateMode) {
-                    ForEach(VideoRateMode.allCases, id: \.self) { Text($0.label).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                switch settings.rateMode {
-                case .quality:
-                    HStack {
-                        Text("Quality")
-                        Slider(value: s.quality, in: 0.3...1)
-                        Text("\(Int((settings.quality * 100).rounded())) %").monospacedDigit().frame(width: 44, alignment: .trailing)
-                    }
-                case .bitrate:
-                    HStack {
-                        Text("Video bitrate")
-                        TextField("", value: s.bitrateMbps, format: .number.precision(.fractionLength(0...1))).frame(width: 70)
-                        Text("Mbit/s")
-                    }
-                case .fileSize:
-                    HStack {
-                        Text("Target size")
-                        TextField("", value: s.targetMB, format: .number.precision(.fractionLength(0...1))).frame(width: 70)
-                        Text("MB")
-                    }
-                }
-                HStack {
-                    Text("Sound")
-                    Picker("", selection: s.audioKbps) {
-                        ForEach([128.0, 192, 256, 320], id: \.self) { Text("\(Int($0)) kbit/s").tag($0) }
-                    }
-                    .labelsHidden().frame(width: 120)
-                }
-                if settings.rateMode != .quality {
-                    Toggle("Multi-pass", isOn: s.multiPass)
-                    Text("The encoder looks at the video more than once and spends the bits where they show. Where this Mac's encoder does one pass only, a size target gets a second, corrected pass instead.")
-                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }
-                if let line = estimateLine { Text(line).font(.caption).foregroundStyle(.secondary) }
-                if let warning { Text(warning).font(.caption).foregroundStyle(.orange) }
-            } else {
-                Text("ProRes keeps its own fixed quality (large files, for further editing).").font(.caption).foregroundStyle(.secondary)
-            }
-
-            if !model.jobs.isEmpty {
-                Divider()
-                Text("QUEUE").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                ForEach(model.jobs) { job in
-                    HStack {
-                        Text(job.url.lastPathComponent).lineLimit(1)
-                        Spacer()
-                        switch job.state {
-                        case .waiting: Text("Waiting").foregroundStyle(.secondary)
-                        case .running(let p, let pass):
-                            ProgressView(value: p).frame(width: 90)
-                            Text("\(Int((p * 100).rounded())) %\(pass > 1 ? ", pass \(pass)" : "")").monospacedDigit()
-                        case .done(let line): Text(line).foregroundStyle(.secondary)
-                        case .failed(let why): Text(why).foregroundStyle(.orange).lineLimit(2)
-                        case .cancelled: Text("Cancelled").foregroundStyle(.secondary)
-                        }
-                    }
-                    .font(.caption)
-                }
-            }
-
+            if forSites { VideoSiteList(model: model) } else { oneFile }
+            queue
             HStack {
                 if model.exporting {
                     Button("Cancel Exports") { model.cancelExport() }
                 } else if !model.jobs.isEmpty {
                     Button("Clear List") { model.clearFinishedJobs() }
+                    if model.lastExport != nil { Button("Show in Finder") { model.showLastExportInFinder() } }
                 }
                 Spacer()
                 Button("Close") { model.showingExport = false }.keyboardShortcut(.cancelAction)
-                Button(model.exporting ? "Add to Queue…" : "Export…") { model.export() }
-                    .keyboardShortcut(.defaultAction).disabled(project.clips.isEmpty)
+                Button(model.exporting ? "Add to Queue…" : "Export…") { if forSites { model.exportForSites() } else { model.export() } }
+                    .keyboardShortcut(.defaultAction).buttonStyle(.rawboyPrimary)
+                    .disabled(project.duration <= 0 || forSites && VideoDestination.all.allSatisfy { !model.siteChoice.sites.contains($0.id) || model.project(for: $0) == nil })
             }
         }
         .padding(20)
-        .frame(width: 460)
+        .frame(width: 520)
+    }
+
+    // MARK: One file
+
+    @ViewBuilder
+    private var oneFile: some View {
+        let range = project.exportRange
+        Text("\(model.version.map { $0.name + ", " } ?? "")\(project.width) × \(project.height), \(VideoRate.label(project.fps)) fps, \(VideoEditBar.clock(range.end - range.start))\(project.rangeIn != nil || project.rangeOut != nil ? " (the In to Out part)" : "")")
+            .font(.caption).foregroundStyle(.secondary)
+
+        HStack {
+            Menu("Presets") {
+                ForEach(VideoExportPreset.builtIn) { p in Button(p.name) { model.applyPreset(p) } }
+                if !model.userPresets.isEmpty {
+                    Divider()
+                    ForEach(model.userPresets) { p in Button(p.name) { model.applyPreset(p) } }
+                    Divider()
+                    Menu("Delete") {
+                        ForEach(model.userPresets) { p in Button(p.name) { model.deletePreset(p) } }
+                    }
+                }
+            }
+            .frame(width: 110)
+            TextField("Preset name", text: $presetName).frame(width: 150)
+            Button("Save Preset") {
+                model.savePreset(named: presetName)
+                presetName = ""
+            }
+            .disabled(presetName.trimmingCharacters(in: .whitespaces).isEmpty)
+        }
+        .controlSize(.small)
+
+        Picker("Codec", selection: s.codec) {
+            ForEach(VideoCodecChoice.allCases, id: \.self) { Text($0.label).tag($0) }
+        }
+
+        if settings.codec == .hevc {
+            Toggle("10 bits a colour", isOn: s.tenBit)
+                .help("Skies and walls keep their smooth steps. Every phone and site of the last years plays it; switch it off for old players")
+        }
+        if settings.codec.hasRateControl {
+            Picker("Size by", selection: s.rateMode) {
+                ForEach(VideoRateMode.allCases, id: \.self) { Text($0.label).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            switch settings.rateMode {
+            case .quality:
+                HStack {
+                    Text("Quality")
+                    Slider(value: s.quality, in: 0.3...1)
+                    Text("\(Int((settings.quality * 100).rounded())) %").monospacedDigit().frame(width: 44, alignment: .trailing)
+                }
+            case .bitrate:
+                HStack {
+                    Text("Video bitrate")
+                    TextField("", value: s.bitrateMbps, format: .number.precision(.fractionLength(0...1))).frame(width: 70)
+                    Text("Mbit/s")
+                }
+            case .fileSize:
+                HStack {
+                    Text("Target size")
+                    TextField("", value: s.targetMB, format: .number.precision(.fractionLength(0...1))).frame(width: 70)
+                    Text("MB")
+                }
+            }
+            HStack {
+                Text("Sound")
+                Picker("", selection: s.audioKbps) {
+                    ForEach([128.0, 192, 256, 320], id: \.self) { Text("\(Int($0)) kbit/s").tag($0) }
+                }
+                .labelsHidden().frame(width: 120)
+            }
+            if settings.rateMode != .quality {
+                Toggle("Multi-pass", isOn: s.multiPass)
+                Text("The encoder looks at the video more than once and spends the bits where they show. Where this Mac's encoder does one pass only, a size target gets a second, corrected pass instead.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if let line = estimateLine { Text(line).font(.caption).foregroundStyle(.secondary) }
+            if let warning { Text(warning).font(.caption).foregroundStyle(.orange) }
+        } else {
+            Text("ProRes keeps its own fixed quality (large files, for further editing).").font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    // MARK: The queue
+
+    @ViewBuilder
+    private var queue: some View {
+        if !model.jobs.isEmpty {
+            Divider()
+            Text("QUEUE").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            ForEach(model.jobs) { job in
+                HStack {
+                    Text(job.url.lastPathComponent).lineLimit(1)
+                    Spacer()
+                    switch job.state {
+                    case .waiting: Text("Waiting").foregroundStyle(.secondary)
+                    case .running(let p, let pass):
+                        ProgressView(value: p).frame(width: 90)
+                        Text("\(Int((p * 100).rounded())) %\(pass > 1 ? ", pass \(pass)" : "")").monospacedDigit()
+                    case .done(let line): Text(line).foregroundStyle(.secondary)
+                    case .failed(let why): Text(why).foregroundStyle(.orange).lineLimit(2)
+                    case .cancelled: Text("Cancelled").foregroundStyle(.secondary)
+                    }
+                }
+                .font(.caption)
+            }
+        }
     }
 
     /** The bitrate a size target gives, or the size a bitrate gives. */
@@ -149,5 +178,75 @@ struct VideoExportSheet: View {
                                                            codec: settings.codec)
         guard bps < floor else { return nil }
         return String(format: "Under %.1f Mbit/s the picture breaks up at this size: allow a bigger file or a smaller frame.", floor / 1e6)
+    }
+}
+
+/** The sites, each with the version it gets and what stands in the way, and what goes out besides the videos. */
+private struct VideoSiteList: View {
+    @ObservedObject var model: VideoEditorModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            ForEach(VideoDestination.all) { site in row(site) }
+            Divider()
+            Text("ALSO").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            extra("Cover picture", "The frame under the playhead, as JPEG", \.cover)
+            let chapters = VideoExtras.chapters(model.shown.markers, range: model.shown.exportRange)
+            extra("YouTube chapters", chapters.problem ?? "\(chapters.text?.split(separator: "\n").count ?? 0) chapters from the named markers, as text to paste", \.chapters)
+                .disabled(chapters.text == nil)
+            extra("A version without music", "For a site that may claim the song", \.withoutMusic)
+                .disabled(!model.project.audio.contains { !$0.isVoice })
+            extra("Captions as SRT and VTT", model.captions.isEmpty ? "There are no captions yet" : "For the sites that take a caption file", \.captions)
+                .disabled(model.captions.isEmpty)
+            HStack {
+                Toggle("Preview for a Patreon post", isOn: Binding(get: { model.siteChoice.preview > 0 }, set: { model.siteChoice.preview = $0 ? 30 : 0 }))
+                if model.siteChoice.preview > 0 {
+                    Picker("", selection: Binding(get: { model.siteChoice.preview }, set: { model.siteChoice.preview = $0 })) {
+                        ForEach([10.0, 20, 30, 60, 120], id: \.self) { Text("first \(Int($0)) s").tag($0) }
+                    }
+                    .labelsHidden().frame(width: 110)
+                }
+            }
+            VideoHint("The sites' sizes and limits were looked up in \(VideoDestination.checked).")
+        }
+    }
+
+    private func extra(_ name: String, _ what: String, _ path: WritableKeyPath<VideoSiteChoice, Bool>) -> some View {
+        Toggle(isOn: Binding(get: { model.siteChoice[keyPath: path] }, set: { model.siteChoice[keyPath: path] = $0 })) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(name)
+                Text(what).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func row(_ site: VideoDestination) -> some View {
+        let made = model.siteExport(site)
+        return HStack(alignment: .top) {
+            Toggle(isOn: Binding(get: { made != nil && model.siteChoice.sites.contains(site.id) }, set: { on in
+                if on { model.siteChoice.sites.insert(site.id) } else { model.siteChoice.sites.remove(site.id) }
+            })) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(site.name)
+                    if let (p, s) = made {
+                        Text(String(format: "%d × %d, %.0f Mbit/s, %@", p.width, p.height, s.bitrateMbps, VideoDestination.length(p.exportRange.end - p.exportRange.start)))
+                            .font(.caption).foregroundStyle(.secondary)
+                        ForEach(site.problems(p), id: \.self) { Text($0).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
+                    } else {
+                        Text("No version has a shape it takes.").font(.caption).foregroundStyle(.secondary)
+                    }
+                    ForEach(site.notes, id: \.self) { Text($0).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+                }
+            }
+            .disabled(made == nil)
+            Spacer()
+            if made == nil, model.project.duration > 0 {
+                Button("Add \(site.bestWidth > site.bestHeight ? "16:9" : "9:16")") {
+                    let o = VideoVersion.offered.first { ($0.width > $0.height) == (site.bestWidth > site.bestHeight) } ?? VideoVersion.offered[0]
+                    model.addVersion(o.name, o.width, o.height)
+                }
+                .controlSize(.small).help("Adds a version in the shape \(site.name) shows")
+            }
+        }
     }
 }
