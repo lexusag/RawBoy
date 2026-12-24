@@ -94,7 +94,8 @@ jobs:
 
       - name: What to run
         id: what
-        run: echo "msg=$(git log -1 --format=%B | sed -n 's/^mac-run: //p')" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "msg=$(git log -1 --format=%B | sed -n 's/^mac-run: //p')" >> "$GITHUB_OUTPUT"
 
       - name: Tests
         if: ${{ !contains(steps.what.outputs.msg, 'app-only') }}
