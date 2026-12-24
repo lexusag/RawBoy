@@ -527,9 +527,12 @@ enum VideoTimeline {
         return ((clip.turns % 2 + 2) % 2 == 1) ? (s.1, s.0) : s
     }
 
-    /** The file a clip's frames come from and how its source times map into it: its smooth copy where that has them all. */
+    /**
+     * The file a clip's frames come from and how its source times map into it: its copy with the frames in between where that
+     * has them all. One made for another speed still shows more than the recording does, until the new one is there.
+     */
     private static func pictureFile(_ clip: VideoClip, _ m: VideoMaterial) -> (media: VideoMedia, shift: Double)? {
-        if let s = clip.smooth, clip.hold == nil, s.covers(clip.sourceIn, clip.sourceOut), let copy = m.media[s.path], copy.video != nil {
+        if clip.between != .recorded, let s = clip.smooth, clip.hold == nil, s.covers(clip.sourceIn, clip.sourceOut), let copy = m.media[s.path], copy.video != nil {
             return (copy, -s.from)
         }
         return m.media[clip.path].map { ($0, 0) }
@@ -595,10 +598,10 @@ enum VideoTimeline {
             return t
         }
         var pictures = [Lane(track: try newTrack(.video)), Lane(track: try newTrack(.video))]
-        // Sound: the clips as recorded, and the same with the voice cleaned, each on two alternating tracks.
-        var sound = [Lane(track: try newTrack(.audio)), Lane(track: try newTrack(.audio)), Lane(track: try newTrack(.audio)),
-                     Lane(track: try newTrack(.audio))]
-        var soundKeys: [[(time: Double, level: Double)]] = [[], [], [], []]
+        // Sound: the clips as recorded, and the same with the voice cleaned, each on two alternating tracks; then all of that
+        // again for the clips whose pitch goes with their speed.
+        var sound = try (0..<8).map { _ in Lane(track: try newTrack(.audio)) }
+        var soundKeys = [[(time: Double, level: Double)]](repeating: [], count: sound.count)
         let spans = spans(project)
         let starts = project.starts
         for (i, clip) in project.clips.enumerated() {
@@ -619,7 +622,8 @@ enum VideoTimeline {
             let amount = clean == nil ? 0 : min(1, max(0, clip.voice?.amount ?? 0))
             let fadeIn = max(clip.fadeIn, project.overlap(i))
             let fadeOut = max(clip.fadeOut, i + 1 < project.clips.count ? project.overlap(i + 1) : 0)
-            for (lane, track, level) in [(k, own, clip.volume * (1 - amount)), (k + 2, clean ?? own, clip.volume * amount)] where level > 0 {
+            let tape = clip.keepPitch ? 0 : 4
+            for (lane, track, level) in [(k + tape, own, clip.volume * (1 - amount)), (k + 2 + tape, clean ?? own, clip.volume * amount)] where level > 0 {
                 try sound[lane].add(clip, track, over: span, shift: 0, length: m.duration, frame: 1 / 30)
                 soundKeys[lane] += VideoSoundEnvelope.keys(start: starts[i], end: starts[i] + clip.duration, volume: level, fadeIn: fadeIn, fadeOut: fadeOut)
             }
@@ -657,15 +661,15 @@ enum VideoTimeline {
 
         var audioTracks: [AVMutableCompositionTrack] = []
         var params: [AVMutableAudioMixInputParameters] = []
-        func use(_ track: AVMutableCompositionTrack, _ keys: [(time: Double, level: Double)]) {
+        func use(_ track: AVMutableCompositionTrack, _ keys: [(time: Double, level: Double)], keepPitch: Bool = true) {
             let p = AVMutableAudioMixInputParameters(track: track)
             apply(keys, to: p)
-            p.audioTimePitchAlgorithm = .spectral
+            p.audioTimePitchAlgorithm = keepPitch ? .spectral : .varispeed
             audioTracks.append(track)
             params.append(p)
         }
         for k in sound.indices {
-            if soundKeys[k].isEmpty { composition.removeTrack(sound[k].track) } else { use(sound[k].track, soundKeys[k]) }
+            if soundKeys[k].isEmpty { composition.removeTrack(sound[k].track) } else { use(sound[k].track, soundKeys[k], keepPitch: k < 4) }
         }
         for (row, lane) in aboveSound.sorted(by: { $0.key < $1.key }) { use(lane.track, aboveKeys[row] ?? []) }
         // Sound tracks under the clips.

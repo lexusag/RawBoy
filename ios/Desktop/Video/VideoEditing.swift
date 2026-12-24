@@ -366,6 +366,8 @@ extension VideoEditorModel {
                 }
                 if parts.speed, !p.clips[i].isPhoto {
                     p.clips[i].speed = from.speed
+                    p.clips[i].between = from.between
+                    p.clips[i].keepPitch = from.keepPitch
                     if let ramp = from.ramp { Self.setRamp(&p.clips[i], ramp.shape, ramp.factor) } else { p.clips[i].ramp = nil }
                 }
                 if parts.sound {

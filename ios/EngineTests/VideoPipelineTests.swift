@@ -589,4 +589,151 @@ final class VideoPipelineTests: XCTestCase {
         XCTAssertEqual(level(0.5, 1.5), 0.002, accuracy: 0.001)
         XCTAssertEqual(level(2.8, 3.6), 0.02, accuracy: 0.004)
     }
+
+    // MARK: Speed
+
+    /** [p]'s first clip with the copy its choice of frames in between needs, as the editor makes it. */
+    private func withCopy(_ p: VideoProject, _ m: VideoMaterial) async throws -> (VideoProject, VideoMaterial) {
+        var p = p, m = m
+        let c = p.clips[0], media = try XCTUnwrap(m.media[c.path])
+        let url = folder.appendingPathComponent("\(UUID().uuidString).mov")
+        try await VideoRetime.make(media, c.between, times: c.shownMoments(from: 0, to: media.duration, fps: p.fps), from: 0, to: media.duration,
+                                   to: url, work: VideoWork())
+        p.clips[0].smooth = VideoSmoothCopy(path: url.path, from: 0, to: media.duration, recipe: c.betweenRecipe(fps: p.fps))
+        m.media[url.path] = try await VideoMedia.load(url)
+        return (p, m)
+    }
+
+    func testBlendedFramesMoveEvenlyAndBlurWhatIsLeftOut() async throws {
+        // Brighter from frame to frame: what a frame shows says which moment it is.
+        let url = try await makeClip("rise.mov", fps: 10, seconds: 2) { _, _, t in SIMD3(repeating: 0.2 + 0.3 * t) }
+        let m = try await material([url])
+        var p = project([url], m)
+        p.fps = 30
+        p.clips[0].speed = 0.7
+        p.clips[0].between = .blend
+        let (q, n) = try await withCopy(p, m)
+        for k in [4, 5, 11, 20, 31, 44, 60] {
+            let t = (Double(k) + 0.5) / 30, source = Double(k) / 30 * 0.7
+            let f = try await frame(q, n, at: t)
+            assertNear(f.at(0.5, 0.5), SIMD3(repeating: Float(0.2 + 0.3 * source)), 0.012, "frame \(k)")
+        }
+        // Along a ramp, too.
+        p.clips[0].speed = 1
+        p.clips[0].ramp = VideoSpeedRamp(shape: .slowMiddle, factor: 0.2, from: 0, to: 2)
+        let (r, o) = try await withCopy(p, m)
+        for k in [6, 25, 48, 70, 95] {
+            let source = r.clips[0].sourceTime(at: Double(k) / 30)
+            let f = try await frame(r, o, at: (Double(k) + 0.5) / 30)
+            assertNear(f.at(0.5, 0.5), SIMD3(repeating: Float(0.2 + 0.3 * source)), 0.015, "ramp \(k)")
+        }
+        // Four times as fast, every shown frame is the mean of four recorded ones.
+        let flicker = try await makeClip("flicker.mov", seconds: 2) { x, _, t in
+            SIMD3(repeating: Int((t * 30).rounded()) % 2 == 0 ? 0.2 : 0.8)
+        }
+        let fm = try await material([flicker])
+        var fast = project([flicker], fm)
+        fast.fps = 30
+        fast.clips[0].speed = 4
+        fast.clips[0].between = .blend
+        let (g, h) = try await withCopy(fast, fm)
+        for t in [0.1, 0.25, 0.4] {
+            let f = try await frame(g, h, at: t)
+            assertNear(f.at(0.5, 0.5), SIMD3(repeating: 0.5), 0.02, "blurred \(t)")
+        }
+    }
+
+    /** Every third frame of a known movement is kept; what is drawn in between is held against the frames left out. */
+    func testDrawnFramesAreWhereThingsWouldHaveBeen() async throws {
+        try XCTSkipUnless(VideoRetime.canDraw, "This Mac cannot draw frames")
+        let w = 1280, h = 720
+        func picture(_ x: Double, _ y: Double, _ t: Double) -> SIMD3<Double> {
+            // A slowly moving, textured wall, and a lighter disc that crosses it.
+            let u = x + 0.04 * t, wall = 0.3 + 0.08 * sin(u * 47) * cos(y * 31) + 0.05 * sin(u * 13 + y * 17)
+            let dx = (x - 0.25 - 0.5 * t) * 16 / 9, dy = y - 0.5
+            return hypot(dx, dy) < 0.13 ? SIMD3(0.85, 0.8, 0.6) - 0.15 * SIMD3(repeating: sin(dx * 60) * cos(dy * 60)) : SIMD3(wall, wall * 0.9, wall * 0.8)
+        }
+        let kept = try await makeClip("kept.mov", width: w, height: h, fps: 10, seconds: 0.7, picture)
+        let m = try await material([kept])
+        var p = project([kept], m, width: w, height: h)
+        p.fps = 30
+        p.clips[0].speed = 1
+        func error(_ between: VideoBetween) async throws -> Double {
+            p.clips[0].between = between
+            let (q, n) = between == .recorded ? (p, m) : try await withCopy(p, m)
+            var sum = 0.0, count = 0.0
+            for k in [4, 5, 7, 8, 10, 11] {
+                let f = try await frame(q, n, at: (Double(k) + 0.5) / 30)
+                for j in 0..<36 {
+                    let y = (Double(j) + 0.5) / 36, row = f.row(y)
+                    for i in stride(from: 2, to: w, by: 5) {
+                        let truth = picture((Double(i) + 0.5) / Double(w), (floor(y * Double(h)) + 0.5) / Double(h), Double(k) / 30)
+                        sum += abs(Double(row[i].x) - truth.x)
+                        count += 1
+                    }
+                }
+            }
+            return sum / count
+        }
+        let repeated = try await error(.recorded), blended = try await error(.blend), drawn = try await error(.drawn)
+        print(String(format: "Frames left out, mean error: repeated %.4f, blended %.4f, drawn %.4f", repeated, blended, drawn))
+        XCTAssertLessThan(blended, repeated)
+        XCTAssertLessThan(drawn, blended * 0.6)
+    }
+
+    func testNothingIsDrawnAcrossACut() async throws {
+        try XCTSkipUnless(VideoRetime.canDraw, "This Mac cannot draw frames")
+        let url = try await makeClip("cut.mov", width: 1280, height: 720, fps: 10, seconds: 0.8) { x, _, t in
+            t < 0.35 ? SIMD3(0.7 + 0.1 * x, 0.1, 0.1) : SIMD3(0.1, 0.1, 0.2 + 0.1 * x)
+        }
+        let m = try await material([url])
+        var p = project([url], m, width: 1280, height: 720)
+        p.fps = 30
+        p.clips[0].speed = 0.5
+        p.clips[0].between = .drawn
+        let (q, n) = try await withCopy(p, m)
+        for k in 17..<26 {
+            let c = try await frame(q, n, at: (Double(k) + 0.5) / 30).at(0.5, 0.5)
+            XCTAssertTrue(max(c.x, c.z) < 0.35 || c.x > 0.65, "frame \(k) mixes both pictures: \(c)")
+        }
+    }
+
+    func testPitchStaysOrGoesWithTheSpeed() async throws {
+        let url = try await makeClip("tone.mov", seconds: 2, volume: 0.3) { _, _, _ in SIMD3(repeating: 0.4) }
+        let m = try await material([url])
+        var p = project([url], m)
+        p.clips[0].speed = 0.5
+        var s = VideoExportSettings()
+        s.codec = .proRes422HQ
+        func tone(_ name: String) async throws -> Double {
+            let sound = try await read(try await export(p, m, s, name: name)).sound
+            // Left samples of the middle two seconds, how often they rise through zero.
+            let left = stride(from: 96_000, to: 288_000, by: 2).map { sound[$0] }
+            return Double(zip(left, left.dropFirst()).filter { $0 < 0 && $1 >= 0 }.count) / 2
+        }
+        let kept = try await tone("kept")
+        XCTAssertEqual(kept, 1000, accuracy: 30)
+        p.clips[0].keepPitch = false
+        let tape = try await tone("tape")
+        XCTAssertEqual(tape, 500, accuracy: 15)
+    }
+
+    /** `RAWBOY_VIDEO_BENCH=1`: how long a second of 1080p and 4K takes to blend and to draw. */
+    func testRetimeTimings() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["RAWBOY_VIDEO_BENCH"] != nil, "Set RAWBOY_VIDEO_BENCH=1")
+        for (w, h) in [(1920, 1080), (3840, 2160)] {
+            let url = try await makeClip("bench\(w).mov", width: w, height: h, seconds: 0.5) { x, y, t in SIMD3(0.3 + 0.2 * sin(x * 40 + t), 0.4 + 0.1 * y, 0.3) }
+            let m = try await material([url])
+            for (between, speed) in [(VideoBetween.blend, 0.25), (.drawn, 0.5), (.drawn, 0.25), (.blend, 4)] where between != .drawn || VideoRetime.canDraw {
+                var p = project([url], m, width: w, height: h)
+                p.fps = 30
+                p.clips[0].between = between
+                p.clips[0].speed = speed
+                let start = Date()
+                _ = try await withCopy(p, m)
+                let shown = p.clips[0].duration
+                print(String(format: "%@ %dx%d at %.0f%%: %.1f s for each second shown", between.rawValue, w, h, speed * 100, Date().timeIntervalSince(start) / shown))
+            }
+        }
+    }
 }

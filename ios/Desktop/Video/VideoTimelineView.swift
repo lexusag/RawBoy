@@ -166,6 +166,8 @@ final class VideoTimelineCanvas: NSView {
         case trim(VideoTimelineLayout.Item, left: Bool)
         case move(VideoTimelineLayout.Item)
         case slip(VideoTimelineLayout.Item)
+        /** An end pulled with ⌥: the clip keeps what it shows and changes its speed. */
+        case stretch(VideoTimelineLayout.Item, left: Bool)
     }
 
     /** Where a dragged clip or file would go. */
@@ -573,7 +575,11 @@ final class VideoTimelineCanvas: NSView {
             model.typingTitle = item.id
             return
         }
-        if let left = edge(item, p) { drag = .trim(item, left: left) } else if option, case .clip = item.kind { drag = .slip(item) } else { drag = .move(item) }
+        if let left = edge(item, p) {
+            var stretches = false
+            if option, case .clip = item.kind, let c = model.project.clips.first(where: { $0.id == item.id }) { stretches = !c.isPhoto && c.hold == nil }
+            drag = stretches ? .stretch(item, left: left) : .trim(item, left: left)
+        } else if option, case .clip = item.kind { drag = .slip(item) } else { drag = .move(item) }
     }
 
     func drag(to p: CGPoint, snap: Bool = true) {
@@ -612,6 +618,15 @@ final class VideoTimelineCanvas: NSView {
             }
             hint = VideoEditBar.clock(to)
         case .trim(let item, let left): trim(item, left: left, by: held([left ? item.start : item.end], clips: item.kind == .title || item.kind == .overlay || item.kind == .sound, id: item.id))
+        case .stretch(let item, let left):
+            let by = held([left ? item.start : item.end], clips: false, id: item.id)
+            model.drag { p in
+                guard let i = p.clips.firstIndex(where: { $0.id == item.id }) else { return }
+                p.clips[i].fit(max(p.minimumClip, p.clips[i].duration + (left ? -by : by)))
+            }
+            if let c = model.project.clips.first(where: { $0.id == item.id }) {
+                hint = "\(Int((c.speed * 100).rounded()))%, \(VideoEditBar.clock(c.duration))"
+            }
         case .slip(let item):
             model.drag { p in
                 guard let i = p.clips.firstIndex(where: { $0.id == item.id }) else { return }
@@ -750,7 +765,7 @@ final class VideoTimelineCanvas: NSView {
         if !moved {
             // A click moves the playhead there, too.
             switch drag {
-            case .move(let i), .slip(let i), .trim(let i, _):
+            case .move(let i), .slip(let i), .trim(let i, _), .stretch(let i, _):
                 let t = layout.time(p.x)
                 model.seek(to: min(max(t, i.start), max(i.start, i.end - model.shown.minimumClip)))
             case .scrub, .marker: break

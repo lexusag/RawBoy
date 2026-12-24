@@ -137,6 +137,10 @@ final class VideoEditorModel: ObservableObject {
     var beats: [String: [Double]] = [:]
     /** Files being looked into for speech, beats or movement, so none is twice. */
     var lookingInto = Set<String>()
+    /** The copies with frames in between that are being made, by clip. */
+    var betweenJobs: [UUID: VideoBetweenJob] = [:]
+    /** The files of such copies made since the app started. */
+    var betweenMade = Set<String>()
     private(set) var built: BuiltTimeline?
     private var builtStructure: Structure?
     private var undoStack: [VideoProject] = []
@@ -151,6 +155,8 @@ final class VideoEditorModel: ObservableObject {
     var peekTask: Task<Void, Never>?
     let recoveryFile: URL
     var exporter: VideoExporter?
+    /** What an export has made before it can start (frames in between); cancelled with it. */
+    var exportWork: VideoWork?
     var queueRunning = false
     private var timeObserver: Any?
     private let importCancel = CancelFlag()
@@ -765,6 +771,12 @@ final class VideoEditorModel: ObservableObject {
         clock.time = t
         // While the mouse drags the playhead a new place overtakes the last one.
         player.seek(to: VideoTimeline.time(t), toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
+    /** Lays the preview out again though the edit is the same: a file it uses came back. */
+    func rebuildAnew() {
+        builtStructure = nil
+        scheduleRebuild()
     }
 
     /** Lays the preview out again soon; changes that come meanwhile are taken in one go. */

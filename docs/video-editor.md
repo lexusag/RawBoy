@@ -22,7 +22,7 @@ page; the web Video page stays for grading flat clips quickly on a phone.
 - **Timeline:** one row of clips that closes its own gaps, with thumbnails and waveforms; titles, pictures and lights in rows
   above it, captions between, a row for each sound below. Click to select, double-click a title to type in it.
   - Drag an **edge to trim**, the **middle to move**; hold ⌥ and drag to **slip** (another part of the same clip, same place
-    and length). Edges stick to cuts, markers, beats and the playhead; **N** turns that off, ⌃ held while dragging too.
+    and length), or an end to change the clip's **speed**. Edges stick to cuts, markers, beats and the playhead; **N** turns that off, ⌃ held while dragging too.
   - Drop files between clips to insert them, above the clips to lay them over, with ⌥ onto a clip to replace it (its look,
     framing and length stay).
   - Drag on the ruler to scrub. Pinch, ⌘ and the wheel, `=` and `-` zoom; `0` shows the whole video.
@@ -71,8 +71,19 @@ page; the web Video page stays for grading flat clips quickly on a phone.
 - **Covers:** a blur, light leak or lens flare over a face, a sign or anything else, following it. RawBoy lists the stretches
   where its tracker wasn't sure, to be looked at one by one. A version can leave the covers out. **Watch a covered clip
   through before you publish it:** a tracker can lose something and be sure of it.
-- **Speed:** 25-400 %, ramps along the clip, **Every Recorded Frame** for high frame rate clips, and **Smooth slow
-  motion**, which makes the missing frames (macOS 15.4 or later; rendered once into Caches).
+- **Speed:** 10-2000 %, by slider, by step, by typing how long the clip should last, or by ⌥-dragging one of its ends on the
+  timeline; ramps along the clip; **Every Recorded Frame** for high frame rate clips. **Keep the sound's pitch** off lets
+  slowed sound go deep and hurried sound high.
+- **Frames in between** (shown where the speed lacks frames or leaves some out):
+  - **Recorded ones only** repeats or skips frames. Nothing is made up; slow motion steps.
+  - **Blended** mixes the recorded ones: a soft double picture in slow motion, motion blur in fast motion (good for
+    time-lapses). Works on every Mac.
+  - **Drawn in** makes new frames with Apple's frame interpolation (macOS 15.4 or later on Apple silicon). Clips recorded at
+    30 fps usually hold up to about half speed; the slower, the more hands, water and things that cross each other smear.
+    Recording at 60 or 120 fps is always better.
+
+  The frames are made for exactly the moments the video shows, on this Mac, into a ProRes copy in `RawBoy Proxies` next to
+  the clip. After a change of speed or a longer trim they are made again by themselves, and an export waits for them.
 - **Sound:** volume, fades, and **Clean up the voice** (Apple's voice isolation, with an amount).
 - **Transition in:** cut, crossfade, dip to black or white, push, wipe, zoom, light leak, lens flare. A transition is at
   most half of either clip.
@@ -167,7 +178,8 @@ the timeline's mouse methods and the screens in `VideoEditorUITests.swift`; `RAW
 - `VideoExporter.swift`: `AVAssetReader` → `AVAssetWriter`, 10-bit, multi-pass, loudness measured first, then applied with
   a limiter.
 - `VideoAnalysis.swift`: Vision's people and object tracking, shake, speech (SoundAnalysis), waveforms, voice isolation
-  (Apple's AUSoundIsolation), thumbnails, the microphone. `VideoSlowMotion.swift`: VideoToolbox's frame interpolation.
+  (Apple's AUSoundIsolation), thumbnails, the microphone. `VideoRetime.swift`: the copies with frames in between
+  (blended, or drawn by VideoToolbox's frame interpolation); `VideoClip.shownMoments` says which moments they hold.
   `Desktop/Speech/VideoCaptioner.swift`: Whisper through WhisperKit, the only code that needs it.
 - `VideoConverter.swift`: ffmpeg discovery and proxy conversion (`Process`).
 - Engine `pack/RawTakeConverter.swift` (macOS) + `ios/native/rawboy_rbraw.cpp` (`rb_rbraw_*`, macOS slice only, wraps
