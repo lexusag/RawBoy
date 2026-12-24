@@ -285,27 +285,27 @@ extension VideoProject {
     }
 }
 
-/** A stretch of the timeline where a cover may have come off what it hides: to be looked at before publishing. */
+/** A stretch of the timeline where covers of a clip may have come off what they hide: to be looked at before publishing. */
 struct VideoCoverDoubt: Equatable, Identifiable, Sendable {
     var clip: UUID
-    var cover: UUID
     var start: Double
     var end: Double
-    var id: String { "\(clip)-\(cover)-\(start)" }
+    var id: String { "\(clip)-\(start)" }
 }
 
 extension VideoProject {
-    /** Every stretch where a shown clip's cover has an unsure track, in timeline order. */
+    /** Every stretch where a shown clip's covers have an unsure track, in timeline order; one for covers that are unsure together. */
     var coverDoubts: [VideoCoverDoubt] {
         let starts = starts
         var out: [VideoCoverDoubt] = []
         for (i, c) in clips.enumerated() where !c.hidden {
             let to = c.hold != nil ? c.sourceIn + 0.001 : c.sourceOut
-            for cover in c.covers {
-                for s in cover.track.unsureSpans(from: c.sourceIn, to: to) {
-                    out.append(VideoCoverDoubt(clip: c.id, cover: cover.id, start: starts[i] + c.offset(ofSource: s.from),
-                                               end: starts[i] + (c.hold ?? c.offset(ofSource: s.to))))
-                }
+            var spans: [(from: Double, to: Double)] = []
+            for s in c.covers.flatMap({ $0.track.unsureSpans(from: c.sourceIn, to: to) }).sorted(by: { $0.from < $1.from }) {
+                if let last = spans.last, s.from <= last.to { spans[spans.count - 1].to = max(last.to, s.to) } else { spans.append(s) }
+            }
+            out += spans.map { s in
+                VideoCoverDoubt(clip: c.id, start: starts[i] + c.offset(ofSource: s.from), end: starts[i] + (c.hold ?? c.offset(ofSource: s.to)))
             }
         }
         return out.sorted { $0.start < $1.start }

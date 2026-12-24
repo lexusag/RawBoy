@@ -423,12 +423,18 @@ final class VideoPipelineTests: XCTestCase {
 
     func testCoversFollowInEveryPicture() async throws {
         // Flat, HLG and ordinary signals, turned and mirrored: the dot under the cover is gone, the one beside it stays.
-        let url = try await makeClip("dots.mov", width: 640, height: 360, seconds: 0.5) { x, y, _ in
-            let near = hypot((x - 0.25) * 16 / 9, y - 0.3) < 0.02 || hypot((x - 0.75) * 16 / 9, y - 0.7) < 0.02
-            return SIMD3(repeating: near ? 0.75 : 0.3)
+        // The dots are about three stops over the wall in each of them; 0.75 in a flat signal would be a lamp, which stays a
+        // bright disc behind a lens however far out of focus it is.
+        func dots(_ name: String, _ level: Float) async throws -> URL {
+            try await makeClip(name, width: 640, height: 360, seconds: 0.5) { x, y, _ in
+                let near = hypot((x - 0.25) * 16 / 9, y - 0.3) < 0.02 || hypot((x - 0.75) * 16 / 9, y - 0.7) < 0.02
+                return SIMD3(repeating: near ? level : 0.3)
+            }
         }
-        let m = try await material([url])
+        let ordinary = try await dots("dots.mov", 0.75), flat = try await dots("dots-flat.mov", 0.5)
+        let m = try await material([ordinary, flat])
         for source in [VideoSourceFormat.rec709, .appleLog, .hlg, .sLog3Cine, .fLog2, .nLog] {
+            let url = source == .rec709 || source == .hlg ? ordinary : flat
             for kind in VideoCoverKind.allCases {
                 for turns in 0..<4 {
                     for flip in [false, true] {
@@ -487,7 +493,7 @@ final class VideoPipelineTests: XCTestCase {
 
     /**
      * How long covers take on a 4K frame, and with RAWBOY_COVER_OUT=<folder> pictures of every look over
-     * RAWBOY_COVER_PHOTO, to be judged by eye.
+     * RAWBOY_COVER_PHOTO, to be judged by eye. RAWBOY_COVER_AT: where (x,y,w,h of the picture), several with ; between them.
      */
     func testCoversAreQuickEnoughToPlay() async throws {
         let renderer = try XCTUnwrap(VideoGradeRenderer.shared)
@@ -504,11 +510,12 @@ final class VideoPipelineTests: XCTestCase {
             source = renderer.texture(of: c)
         }
         let picture = try XCTUnwrap(source)
-        func rect(_ key: String) -> VideoTrackPoint? {
-            let v = environment[key]?.split(separator: ",").compactMap { Double($0) } ?? []
-            return v.count == 4 ? VideoTrackPoint(t: 0, x: v[0], y: v[1], w: v[2], h: v[3]) : nil
+        let given = (environment["RAWBOY_COVER_AT"] ?? "").split(separator: ";").compactMap { at -> VideoTrack? in
+            let v = at.split(separator: ",").compactMap { Double($0) }
+            return v.count == 4 ? VideoTrack(points: [VideoTrackPoint(t: 0, x: v[0], y: v[1], w: v[2], h: v[3])]) : nil
         }
-        let track = VideoTrack(points: [rect("RAWBOY_COVER_AT") ?? VideoTrackPoint(t: 0, x: 0.45, y: 0.4, w: 0.12, h: 0.24)])
+        let tracks = given.isEmpty ? [VideoTrack(points: [VideoTrackPoint(t: 0, x: 0.45, y: 0.4, w: 0.12, h: 0.24)])] : given
+        let track = tracks[0]
         func draw(_ covers: [VideoCover], _ times: Int) -> (ms: Double, frame: CVPixelBuffer?) {
             var layer = VideoLayerDraw(source: .photo(picture))
             layer.covers = covers.compactMap { $0.draw(at: 0, light: $0.track) }
@@ -520,7 +527,13 @@ final class VideoPipelineTests: XCTestCase {
         _ = draw(everyLook(track).map(\.cover), 2)
         let none = draw([], 10).ms
         for (name, cover) in everyLook(track) {
-            let (ms, out) = draw([cover], 10)
+            let all = tracks.map { t in
+                var c = cover
+                c.track = t
+                c.faceLight(at: 0)
+                return c
+            }
+            let (ms, out) = draw(all, 10)
             print(String(format: "VIDEO-TEST 4K frame, cover %@: %.1f ms (without %.1f)", name, ms, none))
             XCTAssertLessThan(ms, 200, name)
             if let folder = environment["RAWBOY_COVER_OUT"], let out {

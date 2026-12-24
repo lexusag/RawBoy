@@ -239,7 +239,7 @@ extension VideoEditorModel {
             }
             if finds.found.isEmpty { message = "\(search.nothing) in \(clip.name). Use Cover Something… to cover by hand." }
             let kind = coverKind
-            let covers = covers(finds, in: clip) { .new(kind, VideoTrack(points: []), at: 0) }
+            let covers = covers(finds, in: clip) { .automatic(kind) }
             var left = 0
             edit { p in
                 p.changeClip(id) { left = $0.cover(covers, parts: search.parts, from: finds.from, to: finds.to) }

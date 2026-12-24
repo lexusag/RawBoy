@@ -327,6 +327,12 @@ final class VideoRulesTests: XCTestCase {
         XCTAssertEqual(d.count, 1)
         XCTAssertEqual(d[0].start, 4 + 0.45, accuracy: 1e-9)
         XCTAssertEqual(d[0].end, 4 + 1.05, accuracy: 1e-9)
+        // Two covers that are unsure at about the same time are one place to look at.
+        let later = (0...40).map { VideoTrackPoint(t: Double($0) / 10, x: 0.2, y: 0.5, w: 0.1, h: 0.1, sure: (15...30).contains($0) ? 0.1 : 1) }
+        p.clips[1].covers.append(VideoCover(kind: .blur, track: VideoTrack(points: later)))
+        XCTAssertEqual(p.coverDoubts.count, 1)
+        XCTAssertEqual(p.coverDoubts[0].start, 4 + 0.45, accuracy: 1e-9)
+        XCTAssertEqual(p.coverDoubts[0].end, 4 + 1.55, accuracy: 1e-9)
         p.clips[1].hidden = true
         XCTAssertTrue(p.coverDoubts.isEmpty)
     }

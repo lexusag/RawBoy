@@ -144,6 +144,7 @@ struct VideoEditBar: View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 7) {
                 tools
+                grab
                 Spacer(minLength: 6)
                 VideoTimeReadout(model: model, clock: model.clock)
                 Spacer(minLength: 6)
@@ -168,6 +169,7 @@ struct VideoEditBar: View {
             HStack(spacing: 5) {
                 VideoTimeReadout(model: model, clock: model.clock)
                 Spacer(minLength: 6)
+                grab
                 view
             }
             .frame(height: 32)
@@ -226,8 +228,9 @@ struct VideoEditBar: View {
         button("trash", "Remove what is selected (⌫)", model.selected != nil) { model.deleteSelected() }
         line
         button("bookmark", "Add or remove a marker at the playhead (M)") { model.toggleMarker() }
-        button("camera", "Save this frame as a picture (G)") { model.grabFrame() }
     }
+
+    private var grab: some View { button("camera", "Save this frame as a picture (G)") { model.grabFrame() } }
 
     /** Snapping, the timeline's zoom and export. */
     @ViewBuilder

@@ -20,7 +20,7 @@ extension VideoEditorModel {
         guard search != project.autoCover?.search else { return }
         coverTrouble = [:]
         let kind = store.string(forKey: Self.kindKey).flatMap(VideoCoverKind.init) ?? .leak
-        edit { $0.setAutoCover(search, look: .new(kind, VideoTrack(points: []), at: 0)) }
+        edit { $0.setAutoCover(search, look: .automatic(kind)) }
     }
 
     /** Changes the look of what Auto Cover found, except where a cover was given a look of its own. */
@@ -44,7 +44,7 @@ extension VideoEditorModel {
     /** The same kind of look for all of them, drawn anew. */
     func varyAutoLook() {
         changeAutoLook { l in
-            l.leak = VideoCoverLeak(Censor.leak())
+            l.leak = VideoCoverLeak(Censor.leak(VideoCover.gentleLeaks.randomElement()))
             l.flare = VideoCoverFlare(Censor.flare())
         }
     }

@@ -56,6 +56,20 @@ extension VideoCover {
         return c
     }
 
+    /**
+     * What covers that are found by themselves start with. There are often several in one picture, where a beam each, which is
+     * what a Light leak starts with, would fill it with bars: a glow stays with what it covers.
+     */
+    static func automatic(_ kind: VideoCoverKind) -> VideoCover {
+        var c = new(kind, VideoTrack(points: []), at: 0)
+        c.leak = VideoCoverLeak(Censor.leak(.blob))
+        c.leak.palette = FilmPalette.warm.rawValue
+        return c
+    }
+
+    /** The leaks that go well together when a picture has several covers. */
+    static let gentleLeaks = Censor.leakTypes.filter { $0 != .streak }
+
     /** Turns a beam that would come from the far side of the picture round. Only ever once: it mustn't jump while the clip plays. */
     mutating func faceLight(at t: Double) {
         guard let p = track.at(t) else { return }
