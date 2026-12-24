@@ -511,6 +511,35 @@ final class VideoPipelineTests: XCTestCase {
         XCTAssertGreaterThan(f.at(0.3, 0.5).x, 0.25)
     }
 
+    /** Every codec, in one pass and in several, with each sound rate the app offers: the encoder refuses some only when the file is finished. */
+    func testEveryCodecPassAndSoundRateIsWritten() async throws {
+        let a = try await makeClip("codec.mov", width: 480, height: 270, seconds: 2, volume: 0.2) { x, y, t in SIMD3(x, y, 0.5 + 0.4 * sin(t * 6)) }
+        let m = try await material([a])
+        let rates = Set(VideoDestination.all.map(\.audioKbps) + [128, 192, 256, 320])
+        for upright in [false, true] {
+            let p = project([a], m, width: upright ? 270 : 480, height: upright ? 480 : 270)
+            for codec in [VideoCodecChoice.h264, .hevc] {
+                for multiPass in [false, true] {
+                    for kbps in multiPass ? [256] : rates.sorted() {
+                        let what = "\(codec) \(p.width)x\(p.height) passes \(multiPass) sound \(kbps)"
+                        do {
+                            let url = try await export(p, m, VideoExportSettings(codec: codec, rateMode: .bitrate, bitrateMbps: 2, audioKbps: kbps, multiPass: multiPass),
+                                                       name: what)
+                            let asset = AVURLAsset(url: url)
+                            let picture = try await asset.loadTracks(withMediaType: .video), sound = try await asset.loadTracks(withMediaType: .audio)
+                            let seconds = try await asset.load(.duration).seconds
+                            XCTAssertEqual(picture.count, 1, what)
+                            XCTAssertEqual(sound.count, 1, what)
+                            XCTAssertEqual(seconds, 2, accuracy: 0.1, what)
+                        } catch {
+                            XCTFail("\(what): \(error as NSError)")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // MARK: Sound
 
     func testSoundIsEvenedOutAndDucksUnderSpeech() async throws {

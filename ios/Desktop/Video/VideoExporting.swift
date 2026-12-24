@@ -250,7 +250,8 @@ extension VideoEditorModel {
         } catch is CancellationError {
             setState(id, .cancelled)
         } catch {
-            setState(id, .failed(error.localizedDescription))
+            let e = error as NSError
+            setState(id, .failed([e.localizedDescription, e.localizedFailureReason].compactMap { $0 }.joined(separator: " ")))
         }
     }
 

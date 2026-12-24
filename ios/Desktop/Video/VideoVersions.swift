@@ -190,6 +190,7 @@ struct VideoDestination: Equatable, Identifiable, Sendable {
     var maxBytes: Double?
     var maxFps: Double
     var codec: VideoCodecChoice = .h264
+    /** At most 320: Apple's AAC encoder takes no more for stereo (YouTube suggests 384). */
     var audioKbps: Double
     var safe: VideoSafeArea?
     /** Mbit/s at 1080p up to 30 frames a second, and above that. */
@@ -205,11 +206,11 @@ struct VideoDestination: Equatable, Identifiable, Sendable {
     static let all: [VideoDestination] = [
         VideoDestination(
             id: "youtube", name: "YouTube", suffix: "YouTube", shapes: 1.2...3, bestWidth: 1920, bestHeight: 1080, maxLongSide: 3840,
-            maxSeconds: 12 * 3600, maxBytes: 256e9, maxFps: 60, audioKbps: 384, mbps: (8, 12), mbps4K: (45, 68),
+            maxSeconds: 12 * 3600, maxBytes: 256e9, maxFps: 60, audioKbps: 320, mbps: (8, 12), mbps4K: (45, 68),
             notes: ["Named markers become chapters when there are three or more, each at least 10 s, the first at 0:00."]),
         VideoDestination(
             id: "shorts", name: "YouTube Shorts", suffix: "Shorts", shapes: 0.4...1.01, bestWidth: 1080, bestHeight: 1920,
-            maxLongSide: 1920, maxSeconds: 180, maxBytes: nil, maxFps: 60, audioKbps: 384,
+            maxLongSide: 1920, maxSeconds: 180, maxBytes: nil, maxFps: 60, audioKbps: 320,
             safe: VideoSafeArea(top: 0.12, bottom: 0.2, left: 0.04, right: 0.16), mbps: (8, 12), mbps4K: (45, 68),
             notes: ["Over one minute with music that someone claims, YouTube blocks the Short everywhere."]),
         VideoDestination(

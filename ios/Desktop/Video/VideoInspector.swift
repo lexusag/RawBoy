@@ -271,7 +271,7 @@ struct VideoInspector: View {
         VideoSection("File") {
             Picker("Recorded as", selection: bind("source", clip.grade.source) { $0.grade.source = $1 }) {
                 ForEach(VideoSourceFormat.allCases, id: \.self) { f in
-                    Text(f == .auto ? "Automatic: \(model.resolvedSource(clip).label)" : f.label).tag(f)
+                    Text(f == .auto ? "Automatic: " + String(model.resolvedSource(clip).label.prefix { $0 != "(" }).trimmingCharacters(in: .whitespaces) : f.label).tag(f)
                 }
             }
             if let size = model.pictureSize(clip) {

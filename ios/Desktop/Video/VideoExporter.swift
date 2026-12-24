@@ -130,7 +130,8 @@ final class VideoExporter: @unchecked Sendable {
         if audioOut != nil {
             let a = AVAssetWriterInput(mediaType: .audio, outputSettings: [
                 AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 48_000, AVNumberOfChannelsKey: 2,
-                AVEncoderBitRateKey: Int(settings.audioBitsPerSecond),
+                // More than the encoder takes for 48 kHz stereo fails only when the file is finished.
+                AVEncoderBitRateKey: Int(min(320_000, max(64_000, settings.audioBitsPerSecond))),
             ])
             a.expectsMediaDataInRealTime = false
             if writer.canAdd(a) {

@@ -13,6 +13,7 @@ struct VideoTimelineStrip: NSViewRepresentable {
         scroll.hasHorizontalScroller = true
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
+        scroll.scrollerStyle = .overlay
         scroll.drawsBackground = true
         scroll.backgroundColor = NSColor(calibratedWhite: 0.11, alpha: 1)
         scroll.contentView.postsBoundsChangedNotifications = true
@@ -42,7 +43,7 @@ struct VideoTimelineLayout {
         var hidden = false
     }
 
-    static let ruler: CGFloat = 24, above: CGFloat = 24, captions: CGFloat = 18, clip: CGFloat = 66, sound: CGFloat = 30, gap: CGFloat = 4
+    static let ruler: CGFloat = 34, above: CGFloat = 24, captions: CGFloat = 18, clip: CGFloat = 66, sound: CGFloat = 30, gap: CGFloat = 4
     /** Room before 0, so its edge can be grabbed. */
     static let lead: CGFloat = 14
 
@@ -287,9 +288,9 @@ final class VideoTimelineCanvas: NSView {
         while VideoTimelineLayout.lead + t * scale < dirty.maxX {
             let x = VideoTimelineLayout.lead + t * scale
             NSColor(calibratedWhite: 0.45, alpha: 1).setFill()
-            NSRect(x: x, y: h - 7, width: 1, height: 7).fill()
+            NSRect(x: x, y: 3, width: 1, height: 11).fill()
             let m = Int(t) / 60, s = t - Double(m * 60)
-            label(step < 1 ? String(format: "%d:%04.1f", m, s) : String(format: "%d:%02d", m, Int(s)), NSRect(x: x + 4, y: 4, width: 66, height: 14), size: 10,
+            label(step < 1 ? String(format: "%d:%04.1f", m, s) : String(format: "%d:%02d", m, Int(s)), NSRect(x: x + 4, y: 2, width: 66, height: 13), size: 10,
                   colour: NSColor(calibratedWhite: 0.62, alpha: 1))
             t += step
         }
@@ -297,8 +298,8 @@ final class VideoTimelineCanvas: NSView {
             let x = VideoTimelineLayout.lead + m.time * scale
             guard x > dirty.minX - 120, x < dirty.maxX + 4 else { continue }
             NSColor.white.setFill()
-            NSRect(x: x - 1, y: 2, width: 2, height: h - 2).fill()
-            if !m.name.isEmpty { label(m.name, NSRect(x: x + 4, y: 11, width: 110, height: 12), size: 9) }
+            NSRect(x: x - 1, y: 16, width: 2, height: h - 16).fill()
+            if !m.name.isEmpty { label(m.name, NSRect(x: x + 4, y: 17, width: 110, height: 13), size: 10) }
         }
     }
 

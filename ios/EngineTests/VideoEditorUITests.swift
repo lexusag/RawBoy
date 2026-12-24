@@ -254,6 +254,7 @@ final class VideoEditorUITests: XCTestCase {
         try await show("5-clip-panel", CGSize(width: 310, height: 2200), VideoInspectorOf(m, m.project.clips[0].id))
         try await show("6-video-panel", CGSize(width: 310, height: 1700), VideoInspectorOf(m, nil))
         try await show("7-export", CGSize(width: 560, height: 760), VideoExportSheet(model: m))
+        m.copiedClip = m.project.clips[0]
         try await show("8-paste", CGSize(width: 420, height: 380), VideoPasteSheet(model: m))
         try await show("9-looks", CGSize(width: 600, height: 520), VideoLookBrowser(model: m, clip: m.project.clips[0]))
     }

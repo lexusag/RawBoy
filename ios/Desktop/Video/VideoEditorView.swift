@@ -245,7 +245,7 @@ struct VideoPasteSheet: View {
                     model.showingPaste = false
                     model.paste(parts, all: all)
                 }
-                .keyboardShortcut(.defaultAction).disabled(parts == VideoPasteParts(look: false))
+                .buttonStyle(.rawboyPrimary).keyboardShortcut(.defaultAction).disabled(parts == VideoPasteParts(look: false))
             }
         }
         .padding(20)
