@@ -718,13 +718,13 @@ final class VideoPipelineTests: XCTestCase {
         XCTAssertEqual(tape, 500, accuracy: 15)
     }
 
-    /** `RAWBOY_VIDEO_BENCH=1`: how long a second of 1080p and 4K takes to blend and to draw. */
+    /** `RAWBOY_VIDEO_BENCH=1`: how long a second of 1080p and 4K takes to blend and to draw (the first drawing loads the model). */
     func testRetimeTimings() async throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["RAWBOY_VIDEO_BENCH"] != nil, "Set RAWBOY_VIDEO_BENCH=1")
         for (w, h) in [(1920, 1080), (3840, 2160)] {
             let url = try await makeClip("bench\(w).mov", width: w, height: h, seconds: 0.5) { x, y, t in SIMD3(0.3 + 0.2 * sin(x * 40 + t), 0.4 + 0.1 * y, 0.3) }
             let m = try await material([url])
-            for (between, speed) in [(VideoBetween.blend, 0.25), (.drawn, 0.5), (.drawn, 0.25), (.blend, 4)] where between != .drawn || VideoRetime.canDraw {
+            for (between, speed) in [(VideoBetween.blend, 0.25), (.drawn, 0.5), (.drawn, 0.5), (.drawn, 0.25), (.blend, 4)] where between != .drawn || VideoRetime.canDraw {
                 var p = project([url], m, width: w, height: h)
                 p.fps = 30
                 p.clips[0].between = between

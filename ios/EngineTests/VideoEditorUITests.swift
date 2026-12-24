@@ -295,7 +295,9 @@ final class VideoEditorUITests: XCTestCase {
         XCTAssertNotNil(material.media[made.path]?.video)
         // Cancelled: the recorded frames, and nothing starts again.
         m.editSelected { $0.speed = 0.35 }
-        try await wait("the job") { !m.betweenJobs.isEmpty }
+        // The export's speed had a job of its own, which this one replaces.
+        let wanted = m.project.clips[0].betweenRecipe(fps: 30)
+        try await wait("the job") { m.betweenJobs.values.contains { $0.copy.recipe == wanted } }
         m.betweenJobs.values.forEach { $0.work.cancel() }
         try await wait("the job's end") { m.betweenJobs.isEmpty && !m.isRebuilding }
         XCTAssertEqual(m.project.clips[0].between, .recorded)

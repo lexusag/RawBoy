@@ -28,7 +28,7 @@ enum VideoRetime {
         }
         let (size, transform, formats) = try await track.load(.naturalSize, .preferredTransform, .formatDescriptions)
         let width = Int(abs(size.width)), height = Int(abs(size.height))
-        let writer = try VideoRetimeWriter(url, width: width, height: height, transform: transform, format: formats.first, work: work)
+        let writer = try VideoRetimeWriter(url, of: media.url, width: width, height: height, transform: transform, format: formats.first, work: work)
         let frame = 1 / max(1, media.fps > 0 ? media.fps : 30)
         let reader = try VideoRetimeReader(media, track, from: start - 3 * frame, to: end + 2 * frame)
 
@@ -170,14 +170,16 @@ private final class VideoRetimeReader {
 /** Writes the copy beside its final name, and puts it there when it is whole. */
 private final class VideoRetimeWriter {
     private let url: URL
+    private let source: URL
     private let part: URL
     private let writer: AVAssetWriter
     private let input: AVAssetWriterInput
     private let adaptor: AVAssetWriterInputPixelBufferAdaptor
     private let work: VideoWork
 
-    init(_ url: URL, width: Int, height: Int, transform: CGAffineTransform, format: CMFormatDescription?, work: VideoWork) throws {
+    init(_ url: URL, of source: URL, width: Int, height: Int, transform: CGAffineTransform, format: CMFormatDescription?, work: VideoWork) throws {
         self.url = url
+        self.source = source
         self.work = work
         part = url.deletingPathExtension().appendingPathExtension("\(UUID().uuidString.prefix(8)).part.mov")
         writer = try AVAssetWriter(outputURL: part, fileType: .mov)
@@ -218,6 +220,11 @@ private final class VideoRetimeWriter {
         writer.endSession(atSourceTime: VideoTimeline.time(end))
         await writer.finishWriting()
         guard writer.status == .completed else { throw failure }
+        // An export made the same frames meanwhile and may be reading them.
+        if VideoCache.isFresh(url, from: source) {
+            try? FileManager.default.removeItem(at: part)
+            return
+        }
         try? FileManager.default.removeItem(at: url)
         try FileManager.default.moveItem(at: part, to: url)
     }
@@ -269,18 +276,19 @@ final class VideoFrameBlender {
         if let pool { CVPixelBufferPoolCreatePixelBuffer(nil, pool, &made) }
         guard let made else { throw VideoFrames.Failure(message: "No memory for frames") }
         CVBufferPropagateAttachments(first.buffer, made)
-        // The ten bits are the upper ones of each sixteen.
-        var scale = 1 / (max(1e-6, weight) * 64)
+        // The ten bits are the upper ones of each sixteen: half a step more, and whoever cuts the lower six off has rounded.
+        let scale = 1 / max(1e-6, weight), half: Float = 32, low: Float = 0, high: Float = 65535
         CVPixelBufferLockBaseAddress(made, [])
         defer { CVPixelBufferUnlockBaseAddress(made, []) }
         for p in planes.indices {
             Self.rows(made, p) { samples, y, n in
                 planes[p].withUnsafeBufferPointer { sum in
+                    var scale = scale, half = half, low = low, high = high
                     var line = [Float](repeating: 0, count: n)
-                    vDSP_vsmul(sum.baseAddress! + y * n, 1, &scale, &line, 1, vDSP_Length(n))
-                    vDSP_vfixru16(line, 1, samples, 1, vDSP_Length(n))
+                    vDSP_vsmsa(sum.baseAddress! + y * n, 1, &scale, &half, &line, 1, vDSP_Length(n))
+                    vDSP_vclip(line, 1, &low, &high, &line, 1, vDSP_Length(n))
+                    vDSP_vfixu16(line, 1, samples, 1, vDSP_Length(n))
                 }
-                for x in 0..<n { samples[x] = min(samples[x], 1023) << 6 }
             }
         }
         return made
@@ -320,27 +328,34 @@ final class VideoFrameBlender {
         }
     }
 
-    /** How different two frames are: the mean change of brightness over a coarse grid, 0..1. */
+    /** How different two frames are: the mean changes of brightness and of both colour channels over a coarse grid, added up. */
     static func change(_ a: CVPixelBuffer, _ b: CVPixelBuffer) -> Double {
         func samples(_ f: CVPixelBuffer) -> [Double] {
             CVPixelBufferLockBaseAddress(f, .readOnly)
             defer { CVPixelBufferUnlockBaseAddress(f, .readOnly) }
-            guard CVPixelBufferIsPlanar(f), let base = CVPixelBufferGetBaseAddressOfPlane(f, 0) else { return [] }
-            let w = CVPixelBufferGetWidthOfPlane(f, 0), h = CVPixelBufferGetHeightOfPlane(f, 0), row = CVPixelBufferGetBytesPerRowOfPlane(f, 0)
-            let wide = row >= w * 2
+            guard CVPixelBufferIsPlanar(f) else { return [] }
             var out: [Double] = []
-            for j in 0..<36 {
-                let line = base.advanced(by: (j * 2 + 1) * h / 72 * row)
-                for i in 0..<64 {
-                    let x = (i * 2 + 1) * w / 128
-                    out.append(wide ? Double(line.assumingMemoryBound(to: UInt16.self)[x]) / 65535 : Double(line.assumingMemoryBound(to: UInt8.self)[x]) / 255)
+            for p in 0..<min(2, CVPixelBufferGetPlaneCount(f)) {
+                guard let base = CVPixelBufferGetBaseAddressOfPlane(f, p) else { return [] }
+                // The second plane holds the two colour channels side by side.
+                let w = CVPixelBufferGetWidthOfPlane(f, p), h = CVPixelBufferGetHeightOfPlane(f, p), channels = p + 1
+                let row = CVPixelBufferGetBytesPerRowOfPlane(f, p), wide = row >= w * channels * 2
+                for j in 0..<36 {
+                    let line = base.advanced(by: (j * 2 + 1) * h / 72 * row)
+                    for i in 0..<64 {
+                        for x in 0..<channels {
+                            let at = (i * 2 + 1) * w / 128 * channels + x
+                            out.append(wide ? Double(line.assumingMemoryBound(to: UInt16.self)[at]) / 65535
+                                : Double(line.assumingMemoryBound(to: UInt8.self)[at]) / 255)
+                        }
+                    }
                 }
             }
             return out
         }
         let x = samples(a), y = samples(b)
         guard x.count == y.count, !x.isEmpty else { return 0 }
-        return zip(x, y).reduce(0) { $0 + abs($1.0 - $1.1) } / Double(x.count)
+        return zip(x, y).reduce(0) { $0 + abs($1.0 - $1.1) } / Double(64 * 36)
     }
 }
 
