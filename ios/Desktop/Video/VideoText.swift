@@ -18,6 +18,8 @@ enum VideoText {
 
     /** RawBoy's amber, for the word being said. */
     static let accent = "#E8A33D"
+    /** The yellow of film subtitles. */
+    static let filmYellow = "#FFE11A"
 
     private static let lock = NSLock()
     private static var kept: [String: Picture] = [:]
@@ -77,6 +79,11 @@ enum VideoText {
         case .outline:
             look.weight = .semibold
             look.outline = 0.09
+        case .film:
+            look.colour = colour(filmYellow)
+            look.weight = .semibold
+            look.outline = 0.13
+            look.outlineAlpha = 1
         case .panel:
             look.weight = .medium
             look.panel = true
@@ -84,10 +91,12 @@ enum VideoText {
             look.weight = .heavy
             look.outline = 0.11
         }
+        // Amber doesn't stand out among yellow letters; white does.
+        let said = settings.style == .film ? SIMD3<Float>(1, 1, 1) : colour(accent)
         var runs: [Run] = []
         for (i, w) in c.words.enumerated() {
             if i > 0 { runs.append(Run(text: c.words[i - 1].line == w.line ? " " : "\n", colour: look.colour)) }
-            runs.append(Run(text: w.text, colour: i == word ? colour(accent) : look.colour))
+            runs.append(Run(text: w.text, colour: i == word ? said : look.colour))
         }
         let key = "c|\(c.text)|\(word ?? -1)|\(settings.style.rawValue)|\(look.size)|\(Int(width))x\(Int(height))"
         return picture(key, width: width, height: height, renderer: renderer) { draw(runs, look, letters: .max) }
@@ -116,6 +125,7 @@ enum VideoText {
         var panel = false
         /** An outline this share of the letters' size; 0 = a soft shadow instead. */
         var outline = 0.0
+        var outlineAlpha = 0.85
         var maxWidth = 1e6
 
         init(size: Double, colour: SIMD3<Float>) {
@@ -195,7 +205,7 @@ enum VideoText {
             let edge = NSMutableAttributedString(attributedString: text)
             let all = NSRange(location: 0, length: edge.length)
             edge.addAttribute(NSAttributedString.Key(kCTStrokeWidthAttributeName as String), value: look.outline * 200, range: all)
-            edge.addAttribute(NSAttributedString.Key(kCTStrokeColorAttributeName as String), value: CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.85), range: all)
+            edge.addAttribute(NSAttributedString.Key(kCTStrokeColorAttributeName as String), value: CGColor(srgbRed: 0, green: 0, blue: 0, alpha: look.outlineAlpha), range: all)
             c.setLineJoin(.round)
             CTFrameDraw(CTFramesetterCreateFrame(CTFramesetterCreateWithAttributedString(edge), CFRange(), path, nil), c)
         } else if !look.panel {

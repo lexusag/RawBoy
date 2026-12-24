@@ -9,7 +9,8 @@ import UniformTypeIdentifiers
 /** A long job in the corner of the preview: what it is doing, how far it is, and its Cancel. */
 struct VideoTaskLine: Identifiable {
     let id = UUID()
-    let name: String
+    /** Changes as the job goes on; the line stays the same one, or nobody could take it away at the end. */
+    var name: String
     let work: VideoWork
     var progress = 0.0
 }

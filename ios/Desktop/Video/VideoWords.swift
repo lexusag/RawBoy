@@ -234,11 +234,12 @@ struct VideoTranscript: Codable, Equatable, Sendable {
 }
 
 enum VideoCaptionStyle: String, Codable, CaseIterable, Sendable {
-    case outline, panel, bold
+    case outline, film, panel, bold
 
     var label: String {
         switch self {
         case .outline: "White, thin outline"
+        case .film: "Yellow, black outline"
         case .panel: "On a dark panel"
         case .bold: "Large and bold"
         }
@@ -250,7 +251,7 @@ enum VideoCaptionStyle: String, Codable, CaseIterable, Sendable {
     func lineLength(portrait: Bool) -> Int {
         switch self {
         case .bold: portrait ? 16 : 26
-        case .outline, .panel: portrait ? 26 : 40
+        case .outline, .film, .panel: portrait ? 26 : 40
         }
     }
 }
@@ -259,7 +260,7 @@ struct VideoCaptionSettings: Codable, Equatable, Sendable {
     /** Drawn into the picture. */
     var burnIn = false
     var style: VideoCaptionStyle = .outline
-    /** The word being said in the accent colour. */
+    /** The word being said in the accent colour (white in the yellow style). */
     var highlight = false
     /** The centre of the captions, from the top. */
     var y: Double = 0.78
