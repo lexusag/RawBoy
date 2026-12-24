@@ -828,10 +828,11 @@ struct CameraScreen: View {
                 }
                 .frame(width: cameraHitSize, height: cameraHitSize)
                 // Over the slot's edge, not in its layout: the count comes and goes and nothing else moves.
-                .overlay(alignment: countBelow ? .bottom : .leading) {
+                .overlay(alignment: countBelow ? .top : .leading) {
                     if let progress = vm.stackProgress {
+                        // Below the layers the count hangs from its top: LONG's two lines grow away from the icon.
                         stackCount(progress, centred: countBelow)
-                            .offset(x: countBelow ? 0 : Self.stackCountStart, y: countBelow ? 6 : 0)
+                            .offset(x: countBelow ? 0 : Self.stackCountStart, y: countBelow ? cameraHitSize - 8 : 0)
                     }
                 }
             } else if vm.unsaved > 0, vm.pending == 0 {
@@ -3396,6 +3397,8 @@ private struct MergeLayersIcon: View {
 
     private func follow() async {
         if merging {
+            // A shot taken while the last one's sheets are still on their way goes on with the same beat: starting
+            // over would tear the pile open.
             ended = nil
             if started == nil, !reduceMotion { started = Date() }
             return

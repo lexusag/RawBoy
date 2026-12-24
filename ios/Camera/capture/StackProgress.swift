@@ -102,8 +102,8 @@ struct StackProgress: Equatable, Sendable {
 }
 
 /**
- * The motion of the stacking icon, a bar of four even beats: the bottom sheet snaps up onto the middle one (tick), the
- * top sheet snaps down onto both (tick), the pile holds, it springs open. Drawn after the animator's rules: each move
+ * The motion of the stacking icon, a bar of five even beats: the bottom sheet snaps up onto the middle one (tick), the
+ * top sheet snaps down onto both (tick), the pile rests for a whole beat more (the pause), it springs open. Drawn after the animator's rules: each move
  * has a wind-up the other way, gathers speed, lands on the beat, squashes and rings out; the sheet that is hit gives
  * way. A function of time alone, so that it never stutters. All its numbers are here.
  */
@@ -115,9 +115,10 @@ enum LayersBeat {
         var height: Double = 1
     }
 
-    /** One beat; contacts fall on the first and the second, the opening on the third. */
+    /** One beat; contacts fall on the first and the second, the opening on the fourth. */
     static let beat = 0.4
-    static let cycle = 4 * beat
+    static let openAt = 4 * beat
+    static let cycle = 5 * beat
     /** Back to the symbol when the stacking ends. */
     static let settle = 0.3
     /** A sheet's distance from the middle: as the symbol has it, open (wider, so that the move reads), and stuck. */
@@ -145,38 +146,38 @@ enum LayersBeat {
             }
         }
         let t = max(time, 0).truncatingRemainder(dividingBy: cycle)
-        // How far the pile is open: it springs open on the third beat and stays so into the next round; the very first
+        // How far the pile is open: it springs open on the fourth beat and stays so into the next round; the very first
         // round springs open from the symbol.
         let open: Double
         if time < cycle, t < beat - windUp - flight {
             open = symbolGap + (openGap - symbolGap) * spring(t)
-        } else if t >= 3 * beat {
-            open = stuckGap + (openGap - stuckGap) * spring(t - 3 * beat)
+        } else if t >= openAt {
+            open = stuckGap + (openGap - stuckGap) * spring(t - openAt)
         } else if t < beat {
             // Still ringing from the opening of the round before.
-            open = stuckGap + (openGap - stuckGap) * spring(t + beat)
+            open = stuckGap + (openGap - stuckGap) * spring(t + cycle - openAt)
         } else {
             open = openGap
         }
         var bottom = Sheet(offset: open), middle = Sheet(offset: 0), top = Sheet(offset: -open)
         // Each half of the pile: open until it is its turn, stuck from its beat to the opening.
-        if t < 3 * beat {
+        if t < openAt {
             bottom = snap(t, to: beat, from: open, side: 1)
             top = snap(t, to: 2 * beat, from: open, side: -1)
             // A breath in before the pile bursts open.
-            let breath = 0.5 * sin(.pi * min(max((t - (3 * beat - 0.1)) / 0.2, 0), 0.5))
+            let breath = 0.5 * sin(.pi * min(max((t - (openAt - 0.1)) / 0.2, 0), 0.5))
             bottom.offset -= breath
             top.offset += breath
         }
         // The hits: the pile gives way in the direction of the blow and springs back; who meets squashes.
-        if t >= beat, t < 3 * beat {
+        if t >= beat, t < openAt {
             let first = t - beat
             middle.offset -= push * ring(first)
             bottom.offset -= push * ring(first)
             squeeze(&middle, first)
             squeeze(&bottom, first)
         }
-        if t >= 2 * beat, t < 3 * beat {
+        if t >= 2 * beat, t < openAt {
             let second = t - 2 * beat
             top.offset += push * ring(second)
             middle.offset += push * ring(second)
@@ -189,11 +190,11 @@ enum LayersBeat {
 
     /**
      * When the icon may go back to the symbol after the stacking ended at `ended`: a pile half made is finished
-     * first, both ticks, so that the move never breaks off in the middle.
+     * first, both ticks (a wind-up that has only just begun springs back instead), so that the move never breaks off in the middle.
      */
     static func restAt(_ ended: Double) -> Double {
         let phase = max(ended, 0).truncatingRemainder(dividingBy: cycle), piled = 2 * beat + 0.15
-        return phase > beat - flight - windUp && phase < piled ? ended - phase + piled : ended
+        return phase > beat - flight && phase < piled ? ended - phase + piled : ended
     }
 
     /** The bottom (`side` 1) or top (-1) sheet on its way from open to stuck, meeting the pile at `contact`. */
