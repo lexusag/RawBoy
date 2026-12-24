@@ -77,6 +77,8 @@ data class FilmLeak(
     val tint: Float = 0f,
     val fade: Float = 0f,
     val contrast: Float = 0f,
+    /** Hide what lies under it (web, Desktop and iOS). Not drawn on Android yet, only kept, so the edits don't lose it. */
+    val hide: Boolean = false,
 )
 
 class FilmLeakUniforms(
@@ -481,6 +483,7 @@ object FilmLeaks {
             tint = num(s.opt("tint"), -100f, 100f) ?: 0f,
             fade = num(s.opt("fade"), 0f, 100f) ?: 0f,
             contrast = num(s.opt("contrast"), -100f, 100f) ?: 0f,
+            hide = s.opt("hide") as? Boolean ?: false,
         )
     }
 
@@ -548,6 +551,7 @@ object FilmLeaks {
                     put("tint", l.tint.toString().toDouble())
                     put("fade", l.fade.toString().toDouble())
                     put("contrast", l.contrast.toString().toDouble())
+                    put("hide", l.hide)
                 },
             )
         }

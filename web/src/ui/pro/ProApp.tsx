@@ -440,7 +440,7 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
     store.setCrop(cropWithAspect(cropOf(state.params), ratio, frameLens.frameWidth, frameLens.frameHeight, sidesNow));
   };
   const maskView = masksMode && showMask && !showOriginal ? selectedId : null;
-  const inInspector = !healMode && !masksMode && !geometryMode && !leaksMode && !fxMode && !censorMode && !presetsMode;
+  const inInspector = !healMode && !masksMode && !geometryMode && !leaksMode && !fxMode && !flaresMode && !censorMode && !presetsMode;
   const checkView = !showOriginal && !maskView
     ? (healMode ? checkViewCode(retouchCheckMode, spotSensitivity) : inInspector ? portraitCheckView : 0)
     : 0;

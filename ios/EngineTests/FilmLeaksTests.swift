@@ -94,6 +94,39 @@ final class FilmLeaksTests: XCTestCase {
         XCTAssertEqual(target.filmLeaks[0].type, .scratches)
     }
 
+    /** As in web's filmleaks.test.ts: a turned box stretches along its own sides, and its opposite side stays. */
+    func testTurnedBoxStretchesAlongItsOwnSides() {
+        var leak = FilmLeaks.random(type: .edge, aspect: 1.5, seed: 0.3)
+        (leak.cx, leak.cy, leak.w, leak.h, leak.angle) = (0.5, 0.5, 0.4, 0.3, 30)
+        let (width, height): (Float, Float) = (3000, 2000)
+        let before = FilmLeaks.boxPoint(leak, width: width, height: height, u: -1, v: 0)
+        let pulled = FilmLeaks.boxStretched(leak, width: width, height: height, hu: 1, hv: 0, dx: 200, dy: 90)
+        let after = FilmLeaks.boxPoint(pulled, width: width, height: height, u: -1, v: 0)
+        XCTAssertEqual(before.x, after.x, accuracy: 0.01)
+        XCTAssertEqual(before.y, after.y, accuracy: 0.01)
+        XCTAssertGreaterThan(pulled.w, leak.w)
+        XCTAssertEqual(pulled.h, leak.h)
+        let inside = FilmLeaks.boxLocal(leak, width: width, height: height, x: before.x, y: before.y)
+        XCTAssertEqual(inside.x, -1, accuracy: 1e-4)
+        XCTAssertEqual(inside.y, 0, accuracy: 1e-4)
+    }
+
+    func testAngleAndHideAreKept() throws {
+        var leak = FilmLeaks.random(type: .blob, aspect: 1.5, seed: 0.2)
+        XCTAssertEqual(leak.angle, 0)
+        XCTAssertFalse(leak.hide)
+        (leak.angle, leak.hide) = (-35, true)
+        var params = DevelopParams()
+        params.filmLeaks = [leak]
+        let json = try XCTUnwrap(Edits.encode(params, defaults: DevelopParams()))
+        let back = try XCTUnwrap(Edits.decode(json, defaults: DevelopParams()))
+        XCTAssertEqual(back.filmLeaks[0].angle, -35)
+        XCTAssertTrue(back.filmLeaks[0].hide)
+        let old = FilmLeaks.parseLeaks([["type": "blob", "cx": 0.5, "cy": 0.5, "w": 1.0, "h": 1.0]])
+        XCTAssertEqual(old[0].angle, 0)
+        XCTAssertFalse(old[0].hide)
+    }
+
     func testSprocketLongSidesByDefaultAndShortSidesWhenEnabled() {
         var landscapeLong = Set<Int>()
         var portraitLong = Set<Int>()
