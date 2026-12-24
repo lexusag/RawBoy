@@ -9,6 +9,7 @@ import {
   CENSOR_SIZE_MAX,
   CENSOR_SIZE_MIN,
   CENSOR_DEFAULT_SIZES,
+  CENSOR_DEFAULT_SOFTNESS,
   DEFAULT_GLASS_COLOUR,
   DEFAULT_HALFTONE_CONTRAST,
   DEFAULT_HATCHING_CONTRAST,
@@ -72,7 +73,7 @@ const TOOL_TITLES: Record<CensorTool, string> = {
 /** The looks, plainest first: optics and light, then painted and printed ones. */
 const EFFECT_GROUPS: readonly { label: string; effects: readonly CensorEffect[] }[] = [
   { label: 'Light', effects: ['blur', 'leak', 'flare'] },
-  { label: 'Texture', effects: ['smear', 'glass', 'mosaic'] },
+  { label: 'Texture', effects: ['wash', 'smear', 'glass', 'mosaic'] },
   { label: 'Drawn', effects: ['paint', 'halftone', 'hatching', 'brush'] },
 ];
 /** The light looks: they have a size, a pattern and colours of their own. */
@@ -270,7 +271,7 @@ export function CensorPanel(props: Props) {
             </div>
           )}
           <>
-            {!LIGHT_LOOKS.includes(layer.effect) && <ParamSlider
+            {!LIGHT_LOOKS.includes(layer.effect) && layer.effect !== 'wash' && <ParamSlider
               label={layer.effect === 'blur' ? 'Blur' : 'Effect size'}
               value={effectSize.to(layer.size)}
               min={0}
@@ -279,6 +280,17 @@ export function CensorPanel(props: Props) {
               format={(v) => `${(effectSize.from(v) * 100).toFixed(1)}%`}
               onChange={(v) => set((l) => ({ ...l, size: effectSize.from(v) }))}
             />}
+            {layer.shapes.length > 0 && (
+              <ParamSlider
+                label="Edge softness"
+                value={layer.softness}
+                min={0}
+                max={100}
+                defaultValue={CENSOR_DEFAULT_SOFTNESS[layer.effect]}
+                format={formatPlain}
+                onChange={(v) => set((l) => ({ ...l, softness: v }))}
+              />
+            )}
             <ParamSlider
               label="Strength"
               value={layer.strength}
@@ -323,7 +335,7 @@ export function CensorPanel(props: Props) {
               />
             )}
             <div className="button-row">
-              {layer.effect !== 'blur' && !LIGHT_LOOKS.includes(layer.effect) && (
+              {layer.effect !== 'blur' && layer.effect !== 'wash' && !LIGHT_LOOKS.includes(layer.effect) && (
                 <button
                   type="button"
                   className="text"

@@ -20,6 +20,7 @@ export function censorCover(c: CensorUniforms, w: number, h: number): Float32Arr
     const strength = c.param[i * 4 + 1];
     const first = c.param[i * 4 + 2];
     const count = c.param[i * 4 + 3];
+    const fade = c.edge[i];
     const r = c.rasters[i];
     for (let y = 0; y < h; y++) {
       for (let x = 0; x < w; x++) {
@@ -40,12 +41,12 @@ export function censorCover(c: CensorUniforms, w: number, h: number): Float32Arr
           const v = -c.turn[o + 1] * dx + c.turn[o] * dy;
           const [hx, hy, soft] = [c.shape[o + 2], c.shape[o + 3], c.turn[o + 2]];
           let s: number;
-          if (c.turn[o + 3] < 0.5) s = 1 - step(1 - soft, 1, Math.hypot(u / hx, v / hy));
+          if (c.turn[o + 3] < 0.5) s = 1 - step(1 - soft, 1 + fade, Math.hypot(u / hx, v / hy));
           else {
             const m = Math.min(hx, hy);
             const bx = Math.abs(u) - hx + 0.35 * m;
             const by = Math.abs(v) - hy + 0.35 * m;
-            s = 1 - step(-soft * m, 0, Math.hypot(Math.max(bx, 0), Math.max(by, 0)) + Math.min(Math.max(bx, by), 0) - 0.35 * m);
+            s = 1 - step(-soft * m, fade * m, Math.hypot(Math.max(bx, 0), Math.max(by, 0)) + Math.min(Math.max(bx, by), 0) - 0.35 * m);
           }
           cov = Math.max(cov, s * (1 - erase));
         }
@@ -96,7 +97,7 @@ export class CensorScatter {
   }
 
   private cached(role: string, c: CensorUniforms, img: PreviewImage, make: () => PreviewImage): PreviewImage {
-    const key = `${imageKey(img)}|${c.shape.join()}|${c.turn.join()}|${c.param.join()}|${c.rasters.map((r) => (r ? `${imageKey(r)}@${r.version}` : '')).join()}`;
+    const key = `${imageKey(img)}|${c.shape.join()}|${c.turn.join()}|${c.param.join()}|${c.edge.join()}|${c.rasters.map((r) => (r ? `${imageKey(r)}@${r.version}` : '')).join()}`;
     let m = this.made.get(role);
     if (m?.key !== key) {
       m = { key, image: make() };

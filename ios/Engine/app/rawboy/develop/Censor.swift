@@ -18,7 +18,7 @@ import Foundation
  * ellipse is still written as `ellipse`, the rest as `shapes`: RawBoy before shapes covers at least that one.
  */
 public enum CensorEffect: String, CaseIterable, Sendable {
-    case blur, leak, flare, paint, mosaic, smear, glass, halftone, hatching, brush
+    case blur, leak, flare, paint, mosaic, smear, glass, halftone, hatching, brush, wash
 
     public var label: String {
         switch self {
@@ -32,6 +32,7 @@ public enum CensorEffect: String, CaseIterable, Sendable {
         case .halftone: "Halftone"
         case .hatching: "Hatching"
         case .brush: "Ink brush"
+        case .wash: "Soft colour"
         }
     }
 
@@ -48,6 +49,7 @@ public enum CensorEffect: String, CaseIterable, Sendable {
         case .blur: 7
         case .leak: 8
         case .flare: 9
+        case .wash: 10
         }
     }
 
@@ -55,10 +57,20 @@ public enum CensorEffect: String, CaseIterable, Sendable {
     public var defaultSize: Float {
         switch self {
         case .blur: 0.022
-        case .leak, .flare, .smear, .glass: 0.025
+        case .leak, .flare, .smear, .glass, .wash: 0.025
         case .paint: 0.011
         case .mosaic: 0.013
         case .halftone, .hatching, .brush: 0.02
+        }
+    }
+
+    /** The effect's own default Edge softness: a blur and a wash fade out wide, patterns keep an edge. */
+    public var defaultSoftness: Float {
+        switch self {
+        case .blur: 50
+        case .leak, .flare: 30
+        case .wash: 60
+        default: 0
         }
     }
 
@@ -140,6 +152,8 @@ public struct CensorLayer: Equatable, Identifiable, Sendable {
     public var size: Float
     /** 0..100: how much of the original is replaced (100 = nothing of it). */
     public var strength: Float = 100
+    /** 0..100, Edge softness: how far its shapes fade out past their outline (what is inside stays covered). */
+    public var softness: Float
     /** Pattern seed (New pattern rerolls it). */
     public var seed: Double
     public var mosaicShape: MosaicShape = .square
@@ -163,9 +177,10 @@ public struct CensorLayer: Equatable, Identifiable, Sendable {
         name = effect.label
         self.effect = effect
         size = effect.defaultSize
+        softness = effect.defaultSoftness
         seed = Censor.newSeed()
         contrast = effect.defaultContrast
-        light = effect == .leak ? Censor.leak() : nil
+        light = effect == .leak ? Censor.firstLeak() : nil
         flare = effect == .flare ? Censor.flare() : nil
     }
 
@@ -179,10 +194,11 @@ public struct CensorLayer: Equatable, Identifiable, Sendable {
         if l.name == self.effect.label { l.name = effect.label }
         l.effect = effect
         l.size = effect.defaultSize
+        l.softness = effect.defaultSoftness
         if effect == .hatching || effect == .halftone { l.contrast = effect.defaultContrast }
-        if effect == .leak && l.light == nil { l.light = Censor.leak() }
+        if effect == .leak && l.light == nil { l.light = Censor.firstLeak() }
         if effect == .flare && l.flare == nil { l.flare = Censor.flare() }
-        return l
+        return Censor.facingCover(l)
     }
 }
 
@@ -213,6 +229,8 @@ public enum Censor {
     public static let sizeMin: Float = 0.006
     public static let sizeMax: Float = 0.08
     static let defaultSize: Float = 0.025
+    /** How far past its outline a shape fades out at Edge softness 100 (fraction of its radius). */
+    static let fadeMax: Float = 1.5
     public static let blades = [0, 5, 6, 7, 8, 9]
     /** Pen pressure scales the radius between this and 1 (size only: opacity stays full, so a cover stays solid). */
     public static let pressureMinRadius: Float = 0.3
@@ -233,12 +251,27 @@ public enum Censor {
 
     /** A random leak for a cover: `type`, or any that covers well; strong, and with no grade of the whole photo. */
     public static func leak(_ type: FilmLeakType? = nil, seed: Double = Double.random(in: 0..<1)) -> FilmLeak {
-        var l = FilmLeaks.random(type: type ?? pick(leakTypes, seed), aspect: 1.5, seed: seed, grade: false)
+        let t = type ?? pick(leakTypes, seed)
+        var l = FilmLeaks.random(type: t, aspect: 1.5, seed: seed, grade: false)
         (l.cx, l.cy, l.w, l.h) = (0.5, 0.5, 0.3, 0.3)
         l.turn = 0
         l.amount = 50
         l.intensity = max(80, l.intensity)
         l.angle = randomAngle(seed)
+        guard t == .streak else { return l }
+        // A streak is a clean beam shot in from the photo's side, up to 25 degrees off level.
+        let at = (seed * 104_729).truncatingRemainder(dividingBy: 1)
+        let off = FilmLeaks.jsRound((at * 100).truncatingRemainder(dividingBy: 50) - 25)
+        l.texture = 15
+        l.intensity = 100
+        l.angle = at < 0.5 ? off : off > 0 ? off - 180 : off + 180
+        return l
+    }
+
+    /** What a Light leak starts with: the beam people put over a photo by hand, in warm light. */
+    static func firstLeak() -> FilmLeak {
+        var l = leak(.streak)
+        l.palette = .warm
         return l
     }
 
@@ -299,6 +332,29 @@ public enum Censor {
         return r
     }
 
+    /** Where film_leak.glsl's free streak starts in its box (behind the middle, in half lengths), and how much of its length still covers. */
+    private static let streakLead: Float = 0.6
+    private static let streakSolid: Float = 0.62
+
+    /** How far the photo's edge lies behind (x, y), against direction `a` (radians); 0 outside the photo. */
+    private static func distanceToEdge(_ x: Float, _ y: Float, _ a: Float, _ width: Float, _ height: Float) -> Float {
+        func along(_ v: Float, _ size: Float, _ d: Float) -> Float { abs(d) < 1e-6 ? .infinity : (d > 0 ? v : size - v) / abs(d) }
+        return max(0, min(along(x, width, cos(a)), along(y, height, sin(a))))
+    }
+
+    /** `l` with its streak, if that is its light, coming in from the nearer side of the photo: for a layer that has just got its cover. */
+    public static func facingCover(_ l: CensorLayer) -> CensorLayer {
+        guard l.effect == .leak, let light = l.light, light.type == .streak, let b = coverBox(l, 1, 1) else { return l }
+        let a = light.angle * .pi / 180
+        if (b.cx - 0.5) * cos(a) + (b.cy - 0.5) * sin(a) <= 0 { return l }
+        var turned = l
+        turned.light?.angle = light.angle > 0 ? light.angle - 180 : light.angle + 180
+        return turned
+    }
+
+    /** `next`, which is `l` with a shape or a stroke more: its first cover turns its light the right way (facingCover). */
+    public static func withCover(_ l: CensorLayer, _ next: CensorLayer) -> CensorLayer { l.hasCoverage ? next : facingCover(next) }
+
     /** `l`'s light leak with its box laid over the cover, so that the leak's brightest part lies on it; nil without either. */
     public static func fitLeak(_ l: CensorLayer, _ width: Float, _ height: Float) -> FilmLeak? {
         guard l.effect == .leak, var light = l.light, let b = coverBox(l, width, height) else { return nil }
@@ -309,7 +365,12 @@ public enum Censor {
         // Half sizes, and where the cover's middle lies in the box (-1..1 along it).
         var (hw, hh, at) = (2 * ax, 2.2 * ay, Float(0))
         switch light.type {
-        case .streak: (hw, hh) = (max(3 * ax, 0.35 * long), 4.2 * ay)
+        case .streak:
+            // A beam from the photo's edge behind the cover, over the cover, to a point as far past it again as
+            // film_leak.glsl's shape says: the box starts streakLead of its half length behind the edge.
+            let back = max(ax, distanceToEdge(b.cx, b.cy, a, width, height))
+            hw = max(0.35 * long, (back + ax) / streakSolid) / (1 + streakLead)
+            (hh, at) = (1.9 * ay, back / hw - streakLead)
         case .flare: (hw, hh, at) = (3.2 * r, 3.2 * r, -0.75)
         case .fog: (hw, hh) = (2 * ax, 2 * ay)
         case .edge: (hw, hh, at) = (2.6 * ax, 2.2 * ay, -0.45)
@@ -424,6 +485,7 @@ public enum Censor {
             l.enabled = o["enabled"] as? Bool ?? true
             l.size = num(o["size"], sizeMin, sizeMax) ?? defaultSize
             l.strength = num(o["strength"], 0, 100) ?? 100
+            l.softness = num(o["softness"], 0, 100) ?? 0
             l.seed = number(o["seed"]) == nil ? 0 : (o["seed"] as? NSNumber)?.doubleValue ?? 0
             l.mosaicShape = (o["mosaicShape"] as? String).flatMap(MosaicShape.init(rawValue:)) ?? .square
             l.glassColour = num(o["glassColour"], 0, 100) ?? 0
@@ -460,7 +522,7 @@ public enum Censor {
             let first = l.shapes.firstIndex { $0.kind == .ellipse }
             var o: [String: Any] = [
                 "name": l.name, "enabled": l.enabled, "effect": l.effect.rawValue, "size": Masks.num(l.size),
-                "strength": Masks.num(l.strength), "seed": l.seed, "mosaicShape": l.mosaicShape.rawValue,
+                "strength": Masks.num(l.strength), "softness": Masks.num(l.softness), "seed": l.seed, "mosaicShape": l.mosaicShape.rawValue,
                 "glassColour": Masks.num(l.glassColour), "contrast": Masks.num(l.contrast), "keepColour": Masks.num(l.keepColour),
                 "ellipse": first.map { toJson(l.shapes[$0]) as Any } ?? NSNull(), "strokes": l.strokes.map { toJson($0) },
             ]

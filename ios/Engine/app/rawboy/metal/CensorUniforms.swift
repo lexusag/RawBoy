@@ -15,6 +15,8 @@ public struct CensorUniforms: @unchecked Sendable {
         var turn = [Float](repeating: 0, count: Censor.maxLayers * Censor.maxShapes * 4)
         /** maxLayers x vec4: glass colour, contrast, keep colour (0..1), lens blur's blades. */
         var extra = [Float](repeating: 0, count: Censor.maxLayers * 4)
+        /** Per layer: how far its shapes fade out past their outline (fraction of their radius). */
+        var edge = [Float](repeating: 0, count: Censor.maxLayers)
         /** Column-major 3x3, and the develop's exposure and contrast: they turn picked colours into scene light. */
         var invWhiteBalance: [Float] = [1, 0, 0, 0, 1, 0, 0, 0, 1]
         var exposure: Float = 1
@@ -63,6 +65,7 @@ public struct CensorUniforms: @unchecked Sendable {
         var rasters: [CensorRaster?] = []
         for (i, l) in used.enumerated() {
             let o = i * 4..<i * 4 + 4
+            v.edge[i] = Censor.fadeMax * l.softness / 100
             let cover = Censor.coverRadius(l) * long
             v.kind.replaceSubrange(o, with: [l.effect.shaderId, cover, l.mosaicShape.shaderId, Float(l.seed)])
             v.extra.replaceSubrange(o, with: [l.glassColour / 100, l.contrast / 100, l.keepColour / 100, Float(l.blades)])
@@ -84,11 +87,12 @@ public struct CensorUniforms: @unchecked Sendable {
 
     /**
      * A lens blur's disc for a layer covering `cover` pixels: Size goes from about the cover's radius to 2.6 times it, so
-     * the blur is never too weak to hide what is under it, whatever the cover's size.
+     * a small cover is always blurred enough. Over a large one it stops at what a lens does to a photo (2.8% to 8% of the
+     * long side, 4.7% by default; blurs made by hand for posting measured 2% to 3.5%, but at 2% a small detail still showed).
      */
     static func blurRadius(_ size: Float, cover: Float, long: Float) -> Float {
         let t = log(size.clamped(Censor.sizeMin, Censor.sizeMax) / Censor.sizeMin) / log(Censor.sizeMax / Censor.sizeMin)
-        return max(2, size * long, cover * (0.9 + 1.7 * t))
+        return max(2, size * long, min(cover * (0.9 + 1.7 * t), long * 0.028 * pow(0.08 / 0.028, t)))
     }
 
     private static func inverted(_ m: [Float]) -> [Float] {

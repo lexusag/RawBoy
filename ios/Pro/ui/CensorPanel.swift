@@ -60,7 +60,7 @@ struct CensorPanel: View {
     /** The looks, plainest first: optics and light, then textures, then painted and printed ones. */
     private static let groups: [(label: String, effects: [CensorEffect])] = [
         ("Light", [.blur, .leak, .flare]),
-        ("Texture", [.smear, .glass, .mosaic]),
+        ("Texture", [.wash, .smear, .glass, .mosaic]),
         ("Drawn", [.paint, .halftone, .hatching, .brush]),
     ]
 
@@ -185,12 +185,16 @@ struct CensorPanel: View {
                         }
                     }) { s in set(l, true) { $0.mosaicShape = s } }
                 }
-                if !isLight(l) {
+                if !isLight(l) && l.effect != .wash {
                     ParamSlider(label: l.effect == .blur ? "Blur" : "Effect size", value: Self.effectSize.to(l.size), range: 0...100,
                                 defaultValue: Self.effectSize.to(l.effect.defaultSize),
                                 format: { String(format: "%.1f%%", Self.effectSize.from($0) * 100) }) { v in
                         set(l) { $0.size = Self.effectSize.from(v) }
                     }
+                }
+                if !l.shapes.isEmpty {
+                    ParamSlider(label: "Edge softness", value: l.softness, range: 0...100, defaultValue: l.effect.defaultSoftness,
+                                format: formatPlain) { v in set(l) { $0.softness = v } }
                 }
                 ParamSlider(label: "Strength", value: l.strength, range: 0...100, defaultValue: 100, format: formatPlain) { v in
                     set(l) { $0.strength = v }
@@ -213,7 +217,7 @@ struct CensorPanel: View {
                     }
                 }
             }
-            if l.effect != .blur && !isLight(l) {
+            if l.effect != .blur && l.effect != .wash && !isLight(l) {
                 Button("New pattern") { set(l, true) { $0.seed = Censor.newSeed() } }
                     .buttonStyle(.bordered)
                     .controlSize(.small)

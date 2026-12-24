@@ -10,7 +10,8 @@
 //
 // Our own method (no third-party code): every effect starts from the photo averaged over at least a good part of the
 // cover's own radius (gFloor, the larger of that and the effect's Size), so no shape of what is covered survives, then
-// draws its look on top (oil strokes, tiles, smear, glass, print dots, hatching, a dry ink brush, a lens blur's discs). The
+// draws its look on top (oil strokes, tiles, smear, glass, print dots, hatching, a dry ink brush, a flat soft colour). A lens
+// blur is the photo out of focus instead: its discs grow from nothing at the cover's edge to their full size inside it. The
 // light looks (a film leak or a lens flare over the cover) are drawn after the develop with the photo's other leaks and
 // flares; here they only get their smooth ground. The edge falls off smoothly with the brush's own coverage.
 //
@@ -34,11 +35,12 @@ uniform vec2 uImageSize;         // full-resolution image size (px)
 uniform vec2 uSourceSize;        // uCensorSource level 0 size (texels)
 uniform int uCensorCount;
 uniform vec4 uCensorSlot[MAX_CENSOR];    // atlas origin.xy, size.zw (uv); size 0 = no strokes
-uniform vec4 uCensorKind[MAX_CENSOR];    // effect (0 oil paint, 1 mosaic, 2 smear, 3 glass, 4 halftone, 5 hatching, 6 ink brush, 7 lens blur, 8 light leak, 9 lens flare), the cover's radius (full-res px), mosaic shape, seed
+uniform vec4 uCensorKind[MAX_CENSOR];    // effect (0 oil paint, 1 mosaic, 2 smear, 3 glass, 4 halftone, 5 hatching, 6 ink brush, 7 lens blur, 8 light leak, 9 lens flare, 10 soft colour), the cover's radius (full-res px), mosaic shape, seed
 uniform vec4 uCensorParam[MAX_CENSOR];   // effect size (full-res px; lens blur: the disc's radius), strength 0..1, first shape, shapes
 uniform vec4 uCensorShape[MAX_SHAPES];   // centre (full-res px), half sizes (px)
 uniform vec4 uCensorTurn[MAX_SHAPES];    // cos, sin of its angle; soft edge (fraction of the short half); 0 ellipse, 1 rounded rectangle
 uniform vec4 uCensorExtra[MAX_CENSOR];   // mosaic glass colour, halftone/hatching contrast, hatching keep colour (0..1); lens blur's blades (0 = round)
+uniform vec4 uCensorEdge;                // per layer: how far its shapes fade out past their outline (fraction of the radius)
 uniform float uCensorView;               // 1 = show the cover (solid red, its soft edge yellow)
 uniform float uHidePx;                   // how far the photo is averaged under light that hides it (full-res px)
 // The develop's main steps, to turn a picked display colour into the scene light that develops to about it.
@@ -120,16 +122,17 @@ vec3 smoothAt(vec2 p, float px) {
     }
     return sum / 16.0;
 }
-float shapeCover(int k, vec2 p) {
+// How much shape [k] covers at [p]: all of it inside its soft edge, fading out [fade] past its outline.
+float shapeCover(int k, vec2 p, float fade) {
     vec4 e = uCensorShape[k];
     vec4 t = uCensorTurn[k];
     vec2 d = p - e.xy;
     vec2 q = vec2(t.x * d.x + t.y * d.y, -t.y * d.x + t.x * d.y);
-    if (t.w < 0.5) return 1.0 - smoothstep(1.0 - t.z, 1.0, length(q / e.zw));
+    if (t.w < 0.5) return 1.0 - smoothstep(1.0 - t.z, 1.0 + fade, length(q / e.zw));
     float m = min(e.z, e.w);
     vec2 b = abs(q) - e.zw + 0.35 * m;
     float dist = length(max(b, 0.0)) + min(max(b.x, b.y), 0.0) - 0.35 * m;
-    return 1.0 - smoothstep(-t.z * m, 0.0, dist);
+    return 1.0 - smoothstep(-t.z * m, fade * m, dist);
 }
 float coverage(int i, vec2 p) {
     vec4 m = maskAt(i, p / uImageSize);
@@ -138,7 +141,7 @@ float coverage(int i, vec2 p) {
     int count = int(uCensorParam[i].w + 0.5);
     for (int k = 0; k < MAX_SHAPES; k++) {
         if (k >= count) break;
-        cov = max(cov, shapeCover(first + k, p) * (1.0 - m.g));
+        cov = max(cov, shapeCover(first + k, p, uCensorEdge[i]) * (1.0 - m.g));
     }
     return cov;
 }
@@ -403,9 +406,24 @@ vec4 inkBrush(int i, vec2 p, float size, float seed, float cov, out float alpha)
     return vec4(displayToScene(vec3(0.05)) * detail, detail);
 }
 
+// Soft colour: one even colour laid over the area, that of the light on it: the photo averaged over more than the cover,
+// what is lit counting more than the shadows round it.
+vec3 softColour(vec2 p) {
+    float px = max(gFloor * 2.0, 1.0);
+    vec3 sum = vec3(0.0);
+    float wsum = 0.0;
+    for (int k = 0; k < 9; k++) {
+        vec3 c = coarse(p + vec2(float(k % 3) - 1.0, float(k / 3) - 1.0) * px * 0.6, px);
+        float w = dot(c, LUMA) + 1e-4;
+        sum += c * w;
+        wsum += w;
+    }
+    return sum / wsum;
+}
+
 // Lens blur: the photo out of focus. An even disc (or the iris's polygon) of radius r, in which bright lights weigh more
-// and so show as discs of their own, over a share of the floor.
-vec3 lensBlur(vec2 p, float r, float blades) {
+// and so show as discs of their own, over a share of the photo averaged over [base].
+vec3 lensBlur(vec2 p, float r, float base, float blades) {
     vec3 sum = vec3(0.0);
     float wsum = 0.0;
     for (int k = 0; k < 80; k++) {
@@ -420,7 +438,7 @@ vec3 lensBlur(vec2 p, float r, float blades) {
         sum += c * w;
         wsum += w;
     }
-    return mix(sum / wsum, smoothAt(p, max(gFloor * 2.0, r)), 0.25);
+    return mix(sum / wsum, smoothAt(p, max(base, r)), 0.25);
 }
 
 void main() {
@@ -454,7 +472,13 @@ void main() {
         else if (kind.x < 4.5) e = halftone(p, size, extra.y);
         else if (kind.x < 5.5) e = hatching(p, size, seed, extra.y, extra.z);
         else if (kind.x < 6.5) e = inkBrush(i, p, size, seed, cov, alpha);
-        else if (kind.x < 7.5) e = vec4(lensBlur(p, size, extra.w), 1.0);
+        else if (kind.x < 7.5) {
+            // Focus falls off as behind a lens: the disc grows with the coverage, so the sharp photo is never seen through a
+            // blurred one. It only mixes in where the disc is smaller than the source copy can show.
+            float r = size * cov;
+            alpha = smoothstep(0.0, min(2.0 * uImageSize.x / uSourceSize.x, 0.9 * size), r);
+            e = vec4(lensBlur(p, r, min(2.0 * gFloor, size) * cov, extra.w), 1.0);
+        } else if (kind.x > 9.5) e = vec4(softColour(p), 1.0);
         else e = vec4(smoothAt(p, 2.0 * gFloor), 1.0);
         alpha *= par.y;
         if (alpha <= 0.0) continue;

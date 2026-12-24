@@ -813,7 +813,11 @@ final class EditorViewModel: ObservableObject {
     /** Starts a shape on a layer (its own undo step); false when the layer is full. */
     func addCensorShape(_ layerId: String, _ shape: CensorShape) -> Bool {
         guard let l = state.params.censor.first(where: { $0.id == layerId }), l.shapes.count < Censor.maxShapes else { return false }
-        updateCensor(layerId, force: true) { $0.shapes.append(shape) }
+        updateCensor(layerId, force: true) { l in
+            var next = l
+            next.shapes.append(shape)
+            l = Censor.withCover(l, next)
+        }
         return true
     }
 
@@ -824,7 +828,11 @@ final class EditorViewModel: ObservableObject {
     /** Starts a stroke (one undo step for the whole stroke); false when the layer is full. */
     func beginCensorStroke(_ layerId: String, _ stroke: CensorStroke) -> Bool {
         guard let l = state.params.censor.first(where: { $0.id == layerId }), l.strokes.count < Censor.maxStrokes else { return false }
-        updateCensor(layerId, force: true) { $0.strokes.append(stroke) }
+        updateCensor(layerId, force: true) { l in
+            var next = l
+            next.strokes.append(stroke)
+            l = Censor.withCover(l, next)
+        }
         return true
     }
 

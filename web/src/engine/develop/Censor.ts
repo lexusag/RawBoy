@@ -26,10 +26,10 @@ import { newId } from './Masks';
  * ellipse is still written as `ellipse`, the rest as `shapes`: RawBoy before shapes covers at least that one, and draws a
  * look it doesn't know as oil paint.
  */
-export type CensorEffect = 'blur' | 'leak' | 'flare' | 'paint' | 'mosaic' | 'smear' | 'glass' | 'halftone' | 'hatching' | 'brush';
+export type CensorEffect = 'blur' | 'leak' | 'flare' | 'paint' | 'mosaic' | 'smear' | 'glass' | 'halftone' | 'hatching' | 'brush' | 'wash';
 export type MosaicShape = 'square' | 'hex' | 'shards';
 
-export const CENSOR_EFFECTS: readonly CensorEffect[] = ['blur', 'leak', 'flare', 'paint', 'mosaic', 'smear', 'glass', 'halftone', 'hatching', 'brush'];
+export const CENSOR_EFFECTS: readonly CensorEffect[] = ['blur', 'leak', 'flare', 'paint', 'mosaic', 'smear', 'glass', 'halftone', 'hatching', 'brush', 'wash'];
 export const CENSOR_EFFECT_NAMES: Record<CensorEffect, string> = {
   blur: 'Lens blur',
   leak: 'Light leak',
@@ -41,11 +41,12 @@ export const CENSOR_EFFECT_NAMES: Record<CensorEffect, string> = {
   halftone: 'Halftone',
   hatching: 'Hatching',
   brush: 'Ink brush',
+  wash: 'Soft colour',
 };
 export const MOSAIC_SHAPES: readonly MosaicShape[] = ['square', 'hex', 'shards'];
 
 /** Shader ids of the effects (censor.frag's uCensorKind.x) and mosaic shapes (uCensorKind.z). */
-export const CENSOR_EFFECT_ID: Record<CensorEffect, number> = { paint: 0, mosaic: 1, smear: 2, glass: 3, halftone: 4, hatching: 5, brush: 6, blur: 7, leak: 8, flare: 9 };
+export const CENSOR_EFFECT_ID: Record<CensorEffect, number> = { paint: 0, mosaic: 1, smear: 2, glass: 3, halftone: 4, hatching: 5, brush: 6, blur: 7, leak: 8, flare: 9, wash: 10 };
 export const MOSAIC_SHAPE_ID: Record<MosaicShape, number> = { square: 0, hex: 1, shards: 2 };
 /** Each effect's own default Effect size (fraction of the long side): oil strokes and mosaic read best finer. */
 export const CENSOR_DEFAULT_SIZES: Record<CensorEffect, number> = {
@@ -59,7 +60,24 @@ export const CENSOR_DEFAULT_SIZES: Record<CensorEffect, number> = {
   halftone: 0.02,
   hatching: 0.02,
   brush: 0.02,
+  wash: 0.025,
 };
+/** Each effect's own default Edge softness: a blur and a wash fade out wide, patterns keep an edge. */
+export const CENSOR_DEFAULT_SOFTNESS: Record<CensorEffect, number> = {
+  blur: 50,
+  leak: 30,
+  flare: 30,
+  paint: 0,
+  mosaic: 0,
+  smear: 0,
+  glass: 0,
+  halftone: 0,
+  hatching: 0,
+  brush: 0,
+  wash: 60,
+};
+/** How far past its outline a shape fades out at Edge softness 100 (fraction of its radius). */
+export const CENSOR_FADE_MAX = 1.5;
 /** Old effect ids (first web version) and what they open as. */
 const RETIRED_EFFECTS: Record<string, CensorEffect> = { ink: 'glass', heal: 'paint' };
 
@@ -104,6 +122,8 @@ export interface CensorLayer {
   size: number;
   /** 0..100: how much of the original is replaced (100 = nothing of it). */
   strength: number;
+  /** 0..100, Edge softness: how far its shapes fade out past their outline (what is inside stays covered). */
+  softness: number;
   /** Pattern seed (New pattern rerolls it). */
   seed: number;
   mosaicShape: MosaicShape;
@@ -163,8 +183,16 @@ export const CENSOR_FLARES: readonly FlareType[] = ['ball', 'veil', 'aperture', 
 export function censorLeak(type?: FilmLeakType, seed = Math.random()): FilmLeak {
   const t = type ?? CENSOR_LEAKS[Math.floor(((seed * 7919) % 1) * CENSOR_LEAKS.length)];
   const l = randomFilmLeak(t, 1.5, seed, false);
-  return { ...l, cx: 0.5, cy: 0.5, w: 0.3, h: 0.3, turn: 0, amount: 50, intensity: Math.max(80, l.intensity), angle: Math.round(((seed * 104729) % 1) * 360 - 180) };
+  const at = (seed * 104729) % 1;
+  const placed = { ...l, cx: 0.5, cy: 0.5, w: 0.3, h: 0.3, turn: 0, amount: 50, intensity: Math.max(80, l.intensity), angle: Math.round(at * 360 - 180) };
+  // A streak is a clean beam shot in from the photo's side, up to 25 degrees off level.
+  if (t !== 'streak') return placed;
+  const off = Math.round(((at * 100) % 50) - 25);
+  return { ...placed, texture: 15, intensity: 100, angle: at < 0.5 ? off : off > 0 ? off - 180 : off + 180 };
 }
+
+/** What a Light leak starts with: the beam people put over a photo by hand, in warm light. */
+const firstLeak = (): FilmLeak => ({ ...censorLeak('streak'), palette: 'warm' });
 
 /** A random flare for a cover: [type], or any that covers well. */
 export function censorFlare(type?: FlareType, seed = Math.random()): LensFlare {
@@ -180,13 +208,14 @@ export function newCensorLayer(effect: CensorEffect = 'blur', name = CENSOR_EFFE
     effect,
     size: CENSOR_DEFAULT_SIZES[effect],
     strength: 100,
+    softness: CENSOR_DEFAULT_SOFTNESS[effect],
     seed: newCensorSeed(),
     mosaicShape: 'square',
     glassColour: DEFAULT_GLASS_COLOUR,
     contrast: effect === 'hatching' ? DEFAULT_HATCHING_CONTRAST : DEFAULT_HALFTONE_CONTRAST,
     keepColour: DEFAULT_KEEP_COLOUR,
     blades: 0,
-    light: effect === 'leak' ? censorLeak() : null,
+    light: effect === 'leak' ? firstLeak() : null,
     flare: effect === 'flare' ? censorFlare() : null,
     shapes: [],
     strokes: [],
@@ -206,15 +235,16 @@ export const activeCensorLayers = (layers: readonly CensorLayer[]): CensorLayer[
 /** [layer] switched to [effect]: the effect's own default size and slider defaults, the rest kept. */
 export function withCensorEffect(layer: CensorLayer, effect: CensorEffect): CensorLayer {
   if (layer.effect === effect) return layer;
-  return {
+  return facingCover({
     ...layer,
     effect,
     name: layer.name === CENSOR_EFFECT_NAMES[layer.effect] ? CENSOR_EFFECT_NAMES[effect] : layer.name,
     size: CENSOR_DEFAULT_SIZES[effect],
+    softness: CENSOR_DEFAULT_SOFTNESS[effect],
     contrast: effect === 'hatching' ? DEFAULT_HATCHING_CONTRAST : effect === 'halftone' ? DEFAULT_HALFTONE_CONTRAST : layer.contrast,
-    light: effect === 'leak' ? (layer.light ?? censorLeak()) : layer.light,
+    light: effect === 'leak' ? (layer.light ?? firstLeak()) : layer.light,
     flare: effect === 'flare' ? (layer.flare ?? censorFlare()) : layer.flare,
-  };
+  });
 }
 
 /** What a layer covers, image pixels: centre, half sizes and the angle (radians) of a box round it. */
@@ -271,6 +301,28 @@ export function coverRadius(l: CensorLayer): number {
 /** Half the box's extent along direction [a] (radians). */
 const extent = (b: CoverBox, a: number) => Math.abs(Math.cos(a - b.angle)) * b.hx + Math.abs(Math.sin(a - b.angle)) * b.hy;
 
+/** Where film_leak.glsl's free streak starts in its box (behind the middle, in half lengths), and how much of its length still covers. */
+const STREAK_LEAD = 0.6;
+const STREAK_SOLID = 0.62;
+
+/** How far the photo's edge lies behind (x, y), against direction [a] (radians); 0 outside the photo. */
+function distanceToEdge(x: number, y: number, a: number, width: number, height: number): number {
+  const along = (v: number, size: number, d: number) => (Math.abs(d) < 1e-6 ? Infinity : (d > 0 ? v : size - v) / Math.abs(d));
+  return Math.max(0, Math.min(along(x, width, Math.cos(a)), along(y, height, Math.sin(a))));
+}
+
+/** [l] with its streak, if that is its light, coming in from the nearer side of the photo: for a layer that has just got its cover. */
+export function facingCover(l: CensorLayer): CensorLayer {
+  const b = l.effect === 'leak' && l.light?.type === 'streak' ? coverBox(l, 1, 1) : null;
+  if (!b || !l.light) return l;
+  const a = (l.light.angle * Math.PI) / 180;
+  if ((b.cx - 0.5) * Math.cos(a) + (b.cy - 0.5) * Math.sin(a) <= 0) return l;
+  return { ...l, light: { ...l.light, angle: l.light.angle > 0 ? l.light.angle - 180 : l.light.angle + 180 } };
+}
+
+/** [next], which is [l] with a shape or a stroke more: its first cover turns its light the right way (facingCover). */
+export const withCover = (l: CensorLayer, next: CensorLayer): CensorLayer => (censorHasCoverage(l) ? next : facingCover(next));
+
 /** [l]'s light leak with its box laid over the cover, so that the leak's brightest part lies on it; null without either. */
 export function fitLeak(l: CensorLayer, width: number, height: number): FilmLeak | null {
   const b = l.effect === 'leak' && l.light ? coverBox(l, width, height) : null;
@@ -284,10 +336,15 @@ export function fitLeak(l: CensorLayer, width: number, height: number): FilmLeak
   let hh = 2.2 * ay;
   let at = 0;
   switch (l.light.type) {
-    case 'streak':
-      hw = Math.max(3 * ax, 0.35 * long);
-      hh = 4.2 * ay;
+    case 'streak': {
+      // A beam from the photo's edge behind the cover, over the cover, to a point as far past it again as film_leak.glsl's
+      // STREAK_* say: the box starts STREAK_LEAD of its half length behind the edge.
+      const back = Math.max(ax, distanceToEdge(b.cx, b.cy, a, width, height));
+      hw = Math.max(0.35 * long, (back + ax) / STREAK_SOLID) / (1 + STREAK_LEAD);
+      hh = 1.9 * ay;
+      at = back / hw - STREAK_LEAD;
       break;
+    }
     case 'flare':
       hw = 3.2 * r;
       hh = 3.2 * r;
@@ -409,6 +466,7 @@ export function parseCensor(raw: unknown): CensorLayer[] {
       enabled: l.enabled !== false,
       effect,
       size: finite(l.size) ? clamp(l.size, CENSOR_SIZE_MIN, CENSOR_SIZE_MAX) : DEFAULT_CENSOR_SIZE,
+      softness: finite(l.softness) ? clamp(l.softness, 0, 100) : 0,
       strength: finite(l.strength) ? clamp(l.strength, 0, 100) : 100,
       seed: finite(l.seed) ? l.seed : 0,
       mosaicShape: MOSAIC_SHAPES.includes(l.mosaicShape as MosaicShape) ? (l.mosaicShape as MosaicShape) : 'square',

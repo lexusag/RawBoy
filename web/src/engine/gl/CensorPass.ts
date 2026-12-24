@@ -7,6 +7,7 @@ import { Mat3 } from '../color/Mat3';
 import {
   activeCensorLayers,
   CENSOR_EFFECT_ID,
+  CENSOR_FADE_MAX,
   CENSOR_SIZE_MAX,
   CENSOR_SIZE_MIN,
   coverRadius,
@@ -48,6 +49,7 @@ export interface CensorUniforms {
   shape: Float32Array; // MAX x MAX_CENSOR_SHAPES x vec4: centre px, half sizes px
   turn: Float32Array; // as shape: cos, sin, soft edge, 0 ellipse / 1 rounded rectangle
   extra: Float32Array; // MAX x vec4: glass colour, contrast, keep colour (0..1), lens blur's blades
+  edge: Float32Array; // one per layer: how far its shapes fade out past their outline
   rasters: (CensorRaster | null)[];
   /** Whole-image copy the effects average (the session preview). */
   source: PreviewImage;
@@ -93,6 +95,7 @@ export function packCensor(
     shape: new Float32Array(MAX_CENSOR_LAYERS * MAX_CENSOR_SHAPES * 4),
     turn: new Float32Array(MAX_CENSOR_LAYERS * MAX_CENSOR_SHAPES * 4),
     extra: new Float32Array(MAX_CENSOR_LAYERS * 4),
+    edge: new Float32Array(4),
     rasters: [],
     source,
     invWhiteBalance: invertColumnMajor(whiteBalance),
@@ -107,6 +110,7 @@ export function packCensor(
   let next = 0;
   used.forEach((l, i) => {
     const o = i * 4;
+    u.edge[i] = (CENSOR_FADE_MAX * l.softness) / 100;
     const cover = coverRadius(l) * long;
     u.kind.set([CENSOR_EFFECT_ID[l.effect], cover, MOSAIC_SHAPE_ID[l.mosaicShape], l.seed], o);
     u.extra.set([l.glassColour / 100, l.contrast / 100, l.keepColour / 100, l.blades], o);
@@ -124,7 +128,7 @@ export function packCensor(
   });
   u.key = [
     width, height, exposure, contrast, Array.from(u.invWhiteBalance).join(','),
-    Array.from(u.kind).join(','), Array.from(u.param).join(','), Array.from(u.shape.subarray(0, next * 4)).join(','), Array.from(u.turn.subarray(0, next * 4)).join(','), Array.from(u.extra).join(','),
+    Array.from(u.kind).join(','), Array.from(u.param).join(','), Array.from(u.shape.subarray(0, next * 4)).join(','), Array.from(u.turn.subarray(0, next * 4)).join(','), Array.from(u.extra).join(','), Array.from(u.edge).join(','),
     ...(leaks.length ? [u.hideLeaks.box, u.hideLeaks.form, u.hideLeaks.tint, u.hideLeaks.tint2, u.hideLeaks.look].map((a) => Array.from(a).join(',')) : []),
     ...(flares.length ? [u.hideFlares.at, u.hideFlares.form, u.hideFlares.tint, u.hideFlares.look].map((a) => Array.from(a).join(',')) : []),
   ].join('|');
@@ -132,12 +136,13 @@ export function packCensor(
 }
 
 /**
- * A lens blur's disc for a layer covering [cover] pixels: Size goes from about the cover's radius to 2.6 times it, so the
- * blur is never too weak to hide what is under it, whatever the cover's size.
+ * A lens blur's disc for a layer covering [cover] pixels: Size goes from about the cover's radius to 2.6 times it, so a small
+ * cover is always blurred enough. Over a large one it stops at what a lens does to a photo (2.8% to 8% of the long side,
+ * 4.7% by default; blurs made by hand for posting measured 2% to 3.5%, but at 2% a small detail still showed).
  */
 function blurRadius(size: number, cover: number, long: number): number {
   const t = Math.log(Math.min(CENSOR_SIZE_MAX, Math.max(CENSOR_SIZE_MIN, size)) / CENSOR_SIZE_MIN) / Math.log(CENSOR_SIZE_MAX / CENSOR_SIZE_MIN);
-  return Math.max(2, size * long, cover * (0.9 + 1.7 * t));
+  return Math.max(2, size * long, Math.min(cover * (0.9 + 1.7 * t), long * 0.028 * (0.08 / 0.028) ** t));
 }
 
 function invertColumnMajor(m: Float32Array): Float32Array {
@@ -299,6 +304,7 @@ export class CensorPass {
     gl.uniform4fv(this.u('uCensorShape'), c.shape);
     gl.uniform4fv(this.u('uCensorTurn'), c.turn);
     gl.uniform4fv(this.u('uCensorExtra'), c.extra);
+    gl.uniform4fv(this.u('uCensorEdge'), c.edge);
     gl.uniformMatrix3fv(this.u('uInvWhiteBalance'), false, c.invWhiteBalance);
     gl.uniform1f(this.u('uExposure'), c.exposure);
     gl.uniform1f(this.u('uContrast'), c.contrast);

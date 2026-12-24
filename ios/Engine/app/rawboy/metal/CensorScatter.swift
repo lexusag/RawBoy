@@ -32,6 +32,7 @@ final class CensorScatter {
     private static func cached(_ slot: inout Made?, _ c: CensorUniforms, _ img: PreviewImage, _ make: () -> PreviewImage) -> PreviewImage {
         if let m = slot, m.source.withUnsafeBufferPointer({ $0.baseAddress }) == img.pixels.withUnsafeBufferPointer({ $0.baseAddress }),
            m.values.count == c.values.count, m.values.shape == c.values.shape, m.values.turn == c.values.turn, m.values.param == c.values.param,
+           m.values.edge == c.values.edge,
            m.rasters.count == c.rasters.count,
            zip(m.rasters, c.rasters).allSatisfy({ $0?.0 === $1 && ($0 == nil || $0?.1 == $1?.version) }) {
             return m.image
@@ -57,6 +58,7 @@ final class CensorScatter {
         for i in 0..<v.count {
             let strength = v.param[i * 4 + 1]
             let first = Int(v.param[i * 4 + 2]), last = first + Int(v.param[i * 4 + 3])
+            let fade = v.edge[i]
             // The painted coverage and what was erased, per cell.
             var painted = [Float](repeating: 0, count: w * h)
             var erased = painted
@@ -85,11 +87,11 @@ final class CensorScatter {
                         let hx = v.shape[o + 2], hy = v.shape[o + 3], soft = v.turn[o + 2]
                         var s: Float
                         if v.turn[o + 3] < 0.5 {
-                            s = 1 - step(1 - soft, 1, hypot(a / hx, b / hy))
+                            s = 1 - step(1 - soft, 1 + fade, hypot(a / hx, b / hy))
                         } else {
                             let m = min(hx, hy)
                             let bx = abs(a) - hx + 0.35 * m, by = abs(b) - hy + 0.35 * m
-                            s = 1 - step(-soft * m, 0, hypot(max(bx, 0), max(by, 0)) + min(max(bx, by), 0) - 0.35 * m)
+                            s = 1 - step(-soft * m, fade * m, hypot(max(bx, 0), max(by, 0)) + min(max(bx, by), 0) - 0.35 * m)
                         }
                         s *= 1 - erased[at]
                         cov = max(cov, s)
