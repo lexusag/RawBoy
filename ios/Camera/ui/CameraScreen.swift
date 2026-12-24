@@ -3384,7 +3384,7 @@ private struct MergeLayersIcon: View {
                             endedAfter: ended.map { $0.timeIntervalSince(started) })
                         ZStack {
                             ForEach(sheets.indices, id: \.self) { index in
-                                LayerSheet(sheet: sheets[index], above: index > 0 ? sheets[index - 1].offset : nil)
+                                LayerSheet(sheet: sheets[index], above: index > 0 ? sheets[index - 1] : nil)
                                     .stroke(style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
                             }
                         }
@@ -3416,11 +3416,11 @@ private struct MergeLayersIcon: View {
 
 /**
  * One of burst merge's three sheets, drawn to match `square.3.layers.3d` at 19 pt, so that it can move and stretch;
- * `above` is how far the sheet over it lies below the middle of the box.
+ * `above` is the sheet over it.
  */
 private struct LayerSheet: Shape {
     var sheet: LayersBeat.Sheet
-    var above: Double?
+    var above: LayersBeat.Sheet?
 
     func path(in rect: CGRect) -> Path {
         let halfWidth = 9.7 * CGFloat(sheet.width), halfHeight = 5.3 * CGFloat(sheet.height), corner: CGFloat = 1.1
@@ -3432,7 +3432,12 @@ private struct LayerSheet: Shape {
         }
         // A sheet under another shows its near half, with the two ends the one above leaves free: all of it while that
         // one is still high, and never inside the corner's own curve, which would double back into a spike.
-        let stub = above.map { min(max(CGFloat(sheet.offset - $0) / (2 * halfHeight), 0.18), 1) } ?? 1
+        // Up to where its edge meets the lower edge of the one above, which may be squashed to another size.
+        let stub = above.map { over in
+            let ratio = CGFloat(sheet.width / over.width), overHeight = 5.3 * CGFloat(over.height)
+            let meet = (CGFloat(sheet.offset - over.offset) - overHeight * (1 - ratio)) / (halfHeight + overHeight * ratio)
+            return min(max(meet, 0.18), 1)
+        } ?? 1
         var path = Path()
         guard stub < 0.9 else {
             // Nothing over it: the whole diamond.
