@@ -2091,6 +2091,7 @@ struct CameraScreen: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityIdentifier("cam.gallery")
                 .accessibilityLabel(tr("Gallery"))
                 .accessibilityValue(savingShown ? tr("Saving %s…", vm.pending) : "")
             } else {
