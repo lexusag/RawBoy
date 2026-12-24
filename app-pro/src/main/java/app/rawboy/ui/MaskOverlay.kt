@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import app.rawboy.develop.BrushStroke
 import app.rawboy.develop.FilmLeak
+import app.rawboy.develop.FilmLeaks
 import app.rawboy.develop.LeakKind
 import app.rawboy.develop.LightLeaks
 import app.rawboy.develop.MaskLayer
@@ -579,7 +580,26 @@ private fun DrawScope.ring(c: Offset, r: Float, hardness: Float, px: Float) {
     }
 }
 
-private enum class BoxHandle { PIN, MOVE, TL, T, TR, R, BR, B, BL, L }
+/** A film leak box's handles; the stretching ones with their place in the box: -1, 0 or 1 across and down. */
+private enum class BoxHandle(val hu: Int = 0, val hv: Int = 0) {
+    PIN, MOVE, TURN, TL(-1, -1), T(0, -1), TR(1, -1), R(1, 0), BR(1, 1), B(0, 1), BL(-1, 1), L(-1, 0)
+}
+
+private val STRETCH_HANDLES = BoxHandle.entries.filter { it.hu != 0 || it.hv != 0 }
+
+/** The screen point at ([u], [v]) of a leak's box: -1..1 across it and down it. */
+private fun MaskGeometry.boxAt(l: FilmLeak, u: Float, v: Float): Offset =
+    FilmLeaks.boxPoint(l, w, h, u, v).let { (x, y) -> toScreen(x, y) }
+
+/**
+ * Where a box's turn knob sits: a short arm up from its middle (a leak's box is often larger than the photo, so a knob
+ * outside it would be out of reach), past its top handle when the box is low.
+ */
+private fun boxKnob(g: MaskGeometry, l: FilmLeak, density: Float): Offset {
+    val reach = max((g.boxAt(l, 0f, -1f) - g.boxAt(l, 0f, 0f)).getDistance(), 1e-3f)
+    val arm = if (reach > 104 * density) 56 * density else reach + 40 * density
+    return g.boxAt(l, 0f, -arm / reach)
+}
 
 private class FilmLeakInputs(
     val lens: LensTransform,
@@ -621,21 +641,17 @@ fun rememberFilmLeakGestures(
             var hitHandle: BoxHandle? = null
             val sel = inp.leaks.firstOrNull { it.id == inp.selectedId }
             if (sel != null) {
-                val x0 = sel.cx - sel.w / 2f; val x1 = sel.cx + sel.w / 2f
-                val y0 = sel.cy - sel.h / 2f; val y1 = sel.cy + sel.h / 2f
-                val handles = listOf(
-                    BoxHandle.TL to pt(x0, y0), BoxHandle.T to pt(sel.cx, y0),
-                    BoxHandle.TR to pt(x1, y0), BoxHandle.R to pt(x1, sel.cy),
-                    BoxHandle.BR to pt(x1, y1), BoxHandle.B to pt(sel.cx, y1),
-                    BoxHandle.BL to pt(x0, y1), BoxHandle.L to pt(x0, sel.cy),
-                )
-                hitHandle = handles.firstOrNull { near(it.second) }?.first
+                hitHandle = if (near(boxKnob(g, sel, density))) {
+                    BoxHandle.TURN
+                } else {
+                    STRETCH_HANDLES.firstOrNull { near(g.boxAt(sel, it.hu.toFloat(), it.hv.toFloat())) }
+                }
                 if (hitHandle != null) {
                     hitId = sel.id
                 } else {
                     val img = g.toImage(down.position)
-                    val nx = img.x / g.w; val ny = img.y / g.h
-                    if (nx in x0..x1 && ny in y0..y1) {
+                    val (u, v) = FilmLeaks.boxLocal(sel, g.w, g.h, img.x, img.y)
+                    if (abs(u) <= 1f && abs(v) <= 1f) {
                         hitId = sel.id
                         hitHandle = BoxHandle.MOVE
                     }
@@ -667,33 +683,24 @@ fun rememberFilmLeakGestures(
                 }
                 c.consume()
                 val now = g.toImage(c.position)
-                val dx = (now.x - from.x) / g.w
-                val dy = (now.y - from.y) / g.h
+                val dx = now.x - from.x
+                val dy = now.y - from.y
                 inp.onChange(id) { l ->
-                    if (handle == BoxHandle.MOVE) {
-                        return@onChange l.copy(
-                            cx = (start.cx + dx).coerceIn(-0.5f, 1.5f),
-                            cy = (start.cy + dy).coerceIn(-0.5f, 1.5f),
-                        )
-                    }
-                    var left = start.cx - start.w / 2f; var right = start.cx + start.w / 2f
-                    var top = start.cy - start.h / 2f; var bottom = start.cy + start.h / 2f
                     when (handle) {
-                        BoxHandle.TL -> { left += dx; top += dy }
-                        BoxHandle.T -> top += dy
-                        BoxHandle.TR -> { right += dx; top += dy }
-                        BoxHandle.R -> right += dx
-                        BoxHandle.BR -> { right += dx; bottom += dy }
-                        BoxHandle.B -> bottom += dy
-                        BoxHandle.BL -> { left += dx; bottom += dy }
-                        BoxHandle.L -> left += dx
-                        else -> Unit
+                        BoxHandle.MOVE -> l.copy(
+                            cx = (start.cx + dx / g.w).coerceIn(-0.5f, 1.5f),
+                            cy = (start.cy + dy / g.h).coerceIn(-0.5f, 1.5f),
+                        )
+                        BoxHandle.TURN -> {
+                            // The knob points up from the middle at 0 degrees.
+                            val deg = Math.toDegrees(atan2(now.y - start.cy * g.h, now.x - start.cx * g.w).toDouble()).toFloat() + 90f
+                            l.copy(angle = if (deg > 180f) deg - 360f else deg)
+                        }
+                        else -> {
+                            val r = FilmLeaks.boxStretched(start, g.w, g.h, handle.hu, handle.hv, dx, dy)
+                            l.copy(cx = r.cx, cy = r.cy, w = r.w, h = r.h)
+                        }
                     }
-                    val nw = max(0.02f, right - left)
-                    val nh = max(0.02f, bottom - top)
-                    if (handle == BoxHandle.TL || handle == BoxHandle.L || handle == BoxHandle.BL) left = right - nw else right = left + nw
-                    if (handle == BoxHandle.TL || handle == BoxHandle.T || handle == BoxHandle.TR) top = bottom - nh else bottom = top + nh
-                    l.copy(cx = (left + right) / 2f, cy = (top + bottom) / 2f, w = nw, h = nh)
                 }
             }
         }
@@ -721,17 +728,18 @@ fun FilmLeakOverlay(
                 dot(c, 6 * px, filled = false, alpha = if (fl.enabled) 1f else 0.5f)
                 continue
             }
-            val x0 = fl.cx - fl.w / 2f; val x1 = fl.cx + fl.w / 2f
-            val y0 = fl.cy - fl.h / 2f; val y1 = fl.cy + fl.h / 2f
-            val tl = pt(x0, y0); val tr = pt(x1, y0); val br = pt(x1, y1); val bl = pt(x0, y1)
+            val tl = g.boxAt(fl, -1f, -1f); val tr = g.boxAt(fl, 1f, -1f); val br = g.boxAt(fl, 1f, 1f); val bl = g.boxAt(fl, -1f, 1f)
             val edges = listOf(Triple(bl, tl, 0), Triple(tl, tr, 1), Triple(tr, br, 2), Triple(br, bl, 3))
             val sourceTurn = Math.floorMod(fl.turn, 4)
             for ((a, b, side) in edges) {
                 val isSource = side == sourceTurn
                 line(listOf(a, b), width = (if (isSource) 2.5f else 1.5f) * px, alpha = 1f, dashed = !isSource)
             }
-            val handles = listOf(tl, pt(fl.cx, y0), tr, pt(x1, fl.cy), br, pt(fl.cx, y1), bl, pt(x0, fl.cy))
-            for (h in handles) {
+            val knob = boxKnob(g, fl, px)
+            line(listOf(c, knob), width = 1.2f * px, alpha = 1f)
+            dot(knob, 7 * px, filled = false, alpha = 1f)
+            for (handle in STRETCH_HANDLES) {
+                val h = g.boxAt(fl, handle.hu.toFloat(), handle.hv.toFloat())
                 val r = 5 * px
                 drawRect(Color.Black.copy(alpha = 0.45f), Offset(h.x - r, h.y - r), Size(2 * r, 2 * r))
                 drawRect(Color.White, Offset(h.x - r, h.y - r), Size(2 * r, 2 * r), style = Stroke(1.5f * px))

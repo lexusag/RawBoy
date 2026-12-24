@@ -5,8 +5,9 @@ import { newId } from './Masks';
  * (shaders/film_leak.glsl). They live in the Light leaks panel's Generate section beside the hand-made leaks
  * (LightLeaks.ts) and share its budget of MAX_LEAKS layers.
  *
- * Each layer sits in an axis-aligned box: centre (cx, cy) and size (w, h) in fractions of the decoded image's width and
- * height, dragged and stretched along x and y only. turn (0..3) says which side of the box the pattern comes from
+ * Each layer sits in a box: centre (cx, cy) and size (w, h) in fractions of the decoded image's width and height,
+ * stretched along its own sides and turned by angle (degrees, clockwise) about its centre. turn (0..3) says which side
+ * of the box the pattern comes from
  * (left, top, right, bottom: where light enters, where the roll ends, where the film tore); mirror flips it along that
  * side. The pattern is drawn from seed, so the same layer always looks the same (and a port can be checked against
  * this generator for the same seeds, as LightEffects is).
@@ -15,6 +16,9 @@ import { newId } from './Masks';
  * edges); amount (per type: how far a band reaches, a beam's width, how many slots or specks, where the roll ends);
  * variant (per type: a second band, a corner, the flare's angle, the gate's bow, the tear's white strip, scratches);
  * and a colour grade for the whole photo: warmth and tint -100..100, fade 0..100, contrast -100..100.
+ *
+ * hide: what lies under the leak's bright parts is replaced by a smooth average of the photo before anything develops it
+ * (CensorPass), so nothing shows through the light.
  */
 export type FilmLeakType =
   | 'edge' | 'blob' | 'streak' | 'sprocket' | 'fog' | 'rebate' | 'flare' | 'start' | 'end' | 'tear' | 'dust' | 'stain' | 'scratches';
@@ -30,6 +34,8 @@ export interface FilmLeak {
   cy: number;
   w: number;
   h: number;
+  /** Degrees, -180..180; 0 for a new leak and for those saved before leaks could be turned. */
+  angle: number;
   turn: number;
   mirror: boolean;
   palette: FilmPalette;
@@ -42,6 +48,7 @@ export interface FilmLeak {
   tint: number;
   fade: number;
   contrast: number;
+  hide: boolean;
 }
 
 /** Order matches the FL_* constants in film_leak.glsl. */
@@ -116,6 +123,7 @@ export function parseFilmLeak(o: unknown): FilmLeak | null {
     cy,
     w,
     h,
+    angle: num(s.angle, -180, 180) ?? 0,
     turn: (((Math.round(num(s.turn, -16, 16) ?? 0) % 4) + 4) % 4),
     mirror: typeof s.mirror === 'boolean' ? s.mirror : false,
     palette,
@@ -128,6 +136,7 @@ export function parseFilmLeak(o: unknown): FilmLeak | null {
     tint: num(s.tint, -100, 100) ?? 0,
     fade: num(s.fade, 0, 100) ?? 0,
     contrast: num(s.contrast, -100, 100) ?? 0,
+    hide: s.hide === true,
   };
 }
 
@@ -265,6 +274,7 @@ export function randomFilmLeak(
     type: t,
     seed: r(),
     ...box,
+    angle: 0,
     turn,
     mirror: r() < 0.5,
     palette,
@@ -277,6 +287,7 @@ export function randomFilmLeak(
     tint: grade ? round(between(r, -15, 15)) : 0,
     fade: grade ? round(between(r, 0, 35)) : 0,
     contrast: grade ? round(between(r, -25, 5)) : 0,
+    hide: false,
   };
 }
 
@@ -308,6 +319,45 @@ export function sideMove(l: FilmLeak, turn: number): FilmLeak {
   return hugs ? { ...l, turn, ...sideBox(turn, depth, along, offset, l.type === 'rebate' ? 0 : 0.02) } : { ...l, turn };
 }
 
+/** A leak's box alone: centre and size in fractions of the image, turned by angle (degrees, clockwise). */
+export type LeakBox = Pick<FilmLeak, 'cx' | 'cy' | 'w' | 'h' | 'angle'>;
+
+/** The image pixel at (u, v) of [b] on an image of [width] x [height] pixels: -1..1 across it and down it. */
+export function boxPoint(b: LeakBox, width: number, height: number, u: number, v: number): [number, number] {
+  const a = (b.angle * Math.PI) / 180;
+  const x = (u * b.w * width) / 2;
+  const y = (v * b.h * height) / 2;
+  return [b.cx * width + Math.cos(a) * x - Math.sin(a) * y, b.cy * height + Math.sin(a) * x + Math.cos(a) * y];
+}
+
+/** Where image pixel ([x], [y]) lies in [b]: -1..1 across it and down it while inside. */
+export function boxLocal(b: LeakBox, width: number, height: number, x: number, y: number): [number, number] {
+  const a = (b.angle * Math.PI) / 180;
+  const dx = x - b.cx * width;
+  const dy = y - b.cy * height;
+  return [(2 * (Math.cos(a) * dx + Math.sin(a) * dy)) / (b.w * width), (2 * (-Math.sin(a) * dx + Math.cos(a) * dy)) / (b.h * height)];
+}
+
+/**
+ * [b] with its handle at ([hu], [hv]) (each -1, 0 or 1) pulled by ([dx], [dy]) image pixels: it stretches along its
+ * own sides, and the side opposite the handle stays where it is.
+ */
+export function boxStretched(b: LeakBox, width: number, height: number, hu: number, hv: number, dx: number, dy: number): LeakBox {
+  const a = (b.angle * Math.PI) / 180;
+  const min = 0.02;
+  const w = hu === 0 ? b.w : Math.max(min, b.w + (hu * (Math.cos(a) * dx + Math.sin(a) * dy)) / width);
+  const h = hv === 0 ? b.h : Math.max(min, b.h + (hv * (-Math.sin(a) * dx + Math.cos(a) * dy)) / height);
+  const mx = (hu * (w - b.w) * width) / 2;
+  const my = (hv * (h - b.h) * height) / 2;
+  return {
+    ...b,
+    w,
+    h,
+    cx: b.cx + (Math.cos(a) * mx - Math.sin(a) * my) / width,
+    cy: b.cy + (Math.sin(a) * mx + Math.cos(a) * my) / height,
+  };
+}
+
 export interface FilmLeakUniforms {
   count: number;
   box: Float32Array;
@@ -317,6 +367,8 @@ export interface FilmLeakUniforms {
   look: Float32Array;
   grade: Float32Array;
 }
+
+const NONE: ReadonlySet<string> = new Set();
 
 export const NO_FILM_LEAKS: FilmLeakUniforms = {
   count: 0,
@@ -328,8 +380,11 @@ export const NO_FILM_LEAKS: FilmLeakUniforms = {
   grade: new Float32Array(MAX_FILM_LEAKS * 4),
 };
 
-/** The uniforms of film_leak.glsl for [leaks] on an image of width × height pixels. */
-export function packFilmLeaks(leaks: readonly FilmLeak[], width: number, height: number): FilmLeakUniforms {
+/**
+ * The uniforms of film_leak.glsl for [leaks] on an image of width × height pixels. [free]: ids of the free-standing ones
+ * (the Censor's light, which lies on the photo itself and fades out on every side).
+ */
+export function packFilmLeaks(leaks: readonly FilmLeak[], width: number, height: number, free: ReadonlySet<string> = NONE): FilmLeakUniforms {
   const on = leaks.filter((l) => !filmLeakIsIdentity(l)).slice(0, MAX_FILM_LEAKS);
   const u: FilmLeakUniforms = {
     count: on.length,
@@ -344,10 +399,10 @@ export function packFilmLeaks(leaks: readonly FilmLeak[], width: number, height:
     const o = i * 4;
     const pal = PALETTE_RGB[l.palette];
     u.box.set([l.cx * width, l.cy * height, 2 / Math.max(l.w * width, 1), 2 / Math.max(l.h * height, 1)], o);
-    u.form.set([FILM_LEAK_TYPES.indexOf(l.type), ((l.turn % 4) + 4) % 4, l.mirror ? 1 : 0, l.seed], o);
+    u.form.set([FILM_LEAK_TYPES.indexOf(l.type), (((l.turn % 4) + 4) % 4) + (free.has(l.id) ? 4 : 0), l.mirror ? 1 : 0, l.seed], o);
     u.tint.set([pal.a[0], pal.a[1], pal.a[2], l.intensity / 100], o);
     u.tint2.set([pal.b[0], pal.b[1], pal.b[2], l.variant / 100], o);
-    u.look.set([l.softness / 100, l.texture / 100, l.amount / 100, 0], o);
+    u.look.set([l.softness / 100, l.texture / 100, l.amount / 100, (l.angle * Math.PI) / 180], o);
     u.grade.set([l.warmth / 100, l.tint / 100, l.fade / 100, l.contrast / 100], o);
   });
   return u;

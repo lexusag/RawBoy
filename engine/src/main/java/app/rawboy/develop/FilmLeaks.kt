@@ -2,8 +2,10 @@ package app.rawboy.develop
 
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.max
+import kotlin.math.sin
 import kotlin.random.Random
 
 /**
@@ -61,6 +63,8 @@ data class FilmLeak(
     val cy: Float = 0.5f,
     val w: Float = 1.04f,
     val h: Float = 1.04f,
+    /** Degrees, clockwise, -180..180; 0 for a new leak and for those saved before leaks could be turned. */
+    val angle: Float = 0f,
     val turn: Int = 0,
     val mirror: Boolean = false,
     val palette: FilmPalette = FilmPalette.WARM,
@@ -433,7 +437,7 @@ object FilmLeaks {
             look[o] = l.softness / 100f
             look[o + 1] = l.texture / 100f
             look[o + 2] = l.amount / 100f
-            look[o + 3] = 0f
+            look[o + 3] = Math.toRadians(l.angle.toDouble()).toFloat()
             grade[o] = l.warmth / 100f
             grade[o + 1] = l.tint / 100f
             grade[o + 2] = l.fade / 100f
@@ -464,6 +468,7 @@ object FilmLeaks {
             cy = cy,
             w = w,
             h = h,
+            angle = num(s.opt("angle"), -180f, 180f) ?: 0f,
             turn = turn,
             mirror = s.opt("mirror") as? Boolean ?: false,
             palette = palette,
@@ -476,6 +481,41 @@ object FilmLeaks {
             tint = num(s.opt("tint"), -100f, 100f) ?: 0f,
             fade = num(s.opt("fade"), 0f, 100f) ?: 0f,
             contrast = num(s.opt("contrast"), -100f, 100f) ?: 0f,
+        )
+    }
+
+    /** The image pixel at ([u], [v]) of [b] on an image of [width] x [height] pixels: -1..1 across it and down it. */
+    fun boxPoint(b: FilmLeak, width: Float, height: Float, u: Float, v: Float): Pair<Float, Float> {
+        val a = Math.toRadians(b.angle.toDouble()).toFloat()
+        val x = u * b.w * width / 2f
+        val y = v * b.h * height / 2f
+        return Pair(b.cx * width + cos(a) * x - sin(a) * y, b.cy * height + sin(a) * x + cos(a) * y)
+    }
+
+    /** Where image pixel ([x], [y]) lies in [b]: -1..1 across it and down it while inside. */
+    fun boxLocal(b: FilmLeak, width: Float, height: Float, x: Float, y: Float): Pair<Float, Float> {
+        val a = Math.toRadians(b.angle.toDouble()).toFloat()
+        val dx = x - b.cx * width
+        val dy = y - b.cy * height
+        return Pair(2f * (cos(a) * dx + sin(a) * dy) / (b.w * width), 2f * (cos(a) * dy - sin(a) * dx) / (b.h * height))
+    }
+
+    /**
+     * [b] with its handle at ([hu], [hv]) (each -1, 0 or 1) pulled by ([dx], [dy]) image pixels: it stretches along its
+     * own sides, and the side opposite the handle stays where it is.
+     */
+    fun boxStretched(b: FilmLeak, width: Float, height: Float, hu: Int, hv: Int, dx: Float, dy: Float): FilmLeak {
+        val a = Math.toRadians(b.angle.toDouble()).toFloat()
+        val least = 0.02f
+        val w = if (hu == 0) b.w else max(least, b.w + hu * (cos(a) * dx + sin(a) * dy) / width)
+        val h = if (hv == 0) b.h else max(least, b.h + hv * (cos(a) * dy - sin(a) * dx) / height)
+        val mx = hu * (w - b.w) * width / 2f
+        val my = hv * (h - b.h) * height / 2f
+        return b.copy(
+            w = w,
+            h = h,
+            cx = b.cx + (cos(a) * mx - sin(a) * my) / width,
+            cy = b.cy + (sin(a) * mx + cos(a) * my) / height,
         )
     }
 
@@ -495,6 +535,7 @@ object FilmLeaks {
                     put("cy", l.cy.toString().toDouble())
                     put("w", l.w.toString().toDouble())
                     put("h", l.h.toString().toDouble())
+                    put("angle", l.angle.toString().toDouble())
                     put("turn", l.turn)
                     put("mirror", l.mirror)
                     put("palette", l.palette.key)

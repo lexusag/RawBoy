@@ -4,8 +4,9 @@ import Foundation
  * Film leaks (Pro & Auto, generated): procedural film light and damage, made by a generator rather than drawn by hand
  * (shaders/film_leak.glsl). Port of web/src/engine/develop/FilmLeaks.ts.
  *
- * Each layer sits in an axis-aligned box: centre (cx, cy) and size (w, h) in fractions of the decoded image's width and
- * height, dragged and stretched along x and y only. `turn` (0..3) says which side of the box the pattern comes from
+ * Each layer sits in a box: centre (cx, cy) and size (w, h) in fractions of the decoded image's width and height,
+ * stretched along its own sides and turned by `angle` (degrees, clockwise) about its centre. `turn` (0..3) says which
+ * side of the box the pattern comes from
  * (left, top, right, bottom); `mirror` flips it along that side. The pattern is drawn from `seed` (0..1).
  */
 public enum FilmLeakType: String, CaseIterable, Codable, Sendable {
@@ -113,6 +114,8 @@ public struct FilmLeak: Equatable, Identifiable, Sendable {
     public var cy: Float
     public var w: Float
     public var h: Float
+    /** Degrees, -180...180; 0 for a new leak and for those saved before leaks could be turned. */
+    public var angle: Float
     public var turn: Int
     public var mirror: Bool
     public var palette: FilmPalette
@@ -135,6 +138,7 @@ public struct FilmLeak: Equatable, Identifiable, Sendable {
         cy: Float = 0.5,
         w: Float = 1.04,
         h: Float = 1.04,
+        angle: Float = 0,
         turn: Int = 0,
         mirror: Bool = false,
         palette: FilmPalette = .warm,
@@ -156,6 +160,7 @@ public struct FilmLeak: Equatable, Identifiable, Sendable {
         self.cy = cy
         self.w = w
         self.h = h
+        self.angle = angle
         self.turn = ((turn % 4) + 4) % 4
         self.mirror = mirror
         self.palette = palette
@@ -517,7 +522,7 @@ public enum FilmLeaks {
             look[o] = l.softness / 100
             look[o + 1] = l.texture / 100
             look[o + 2] = l.amount / 100
-            look[o + 3] = 0
+            look[o + 3] = l.angle * .pi / 180
             grade[o] = l.warmth / 100
             grade[o + 1] = l.tint / 100
             grade[o + 2] = l.fade / 100
@@ -525,6 +530,45 @@ public enum FilmLeaks {
         }
 
         return FilmLeakUniforms(count: on.count, box: box, form: form, tint: tint, tint2: tint2, look: look, grade: grade)
+    }
+
+    // MARK: - The box (shared by the overlays)
+
+    /** The image pixel at (`u`, `v`) of `b` on an image of `width` x `height` pixels: -1...1 across it and down it. */
+    public static func boxPoint(_ b: FilmLeak, _ width: Float, _ height: Float, _ u: Float, _ v: Float) -> (x: Float, y: Float) {
+        let a = b.angle * .pi / 180
+        let x = u * b.w * width / 2
+        let y = v * b.h * height / 2
+        return (b.cx * width + cos(a) * x - sin(a) * y, b.cy * height + sin(a) * x + cos(a) * y)
+    }
+
+    /** Where image pixel (`x`, `y`) lies in `b`: -1...1 across it and down it while inside. */
+    public static func boxLocal(_ b: FilmLeak, _ width: Float, _ height: Float, _ x: Float, _ y: Float) -> (u: Float, v: Float) {
+        let a = b.angle * .pi / 180
+        let dx = x - b.cx * width
+        let dy = y - b.cy * height
+        let u = 2 * (cos(a) * dx + sin(a) * dy) / (b.w * width)
+        let v = 2 * (cos(a) * dy - sin(a) * dx) / (b.h * height)
+        return (u, v)
+    }
+
+    /**
+     * `b` with its handle at (`hu`, `hv`) (each -1, 0 or 1) pulled by (`dx`, `dy`) image pixels: it stretches along its
+     * own sides, and the side opposite the handle stays where it is.
+     */
+    public static func boxStretched(_ b: FilmLeak, _ width: Float, _ height: Float, _ hu: Float, _ hv: Float, _ dx: Float, _ dy: Float) -> FilmLeak {
+        let a = b.angle * .pi / 180
+        let least: Float = 0.02
+        let along = cos(a) * dx + sin(a) * dy
+        let down = cos(a) * dy - sin(a) * dx
+        var out = b
+        if hu != 0 { out.w = max(least, b.w + hu * along / width) }
+        if hv != 0 { out.h = max(least, b.h + hv * down / height) }
+        let mx = hu * (out.w - b.w) * width / 2
+        let my = hv * (out.h - b.h) * height / 2
+        out.cx = b.cx + (cos(a) * mx - sin(a) * my) / width
+        out.cy = b.cy + (sin(a) * mx + cos(a) * my) / height
+        return out
     }
 
     // MARK: - JSON
@@ -553,6 +597,7 @@ public enum FilmLeaks {
             cy: cy,
             w: w,
             h: h,
+            angle: num(s["angle"], -180, 180) ?? 0,
             turn: turn,
             mirror: (s["mirror"] as? Bool) ?? false,
             palette: palette,
@@ -583,6 +628,7 @@ public enum FilmLeaks {
                 "cy": l.cy,
                 "w": l.w,
                 "h": l.h,
+                "angle": l.angle,
                 "turn": l.turn,
                 "mirror": l.mirror,
                 "palette": l.palette.rawValue,

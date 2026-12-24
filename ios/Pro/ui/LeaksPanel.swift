@@ -442,6 +442,8 @@ struct LeaksPanel: View {
                 .buttonStyle(.plain)
                 .help(fl.mirror ? "Flipped — click to unflip" : "Flip along the source edge")
             }
+            ParamSlider(label: "Rotation", value: fl.angle, range: -180...180, defaultValue: 0,
+                        format: { "\(Int($0.rounded()))°" }) { v in setFilm(fl) { $0.angle = v } }
 
             VStack(alignment: .leading, spacing: 0) {
                 SectionLabel("Look")
@@ -804,6 +806,8 @@ struct LeaksPanel: View {
             Spacer()
         }
         .padding(.vertical, 2)
+        ParamSlider(label: "Rotation", value: fl.angle, range: -180...180, defaultValue: 0,
+                    format: { "\(Int($0.rounded()))°" }) { v in setFilm(fl) { $0.angle = v } }
         ParamSlider(label: "Intensity", value: fl.intensity, range: 0...100, defaultValue: 80,
                     format: { "\(Int($0.rounded()))%" }) { v in setFilm(fl) { $0.intensity = v } }
         ParamSlider(label: "Softness", value: fl.softness, range: 0...100, defaultValue: 50,
@@ -822,7 +826,7 @@ struct LeaksPanel: View {
                     format: formatPlain) { v in setFilm(fl) { $0.fade = v } }
         ParamSlider(label: "Contrast", value: fl.contrast, range: -100...100, defaultValue: 0,
                     format: formatPlain) { v in setFilm(fl) { $0.contrast = v } }
-        Note("Drag inside the box to move, or drag any of its 8 handles to stretch along X/Y. The bright edge marks where light enters or the film ends.")
+        Note("Drag inside the box to move it, its 8 handles to stretch it, or the round knob to turn it. The bright edge marks where light enters or the film ends.")
     }
 
     @ViewBuilder
