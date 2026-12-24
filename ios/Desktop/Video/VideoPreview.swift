@@ -450,9 +450,13 @@ struct VideoPreviewTools: View {
     }
 
     private func editor(_ title: VideoTitle, _ r: CGRect) -> some View {
-        let bw = min(w, max(260, r.width + 40)), bh = min(h, max(70, r.height + 30))
+        let bw: CGFloat = min(w, max(260, r.width + 40))
+        let bh: CGFloat = min(h, max(70, r.height + 30))
+        let x: CGFloat = min(max(0, r.midX - bw / 2), w - bw)
+        let y: CGFloat = min(max(0, r.midY - bh / 2), max(0, h - bh - 24))
+        let text = Binding<String>(get: { title.text }, set: { v in model.editTitle(title.id, "text") { $0.text = v } })
         return VStack(alignment: .trailing, spacing: 4) {
-            TextEditor(text: Binding(get: { title.text }, set: { v in model.editTitle(title.id, "text") { $0.text = v } }))
+            TextEditor(text: text)
                 .font(.system(size: 16)).scrollContentBackground(.hidden).focused($typing)
                 .onExitCommand { model.typingTitle = nil }
             Button("Done") { model.typingTitle = nil }.controlSize(.small).keyboardShortcut(.return, modifiers: .command)
@@ -461,7 +465,7 @@ struct VideoPreviewTools: View {
         .frame(width: bw, height: bh + 24)
         .background(Color.black.opacity(0.85), in: RoundedRectangle(cornerRadius: 6))
         .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.accentColor))
-        .offset(x: min(max(0, r.midX - bw / 2), w - bw), y: min(max(0, r.midY - bh / 2), max(0, h - bh - 24)))
+        .offset(x: x, y: y)
         .onAppear { typing = true }
     }
 

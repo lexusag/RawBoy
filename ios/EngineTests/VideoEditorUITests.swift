@@ -230,7 +230,7 @@ final class VideoEditorUITests: XCTestCase {
         let m = model()
         try await three(m)
         m.edit { p in
-            p.clips[1].transition = VideoTransition(kind: .crossfade, duration: 0.4)
+            p.clips[1].transition = VideoTransition(kind: .fade, duration: 0.4)
             p.markers = [VideoMarker(time: 0, name: "Start"), VideoMarker(time: 3, name: "On stage")]
             p.transcripts[p.clips[1].path] = VideoTranscript(language: "en", words: [
                 VideoWord(from: 0.1, to: 0.5, text: "We"), VideoWord(from: 0.5, to: 0.9, text: "are"), VideoWord(from: 0.9, to: 1.6, text: "ready."),
