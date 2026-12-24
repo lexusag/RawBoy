@@ -328,34 +328,51 @@ final class VideoFrameBlender {
         }
     }
 
-    /** How different two frames are: the mean changes of brightness and of both colour channels over a coarse grid, added up. */
+    /**
+     * How different two frames are: the mean changes of brightness and of both colour differences over a coarse grid, added
+     * up. The interpolation picks its own format, so planes and packed colours are both read.
+     */
     static func change(_ a: CVPixelBuffer, _ b: CVPixelBuffer) -> Double {
-        func samples(_ f: CVPixelBuffer) -> [Double] {
-            CVPixelBufferLockBaseAddress(f, .readOnly)
-            defer { CVPixelBufferUnlockBaseAddress(f, .readOnly) }
-            guard CVPixelBufferIsPlanar(f) else { return [] }
-            var out: [Double] = []
-            for p in 0..<min(2, CVPixelBufferGetPlaneCount(f)) {
-                guard let base = CVPixelBufferGetBaseAddressOfPlane(f, p) else { return [] }
-                // The second plane holds the two colour channels side by side.
-                let w = CVPixelBufferGetWidthOfPlane(f, p), h = CVPixelBufferGetHeightOfPlane(f, p), channels = p + 1
-                let row = CVPixelBufferGetBytesPerRowOfPlane(f, p), wide = row >= w * channels * 2
-                for j in 0..<36 {
-                    let line = base.advanced(by: (j * 2 + 1) * h / 72 * row)
-                    for i in 0..<64 {
-                        for x in 0..<channels {
-                            let at = (i * 2 + 1) * w / 128 * channels + x
-                            out.append(wide ? Double(line.assumingMemoryBound(to: UInt16.self)[at]) / 65535
-                                : Double(line.assumingMemoryBound(to: UInt8.self)[at]) / 255)
-                        }
-                    }
-                }
-            }
-            return out
-        }
         let x = samples(a), y = samples(b)
         guard x.count == y.count, !x.isEmpty else { return 0 }
-        return zip(x, y).reduce(0) { $0 + abs($1.0 - $1.1) } / Double(64 * 36)
+        return zip(x, y).reduce(0) { $0 + abs($1.0.x - $1.1.x) + abs($1.0.y - $1.1.y) + abs($1.0.z - $1.1.z) } / Double(x.count)
+    }
+
+    /** Brightness and the two colour differences at 64 × 36 places, each on a scale of 1. */
+    private static func samples(_ f: CVPixelBuffer) -> [SIMD3<Double>] {
+        CVPixelBufferLockBaseAddress(f, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(f, .readOnly) }
+        /** Reads channel [c] of [channels] in plane [p] ([size] bytes each) at a place of the grid. */
+        func reader(_ p: Int?, channels: Int, size: Int) -> ((_ i: Int, _ j: Int, _ c: Int) -> Double)? {
+            guard let base = p.map({ CVPixelBufferGetBaseAddressOfPlane(f, $0) }) ?? CVPixelBufferGetBaseAddress(f) else { return nil }
+            let w = p.map { CVPixelBufferGetWidthOfPlane(f, $0) } ?? CVPixelBufferGetWidth(f)
+            let h = p.map { CVPixelBufferGetHeightOfPlane(f, $0) } ?? CVPixelBufferGetHeight(f)
+            let row = p.map { CVPixelBufferGetBytesPerRowOfPlane(f, $0) } ?? CVPixelBufferGetBytesPerRow(f)
+            let isFloat = p == nil && size == 2
+            return { i, j, c in
+                let line = (j * 2 + 1) * h / 72, x = (i * 2 + 1) * w / 128
+                let at = base + (line * row + (x * channels + c) * size)
+                if isFloat { return Double(at.load(as: Float16.self)) }
+                return size == 2 ? Double(at.load(as: UInt16.self)) / 65535 : Double(at.load(as: UInt8.self)) / 255
+            }
+        }
+        func grid(_ at: (Int, Int) -> SIMD3<Double>) -> [SIMD3<Double>] { (0..<36).flatMap { j in (0..<64).map { i in at(i, j) } } }
+        func packed(_ size: Int, _ r: Int, _ b: Int) -> [SIMD3<Double>] {
+            guard let read = reader(nil, channels: 4, size: size) else { return [] }
+            return grid { i, j in
+                let red = read(i, j, r), blue = read(i, j, b), y = 0.2126 * red + 0.7152 * read(i, j, 1) + 0.0722 * blue
+                return SIMD3(y, (blue - y) / 1.8556, (red - y) / 1.5748)
+            }
+        }
+        switch CVPixelBufferGetPixelFormatType(f) {
+        case kCVPixelFormatType_64RGBAHalf: return packed(2, 0, 2)
+        case kCVPixelFormatType_32BGRA: return packed(1, 2, 0)
+        default:
+            guard CVPixelBufferGetPlaneCount(f) == 2 else { return [] }
+            let size = CVPixelBufferGetBytesPerRowOfPlane(f, 0) >= CVPixelBufferGetWidthOfPlane(f, 0) * 2 ? 2 : 1
+            guard let light = reader(0, channels: 1, size: size), let colour = reader(1, channels: 2, size: size) else { return [] }
+            return grid { i, j in SIMD3(light(i, j, 0), colour(i, j, 0), colour(i, j, 1)) }
+        }
     }
 }
 
