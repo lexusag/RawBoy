@@ -1,17 +1,23 @@
 # RawBoy Web
 
-RawBoy in the browser: the **RawBoy** tab (every control) and the **Auto** tab (automatic develop + film looks,
-batches), on the same engine as the Android apps.
+RawBoy in the browser: the **RawBoy** tab (every control), the **Auto** tab (automatic develop + film looks,
+batches) and the **Browser** tab (culling a folder of raws), on the same engine as the Android apps. What it does for its
+users is in [RawBoy Web](../docs/web.md).
+
+RawBoy Desktop for Windows shows this code too (`desktop.html`, `src/desktop/`; see [windows/README.md](../windows/README.md)).
 
 - Decoding: the engine's C++ (LibRaw 0.21.3, the Adobe DNG SDK for JPEG XL DNGs, DNG opcodes, blemish healing, band
   downscaler, jpegli) compiled to WebAssembly (`native/`), running in a Web Worker.
 - Develop: the same GLSL as Android (`../shaders`, unchanged) in WebGL2, for the preview and tiled export.
 - The Kotlin engine is ported file for file to TypeScript in `src/engine/` (same names; Kotlin stays the reference).
 - Skin retouch / blemish removal / face metering: the same MediaPipe models, through `@mediapipe/tasks-vision`.
+- AI denoise and Portrait blur's depth estimate: ONNX Runtime Web (AI denoise needs WebGPU).
 - Export: JPEG with jpegli (16-bit in, 4:4:4) or TIFF 8/16-bit, as a download. Auto's **Export all** writes into a
   folder you pick (Chrome/Edge) or downloads one ZIP.
 - **RawBoy Packer** (`packer.html`, `src/packer/`; http://localhost:5173/packer.html in dev): raws and DNGs to DNGs,
   deployed as its own site (`../docs/packer.md`). Needs `rawboy-full.wasm`, i.e. the DNG SDK.
+
+- **RawBoy Montage** (`montage.html`, `src/montage/`, prototype): photos and clips cut to music (`../docs/montage.md`).
 
 - **RawBoy Video** (`video.html`, `src/video/`; http://localhost:5173/video.html in dev): pick a clip, choose a look or
   film stock, preview it live and export the graded clip. Input can be a flat RawBoy Camera clip (Apple Log, Rec.2020
@@ -37,7 +43,7 @@ batches), on the same engine as the Android apps.
 
 ## Run locally
 
-Needs Node 20+, Emscripten and CMake (`brew install emscripten cmake`).
+Needs Node 22+, Emscripten and CMake (`brew install emscripten cmake`).
 
 ```
 cd web
@@ -50,6 +56,11 @@ npm run build:public   # deployable dist/ (rebuilds the WASM; needs the DNG SDK,
 With the Adobe DNG SDK in `third_party/dng_sdk` (see `../third_party/README.md`), `npm run wasm` also builds
 `rawboy-full.wasm` (LibRaw + DNG SDK), which the app loads first; it opens DNG 1.7 / JPEG XL DNGs. Without the SDK
 only `rawboy.wasm` (LibRaw) is built and used. The header shows which decoder is loaded.
+
+### RawBoy Viewer's package
+
+`@rawboy/viewer` comes from a release of [RawBoy Viewer](https://github.com/lexusag/RawBoyImageViewer), pinned in `viewer-source.sh`.
+`sh viewer-source.sh local` takes it from a checkout beside this repository instead, `sh viewer-source.sh git` goes back; commit only `git`.
 
 ## Public build
 
@@ -128,6 +139,6 @@ variants; the first build also downloads LibRaw and jpegli.
 - EXIF in JPEGs is written from what the decoder read (`PhotoMetadata` in `rawboy.h`, `ExifWriter.ts`): the fields
   Android copies, plus Orientation 1 / Software / sRGB. LibRaw doesn't keep exposure compensation, the time zone or
   the original make/model strings, so LibRaw files lack the first two and get LibRaw's normalised names; DNG SDK files
-  have everything. TIFF has no EXIF (as on Android).
+  have everything. TIFFs carry the same tags.
 - The WASM heap is limited to 4 GB: very large raws (≥100 MP) may not open.
 - Tested in Chrome on macOS; other browsers need WebGL2 with `RGBA16UI` render targets.
