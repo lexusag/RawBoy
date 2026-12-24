@@ -68,18 +68,7 @@ jobs:
           npm run build:desktop
           if (-not (Test-Path dist/wasm/rawboy-full.wasm)) { throw 'The raw decoder is missing from dist' }
 
-      # All of ~/.cargo/git: the Viewer's plugins write their permissions into their checkout, and a cached build doesn't again.
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/
-            windows/src-tauri/target/
-          key: windows-installer-2-${{ matrix.arch }}-${{ hashFiles('windows/src-tauri/Cargo.lock', 'windows/src-tauri/Cargo.toml') }}
-          restore-keys: windows-installer-2-${{ matrix.arch }}-
-
-      # Into the page as built: cargo has fetched nothing before the cache is there.
+      # Into the page as built. The crates aren't cached: only releases build this, and two caches of gigabytes push the others out.
       - name: Licences of the Rust crates
         run: node windows/tools/rust-notices.mjs ${{ matrix.target }} web/dist/rust_notices.txt
 
@@ -113,7 +102,6 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.WINDOWS_UPDATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.WINDOWS_UPDATE_KEY_PASSWORD }}
         run: |
-          rm -rf target/${{ matrix.target }}/release/bundle # an older version's, from the cache
           rustup target add ${{ matrix.target }}
           npx --yes @tauri-apps/cli@2.13.1 build --ci --target ${{ matrix.target }} --config "$RUNNER_TEMP/build.json"
           ls -l target/${{ matrix.target }}/release/bundle/nsis

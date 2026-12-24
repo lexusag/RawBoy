@@ -31,6 +31,8 @@ jobs:
     name: Detect changed paths
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    # Main gets the quick checks (web, Kotlin, workflows, changelog) again, since two pull requests can pass apart and fail together.
+    # The long ones ran in the pull request and run in each release: on main only when a cache has to be made anew (`*_main`).
     outputs:
       web: ${{ steps.filter.outputs.web }}
       pro: ${{ steps.filter.outputs.pro }}
@@ -38,13 +40,13 @@ jobs:
       camera: ${{ steps.filter.outputs.camera }}
       video: ${{ steps.filter.outputs.video }}
       engine: ${{ steps.filter.outputs.engine }}
-      desktop: ${{ steps.filter.outputs.desktop }}
-      ios: ${{ steps.filter.outputs.ios }}
+      desktop: ${{ steps.filter.outputs[github.event_name == 'push' && 'desktop_main' || 'desktop'] }}
+      ios: ${{ steps.filter.outputs[github.event_name == 'push' && 'ios_main' || 'ios'] }}
       changelog: ${{ steps.filter.outputs.changelog }}
-      native: ${{ steps.filter.outputs.native }}
-      wasm: ${{ steps.filter.outputs.wasm }}
-      windows: ${{ steps.filter.outputs.windows }}
-      windows_native: ${{ steps.filter.outputs.windows_native }}
+      native: ${{ steps.filter.outputs[github.event_name == 'push' && 'native_main' || 'native'] }}
+      wasm: ${{ steps.filter.outputs[github.event_name == 'push' && 'wasm_main' || 'wasm'] }}
+      windows: ${{ steps.filter.outputs[github.event_name == 'push' && 'windows_main' || 'windows'] }}
+      windows_native: ${{ steps.filter.outputs[github.event_name == 'push' && 'windows_native_main' || 'windows_native'] }}
       workflows: ${{ steps.filter.outputs.workflows }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -172,6 +174,39 @@ jobs:
               - 'changelog/**'
               - 'CHANGELOG.md'
               - 'tools/changelog/**'
+              - '.github/workflows/ci.yml'
+            # What main runs the long jobs for: the files their caches' keys are made of. Pull requests can only take caches of main.
+            # A cache that is gone for another reason comes back with "Run workflow" on main.
+            desktop_main:
+              - 'engine/src/main/cpp/**'
+              - 'app-video/src/main/cpp/**'
+              - 'ios/native/**'
+              - '.github/workflows/ci.yml'
+            ios_main:
+              - 'engine/src/main/cpp/**'
+              - 'ios/native/**'
+              - 'ios/mediapipe/fetch.sh'
+              - '.github/workflows/ci.yml'
+            native_main:
+              - 'engine/src/main/cpp/**'
+              - 'app-video/src/main/cpp/**'
+              - '.github/workflows/ci.yml'
+            wasm_main:
+              - 'engine/src/main/cpp/**'
+              - 'web/native/**'
+              - '.github/workflows/ci.yml'
+            windows_main:
+              - 'windows/src-tauri/Cargo.lock'
+              - 'windows/src-tauri/Cargo.toml'
+              - '.github/workflows/ci.yml'
+            windows_native_main:
+              - 'windows/native/**'
+              - 'windows/crates/*/Cargo.lock'
+              - 'engine/src/main/cpp/**'
+              - 'ios/native/*.h'
+              - 'ios/native/*.cpp'
+              - 'tools/ci/fetch-dng-sdk.sh'
+              - '.github/workflows/windows-native.yml'
               - '.github/workflows/ci.yml'
 
   web:
@@ -596,6 +631,10 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.windows == 'true'
     runs-on: windows-latest
     timeout-minutes: 30
+    # Of no use on a machine that starts anew each time, and much of what the cache would hold.
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -621,18 +660,19 @@ jobs:
           npx tsc -p ../windows/probe/tsconfig.json --noEmit
           npx vite build --config ../windows/probe/vite.config.ts
 
+      # Saved on main only (below): a pull request's caches are of no use to others, and a few of this size push all the others
+      # out of the repository's 10 GB. Main starts empty when the crates change, or the cache would grow with each change.
       # All of ~/.cargo/git: the Viewer's plugins write their permissions into their checkout, and a cached build doesn't again.
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        id: crates
         with:
           path: |
-            ~/.cargo/bin/
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/
             windows/src-tauri/target/
-          key: windows-cargo-2-${{ runner.os }}-${{ hashFiles('windows/src-tauri/Cargo.lock', 'windows/src-tauri/Cargo.toml') }}
-          restore-keys: |
-            windows-cargo-2-${{ runner.os }}-
+          key: windows-cargo-3-${{ runner.os }}-${{ hashFiles('windows/src-tauri/Cargo.lock', 'windows/src-tauri/Cargo.toml') }}
+          restore-keys: ${{ github.ref != 'refs/heads/main' && format('windows-cargo-3-{0}-', runner.os) || '' }}
 
       # Beside the app, where it looks for them. After the cache, which has older ones.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -653,6 +693,17 @@ jobs:
           cargo test --features probe
           cargo build --features custom-protocol
           ls -lh target/debug/rawboy-desktop.exe
+
+      # Before the app runs: a step that fails there needn't cost the next run its crates. The same paths as above.
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        if: github.ref == 'refs/heads/main' && steps.crates.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/
+            windows/src-tauri/target/
+          key: ${{ steps.crates.outputs.cache-primary-key }}
 
       - name: Run the app (open a photo, native against WebAssembly, a second start, quit)
         env:

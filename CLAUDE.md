@@ -560,6 +560,9 @@ Gradle modules: `:engine` (Android library, namespace `app.rawboy.engine`; Kotli
   changes get actionlint. Actions are pinned to commit SHAs (Dependabot updates them): pin new ones the same way. CI
   gets the DNG SDK only through `tools/ci/fetch-dng-sdk.sh` (SHA-256 checked; the `DNG_SDK_URL` repo variable names
   a mirror tried before Adobe).
+  On main only the quick jobs run; the Mac, Windows and C++ ones only when a cache of theirs has to be made anew (pull requests take caches from main).
+  Caches: 10 GB for the whole repository, so the Windows job's crates (gigabytes) are saved on main only and the installers' not at all.
+  `rerun-lost-jobs.yml` starts jobs of `CI` and `Release RawBoy` again that GitHub had no runner for (cancelled without a step), twice at most.
 - Incremental builds that finish in 1–4 s may not have recompiled; when in doubt use `--rerun-tasks`
   or check the APK (sizes, `strings` on the .so).
 
