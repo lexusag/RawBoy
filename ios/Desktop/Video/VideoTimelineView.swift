@@ -26,6 +26,10 @@ struct VideoTimelineStrip: NSViewRepresentable {
  * can't be taken hold of with a mouse. The canvas says when they are needed.
  */
 final class VideoTimelineScroll: NSScrollView {
+    // A scroller lies or stands by the shape it is made with.
+    private let acrossBar = VideoTimelineScroller(frame: NSRect(x: 0, y: 0, width: 100, height: 15))
+    private let downBar = VideoTimelineScroller(frame: NSRect(x: 0, y: 0, width: 15, height: 100))
+
     init() {
         super.init(frame: .zero)
         super.scrollerStyle = .legacy
@@ -47,10 +51,29 @@ final class VideoTimelineScroll: NSScrollView {
     /** True when that changed something, and with it the room for the timeline. */
     func showBars(across: Bool, down: Bool) -> Bool {
         guard hasHorizontalScroller != across || hasVerticalScroller != down else { return false }
+        if across { horizontalScroller = acrossBar }
+        if down { verticalScroller = downBar }
         hasHorizontalScroller = across
         hasVerticalScroller = down
         tile()
+        reflectScrolledClipView(contentView)
         return true
+    }
+}
+
+/** A scroll bar in the timeline's own greys: always drawn, lighter while it is held. */
+final class VideoTimelineScroller: NSScroller {
+    override func drawKnobSlot(in slotRect: NSRect, highlight flag: Bool) {
+        NSColor(calibratedWhite: 0.15, alpha: 1).setFill()
+        bounds.fill()
+    }
+
+    override func drawKnob() {
+        let r = rect(for: .knob).insetBy(dx: 3, dy: 3)
+        guard r.width > 0, r.height > 0 else { return }
+        NSColor(calibratedWhite: hitPart == .knob ? 0.62 : 0.45, alpha: 1).setFill()
+        let round = min(r.width, r.height) / 2
+        NSBezierPath(roundedRect: r, xRadius: round, yRadius: round).fill()
     }
 }
 

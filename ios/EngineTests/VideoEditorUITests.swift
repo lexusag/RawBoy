@@ -129,6 +129,19 @@ final class VideoEditorUITests: XCTestCase {
         XCTAssertGreaterThan(bar.frame.height, 8)
         XCTAssertLessThanOrEqual(scroll.contentView.frame.maxY, bar.frame.minY + 0.5, "the bar lies beside the clips, not over them")
         XCTAssertLessThan(bar.knobProportion, 0.6)
+        // Its knob can be seen, and moves with the timeline.
+        func brightness(_ x: CGFloat) throws -> CGFloat {
+            let picture = try XCTUnwrap(bar.bitmapImageRepForCachingDisplay(in: bar.bounds))
+            bar.cacheDisplay(in: bar.bounds, to: picture)
+            let k = CGFloat(picture.pixelsWide) / bar.bounds.width
+            return try XCTUnwrap(picture.colorAt(x: Int(x * k), y: picture.pixelsHigh / 2)?.usingColorSpace(.sRGB)).redComponent
+        }
+        let first = bar.rect(for: .knob)
+        XCTAssertGreaterThan(try brightness(first.midX), try brightness(bar.bounds.width - 20) + 0.15)
+        scroll.contentView.scroll(to: NSPoint(x: c.frame.width - scroll.contentView.bounds.width, y: 0))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        XCTAssertGreaterThan(bar.rect(for: .knob).midX, first.midX + 100)
+        XCTAssertGreaterThan(try brightness(bar.rect(for: .knob).midX), try brightness(20) + 0.15)
         // A short window needs the other one too.
         scroll.setFrameSize(CGSize(width: 800, height: 90))
         c.reload()
