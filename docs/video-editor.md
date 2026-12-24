@@ -1,7 +1,7 @@
 # Video mode (RawBoy Desktop, prototype)
 
 RawBoy Desktop's fourth mode (⌘4, or **Video** in the toolbar) cuts, grades and exports clips, photos and RAW video
-takes, and makes auto montages to music. It takes over from the web Montage page and the editing side of the web Video
+takes for social media, YouTube and Patreon: one edit, every format. It also makes auto montages to music. It takes over from the web Montage page and the editing side of the web Video
 page; the web Video page stays for grading flat clips quickly on a phone.
 
 ## Using it
@@ -19,8 +19,17 @@ page; the web Video page stays for grading flat clips quickly on a phone.
     file next to the take (`VID_…-flat.mov`, with `take.wav` at its offset), which then grades like any flat clip.
   - Sound files become sound tracks.
   The first clips set the sequence's size and frame rate.
-- **Timeline:** two picture lanes (clips alternate, so transitions show as overlaps), one row per sound track, a ruler
-  with markers and the export range. Click a clip to select it; drag on the ruler to scrub; the slider zooms.
+- **Timeline:** one row of clips that closes its own gaps, with thumbnails and waveforms; titles, pictures and lights in rows
+  above it, captions between, a row for each sound below. Click to select, double-click a title to type in it.
+  - Drag an **edge to trim**, the **middle to move**; hold ⌥ and drag to **slip** (another part of the same clip, same place
+    and length). Edges stick to cuts, markers, beats and the playhead; **N** turns that off, ⌃ held while dragging too.
+  - Drop files between clips to insert them, above the clips to lay them over, with ⌥ onto a clip to replace it (its look,
+    framing and length stay).
+  - Drag on the ruler to scrub. Pinch, ⌘ and the wheel, `=` and `-` zoom; `0` shows the whole video.
+  - Right-click for the rest: replace, duplicate, hide, freeze frame, lift above the clips, markers' names…
+- **Preview:** drag the picture of the selected clip to frame it, pinch to zoom it. Titles, pictures above, captions and
+  covers are dragged and resized where they are; a title is typed in the picture. **B** puts a before / after divider across
+  it, **F** fills the screen, and the bar above shows the histogram and clipping, and each site's **safe area**.
 
 | Key | Does |
 |---|---|
@@ -32,31 +41,72 @@ page; the web Video page stays for grading flat clips quickly on a phone.
 | I / O / X | Export from here / up to here / the whole timeline |
 | S | Split the clip under the playhead |
 | Q / W | Trim the clip's start / end to the playhead |
+| T | Add a title |
+| H | Hide or show what is selected |
+| N | Snapping on / off |
+| B | Before / after divider |
+| F | Full screen |
+| = / - / 0 | Timeline in / out / the whole video |
 | G | Save the frame under the playhead as a picture (TIFF, PNG or JPEG) |
-| ⌫ | Delete the selected clip |
-| Esc | Deselect the clip (also: click an empty part of the timeline, or Done in the clip panel) |
-| ⌘C / ⌘V | Copy / paste a clip's grade (the clip keeps its own source format) |
-| ⌘Z / ⇧⌘Z | Undo / redo (slider drags are one step) |
+| ⌫ | Delete what is selected |
+| Esc | Stop a drag, picking or the full screen, then deselect |
+| ⌘D | Duplicate |
+| ⌘C / ⌘V | Copy a clip / paste its look (the clip keeps its own source format); ⌥⌘V asks what to paste: look, framing, speed, sound |
+| ⌘Z / ⇧⌘Z | Undo / redo (a drag is one step) |
 | ⌘S / ⇧⌘S | Save the project / save as |
 | ⌘E | Export |
 
-- **Grade (per clip):** **Source** says how the clip is encoded (Rec.709, Apple Log, HLG; Auto guesses from the file).
-  **Type** is Original, Look (RawBoy's looks and your LUTs) or Film (film stocks). Strength, Exposure (EV), Contrast and
-  Grain as on the web Video page. **Reset Grade** keeps the source; **Grade All Clips Alike** copies the selected clip's
-  grade to every clip.
-- **Transition in (per clip):** Cut, Crossfade, Dip to black or Push, with a length. A transition is at most half of
-  either clip, so no more than two clips ever show at once.
-- **Frame:** Zoom (100-400 %) and position inside the sequence's frame (the picture always fills it), quarter turns and a
-  mirror.
-- **Speed:** 25-400 % (sound follows, pitch kept). **Conform to Slow Motion** plays a high frame rate clip (120, 240 fps…)
-  frame by frame at the sequence's rate, sound muted.
-- **Sound:** each clip's volume (0-150 %) and fade in / out. **Sound tracks:** any number, each with a start, volume,
-  fade in / out, loop, and **Under clip sound** (ducking: the track drops to that level while a clip's own sound plays).
-- **Sequence:** size (Automatic = the first clip, 720p, 1080p, 4K, 9:16, 9:16 4K, square, 4:5), frame rate (24, 25, 30, 50, 60), fade from black at the
-  start and to black at the end, and the export range.
-- **From RawBoy Viewer:** its **Send to RawBoy Video** (right-click menu and Photo menu, for the selected videos) opens `rawboy-desktop://video?path=…`: Desktop switches to Video and adds the videos (folders: the videos inside) as clips at the end of the timeline, converted through ffmpeg when AVFoundation can't show them. In Browse mode the same command is in-process (`DesktopHandOff`; it appears once the pinned Viewer tag has the hand-off).
-- **Projects** are `.rbvideo` files (JSON, version 2; version 1 files open, their music as a sound track). Saved next to
-  the media by default with paths relative to the project file.
+### A clip
+
+- **Look:** Original, Look (RawBoy's looks and your LUTs) or Film (film stocks) with a strength; **Choose on This Picture…**
+  shows them all on the clip's own frame.
+- **Light and colour:** exposure, contrast, highlights, shadows, warmth, tint, saturation, grain. **Match to…** brings the
+  exposure and white balance to another clip's.
+- **Recorded as:** Rec.709, Apple Log, HLG, Sony S-Log3 (S-Gamut3 and S-Gamut3.Cine), Fujifilm F-Log and F-Log2, Nikon
+  N-Log. Automatic reads what the file says; camera logs often don't say, so choose them by hand.
+- **Frame:** fill the frame, or show the whole picture over a blurred copy or a plain colour; quarter turns, mirror. **Follow
+  the subject** keeps a person (or whatever you choose) in the frame; drag the picture where it goes wrong and the path is
+  corrected around that moment. **Steady the picture** takes out hand shake, found from the picture itself (it moves the
+  frame, it doesn't turn or bend it).
+- **Covers:** a blur, light leak or lens flare over a face, a sign or anything else, following it. RawBoy lists the stretches
+  where its tracker wasn't sure, to be looked at one by one. A version can leave the covers out. **Watch a covered clip
+  through before you publish it:** a tracker can lose something and be sure of it.
+- **Speed:** 25-400 %, ramps along the clip, **Every Recorded Frame** for high frame rate clips, and **Smooth slow
+  motion**, which makes the missing frames (macOS 15.4 or later; rendered once into Caches).
+- **Sound:** volume, fades, and **Clean up the voice** (Apple's voice isolation, with an amount).
+- **Transition in:** cut, crossfade, dip to black or white, push, wipe, zoom, light leak, lens flare. A transition is at
+  most half of either clip.
+
+### Titles, pictures, lights and captions
+
+- **Titles** in six styles and any installed font, with a quiet way in. **Pictures above:** a logo, photo or second clip,
+  with size, opacity, and a normal or Screen blend. **Light leaks** and **lens flares** swell and fade over their length.
+- **Captions** are written down from the speech on this Mac, in Ukrainian or English (or let it decide), word by word; correct the text in the
+  list, colour the word being said, burn them in or save SRT / VTT. The first time, a speech model of about 0.6 GB is
+  downloaded (into Application Support); no sound and no text leaves the Mac.
+
+### Sound
+
+Any number of sound tracks. Music goes down only **while someone speaks** in the clips or the voice-over. **Even loudness**
+brings the whole video to -14 LUFS with peaks below -1 dB, what the sites play at. **Record a Voice-over** records the
+microphone while the video plays. **Markers on the Beats** marks a song's beats.
+
+### Versions
+
+The tabs over the preview are the shapes the video goes out in: 16:9, 9:16, 4:5, 1:1 or your own. Each has its own
+framing and places for titles, and may leave clips out; everything else is one edit.
+
+### Projects
+
+`.rbvideo` files (JSON, version 3; older ones open), next to the media by default, with paths relative to the project
+file. Once saved, a project **saves its changes by itself**. A video that was never saved, or was open when RawBoy ended,
+is offered the next time. Files that were moved or renamed are looked for by name and length next to the project and next
+to the other clips; **Locate…** searches another folder.
+
+**From RawBoy Viewer:** its **Send to RawBoy Video** (right-click menu and Photo menu, for the selected videos) opens
+`rawboy-desktop://video?path=…`: Desktop switches to Video and adds the videos (folders: the videos inside) as clips at the
+end of the timeline, converted through ffmpeg when AVFoundation can't show them. In Browse mode the same command is
+in-process (`DesktopHandOff`).
 
 ## New Montage
 
@@ -69,7 +119,14 @@ smart edit aren't ported.
 
 ## Export
 
-H.264, HEVC or ProRes 422 HQ (`.mov`), with AAC sound. Rate control (not for ProRes):
+**For sites:** tick YouTube, YouTube Shorts, Instagram Reels, TikTok and Patreon and export them together. Each gets the
+version whose shape fits, at the size, frame rate and bitrate the site asks for, under its own file name; what is over a
+site's limits (length, file size) is said before you export. Extras: a cover picture, YouTube chapters from the named
+markers, a version without music, captions as SRT and VTT, and a short preview for a Patreon post. The sites' numbers are plain
+data with a date (`VideoDestination`).
+
+**One file:** H.264, HEVC or ProRes 422 HQ (`.mov`), with AAC sound. HEVC can have **10 bits a colour** (ProRes always
+does): skies and dark walls keep their steps instead of banding. Rate control (not for ProRes):
 
 - **Quality:** the encoder's quality setting where it takes one, else a bitrate from the frame size and rate.
 - **Bitrate:** an average video bitrate in Mbit/s.
@@ -79,40 +136,51 @@ H.264, HEVC or ProRes 422 HQ (`.mov`), with AAC sound. Rate control (not for Pro
 file size was asked for, RawBoy encodes again at a bitrate corrected by how far the first file missed (once, when it
 missed by more than 4 %). The queue line says how many passes ran.
 
-**Presets:** five built in (high quality HEVC, web upload 1080p and 4K, messaging under 25 MB, a ProRes 422 HQ
-master) and your own (Save as Preset…). Exports go into a **queue** and run one after another while you keep editing;
-each takes a snapshot of the project when queued. The In / Out marks limit what is exported.
+**Presets** are built in and your own (Save Preset). Exports go into a **queue** and run one after another while you keep
+editing; each takes a snapshot of the project when queued. The In / Out marks limit what is exported. Frame rates are the
+exact ones: 23.976, 24, 25, 29.97, 30, 50, 59.94, 60.
 
 ## How it works
 
-`ios/Desktop/Video/`:
+`ios/Desktop/Video/`. Pure files (Foundation only, tested in `EngineTests/VideoEditorTests.swift` and
+`VideoRulesTests.swift`, meant to serve Windows too):
 
-- `VideoProject.swift` (pure, tested in `EngineTests/VideoEditorTests.swift`): clips (video or photo, grade, crop, Ken
-  Burns move, speed, turns, transition, fades), sound tracks, markers, the export range, timeline edits (`starts` with
-  overlaps, `locate`, `split`, trims), relative paths, the `.rbvideo` coding; `VideoSoundEnvelope` (fades + ducking as
-  volume keys).
-- `VideoExportSettings.swift` (pure, tested): codecs, rate modes, presets, the file-size and second-pass arithmetic.
-- `Montage.swift` (pure, tested with the web's cases): beat tracking, the planner, Ken Burns moves, into a project.
+- `VideoProject.swift`: clips, sound tracks, the export range, timeline edits (`starts` with overlaps, `locate`, `split`,
+  trims), relative paths, the `.rbvideo` coding. `VideoTime.swift`: exact frame rates, speed ramps, markers, snapping,
+  dragging, finding files again (`VideoRelink`). `VideoFraming.swift`: crops, fills, tracks (follow, covers,
+  steadying). `VideoWords.swift`: titles, pictures above, lights, transcripts, captions, SRT / VTT.
+  `VideoVersions.swift`: versions (`applied(_:)` = the project as a version shows it), sites, extras.
+- `VideoLogCurve.swift` (the camera makers' published formulas), `VideoLoudness.swift` (BS.1770 loudness, limiter, where
+  music goes down), `VideoExportSettings.swift`, `Montage.swift` (beat tracking and the planner, with the web's cases).
+
+The Mac's part (AVFoundation, Metal, Vision; tested with clips made on the spot in `VideoPipelineTests.swift`, and through the model,
+the timeline's mouse methods and the screens in `VideoEditorUITests.swift`; `RAWBOY_VIDEO_SNAPSHOTS=<folder>` keeps pictures of the screens):
+
 - `VideoTimeline.swift`: an `AVMutableComposition` with two video and two clip-sound tracks (clips alternate, so
-  transitions overlap), one track per sound track, speed by `scaleTimeRange`. Photos play a black filler clip
-  (`VideoFiller`, 2 s of 64 px H.264 in Caches, scaled to the photo's length) so every moment has source frames; the
-  compositor draws the photo instead. One `VideoGradeInstruction` per stretch between clip boundaries, with one or two
-  layers; `VideoGradeCompositor` works out the transition's mix, the Ken Burns rect and the fades to black per frame.
-- `VideoGradeRenderer.swift`: the web Video page's grade (`web/src/video/render.ts`) in Metal, compiled at run time
-  (keep the two in step), drawing layers over black with opacity, gain and a push offset. Photos are BGRA textures
-  (ImageIO thumbnails, a small LRU).
-- `VideoExporter.swift`: `AVAssetReader` → `AVAssetWriter`, multi-pass through `respondToEachPassDescription` and
-  `reset(forReadingTimeRanges:)`.
+  transitions overlap), tracks for pictures above and for sounds, speed by `scaleTimeRange`. Photos and held frames play a
+  black filler clip (`VideoFiller`) so every moment has source frames; the compositor draws the picture instead. One
+  `VideoGradeInstruction` per stretch between boundaries; `VideoGradeCompositor` (16-bit float) works out transitions,
+  moves, tracks and fades per frame.
+- `VideoGradeRenderer.swift`: the web Video page's grade (`web/src/video/render.ts`) in Metal, compiled at run time (keep
+  the two in step; with the Mac-only controls at rest both draw the same), plus the camera logs, white balance, tones,
+  blurred fills, covers and lights. `VideoText.swift` draws titles and captions into pictures it lays over.
+- `VideoExporter.swift`: `AVAssetReader` → `AVAssetWriter`, 10-bit, multi-pass, loudness measured first, then applied with
+  a limiter.
+- `VideoAnalysis.swift`: Vision's people and object tracking, shake, speech (SoundAnalysis), waveforms, voice isolation
+  (Apple's AUSoundIsolation), thumbnails, the microphone. `VideoSlowMotion.swift`: VideoToolbox's frame interpolation.
+  `Desktop/Speech/VideoCaptioner.swift`: Whisper through WhisperKit, the only code that needs it.
 - `VideoConverter.swift`: ffmpeg discovery and proxy conversion (`Process`).
 - Engine `pack/RawTakeConverter.swift` (macOS) + `ios/native/rawboy_rbraw.cpp` (`rb_rbraw_*`, macOS slice only, wraps
   `app-video/src/main/cpp/raw_video_reader.cpp`): reads a take, develops each frame on the CPU (Malvar-He-Cutler
   demosaic, lens shading, white balance, clipped highlights to neutral, camera → Rec.2020, the app's base exposure) into
   Apple Log, ProRes 422 HQ.
-- `VideoEditorModel.swift`, `VideoEditorView.swift`, `VideoInspector.swift`, `VideoExportSheet.swift`,
-  `VideoMontageSheet.swift`: state with undo, the player, timeline, inspector, export and montage sheets.
+- `VideoEditorModel.swift` (state, undo, the player) with `VideoEditing` (timeline edits), `VideoStudio` (analyses,
+  captions, voice), `VideoSaving`, `VideoExporting`; the screens are `VideoEditorView`, `VideoPreview`,
+  `VideoTimelineView` (one AppKit canvas), `VideoInspector` + `VideoInspectorParts`, `VideoExportSheet`,
+  `VideoMontageSheet`.
 
 ## Not yet
 
-Gyro stabilisation and temporal denoise of RAW takes (the web Video page and the app have them), scopes, titles, the
-montage's smart edit, drag editing on the timeline (slip, roll, ripple), waveforms, DNG frame grabs, HDR export, AV1
-(not planned), the full Pro develop per clip, iPad.
+Steadying from the phone's motion data and temporal denoise of RAW takes (the web Video page and the app have them),
+editing by the text of what is said, shortening pauses, the montage's smart edit, DNG frame grabs, HDR export, the full
+Pro develop per clip, iPad, Windows. Not planned: AV1.

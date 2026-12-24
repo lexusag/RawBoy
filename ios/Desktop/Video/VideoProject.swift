@@ -503,6 +503,11 @@ struct VideoProject: Codable, Equatable, Sendable {
 
     init() {}
 
+    /** A project of a newer RawBoy, with things in it this one doesn't know. */
+    struct Newer: LocalizedError {
+        var errorDescription: String? { "it was made with a newer RawBoy Desktop." }
+    }
+
     private enum CodingKeys: String, CodingKey {
         case version, width, height, automaticSize, fps, clips, audio, music, markers, rangeIn, rangeOut, fadeIn, fadeOut,
              overlays, titles, captions, transcripts, speech, versions, coversShown, background, evenLoudness
@@ -511,6 +516,8 @@ struct VideoProject: Codable, Equatable, Sendable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
+        // Read by halves it would be saved by halves: projects save themselves.
+        if version > 3 { throw Newer() }
         width = try c.decodeIfPresent(Int.self, forKey: .width) ?? 1920
         height = try c.decodeIfPresent(Int.self, forKey: .height) ?? 1080
         fps = VideoRate.named(try c.decodeIfPresent(Double.self, forKey: .fps) ?? 30)

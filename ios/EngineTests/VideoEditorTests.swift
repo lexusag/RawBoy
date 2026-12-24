@@ -110,6 +110,10 @@ final class VideoEditorTests: XCTestCase {
         XCTAssertNil(q.clips[0].transition)
     }
 
+    func testAProjectOfANewerRawBoyIsLeftAlone() {
+        XCTAssertThrowsError(try VideoProject.decode(Data(#"{"version": 4, "clips": []}"#.utf8))) { XCTAssertTrue($0 is VideoProject.Newer) }
+    }
+
     func testVersion1MusicOpensAsASoundTrack() throws {
         let json = #"{"clips":[],"music":{"path":"song.mp3","volume":0.5,"fadeOut":3}}"#
         let p = try VideoProject.decode(Data(json.utf8))

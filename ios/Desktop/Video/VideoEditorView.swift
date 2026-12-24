@@ -183,7 +183,7 @@ struct VideoEditBar: View {
                 ProgressView(value: p.progress).frame(width: 50).help("Exporting, pass \(p.pass)")
             }
             Button("Export…") { model.showingExport = true }
-                .buttonStyle(.borderedProminent).foregroundStyle(Color(red: 0.1, green: 0.07, blue: 0.02))
+                .buttonStyle(.rawboyPrimary).foregroundStyle(Color(red: 0.1, green: 0.07, blue: 0.02))
                 .controlSize(.small).disabled(model.project.clips.isEmpty)
         }
         .buttonStyle(.borderless)
