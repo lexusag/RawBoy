@@ -80,11 +80,11 @@ struct VideoPreview: View {
                     .offset(x: r.minX, y: r.minY)
                 }
                 if let peek = model.peek {
-                    ZStack(alignment: .bottomLeading) {
-                        Color.black
-                        Image(decorative: peek, scale: 1).resizable().scaledToFit().frame(maxWidth: .infinity, maxHeight: .infinity)
-                        note("The clip's own frame at this edge")
-                    }
+                    // Exactly over the player's picture, which it stands in for.
+                    Image(decorative: peek.image, scale: 1).resizable()
+                        .overlay(alignment: .bottomLeading) { note(peek.note) }
+                        .frame(width: r.width, height: r.height)
+                        .offset(x: r.minX, y: r.minY)
                 }
                 if model.picking != nil { VideoPickView(model: model) }
                 if model.project.clips.isEmpty { VideoStartView(model: model) }
@@ -95,7 +95,7 @@ struct VideoPreview: View {
     }
 
     private func note(_ text: String) -> some View {
-        Text(text).font(.caption).padding(6).background(Color.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 6)).padding(8)
+        Text(text).font(.caption.monospacedDigit()).padding(6).background(Color.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 6)).padding(8)
     }
 
     /** Where the frame lies in a view of [size]. */

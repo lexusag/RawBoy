@@ -184,6 +184,14 @@ final class VideoTimelineCanvas: NSView {
     private var drag: Drag?
     private var from = CGPoint.zero
     private var moved = false
+    /** The playhead when the drag began: edges stick to that place, not to the playhead that goes along with them. */
+    private var playheadBefore = 0.0
+    /** Where everything was drawn when the drag began. */
+    private var before: VideoTimelineLayout?
+    /** Seconds the clip whose start is being pulled is drawn later than it is, so its start stays under the mouse. */
+    private var heldBack = 0.0
+    /** Seconds the rest makes room for a first clip that gets longer at its start: there is nothing left of 0 to grow into. */
+    private var pushed = 0.0
     private var target: Target?
     private var snapLine: Double?
     private var hint: String?
@@ -235,7 +243,7 @@ final class VideoTimelineCanvas: NSView {
                 arrange()
             }
         }
-        let size = NSSize(width: max(layout.width, visibleWidth), height: max(layout.height, enclosingScrollView?.contentSize.height ?? 0))
+        let size = NSSize(width: max(layout.width, (before?.width ?? 0) + CGFloat(pushed * scale), visibleWidth), height: max(layout.height, enclosingScrollView?.contentSize.height ?? 0))
         if frame.size != size { setFrameSize(size) }
         playhead(to: model.currentTime)
         needsDisplay = true
@@ -267,7 +275,7 @@ final class VideoTimelineCanvas: NSView {
     }
 
     private func playhead(to t: Double) {
-        let x = VideoTimelineLayout.lead + CGFloat(t * scale)
+        let x = VideoTimelineLayout.lead + CGFloat((t + heldBack) * scale)
         playhead.frame = NSRect(x: x - 6, y: 0, width: 12, height: bounds.height)
         guard model.player.rate != 0, let clip = enclosingScrollView?.contentView, !clip.bounds.isEmpty else { return }
         // While it plays the view turns the page.
@@ -300,7 +308,12 @@ final class VideoTimelineCanvas: NSView {
         dirtyRect.fill()
         drawRuler(dirtyRect)
         let p = model.shown
-        for i in layout.items where i.rect.insetBy(dx: -3, dy: -3).intersects(dirtyRect) { draw(i, p, dirtyRect) }
+        if let id = pulledStart, let was = before?.items.first(where: { $0.id == id })?.rect, let i = layout.items.first(where: { $0.id == id }) {
+            // What the pull has cut off so far; the row closes up when the mouse is let go.
+            NSColor(calibratedWhite: 0.16, alpha: 1).setFill()
+            NSRect(x: was.minX, y: was.minY, width: max(0, shownRect(i).minX - was.minX), height: was.height).fill()
+        }
+        for i in layout.items where shownRect(i).insetBy(dx: -3, dy: -3).intersects(dirtyRect) { draw(i, p, dirtyRect) }
         // Its outline once more: in a transition the next clip lies over the selected one's end.
         if let i = layout.items.first(where: { $0.id == model.selected && !$0.hidden }) { outlineSelected(shownRect(i)) }
         if case .gap(_, let x) = target {
@@ -439,8 +452,30 @@ final class VideoTimelineCanvas: NSView {
         }
     }
 
-    /** Where [i] is drawn: a clip being moved is under the mouse. */
+    /** The clip whose start is being pulled. */
+    private var pulledStart: UUID? {
+        guard moved else { return nil }
+        switch drag {
+        case .trim(let i, left: true), .stretch(let i, left: true):
+            if case .clip = i.kind { return i.id }
+        default: break
+        }
+        return nil
+    }
+
+    /**
+     * Where [i] is drawn. A clip being moved is under the mouse. While a clip's start is pulled that end goes with the mouse
+     * and everything else stays: the row would otherwise close up from the right, with nothing moving where the mouse is.
+     */
     private func shownRect(_ i: VideoTimelineLayout.Item) -> NSRect {
+        if let id = pulledStart {
+            let later = i.rect.offsetBy(dx: heldBack * scale, dy: 0)
+            if i.id == id { return later }
+            if let was = before?.items.first(where: { $0.id == i.id }) { return was.rect.offsetBy(dx: pushed * scale, dy: 0) }
+            // Captions are laid out anew each time.
+            let start = layout.items.first { $0.id == id }?.start ?? 0
+            return i.start >= start - 1e-6 ? later : i.rect
+        }
         guard case .move(let m) = drag, moved, m.id == i.id, case .clip = i.kind else { return i.rect }
         return i.rect.offsetBy(dx: pointer.x - from.x, dy: 0)
     }
@@ -590,11 +625,13 @@ final class VideoTimelineCanvas: NSView {
             guard hypot(p.x - from.x, p.y - from.y) > 3 else { return }
             moved = true
             dragScale = scale
+            before = layout
+            playheadBefore = model.currentTime
             model.pause()
             model.beginDrag()
         }
         let d = Double(p.x - from.x) / scale
-        let playhead = model.currentTime
+        let playhead = playheadBefore
         snapLine = nil
         /** [edges] moved by d, held by the nearest thing they can stick to. */
         func held(_ edges: [Double], clips: Bool, id: UUID) -> Double {
@@ -627,6 +664,7 @@ final class VideoTimelineCanvas: NSView {
             if let c = model.project.clips.first(where: { $0.id == item.id }) {
                 hint = "\(Int((c.speed * 100).rounded()))%, \(VideoEditBar.clock(c.duration))"
             }
+            follow(item, left: left)
         case .slip(let item):
             model.drag { p in
                 guard let i = p.clips.firstIndex(where: { $0.id == item.id }) else { return }
@@ -634,7 +672,7 @@ final class VideoTimelineCanvas: NSView {
             }
             if let c = model.project.clips.first(where: { $0.id == item.id }) {
                 hint = "Shows \(VideoEditBar.clock(c.sourceIn)) to \(VideoEditBar.clock(c.sourceOut)) of the file"
-                model.showPeek(c, at: c.sourceIn)
+                model.showFrame(ofClip: c.id, start: true)
             }
         case .move(let item): move(item, to: p, by: held([item.start, item.end], clips: true, id: item.id))
         }
@@ -660,7 +698,6 @@ final class VideoTimelineCanvas: NSView {
             }
             if let c = model.project.clips.first(where: { $0.id == item.id }) {
                 hint = VideoEditBar.clock(c.duration)
-                if c.hold == nil { model.showPeek(c, at: left ? c.sourceIn : c.sourceOut - 1 / 30) }
             }
         case .title:
             model.drag { p in
@@ -711,7 +748,23 @@ final class VideoTimelineCanvas: NSView {
             hint = model.project.audio.first { $0.id == item.id }.map { VideoEditBar.clock($0.used(of: file)) }
         case .caption: break
         }
+        follow(item, left: left)
     }
+
+    /** The playhead goes along with the edge being dragged, and the preview shows the frame there. */
+    private func follow(_ item: VideoTimelineLayout.Item, left: Bool) {
+        if pulledStart != nil, let i = model.shown.clips.firstIndex(where: { $0.id == item.id }) {
+            let start = model.shown.starts[i], still = item.end - start - model.shown.length(i)
+            heldBack = max(still, -start)
+            pushed = heldBack - still
+        }
+        model.showEdge(item.id, start: left)
+        playhead(to: model.currentTime)
+    }
+
+    /** For the tests: where the playhead and [id] are on the screen. */
+    var playheadX: CGFloat { playhead.frame.midX }
+    func drawn(_ id: UUID) -> CGRect? { layout.items.first { $0.id == id }.map(shownRect) }
 
     private func move(_ item: VideoTimelineLayout.Item, to p: CGPoint, by d: Double) {
         switch item.kind {
@@ -759,6 +812,9 @@ final class VideoTimelineCanvas: NSView {
             hint = nil
             moved = false
             dragScale = nil
+            before = nil
+            heldBack = 0
+            pushed = 0
             reload()
         }
         guard let drag else { return }
@@ -787,7 +843,12 @@ final class VideoTimelineCanvas: NSView {
     /** Esc: what is being dragged goes back. */
     func cancel() {
         guard drag != nil, moved else { return }
+        model.clock.time = playheadBefore
         model.cancelDrag()
+        moved = false
+        before = nil
+        heldBack = 0
+        pushed = 0
         drag = nil
         target = nil
         snapLine = nil

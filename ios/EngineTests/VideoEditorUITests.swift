@@ -117,6 +117,88 @@ final class VideoEditorUITests: XCTestCase {
         XCTAssertEqual(m.project, before)
     }
 
+    /** How bright [image] is at a place given as fractions of it. */
+    private func brightness(_ image: CGImage, _ x: Double) throws -> CGFloat {
+        let i = NSBitmapImageRep(cgImage: image)
+        let c = try XCTUnwrap(i.colorAt(x: Int(x * Double(image.width)), y: image.height / 2)?.usingColorSpace(.sRGB))
+        return (c.redComponent + c.greenComponent + c.blueComponent) / 3
+    }
+
+    /** While an edge is dragged the playhead is on it and the preview shows its frame, also while the mouse keeps moving. */
+    func testPlayheadAndPictureGoWithADraggedEdge() async throws {
+        let m = model()
+        try await three(m)
+        try await wait("the player's timeline") { !m.isRebuilding && m.built != nil }
+        let c = canvas(m), id = m.project.clips[0].id, frame = m.project.minimumClip, scale = c.scale
+        m.seek(to: 0.3)
+        /** Drags the edge at [x] by [seconds] and gives the frame shown there while the mouse is still down. */
+        func pull(_ x: CGFloat, _ seconds: Double) async throws -> CGImage {
+            let y = c.layout.clipRow.midY, to = x + CGFloat(seconds * scale)
+            c.press(CGPoint(x: x, y: y))
+            var k = 0
+            try await wait("a frame while the mouse moves") {
+                k += 1
+                c.drag(to: CGPoint(x: to + CGFloat(k % 2), y: y), snap: false)
+                return m.peek != nil
+            }
+            c.drag(to: CGPoint(x: to, y: y), snap: false)
+            c.reload()
+            try await wait("the frame at the edge") { m.peekTask == nil }
+            return try XCTUnwrap(m.peek?.image)
+        }
+
+        // The end: the playhead stands on the last frame that is left.
+        var r = try rect(c, id)
+        let last = try await pull(r.maxX - 2, -0.8)
+        XCTAssertEqual(m.currentTime, 1.2 - frame, accuracy: 0.05)
+        XCTAssertEqual(c.playheadX, try XCTUnwrap(c.drawn(id)).maxX, accuracy: CGFloat(2 * frame * scale))
+        XCTAssertEqual(m.peek?.note.hasPrefix("Last frame"), true)
+        XCTAssertEqual(Double(last.width) / Double(last.height), Double(m.project.width) / Double(m.project.height), accuracy: 0.02)
+        c.release(CGPoint(x: r.maxX - 2 - CGFloat(0.8 * scale), y: r.midY))
+        XCTAssertEqual(m.currentTime, 1.2 - frame, accuracy: 0.05)
+        try await wait("the player with the new timeline") { m.peek == nil && !m.isRebuilding }
+        XCTAssertEqual(m.currentTime, 1.2 - frame, accuracy: 0.05)
+        m.undo()
+        c.reload()
+
+        // The start: it goes with the mouse, and its other end and the clips after it wait until the mouse is let go.
+        r = try rect(c, id)
+        let next = try rect(c, m.project.clips[1].id)
+        let first = try await pull(r.minX + 2, 0.2)
+        XCTAssertEqual(m.currentTime, 0, accuracy: 0.001)
+        let drawn = try XCTUnwrap(c.drawn(id))
+        XCTAssertEqual(drawn.minX, r.minX + CGFloat(0.2 * scale), accuracy: 2)
+        XCTAssertEqual(drawn.maxX, r.maxX, accuracy: 1)
+        XCTAssertEqual(try XCTUnwrap(c.drawn(m.project.clips[1].id)).minX, next.minX, accuracy: 1)
+        XCTAssertEqual(c.playheadX, drawn.minX, accuracy: 2)
+        // The shape in the clip moves to the right with time.
+        XCTAssertGreaterThan(try brightness(first, 0.3), try brightness(last, 0.3) + 0.08)
+        XCTAssertGreaterThan(try brightness(last, 0.6), try brightness(first, 0.6) + 0.08)
+        c.release(CGPoint(x: r.minX + 2 + CGFloat(0.2 * scale), y: r.midY))
+        XCTAssertEqual(try XCTUnwrap(c.drawn(id)).minX, r.minX, accuracy: 1)
+        // Pulled out again there is no room before the first clip: it grows into the row.
+        r = try rect(c, id)
+        c.press(CGPoint(x: r.minX + 2, y: r.midY))
+        c.drag(to: CGPoint(x: r.minX + 2 - CGFloat(0.1 * scale), y: r.midY), snap: false)
+        c.reload()
+        XCTAssertEqual(try XCTUnwrap(c.drawn(id)).minX, r.minX, accuracy: 1)
+        XCTAssertEqual(try XCTUnwrap(c.drawn(id)).maxX, r.maxX + CGFloat(0.1 * scale), accuracy: 2)
+        XCTAssertEqual(c.playheadX, r.minX, accuracy: 1)
+        c.cancel()
+        m.undo()
+        c.reload()
+
+        // Esc puts the playhead back as well.
+        m.seek(to: 0.3)
+        r = try rect(c, id)
+        c.press(CGPoint(x: r.maxX - 2, y: r.midY))
+        c.drag(to: CGPoint(x: r.maxX - 60, y: r.midY), snap: false)
+        XCTAssertNotEqual(m.currentTime, 0.3, accuracy: 0.01)
+        c.cancel()
+        XCTAssertEqual(m.currentTime, 0.3, accuracy: 0.001)
+        XCTAssertNil(m.peek)
+    }
+
     /** The scroll bar stays while the timeline is longer than its view, can be moved, and goes when all of it shows. */
     func testScrollBarStaysWhileThereIsMoreToSee() async throws {
         let m = model()

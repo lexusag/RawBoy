@@ -222,6 +222,24 @@ final class VideoRulesTests: XCTestCase {
         XCTAssertEqual(VideoDrag.insertion(p, at: 1), 0)
         XCTAssertEqual(VideoDrag.insertion(p, at: 3), 1)
         XCTAssertEqual(VideoDrag.insertion(p, at: 20), 3)
+        let frame = p.minimumClip, second = p.clips[1].id
+        XCTAssertEqual(VideoDrag.ends(p, second)?.first ?? 0, p.starts[1], accuracy: 1e-9)
+        XCTAssertEqual(VideoDrag.ends(p, second)?.last ?? 0, p.starts[1] + p.clips[1].duration - frame, accuracy: 1e-9)
+        XCTAssertNil(VideoDrag.ends(p, UUID()))
+        // By itself a clip has neither a fade nor another clip over its first frame.
+        p.clips[1].transition = VideoTransition(duration: 1)
+        p.fadeIn = 1
+        p.titles = [VideoTitle(start: 3, text: "Over the cut")]
+        let title = VideoDrag.ends(p, p.titles[0].id)
+        XCTAssertEqual(title?.first ?? 0, 3, accuracy: 1e-9)
+        XCTAssertEqual(title?.last ?? 0, 6 - frame, accuracy: 1e-9)
+        let alone = VideoDrag.alone(p, second)
+        XCTAssertEqual(alone?.clips.map(\.id), [second])
+        XCTAssertNil(alone?.clips[0].transition)
+        XCTAssertEqual(alone?.fadeIn, 0)
+        XCTAssertEqual(alone?.titles, [])
+        p.clips[1].transition = nil
+        XCTAssertNil(VideoDrag.alone(p, p.titles[0].id))
         VideoDrag.reorder(&p, from: 0, toGap: 3)
         XCTAssertEqual(p.clips.map(\.name), ["c1.mov", "c2.mov", "c0.mov"])
         VideoDrag.reorder(&p, from: 2, toGap: 0)

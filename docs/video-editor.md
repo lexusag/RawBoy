@@ -23,6 +23,8 @@ page; the web Video page stays for grading flat clips quickly on a phone.
   above it, captions between, a row for each sound below. Click to select, double-click a title to type in it.
   - Drag an **edge to trim**, the **middle to move**; hold ⌥ and drag to **slip** (another part of the same clip, same place
     and length), or an end to change the clip's **speed**. Edges stick to cuts, markers, beats and the playhead; **N** turns that off, ⌃ held while dragging too.
+    The playhead goes along with the edge you drag, and the preview shows the frame there as the video will show it, with its
+    time in the file. Pull a clip's start and only that end moves; the row closes up when you let go. Esc gives it up.
   - Drop files between clips to insert them, above the clips to lay them over, with ⌥ onto a clip to replace it (its look,
     framing and length stay).
   - Drag on the ruler to scrub. Pinch, ⌘ and the wheel, `=` and `-` zoom; `0` shows the whole video.
