@@ -111,11 +111,12 @@ RawVideoWriter::RawVideoWriter(int fd, const RbrawFileHeader& header, uint32_t r
 
     if (header_.pixelFormat == PIXEL_WAVELET10) {
         const uint32_t strips = waveletStripCount(header_.cropHeight);
-        scratchUnitBytes_ = 4u + packedRowBytes(header_.cropWidth, PIXEL_PACKED10) * STRIP_HEIGHT;
+        scratchUnitBytes_ = quickStripBound(header_.cropWidth);
         losslessRowScratch_.resize(static_cast<size_t>(strips) * scratchUnitBytes_);
         losslessRowDesc_.resize(strips);
     } else if (isVariablePayloadFormat(header_.pixelFormat)) {
-        scratchUnitBytes_ = packedRowBytes(header_.cropWidth, header_.pixelFormat);
+        // Packed 10-bit rows at worst (Compand's own are smaller, but late ones are coded as Lossless10's).
+        scratchUnitBytes_ = packedRowBytes(header_.cropWidth, PIXEL_PACKED10);
         losslessRowScratch_.resize(static_cast<size_t>(header_.cropHeight) * scratchUnitBytes_);
         losslessRowDesc_.resize(header_.cropHeight);
     }
@@ -125,7 +126,7 @@ RawVideoWriter::RawVideoWriter(int fd, const RbrawFileHeader& header, uint32_t r
         packWorkers_.emplace_back(&RawVideoWriter::packWorkerLoop, this, w);
     }
 
-    constexpr uint32_t kStages = 3;
+    constexpr uint32_t kStages = 4;
     for (uint32_t i = 0; i < kStages; ++i) {
         stagePool_.push_back(std::make_unique<Stage>());
         freeStages_.push_back(stagePool_.back().get());
@@ -185,12 +186,17 @@ void RawVideoWriter::encodeStripe(const uint8_t* rawPlane, uint32_t rowStrideByt
                 }
             }
             uint8_t* dstStrip = losslessRowScratch_.data() + static_cast<size_t>(stripIdx) * scratchUnitBytes_;
+            if (packIsLate()) {  // see the 2D rows below
+                losslessRowDesc_[stripIdx] = encodeQuickStrip(rowPtrs, w, stripH, dstStrip);
+                quickRows_.fetch_add(stripH, std::memory_order_relaxed);
+                continue;
+            }
             losslessRowDesc_[stripIdx] = encodeWavelet10Strip(rowPtrs, w, stripH, header_.cfaPattern, iso, dstStrip,
                                                               scratchUnitBytes_);
         }
     } else if (header_.pixelFormat == PIXEL_LOSSLESS10_2D) {
-        std::vector<uint16_t> ring[3];
-        if (isMipiRaw10) {
+        thread_local std::vector<uint16_t> ring[3];
+        if (isMipiRaw10 && ring[0].size() < w) {
             ring[0].resize(w);
             ring[1].resize(w);
             ring[2].resize(w);
@@ -201,7 +207,16 @@ void RawVideoWriter::encodeStripe(const uint8_t* rawPlane, uint32_t rowStrideByt
             const uint16_t* cur = getRow16(y, ring[y % 3u]);
             const uint16_t* prev2 = (inStrip >= 2u) ? prevRows[y & 1u] : nullptr;
             uint8_t* dstRow = losslessRowScratch_.data() + static_cast<size_t>(y) * scratchUnitBytes_;
-            losslessRowDesc_[y] = encodeLossless102dRow(cur, prev2, dstRow, w);
+            // Out of time: the rows left are coded like L10's, at half the work and nearly the same size (packed rows would
+            // cost less still, but the disk can't take that many bytes). Checked on every row, since a slow core can take
+            // many milliseconds over a strip.
+            if (packIsLate()) {
+                const uint32_t desc = encodeLossless10Row(cur, dstRow, w);
+                losslessRowDesc_[y] = (desc & ROW_FLAG_RAW_PACKED10) != 0u ? desc : (desc | ROW_FLAG_LOSSLESS10);
+                quickRows_.fetch_add(1, std::memory_order_relaxed);
+            } else {
+                losslessRowDesc_[y] = encodeLossless102dRow(cur, prev2, dstRow, w);
+            }
             prevRows[y & 1u] = cur;
         }
     } else if (header_.pixelFormat == PIXEL_COMPAND8) {
@@ -209,11 +224,25 @@ void RawVideoWriter::encodeStripe(const uint8_t* rawPlane, uint32_t rowStrideByt
         for (uint32_t y = y0; y < y1; ++y) {
             const uint16_t* cur = getRow16(y, tmp);
             uint8_t* dstRow = losslessRowScratch_.data() + static_cast<size_t>(y) * scratchUnitBytes_;
+            if (packIsLate()) {  // as the 2D rows above; Compand's own coding when that would be larger than 8 bits a pixel
+                const uint32_t desc = encodeLossless10Row(cur, dstRow, w);
+                quickRows_.fetch_add(1, std::memory_order_relaxed);
+                if ((desc & ROW_FLAG_RAW_PACKED10) == 0u && desc <= w) {
+                    losslessRowDesc_[y] = desc | ROW_FLAG_LOSSLESS10;
+                    continue;
+                }
+            }
             losslessRowDesc_[y] = encodeCompand8Row(cur, dstRow, w);
         }
     } else if (header_.pixelFormat == PIXEL_LOSSLESS10) {
         std::vector<uint16_t> tmp;
         for (uint32_t y = y0; y < y1; ++y) {
+            // Out of time: store the rows left packed, which costs almost nothing. The frame takes more room on the disk
+            // instead of being lost.
+            if (packIsLate()) {
+                storeRows(rawPlane, rowStrideBytes, isMipiRaw10, y, y1);
+                break;
+            }
             const uint16_t* cur = getRow16(y, tmp);
             uint8_t* dstRow = losslessRowScratch_.data() + static_cast<size_t>(y) * scratchUnitBytes_;
             losslessRowDesc_[y] = encodeLossless10Row(cur, dstRow, w);
@@ -289,12 +318,67 @@ void RawVideoWriter::encodeDynamic(const PackJob& job) {
     }
 }
 
+bool RawVideoWriter::packIsLate() const {
+    return packJob_.hasDeadline && std::chrono::steady_clock::now() >= packJob_.deadline;
+}
+
+void RawVideoWriter::storeRows(const uint8_t* rawPlane, uint32_t rowStrideBytes, bool isMipiRaw10, uint32_t y0, uint32_t y1) {
+    const uint32_t w = header_.cropWidth;
+    thread_local std::vector<uint16_t> tmp;
+    if (isMipiRaw10 && tmp.size() < w) tmp.resize(w);
+    for (uint32_t y = y0; y < y1; ++y) {
+        const uint8_t* rawRow = rawPlane + static_cast<size_t>(header_.cropY + y) * rowStrideBytes;
+        const uint16_t* cur = reinterpret_cast<const uint16_t*>(rawRow + static_cast<size_t>(header_.cropX) * 2u);
+        if (isMipiRaw10) {
+            unpackMipiRaw10Row(rawRow, tmp.data(), header_.cropX, w);
+            cur = tmp.data();
+        }
+        pack10Row(cur, losslessRowScratch_.data() + static_cast<size_t>(y) * scratchUnitBytes_, w);
+        losslessRowDesc_[y] = ROW_FLAG_RAW_PACKED10 | packedRowBytes(w, PIXEL_PACKED10);
+    }
+    quickRows_.fetch_add(y1 - y0, std::memory_order_relaxed);
+}
+
+std::chrono::nanoseconds RawVideoWriter::packLimit(int64_t frameDurationNs) {
+    constexpr std::chrono::nanoseconds kNone{-1};
+    if (frameDurationNs <= 0) return kNone;
+    if (hasQuickRows()) {
+        if (quickLimitNs_ < 0) quickLimitNs_ = frameDurationNs / 3;
+        return std::chrono::nanoseconds(quickLimitNs_);
+    }
+    if (header_.pixelFormat != PIXEL_LOSSLESS10) return kNone;
+    std::lock_guard<std::mutex> lk(queueMu_);
+    // A disk that has fallen behind needs smaller frames, not bigger ones.
+    if (readySlots_.size() * 2u >= ringCapacity_) return kNone;
+    // A fifth of the frame time stays free (the rows left still have to be stored and gathered), and with frames waiting
+    // almost half, to catch up in.
+    return std::chrono::nanoseconds(packQueue_.empty() ? frameDurationNs * 4 / 5 : frameDurationNs * 11 / 20);
+}
+
+void RawVideoWriter::steerPackLimit(int64_t frameDurationNs, int64_t packNs) {
+    if (!hasQuickRows() || frameDurationNs <= 0) return;
+    int64_t goal = frameDurationNs * 3 / 4;  // a quarter of the frame time stays free for hiccups
+    {
+        std::lock_guard<std::mutex> lk(queueMu_);
+        if (!packQueue_.empty()) goal = frameDurationNs / 2;  // catch up
+    }
+    // Down at once, up slowly.
+    const int64_t spare = goal - packNs;
+    quickLimitNs_ = std::clamp<int64_t>(quickLimitNs_ + (spare < 0 ? spare : spare / 8), 0, frameDurationNs * 3 / 4);
+}
+
 uint32_t RawVideoWriter::packBands(const uint8_t* rawPlane, uint32_t rowStrideBytes, bool isMipiRaw10, uint32_t iso,
-                                   std::vector<uint8_t>& dstVec) {
+                                   std::chrono::nanoseconds limit, std::vector<uint8_t>& dstVec) {
     const uint32_t h = header_.cropHeight;
     const bool variable = isVariablePayloadFormat(header_.pixelFormat);
     if (!variable && dstVec.size() < maxPayloadSize_) {
         dstVec.resize(maxPayloadSize_);
+    }
+
+    {
+        std::lock_guard<std::mutex> lk(packMu_);
+        packJob_.hasDeadline = limit.count() >= 0;
+        packJob_.deadline = std::chrono::steady_clock::now() + limit;
     }
 
     const uint32_t totalStrips = waveletStripCount(h);
@@ -308,7 +392,7 @@ uint32_t RawVideoWriter::packBands(const uint8_t* rawPlane, uint32_t rowStrideBy
             packJob_.isMipiRaw10 = isMipiRaw10;
             packJob_.iso = iso;
             packJob_.dstPayload = dstVec.data();
-            packJob_.dynamic = header_.pixelFormat == PIXEL_WAVELET10;
+            packJob_.dynamic = variable;
             nextStrip_.store(0, std::memory_order_relaxed);
             packJob_.generation++;
             packRemaining_ = packThreads_ - 1;
@@ -336,7 +420,7 @@ uint32_t RawVideoWriter::packBands(const uint8_t* rawPlane, uint32_t rowStrideBy
     const uint32_t tableBytes = unitCount * static_cast<uint32_t>(sizeof(uint32_t));
     uint32_t totalBytes = tableBytes;
     for (uint32_t i = 0; i < unitCount; ++i) {
-        totalBytes += (losslessRowDesc_[i] & 0x7FFFFFFFu);
+        totalBytes += (losslessRowDesc_[i] & ROW_LENGTH_MASK);
     }
     if (dstVec.size() < totalBytes) {
         dstVec.resize(totalBytes);
@@ -347,7 +431,7 @@ uint32_t RawVideoWriter::packBands(const uint8_t* rawPlane, uint32_t rowStrideBy
     std::memcpy(dstPayload, losslessRowDesc_.data(), tableBytes);
     uint32_t pos = tableBytes;
     for (uint32_t i = 0; i < unitCount; ++i) {
-        const uint32_t len = losslessRowDesc_[i] & 0x7FFFFFFFu;
+        const uint32_t len = losslessRowDesc_[i] & ROW_LENGTH_MASK;
         std::memcpy(dstPayload + pos, losslessRowScratch_.data() + static_cast<size_t>(i) * scratchUnitBytes_, len);
         pos += len;
     }
@@ -482,21 +566,25 @@ void RawVideoWriter::packerLoop() {
             startPerfHint(meta.frameDurationNs);
         }
 
+        const std::chrono::nanoseconds limit = packLimit(meta.frameDurationNs);
         const auto t0 = std::chrono::steady_clock::now();
         const uint32_t encodedBytes =
-            packBands(item.stage->buf.data(), item.rowStrideBytes, item.isMipiRaw10, meta.iso, slot->payload);
+            packBands(item.stage->buf.data(), item.rowStrideBytes, item.isMipiRaw10, meta.iso, limit, slot->payload);
         const auto t1 = std::chrono::steady_clock::now();
         const double packMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
-        reportPackTime(std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count());
+        const int64_t packNs = std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count();
+        reportPackTime(packNs);
+        steerPackLimit(meta.frameDurationNs, packNs);
         lastPackMs_.store(packMs, std::memory_order_relaxed);
         packMsSum_.store(packMsSum_.load(std::memory_order_relaxed) + packMs, std::memory_order_relaxed);
         if (packMs > packMsMax_.load(std::memory_order_relaxed)) packMsMax_.store(packMs, std::memory_order_relaxed);
         const uint32_t n = packMsCount_.fetch_add(1, std::memory_order_relaxed) + 1;
 #if defined(__ANDROID__)
-        if (n % 240 == 0) {  // every ~10 s at 24 fps
-            __android_log_print(ANDROID_LOG_INFO, "RawBoyPack", "pack avg %.1f ms, max %.1f ms over %u frames (budget %.1f ms)",
+        if (n % 120 == 0) {  // every ~5 s at 24 fps
+            __android_log_print(ANDROID_LOG_INFO, "RawBoyPack", "pack avg %.1f ms, max %.1f ms over %u frames (budget %.1f ms), %.1f%% of rows coded quickly",
                                 packMsSum_.load() / n, packMsMax_.load(), n,
-                                meta.frameDurationNs > 0 ? meta.frameDurationNs / 1e6 : 0.0);
+                                meta.frameDurationNs > 0 ? meta.frameDurationNs / 1e6 : 0.0,
+                                100.0 * quickRows_.load() / (static_cast<double>(n) * header_.cropHeight));
         }
 #else
         (void)n;

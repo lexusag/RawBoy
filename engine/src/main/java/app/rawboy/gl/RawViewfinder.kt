@@ -340,9 +340,9 @@ internal class RawLinearizeProgram {
     private val uColor = GLES30.glGetUniformLocation(id, "uColor")
     private val uScale = GLES30.glGetUniformLocation(id, "uScale")
 
+    private val own = RawTexture()
+    /** The samples drawn: [own]'s, or the uploaded frame's in [use]. */
     private var rawTexture = 0
-    private var rawWidth = 0
-    private var rawHeight = 0
     private var shadingTexture = 0
     private var shadingCols = 0
     private var shadingRows = 0
@@ -354,29 +354,18 @@ internal class RawLinearizeProgram {
      * and shading map. GL thread.
      */
     fun upload(frame: RawPreviewFrame, data: ByteBuffer = frame.data, rowStride: Int = frame.rowStride) {
-        if (rawTexture == 0 || rawWidth != frame.width || rawHeight != frame.height) {
-            if (rawTexture != 0) GLES30.glDeleteTextures(1, intArrayOf(rawTexture), 0)
-            val ids = IntArray(1)
-            GLES30.glGenTextures(1, ids, 0)
-            rawTexture = ids[0]
-            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, rawTexture)
-            GLES30.glTexStorage2D(GLES30.GL_TEXTURE_2D, 1, GLES30.GL_R16UI, frame.width, frame.height)
-            // Integer textures can't be filtered; texelFetch only.
-            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_NEAREST)
-            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_NEAREST)
-            rawWidth = frame.width
-            rawHeight = frame.height
-        }
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, rawTexture)
-        GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 2)
-        GLES30.glPixelStorei(GLES30.GL_UNPACK_ROW_LENGTH, rowStride / 2)
-        data.rewind()
-        GLES30.glTexSubImage2D(
-            GLES30.GL_TEXTURE_2D, 0, 0, 0, frame.width, frame.height, GLES30.GL_RED_INTEGER, GLES30.GL_UNSIGNED_SHORT, data,
-        )
-        GLES30.glPixelStorei(GLES30.GL_UNPACK_ROW_LENGTH, 0)
-        GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 4)
+        own.upload(frame.width, frame.height, data, rowStride)
+        rawTexture = own.id
+        uploadShading(frame)
+    }
 
+    /** Draws from [uploaded]'s texture ([RawUploads]) instead of one filled by [upload]. GL thread. */
+    fun use(uploaded: RawUploads.Uploaded) {
+        rawTexture = uploaded.upload.id
+        uploadShading(uploaded.frame)
+    }
+
+    private fun uploadShading(frame: RawPreviewFrame) {
         if (frame.shadingCols > 0 && !frame.shading.contentEquals(shadingUploaded)) {
             if (shadingTexture == 0 || shadingCols != frame.shadingCols || shadingRows != frame.shadingRows) {
                 if (shadingTexture != 0) GLES30.glDeleteTextures(1, intArrayOf(shadingTexture), 0)

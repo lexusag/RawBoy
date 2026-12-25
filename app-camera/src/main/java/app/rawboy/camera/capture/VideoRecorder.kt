@@ -699,6 +699,7 @@ class VideoRecorder private constructor(
                     raiseEv = raiseEv,
                     encoderConfigs = if (actualTenBit) EncoderConfig.TEN_BIT_ORDER else variant.encoderConfigs,
                     tenBit = actualTenBit,
+                    fps = fps,
                     presentationNs = { recorder.presentationNs(it) },
                     requestRender = requestRender,
                 )

@@ -21,7 +21,7 @@ val VIDEO_HELP_SECTIONS: List<HelpSection> = listOf(
         title = "Bandwidth & codecs (4K 24p)",
         items = listOf(
             HelpItem("L10 Lossless (default)", "Bit-exact 10-bit RAW (~125 MB/s). Same quality as uncompressed RAW in half the space. Works great on internal storage and USB-3 SSDs."),
-            HelpItem("L10+ 2D", "Bit-exact 10-bit RAW using 2D prediction + Golomb-Rice (~105 MB/s). Saves another 10–20% with zero quality loss, uses a bit more CPU."),
+            HelpItem("L10+ 2D", "Bit-exact 10-bit RAW using 2D prediction + Golomb-Rice (~105 MB/s). Saves another 10–20% with zero quality loss, uses a bit more CPU. A hot phone records part of each frame like L10, still bit-exact, so no frame is lost; the file is then larger (C8 and W10 do the same)."),
             HelpItem("C8 Compand", "Visually lossless RAW (~65–75 MB/s). Keeps shadows 1:1 exact and gently rounds bright highlights below sensor shot noise. Cuts file size nearly in half while staying full Bayer RAW."),
             HelpItem("W10 Wavelet", "Cinema-style lossy wavelet RAW (~45–60 MB/s). Compresses high-frequency sensor noise (more at high ISO) so you keep true RAW white balance and grading at ~4–5× smaller sizes."),
             HelpItem("P10 Packed", "Uncompressed 10-bit RAW (~249 MB/s). Fastest CPU path, biggest files."),
