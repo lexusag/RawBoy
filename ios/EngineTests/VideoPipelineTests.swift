@@ -562,9 +562,8 @@ final class VideoPipelineTests: XCTestCase {
         print(String(format: "VIDEO-TEST 4K frame, eight lens blurs: %.1f ms", draw([VideoCover](repeating: everyLook(track)[1].cover, count: 8), 10).ms))
     }
 
-    /** The model that tells skin from clothes, on a drawn figure: what TensorFlow Lite sees in it (tools/clothes_parsing prints that). */
-    func testTheModelTellsSkinFromClothes() throws {
-        let n = 256
+    /** Somebody in a blue shirt, drawn, [n] × [n]: row by row from the top. */
+    private func figure(_ n: Int) -> [SIMD3<Float>] {
         var picture = [SIMD3<Float>](repeating: .zero, count: n * n)
         func put(_ colour: SIMD3<Float>, _ inside: (Float, Float) -> Bool) {
             for j in 0..<n {
@@ -597,11 +596,21 @@ final class VideoPipelineTests: XCTestCase {
         }
         put(SIMD3(0.7, 0.25, 0.25), disc(0.5, 0.345, 0.035, 0.01))
         put(SIMD3(0.75, 0.5, 0.4), disc(0.5, 0.3, 0.012, 0.02))
-        let bytes = picture.flatMap { c in [c.x, c.y, c.z].map { UInt8(min(255, max(0, ($0 * 255).rounded()))) } + [255] }
-        let image = try XCTUnwrap(CGImage(width: n, height: n, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: n * 4,
-                                          space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
-                                          provider: XCTUnwrap(CGDataProvider(data: Data(bytes) as CFData)), decode: nil, shouldInterpolate: false, intent: .defaultIntent))
-        let kinds = try XCTUnwrap(VideoFabricFinder.kinds(VNImageRequestHandler(cgImage: image), CGRect(x: 0, y: 0, width: 1, height: 1)), "the model is in the app")
+        return picture
+    }
+
+    /** [picture] as an image, [light] times as bright. */
+    private func image(_ picture: [SIMD3<Float>], width: Int, light: Float = 1) throws -> CGImage {
+        let bytes = picture.flatMap { c in [c.x, c.y, c.z].map { UInt8(min(255, max(0, ($0 * light * 255).rounded()))) } + [255] }
+        return try XCTUnwrap(CGImage(width: width, height: picture.count / width, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
+                                     space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+                                     provider: XCTUnwrap(CGDataProvider(data: Data(bytes) as CFData)), decode: nil, shouldInterpolate: false, intent: .defaultIntent))
+    }
+
+    /** The model that tells skin from clothes, on a drawn figure: what TensorFlow Lite sees in it (tools/clothes_parsing prints that). */
+    func testTheModelTellsSkinFromClothes() throws {
+        let n = 256
+        let kinds = try XCTUnwrap(VideoFabricFinder.kinds(image(figure(n), width: n)), "the model is in the app").map(\.rawValue)
         var shares = [Double](repeating: 0, count: 6)
         for k in kinds { shares[k] += 1 / Double(kinds.count) }
         print("VIDEO-TEST kinds \(shares)")
@@ -611,6 +620,34 @@ final class VideoPipelineTests: XCTestCase {
                         "0000000000000000", "0000000000000000", "0000000000000000", "0000000000000000"].joined()
         let seen = (0..<256).map { String(kinds[(8 + 16 * ($0 / 16)) * n + 8 + 16 * ($0 % 16)]) }.joined()
         XCTAssertGreaterThanOrEqual(zip(seen, expected).filter { $0 == $1 }.count, 250, seen)
+    }
+
+    /** Where it looks: the figure stands off the middle, so that a picture turned or mirrored the wrong way shows the wall there. */
+    func testSkinIsSeenWhereItIsWhicheverWayThePictureLies() throws {
+        let n = 512, w = 800, h = 600
+        let drawn = figure(n)
+        var picture = (0..<w * h).map { SIMD3<Float>(0.55 + 0.2 * Float($0 / w) / Float(h), 0.62 + 0.15 * Float($0 / w) / Float(h), 0.7 + 0.1 * Float($0 % w) / Float(w)) }
+        for j in 0..<n { for i in 0..<n { picture[(h - n + j) * w + 20 + i] = drawn[j * n + i] } }
+        // The bare neck, and the same place on the other side.
+        let neck = VideoRect(x: 0.3075, y: 0.5143, w: 0.075, h: 0.0667), wall = VideoRect(x: 0.6175, y: 0.5143, w: 0.075, h: 0.0667)
+        // In half the light and less the model alone sees nobody.
+        for light in [Float(1), 0.3, 0.1] {
+            let there = VideoFabricFinder(try image(picture, width: w, light: light), turns: 0, flip: false)
+            XCTAssertEqual(try XCTUnwrap(there.share(.chest, neck, seen: true), "\(light)"), 0, accuracy: 0.1)
+            XCTAssertEqual(try XCTUnwrap(there.share(.chest, neck, seen: false), "\(light)"), 0, accuracy: 0.1)
+            XCTAssertNil(there.share(.chest, wall, seen: true), "a body was seen there, so it may be missed: \(light)")
+            XCTAssertEqual(there.share(.chest, wall, seen: false), 1, "nobody is there any more: \(light)")
+        }
+        XCTAssertNil(VideoFabricFinder(try image(picture, width: w, light: 0.02), turns: 0, flip: false).share(.chest, wall, seen: false), "too dark to tell")
+        let mirrored = VideoFabricFinder(try image(picture, width: w), turns: 0, flip: true)
+        XCTAssertEqual(try XCTUnwrap(mirrored.share(.chest, wall, seen: true)), 0, accuracy: 0.1)
+        XCTAssertEqual(mirrored.share(.chest, neck, seen: false), 1)
+        // Stored lying on its left side.
+        var stored = picture
+        for y in 0..<h { for x in 0..<w { stored[(w - 1 - x) * h + y] = picture[y * w + x] } }
+        let turned = VideoFabricFinder(try image(stored, width: h), turns: 1, flip: false)
+        XCTAssertEqual(try XCTUnwrap(turned.share(.chest, neck, seen: true)), 0, accuracy: 0.1)
+        XCTAssertEqual(turned.share(.chest, wall, seen: false), 1)
     }
 
     /**

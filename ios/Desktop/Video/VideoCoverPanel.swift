@@ -22,8 +22,9 @@ struct VideoCoverPanel: View {
                     .help("Remove this cover").accessibilityLabel("Remove this cover")
             }
             .buttonStyle(.borderless)
-            VideoSlider("Size", Binding(get: { cover.size * 100 }, set: { v in model.editCover(clip, cover.id, "size") { $0.size = v / 100 } }),
+            VideoSlider("Size throughout", Binding(get: { cover.size * 100 }, set: { v in model.editCover(clip, cover.id, "size") { $0.size = v / 100 } }),
                         VideoCover.sizes.lowerBound * 100...VideoCover.sizes.upperBound * 100, reset: 140, format: VideoSlider.percent)
+                .help("How large the cover is all along. To change it at one moment, drag it or its corner on the picture")
             if open {
                 VideoCoverLookPanel(cover: cover) { key, f in model.editCover(clip, cover.id, key, f) }
                 if !alone { Button("Use This Look for All Covers") { model.useLookForAll(clip, cover.id) }.controlSize(.small) }

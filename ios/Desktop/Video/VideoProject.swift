@@ -321,6 +321,9 @@ struct VideoClip: Codable, Equatable, Identifiable, Sendable {
         return sourceOut
     }
 
+    /** Source seconds that go by in a second of the video at source time [source]. */
+    func rate(ofSource source: Double) -> Double { max(0.05, (segments.first { source <= $0.to } ?? segments.last)?.speed ?? 1) }
+
     /** How far into the clip source time [source] plays, held inside the clip. */
     func offset(ofSource source: Double) -> Double {
         if hold != nil { return 0 }

@@ -220,7 +220,133 @@ final class VideoBodyTests: XCTestCase {
         }
     }
 
+    func testOneLookThatSeesSkinIsEnough() {
+        func places(_ n: Int, _ kinds: VideoSkinKind...) -> [[VideoSkinKind]] { [[VideoSkinKind]](repeating: kinds, count: n) }
+        func share(_ middle: [[VideoSkinKind]], _ around: [[VideoSkinKind]]? = nil, seen: Bool = true) -> Double? {
+            VideoFabric.share(middle: middle, around: around ?? middle, seen: seen)
+        }
+        XCTAssertEqual(share(places(100, .clothes, .clothes)), 1)
+        // White before a white wall: only the wider look sees clothes.
+        XCTAssertEqual(share(places(100, .background, .clothes)), 1)
+        XCTAssertEqual(share(places(100, .clothes, .bodySkin)), 0)
+        XCTAssertEqual(share(places(100, .background, .background, .faceSkin)), 0)
+        XCTAssertEqual(share(places(30, .bodySkin) + places(70, .clothes)) ?? 0, 0.7, accuracy: 1e-9)
+        // A bag or a camera hides it as well; hair alone may not, but no skin round it does.
+        XCTAssertEqual(share(places(100, .other)), 1)
+        XCTAssertEqual(share(places(100, .hair), places(50, .hair) + places(50, .bodySkin)), 0)
+        // Nothing but wall: a body that was seen there is missed by the model, one that was only followed has gone.
+        XCTAssertNil(share(places(100, .background)))
+        XCTAssertEqual(share(places(100, .background), seen: false), 1)
+        XCTAssertNil(share(places(100, .background), places(90, .background) + places(10, .bodySkin), seen: false), "but not if there is skin beside it")
+        XCTAssertNil(share([], []))
+    }
+
+    func testAPlaceThatEverybodyHasLeftIsNotCovered() throws {
+        // Seen bare for two seconds; then a tracker stays with the curtain for six more, where nobody is.
+        let rect = VideoRect(x: 0.1, y: 0.3, w: 0.1, h: 0.1)
+        var s = VideoSightings(aspect: 1.5, from: 0, to: 10)
+        for i in 0...100 {
+            let t = Double(i) / 10, look = i % 5 == 0
+            for m in s.add(t <= 2 ? [VideoSighting(part: .groin, rect: rect, fabric: look ? 0 : nil)] : [], at: t) { s.follow(m, rect, fabric: look ? 1 : nil, at: t) }
+        }
+        let found = try XCTUnwrap(s.tracks().first)
+        XCTAssertEqual(found.track.at(6)?.isAbsent, false)
+        let bare = try XCTUnwrap(found.bare)
+        XCTAssertEqual(bare.at(2)?.isAbsent, false)
+        XCTAssertEqual(bare.at(2.4)?.isAbsent, false, "until it is known")
+        XCTAssertEqual(bare.at(3)?.isAbsent, true)
+        XCTAssertEqual(bare.at(7)?.isAbsent, true)
+    }
+
     // MARK: Covers
+
+    /** Something that moves from left to right in ten seconds. */
+    private func walking() -> VideoCover {
+        var c = VideoCover(kind: .blur, track: VideoTrack(points: (0...100).map { VideoTrackPoint(t: Double($0) / 10, x: 0.2 + Double($0) / 200, y: 0.5, w: 0.2, h: 0.1) }))
+        c.size = 1.2
+        return c
+    }
+
+    func testAChangeByHandHoldsForItsMomentAndFades() throws {
+        var c = walking()
+        let found = c.track
+        c.change(at: 5, dx: 0.1, dy: -0.2, scale: 2, reach: 1.5)
+        XCTAssertEqual(c.track, found)
+        XCTAssertEqual(c.size, 1.2)
+        let there = try XCTUnwrap(c.at(5))
+        XCTAssertEqual(there.x, 0.55, accuracy: 1e-9)
+        XCTAssertEqual(there.y, 0.3, accuracy: 1e-9)
+        XCTAssertEqual(there.w, 0.4, accuracy: 1e-9)
+        XCTAssertEqual(there.h, 0.2, accuracy: 1e-9)
+        for t in [0, 3.5, 6.5, 9] { XCTAssertEqual(c.at(t), found.at(t), "\(t)") }
+        // Without a jump on the way back.
+        var before = there.w
+        for t in stride(from: 5.05, through: 6.5, by: 0.05) {
+            let w = try XCTUnwrap(c.at(t)).w
+            XCTAssertLessThanOrEqual(w, before + 1e-9)
+            XCTAssertLessThan(before - w, 0.02)
+            before = w
+        }
+        // On top of what is there already, to the size's limits.
+        c.change(at: 5.02, dx: 0.05, scale: 1.5, reach: 1.5)
+        XCTAssertEqual(c.changes.count, 1)
+        XCTAssertEqual(try XCTUnwrap(c.at(5.02)).x, 0.601, accuracy: 1e-3)
+        XCTAssertEqual(try XCTUnwrap(c.at(5.02)).w, 0.6, accuracy: 1e-3)
+        c.change(at: 5.02, scale: 9)
+        XCTAssertEqual(try XCTUnwrap(c.at(5.02)).w * c.size, 0.2 * VideoCover.sizes.upperBound, accuracy: 1e-9)
+        c.unchange(at: 6)
+        XCTAssertEqual(c.at(5), found.at(5))
+    }
+
+    func testTwoChangesCloseTogetherLeaveOneAnotherAlone() throws {
+        var c = walking()
+        c.change(at: 5, dx: 0.1, scale: 2, reach: 1.5)
+        c.change(at: 5.6, dy: 0.2, scale: 0.5, reach: 1.5)
+        XCTAssertEqual(try XCTUnwrap(c.at(5)).x, 0.55, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(c.at(5)).y, 0.5, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(c.at(5)).w, 0.4, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(c.at(5.6)).y, 0.7, accuracy: 1e-9)
+        XCTAssertEqual(c.at(7.2), c.track.at(7.2))
+        XCTAssertEqual(c.at(3.4), c.track.at(3.4))
+        // What was set by hand is certain, and the picture can be turned and mirrored after it.
+        var d = walking()
+        for i in d.track.points.indices { d.track.points[i].sure = 0.1 }
+        d.change(at: 5, dx: 0.1, reach: 1.5)
+        XCTAssertEqual(d.path.unsureSpans(from: 0, to: 10).count, 2)
+        XCTAssertEqual(try XCTUnwrap(d.mirrored.at(5)).x, 1 - 0.55, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(d.turned(1).at(5)).y, 0.55, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(d.turned(1).at(5)).x, 0.5, accuracy: 1e-9)
+        XCTAssertEqual(try JSONDecoder().decode(VideoCover.self, from: JSONEncoder().encode(d)), d)
+        // Of a photo or a held frame there is one moment.
+        var photo = VideoCover(kind: .blur, track: VideoTrack(points: [VideoTrackPoint(t: 0, x: 0.5, y: 0.5, w: 0.2, h: 0.2)]))
+        photo.change(at: 0, dx: 0.1)
+        photo.change(at: 0, dx: 0.1)
+        XCTAssertEqual(try XCTUnwrap(photo.at(0)).x, 0.7, accuracy: 1e-9)
+    }
+
+    func testAChangeFadesAsLongInSlowMotion() {
+        var c = clip(0, 10)
+        XCTAssertEqual(c.rate(ofSource: 4), 1)
+        c.speed = 0.25
+        XCTAssertEqual(c.rate(ofSource: 4), 0.25)
+        c.hold = 2
+        XCTAssertEqual(c.rate(ofSource: 0), 1)
+    }
+
+    func testACoverCanGoWhereItIsWrongOnly() {
+        var t = walking().track
+        XCTAssertFalse(t.isBroken)
+        t.points[30] = .absent(t.points[30], at: 3)
+        t.points[60] = .absent(t.points[60], at: 6)
+        XCTAssertTrue(t.isBroken)
+        let without = t.without(stretchAt: 4.5)
+        XCTAssertEqual(without.at(2), t.at(2))
+        XCTAssertEqual(without.at(4.5)?.isAbsent, true)
+        XCTAssertEqual(without.at(3.5)?.isAbsent, true)
+        XCTAssertEqual(without.at(8), t.at(8))
+        XCTAssertEqual(t.without(stretchAt: 3), t, "nothing is there")
+        XCTAssertTrue(t.without(stretchAt: 1).without(stretchAt: 5).without(stretchAt: 9).points.allSatisfy(\.isAbsent))
+    }
 
     func testCoversGrowAsTheTrackerLosesThem() {
         XCTAssertEqual(VideoCover.margin(sure: 1), 1)
@@ -328,6 +454,13 @@ final class VideoBodyTests: XCTestCase {
         XCTAssertTrue(back.unsearched.isEmpty)
         p.autoCover?.bareOnly = false
         XCTAssertEqual(p.unsearched.first?.parts, intimate)
+        // What an earlier version told with a closer look is looked at again; only where that mattered.
+        p.autoCover?.bareOnly = true
+        p.clips[0].searched?.way = 1
+        XCTAssertEqual(p.unsearched.first?.parts, intimate)
+        p.autoCover?.bareOnly = false
+        p.clips[0].searched?.bareOnly = false
+        XCTAssertTrue(p.unsearched.isEmpty)
         // Projects from before there was a choice.
         let old = try JSONDecoder().decode(VideoCoverSearch.self, from: Data(#"{"parts":["chest"],"from":0,"to":2}"#.utf8))
         XCTAssertFalse(old.bareOnly)
@@ -342,6 +475,7 @@ final class VideoBodyTests: XCTestCase {
         XCTAssertEqual(c.covers.count, 4)
         c.covers[2].kind = .blur
         c.covers[2].size = 2
+        c.covers[2].change(at: c.covers[2].firstSeen, dy: 0.1)
         let kept = c.covers[2].id
         let left = c.cover([found(.chest, x: 0.72), found(.chest, x: 0.3)], parts: VideoBodySearch.intimate.parts, from: 1, to: 8)
         XCTAssertEqual(left, 0)
@@ -349,6 +483,7 @@ final class VideoBodyTests: XCTestCase {
         XCTAssertEqual(c.covers[1].id, kept)
         XCTAssertEqual(c.covers[1].kind, .blur)
         XCTAssertEqual(c.covers[1].size, 2)
+        XCTAssertEqual(c.covers[1].changes.first?.dy ?? 0, 0.1, accuracy: 1e-9)
         XCTAssertEqual(c.covers[1].track.points[0].x, 0.72)
         XCTAssertEqual(c.covers[2].kind, .leak)
         XCTAssertEqual(Set(c.covers.map(\.id)).count, 3)
