@@ -33,7 +33,7 @@ export const ZERO_RETOUCH_WEIGHTS: Readonly<PortraitWeights> = Object.freeze({
 });
 
 /** Each slider's share of the one Retouch slider (Auto, masks). At 40 they add up to what Reblum's Natural 40 takes off. */
-const MASTER = { blemishes: 1.25, skinEven: 0.9, redness: 1.1, underEye: 0.6, lines: 0.6 };
+const MASTER = { blemishes: 1.25, skinEven: 0.9, redness: 1.1, underEye: 0.3, lines: 0.6 };
 
 export function retouchWeightsFromMaster(strength: number): PortraitWeights {
   const s = Math.min(100, Math.max(0, strength));
@@ -131,8 +131,13 @@ const EVEN_GAIN = [0.8, 0.8, 0.4, 0.14, 0.03];
 /** The same for Redness, in colour bands between Gaussians of these sigmas (fractions of the face width). */
 const COLOUR_BANDS = [0.0025, 0.006, 0.028, 0.06];
 const COLOUR_GAIN = [1, 0.4, 0.15];
-/** What Under-eyes takes of the dark side of each band at 100: fine creases as well as the circle itself. */
-const UNDER_EYE_GAIN = [0.25, 0.4, 0.7, 0.8, 0.7];
+/** What Under-eyes takes of the dark side of the two finest bands at 100: creases. */
+const CREASE_GAIN = [0.35, 0.5];
+/** How far Under-eyes brings hollows, bulges and colour to the cheek's at 100, and how wide it looks for the cheek (face widths). */
+const BAG_HOLLOW = 0.8;
+const BAG_BULGE = 0.35;
+const BAG_COLOUR = 0.7;
+const BAG_REACH = 0.06;
 /** Spot sizes Blemishes looks for (inner and outer Gaussian, fractions of the face width). */
 const SPOT_SCALES = [[0.0022, 0.0085], [0.0045, 0.018]];
 /** A spot stands out by this many local spreads; at SPOT_OBVIOUS it is healed first. */
@@ -234,11 +239,13 @@ export function analyzePortrait(preview: PreviewImage, skin: SkinMask): Portrait
 
   // Per-face head-roll-aware anatomical masks (each face uses its own orientation and width!).
   const underEye = new Float32Array(n);
+  const cheek = new Float32Array(n);
   const lines = new Float32Array(n);
   for (const f of faces) {
     const pt = (i: number): [number, number] => [f[i * 2] * fullW - x0, f[i * 2 + 1] * fullH - y0];
     const frame = faceFrameFromMesh(pt, faceExtentPx(f, fullW, fullH));
-    maxInto(underEye, underEyeMaskRotated(pt, frame, w, h));
+    maxInto(underEye, belowEyesMask(pt, frame, 0.032, 0.14, w, h));
+    maxInto(cheek, belowEyesMask(pt, frame, 0.15, 0.25, w, h));
     maxInto(lines, linesMaskRotated(pt, frame, w, h));
   }
 
@@ -325,21 +332,37 @@ export function analyzePortrait(preview: PreviewImage, skin: SkinMask): Portrait
     }
   }
 
-  // 4. Under-eyes (dark circle lift + subtle cool/blue-violet tint neutralization)
+  // 4. Under-eyes: a bag is a dark or tinted hollow below a bulge, wider than any detail band. The whole of it goes towards
+  // the skin of the cheek right below it, the bulge less than the hollow; the fine creases in it are softened as well.
   const underEyeL = new Float32Array(n);
   const underEyeA = new Float32Array(n);
   const underEyeB = new Float32Array(n);
-  for (let j = 0; j < d.length; j++) {
-    for (let i = 0; i < n; i++) {
-      if (underEye[i] <= 0) continue;
-      underEyeL[i] -= Math.min(d[j][i], 0) * underEye[i] * UNDER_EYE_GAIN[j];
-    }
-  }
+  const ref = new Float32Array(n);
+  for (let i = 0; i < n; i++) ref[i] = S[i] * cheek[i] * (1 - underEye[i]) ** 2;
+  const refAt = gauss(ref, w, h, BAG_REACH * fw);
+  const lowA = blur.masked(A, 0.012 * fw);
+  const lowB = blur.masked(B, 0.012 * fw);
+  const [cheekL, cheekA, cheekB] = [bl[2], lowA, lowB].map((x) => {
+    const val = new Float32Array(n);
+    for (let i = 0; i < n; i++) val[i] = x[i] * ref[i];
+    const sum = gauss(val, w, h, BAG_REACH * fw);
+    for (let i = 0; i < n; i++) sum[i] = refAt[i] > 1e-3 ? sum[i] / refAt[i] - x[i] : 0;
+    return sum;
+  });
   for (let i = 0; i < n; i++) {
-    if (underEye[i] <= 0) continue;
-    // Neutralize cool/purplish shadows under eyes (pull negative b* slightly warmer & excess magenta back to local skin).
-    if (devB[i] < 0) underEyeB[i] = -devB[i] * underEye[i] * 0.5;
-    if (devA[i] > 0) underEyeA[i] = -devA[i] * underEye[i] * 0.7;
+    if (underEye[i] <= 0 || coreKeep[i] <= KEEP_MIN) continue;
+    let lift = 0;
+    for (let j = 0; j < 2; j++) lift -= Math.min(d[j][i], 0) * underEye[i] * CREASE_GAIN[j];
+    const l = cheekL[i];
+    // Not a deep cast shadow, nor make-up; and only where there is cheek to go by
+    const paint = smoothstep(14, 26, Math.hypot(cheekA[i], cheekB[i]));
+    const share = Math.min(1, 1.3 * underEye[i]) * (1 - paint) * smoothstep(0.004, 0.03, refAt[i]);
+    lift += l * share * (l > 0 ? BAG_HOLLOW : BAG_BULGE) * (1 - smoothstep(1.1, 2.2, Math.abs(l)));
+    underEyeL[i] = lift;
+    // Lightened skin gets more colourful with it (a and b grow with the cube root of the light): taken back
+    const grown = 2 ** (lift / 3) - 1;
+    underEyeA[i] = cheekA[i] * share * BAG_COLOUR - lowA[i] * grown;
+    underEyeB[i] = cheekB[i] * share * BAG_COLOUR - lowB[i] * grown;
   }
 
   // 5. Anatomical Lines & Wrinkles (head-roll rotated ribbons)
@@ -426,7 +449,7 @@ export function composeRetouchMap(basis: PortraitBasis, weights: PortraitWeights
     return { width: mapW, height: mapH, data: out, strength: 100 };
   }
 
-  const maxEv = 0.65;
+  const maxEv = 0.85;
   const n = w * h;
   const { spotMask, spotRank, spotL, spotA, spotB, evenL, redA, redB, underEyeL, underEyeA, underEyeB, linesL, shineL, shineA, shineB } = basis;
   for (let i = 0; i < n; i++) {
@@ -701,20 +724,17 @@ function faceFrameFromMesh(pt: (i: number) => [number, number], fw: number): Fac
   return { rx, ry, dx, dy, fw };
 }
 
-function underEyeMaskRotated(pt: (i: number) => [number, number], frame: FaceFrame, w: number, h: number): Float32Array {
+/** The skin below both eyes from [from] to [to] face widths under the lower lids, with soft edges. */
+function belowEyesMask(pt: (i: number) => [number, number], frame: FaceFrame, from: number, to: number, w: number, h: number): Float32Array {
   const m = new Float32Array(w * h);
   const { dx, dy, fw } = frame;
-  const depth = 0.11;
   for (const lid of [RIGHT_LOWER_LID, LEFT_LOWER_LID]) {
     const pts = lid.map(pt);
     const cx = pts.reduce((s, p) => s + p[0], 0) / pts.length;
     const cy = pts.reduce((s, p) => s + p[1], 0) / pts.length;
-    const top = pts.map(([x, y]): [number, number] => [x + dx * 0.032 * fw, y + dy * 0.032 * fw]);
+    const top = pts.map(([x, y]): [number, number] => [x + dx * from * fw, y + dy * from * fw]);
     const bottom = pts
-      .map(([x, y]): [number, number] => [
-        cx + (x - cx) * 1.15 + dx * (depth + 0.03) * fw,
-        cy + (y - cy) * 1.15 + dy * (depth + 0.03) * fw,
-      ])
+      .map(([x, y]): [number, number] => [cx + (x - cx) * 1.15 + dx * to * fw, cy + (y - cy) * 1.15 + dy * to * fw])
       .reverse();
     fillPolygon(m, w, h, [...top, ...bottom]);
   }
