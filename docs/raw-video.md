@@ -420,8 +420,8 @@ gimbal made no difference; the time per frame was simply too close to the frame 
 
 ## 6l. Less work per frame (2026-12-25)
 
-The same picture for less GPU and memory traffic, in RawBoy Camera's viewfinder and RawBoy Video's monitor. Not yet measured
-on a phone; the numbers are sizes and rates worked out from the code, except where they say otherwise.
+The same picture for less GPU and memory traffic, in RawBoy Camera's viewfinder and RawBoy Video's monitor. The numbers
+in the list are sizes and rates worked out from the code, except where they say otherwise; what a phone showed is under it.
 
 - **One copy of a raw frame while recording.** The recorder's queue and the viewfinder each copied every frame (25 MB at
   4080 × 3072, 0.75 GB/s at 30 fps). The viewfinder now uploads the recorder's copy (`RawPreviewFrames.offerLent`, pinned for
@@ -429,13 +429,35 @@ on a phone; the numbers are sizes and rates worked out from the code, except whe
   filled again is passed over.
 - **Frames that won't be drawn aren't copied.** The frame rate cap on a hot phone was applied after the copy
   (`RawPreviewFrames.admit`).
-- **No mipmaps in the viewfinder.** The full chain was made each frame for one 512 px copy; 5 ms of GPU on the Pixel 9 Pro where
-  it was measured (2040 × 1536). `gl/BoxDown.kt` averages the pixels directly. Against the exact average of a test picture its median
+- **No mipmaps in the viewfinder.** The full chain was made each frame for one 512 px copy. `gl/BoxDown.kt` averages the pixels directly. Against the exact average of a test picture its median
   error is 0.010 EV (mipmaps: 0.024).
 - **One develop per camera frame.** New live-develop settings (about three a second) drew the last frame again; they now go
   with the next one (`requestUpdate`). On phones that stream a preview beside the raw, both used to ask for a draw.
 - **No loading of old pictures** into the GPU's tiles before a pass that draws over all of it (`discardOldPicture`), and the
   window is cleared right before it is drawn.
+
+Measured on a Pixel 9 Pro (debug builds, before and after, two takes each, on the cable, thermal status 0-1):
+
+- **RawBoy Video, 4K Log at 24 fps:** full detail for the whole take instead of mostly a step below it.
+- **RawBoy Camera's viewfinder, idle, from the raw:** 30 draws a second instead of 33 (one per camera frame), but each took
+  longer on the GPU (develop 7 → 8 ms), so the GPU was as busy as before. The develop itself hadn't changed; a lower GPU clock would
+  explain it, but the clock wasn't recorded. No saving from the missing mipmaps could be shown.
+- **RawBoy Camera, RAW video 1080p30 with a film look:** no difference that shows through the spread between takes, before or
+  after: both spent much of a take at 0.8-0.5 of the size, without a dropped frame. Two takes per version said otherwise at
+  first; compare at least three, started at the same temperature.
+
+**The viewfinder's size decides the file's detail in RawBoy Camera.** Both draw on one GPU, and most of the recorder's time per
+frame is waiting (`swap` 15-17 of ~20 ms), at any detail level. Eight 45 s takes on the Pixel 9 Pro (1080p30, film look, 36 → 37 °C, two each):
+
+| Viewfinder while recording | Full detail, % of the take | At 0.65 or less, % |
+|---|---|---|
+| 30 fps, full size (before) | 20, 4 | 51, 66 |
+| 24 fps, full size | 40, 16 | 0, 7 |
+| 30 fps, 75% | 16, 73 | 0, 0 |
+| 30 fps, 50% | 83, 100 | 0, 0 |
+
+It is drawn at 75% while a RAW take records (`VideoCaptureEngines.screenScale`), 50% when it also sheds frames. No take dropped a
+frame. Not measured: Flat and 4K takes, a phone at SEVERE.
 
 ## 7. Phased Roadmap
 

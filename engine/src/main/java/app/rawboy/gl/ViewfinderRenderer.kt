@@ -283,7 +283,7 @@ class ViewfinderRenderer(
         private set
 
     /**
-     * Screen resolution cap (0.5..1.0) while shedding GPU work during RAW video recording (where the encoder runs on
+     * Screen resolution cap (0.5..1.0) that leaves the GPU to the recorder during RAW video recording (where the encoder runs on
      * its own thread and is unaffected by the viewfinder's resolution).
      */
     @Volatile

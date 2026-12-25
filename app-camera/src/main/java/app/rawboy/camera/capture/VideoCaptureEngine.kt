@@ -195,6 +195,13 @@ object VideoCaptureEngines {
         else -> MIN_SCREEN_FPS
     }
 
+    /**
+     * The viewfinder's resolution (a fraction of the screen's) while a RAW take records and it is at [level]
+     * ([sheddingLevel]). It shares the GPU with the recorder from the start of the take: at the full resolution
+     * the recorder kept giving up detail in the file ([app.rawboy.rawvideo.RecorderRules.DetailLadder]).
+     */
+    fun screenScale(level: Int): Float = if (level <= 0) 0.75f else 0.5f
+
     /** Widest preview stream next to RAW video, enough for 3A (the picture comes from the raw). */
     const val SMALL_PREVIEW_WIDTH = 1280
 
