@@ -898,7 +898,9 @@ Gradle modules: `:engine` (Android library, namespace `app.rawboy.engine`; Kotli
   (unit 6, RGBA16F) and applied by `uSkinFix` in main_body before `retouchSkin`. Ports (2026-12-02): `retouch/PortraitRetouch.kt` (Android) and `.swift` (iOS/Desktop);
   Android and iOS both keep MediaPipe's 478-point meshes (`SkinMask.meshes`) and build the regions from them exactly as the web does
   (`PortraitRetouchParityTest.kt` and `PortraitRetouchParityTests.swift` pin the numbers `web/src/engine/__tests__/portraitRetouchParity.test.ts` prints; keep all three in
-  step), falling back to `FaceShape` without them (Desktop Vision). The shader scales
+  step), falling back to `FaceShape` without them (Desktop Vision). Retuned 2026-12-25 on six face crops against Reblum: it took too little of the
+  finest bands (0.25-1.2% of the face) and too much of the wide colour. `structure` (structure tensor) keeps Blemishes off lines and Skin even off
+  hard edges; `MASTER` is the one slider's mix. The shader scales
   the last map while the slider moves (`skinFixOf`); `PhotoSession.scheduleRetouch` redoes it. Auto: `Adjustments.retouch`
   (0..100, adds to `portraitRetouch`), batch export builds the map in `exportOne`. A `SkinMask` change needs
   AnalysisCache's `VERSION` bumped.

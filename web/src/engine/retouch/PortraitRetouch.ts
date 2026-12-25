@@ -32,14 +32,17 @@ export const ZERO_RETOUCH_WEIGHTS: Readonly<PortraitWeights> = Object.freeze({
   shine: 0,
 });
 
+/** Each slider's share of the one Retouch slider (Auto, masks). At 40 they add up to what Reblum's Natural 40 takes off. */
+const MASTER = { blemishes: 1.25, skinEven: 0.5, redness: 0.8, underEye: 0.6, lines: 0.6 };
+
 export function retouchWeightsFromMaster(strength: number): PortraitWeights {
   const s = Math.min(100, Math.max(0, strength));
   return {
-    blemishes: s,
-    skinEven: s * 0.75,
-    redness: s * 0.55,
-    underEye: s * 0.75,
-    lines: s * 0.75,
+    blemishes: Math.min(100, s * MASTER.blemishes),
+    skinEven: s * MASTER.skinEven,
+    redness: s * MASTER.redness,
+    underEye: s * MASTER.underEye,
+    lines: s * MASTER.lines,
     shine: 0,
   };
 }
@@ -49,11 +52,11 @@ export function retouchWeightsOf(p: DevelopParams): PortraitWeights {
   const m = Math.min(100, Math.max(0, p.portraitRetouch ?? 0));
   const c = (v: number) => Math.min(100, Math.max(0, v));
   return {
-    blemishes: c(m + (p.retouchBlemishes ?? 0)),
-    skinEven: c(m * 0.75 + (p.retouchSkinEven ?? 0)),
-    redness: c(m * 0.55 + (p.retouchRedness ?? 0)),
-    underEye: c(m * 0.75 + (p.retouchUnderEye ?? 0)),
-    lines: c(m * 0.75 + (p.retouchLines ?? 0)),
+    blemishes: c(m * MASTER.blemishes + (p.retouchBlemishes ?? 0)),
+    skinEven: c(m * MASTER.skinEven + (p.retouchSkinEven ?? 0)),
+    redness: c(m * MASTER.redness + (p.retouchRedness ?? 0)),
+    underEye: c(m * MASTER.underEye + (p.retouchUnderEye ?? 0)),
+    lines: c(m * MASTER.lines + (p.retouchLines ?? 0)),
     shine: c(p.retouchShine ?? 0),
   };
 }
@@ -117,6 +120,14 @@ export interface PortraitBasis {
 
 /** Detail bands: band k lies between Gaussians of these sigmas (fractions of the face width). */
 const BANDS = [0.0025, 0.0055, 0.012, 0.024, 0.048, 0.09];
+/** What Skin even takes of each band at 100 (half on body skin): mostly 0.25-2.5% of the face, hardly any of its shape. */
+const EVEN_GAIN = [0.6, 0.65, 0.5, 0.25, 0.06];
+/** The same for Redness, in colour bands of 0.25-1%, 1-2.8% and 2.8-6% of the face width. */
+const COLOUR_GAIN = [1, 0.65, 0.25];
+/** What Under-eyes takes of the dark side of each band at 100: fine creases as well as the circle itself. */
+const UNDER_EYE_GAIN = [0.25, 0.4, 0.7, 0.8, 0.7];
+/** Spot sizes Blemishes looks for (inner and outer Gaussian, fractions of the face width). */
+const SPOT_SCALES = [[0.0022, 0.0085], [0.0045, 0.018]];
 /** Higher work resolution (1000 px per face vs old 600 px) keeps spots & fine details crisp at 100%. */
 const MAX_FACE_PX = 1000;
 
@@ -228,92 +239,103 @@ export function analyzePortrait(preview: PreviewImage, skin: SkinMask): Portrait
     coreKeep[i] = Math.min(1, Math.max(0, core[i])) * keep;
   }
 
-  // 1. Blemishes / Spots basis (at reference full strength = 100)
-  const s0 = 0.0022 * fw;
-  const s1 = 0.0125 * fw;
-  const D = sub(blur.masked(L, s0), blur.masked(L, s1));
-  const DA = sub(blur.masked(A, s0), blur.masked(A, s1));
-  const DB = sub(blur.masked(B, s0), blur.masked(B, s1));
-  const spD = blur.masked(mul(D, D), 0.08 * fw);
-  const spA = blur.masked(mul(DA, DA), 0.12 * fw);
-  const wRaw = new Float32Array(n);
-  for (let i = 0; i < n; i++) {
-    const z = D[i] / (Math.sqrt(Math.max(0, spD[i])) + 0.01);
-    const zr = DA[i] / (Math.sqrt(Math.max(0, spA[i])) + 0.3);
-    wRaw[i] =
-      Math.max(smoothstep(2.4, 4.4, -z), smoothstep(2.4, 4.4, zr)) + 0.5 * smoothstep(2.6, 4.6, z);
-  }
-  const spotMask = gauss(wRaw, w, h, s0);
+  // Lines and edges, against round spots and texture: an outline of an arm, a crease, a strap, a strand of hair
+  const fine = structure(blur.masked(L, 0.004 * fw), w, h, 0.012 * fw);
+  const wide = structure(bl[2], w, h, 0.03 * fw);
+
+  // 1. Blemishes: dark, red or raised spots that stand out of the skin around them, looked for at two sizes
   const spotL = new Float32Array(n);
   const spotA = new Float32Array(n);
   const spotB = new Float32Array(n);
-  for (let i = 0; i < n; i++) {
-    const wt = Math.min(1, Math.max(0, spotMask[i] * 1.55));
-    spotL[i] = -D[i] * wt;
-    spotA[i] = -DA[i] * wt;
-    spotB[i] = -DB[i] * wt;
-  }
-
-  // 2. Skin Tone Even (luminance Dodge & Burn, preserving micro-pores & 3D contour form)
-  const evenFaceGain = [0.06, 0.16, 0.14, 0.06, 0];
-  const evenBodyGain = [0.03, 0.09, 0.08, 0.03, 0];
-  const evenL = new Float32Array(n);
-  for (let j = 0; j < d.length; j++) {
-    const ef = evenFaceGain[j];
-    const eb = evenBodyGain[j];
-    if (ef === 0 && eb === 0) continue;
+  for (const [f0, f1] of SPOT_SCALES) {
+    const s0 = f0 * fw;
+    const D = sub(blur.masked(L, s0), blur.masked(L, f1 * fw));
+    const DA = sub(blur.masked(A, s0), blur.masked(A, f1 * fw));
+    const DB = sub(blur.masked(B, s0), blur.masked(B, f1 * fw));
+    const spD = blur.masked(mul(D, D), 6.5 * f1 * fw);
+    const spA = blur.masked(mul(DA, DA), 9.5 * f1 * fw);
+    const wRaw = new Float32Array(n);
     for (let i = 0; i < n; i++) {
-      const calm = (1 - smoothstep(1.0, 2.3, Math.abs(d[j][i] / spread[j][i]))) * inner[i];
-      evenL[i] -= d[j][i] * calm * (ef * isFace[i] + eb * (1 - isFace[i]));
+      const z = D[i] / (Math.sqrt(Math.max(0, spD[i])) + 0.01);
+      const zr = DA[i] / (Math.sqrt(Math.max(0, spA[i])) + 0.3);
+      const round = 1 - smoothstep(0.65, 0.92, fine.coherence[i]);
+      wRaw[i] = Math.max(smoothstep(2.1, 3.8, Math.max(-z, zr)), 0.85 * smoothstep(2.5, 4.2, z)) * round;
+    }
+    const spotMask = gauss(wRaw, w, h, s0);
+    for (let i = 0; i < n; i++) {
+      const wt = Math.min(1, spotMask[i] * 1.55);
+      if (Math.abs(D[i] * wt) > Math.abs(spotL[i])) spotL[i] = -D[i] * wt;
+      if (Math.abs(DA[i] * wt) > Math.abs(spotA[i])) spotA[i] = -DA[i] * wt;
+      if (Math.abs(DB[i] * wt) > Math.abs(spotB[i])) spotB[i] = -DB[i] * wt;
     }
   }
 
-  // 3. Skin Colour / Redness Even (dedicated CIE Lab a* and b* mid-frequency chromatic evening!)
-  const aMid = blur.masked(A, 0.008 * fw);
-  const bMid = blur.masked(B, 0.008 * fw);
+  // 2. Skin even: every detail band loses a share of its unevenness. What stands far out of its surroundings (features,
+  // the edge of a hard shadow) is form and stays.
+  const evenL = new Float32Array(n);
+  for (let j = 0; j < d.length; j++) {
+    const g = EVEN_GAIN[j];
+    for (let i = 0; i < n; i++) {
+      const a = Math.abs(d[j][i]);
+      const e = j < 2 ? fine : wide;
+      const edge = smoothstep(0.4, 0.75, e.coherence[i]) * smoothstep(0.1, 0.3, e.amount[i]);
+      const pattern = smoothstep(0.1, 0.22, Math.min(spread[0][i], spread[1][i])); // fishnet, stubble, hair: not skin
+      const calm = (1 - smoothstep(2.2, 4.5, a / spread[j][i])) * (1 - smoothstep(0.15, 0.45, a)) * (1 - edge) * (1 - pattern);
+      const inside = j < 2 ? 0.35 + 0.65 * inner[i] : inner[i];
+      evenL[i] -= d[j][i] * calm * inside * g * (0.5 + 0.5 * isFace[i]);
+    }
+  }
+
+  // 3. Redness / colour: patches of colour go, the broad colour of a face (blush, contour, a warm light) stays
+  const aBand = [0.0025, 0.01, 0.028].map((f) => blur.masked(A, f * fw));
+  const bBand = [0.0025, 0.01, 0.028].map((f) => blur.masked(B, f * fw));
   const bWide = blur.masked(B, 0.06 * fw);
-  const devA = sub(aMid, aWide);
-  const devB = sub(bMid, bWide);
+  aBand.push(aWide);
+  bBand.push(bWide);
+  const devA = sub(aBand[0], aWide);
+  const devB = sub(bBand[0], bWide);
   const spDevA = blur.masked(mul(devA, devA), 0.1 * fw);
   const spDevB = blur.masked(mul(devB, devB), 0.1 * fw);
   const redA = new Float32Array(n);
   const redB = new Float32Array(n);
   for (let i = 0; i < n; i++) {
-    // Protect only very sharp chroma boundaries (e.g., blush/lip edge) while cleanly clearing localized red blotches.
     const za = Math.abs(devA[i]) / (Math.sqrt(Math.max(0, spDevA[i])) + 1.2);
     const zb = Math.abs(devB[i]) / (Math.sqrt(Math.max(0, spDevB[i])) + 1.2);
-    const calmA = (1 - smoothstep(3.2, 6.0, za)) * (0.35 + 0.65 * inner[i]);
-    const calmB = (1 - smoothstep(2.6, 5.0, zb)) * (0.35 + 0.65 * inner[i]);
-    // Extra priority on positive redness (devA > 0) which causes blotchy cheeks/nose.
-    const redBoost = devA[i] > 0 ? 0.9 : 0.55;
-    redA[i] = -devA[i] * calmA * redBoost;
-    redB[i] = -devB[i] * calmB * 0.55;
+    const inside = 0.35 + 0.65 * inner[i];
+    const calmA = (1 - smoothstep(3.2, 6.0, za)) * inside;
+    const calmB = (1 - smoothstep(2.6, 5.0, zb)) * inside;
+    for (let j = 0; j < 3; j++) {
+      const da = aBand[j][i] - aBand[j + 1][i];
+      const db = bBand[j][i] - bBand[j + 1][i];
+      redA[i] -= da * calmA * COLOUR_GAIN[j] * (da > 0 ? 1 : 0.7);
+      redB[i] -= db * calmB * COLOUR_GAIN[j] * 0.7;
+    }
   }
 
-  // 4. Under-Eyes (dark circle lift + subtle cool/blue-violet tint neutralization)
+  // 4. Under-eyes (dark circle lift + subtle cool/blue-violet tint neutralization)
   const underEyeL = new Float32Array(n);
   const underEyeA = new Float32Array(n);
   const underEyeB = new Float32Array(n);
-  for (const j of [2, 3, 4]) {
+  for (let j = 0; j < d.length; j++) {
     for (let i = 0; i < n; i++) {
       if (underEye[i] <= 0) continue;
-      underEyeL[i] -= Math.min(d[j][i], 0) * underEye[i] * 0.85;
+      underEyeL[i] -= Math.min(d[j][i], 0) * underEye[i] * UNDER_EYE_GAIN[j];
     }
   }
   for (let i = 0; i < n; i++) {
     if (underEye[i] <= 0) continue;
     // Neutralize cool/purplish shadows under eyes (pull negative b* slightly warmer & excess magenta back to local skin).
     if (devB[i] < 0) underEyeB[i] = -devB[i] * underEye[i] * 0.5;
-    if (devA[i] > 0) underEyeA[i] = -devA[i] * underEye[i] * 0.35;
+    if (devA[i] > 0) underEyeA[i] = -devA[i] * underEye[i] * 0.7;
   }
 
   // 5. Anatomical Lines & Wrinkles (head-roll rotated ribbons)
   const linesL = new Float32Array(n);
-  for (const j of [1, 2, 3]) {
+  for (const j of [0, 1, 2, 3]) {
     for (let i = 0; i < n; i++) {
       if (lines[i] <= 0) continue;
       const z = d[j][i] / spread[j][i];
-      linesL[i] -= d[j][i] * (smoothstep(0.4, 2.6, -z) + 0.55 * smoothstep(0.4, 2.6, z)) * lines[i] * 0.85;
+      linesL[i] -= d[j][i] * (smoothstep(0.2, 1.8, -z) + 0.6 * smoothstep(0.2, 1.8, z)) * lines[i] * 0.9;
     }
   }
 
@@ -436,6 +458,37 @@ export function buildRetouchMap(preview: PreviewImage, skin: SkinMask, strengthO
   const map = composeRetouchMap(basis, weights);
   if (typeof strengthOrWeights === 'number') map.strength = strengthOrWeights;
   return map;
+}
+
+/**
+ * What the detail of [x] looks like within about [sigma]: coherence 0 (a round spot, texture) .. 1 (a line, an edge), from
+ * the structure tensor, and its amount, about how much [x] changes over one sigma.
+ */
+function structure(x: Float32Array, w: number, h: number, sigma: number): { coherence: Float32Array; amount: Float32Array } {
+  const n = w * h;
+  const xx = new Float32Array(n);
+  const yy = new Float32Array(n);
+  const xy = new Float32Array(n);
+  for (let y = 0; y < h; y++) {
+    const up = Math.max(0, y - 1) * w;
+    const down = Math.min(h - 1, y + 1) * w;
+    for (let i = y * w, c = 0; c < w; c++, i++) {
+      const gx = (x[y * w + Math.min(w - 1, c + 1)] - x[y * w + Math.max(0, c - 1)]) / 2;
+      const gy = (x[down + c] - x[up + c]) / 2;
+      xx[i] = gx * gx;
+      yy[i] = gy * gy;
+      xy[i] = gx * gy;
+    }
+  }
+  const jxx = gauss(xx, w, h, sigma);
+  const jyy = gauss(yy, w, h, sigma);
+  const jxy = gauss(xy, w, h, sigma);
+  for (let i = 0; i < n; i++) {
+    const trace = Math.max(0, jxx[i] + jyy[i]);
+    jyy[i] = Math.hypot(jxx[i] - jyy[i], 2 * jxy[i]) / (trace + 1e-9);
+    jxx[i] = Math.sqrt(trace) * sigma;
+  }
+  return { coherence: jyy, amount: jxx };
 }
 
 /** log2(to / from), limited to ±1 EV; 0 where the pixel is (near) black. */

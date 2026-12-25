@@ -44,14 +44,21 @@ data class PortraitWeights(
     companion object {
         val ZERO = PortraitWeights()
 
+        // Each slider's share of the one Retouch slider (Auto, masks). At 40 they add up to about Reblum's Natural 40.
+        private const val MASTER_BLEMISHES = 1.25f
+        private const val MASTER_SKIN_EVEN = 0.5f
+        private const val MASTER_REDNESS = 0.8f
+        private const val MASTER_UNDER_EYE = 0.6f
+        private const val MASTER_LINES = 0.6f
+
         fun fromMaster(strength: Float): PortraitWeights {
             val s = strength.coerceIn(0f, 100f)
             return PortraitWeights(
-                blemishes = s,
-                skinEven = s * 0.75f,
-                redness = s * 0.55f,
-                underEye = s * 0.75f,
-                lines = s * 0.75f,
+                blemishes = min(100f, s * MASTER_BLEMISHES),
+                skinEven = s * MASTER_SKIN_EVEN,
+                redness = s * MASTER_REDNESS,
+                underEye = s * MASTER_UNDER_EYE,
+                lines = s * MASTER_LINES,
                 shine = 0f,
             )
         }
@@ -61,11 +68,11 @@ data class PortraitWeights(
             val m = p.portraitRetouch.coerceIn(0f, 100f)
             fun c(v: Float) = v.coerceIn(0f, 100f)
             return PortraitWeights(
-                blemishes = c(m + p.retouchBlemishes),
-                skinEven = c(m * 0.75f + p.retouchSkinEven),
-                redness = c(m * 0.55f + p.retouchRedness),
-                underEye = c(m * 0.75f + p.retouchUnderEye),
-                lines = c(m * 0.75f + p.retouchLines),
+                blemishes = c(m * MASTER_BLEMISHES + p.retouchBlemishes),
+                skinEven = c(m * MASTER_SKIN_EVEN + p.retouchSkinEven),
+                redness = c(m * MASTER_REDNESS + p.retouchRedness),
+                underEye = c(m * MASTER_UNDER_EYE + p.retouchUnderEye),
+                lines = c(m * MASTER_LINES + p.retouchLines),
                 shine = c(p.retouchShine),
             )
         }
@@ -136,6 +143,15 @@ class PortraitBasis internal constructor(
 object PortraitRetouch {
     /** Detail bands: band k lies between Gaussians of these sigmas (fractions of the face width). */
     private val BANDS = floatArrayOf(0.0025f, 0.0055f, 0.012f, 0.024f, 0.048f, 0.09f)
+    /** What Skin even takes of each band at 100 (half on body skin): mostly 0.25-2.5% of the face, hardly any of its shape. */
+    private val EVEN_GAIN = floatArrayOf(0.6f, 0.65f, 0.5f, 0.25f, 0.06f)
+    /** The same for Redness, in colour bands of 0.25-1%, 1-2.8% and 2.8-6% of the face width. */
+    private val COLOUR_GAIN = floatArrayOf(1f, 0.65f, 0.25f)
+    private val COLOUR_BANDS = floatArrayOf(0.0025f, 0.01f, 0.028f)
+    /** What Under-eyes takes of the dark side of each band at 100: fine creases as well as the circle itself. */
+    private val UNDER_EYE_GAIN = floatArrayOf(0.25f, 0.4f, 0.7f, 0.8f, 0.7f)
+    /** Spot sizes Blemishes looks for (inner and outer Gaussian, fractions of the face width). */
+    private val SPOT_SCALES = arrayOf(floatArrayOf(0.0022f, 0.0085f), floatArrayOf(0.0045f, 0.018f))
     /** Higher work resolution (1000 px per face) keeps spots & fine details crisp at 100%. */
     private const val MAX_FACE_PX = 1000f
     /**
@@ -289,52 +305,61 @@ object PortraitRetouch {
             core[i].coerceIn(0f, 1f) * keep
         }
 
-        // 1. Blemishes / Spots basis (reference full strength = 100)
-        val s0 = 0.0022f * fw
-        val s1 = 0.0125f * fw
-        val dSpot = sub(blur.masked(lArr, s0), blur.masked(lArr, s1))
-        val dA = sub(blur.masked(aArr, s0), blur.masked(aArr, s1))
-        val dB = sub(blur.masked(bArr, s0), blur.masked(bArr, s1))
-        val spD = blur.masked(mul(dSpot, dSpot), 0.08f * fw)
-        val spA = blur.masked(mul(dA, dA), 0.12f * fw)
-        val wRaw = FloatArray(n) { i ->
-            val z = dSpot[i] / (sqrt(max(0f, spD[i])) + 0.01f)
-            val zr = dA[i] / (sqrt(max(0f, spA[i])) + 0.3f)
-            max(smoothstep(2.4f, 4.4f, -z), smoothstep(2.4f, 4.4f, zr)) + 0.5f * smoothstep(2.6f, 4.6f, z)
-        }
-        val spotMask = gauss(wRaw, w, h, s0)
+        // Lines and edges, against round spots and texture: an outline of an arm, a crease, a strap, a strand of hair
+        val fine = structure(blur.masked(lArr, 0.004f * fw), w, h, 0.012f * fw)
+
+        // 1. Blemishes: dark, red or raised spots that stand out of the skin around them, looked for at two sizes
         val spotL = FloatArray(n)
         val spotA = FloatArray(n)
         val spotB = FloatArray(n)
-        for (i in 0 until n) {
-            val wt = (spotMask[i] * 1.55f).coerceIn(0f, 1f)
-            spotL[i] = -dSpot[i] * wt
-            spotA[i] = -dA[i] * wt
-            spotB[i] = -dB[i] * wt
-        }
-
-        // 2. Skin Tone Even (luminance Dodge & Burn)
-        val evenFaceGain = floatArrayOf(0.06f, 0.16f, 0.14f, 0.06f, 0f)
-        val evenBodyGain = floatArrayOf(0.03f, 0.09f, 0.08f, 0.03f, 0f)
-        val evenL = FloatArray(n)
-        for (j in d.indices) {
-            val ef = evenFaceGain[j]
-            val eb = evenBodyGain[j]
-            if (ef == 0f && eb == 0f) continue
-            val dj = d[j]
-            val sj = spread[j]
+        for ((f0, f1) in SPOT_SCALES) {
+            val s0 = f0 * fw
+            val dSpot = sub(blur.masked(lArr, s0), blur.masked(lArr, f1 * fw))
+            val dA = sub(blur.masked(aArr, s0), blur.masked(aArr, f1 * fw))
+            val dB = sub(blur.masked(bArr, s0), blur.masked(bArr, f1 * fw))
+            val spD = blur.masked(mul(dSpot, dSpot), 6.5f * f1 * fw)
+            val spA = blur.masked(mul(dA, dA), 9.5f * f1 * fw)
+            val wRaw = FloatArray(n) { i ->
+                val z = dSpot[i] / (sqrt(max(0f, spD[i])) + 0.01f)
+                val zr = dA[i] / (sqrt(max(0f, spA[i])) + 0.3f)
+                val round = 1f - smoothstep(0.65f, 0.92f, fine.coherence[i])
+                max(smoothstep(2.1f, 3.8f, max(-z, zr)), 0.85f * smoothstep(2.5f, 4.2f, z)) * round
+            }
+            val spotMask = gauss(wRaw, w, h, s0)
             for (i in 0 until n) {
-                val calm = (1f - smoothstep(1.0f, 2.3f, abs(dj[i] / sj[i]))) * inner[i]
-                evenL[i] -= dj[i] * calm * (ef * isFace[i] + eb * (1f - isFace[i]))
+                val wt = min(1f, spotMask[i] * 1.55f)
+                if (abs(dSpot[i] * wt) > abs(spotL[i])) spotL[i] = -dSpot[i] * wt
+                if (abs(dA[i] * wt) > abs(spotA[i])) spotA[i] = -dA[i] * wt
+                if (abs(dB[i] * wt) > abs(spotB[i])) spotB[i] = -dB[i] * wt
             }
         }
 
-        // 3. Skin Colour / Redness Even (dedicated CIE Lab a* / b* mid-frequency chromatic evening)
-        val aMid = blur.masked(aArr, 0.008f * fw)
-        val bMid = blur.masked(bArr, 0.008f * fw)
+        // 2. Skin even: every detail band loses a share of its unevenness. What stands far out of its surroundings
+        // (features, the edge of a hard shadow) is form and stays.
+        val wide = structure(bl[2], w, h, 0.03f * fw)
+        val evenL = FloatArray(n)
+        for (j in d.indices) {
+            val g = EVEN_GAIN[j]
+            val dj = d[j]
+            val sj = spread[j]
+            val e = if (j < 2) fine else wide
+            for (i in 0 until n) {
+                val a = abs(dj[i])
+                val edge = smoothstep(0.4f, 0.75f, e.coherence[i]) * smoothstep(0.1f, 0.3f, e.amount[i])
+                val pattern = smoothstep(0.1f, 0.22f, min(spread[0][i], spread[1][i])) // fishnet, stubble, hair: not skin
+                val calm = (1f - smoothstep(2.2f, 4.5f, a / sj[i])) * (1f - smoothstep(0.15f, 0.45f, a)) *
+                    (1f - edge) * (1f - pattern)
+                val inside = if (j < 2) 0.35f + 0.65f * inner[i] else inner[i]
+                evenL[i] -= dj[i] * calm * inside * g * (0.5f + 0.5f * isFace[i])
+            }
+        }
+
+        // 3. Redness / colour: patches of colour go, the broad colour of a face (blush, contour, a warm light) stays
         val bWide = blur.masked(bArr, 0.06f * fw)
-        val devA = sub(aMid, aWide)
-        val devB = sub(bMid, bWide)
+        val aBand = Array(COLOUR_BANDS.size + 1) { if (it < COLOUR_BANDS.size) blur.masked(aArr, COLOUR_BANDS[it] * fw) else aWide }
+        val bBand = Array(COLOUR_BANDS.size + 1) { if (it < COLOUR_BANDS.size) blur.masked(bArr, COLOUR_BANDS[it] * fw) else bWide }
+        val devA = sub(aBand[0], aWide)
+        val devB = sub(bBand[0], bWide)
         val spDevA = blur.masked(mul(devA, devA), 0.1f * fw)
         val spDevB = blur.masked(mul(devB, devB), 0.1f * fw)
         val redA = FloatArray(n)
@@ -342,39 +367,43 @@ object PortraitRetouch {
         for (i in 0 until n) {
             val za = abs(devA[i]) / (sqrt(max(0f, spDevA[i])) + 1.2f)
             val zb = abs(devB[i]) / (sqrt(max(0f, spDevB[i])) + 1.2f)
-            val calmA = (1f - smoothstep(3.2f, 6.0f, za)) * (0.35f + 0.65f * inner[i])
-            val calmB = (1f - smoothstep(2.6f, 5.0f, zb)) * (0.35f + 0.65f * inner[i])
-            val redBoost = if (devA[i] > 0f) 0.9f else 0.55f
-            redA[i] = -devA[i] * calmA * redBoost
-            redB[i] = -devB[i] * calmB * 0.55f
+            val inside = 0.35f + 0.65f * inner[i]
+            val calmA = (1f - smoothstep(3.2f, 6.0f, za)) * inside
+            val calmB = (1f - smoothstep(2.6f, 5.0f, zb)) * inside
+            for (j in COLOUR_GAIN.indices) {
+                val da = aBand[j][i] - aBand[j + 1][i]
+                val db = bBand[j][i] - bBand[j + 1][i]
+                redA[i] -= da * calmA * COLOUR_GAIN[j] * (if (da > 0f) 1f else 0.7f)
+                redB[i] -= db * calmB * COLOUR_GAIN[j] * 0.7f
+            }
         }
 
         // 4. Under-Eyes (dark circle lift + cool-tint neutralization)
         val underEyeL = FloatArray(n)
         val underEyeA = FloatArray(n)
         val underEyeB = FloatArray(n)
-        for (j in intArrayOf(2, 3, 4)) {
+        for (j in d.indices) {
             val dj = d[j]
             for (i in 0 until n) {
-                if (underEye[i] > 0f) underEyeL[i] -= min(dj[i], 0f) * underEye[i] * 0.85f
+                if (underEye[i] > 0f) underEyeL[i] -= min(dj[i], 0f) * underEye[i] * UNDER_EYE_GAIN[j]
             }
         }
         for (i in 0 until n) {
             if (underEye[i] > 0f) {
                 if (devB[i] < 0f) underEyeB[i] = -devB[i] * underEye[i] * 0.5f
-                if (devA[i] > 0f) underEyeA[i] = -devA[i] * underEye[i] * 0.35f
+                if (devA[i] > 0f) underEyeA[i] = -devA[i] * underEye[i] * 0.7f
             }
         }
 
         // 5. Anatomical Lines & Wrinkles
         val linesL = FloatArray(n)
-        for (j in intArrayOf(1, 2, 3)) {
+        for (j in 0..3) {
             val dj = d[j]
             val sj = spread[j]
             for (i in 0 until n) {
                 if (lines[i] > 0f) {
                     val z = dj[i] / sj[i]
-                    linesL[i] -= dj[i] * (smoothstep(0.4f, 2.6f, -z) + 0.55f * smoothstep(0.4f, 2.6f, z)) * lines[i] * 0.85f
+                    linesL[i] -= dj[i] * (smoothstep(0.2f, 1.8f, -z) + 0.6f * smoothstep(0.2f, 1.8f, z)) * lines[i] * 0.9f
                 }
             }
         }
@@ -485,6 +514,40 @@ object PortraitRetouch {
         if (!weights.isActive || !skin.hasSkin) return null
         val basis = analyze(preview, skin) ?: return null
         return compose(basis, weights).withStrength(strength)
+    }
+
+    private class Structure(val coherence: FloatArray, val amount: FloatArray)
+
+    /**
+     * What the detail of [x] looks like within about [sigma]: coherence 0 (a round spot, texture) .. 1 (a line, an edge),
+     * from the structure tensor, and its amount, about how much [x] changes over one sigma.
+     */
+    private fun structure(x: FloatArray, w: Int, h: Int, sigma: Float): Structure {
+        val n = w * h
+        val xx = FloatArray(n)
+        val yy = FloatArray(n)
+        val xy = FloatArray(n)
+        for (y in 0 until h) {
+            val row = y * w
+            val up = max(0, y - 1) * w
+            val down = min(h - 1, y + 1) * w
+            for (c in 0 until w) {
+                val gx = (x[row + min(w - 1, c + 1)] - x[row + max(0, c - 1)]) / 2f
+                val gy = (x[down + c] - x[up + c]) / 2f
+                xx[row + c] = gx * gx
+                yy[row + c] = gy * gy
+                xy[row + c] = gx * gy
+            }
+        }
+        val jxx = gauss(xx, w, h, sigma)
+        val jyy = gauss(yy, w, h, sigma)
+        val jxy = gauss(xy, w, h, sigma)
+        for (i in 0 until n) {
+            val trace = max(0f, jxx[i] + jyy[i])
+            jyy[i] = hypot(jxx[i] - jyy[i], 2f * jxy[i]) / (trace + 1e-9f)
+            jxx[i] = sqrt(trace) * sigma
+        }
+        return Structure(coherence = jyy, amount = jxx)
     }
 
     private fun log2(x: Float): Float = ln(x) * INV_LN2
