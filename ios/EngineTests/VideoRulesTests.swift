@@ -104,7 +104,7 @@ final class VideoRulesTests: XCTestCase {
         // A third of a second is too long to make up.
         XCTAssertEqual(d.long.map(\.missing), [10])
         // Times that waver a little, as phones write them, miss nothing; no frames at all neither.
-        let wavering = (0..<90).map { Double($0) / 30 + ($0 % 3 == 0 ? 0.004 : -0.003) }
+        let wavering = times(90).enumerated().map { (k, t) -> Double in k % 3 == 0 ? t + 0.004 : t - 0.003 }
         XCTAssertEqual(VideoDrops(times: wavering).holes, [])
         XCTAssertEqual(VideoDrops(times: []).holes, [])
         XCTAssertEqual(VideoDrops(times: [0]).holes, [])
