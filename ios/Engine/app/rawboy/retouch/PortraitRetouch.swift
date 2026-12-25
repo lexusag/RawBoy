@@ -32,7 +32,7 @@ public struct PortraitWeights: Equatable, Sendable {
     public static let zero = PortraitWeights()
 
     /** Each slider's share of the one Retouch slider (Auto, masks). At 40 they add up to about Reblum's Natural 40. */
-    private static let master = PortraitWeights(blemishes: 1.25, skinEven: 0.9, redness: 1.1, underEye: 0.6, lines: 0.6)
+    private static let master = PortraitWeights(blemishes: 1.25, skinEven: 0.9, redness: 1.1, underEye: 0.3, lines: 0.6)
 
     public var isActive: Bool {
         blemishes > 0 || skinEven > 0 || redness > 0 || underEye > 0 || lines > 0 || shine > 0
@@ -135,8 +135,13 @@ public enum PortraitRetouch {
     private static let keepMin: Float = 1e-4
     /** Blurs this wide or wider are made at half size. */
     private static let halfSizeSigma: Float = 3
-    /** What Under-eyes takes of the dark side of each band at 100: fine creases as well as the circle itself. */
-    private static let underEyeGain: [Float] = [0.25, 0.4, 0.7, 0.8, 0.7]
+    /** What Under-eyes takes of the dark side of the two finest bands at 100: creases. */
+    private static let creaseGain: [Float] = [0.35, 0.5]
+    /** How far Under-eyes brings hollows, bulges and colour to the cheek's at 100, and how wide it looks for the cheek (face widths). */
+    private static let bagHollow: Float = 0.7
+    private static let bagBulge: Float = 0.35
+    private static let bagColour: Float = 0.7
+    private static let bagReach: Float = 0.06
     /** Spot sizes Blemishes looks for (inner and outer Gaussian, fractions of the face width). */
     private static let spotScales: [(Float, Float)] = [(0.0022, 0.0085), (0.0045, 0.018)]
     /** A spot stands out by this many local spreads; at spotObvious it is healed first. */
@@ -254,13 +259,15 @@ public enum PortraitRetouch {
 
         // Per-face head-roll-aware anatomical masks.
         var underEye = [Float](repeating: 0, count: n)
+        var cheek = [Float](repeating: 0, count: n)
         var lines = [Float](repeating: 0, count: n)
         for mesh in meshes {
             func pt(_ i: Int) -> (Float, Float) {
                 (mesh[i * 2] * Float(fullW) - Float(x0), mesh[i * 2 + 1] * Float(fullH) - Float(y0))
             }
             let frame = meshFrame(pt, meshExtentPx(mesh, Float(fullW), Float(fullH)))
-            maxInto(&underEye, meshUnderEyeMask(pt, frame, w, h))
+            maxInto(&underEye, meshBelowEyesMask(pt, frame, 0.032, 0.14, w, h))
+            maxInto(&cheek, meshBelowEyesMask(pt, frame, 0.15, 0.25, w, h))
             maxInto(&lines, meshLinesMask(pt, frame, w, h))
         }
         if meshes.isEmpty {
@@ -269,7 +276,8 @@ public enum PortraitRetouch {
                     (p.x * Float(fullW) - Float(x0), p.y * Float(fullH) - Float(y0))
                 }
                 let frame = faceFrame(f, pt, faceExtentPx(f, Float(fullW), Float(fullH)))
-                maxInto(&underEye, underEyeMaskRotated(f, pt, frame, w, h))
+                maxInto(&underEye, belowEyesMask(f, pt, frame, 0.032, 0.14, w, h))
+                maxInto(&cheek, belowEyesMask(f, pt, frame, 0.15, 0.25, w, h))
                 maxInto(&lines, linesMaskRotated(f, pt, frame, w, h))
             }
         }
@@ -359,18 +367,48 @@ public enum PortraitRetouch {
             }
         }
 
-        // 4. Under-Eyes (dark circle lift + cool-tint neutralization)
+        // 4. Under-eyes: a bag is a dark or tinted hollow below a bulge, wider than any detail band. The whole of it goes
+        // towards the skin of the cheek right below it, the bulge less than the hollow; the fine creases in it are softened as well.
         var underEyeL = [Float](repeating: 0, count: n)
         var underEyeA = [Float](repeating: 0, count: n)
         var underEyeB = [Float](repeating: 0, count: n)
-        for j in 0..<d.count {
-            for i in 0..<n where underEye[i] > 0 {
-                underEyeL[i] -= min(d[j][i], 0) * underEye[i] * underEyeGain[j]
-            }
+        var ref = [Float](repeating: 0, count: n)
+        for i in 0..<n {
+            let clear: Float = 1 - underEye[i]
+            ref[i] = S[i] * cheek[i] * clear * clear
         }
-        for i in 0..<n where underEye[i] > 0 {
-            if devB[i] < 0 { underEyeB[i] = -devB[i] * underEye[i] * 0.5 }
-            if devA[i] > 0 { underEyeA[i] = -devA[i] * underEye[i] * 0.7 }
+        let refAt = gauss(ref, w, h, bagReach * fw)
+        // Two scales, the smaller step of both: by the wide one alone light skin beside a mole or lashes was lifted too, and glowed.
+        func toCheek(_ x: [Float], _ near: [Float]) -> [Float] {
+            var val = [Float](repeating: 0, count: n)
+            for i in 0..<n { val[i] = x[i] * ref[i] }
+            var sum = gauss(val, w, h, bagReach * fw)
+            for i in 0..<n {
+                let to: Float = refAt[i] > 1e-3 ? sum[i] / refAt[i] : 0
+                sum[i] = refAt[i] > 1e-3 ? smallerStep(to - x[i], to - near[i]) : 0
+            }
+            return sum
+        }
+        let lowA = blur.masked(A, 0.012 * fw)
+        let lowB = blur.masked(B, 0.012 * fw)
+        let cheekL = toCheek(bl[2], bl[1])
+        let cheekA = toCheek(lowA, aBand[1])
+        let cheekB = toCheek(lowB, bBand[1])
+        for i in 0..<n where underEye[i] > 0 && coreKeep[i] > keepMin {
+            var lift: Float = 0
+            for j in 0..<creaseGain.count { lift -= min(d[j][i], 0) * underEye[i] * creaseGain[j] }
+            let l: Float = cheekL[i]
+            // Not a deep cast shadow, nor make-up; and only where there is cheek to go by
+            let paint: Float = smoothstep(14, 26, hypot(cheekA[i], cheekB[i]))
+            let sure: Float = smoothstep(0.004, 0.03, refAt[i])
+            let share: Float = underEye[i] * (1 - paint) * sure
+            let near: Float = 1 - smoothstep(1.1, 2.2, abs(l))
+            lift += l * share * (l > 0 ? bagHollow : bagBulge) * near
+            underEyeL[i] = lift
+            // Lightened skin gets more colourful with it (a and b grow with the cube root of the light): half of that is taken back
+            let grown: Float = 0.5 * (pow(2, lift / 3) - 1)
+            underEyeA[i] = cheekA[i] * share * bagColour - lowA[i] * grown
+            underEyeB[i] = cheekB[i] * share * bagColour - lowB[i] * grown
         }
 
         // 5. Anatomical Lines & Wrinkles
@@ -434,7 +472,7 @@ public enum PortraitRetouch {
             return RetouchMap(width: mapW, height: mapH, data: out, strength: 100)
         }
 
-        let maxEv: Float = 0.65
+        let maxEv: Float = 0.85
         let n = basis.w * basis.h
         let k = basis.k
         for i in 0..<n {
@@ -718,19 +756,24 @@ public enum PortraitRetouch {
         return FaceFrame(rx: rx, ry: ry, dx: dx, dy: dy, fw: fw)
     }
 
-    private static func underEyeMaskRotated(_ f: FaceShape, _ pt: (FaceShape.Point) -> (Float, Float),
-                                            _ frame: FaceFrame, _ w: Int, _ h: Int) -> [Float] {
+    /** The smaller of two steps in the same direction; none where they disagree. */
+    private static func smallerStep(_ a: Float, _ b: Float) -> Float {
+        a * b <= 0 ? 0 : a > 0 ? min(a, b) : max(a, b)
+    }
+
+    /** The skin below both eyes from `from` to `to` face widths under the lower lids, with soft edges. */
+    private static func belowEyesMask(_ f: FaceShape, _ pt: (FaceShape.Point) -> (Float, Float), _ frame: FaceFrame,
+                                      _ from: Float, _ to: Float, _ w: Int, _ h: Int) -> [Float] {
         var m = [Float](repeating: 0, count: w * h)
-        let depth: Float = 0.11
         let fw = frame.fw
         for lid in [f.lowerLidRight, f.lowerLidLeft] where !lid.isEmpty {
             let pts = lid.map(pt)
             let cx = pts.reduce(0) { $0 + $1.0 } / Float(pts.count)
             let cy = pts.reduce(0) { $0 + $1.1 } / Float(pts.count)
-            let top = pts.map { ($0.0 + frame.dx * 0.032 * fw, $0.1 + frame.dy * 0.032 * fw) }
+            let top = pts.map { ($0.0 + frame.dx * from * fw, $0.1 + frame.dy * from * fw) }
             let bottom = pts.map {
-                (cx + ($0.0 - cx) * 1.15 + frame.dx * (depth + 0.03) * fw,
-                 cy + ($0.1 - cy) * 1.15 + frame.dy * (depth + 0.03) * fw)
+                (cx + ($0.0 - cx) * 1.15 + frame.dx * to * fw,
+                 cy + ($0.1 - cy) * 1.15 + frame.dy * to * fw)
             }.reversed()
             fillPolygon(&m, w, h, top + bottom)
         }
@@ -781,7 +824,7 @@ public enum PortraitRetouch {
     }
 
     // The same regions from MediaPipe's full mesh: a line-for-line port of web's PortraitRetouch.ts (faceExtentPx,
-    // faceFrameFromMesh, underEyeMaskRotated, linesMaskRotated), so iOS matches Web & Android (PortraitRetouchParityTests).
+    // faceFrameFromMesh, belowEyesMask, linesMaskRotated), so iOS matches Web & Android (PortraitRetouchParityTests).
 
     private static let rightLowerLid = [33, 7, 163, 144, 145, 153, 154, 155, 133]
     private static let leftLowerLid = [263, 249, 390, 373, 374, 380, 381, 382, 362]
@@ -821,18 +864,18 @@ public enum PortraitRetouch {
         return FaceFrame(rx: rx, ry: ry, dx: dx, dy: dy, fw: fw)
     }
 
-    private static func meshUnderEyeMask(_ pt: (Int) -> (Float, Float), _ frame: FaceFrame, _ w: Int, _ h: Int) -> [Float] {
+    private static func meshBelowEyesMask(_ pt: (Int) -> (Float, Float), _ frame: FaceFrame,
+                                          _ from: Float, _ to: Float, _ w: Int, _ h: Int) -> [Float] {
         var m = [Float](repeating: 0, count: w * h)
-        let depth: Float = 0.11
         let fw = frame.fw
         for lid in [rightLowerLid, leftLowerLid] {
             let pts = lid.map(pt)
             let cx = pts.reduce(0) { $0 + $1.0 } / Float(pts.count)
             let cy = pts.reduce(0) { $0 + $1.1 } / Float(pts.count)
-            let top = pts.map { ($0.0 + frame.dx * 0.032 * fw, $0.1 + frame.dy * 0.032 * fw) }
+            let top = pts.map { ($0.0 + frame.dx * from * fw, $0.1 + frame.dy * from * fw) }
             let bottom = pts.map {
-                (cx + ($0.0 - cx) * 1.15 + frame.dx * (depth + 0.03) * fw,
-                 cy + ($0.1 - cy) * 1.15 + frame.dy * (depth + 0.03) * fw)
+                (cx + ($0.0 - cx) * 1.15 + frame.dx * to * fw,
+                 cy + ($0.1 - cy) * 1.15 + frame.dy * to * fw)
             }.reversed()
             fillPolygon(&m, w, h, top + bottom)
         }
