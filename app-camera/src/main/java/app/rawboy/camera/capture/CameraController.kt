@@ -1720,8 +1720,8 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
 
     /**
      * Copies one RAW video frame to the viewfinder ([rawFrames], newest only) and the recorder ([rawVideoRecorder],
-     * its own queue), paired with its timestamp's levels (falling back to the latest result); camera thread. The image
-     * is closed right after.
+     * its own queue, whose copy the viewfinder then shows), paired with its timestamp's levels (falling back to the
+     * latest result); camera thread. The image is closed right after.
      */
     private fun offerRawVideoFrame(inf: Info, img: Image) {
         if (img.format != ImageFormat.RAW_SENSOR) return
@@ -1741,10 +1741,16 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         if (levels == null || cfa == null || color == null) return
         val plane = img.planes[0]
         val extraBlack = platform.still.extraBlack
-        rawVideoRecorder?.submitFrame(
+        val recorder = rawVideoRecorder
+        val taken = recorder != null && recorder.submitFrame(
             plane.buffer, img.width, img.height, plane.rowStride, cfa, levels.black, levels.white, levels.neutral,
             color, extraBlack, levels.shading, levels.shadingCols, levels.shadingRows, img.timestamp, levels.boost,
         )
+        if (taken) {
+            // The viewfinder shows the recorder's copy; one of its own only while the recorder takes no frames.
+            rawFrames?.let { recorder.showLast(it) }
+            return
+        }
         rawFrames?.offer(
             plane.buffer, img.width, img.height, plane.rowStride, cfa, levels.black, levels.white, levels.neutral, color,
             extraBlack, levels.shading, levels.shadingCols, levels.shadingRows, img.timestamp, levels.boost,

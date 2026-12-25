@@ -144,11 +144,11 @@ fun Viewfinder(
         }
         LaunchedEffect(frame) {
             renderer.frame = frame
-            if (!paused || videoSink != null) view[0]?.requestRender()
+            if (!paused || videoSink != null) renderer.requestUpdate()
         }
         LaunchedEffect(params) {
             renderer.params = params
-            if (!paused || videoSink != null) view[0]?.requestRender()
+            if (!paused || videoSink != null) renderer.requestUpdate()
         }
         // Keyed on on/off only: a new lambda each recomposition mustn't restart it.
         LaunchedEffect(onLuma != null) {

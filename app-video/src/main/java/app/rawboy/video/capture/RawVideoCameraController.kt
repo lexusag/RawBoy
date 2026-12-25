@@ -1277,6 +1277,7 @@ class RawVideoCameraController(
                 }
 
                 // 2. Live hardware Apple Log recording (DirectLog HEVC / AV1).
+                var taken = false
                 if (activeHw != null) {
                     if (activeHw.submitFrame(
                             plane = gpuBuf,
@@ -1297,11 +1298,14 @@ class RawVideoCameraController(
                         )
                     ) {
                         recSubmittedCount++
+                        taken = true
                     }
                 }
 
-                // 3. Live monitoring: feed RawPreviewFrames (non-blocking 3-slot pool).
-                if (shouldOfferPreview) {
+                // 3. Live monitoring: the recorder's copy when it took one, else one in RawPreviewFrames' own 3-slot pool.
+                if (shouldOfferPreview && taken) {
+                    activeHw?.showLast(rawFrames)
+                } else if (shouldOfferPreview) {
                     rawFrames.offer(
                         plane = gpuBuf,
                         width = img.width,

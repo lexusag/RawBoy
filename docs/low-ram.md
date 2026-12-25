@@ -11,7 +11,7 @@ features*, from the next start; `DeviceMemory.setShowAll`).
 | Portrait button, **Save depth map**, Generate portrait (AI depth: ONNX Depth Anything V2 Small; dual pixel) | Camera | model + runtime, ~300-500 MB (estimate) | hidden, forced off |
 | **Merge 8 frames** (Burst button, Settings, Easy's Auto) | Camera | 210-510 MB native (measured, CLAUDE.md) | hidden, forced off |
 | **Continuous RAW ring buffer** | Camera | ~200 MB (its own setting text) | hidden, forced off |
-| **4K video** | Camera | 4K viewfinder, encoder and mipmapped downscale (estimate) | hidden, forced off |
+| **4K video** | Camera | 4K viewfinder, encoder and downscale (estimate) | hidden, forced off |
 | **Motion data**, Stabilize after recording, Horizon lock | Camera | 1920x1440 recording + bicubic render (estimate) | hidden, forced off |
 | **Portrait retouch** sliders, Skin mask / Tone / Colour views, **Portrait blur** | Pro | MediaPipe models + up to 128 MB heap (measured, PR 576) | hidden; edits and presets that carry retouch stay unapplied (`PhotoSession.effectiveRetouchWeights`) in Pro, Auto and exports |
 

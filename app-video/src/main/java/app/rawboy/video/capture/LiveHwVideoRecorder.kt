@@ -3,6 +3,7 @@ package app.rawboy.video.capture
 import android.content.Context
 import android.net.Uri
 import android.os.Environment
+import app.rawboy.gl.RawPreviewFrames
 import app.rawboy.rawvideo.LiveRawVideoRecorder
 import app.rawboy.rawvideo.RawVideoFormat
 import app.rawboy.rawvideo.RecorderRules
@@ -148,6 +149,9 @@ class LiveHwVideoRecorder(
         plane, width, height, rowStride, cfa, black, white, neutral, colorRowMajor, extraBlack,
         shading, shadingCols, shadingRows, timestampNs, postRawBoost,
     )
+
+    /** The frame just submitted, shown by the monitor without a copy of its own ([LiveRawVideoRecorder.showLast]). */
+    fun showLast(viewfinder: RawPreviewFrames) = recorder.showLast(viewfinder)
 
     fun stats(): RbrawWriterStats {
         val s = recorder.stats()

@@ -57,9 +57,14 @@ class RawPreviewFrame internal constructor(
     /** Camera2 CONTROL_POST_RAW_SENSITIVITY_BOOST (100 = 1.0x), carried with the frame for live HW Log encoding. */
     var postRawBoost = 100
         internal set
-    /** The samples stay in the ZSL ring ([RawRingShare]); [data] is empty and the upload pins the ring's frame. */
+    /** The samples stay in the ZSL ring ([RawRingShare]) or with [lender]; [data] is empty and the upload pins them. */
     var shared = false
         internal set
+    /** With [shared]: the recorder's queue whose frame [lent] holds the samples ([RawPreviewFrames.offerLent]); null = the ring. */
+    internal var lender: RawPreviewFrames? = null
+    internal var lent: RawPreviewFrame? = null
+    /** Uploads reading [data] for another pool's viewfinder now; guarded by the owning [RawPreviewFrames]. */
+    internal var pins = 0
     /** Session generation stamped when offered, so the renderer never draws an old lens's frame with a new lens's zoom. */
     var generation = 0
         internal set
@@ -114,6 +119,13 @@ class RawPreviewFrames(private val poolSize: Int = 3, private val fifo: Boolean 
     @Volatile
     var onFrame: (() -> Unit)? = null
 
+    /**
+     * Asked once per incoming frame, before it is copied: false = it wouldn't be drawn (a hot phone's viewfinder runs at
+     * fewer frames than the camera), so it is passed over. Camera thread.
+     */
+    @Volatile
+    var admit: (() -> Boolean)? = null
+
     /** While true, incoming frames are ignored without copying and any waiting frame is recycled. */
     @Volatile
     var paused: Boolean = false
@@ -141,7 +153,7 @@ class RawPreviewFrames(private val poolSize: Int = 3, private val fifo: Boolean 
     /**
      * Copies one frame. [plane] is the Image's plane 0 (16-bit samples, pixel stride 2); the rest as [RawPreviewFrame].
      * [colorRowMajor]: white-balanced camera RGB → linear sRGB (LibRaw's rgb_cam), row-major. Camera thread.
-     * Returns true if queued, false if paused or dropped because the pool was full.
+     * Returns true if queued, false if paused, passed over ([admit]) or dropped because the pool was full.
      */
     @Synchronized
     fun offer(
@@ -161,7 +173,7 @@ class RawPreviewFrames(private val poolSize: Int = 3, private val fifo: Boolean 
         timestampNs: Long,
         postRawBoost: Int = 100,
     ): Boolean {
-        if (paused) return false
+        if (paused || admit?.invoke() == false) return false
         val bytes = rowStride * height
         if (bytes != capacity) {
             // A new size (another lens): a new pool. Frames still out are dropped when they come back.
@@ -170,7 +182,7 @@ class RawPreviewFrames(private val poolSize: Int = 3, private val fifo: Boolean 
             capacity = bytes
             repeat(poolSize) { free.offer(RawPreviewFrame(sensorBuffer(bytes))) }
         }
-        val frame = free.poll() ?: run { dropped++; return false }
+        val frame = freeFrame() ?: run { dropped++; return false }
         val src = plane.duplicate()
         src.rewind()
         val dst = frame.data
@@ -183,6 +195,7 @@ class RawPreviewFrames(private val poolSize: Int = 3, private val fifo: Boolean 
         describe(frame, width, height, cfa, black, white, neutral, colorRowMajor, extraBlack, shading, shadingCols, shadingRows, timestampNs)
         frame.postRawBoost = postRawBoost
         copied++
+        lastFilled = frame
         val q = ready
         if (q != null) {
             if (!q.offer(frame)) {
@@ -216,13 +229,82 @@ class RawPreviewFrames(private val poolSize: Int = 3, private val fifo: Boolean 
         shadingRows: Int,
         timestampNs: Long,
     ) {
-        if (paused) return
+        if (paused || admit?.invoke() == false) return
         val frame = sharedFree.poll() ?: run { dropped++; return }
         frame.rowStride = width * 2
         describe(frame, width, height, cfa, black, white, neutral, colorRowMajor, extraBlack, shading, shadingCols, shadingRows, timestampNs)
         shared++
         latest.getAndSet(frame)?.let(::recycle)
         onFrame?.invoke()
+    }
+
+    /** The frame [offer] filled last: what [offerLent] shows of this pool. Camera thread. */
+    private var lastFilled: RawPreviewFrame? = null
+
+    /**
+     * As [offer] for the frame the camera thread has just put into a recorder's queue ([lender], its last [offer]
+     * returned true): no copy of its own, the renderer uploads the queue's. It holds nothing back from the recorder: the
+     * frame goes through the queue as ever, and once it has been filled again the viewfinder passes it over. Camera thread.
+     */
+    fun offerLent(lender: RawPreviewFrames) {
+        val from = lender.lastFilled ?: return
+        synchronized(this) {
+            if (paused || admit?.invoke() == false) return
+            val frame = sharedFree.poll() ?: run { dropped++; return }
+            frame.lender = lender
+            frame.lent = from
+            frame.width = from.width
+            frame.height = from.height
+            frame.rowStride = from.rowStride
+            frame.cfa = from.cfa
+            from.black.copyInto(frame.black)
+            frame.white = from.white
+            from.wb.copyInto(frame.wb)
+            from.color.copyInto(frame.color)
+            frame.extraBlack = from.extraBlack
+            frame.shading = from.shading
+            frame.shadingCols = from.shadingCols
+            frame.shadingRows = from.shadingRows
+            frame.timestampNs = from.timestampNs
+            frame.postRawBoost = from.postRawBoost
+            frame.generation = generation
+            shared++
+            latest.getAndSet(frame)?.let(::recycle)
+            onFrame?.invoke()
+        }
+    }
+
+    /** The frame of this pool that [shown] was lent from, held until [unpin]; null once it holds another picture. */
+    @Synchronized
+    internal fun pin(shown: RawPreviewFrame): RawPreviewFrame? {
+        val frame = shown.lent?.takeIf { it.timestampNs == shown.timestampNs } ?: return null
+        frame.pins++
+        return frame
+    }
+
+    @Synchronized
+    internal fun unpin(frame: RawPreviewFrame) {
+        frame.pins--
+        (this as Object).notifyAll()
+    }
+
+    /**
+     * A free frame nobody reads. The one lent out is passed over; if it is the only one, its upload (~10 ms) is waited
+     * for rather than losing a frame of the recording.
+     */
+    private fun freeFrame(): RawPreviewFrame? {
+        val until = System.nanoTime() + PIN_WAIT_MS * 1_000_000L
+        while (true) {
+            repeat(free.size) {
+                val frame = free.poll() ?: return null
+                if (frame.pins == 0) return frame
+                free.offer(frame)
+            }
+            if (free.isEmpty()) return null
+            val left = (until - System.nanoTime()) / 1_000_000L
+            if (left <= 0L) return null
+            (this as Object).wait(left)
+        }
     }
 
     @Volatile
@@ -277,7 +359,12 @@ class RawPreviewFrames(private val poolSize: Int = 3, private val fifo: Boolean 
     /** Returns a frame to the pool (dropped if the pool has moved on to another size). */
     @Synchronized
     fun recycle(frame: RawPreviewFrame) {
-        if (frame.shared) sharedFree.offer(frame) else if (frame.data.capacity() == capacity) free.offer(frame)
+        if (frame.shared) {
+            // Not kept: a lent frame would hold on to the recorder's memory after the take.
+            frame.lender = null
+            frame.lent = null
+            sharedFree.offer(frame)
+        } else if (frame.data.capacity() == capacity) free.offer(frame)
     }
 
     /** Forgets any waiting frames and bumps [generation], e.g. when the lens changes. */
@@ -294,6 +381,9 @@ class RawPreviewFrames(private val poolSize: Int = 3, private val fifo: Boolean 
     }
 
     private companion object {
+        /** An upload takes ~10 ms, up to twice that on a hot phone; a frame lasts 33. */
+        const val PIN_WAIT_MS = 20L
+
         val EMPTY: ByteBuffer = ByteBuffer.allocateDirect(0)
 
         /**
