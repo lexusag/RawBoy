@@ -30,6 +30,7 @@ class VideoSink(
     val encoderConfigs: List<EncoderConfig> = EncoderConfig.DEFAULT_ORDER,
     /** True when the encoder expects 10-bit Main10 surface input (uses an RGB10_A2 offscreen target). */
     val tenBit: Boolean = false,
+    val fps: Int = 30,
     /** Camera frame timestamp (ns, the SurfaceTexture's) -> presentation time (ns) of the encoded frame, or < 0 to skip the frame. */
     val presentationNs: (cameraTimestampNs: Long) -> Long,
     /** Asks the view for a frame (so a stop is noticed even if the camera has stalled); set by [ViewfinderRenderer.videoSink]. */

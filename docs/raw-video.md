@@ -80,6 +80,8 @@ Each recorded take is stored in its own folder under **`context.filesDir/takes/V
 - **Optional Lens Shading Map:** `shadingCols × shadingRows × 4` `float32` gains `(R, G_avg, B, 1.0)` written whenever the map changes (0 bytes when identical to previous frame).
 - **RAW Payload:**
   - `PACKED10`: rows of `cropWidth` pixels (multiple of 4). Every 4 consecutive 10-bit pixels `(p0, p1, p2, p3)` are packed into 5 little-endian bytes representing the 40-bit unsigned word `p0 | (p1 << 10) | (p2 << 20) | (p3 << 30)`.
+  - Compressed formats start with a table of `uint32` row descriptors (`WAVELET10`: strip lengths), then the rows. A descriptor's low 30 bits are the row's length, bit 31 marks a row stored uncompressed (packed 10-bit; 8-bit in `COMPAND8`).
+  - **Late rows (2026-12-25):** when the phone runs out of time for a frame, the rows left are coded the cheap way instead of losing the frame. In `LOSSLESS10_2D` and `COMPAND8` bit 30 of the descriptor (`ROW_FLAG_LOSSLESS10`) marks a row coded as `LOSSLESS10`'s; in `WAVELET10` a strip whose first byte is `2` holds a descriptor per row and `LOSSLESS10` rows; late `LOSSLESS10` rows are stored packed. All of these are bit-exact. Readers from before this date refuse such a frame ("Truncated compressed row") rather than show it wrong, so RawBoy Desktop needs an update to open takes that have them.
   - Zero-padded to the next 4096-byte boundary before the following `"RBFM"` header.
 
 ### 3.3 Footer Index (`"RBIX"`)
@@ -390,6 +392,31 @@ remembered (off whenever the camera closes: pause, Clips, player, probe), and `V
 at thermal status SEVERE or at 10% battery unplugged (`TorchRules` in the engine, shared with RawBoy Camera), with a
 toast. It draws about a watt next to the camera module, so long takes with it reach the heat limits sooner. Untested on
 a phone when added.
+
+## 6k. No dropped frames on a hot phone (2026-12-25)
+
+Measured on a Pixel 9 Pro at 44-45 °C (thermal status SEVERE), where takes used to lose 5-40% of their frames. A connected
+gimbal made no difference; the time per frame was simply too close to the frame time once the phone slowed down.
+
+- **Developed and Log takes** (`LiveRawVideoRecorder`, RawBoy Camera's RAW video too): the raw is uploaded on a thread of its
+  own (`gl/RawUploads.kt`), so the upload (~10 ms) and the drawing overlap. `RecorderRules.DetailLadder` keeps the drawing
+  under 80% of the frame time: past that, or when frames start to queue, the develop runs at 0.8, 0.65, 0.5 or 0.4 of the size
+  and is scaled up to the video's (takes that need the full demosaic, 4K Log and
+  1080p from the selfie camera, use the binned one below full detail and keep it to the end of the take: the full one costs
+  several times as much). It goes back up when there is time to spare, waiting longer
+  after each failed try. The warm-up picks the first level; a take
+  that starts at SEVERE or hotter begins at level 2 (graded) or 1 (Log). The encoder is emptied and the file written on a
+  thread of their own (`VideoDrain`, "RawBoy-video-mux"): on the drawing thread that cost 10-17 ms a frame on a hot phone.
+- **`.rbraw` takes** (`raw_video_writer.cpp`): every compressed codec hands its strips to whichever core is free (only W10
+  did). L10+, C8 and W10 have a time limit per frame that steers itself so packing takes about 3/4 of the frame time; the rows
+  left are coded as L10's (§3.2). Open Gate 30p on the hot phone: L10+ 48 → 22 ms, W10 45 → 22 ms, C8 30 → 23 ms, 0 drops.
+  Storing the late rows uncompressed was tried first: the disk then fell behind instead.
+- At thermal status CRITICAL RawBoy Camera still ends the take and keeps the file; nothing here changes that.
+- **RawBoy Camera's standard video** (the camera's own stream, the fallback on the Pixel) lost 11-16 frames in 9 s: the
+  camera delivered them, but the frame-ready signal waited for the busy main thread until the next frame had replaced
+  them. `ViewfinderRenderer` now hears it on a thread of its own (`frameHandler`). The same `DetailLadder` runs there on the
+  drawing time; a look at 4K starts at half size (`RecorderRules.ispStartLevel`).
+- Logcat: `RawBoyRawRec` (`render … ms/frame … detail level N`), `RawBoyPack` (`pack avg … % of rows coded quickly`).
 
 ## 7. Phased Roadmap
 

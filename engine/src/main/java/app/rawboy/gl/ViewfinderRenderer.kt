@@ -5,8 +5,12 @@ import android.opengl.EGL14
 import android.opengl.GLES11Ext
 import android.opengl.GLES30
 import android.opengl.GLSurfaceView
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Process
 import android.os.SystemClock
 import android.util.Log
+import app.rawboy.rawvideo.RecorderRules
 import app.rawboy.session.PhotoSession
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -441,7 +445,9 @@ class ViewfinderRenderer(
         surfaceTexture?.release()
         drainQueued.set(false)
         val st = SurfaceTexture(cameraTexture)
-        st.setOnFrameAvailableListener { onCameraFrameAvailable() }
+        // Not on the main thread (the default): while the UI was busy on a hot phone, the next camera frame replaced this one
+        // before it was drawn, and a video lost it.
+        st.setOnFrameAvailableListener({ onCameraFrameAvailable() }, frameHandler)
         surfaceTexture = st
         syncRawPaused()
         GLES30.glDisable(GLES30.GL_BLEND)
@@ -716,8 +722,13 @@ class ViewfinderRenderer(
         // (pw x ph, no 4:3 off-frame over-shading), submit to the encoder first, then blit to screen.
         if (activeSink != null) {
             val vk = ((activeSink.turns % 4) + 4) % 4
-            val pw = if (vk % 2 == 1) activeSink.height else activeSink.width
-            val ph = if (vk % 2 == 1) activeSink.width else activeSink.height
+            // Too slow for the full size (4K, a hot phone): developed smaller and scaled up, softer but without dropped frames.
+            val ladder = videoLadder?.takeIf { videoLadderFor === activeSink } ?: RecorderRules.DetailLadder(
+                1_000_000_000L / activeSink.fps.coerceAtLeast(1), VIDEO_QUEUE, start = RecorderRules.ispStartLevel(activeSink.width, activeSink.height),
+            ).also { videoLadder = it; videoLadderFor = activeSink }
+            val scale = RecorderRules.DEVELOP_SCALES[ladder.level]
+            val pw = ((if (vk % 2 == 1) activeSink.height else activeSink.width) * scale).roundToInt()
+            val ph = ((if (vk % 2 == 1) activeSink.width else activeSink.height) * scale).roundToInt()
             val cover = max(pw.toFloat() / outW, ph.toFloat() / outH)
             // Mipmap 4K output for the smaller screen preview so fine grain/detail doesn't shimmer; skip when thermally throttled.
             val needMip = (pw > viewWidth * 1.5f || ph > viewHeight * 1.5f) && activeSink.screenStride <= 1
@@ -751,7 +762,14 @@ class ViewfinderRenderer(
             timer?.end()
             timer?.endFrame()
             drops.end()
-            stats.frame(SystemClock.uptimeMillis() - now)
+            val tookMs = SystemClock.uptimeMillis() - now
+            stats.frame(tookMs)
+            // The wait for the encoder's surface is in this time, so it follows the GPU's. The first frames set things up.
+            if (activeSink.framesSent > LADDER_SKIP) {
+                val before = ladder.level
+                ladder.frame(tookMs * 1_000_000L, 0, System.nanoTime())
+                if (ladder.level != before) Log.i("RawBoyViewfinder", "video detail level $before -> ${ladder.level}")
+            }
             return
         }
 
@@ -813,6 +831,10 @@ class ViewfinderRenderer(
         drops.end()
         stats.frame(SystemClock.uptimeMillis() - now)
     }
+
+    /** How large a developed video's frames are drawn, and the recording that is for (GL thread). */
+    private var videoLadder: RecorderRules.DetailLadder? = null
+    private var videoLadderFor: VideoSink? = null
 
     /** Feeds completed GPU frame timings into [qualityGovernor] (GL thread). */
     private fun onGpuFrameComplete(totalMs: Double, stageMs: DoubleArray) {
@@ -936,7 +958,11 @@ class ViewfinderRenderer(
     private fun drawVideoFromTexture(
         sink: VideoSink, texture: Int, k: Int, scaleX: Float, scaleY: Float, frameNs: Long,
     ) {
+        val had = encoderFor === sink
         val enc = ensureEncoder(sink) ?: return
+        // Making the encoder's surface takes up to 90 ms: the frames missed meanwhile would be a gap after the file's first
+        // one, so the file starts with the next frame instead.
+        if (!had) return
         if (frameNs <= lastEncodedNs) return
         val pts = sink.presentationNs(frameNs)
         if (pts < 0) return
@@ -987,7 +1013,11 @@ class ViewfinderRenderer(
             sink?.released = true
             return
         }
+        val had = encoderFor === sink
         val enc = ensureEncoder(sink) ?: return
+        // Making the encoder's surface takes up to 90 ms: the frames missed meanwhile would be a gap after the file's first
+        // one, so the file starts with the next frame instead.
+        if (!had) return
         if (frameNs <= lastEncodedNs) return
         val pts = sink.presentationNs(frameNs)
         if (pts < 0) return
@@ -2072,6 +2102,11 @@ void main() {
     }
 
     companion object {
+        /** Hears of the camera's frames, for every viewfinder; lives as long as the app. */
+        private val frameHandler by lazy {
+            Handler(HandlerThread("RawBoy-frames", Process.THREAD_PRIORITY_DISPLAY).apply { start() }.looper)
+        }
+
         const val BASE_MAX_DIMENSION = 512
 
         /** Grace period after [holdQuality] releases so in-flight GPU work drains before timing resumes. */
@@ -2081,6 +2116,9 @@ void main() {
         private const val GRAIN_FRAME_PERIOD = 100_000
 
         /** [GpuTimer] stages while recording. */
+        /** The camera keeps only its newest frame for the viewfinder: no queue for [RecorderRules.DetailLadder] to watch. */
+        private const val VIDEO_QUEUE = 8
+        private const val LADDER_SKIP = 5
         private val GPU_STAGES = arrayOf("linear+copies", "develop", "screen", "encoder")
         private const val GPU_LINEAR = 0
         private const val GPU_DEVELOP = 1

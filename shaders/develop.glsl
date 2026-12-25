@@ -545,23 +545,32 @@ vec3 grainOctave(vec2 fullPx, float size, uint seed) {
     return sum * inversesqrt(max(w2, 1e-6) / 3.0);
 }
 
+vec3 gaussPx(ivec2 p);  // film_form.glsl
+
 // Grain at a full-resolution pixel, ~unit variance per channel. `tone` (display 0..1, 0.5 ~ middle grey) skews it as
 // film's grain is: sparse light specks in the shadows, sparse dark ones in the highlights, even in the midtones.
 vec3 grainNoise(vec2 fullPx, float tone) {
     uint fs = uint(uGrainFrame) * 0x9e3779b1u;
     float s = uGrainSize * GRAIN_CELL;
-    vec3 g = grainOctave(fullPx, s, fs);
+    vec3 g;
     float v = 1.0;
-    // Finer grains, fading out below about one full-resolution pixel (they would only add per-pixel noise).
-    float w1 = 0.75 * smoothstep(0.6, 1.1, s * 0.5);
-    if (w1 > 0.0) { g += w1 * grainOctave(fullPx, s * 0.5, 0x7f4au + fs); v += w1 * w1; }
-    float w2 = 0.55 * smoothstep(0.6, 1.1, s * 0.25);
-    if (w2 > 0.0) { g += w2 * grainOctave(fullPx, s * 0.25, 0x3c6eu + fs); v += w2 * w2; }
-    if (uGrainRoughness > 0.0) {
-        // Uneven grain: clumps twice the size. Same variance, so Amount keeps its meaning.
-        float w = uGrainRoughness * 1.2;
-        g += w * grainOctave(fullPx, s * 2.0, 0x51edu + fs);
-        v += w * w;
+    if (uGrainFrame > 0.0 && s <= max(fwidth(fullPx.x), fwidth(fullPx.y))) {
+        // Video, a cell or more to an output pixel: neighbours share no grain, so one Gaussian each is the same picture
+        // for a fraction of the hashing.
+        g = gaussPx(ivec2(floor(fullPx)));
+    } else {
+        g = grainOctave(fullPx, s, fs);
+        // Finer grains, fading out below about one full-resolution pixel (they would only add per-pixel noise).
+        float w1 = 0.75 * smoothstep(0.6, 1.1, s * 0.5);
+        if (w1 > 0.0) { g += w1 * grainOctave(fullPx, s * 0.5, 0x7f4au + fs); v += w1 * w1; }
+        float w2 = 0.55 * smoothstep(0.6, 1.1, s * 0.25);
+        if (w2 > 0.0) { g += w2 * grainOctave(fullPx, s * 0.25, 0x3c6eu + fs); v += w2 * w2; }
+        if (uGrainRoughness > 0.0) {
+            // Uneven grain: clumps twice the size. Same variance, so Amount keeps its meaning.
+            float w = uGrainRoughness * 1.2;
+            g += w * grainOctave(fullPx, s * 2.0, 0x51edu + fs);
+            v += w * w;
+        }
     }
     g *= inversesqrt(v);
     // Skew: an exponential of the field, re-centred and scaled back to unit variance (sign keeps it increasing).

@@ -59,6 +59,126 @@ object RecorderRules {
         }
     }
 
+    /**
+     * The [DetailLadder] level a take starts at for a thermal status ([android.os.PowerManager]): a hot phone (SEVERE) needs
+     * several times longer for a frame at full detail, so the warm-up ran out of time before it was keeping up and the
+     * file began with drops.
+     */
+    fun startLevel(thermalStatus: Int, graded: Boolean): Int = when {
+        thermalStatus >= THERMAL_SEVERE -> if (graded) 2 else 1
+        else -> 0
+    }
+
+    /**
+     * The [DetailLadder] level at which video from the camera's own (ISP) stream starts to be developed: a look at 4K takes
+     * the GPU more than a frame's time, so it starts with 1080p's pixels and gets more once there turns out to be time.
+     */
+    fun ispStartLevel(width: Int, height: Int): Int =
+        if (width.toLong() * height > FULL_HD_PIXELS * 3 / 2) DEVELOP_SCALES.indexOfFirst { it <= 0.5f } else 0
+
+    private const val FULL_HD_PIXELS = 1920L * 1080
+
+    private const val THERMAL_SEVERE = 3
+
+    /**
+     * How much of the picture's detail a live take gives up when the GPU falls behind, so that no frame is lost: level 0
+     * is full quality, each further one costs less ([DEVELOP_SCALES]; Log takes at 4K demosaic by the 2x2 bin from
+     * level 1). It steps down as soon as frames start to wait, long before the queue is full, and back up only after
+     * a calm stretch with time to spare; a step up that didn't hold makes the next one wait twice as long.
+     */
+    class DetailLadder(
+        private val framePeriodNs: Long,
+        private val queueCapacity: Int,
+        private val levels: Int = DEVELOP_SCALES.size,
+        start: Int = 0,
+        /** The finest level a take may go back to. */
+        private val finestReturn: Int = 0,
+    ) {
+        var level = start.coerceIn(0, levels - 1)
+            private set
+        private var average = 0.0
+        private var frames = 0
+        private var warmFrames = 0
+        /** Fewest frames that waited since the last change. */
+        private var lowest = Int.MAX_VALUE
+        private var calmSinceNs = 0L
+        private var raisedAtNs = Long.MIN_VALUE / 2
+        private var holdNs = FIRST_HOLD_NS
+
+        /**
+         * A warm-up frame, whose output is thrown away: the level the take starts at comes from what its frames cost. The
+         * first [WARM_SKIP] allocate textures and tell nothing.
+         */
+        fun warmUp(tookNs: Long): Int {
+            if (++warmFrames <= WARM_SKIP) return level
+            average = if (frames == 0) tookNs.toDouble() else average + (tookNs - average) / (frames + 1)
+            if (++frames >= WARM_FRAMES && average > framePeriodNs * BUSY) stepDown()
+            return level
+        }
+
+        /** After each frame: how long it took, how many wait now, the monotonic time. Returns the level for the next one. */
+        fun frame(tookNs: Long, queued: Int, nowNs: Long): Int {
+            average = if (frames == 0) tookNs.toDouble() else average + (tookNs - average) / minOf(frames + 1, AVERAGE_FRAMES)
+            frames++
+            if (calmSinceNs == 0L) calmSinceNs = nowNs
+            // A few waiting frames are ordinary jitter; a queue that a step (or the start) is already emptying needs no other.
+            lowest = minOf(lowest, queued)
+            val behind = queued >= max(2, queueCapacity / 2) && queued > lowest
+            val busy = frames >= AVERAGE_FRAMES && average > framePeriodNs * BUSY
+            if (behind || busy) {
+                calmSinceNs = nowNs
+                // A few frames at each level show what it costs before the next step down.
+                if (frames >= SETTLE_FRAMES && level < levels - 1) {
+                    if (nowNs - raisedAtNs < FAILED_NS) holdNs = minOf(holdNs * 2, LAST_HOLD_NS)
+                    stepDown()
+                }
+            } else if (average > framePeriodNs * SPARE) {
+                calmSinceNs = nowNs
+            } else if (level > finestReturn && nowNs - calmSinceNs > holdNs) {
+                raisedAtNs = nowNs
+                calmSinceNs = nowNs
+                change(level - 1)
+            }
+            return level
+        }
+
+        /** To the level that should bring the average under [BUSY], at least one down: the cost follows the pixels drawn. */
+        private fun stepDown() {
+            if (level >= levels - 1) return
+            val pixels = DEVELOP_SCALES[level] * DEVELOP_SCALES[level] * framePeriodNs * BUSY / average
+            var to = level + 1
+            while (to < levels - 1 && DEVELOP_SCALES[to] * DEVELOP_SCALES[to] > pixels) to++
+            change(to)
+        }
+
+        private fun change(to: Int) {
+            level = to
+            frames = 0
+            lowest = Int.MAX_VALUE
+        }
+
+        private companion object {
+            /**
+             * Share of the frame period: busier than this is falling behind; under [SPARE] a finer level may fit. Much of a
+             * frame's time (upload, encoder) is the same at every level, so a step up costs little: with 0.55 and 10 s a take
+             * whose first half second was slow stayed at the smallest size to its end.
+             */
+            const val BUSY = 0.8
+            const val SPARE = 0.7
+            const val SETTLE_FRAMES = 6
+            const val WARM_SKIP = 3
+            const val WARM_FRAMES = 4
+            /** The load is judged over about this many frames, so a single slow one costs no detail. */
+            const val AVERAGE_FRAMES = 15
+            const val FIRST_HOLD_NS = 3_000_000_000L
+            const val LAST_HOLD_NS = 160_000_000_000L
+            const val FAILED_NS = 10_000_000_000L
+        }
+    }
+
+    /** Share of the file's width and height the look is developed at, by [DetailLadder] level. */
+    val DEVELOP_SCALES = floatArrayOf(1f, 0.8f, 0.65f, 0.5f, 0.4f)
+
     /** A video encoder to try: its MIME type and whether 10-bit. */
     data class EncoderChoice(val mime: String, val tenBit: Boolean)
 

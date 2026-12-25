@@ -1,6 +1,7 @@
 package app.rawboy.gl
 
 import android.opengl.GLES30
+import kotlin.math.exp
 import kotlin.math.max
 
 /**
@@ -19,10 +20,15 @@ import kotlin.math.max
 internal class HalationPrepass {
     private val program = GlUtil.createProgram(VERTEX, FRAGMENT)
     private val uSource = GLES30.glGetUniformLocation(program, "uSource")
-    private val uExposure = GLES30.glGetUniformLocation(program, "uExposure")
-    private val uFalloff = GLES30.glGetUniformLocation(program, "uFalloff")
-    private val uLast = GLES30.glGetUniformLocation(program, "uLast")
-    private val uInvRim2 = GLES30.glGetUniformLocation(program, "uInvRim2")
+    private val uTexel = GLES30.glGetUniformLocation(program, "uTexel")
+    private val uTaps = GLES30.glGetUniformLocation(program, "uTaps")
+    private val uCount = GLES30.glGetUniformLocation(program, "uCount")
+    private val knee = GlUtil.createProgram(VERTEX, KNEE_FRAGMENT)
+    private val uKneeSource = GLES30.glGetUniformLocation(knee, "uSource")
+    private val uKneeExposure = GLES30.glGetUniformLocation(knee, "uExposure")
+    /** The copy's highlights alone ([KNEE_FRAGMENT]), at its size. */
+    private var kneeTexture = 0
+    private var kneeFramebuffer = 0
     private var framebuffer = 0
     private var width = 0
     private var height = 0
@@ -43,16 +49,24 @@ internal class HalationPrepass {
         val sigma = 0.5f * film.stock.formation.haloRadiusUm / umPerPx * (copyWidth.toFloat() / imageWidth)
         val s2 = sigma * sigma + 1f / 6f
         val rim2 = minOf(6.25f * s2, 12.25f)
+        val taps = taps(s2, rim2)
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, kneeFramebuffer)
+        GLES30.glViewport(0, 0, copyWidth, copyHeight)
+        GLES30.glUseProgram(knee)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, boosted)
+        GLES30.glUniform1i(uKneeSource, 0)
+        GLES30.glUniform1f(uKneeExposure, p.exposure)
+        quad.draw()
+
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, framebuffer)
         GLES30.glViewport(0, 0, width, height)
         GLES30.glUseProgram(program)
-        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, boosted)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, kneeTexture)
         GLES30.glUniform1i(uSource, 0)
-        GLES30.glUniform1f(uExposure, p.exposure)
-        GLES30.glUniform1f(uFalloff, -0.5f / s2)
-        GLES30.glUniform2i(uLast, copyWidth - 1, copyHeight - 1)
-        GLES30.glUniform1f(uInvRim2, 1f / rim2)
+        GLES30.glUniform2f(uTexel, 1f / copyWidth, 1f / copyHeight)
+        GLES30.glUniform3fv(uTaps, taps.size / 3, taps, 0)
+        GLES30.glUniform1i(uCount, taps.size / 3)
         quad.draw()
     }
 
@@ -61,12 +75,19 @@ internal class HalationPrepass {
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         if (texture == 0) {
             texture = GlUtil.createTexture(GLES30.GL_LINEAR)
-            val ids = IntArray(1)
-            GLES30.glGenFramebuffers(1, ids, 0)
+            kneeTexture = GlUtil.createTexture(GLES30.GL_LINEAR)
+            val ids = IntArray(2)
+            GLES30.glGenFramebuffers(2, ids, 0)
             framebuffer = ids[0]
+            kneeFramebuffer = ids[1]
         }
         width = w
         height = h
+        allocate(texture, framebuffer, w, h)
+        allocate(kneeTexture, kneeFramebuffer, w / SCALE, h / SCALE)
+    }
+
+    private fun allocate(texture: Int, framebuffer: Int, w: Int, h: Int) {
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texture)
         GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA16F, w, h, 0, GLES30.GL_RGBA, GLES30.GL_HALF_FLOAT, null)
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, framebuffer)
@@ -77,15 +98,21 @@ internal class HalationPrepass {
 
     fun release() {
         GLES30.glDeleteProgram(program)
-        if (framebuffer != 0) GLES30.glDeleteFramebuffers(1, intArrayOf(framebuffer), 0)
-        if (texture != 0) GLES30.glDeleteTextures(1, intArrayOf(texture), 0)
+        GLES30.glDeleteProgram(knee)
+        if (texture != 0) {
+            GLES30.glDeleteFramebuffers(2, intArrayOf(framebuffer, kneeFramebuffer), 0)
+            GLES30.glDeleteTextures(2, intArrayOf(texture, kneeTexture), 0)
+        }
         framebuffer = 0
+        kneeFramebuffer = 0
+        kneeTexture = 0
         texture = 0
     }
 
     companion object {
         /** Grid points per copy texel, per axis. */
         private const val SCALE = 2
+        private const val MAX_TAPS = 28 // 7 rows of 4
 
         /** Whether [p] halates through this pass: film halation on, bloom off (bloom needs the boosted copy itself). */
         fun applies(p: ShaderParams): Boolean {
@@ -101,36 +128,59 @@ void main() {
 }
 """
 
-        // filmOptics' sum (film_form.glsl; bloomKnee from develop.glsl) at this grid point: keep them in step.
+        // bloomKnee (develop.glsl) times the light, so that the gather below is a plain weighted sum.
+        private const val KNEE_FRAGMENT = """#version 300 es
+precision highp float;
+uniform sampler2D uSource;
+uniform float uExposure;
+out vec4 fragColor;
+void main() {
+    vec3 c = texelFetch(uSource, ivec2(gl_FragCoord.xy), 0).rgb;
+    fragColor = vec4(c * smoothstep(0.36, 1.44, max(c.r, max(c.g, c.b)) * uExposure), 1.0);
+}
+"""
+
+        // filmOptics' sum (film_form.glsl) at this grid point: keep them in step ([taps] has its weights).
         private const val FRAGMENT = """#version 300 es
 precision highp float;
 precision highp int;
 uniform sampler2D uSource;
-uniform float uExposure;
-uniform float uFalloff; // -0.5 / s2
-uniform float uInvRim2;
-uniform ivec2 uLast;
+uniform vec2 uTexel;
+uniform vec3 uTaps[$MAX_TAPS]; // offset from the nearest texel's centre, weight
+uniform int uCount;
 out vec4 fragColor;
 void main() {
     vec2 st = gl_FragCoord.xy * 0.5 - 0.5; // in copy texels, centres on whole numbers (SCALE 2)
     vec2 t0 = floor(st + 0.5);
+    // A grid point lies a quarter texel from its nearest one, either way: the taps are those for +0.25, mirrored.
+    vec2 side = sign(st - t0);
     vec3 halo = vec3(0.0);
-    float wsum = 0.0;
-    // filmOptics reads -4..4, but here t0 is always 0.25 texel from st: the outer ring lies past the rim (r2 >= 14.06).
-    for (int j = -3; j <= 3; ++j) {
-        for (int i = -3; i <= 3; ++i) {
-            vec2 d = t0 + vec2(i, j) - st;
-            float r2 = dot(d, d);
-            float rim = max(1.0 - r2 * uInvRim2, 0.0);
-            if (rim <= 0.0) continue;
-            float w = exp(r2 * uFalloff) * rim * rim;
-            vec3 c = texelFetch(uSource, clamp(ivec2(t0) + ivec2(i, j), ivec2(0), uLast), 0).rgb;
-            halo += w * smoothstep(0.36, 1.44, max(c.r, max(c.g, c.b)) * uExposure) * c;
-            wsum += w;
-        }
-    }
-    fragColor = vec4(halo / wsum, 1.0);
+    for (int i = 0; i < uCount; ++i) halo += uTaps[i].z * texture(uSource, (t0 + 0.5 + uTaps[i].xy * side) * uTexel).rgb;
+    fragColor = vec4(halo, 1.0);
 }
 """
+
+        /**
+         * filmOptics' weights for a point 0.25 texel right of and below the nearest texel, summing to 1, as (x, y, weight)
+         * of bilinear taps: two texels side by side are read by one tap between them, which weighs them exactly.
+         */
+        internal fun taps(s2: Float, rim2: Float): FloatArray {
+            fun weight(i: Int, j: Int): Float {
+                val r2 = (i - 0.25f) * (i - 0.25f) + (j - 0.25f) * (j - 0.25f)
+                val rim = max(1f - r2 / rim2, 0f)
+                return exp(-0.5f * r2 / s2) * rim * rim
+            }
+            val out = ArrayList<Float>()
+            var sum = 0f
+            // The outer ring of filmOptics' -4..4 lies past the rim here.
+            for (j in -3..3) for (i in -3..3 step 2) {
+                val a = weight(i, j)
+                val b = if (i < 3) weight(i + 1, j) else 0f
+                if (a + b <= 0f) continue
+                out += listOf(i + b / (a + b), j.toFloat(), a + b)
+                sum += a + b
+            }
+            return FloatArray(out.size) { if (it % 3 == 2) out[it] / sum else out[it] }
+        }
     }
 }

@@ -7,9 +7,11 @@ import android.opengl.EGLDisplay
 import android.opengl.EGLExt
 import android.opengl.EGLSurface
 import android.opengl.GLES30
+import android.util.Log
 import android.view.Surface
 import app.rawboy.rawvideo.RawVideoFormat
 import app.rawboy.rawvideo.VideoDenoise
+import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -33,6 +35,7 @@ class RawVideoFrameRenderer(
     private var display: EGLDisplay = EGL14.EGL_NO_DISPLAY
     private var context: EGLContext = EGL14.EGL_NO_CONTEXT
     private var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
+    private var eglConfig: EGLConfig? = null
     private var closed = false
 
     private val quad: FullscreenQuad
@@ -48,6 +51,21 @@ class RawVideoFrameRenderer(
     private var external: ExternalLinearizeProgram? = null
 
     private val linear = RenderTarget()
+
+    /**
+     * Share of the output's width and height the look is developed at (1 = all of it); below 1 the picture is enlarged
+     * into the encoder. A live recorder lowers it when the GPU can't keep up: softer frames instead of lost ones.
+     */
+    var developScale = 1f
+
+    /** The developed picture while [developScale] is below 1. */
+    private val reduced = RenderTarget(if (tenBit) GLES30.GL_RGB10_A2 else GLES30.GL_RGBA8)
+
+    /** CPU time (ns) the last frame spent handing the raw to the GPU and in the encoder's swap. */
+    var uploadNs = 0L
+        private set
+    var swapNs = 0L
+        private set
 
     /** The denoise's output, two in turn: each frame reads the last one's as its history. */
     private val denoised = arrayOf(RenderTarget(), RenderTarget())
@@ -102,6 +120,7 @@ class RawVideoFrameRenderer(
         noiseProfile: FloatArray? = null,
         iso: Int = 0,
         binned: Boolean = false,
+        uploaded: RawUploads.Uploaded? = null,
     ) {
         check(!closed) { "RawVideoFrameRenderer already closed" }
 
@@ -121,9 +140,8 @@ class RawVideoFrameRenderer(
         // Uses full-res 5x5 Malvar-He-Cutler demosaic for 4K exports and fast 2x2 binning for 1080p.
         val t = timer ?: GpuTimer(GPU_STAGES, "RawBoyVideo").also { timer = it }
         t.begin(GPU_LINEARIZE)
-        rawLinearize.upload(frame)
-        // With denoise the develop reads the denoised copy, whose mipmaps it makes: the linear frame needs only level 0.
-        linear.ensure(linearW, linearH, mipmapped = denoise == null)
+        load(frame, uploaded)
+        linear.ensure(linearW, linearH, mipmapped = false)
         linear.bindForDrawing()
         if (fullRes) {
             rawLinearize.drawFullRes(quad = quad, frame = frame, rotation = rotation, scale = exposureGain)
@@ -163,11 +181,36 @@ class RawVideoFrameRenderer(
         val out = denoised[denoiseAt]
         val prev = denoised[1 - denoiseAt]
         denoiseAt = 1 - denoiseAt
-        out.ensure(w, h, mipmapped = true)
+        out.ensure(w, h, mipmapped = false)
         val program = denoiseProgram ?: VideoDenoiseProgram().also { denoiseProgram = it }
         out.bindForDrawing()
         program.draw(quad, linear.texture, if (hasPrev) prev.texture else linear.texture, hasPrev, model, strength)
         return out
+    }
+
+    /** [frame]'s samples for the first pass: already on the GPU ([uploaded]), or uploaded now. */
+    private fun load(frame: RawPreviewFrame, uploaded: RawUploads.Uploaded?) {
+        if (uploaded != null) {
+            rawLinearize.use(uploaded)
+            uploadNs = uploads?.lastUploadNs ?: 0L
+        } else {
+            val start = System.nanoTime()
+            rawLinearize.upload(frame)
+            uploadNs = System.nanoTime() - start
+        }
+    }
+
+    private var uploads: RawUploads? = null
+
+    /**
+     * From now on [queue]'s frames are uploaded on a thread of their own: take them from the result, not from the queue.
+     * Null when the phone gives no second context; then [renderFrame] uploads them itself.
+     */
+    fun startUploads(queue: RawPreviewFrames, threadPriority: Int? = null): RawUploads? {
+        check(!closed && uploads == null)
+        uploads = runCatching { RawUploads(display, eglConfig!!, context, queue, threadPriority) }
+            .onFailure { Log.w("RawBoyRawRec", "raw frames are uploaded on the encoding thread", it) }.getOrNull()
+        return uploads
     }
 
     /**
@@ -201,7 +244,7 @@ class RawVideoFrameRenderer(
         val swap = rotation % 180 != 0
         val fullW = if (swap) frameHeight else frameWidth
         val fullH = if (swap) frameWidth else frameHeight
-        linear.ensure(fullW, fullH, mipmapped = true)
+        linear.ensure(fullW, fullH, mipmapped = false)
         linear.bindForDrawing()
         val program = external ?: ExternalLinearizeProgram().also { external = it }
         program.draw(quad, textureId, texMatrix, transfer, rotation)
@@ -236,14 +279,12 @@ class RawVideoFrameRenderer(
 
         // Whole-image ~512 px base + highlight-boosted halation copy (matches ViewfinderRenderer)
         t?.begin(GPU_COPIES)
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, source.texture)
-        GLES30.glGenerateMipmap(GLES30.GL_TEXTURE_2D)
         val scale = BASE_MAX_DIMENSION.toFloat() / max(linearW, linearH)
         val sw = max(1, (linearW * scale).roundToInt())
         val sh = max(1, (linearH * scale).roundToInt())
         small.ensure(sw, sh, mipmapped = false)
         small.bindForDrawing()
-        copyProgram.draw(quad, source.texture)
+        copyProgram.draw(quad, source.texture, linearW, linearH, sw, sh)
 
         val needHalo = params.bloom > 0f || (params.film != null && params.filmAmount > 0f && params.halation > 0f)
         if (needHalo) {
@@ -257,8 +298,16 @@ class RawVideoFrameRenderer(
 
         t?.end()
         // Pass 2: Develop directly into the encoder window surface (cover-fit, y-flipped to top-down)
-        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
-        GLES30.glViewport(0, 0, outputWidth, outputHeight)
+        val scaled = developScale < 1f
+        val drawW = if (scaled) (outputWidth * developScale).roundToInt() and 1.inv() else outputWidth
+        val drawH = if (scaled) (outputHeight * developScale).roundToInt() and 1.inv() else outputHeight
+        if (scaled) {
+            reduced.ensure(drawW, drawH, mipmapped = false)
+            reduced.bindForDrawing()
+        } else {
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+            GLES30.glViewport(0, 0, outputWidth, outputHeight)
+        }
 
         lutTexture.bind(params.lut)
         filmTextures.bind(params.film)
@@ -312,13 +361,10 @@ class RawVideoFrameRenderer(
         develop.setGrainFrame((frameIndex % GRAIN_FRAME_PERIOD).toFloat())
         t?.begin(GPU_DEVELOP)
         quad.draw()
+        if (scaled) reduced.enlargeToWindow(outputWidth, outputHeight)
         t?.end()
         t?.endFrame()
-
-        EGLExt.eglPresentationTimeANDROID(display, eglSurface, presentationTimeNs)
-        if (!EGL14.eglSwapBuffers(display, eglSurface)) {
-            error("eglSwapBuffers failed: 0x${EGL14.eglGetError().toString(16)}")
-        }
+        present(presentationTimeNs)
     }
 
     /** Compiles the Log pass ahead of the first [renderLogFrame], so a recorder can do it before frames arrive. */
@@ -340,6 +386,7 @@ class RawVideoFrameRenderer(
         cropX: Float = 1f,
         cropY: Float = 1f,
         binned: Boolean = false,
+        uploaded: RawUploads.Uploaded? = null,
     ) {
         check(!closed) { "RawVideoFrameRenderer already closed" }
 
@@ -352,7 +399,7 @@ class RawVideoFrameRenderer(
         val linearW = if (fullRes) fullW else fullW / 2
         val linearH = if (fullRes) fullH else fullH / 2
 
-        rawLinearize.upload(frame)
+        load(frame, uploaded)
         linear.ensure(linearW, linearH, mipmapped = false)
         linear.bindForDrawing()
         if (fullRes) {
@@ -375,10 +422,16 @@ class RawVideoFrameRenderer(
         val appleLogProgram = appleLog ?: AppleLogPassProgram().also { appleLog = it }
         appleLogProgram.draw(quad, linear.texture, cropX = cropX, cropY = cropY)
 
+        present(presentationTimeNs)
+    }
+
+    private fun present(presentationTimeNs: Long) {
         EGLExt.eglPresentationTimeANDROID(display, eglSurface, presentationTimeNs)
+        val start = System.nanoTime()
         if (!EGL14.eglSwapBuffers(display, eglSurface)) {
             error("eglSwapBuffers failed: 0x${EGL14.eglGetError().toString(16)}")
         }
+        swapNs = System.nanoTime() - start
     }
 
     override fun close() {
@@ -387,6 +440,8 @@ class RawVideoFrameRenderer(
         runCatching {
             if (display != EGL14.EGL_NO_DISPLAY && context != EGL14.EGL_NO_CONTEXT && eglSurface != EGL14.EGL_NO_SURFACE) {
                 EGL14.eglMakeCurrent(display, eglSurface, eglSurface, context)
+                uploads?.close()
+                uploads = null
                 timer?.release()
                 timer = null
                 linear.release()
@@ -395,6 +450,7 @@ class RawVideoFrameRenderer(
                 denoiseProgram = null
                 small.release()
                 halo.release()
+                reduced.release()
                 graded?.release()
                 graded = null
                 appleLog?.release()
@@ -418,6 +474,7 @@ class RawVideoFrameRenderer(
             ?: chooseConfig(display, FALLBACK_RGBA8888_ATTRIBS)
             ?: error("No compatible GLES3 EGLConfig for encoder surface")
 
+        eglConfig = config
         context = EGL14.eglCreateContext(
             display,
             config,
@@ -470,7 +527,7 @@ class RawVideoFrameRenderer(
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
     }
 
-    private class RenderTarget {
+    private class RenderTarget(private val format: Int = GLES30.GL_RGBA16F) {
         var texture = 0
         private var framebuffer = 0
         private var width = 0
@@ -494,8 +551,13 @@ class RawVideoFrameRenderer(
             var lh = h
             for (level in 0 until levels) {
                 GLES30.glTexImage2D(
-                    GLES30.GL_TEXTURE_2D, level, GLES30.GL_RGBA16F, lw, lh, 0,
-                    GLES30.GL_RGBA, GLES30.GL_HALF_FLOAT, null,
+                    GLES30.GL_TEXTURE_2D, level, format, lw, lh, 0, GLES30.GL_RGBA,
+                    when (format) {
+                        GLES30.GL_RGBA8 -> GLES30.GL_UNSIGNED_BYTE
+                        GLES30.GL_RGB10_A2 -> GLES30.GL_UNSIGNED_INT_2_10_10_10_REV
+                        else -> GLES30.GL_HALF_FLOAT
+                    },
+                    null,
                 )
                 lw = max(1, lw / 2)
                 lh = max(1, lh / 2)
@@ -516,6 +578,14 @@ class RawVideoFrameRenderer(
             GLES30.glViewport(0, 0, width, height)
         }
 
+        /** Copies the picture, enlarged, onto the window surface. */
+        fun enlargeToWindow(w: Int, h: Int) {
+            GLES30.glBindFramebuffer(GLES30.GL_READ_FRAMEBUFFER, framebuffer)
+            GLES30.glBindFramebuffer(GLES30.GL_DRAW_FRAMEBUFFER, 0)
+            GLES30.glBlitFramebuffer(0, 0, width, height, 0, 0, w, h, GLES30.GL_COLOR_BUFFER_BIT, GLES30.GL_LINEAR)
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+        }
+
         fun release() {
             if (framebuffer != 0) {
                 GLES30.glDeleteFramebuffers(1, intArrayOf(framebuffer), 0)
@@ -530,8 +600,8 @@ class RawVideoFrameRenderer(
 
     private class Graded {
         val develop = DevelopProgram(forExport = false)
-        val copyProgram = SimplePassProgram(COPY_FRAGMENT, trilinear = true)
-        val boostProgram = SimplePassProgram(BOOST_FRAGMENT, trilinear = false)
+        val copyProgram = BoxDownProgram()
+        val boostProgram = SimplePassProgram(BOOST_FRAGMENT)
         // Compiled on the first take with film halation only.
         private val prepass = lazy { HalationPrepass() }
         val halationPrepass by prepass
@@ -552,7 +622,7 @@ class RawVideoFrameRenderer(
         }
     }
 
-    private class SimplePassProgram(fragment: String, private val trilinear: Boolean) {
+    private class SimplePassProgram(fragment: String) {
         private val id = GlUtil.createProgram(VERTEX, fragment)
         private val uSource = GLES30.glGetUniformLocation(id, "uSource")
 
@@ -560,14 +630,33 @@ class RawVideoFrameRenderer(
             GLES30.glUseProgram(id)
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texture)
-            if (trilinear) {
-                GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR_MIPMAP_LINEAR)
-            }
             GLES30.glUniform1i(uSource, 0)
             quad.draw()
-            if (trilinear) {
-                GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
-            }
+        }
+
+        fun release() = GLES30.glDeleteProgram(id)
+    }
+
+    /**
+     * The ~512 px base copy, averaged straight from the full picture. Building the picture's whole mipmap chain for this
+     * one copy took 5 ms of GPU a 2040 x 1536 frame on the Pixel 9 Pro; nothing else reads the mipmaps.
+     */
+    private class BoxDownProgram {
+        private val id = GlUtil.createProgram(VERTEX, BOX_DOWN_FRAGMENT)
+        private val uSource = GLES30.glGetUniformLocation(id, "uSource")
+        private val uTaps = GLES30.glGetUniformLocation(id, "uTaps")
+        private val uSpan = GLES30.glGetUniformLocation(id, "uSpan")
+
+        fun draw(quad: FullscreenQuad, texture: Int, w: Int, h: Int, outW: Int, outH: Int) {
+            GLES30.glUseProgram(id)
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texture)
+            GLES30.glUniform1i(uSource, 0)
+            // Each bilinear tap averages 2 x 2 pixels, so half as many taps as pixels across cover them all.
+            val taps = ceil(max(w.toFloat() / outW, h.toFloat() / outH) / 2f - 0.05f).toInt().coerceIn(1, 8)
+            GLES30.glUniform1i(uTaps, taps)
+            GLES30.glUniform2f(uSpan, 1f / outW, 1f / outH)
+            quad.draw()
         }
 
         fun release() = GLES30.glDeleteProgram(id)
@@ -686,13 +775,23 @@ void main() {
     gl_Position = vec4(aPos, 0.0, 1.0);
 }
 """
-        const val COPY_FRAGMENT = """#version 300 es
+        const val BOX_DOWN_FRAGMENT = """#version 300 es
 precision highp float;
+precision highp int;
 uniform sampler2D uSource;
+uniform int uTaps;  // across and down
+uniform vec2 uSpan; // one output pixel, in texture coordinates
 in vec2 vUp;
 out vec4 fragColor;
 void main() {
-    fragColor = vec4(texture(uSource, vUp).rgb, 1.0);
+    vec3 sum = vec3(0.0);
+    float n = float(uTaps);
+    for (int j = 0; j < uTaps; ++j) {
+        for (int i = 0; i < uTaps; ++i) {
+            sum += texture(uSource, vUp + ((vec2(i, j) + 0.5) / n - 0.5) * uSpan).rgb;
+        }
+    }
+    fragColor = vec4(sum / (n * n), 1.0);
 }
 """
         const val BOOST_FRAGMENT = """#version 300 es

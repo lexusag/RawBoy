@@ -3,6 +3,7 @@
 #include "rbraw_format.h"
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
@@ -88,7 +89,7 @@ private:
     void writerLoop();
     bool writeAll(const void* data, size_t len);
     uint32_t packBands(const uint8_t* rawPlane, uint32_t rowStrideBytes, bool isMipiRaw10, uint32_t iso,
-                       std::vector<uint8_t>& dstVec);
+                       std::chrono::nanoseconds limit, std::vector<uint8_t>& dstVec);
     void encodeStripe(const uint8_t* rawPlane, uint32_t rowStrideBytes, bool isMipiRaw10, uint32_t iso,
                       uint8_t* dstPayload, uint32_t y0, uint32_t y1);
     void packWorkerLoop(uint32_t workerIdx);
@@ -125,10 +126,24 @@ private:
         uint32_t iso = 100;
         uint8_t* dstPayload = nullptr;
         uint64_t generation = 0;
-        bool dynamic = false;  // workers claim strips from nextStrip_ (Wavelet only) instead of a fixed slice
+        bool dynamic = false;  // workers claim strips from nextStrip_ (variable-size formats) instead of a fixed slice
+        bool hasDeadline = false;
+        std::chrono::steady_clock::time_point deadline{};  // rows after it are coded the quick way
     };
     std::atomic<uint32_t> nextStrip_{0};
     void encodeDynamic(const PackJob& job);
+    // Rows y0..y1 of a lossless format as plain packed 10-bit rows: bit-exact, bigger, almost free.
+    void storeRows(const uint8_t* rawPlane, uint32_t rowStrideBytes, bool isMipiRaw10, uint32_t y0, uint32_t y1);
+    bool packIsLate() const;
+    // How long a frame may be compressed before the rest of its rows are coded the quick way; negative = no limit.
+    std::chrono::nanoseconds packLimit(int64_t frameDurationNs);
+    // The formats slower than Lossless10, whose late rows are coded as Lossless10's.
+    bool hasQuickRows() const {
+        return header_.pixelFormat == PIXEL_LOSSLESS10_2D || header_.pixelFormat == PIXEL_COMPAND8 ||
+               header_.pixelFormat == PIXEL_WAVELET10;
+    }
+    // Moves their limit so that packing keeps a quarter of the frame time free.
+    void steerPackLimit(int64_t frameDurationNs, int64_t packNs);
     std::mutex packMu_;
     std::condition_variable packStartCv_;
     std::condition_variable packDoneCv_;
@@ -160,6 +175,8 @@ private:
     void* perfHint_ = nullptr;  // packer thread only: an ADPF session over the packer and its workers (Android 13+)
     std::atomic<double> packMsSum_{0.0};
     std::atomic<double> packMsMax_{0.0};
+    std::atomic<uint64_t> quickRows_{0};  // rows coded the quick way because their frame ran out of time
+    int64_t quickLimitNs_ = -1;           // time for the slow coding (packer thread only), -1 = not set yet
     std::atomic<uint32_t> packMsCount_{0};
 
     std::thread writerThread_;

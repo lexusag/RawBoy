@@ -29,6 +29,11 @@ enum PixelFormat : uint32_t {
 };
 
 static constexpr uint32_t ROW_FLAG_RAW_PACKED10 = 0x80000000u;
+// PIXEL_LOSSLESS10_2D and PIXEL_COMPAND8: this row is coded as PIXEL_LOSSLESS10's are, because the phone ran out of time
+// for the frame (PIXEL_WAVELET10 has strip mode 2 for the same).
+// Readers from before 2026-12-25 refuse such a frame (its length reads as far too long).
+static constexpr uint32_t ROW_FLAG_LOSSLESS10 = 0x40000000u;
+static constexpr uint32_t ROW_LENGTH_MASK = 0x3FFFFFFFu;
 static constexpr uint32_t ROW_FLAG_RAW_8BIT = 0x80000000u;
 static constexpr uint32_t STRIP_HEIGHT = 16u;
 
@@ -499,6 +504,7 @@ inline uint32_t encodeCompand8Row(const uint16_t* __restrict src, uint8_t* __res
 
 inline bool decodeCompand8Row(const uint8_t* __restrict src, uint32_t rowDesc, uint16_t* __restrict dst,
                               uint32_t width) {
+    if ((rowDesc & ROW_FLAG_LOSSLESS10) != 0u) return decodeLossless10Row(src, rowDesc & ~ROW_FLAG_LOSSLESS10, dst, width);
     const uint32_t len = rowDesc & 0x7FFFFFFFu;
     if ((rowDesc & ROW_FLAG_RAW_8BIT) != 0u) {
         if (len != width) return false;
@@ -773,6 +779,7 @@ inline uint32_t encodeLossless102dRow(const uint16_t* __restrict src, const uint
 
 inline bool decodeLossless102dRow(const uint8_t* __restrict src, uint32_t rowDesc,
                                   const uint16_t* __restrict dstPrev2, uint16_t* __restrict dst, uint32_t width) {
+    if ((rowDesc & ROW_FLAG_LOSSLESS10) != 0u) return decodeLossless10Row(src, rowDesc & ~ROW_FLAG_LOSSLESS10, dst, width);
     const uint32_t len = rowDesc & 0x7FFFFFFFu;
     if ((rowDesc & ROW_FLAG_RAW_PACKED10) != 0u) {
         if (len != packedRowBytes(width, PIXEL_PACKED10)) return false;
@@ -1264,6 +1271,35 @@ inline uint32_t encodeWavelet10Strip(const uint16_t* const* srcRows, uint32_t wi
     return 4u + bodyBytes;
 }
 
+// Bytes `encodeQuickStrip` may write: the strip's header, a descriptor per row and the rows, packed at worst.
+inline uint32_t quickStripBound(uint32_t width) {
+    return 4u + STRIP_HEIGHT * (static_cast<uint32_t>(sizeof(uint32_t)) + packedRowBytes(width, PIXEL_PACKED10));
+}
+
+// A Wavelet strip coded the quick way (mode 2): its rows as PIXEL_LOSSLESS10's, after their descriptors. Bit-exact and
+// about twice as fast, but larger. `dst` holds quickStripBound(width) bytes. Rows that don't compress make it a packed
+// strip (mode 1), so it never takes more than that.
+inline uint32_t encodeQuickStrip(const uint16_t* const* srcRows, uint32_t width, uint32_t stripH, uint8_t* __restrict dst) {
+    const uint32_t rawRowBytes = packedRowBytes(width, PIXEL_PACKED10);
+    const uint32_t rawStripBytes = 4u + rawRowBytes * stripH;
+    const uint32_t descBytes = stripH * static_cast<uint32_t>(sizeof(uint32_t));
+    uint32_t pos = 4u + descBytes;
+    uint32_t descs[STRIP_HEIGHT] = {};
+    for (uint32_t r = 0; r < stripH; ++r) {
+        descs[r] = encodeLossless10Row(srcRows[r], dst + pos, width);
+        pos += descs[r] & 0x7FFFFFFFu;
+    }
+    std::memset(dst, 0, 4u);
+    if (pos > rawStripBytes) {
+        dst[0] = 1u;
+        for (uint32_t r = 0; r < stripH; ++r) pack10Row(srcRows[r], dst + 4u + r * rawRowBytes, width);
+        return rawStripBytes;
+    }
+    dst[0] = 2u;
+    std::memcpy(dst + 4u, descs, descBytes);
+    return pos;
+}
+
 inline bool decodeWavelet10Strip(const uint8_t* __restrict src, uint32_t srcLen, uint32_t width, uint32_t stripH,
                                  uint32_t cfaPattern, uint16_t* __restrict dstBase, uint32_t dstStridePixels) {
     if (srcLen < 4u) return false;
@@ -1273,6 +1309,20 @@ inline bool decodeWavelet10Strip(const uint8_t* __restrict src, uint32_t srcLen,
         if (srcLen != 4u + rawRowBytes * stripH) return false;
         for (uint32_t r = 0; r < stripH; ++r) {
             unpack10Row(src + 4u + r * rawRowBytes, dstBase + static_cast<size_t>(r) * dstStridePixels, width);
+        }
+        return true;
+    }
+    if (mode == 2u) {
+        const uint32_t descBytes = stripH * static_cast<uint32_t>(sizeof(uint32_t));
+        if (stripH > STRIP_HEIGHT || srcLen < 4u + descBytes) return false;
+        uint32_t pos = 4u + descBytes;
+        for (uint32_t r = 0; r < stripH; ++r) {
+            uint32_t desc = 0;
+            std::memcpy(&desc, src + 4u + static_cast<size_t>(r) * sizeof(uint32_t), sizeof(uint32_t));
+            const uint32_t len = desc & 0x7FFFFFFFu;
+            if (len > srcLen - pos) return false;
+            if (!decodeLossless10Row(src + pos, desc, dstBase + static_cast<size_t>(r) * dstStridePixels, width)) return false;
+            pos += len;
         }
         return true;
     }

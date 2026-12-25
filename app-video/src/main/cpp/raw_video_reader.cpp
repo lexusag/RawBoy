@@ -303,7 +303,7 @@ bool RawVideoReader::readFrameUnpacked(uint32_t index, uint16_t* outRaw16, Decod
         for (uint32_t y = 0; y < h; ++y) {
             uint32_t desc = 0;
             std::memcpy(&desc, packedScratch_.data() + static_cast<size_t>(y) * sizeof(uint32_t), sizeof(uint32_t));
-            const uint32_t rowLen = desc & 0x7FFFFFFFu;
+            const uint32_t rowLen = desc & ROW_LENGTH_MASK;
             if (pos + rowLen > outMeta.header.payloadSize) {
                 lastError_ = "Truncated compressed row";
                 return false;
