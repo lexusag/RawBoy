@@ -108,6 +108,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.rawboy.camera.Edition
 import app.rawboy.camera.i18n.tr
+import app.rawboy.camera.ui.CameraAccent
 import java.text.DateFormat
 import java.util.Date
 import kotlin.math.abs
@@ -117,7 +118,7 @@ import kotlinx.coroutines.launch
 private val GalleryBg = Color(0xFF121212)
 private val GallerySurface = Color(0xFF1C1C1E)
 private val GalleryRaised = Color(0xFF26262A)
-private val GalleryAccent = Color(0xFFE8A33D)
+private val GalleryAccent = CameraAccent
 private val GalleryAccentInk = Color(0xFF1A1206)
 private val GalleryDanger = Color(0xFFFF6B6B)
 

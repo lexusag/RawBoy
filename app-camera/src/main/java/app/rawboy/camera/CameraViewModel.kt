@@ -1344,15 +1344,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         syncDepthStream(prev, _settings.value)
     }
 
-    /**
-     * The top bar's Portrait button: toggles Save depth map and Generate portrait in camera on and off together.
-     */
-    fun togglePortrait() {
-        val prev = _settings.value
-        change { it.togglePortrait() }
-        syncDepthStream(prev, _settings.value)
-    }
-
     /** Experimental, with [setSaveDepth]: blur the background of saved JPEGs from the depth map around the focused subject. */
     fun setDepthPortrait(on: Boolean) = change { it.copy(depthPortrait = on) }
 
@@ -3906,9 +3897,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (_merging.value || count !in CameraSettings.BURST_FRAME_COUNTS) return
         change { it.copy(burstFrameCount = count) }
     }
-    fun cycleSelfTimer() = change {
-        val t = CameraSettings.SELF_TIMERS
-        it.copy(selfTimer = t[(t.indexOf(it.selfTimer) + 1) % t.size])
+    /** Seconds the shutter waits, one of [CameraSettings.SELF_TIMERS]. */
+    fun setSelfTimer(seconds: Int) = change {
+        if (seconds in CameraSettings.SELF_TIMERS) it.copy(selfTimer = seconds) else it
     }
     /** LONG mode's length in seconds, one of [CameraSettings.LONG_EXPOSURES]. */
     fun setLongExposure(seconds: Int) = change {

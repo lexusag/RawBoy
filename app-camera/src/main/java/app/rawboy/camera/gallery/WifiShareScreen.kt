@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.rawboy.camera.i18n.tr
 import app.rawboy.camera.share.WifiShareSession
+import app.rawboy.camera.ui.CameraAccent
 import app.rawboy.share.TransferPage
 import app.rawboy.share.TransferRules
 import com.google.zxing.BarcodeFormat
@@ -52,7 +53,7 @@ import kotlinx.coroutines.delay
 
 private val ShareBg = Color(0xFF121212)
 private val ShareBar = Color(0xFF1C1C1E)
-private val ShareAccent = Color(0xFFE8A33D)
+private val ShareAccent = CameraAccent
 private val ShareMuted = Color(0xFF9A9AA2)
 private val ShareDanger = Color(0xFFFF6B6B)
 
