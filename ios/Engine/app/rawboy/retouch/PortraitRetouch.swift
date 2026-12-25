@@ -102,6 +102,9 @@ public struct PortraitBasis: @unchecked Sendable {
     let lin: [Float]
     let coreKeep: [Float]
     // Orthogonal full-strength (100) deltas in (log2 L, Lab a*, Lab b*) inside the skin bounding box:
+    /** Where the spots are (0..1, soft edge) and how clearly each stands out (0 faint .. 1 obvious). */
+    let spotMask: [Float]
+    let spotRank: [Float]
     let spotL: [Float]
     let spotA: [Float]
     let spotB: [Float]
@@ -129,6 +132,12 @@ public enum PortraitRetouch {
     private static let underEyeGain: [Float] = [0.25, 0.4, 0.7, 0.8, 0.7]
     /** Spot sizes Blemishes looks for (inner and outer Gaussian, fractions of the face width). */
     private static let spotScales: [(Float, Float)] = [(0.0022, 0.0085), (0.0045, 0.018)]
+    /** A spot stands out by this many local spreads; at spotObvious it is healed first. */
+    private static let spotMin: Float = 2.6
+    private static let spotObvious: Float = 5
+    /** Larger spots (side of a square, of the face width) and ones longer than this times their width are left alone. */
+    private static let spotMaxSize: Float = 0.02
+    private static let spotMaxLength: Double = 3
     /** Higher work resolution (1000 px per face vs old 600 px) keeps spots & fine details crisp at 100%. */
     private static let maxFacePx: Float = 1000
 
@@ -276,34 +285,30 @@ public enum PortraitRetouch {
         let fine = structure(blur.masked(L, 0.004 * fw), w, h, 0.012 * fw)
         let wide = structure(bl[2], w, h, 0.03 * fw)
 
-        // 1. Blemishes: dark, red or raised spots that stand out of the skin around them, looked for at two sizes
-        var spotL = [Float](repeating: 0, count: n)
-        var spotA = [Float](repeating: 0, count: n)
-        var spotB = [Float](repeating: 0, count: n)
+        // 1. Blemishes: dark, red or raised spots that stand out of the skin around them, looked for at two sizes. Each one
+        // is taken as a whole and filled from the skin around it, except moles; how clearly it stands out says how early
+        // the slider reaches it.
+        var spotHit = [Float](repeating: 0, count: n)
         for (f0, f1) in spotScales {
-            let s0 = f0 * fw
-            let D = sub(blur.masked(L, s0), blur.masked(L, f1 * fw))
-            let DA = sub(blur.masked(A, s0), blur.masked(A, f1 * fw))
-            let DB = sub(blur.masked(B, s0), blur.masked(B, f1 * fw))
+            let D = sub(blur.masked(L, f0 * fw), blur.masked(L, f1 * fw))
+            let DA = sub(blur.masked(A, f0 * fw), blur.masked(A, f1 * fw))
             let spD = blur.masked(mul(D, D), 6.5 * f1 * fw)
             let spA = blur.masked(mul(DA, DA), 9.5 * f1 * fw)
-            var wRaw = [Float](repeating: 0, count: n)
             for i in 0..<n {
+                if S[i] < 0.5 { continue }
                 let z: Float = D[i] / (sqrt(max(0, spD[i])) + 0.01)
                 let zr: Float = DA[i] / (sqrt(max(0, spA[i])) + 0.3)
                 let round: Float = 1 - smoothstep(0.65, 0.92, fine.coherence[i])
-                let dark = smoothstep(2.1, 3.8, max(-z, zr))
-                let raised: Float = 0.85 * smoothstep(2.5, 4.2, z)
-                wRaw[i] = max(dark, raised) * round
-            }
-            let spotMask = gauss(wRaw, w, h, s0)
-            for i in 0..<n {
-                let wt = min(1, spotMask[i] * 1.55)
-                if abs(D[i] * wt) > abs(spotL[i]) { spotL[i] = -D[i] * wt }
-                if abs(DA[i] * wt) > abs(spotA[i]) { spotA[i] = -DA[i] * wt }
-                if abs(DB[i] * wt) > abs(spotB[i]) { spotB[i] = -DB[i] * wt }
+                let raised: Float = 0.87 * z
+                let out: Float = max(max(-z, zr), raised)
+                spotHit[i] = max(spotHit[i], out * round)
             }
         }
+        let spots = findSpots(spotHit, w, h, fw)
+        let spotL = fillFromAround(L, spots.found, S, w, h, fw)
+        let spotA = fillFromAround(A, spots.found, S, w, h, fw)
+        let spotB = fillFromAround(B, spots.found, S, w, h, fw)
+        let (spotMask, spotRank) = chooseSpots(spots, spotL, spotA, S, isFace, w, h, fw)
 
         // 2. Skin even: every detail band loses a share of its unevenness. What stands far out of its surroundings
         // (features, the edge of a hard shadow) is form and stays.
@@ -396,6 +401,7 @@ public enum PortraitRetouch {
         return PortraitBasis(
             mapW: fullW, mapH: fullH, x0: x0, y0: y0, w: w, h: h,
             fullMask: fullMask, k: k, scene: scene, lin: lin, coreKeep: coreKeep,
+            spotMask: spotMask, spotRank: spotRank,
             spotL: spotL, spotA: spotA, spotB: spotB,
             evenL: evenL, redA: redA, redB: redB,
             underEyeL: underEyeL, underEyeA: underEyeA, underEyeB: underEyeB,
@@ -427,10 +433,14 @@ public enum PortraitRetouch {
         for i in 0..<n {
             let c = basis.coreKeep[i]
             if c <= 1e-4 { continue }
-            let dL = wb * basis.spotL[i] + we * basis.evenL[i] + wu * basis.underEyeL[i]
-                + wl * basis.linesL[i] + ws * basis.shineL[i]
-            let dA = wb * basis.spotA[i] + wr * basis.redA[i] + wu * basis.underEyeA[i] + ws * basis.shineA[i]
-            let dB = wb * basis.spotB[i] + wr * basis.redB[i] + wu * basis.underEyeB[i] + ws * basis.shineB[i]
+            let sp = spotWeight(wb, basis.spotMask[i], basis.spotRank[i])
+            let rest: Float = 1 - sp // a healed spot has no unevenness of its own left
+            let calmL: Float = we * basis.evenL[i] + wl * basis.linesL[i]
+            let calmA: Float = rest * wr * basis.redA[i]
+            let calmB: Float = rest * wr * basis.redB[i]
+            let dL: Float = sp * basis.spotL[i] + rest * calmL + wu * basis.underEyeL[i] + ws * basis.shineL[i]
+            let dA: Float = sp * basis.spotA[i] + calmA + wu * basis.underEyeA[i] + ws * basis.shineA[i]
+            let dB: Float = sp * basis.spotB[i] + calmB + wu * basis.underEyeB[i] + ws * basis.shineB[i]
             let el = min(maxEv, max(-maxEv, dL * c))
             let ea = min(18, max(-18, dA * c))
             let eb = min(18, max(-18, dB * c))
@@ -465,6 +475,159 @@ public enum PortraitRetouch {
         guard weights.isActive, skin.hasSkin, let basis = analyze(preview, skin) else { return nil }
         let m = compose(basis, weights: weights)
         return RetouchMap(width: m.width, height: m.height, data: m.data, strength: strength)
+    }
+
+    /** How far a spot of [rank] is healed at Blemishes [wb] (0..1): the obvious ones from the start, faint ones last, all at 1. */
+    private static func spotWeight(_ wb: Float, _ mask: Float, _ rank: Float) -> Float {
+        if wb <= 0 || mask <= 0 { return 0 }
+        let reach: Float = 1.35 * wb - (1 - rank)
+        return min(1, mask * wb * smoothstep(0, 0.35, reach))
+    }
+
+    /**
+     * Spot k is order[from[k]] ..< order[from[k + 1]], pixels; `found` has all spots (0..1), a little larger than found and
+     * with a soft edge.
+     */
+    private struct Spots {
+        let order: [Int]
+        let from: [Int]
+        let peak: [Float]
+        let found: [Float]
+    }
+
+    /**
+     * The spots in [hit] (how far each pixel stands out, in local spreads): connected pixels over spotMin that are neither
+     * too large nor long and thin.
+     */
+    private static func findSpots(_ hit: [Float], _ w: Int, _ h: Int, _ fw: Float) -> Spots {
+        let n = w * h
+        var found = [Float](repeating: 0, count: n)
+        var seen = [Bool](repeating: false, count: n)
+        var order = [Int](repeating: 0, count: n)
+        var from = [0]
+        var peaks: [Float] = []
+        let maxArea: Float = (spotMaxSize * fw) * (spotMaxSize * fw)
+        var first = 0
+        for start in 0..<n {
+            if seen[start] || hit[start] < spotMin { continue }
+            var next = first
+            var end = first + 1
+            order[first] = start
+            seen[start] = true
+            var peak: Float = 0
+            var sx = 0.0, sy = 0.0, sxx = 0.0, syy = 0.0, sxy = 0.0
+            let x0 = start % w
+            let y0 = start / w
+            while next < end {
+                let i = order[next]
+                next += 1
+                let xi = i % w
+                let yi = i / w
+                let x = Double(xi - x0)
+                let y = Double(yi - y0)
+                peak = max(peak, hit[i])
+                sx += x
+                sy += y
+                sxx += x * x
+                syy += y * y
+                sxy += x * y
+                for k in 0..<4 {
+                    let nx = xi + (k == 0 ? -1 : (k == 1 ? 1 : 0))
+                    let ny = yi + (k == 2 ? -1 : (k == 3 ? 1 : 0))
+                    if nx < 0 || ny < 0 || nx >= w || ny >= h { continue }
+                    let j = ny * w + nx
+                    if seen[j] || hit[j] < spotMin { continue }
+                    seen[j] = true
+                    order[end] = j
+                    end += 1
+                }
+            }
+            let count = end - first
+            if Float(count) > maxArea { continue }
+            let c = Double(count)
+            let mx = sx / c
+            let my = sy / c
+            // 1/12: a pixel's own extent, so that a spot of one or two pixels isn't "long"
+            let cxx: Double = sxx / c - mx * mx + 1.0 / 12.0
+            let cyy: Double = syy / c - my * my + 1.0 / 12.0
+            let cxy: Double = sxy / c - mx * my
+            let diff: Double = cxx - cyy
+            let root: Double = (diff * diff + 4 * cxy * cxy).squareRoot()
+            let long: Double = cxx + cyy + root
+            let short: Double = cxx + cyy - root
+            if long > spotMaxLength * spotMaxLength * short { continue }
+            for q in first..<end { found[order[q]] = 1 }
+            peaks.append(peak)
+            from.append(end)
+            first = end
+        }
+        return Spots(order: order, from: from, peak: peaks, found: growSoft(found, w, h, fw))
+    }
+
+    /**
+     * Which of the spots Blemishes takes, judged by what healing each would change: not moles, nothing that touches the edge
+     * of the skin (nostrils, corners of the eyes, hair), and less off the face. Returns the mask and each spot's rank.
+     */
+    private static func chooseSpots(_ s: Spots, _ dL: [Float], _ dA: [Float], _ skin: [Float], _ isFace: [Float],
+                                    _ w: Int, _ h: Int, _ fw: Float) -> (mask: [Float], rank: [Float]) {
+        var mask = [Float](repeating: 0, count: w * h)
+        var rank = [Float](repeating: 0, count: w * h)
+        for k in 0..<s.peak.count {
+            var l: Float = 0
+            var a: Float = 0
+            var face: Float = 0
+            var inside: Float = 1
+            let pixels = s.from[k]..<s.from[k + 1]
+            let count = Float(pixels.count)
+            for q in pixels {
+                let i = s.order[q]
+                l += dL[i]
+                a += dA[i]
+                face += isFace[i]
+                inside = min(inside, skin[i])
+            }
+            // A mole is very dark, or dark and brown; a pimple is less dark, and red (healing it takes a* down)
+            let dark: Float = l / count
+            let brown: Float = smoothstep(-2.5, -0.5, a / count)
+            let mole: Float = max(smoothstep(0.35, 0.6, dark), smoothstep(0.15, 0.3, dark) * brown)
+            let place: Float = 0.4 + 0.6 * face / count
+            let take: Float = (1 - mole) * smoothstep(0.6, 0.85, inside) * place
+            let p: Float = smoothstep(spotMin, spotObvious, s.peak[k])
+            for q in pixels {
+                mask[s.order[q]] = take
+                rank[s.order[q]] = take * p
+            }
+        }
+        let soft = growSoft(mask, w, h, fw)
+        var ranks = growSoft(rank, w, h, fw)
+        for i in 0..<ranks.count { ranks[i] = soft[i] > 1e-3 ? ranks[i] / soft[i] : 0 }
+        return (soft, ranks)
+    }
+
+    private static func growSoft(_ x: [Float], _ w: Int, _ h: Int, _ fw: Float) -> [Float] {
+        let r = max(1, Int((0.0035 * fw).rounded()))
+        return gauss(maxFilter(x, w, h, r), w, h, 0.002 * fw)
+    }
+
+    /** What brings [x] to the skin around the spots in [mask], keeping the finest texture; 0 away from them. */
+    private static func fillFromAround(_ x: [Float], _ mask: [Float], _ skin: [Float], _ w: Int, _ h: Int,
+                                       _ fw: Float) -> [Float] {
+        let n = x.count
+        var clean = [Float](repeating: 0, count: n)
+        for i in 0..<n {
+            let away: Float = 1 - mask[i]
+            clean[i] = max(1e-4, skin[i] * away * away)
+        }
+        let sum = gauss(mul(x, clean), w, h, 0.01 * fw)
+        let weight = gauss(clean, w, h, 0.01 * fw)
+        let now = gauss(x, w, h, 0.0015 * fw)
+        var out = [Float](repeating: 0, count: n)
+        for i in 0..<n where mask[i] > 1e-3 { out[i] = sum[i] / weight[i] - now[i] }
+        return out
+    }
+
+    private static func maxFilter(_ src: [Float], _ w: Int, _ h: Int, _ r: Int) -> [Float] {
+        minFilter(src.map { -$0 }, w, h, r).map { -$0 }
     }
 
     /**

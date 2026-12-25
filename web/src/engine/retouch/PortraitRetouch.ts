@@ -103,6 +103,9 @@ export interface PortraitBasis {
   /** Skin interior core * mole/ink protection weight inside box (w * h). */
   coreKeep: Float32Array;
   // Orthogonal full-strength (100) deltas in (log2 L, Lab a*, Lab b*) inside the skin bounding box:
+  /** Where the spots are (0..1, soft edge) and how clearly each stands out (0 faint .. 1 obvious). */
+  spotMask: Float32Array;
+  spotRank: Float32Array;
   spotL: Float32Array;
   spotA: Float32Array;
   spotB: Float32Array;
@@ -128,6 +131,12 @@ const COLOUR_GAIN = [1, 0.65, 0.25];
 const UNDER_EYE_GAIN = [0.25, 0.4, 0.7, 0.8, 0.7];
 /** Spot sizes Blemishes looks for (inner and outer Gaussian, fractions of the face width). */
 const SPOT_SCALES = [[0.0022, 0.0085], [0.0045, 0.018]];
+/** A spot stands out by this many local spreads; at SPOT_OBVIOUS it is healed first. */
+const SPOT_MIN = 2.6;
+const SPOT_OBVIOUS = 5;
+/** Larger spots (side of a square, of the face width) and ones longer than this times their width are left alone. */
+const SPOT_MAX_SIZE = 0.02;
+const SPOT_MAX_LENGTH = 3;
 /** Higher work resolution (1000 px per face vs old 600 px) keeps spots & fine details crisp at 100%. */
 const MAX_FACE_PX = 1000;
 
@@ -243,32 +252,26 @@ export function analyzePortrait(preview: PreviewImage, skin: SkinMask): Portrait
   const fine = structure(blur.masked(L, 0.004 * fw), w, h, 0.012 * fw);
   const wide = structure(bl[2], w, h, 0.03 * fw);
 
-  // 1. Blemishes: dark, red or raised spots that stand out of the skin around them, looked for at two sizes
-  const spotL = new Float32Array(n);
-  const spotA = new Float32Array(n);
-  const spotB = new Float32Array(n);
+  // 1. Blemishes: dark, red or raised spots that stand out of the skin around them, looked for at two sizes. Each one is
+  // taken as a whole and filled from the skin around it, except moles; how clearly it stands out says how early the
+  // slider reaches it.
+  const spotHit = new Float32Array(n);
   for (const [f0, f1] of SPOT_SCALES) {
-    const s0 = f0 * fw;
-    const D = sub(blur.masked(L, s0), blur.masked(L, f1 * fw));
-    const DA = sub(blur.masked(A, s0), blur.masked(A, f1 * fw));
-    const DB = sub(blur.masked(B, s0), blur.masked(B, f1 * fw));
+    const D = sub(blur.masked(L, f0 * fw), blur.masked(L, f1 * fw));
+    const DA = sub(blur.masked(A, f0 * fw), blur.masked(A, f1 * fw));
     const spD = blur.masked(mul(D, D), 6.5 * f1 * fw);
     const spA = blur.masked(mul(DA, DA), 9.5 * f1 * fw);
-    const wRaw = new Float32Array(n);
     for (let i = 0; i < n; i++) {
+      if (S[i] < 0.5) continue;
       const z = D[i] / (Math.sqrt(Math.max(0, spD[i])) + 0.01);
       const zr = DA[i] / (Math.sqrt(Math.max(0, spA[i])) + 0.3);
       const round = 1 - smoothstep(0.65, 0.92, fine.coherence[i]);
-      wRaw[i] = Math.max(smoothstep(2.1, 3.8, Math.max(-z, zr)), 0.85 * smoothstep(2.5, 4.2, z)) * round;
-    }
-    const spotMask = gauss(wRaw, w, h, s0);
-    for (let i = 0; i < n; i++) {
-      const wt = Math.min(1, spotMask[i] * 1.55);
-      if (Math.abs(D[i] * wt) > Math.abs(spotL[i])) spotL[i] = -D[i] * wt;
-      if (Math.abs(DA[i] * wt) > Math.abs(spotA[i])) spotA[i] = -DA[i] * wt;
-      if (Math.abs(DB[i] * wt) > Math.abs(spotB[i])) spotB[i] = -DB[i] * wt;
+      spotHit[i] = Math.max(spotHit[i], Math.max(-z, zr, 0.87 * z) * round);
     }
   }
+  const spots = findSpots(spotHit, w, h, fw);
+  const [spotL, spotA, spotB] = [L, A, B].map((x) => fillFromAround(x, spots.found, S, w, h, fw));
+  const { mask: spotMask, rank: spotRank } = chooseSpots(spots, spotL, spotA, S, isFace, w, h, fw);
 
   // 2. Skin even: every detail band loses a share of its unevenness. What stands far out of its surroundings (features,
   // the edge of a hard shadow) is form and stays.
@@ -375,6 +378,8 @@ export function analyzePortrait(preview: PreviewImage, skin: SkinMask): Portrait
     scene,
     lin,
     coreKeep,
+    spotMask,
+    spotRank,
     spotL,
     spotA,
     spotB,
@@ -411,13 +416,15 @@ export function composeRetouchMap(basis: PortraitBasis, weights: PortraitWeights
 
   const maxEv = 0.65;
   const n = w * h;
-  const { spotL, spotA, spotB, evenL, redA, redB, underEyeL, underEyeA, underEyeB, linesL, shineL, shineA, shineB } = basis;
+  const { spotMask, spotRank, spotL, spotA, spotB, evenL, redA, redB, underEyeL, underEyeA, underEyeB, linesL, shineL, shineA, shineB } = basis;
   for (let i = 0; i < n; i++) {
     const c = coreKeep[i];
     if (c <= 1e-4) continue;
-    const dL = wb * spotL[i] + we * evenL[i] + wu * underEyeL[i] + wl * linesL[i] + ws * shineL[i];
-    const dA = wb * spotA[i] + wr * redA[i] + wu * underEyeA[i] + ws * shineA[i];
-    const dB = wb * spotB[i] + wr * redB[i] + wu * underEyeB[i] + ws * shineB[i];
+    const sp = spotWeight(wb, spotMask[i], spotRank[i]);
+    const rest = 1 - sp; // a healed spot has no unevenness of its own left
+    const dL = sp * spotL[i] + rest * (we * evenL[i] + wl * linesL[i]) + wu * underEyeL[i] + ws * shineL[i];
+    const dA = sp * spotA[i] + rest * wr * redA[i] + wu * underEyeA[i] + ws * shineA[i];
+    const dB = sp * spotB[i] + rest * wr * redB[i] + wu * underEyeB[i] + ws * shineB[i];
     const el = Math.min(maxEv, Math.max(-maxEv, dL * c));
     const ea = Math.min(18, Math.max(-18, dA * c));
     const eb = Math.min(18, Math.max(-18, dB * c));
@@ -458,6 +465,144 @@ export function buildRetouchMap(preview: PreviewImage, skin: SkinMask, strengthO
   const map = composeRetouchMap(basis, weights);
   if (typeof strengthOrWeights === 'number') map.strength = strengthOrWeights;
   return map;
+}
+
+/** How far a spot of [rank] is healed at Blemishes [wb] (0..1): the obvious ones from the start, faint ones last, all at 1. */
+function spotWeight(wb: number, mask: number, rank: number): number {
+  if (wb <= 0 || mask <= 0) return 0;
+  return Math.min(1, mask * wb * smoothstep(0, 0.35, 1.35 * wb - (1 - rank)));
+}
+
+interface Spots {
+  /** The pixels of all spots, one spot after the other; spot k is order[from[k]] .. order[from[k + 1] - 1]. */
+  order: Int32Array;
+  from: number[];
+  peak: number[];
+  /** All spots (0..1), a little larger than found and with a soft edge. */
+  found: Float32Array;
+}
+
+/**
+ * The spots in [hit] (how far each pixel stands out, in local spreads): connected pixels over SPOT_MIN that are neither too
+ * large nor long and thin.
+ */
+function findSpots(hit: Float32Array, w: number, h: number, fw: number): Spots {
+  const n = w * h;
+  const found = new Float32Array(n);
+  const seen = new Uint8Array(n);
+  const order = new Int32Array(n);
+  const from = [0];
+  const peaks: number[] = [];
+  const maxArea = (SPOT_MAX_SIZE * fw) ** 2;
+  let first = 0;
+  for (let start = 0; start < n; start++) {
+    if (seen[start] || hit[start] < SPOT_MIN) continue;
+    let next = first;
+    let end = first + 1;
+    order[first] = start;
+    seen[start] = 1;
+    let peak = 0;
+    let sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0;
+    const x0 = start % w;
+    const y0 = (start - x0) / w;
+    while (next < end) {
+      const i = order[next++];
+      const xi = i % w;
+      const yi = (i - xi) / w;
+      const x = xi - x0;
+      const y = yi - y0;
+      peak = Math.max(peak, hit[i]);
+      sx += x;
+      sy += y;
+      sxx += x * x;
+      syy += y * y;
+      sxy += x * y;
+      for (let k = 0; k < 4; k++) {
+        const nx = xi + (k === 0 ? -1 : k === 1 ? 1 : 0);
+        const ny = yi + (k === 2 ? -1 : k === 3 ? 1 : 0);
+        if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+        const j = ny * w + nx;
+        if (seen[j] || hit[j] < SPOT_MIN) continue;
+        seen[j] = 1;
+        order[end++] = j;
+      }
+    }
+    const count = end - first;
+    if (count > maxArea) continue;
+    // 1/12: a pixel's own extent, so that a spot of one or two pixels isn't "long"
+    const cxx = sxx / count - (sx / count) ** 2 + 1 / 12;
+    const cyy = syy / count - (sy / count) ** 2 + 1 / 12;
+    const cxy = sxy / count - (sx * sy) / (count * count);
+    const root = Math.sqrt((cxx - cyy) ** 2 + 4 * cxy * cxy);
+    if (cxx + cyy + root > SPOT_MAX_LENGTH ** 2 * (cxx + cyy - root)) continue;
+    for (let q = first; q < end; q++) found[order[q]] = 1;
+    peaks.push(peak);
+    from.push(end);
+    first = end;
+  }
+  return { order, from, peak: peaks, found: growSoft(found, w, h, fw) };
+}
+
+/**
+ * Which of the spots Blemishes takes, judged by what healing each would change: not moles, nothing that touches the edge of
+ * the skin (nostrils, corners of the eyes, hair), and less off the face.
+ */
+function chooseSpots(
+  s: Spots, dL: Float32Array, dA: Float32Array, skin: Float32Array, isFace: Float32Array, w: number, h: number, fw: number,
+): { mask: Float32Array; rank: Float32Array } {
+  const mask = new Float32Array(w * h);
+  const rank = new Float32Array(w * h);
+  for (let k = 0; k < s.peak.length; k++) {
+    let l = 0, a = 0, face = 0, inside = 1;
+    const count = s.from[k + 1] - s.from[k];
+    for (let q = s.from[k]; q < s.from[k + 1]; q++) {
+      const i = s.order[q];
+      l += dL[i];
+      a += dA[i];
+      face += isFace[i];
+      inside = Math.min(inside, skin[i]);
+    }
+    // A mole is very dark, or dark and brown; a pimple is less dark, and red (healing it takes a* down)
+    const dark = l / count;
+    const mole = Math.max(smoothstep(0.35, 0.6, dark), smoothstep(0.15, 0.3, dark) * smoothstep(-2.5, -0.5, a / count));
+    const take = (1 - mole) * smoothstep(0.6, 0.85, inside) * (0.4 + (0.6 * face) / count);
+    const p = smoothstep(SPOT_MIN, SPOT_OBVIOUS, s.peak[k]);
+    for (let q = s.from[k]; q < s.from[k + 1]; q++) {
+      mask[s.order[q]] = take;
+      rank[s.order[q]] = take * p;
+    }
+  }
+  const soft = growSoft(mask, w, h, fw);
+  const ranks = growSoft(rank, w, h, fw);
+  for (let i = 0; i < ranks.length; i++) ranks[i] = soft[i] > 1e-3 ? ranks[i] / soft[i] : 0;
+  return { mask: soft, rank: ranks };
+}
+
+function growSoft(x: Float32Array, w: number, h: number, fw: number): Float32Array {
+  return gauss(maxFilter(x, w, h, Math.max(1, Math.round(0.0035 * fw))), w, h, 0.002 * fw);
+}
+
+/** What brings [x] to the skin around the spots in [mask], keeping the finest texture; 0 away from them. */
+function fillFromAround(x: Float32Array, mask: Float32Array, skin: Float32Array, w: number, h: number, fw: number): Float32Array {
+  const n = w * h;
+  const clean = new Float32Array(n);
+  const val = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    clean[i] = Math.max(1e-4, skin[i] * (1 - mask[i]) ** 2);
+    val[i] = x[i] * clean[i];
+  }
+  const sum = gauss(val, w, h, 0.01 * fw);
+  const weight = gauss(clean, w, h, 0.01 * fw);
+  const now = gauss(x, w, h, 0.0015 * fw);
+  const out = new Float32Array(n);
+  for (let i = 0; i < n; i++) if (mask[i] > 1e-3) out[i] = sum[i] / weight[i] - now[i];
+  return out;
+}
+
+function maxFilter(src: Float32Array, w: number, h: number, r: number): Float32Array {
+  const low = minFilter(src.map((v) => -v), w, h, r);
+  for (let i = 0; i < low.length; i++) low[i] = -low[i];
+  return low;
 }
 
 /**

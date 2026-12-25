@@ -68,14 +68,13 @@ class PortraitRetouchTest {
         val w = 160
         val h = 160
         // Base skin: warm Rec.2020 (0.35, 0.24, 0.17)
-        // Dark blemish at (64, 80), red blotch at (96, 80), specular shine at (80, 56)
+        // Pimple (a little darker, and red) at (64, 80), a brown mole at (64, 100), red blotch at (96, 80), specular shine at (80, 56)
         val preview = makePreview(w, h) { x, y ->
             var r = 0.35f
             var g = 0.24f
             var b = 0.17f
-            if (hypot((x - 64).toFloat(), (y - 80).toFloat()) <= 2.2f) {
-                r *= 0.45f; g *= 0.42f; b *= 0.40f
-            }
+            if (x == 64 && y == 80) { r *= 0.97f; g *= 0.75f; b *= 0.78f }
+            if (x == 64 && y == 100) { r *= 0.45f; g *= 0.42f; b *= 0.40f }
             val redD = hypot((x - 96).toFloat(), (y - 80).toFloat())
             if (redD <= 7f) {
                 val t = 1f - redD / 7f
@@ -103,10 +102,12 @@ class PortraitRetouchTest {
             assertEquals(0f, zero.data[i * 4 + 3], 1e-6f)
         }
 
-        // Blemishes lifts the dark blemish at (64, 80).
+        // Blemishes heals the pimple at (64, 80) and keeps the mole.
         val blem = PortraitRetouch.compose(basis, PortraitWeights(blemishes = 100f))
         val bi = (80 * blem.width + 64) * 4
-        assertTrue("Expected positive lift on dark blemish, got ${blem.data[bi + 2]}", blem.data[bi + 2] > 0.05f)
+        assertTrue("Expected positive lift on the pimple, got ${blem.data[bi + 2]}", blem.data[bi + 2] > 0.15f)
+        val mi = (100 * blem.width + 64) * 4
+        assertTrue("Expected the mole to stay, got ${blem.data[mi + 2]}", blem.data[mi + 2] < 0.1f)
 
         // Redness reduces R relative to G on the red patch at (96, 80).
         val red = PortraitRetouch.compose(basis, PortraitWeights(redness = 100f))

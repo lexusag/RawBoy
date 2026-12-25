@@ -6,15 +6,35 @@ final class PortraitRetouchTests: XCTestCase {
     private let W = 400, H = 400
     private let face: Float = 300  // face width in pixels: landmarks spread over it
 
-    /** Even skin-coloured image (linear Rec.2020) with [spots]: (x, y, radius, brightness factor). */
-    private func image(_ spots: [(Float, Float, Float, Float)]) -> PreviewImage {
+    /** A spot of the synthetic skin: brightness factor, and the red channel's if another. */
+    private struct Spot {
+        var x: Float = 200
+        var y: Float = 250
+        var r: Float
+        var k: Float
+        var red: Float?
+    }
+
+    /** A little darker than the skin, and red. */
+    private let pimple = Spot(r: 2, k: 0.78, red: 0.97)
+
+    /** Even skin-coloured image (linear Rec.2020) with [spots]. */
+    private func image(_ spots: [Spot]) -> PreviewImage {
         var pixels = [UInt16](repeating: 0, count: W * H * 3)
         for y in 0..<H {
             for x in 0..<W {
                 var f: Float = 1
-                for (sx, sy, r, k) in spots where (Float(x) - sx) * (Float(x) - sx) + (Float(y) - sy) * (Float(y) - sy) <= r * r { f = k }
+                var red: Float = 1
+                for s in spots {
+                    let dx = Float(x) - s.x
+                    let dy = Float(y) - s.y
+                    if dx * dx + dy * dy <= s.r * s.r {
+                        f = s.k
+                        red = s.red ?? s.k
+                    }
+                }
                 let i = (y * W + x) * 3
-                pixels[i] = Float16(0.3 * f).bitPattern
+                pixels[i] = Float16(0.3 * red).bitPattern
                 pixels[i + 1] = Float16(0.2 * f).bitPattern
                 pixels[i + 2] = Float16(0.15 * f).bitPattern
             }
@@ -36,21 +56,34 @@ final class PortraitRetouchTests: XCTestCase {
 
     private func gain(_ m: RetouchMap, _ x: Int, _ y: Int) -> Float { m.data[(y * m.width + x) * 4 + 2] }
 
-    func testHealsASmallDarkSpotAndLeavesEvenSkinAlone() throws {
-        let map = try XCTUnwrap(PortraitRetouch.buildMap(image([(200, 250, 2, 0.6)]), skin(), strength: 40))
+    func testHealsAPimpleByHalfAt40AndLeavesEvenSkinAlone() throws {
+        let map = try XCTUnwrap(PortraitRetouch.buildMap(image([pimple]), skin(), strength: 40))
         XCTAssertEqual(map.width, W)
-        XCTAssertGreaterThan(gain(map, 200, 250), 0.2)  // lifted toward the surrounding skin (0.74 EV down)
+        let gone: Float = log2(1 / 0.78)  // what green lacks
+        XCTAssertGreaterThan(gain(map, 200, 250), 0.3 * gone)
+        XCTAssertLessThan(gain(map, 200, 250), 0.7 * gone)
         XCTAssertLessThan(abs(gain(map, 100, 300)), 0.01)
         XCTAssertEqual(map.data[(300 * W + 100) * 4], 1, accuracy: 1e-3)  // the skin mask rides along in r
     }
 
-    func testKeepsMolesVeryDarkAndSharp() throws {
-        let map = try XCTUnwrap(PortraitRetouch.buildMap(image([(200, 250, 3, 0.2)]), skin(), strength: 40))
-        XCTAssertLessThan(gain(map, 200, 250), 0.1)
+    func testHealsAPimpleCompletelyWithBlemishesAt100() throws {
+        let basis = try XCTUnwrap(PortraitRetouch.analyze(image([pimple]), skin()))
+        let map = PortraitRetouch.compose(basis, weights: PortraitWeights(blemishes: 100))
+        let left: Float = 0.78 * exp2(gain(map, 200, 250))
+        XCTAssertGreaterThan(left, 0.93)
+        XCTAssertLessThan(left, 1.05)
+    }
+
+    func testKeepsMolesVeryDarkAndDarkBrownOnes() throws {
+        for mole in [Spot(r: 3, k: 0.2), Spot(r: 3, k: 0.6), Spot(r: 2, k: 0.6)] {
+            let basis = try XCTUnwrap(PortraitRetouch.analyze(image([mole]), skin()))
+            let map = PortraitRetouch.compose(basis, weights: PortraitWeights(blemishes: 100))
+            XCTAssertLessThan(gain(map, 200, 250), 0.1)
+        }
     }
 
     func testHealsMoreAtHigherStrength() throws {
-        let img = image([(200, 250, 2, 0.75)])
+        let img = image([pimple])
         let strong = try XCTUnwrap(PortraitRetouch.buildMap(img, skin(), strength: 80))
         let weak = try XCTUnwrap(PortraitRetouch.buildMap(img, skin(), strength: 20))
         XCTAssertGreaterThan(gain(strong, 200, 250), gain(weak, 200, 250))
