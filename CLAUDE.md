@@ -170,7 +170,7 @@ Gradle modules: `:engine` (Android library, namespace `app.rawboy.engine`; Kotli
 - Viewfinder (engine): `gl/ViewfinderRenderer.kt` — camera SurfaceTexture (OES) → pass 1 inverse sRGB/gamma,
   sRGB→Rec.2020, × scale, rotated upright into an RGBA16F texture (row 0 = top) → pass 2 the normal
   `DevelopProgram`. Base (512), bloom halo (512, boosted) and tail (64, scattered by `BloomTail`'s kernel in a GPU pass) are rendered on the GPU **every frame**
-  (`makeCopies`, box-averaged by `gl/BoxDown.kt`: don't bring mipmaps back, the chain cost 5 ms of GPU a frame; bound via `DevelopProgram.bindLiveCopies`): built from the readback they lagged and bright lights
+  (`makeCopies`, box-averaged by `gl/BoxDown.kt`: nearer the exact average than mipmaps were; bound via `DevelopProgram.bindLiveCopies`): built from the readback they lagged and bright lights
   left trails. Every ~300 ms the 512 px base is read back → `gl/ViewfinderBase.kt` (analysis only).
   Raw viewfinder (2026-11-22, Settings › Viewfinder, `CameraSettings.rawViewfinder`, offered where `PreviewProfile.rawViewfinder`:
   Tensor): the repeating request also feeds the raw reader; `CameraController` tells streamed frames from stills by
