@@ -33,7 +33,7 @@ export const ZERO_RETOUCH_WEIGHTS: Readonly<PortraitWeights> = Object.freeze({
 });
 
 /** Each slider's share of the one Retouch slider (Auto, masks). At 40 they add up to what Reblum's Natural 40 takes off. */
-const MASTER = { blemishes: 1.25, skinEven: 0.5, redness: 0.8, underEye: 0.6, lines: 0.6 };
+const MASTER = { blemishes: 1.25, skinEven: 0.9, redness: 1.1, underEye: 0.6, lines: 0.6 };
 
 export function retouchWeightsFromMaster(strength: number): PortraitWeights {
   const s = Math.min(100, Math.max(0, strength));
@@ -123,10 +123,14 @@ export interface PortraitBasis {
 
 /** Detail bands: band k lies between Gaussians of these sigmas (fractions of the face width). */
 const BANDS = [0.0025, 0.0055, 0.012, 0.024, 0.048, 0.09];
-/** What Skin even takes of each band at 100 (half on body skin): mostly 0.25-2.5% of the face, hardly any of its shape. */
-const EVEN_GAIN = [0.6, 0.65, 0.5, 0.25, 0.06];
-/** The same for Redness, in colour bands of 0.25-1%, 1-2.8% and 2.8-6% of the face width. */
-const COLOUR_GAIN = [1, 0.65, 0.25];
+/**
+ * What Skin even takes of each band at 100 (half on body skin): mostly 0.25-1.2% of the face, hardly any of its shape. What
+ * is finer than the first band (pores, fine hair, grain) always stays.
+ */
+const EVEN_GAIN = [0.8, 0.8, 0.4, 0.14, 0.03];
+/** The same for Redness, in colour bands between Gaussians of these sigmas (fractions of the face width). */
+const COLOUR_BANDS = [0.0025, 0.006, 0.028, 0.06];
+const COLOUR_GAIN = [1, 0.4, 0.15];
 /** What Under-eyes takes of the dark side of each band at 100: fine creases as well as the circle itself. */
 const UNDER_EYE_GAIN = [0.25, 0.4, 0.7, 0.8, 0.7];
 /** Spot sizes Blemishes looks for (inner and outer Gaussian, fractions of the face width). */
@@ -143,6 +147,9 @@ const MAX_FACE_PX = 1000;
 // MediaPipe 478-point face mesh indices.
 const RIGHT_LOWER_LID = [33, 7, 163, 144, 145, 153, 154, 155, 133];
 const LEFT_LOWER_LID = [263, 249, 390, 373, 374, 380, 381, 382, 362];
+
+/** Where [PortraitBasis.coreKeep] is no more than this nothing is retouched, so nothing is worked out. */
+const KEEP_MIN = 1e-4;
 
 const smoothstep = (a: number, b: number, x: number) => {
   const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
@@ -215,8 +222,9 @@ export function analyzePortrait(preview: PreviewImage, skin: SkinMask): Portrait
   const bl = BANDS.map((b) => blur.masked(L, b * fw));
   const d = bl.slice(0, -1).map((v, j) => sub(v, bl[j + 1]));
   const spread = d.map((x, j) => {
-    const sq = blur.masked(mul(x, x), 4 * BANDS[j] * fw);
-    return sq.map((v) => Math.sqrt(Math.max(0, v)) + 0.012);
+    const sq = blur.masked(x, 4 * BANDS[j] * fw, true);
+    for (let i = 0; i < n; i++) sq[i] = Math.sqrt(Math.max(0, sq[i])) + 0.012;
+    return sq;
   });
 
   const faceConf = skin.face ? resizeRegion(skin.face, skin.width, skin.height, fullW, fullH, x0, y0, w, h) : S;
@@ -235,7 +243,7 @@ export function analyzePortrait(preview: PreviewImage, skin: SkinMask): Portrait
   }
 
   // Protection mask: preserve sharp dark moles and non-skin-hue tattoo ink.
-  const aWide = blur.masked(A, 0.06 * fw);
+  const aWide = blur.masked(A, COLOUR_BANDS[3] * fw);
   const aFine = gauss(A, w, h, 0.004 * fw);
   const moleRaw = new Float32Array(n);
   for (let i = 0; i < n; i++) moleRaw[i] = smoothstep(0.5, 0.85, -(bl[0][i] - bl[2][i]));
@@ -259,8 +267,8 @@ export function analyzePortrait(preview: PreviewImage, skin: SkinMask): Portrait
   for (const [f0, f1] of SPOT_SCALES) {
     const D = sub(blur.masked(L, f0 * fw), blur.masked(L, f1 * fw));
     const DA = sub(blur.masked(A, f0 * fw), blur.masked(A, f1 * fw));
-    const spD = blur.masked(mul(D, D), 6.5 * f1 * fw);
-    const spA = blur.masked(mul(DA, DA), 9.5 * f1 * fw);
+    const spD = blur.masked(D, 6.5 * f1 * fw, true);
+    const spA = blur.masked(DA, 9.5 * f1 * fw, true);
     for (let i = 0; i < n; i++) {
       if (S[i] < 0.5) continue;
       const z = D[i] / (Math.sqrt(Math.max(0, spD[i])) + 0.01);
@@ -270,41 +278,43 @@ export function analyzePortrait(preview: PreviewImage, skin: SkinMask): Portrait
     }
   }
   const spots = findSpots(spotHit, w, h, fw);
-  const [spotL, spotA, spotB] = [L, A, B].map((x) => fillFromAround(x, spots.found, S, w, h, fw));
+  const [spotL, spotA, spotB] = fillFromAround([L, A, B], spots.found, S, w, h, fw);
   const { mask: spotMask, rank: spotRank } = chooseSpots(spots, spotL, spotA, S, isFace, w, h, fw);
 
   // 2. Skin even: every detail band loses a share of its unevenness. What stands far out of its surroundings (features,
   // the edge of a hard shadow) is form and stays.
   const evenL = new Float32Array(n);
-  for (let j = 0; j < d.length; j++) {
-    const g = EVEN_GAIN[j];
-    for (let i = 0; i < n; i++) {
-      const a = Math.abs(d[j][i]);
-      const e = j < 2 ? fine : wide;
-      const edge = smoothstep(0.4, 0.75, e.coherence[i]) * smoothstep(0.1, 0.3, e.amount[i]);
-      const pattern = smoothstep(0.1, 0.22, Math.min(spread[0][i], spread[1][i])); // fishnet, stubble, hair: not skin
-      const calm = (1 - smoothstep(2.2, 4.5, a / spread[j][i])) * (1 - smoothstep(0.15, 0.45, a)) * (1 - edge) * (1 - pattern);
+  for (let i = 0; i < n; i++) {
+    if (coreKeep[i] <= KEEP_MIN) continue;
+    const pattern = smoothstep(0.1, 0.22, Math.min(spread[0][i], spread[1][i])); // fishnet, stubble, hair: not skin
+    const calmFine = (1 - smoothstep(0.4, 0.75, fine.coherence[i]) * smoothstep(0.1, 0.3, fine.amount[i])) * (1 - pattern);
+    const calmWide = (1 - smoothstep(0.4, 0.75, wide.coherence[i]) * smoothstep(0.1, 0.3, wide.amount[i])) * (1 - pattern);
+    let sum = 0;
+    for (let j = 0; j < d.length; j++) {
+      const x = d[j][i];
+      const a = Math.abs(x);
+      const calm = (1 - smoothstep(2.2, 4.5, a / spread[j][i])) * (1 - smoothstep(0.15, 0.45, a)) * (j < 2 ? calmFine : calmWide);
       const inside = j < 2 ? 0.35 + 0.65 * inner[i] : inner[i];
-      evenL[i] -= d[j][i] * calm * inside * g * (0.5 + 0.5 * isFace[i]);
+      sum -= x * calm * inside * EVEN_GAIN[j];
     }
+    evenL[i] = sum * (0.5 + 0.5 * isFace[i]);
   }
 
   // 3. Redness / colour: patches of colour go, the broad colour of a face (blush, contour, a warm light) stays
-  const aBand = [0.0025, 0.01, 0.028].map((f) => blur.masked(A, f * fw));
-  const bBand = [0.0025, 0.01, 0.028].map((f) => blur.masked(B, f * fw));
-  const bWide = blur.masked(B, 0.06 * fw);
-  aBand.push(aWide);
-  bBand.push(bWide);
+  const aBand = COLOUR_BANDS.map((f, j) => (j < 3 ? blur.masked(A, f * fw) : aWide));
+  const bBand = COLOUR_BANDS.map((f) => blur.masked(B, f * fw));
+  const bWide = bBand[3];
   const devA = sub(aBand[0], aWide);
   const devB = sub(bBand[0], bWide);
-  const spDevA = blur.masked(mul(devA, devA), 0.1 * fw);
-  const spDevB = blur.masked(mul(devB, devB), 0.1 * fw);
+  const spDevA = blur.masked(devA, 0.1 * fw, true);
+  const spDevB = blur.masked(devB, 0.1 * fw, true);
   const redA = new Float32Array(n);
   const redB = new Float32Array(n);
   for (let i = 0; i < n; i++) {
+    if (coreKeep[i] <= KEEP_MIN) continue;
     const za = Math.abs(devA[i]) / (Math.sqrt(Math.max(0, spDevA[i])) + 1.2);
     const zb = Math.abs(devB[i]) / (Math.sqrt(Math.max(0, spDevB[i])) + 1.2);
-    const inside = 0.35 + 0.65 * inner[i];
+    const inside = (0.35 + 0.65 * inner[i]) * (0.4 + 0.6 * isFace[i]);
     const calmA = (1 - smoothstep(3.2, 6.0, za)) * inside;
     const calmB = (1 - smoothstep(2.6, 5.0, zb)) * inside;
     for (let j = 0; j < 3; j++) {
@@ -349,6 +359,7 @@ export function analyzePortrait(preview: PreviewImage, skin: SkinMask): Portrait
   const lWide = bl[4]; // ~0.048 fw smooth skin tone
   const lFine = bl[1]; // ~0.0055 fw preserves fine pores while capturing specular sheen
   for (let i = 0; i < n; i++) {
+    if (coreKeep[i] <= KEEP_MIN) continue;
     const excessL = lFine[i] - lWide[i];
     if (excessL <= 0.14) continue;
     const chromaLocal = Math.hypot(A[i], B[i]);
@@ -365,6 +376,7 @@ export function analyzePortrait(preview: PreviewImage, skin: SkinMask): Portrait
     shineB[i] = (bWide[i] - B[i]) * wt * 0.55;
   }
 
+  scratch.clear();
   const fullMask = resize(skin.data, skin.width, skin.height, fullW, fullH);
   return {
     mapW: fullW,
@@ -419,7 +431,7 @@ export function composeRetouchMap(basis: PortraitBasis, weights: PortraitWeights
   const { spotMask, spotRank, spotL, spotA, spotB, evenL, redA, redB, underEyeL, underEyeA, underEyeB, linesL, shineL, shineA, shineB } = basis;
   for (let i = 0; i < n; i++) {
     const c = coreKeep[i];
-    if (c <= 1e-4) continue;
+    if (c <= KEEP_MIN) continue;
     const sp = spotWeight(wb, spotMask[i], spotRank[i]);
     const rest = 1 - sp; // a healed spot has no unevenness of its own left
     const dL = sp * spotL[i] + rest * (we * evenL[i] + wl * linesL[i]) + wu * underEyeL[i] + ws * shineL[i];
@@ -582,21 +594,20 @@ function growSoft(x: Float32Array, w: number, h: number, fw: number): Float32Arr
   return gauss(maxFilter(x, w, h, Math.max(1, Math.round(0.0035 * fw))), w, h, 0.002 * fw);
 }
 
-/** What brings [x] to the skin around the spots in [mask], keeping the finest texture; 0 away from them. */
-function fillFromAround(x: Float32Array, mask: Float32Array, skin: Float32Array, w: number, h: number, fw: number): Float32Array {
+/** What brings each of [xs] to the skin around the spots in [mask], keeping the finest texture; 0 away from them. */
+function fillFromAround(xs: Float32Array[], mask: Float32Array, skin: Float32Array, w: number, h: number, fw: number): Float32Array[] {
   const n = w * h;
   const clean = new Float32Array(n);
-  const val = new Float32Array(n);
-  for (let i = 0; i < n; i++) {
-    clean[i] = Math.max(1e-4, skin[i] * (1 - mask[i]) ** 2);
-    val[i] = x[i] * clean[i];
-  }
-  const sum = gauss(val, w, h, 0.01 * fw);
+  for (let i = 0; i < n; i++) clean[i] = Math.max(1e-4, skin[i] * (1 - mask[i]) ** 2);
   const weight = gauss(clean, w, h, 0.01 * fw);
-  const now = gauss(x, w, h, 0.0015 * fw);
-  const out = new Float32Array(n);
-  for (let i = 0; i < n; i++) if (mask[i] > 1e-3) out[i] = sum[i] / weight[i] - now[i];
-  return out;
+  const val = new Float32Array(n);
+  return xs.map((x) => {
+    for (let i = 0; i < n; i++) val[i] = x[i] * clean[i];
+    const sum = gauss(val, w, h, 0.01 * fw);
+    const out = gauss(x, w, h, 0.0015 * fw);
+    for (let i = 0; i < n; i++) out[i] = mask[i] > 1e-3 ? sum[i] / weight[i] - out[i] : 0;
+    return out;
+  });
 }
 
 function maxFilter(src: Float32Array, w: number, h: number, r: number): Float32Array {
@@ -795,12 +806,6 @@ function sub(a: Float32Array, b: Float32Array): Float32Array {
   return out;
 }
 
-function mul(a: Float32Array, b: Float32Array): Float32Array {
-  const out = new Float32Array(a.length);
-  for (let i = 0; i < a.length; i++) out[i] = a[i] * b[i];
-  return out;
-}
-
 // ---- Colour ----
 
 const XN = 0.950456;
@@ -925,32 +930,117 @@ export function resize(src: Float32Array, sw: number, sh: number, dw: number, dh
   return out;
 }
 
+/** Blurs that count each pixel by a weight (how much it is skin), so that what isn't skin doesn't bleed into it. */
 class Blur {
+  /** Blurred weights by sigma: at half size for the sigmas that are blurred there. */
   private readonly weights = new Map<number, Float32Array>();
+  /** The weights at half size: they come from a small skin mask, so blurring them there loses nothing. */
+  private readonly half: Float32Array;
+  private readonly hw: number;
+  private readonly hh: number;
+  private readonly large: boolean;
 
-  constructor(private readonly w: number, private readonly h: number, private readonly weight: Float32Array) {}
+  constructor(private readonly w: number, private readonly h: number, private readonly weight: Float32Array) {
+    this.hw = Math.ceil(w / 2);
+    this.hh = Math.ceil(h / 2);
+    this.large = w >= 32 && h >= 32;
+    this.half = new Float32Array(this.hw * this.hh);
+    down2(weight, this.half, w, h);
+  }
 
-  masked(x: Float32Array, sigma: number): Float32Array {
-    let ws = this.weights.get(sigma);
-    if (!ws) {
-      ws = gauss(this.weight, this.w, this.h, sigma);
-      this.weights.set(sigma, ws);
+  /** [x] blurred by [sigma], or its square with [squared]. */
+  masked(x: Float32Array, sigma: number, squared = false): Float32Array {
+    const { w, h, hw, hh, weight } = this;
+    const num = scratch.take(x.length);
+    if (squared) for (let i = 0; i < num.length; i++) num[i] = Math.fround(x[i] * x[i]) * weight[i];
+    else for (let i = 0; i < num.length; i++) num[i] = x[i] * weight[i];
+    const out = new Float32Array(x.length);
+    if (this.large && sigma >= HALF_SIZE_SIGMA) {
+      const small = scratch.take(hw * hh);
+      const blurred = scratch.take(hw * hh);
+      down2(num, small, w, h);
+      gaussInto(small, blurred, hw, hh, halfSigma(sigma));
+      divide(blurred, this.weightAt(sigma, true));
+      up2(blurred, out, hw, hh, w, h);
+      scratch.give(small);
+      scratch.give(blurred);
+    } else {
+      gaussInto(num, out, w, h, sigma);
+      divide(out, this.weightAt(sigma, false));
     }
-    const num = gauss(mul(x, this.weight), this.w, this.h, sigma);
-    for (let i = 0; i < num.length; i++) num[i] /= Math.max(ws[i], 1e-4);
-    return num;
+    scratch.give(num);
+    return out;
+  }
+
+  private weightAt(sigma: number, atHalf: boolean): Float32Array {
+    const known = this.weights.get(sigma);
+    if (known) return known;
+    const { w, h, hw, hh, half } = this;
+    let out = new Float32Array(half.length);
+    gaussInto(half, out, hw, hh, halfSigma(sigma));
+    if (!atHalf) {
+      const small = out;
+      out = new Float32Array(w * h);
+      up2(small, out, hw, hh, w, h);
+    }
+    this.weights.set(sigma, out);
+    return out;
   }
 }
 
+function divide(x: Float32Array, by: Float32Array) {
+  for (let i = 0; i < x.length; i++) x[i] /= Math.max(by[i], 1e-4);
+}
+
+/** What is left of [sigma] to blur at half size, after the averaging down. */
+function halfSigma(sigma: number): number {
+  return Math.sqrt(Math.max(0, sigma * sigma - 1)) / 2;
+}
+
+/**
+ * Buffers the blurs use again and again: one analysis blurs some 60 times, and fresh memory costs more than the blurring.
+ * Emptied when the analysis is done.
+ */
+const scratch = {
+  free: [] as Float32Array[],
+  /** A buffer of [n] values, whatever was in it. */
+  take(n: number): Float32Array {
+    const i = this.free.findIndex((b) => b.length === n);
+    return i < 0 ? new Float32Array(n) : this.free.splice(i, 1)[0];
+  },
+  give(b: Float32Array) {
+    this.free.push(b);
+  },
+  clear() {
+    this.free.length = 0;
+  },
+};
+
+/** Blurs this wide or wider are made at half size. */
+const HALF_SIZE_SIGMA = 3;
+
 export function gauss(src: Float32Array, w: number, h: number, sigma: number): Float32Array {
+  const out = new Float32Array(src.length);
+  gaussInto(src, out, w, h, sigma);
+  return out;
+}
+
+/** [dst] must not be [src]. */
+function gaussInto(src: Float32Array, dst: Float32Array, w: number, h: number, sigma: number) {
   const s = Math.max(0.4, sigma);
-  if (s >= 6 && w >= 32 && h >= 32) {
+  if (s >= HALF_SIZE_SIGMA && w >= 32 && h >= 32) {
     const hw = Math.ceil(w / 2);
     const hh = Math.ceil(h / 2);
-    return up2(gauss(down2(src, w, h), hw, hh, Math.sqrt(s * s - 1) / 2), hw, hh, w, h);
+    const half = scratch.take(hw * hh);
+    const blurred = scratch.take(hw * hh);
+    down2(src, half, w, h);
+    gaussInto(half, blurred, hw, hh, halfSigma(s));
+    up2(blurred, dst, hw, hh, w, h);
+    scratch.give(half);
+    scratch.give(blurred);
+    return;
   }
-  const a = new Float32Array(src.length);
-  const b = new Float32Array(src.length);
+  const b = scratch.take(src.length);
   if (s < 1.6) {
     const r = Math.ceil(3 * s);
     const kernel = new Float32Array(2 * r + 1);
@@ -958,56 +1048,60 @@ export function gauss(src: Float32Array, w: number, h: number, sigma: number): F
     for (let i = -r; i <= r; i++) sum += kernel[i + r] = Math.exp((-0.5 * i * i) / (s * s));
     for (let i = 0; i < kernel.length; i++) kernel[i] /= sum;
     convolveH(src, b, w, h, kernel);
-    convolveV(b, a, w, h, kernel);
-    return a;
+    convolveV(b, dst, w, h, kernel);
+  } else {
+    const acc = new Float64Array(w);
+    const [r1, r2, r3] = boxSizes(s, 3).map((size) => (size - 1) / 2);
+    boxH(src, b, w, h, [r1, r2, r3]);
+    boxV(b, dst, w, h, r1, acc);
+    boxV(dst, b, w, h, r2, acc);
+    boxV(b, dst, w, h, r3, acc);
   }
-  const acc = new Float64Array(w);
-  let from = src;
-  for (const size of boxSizes(s, 3)) {
-    const r = (size - 1) / 2;
-    boxH(from, b, w, h, r);
-    boxV(b, a, w, h, r, acc);
-    from = a;
-  }
-  return a;
+  scratch.give(b);
 }
 
-function down2(src: Float32Array, w: number, h: number): Float32Array {
+function down2(src: Float32Array, out: Float32Array, w: number, h: number) {
   const hw = Math.ceil(w / 2);
   const hh = Math.ceil(h / 2);
-  const out = new Float32Array(hw * hh);
   for (let y = 0; y < hh; y++) {
     const r0 = 2 * y * w;
     const r1 = Math.min(2 * y + 1, h - 1) * w;
-    for (let x = 0; x < hw; x++) {
-      const c0 = 2 * x;
-      const c1 = Math.min(2 * x + 1, w - 1);
-      out[y * hw + x] = 0.25 * (src[r0 + c0] + src[r0 + c1] + src[r1 + c0] + src[r1 + c1]);
+    const o = y * hw;
+    for (let x = 0; 2 * x + 1 < w; x++) {
+      out[o + x] = 0.25 * (src[r0 + 2 * x] + src[r0 + 2 * x + 1] + src[r1 + 2 * x] + src[r1 + 2 * x + 1]);
     }
+    if (w & 1) out[o + hw - 1] = 0.5 * (src[r0 + w - 1] + src[r1 + w - 1]);
   }
-  return out;
 }
 
-function up2(half: Float32Array, hw: number, hh: number, w: number, h: number): Float32Array {
-  const rows = new Float32Array(hh * w);
-  for (let y = 0; y < hh; y++) {
-    const o = y * hw;
-    for (let x = 0; x < w; x++) {
-      const i = x >> 1;
-      const j = x & 1 ? Math.min(i + 1, hw - 1) : Math.max(i - 1, 0);
-      rows[y * w + x] = 0.75 * half[o + i] + 0.25 * half[o + j];
-    }
-  }
-  const out = new Float32Array(w * h);
+function up2(half: Float32Array, out: Float32Array, hw: number, hh: number, w: number, h: number) {
+  // The two rows of the half picture around this one, at full width; row i lives in rows[i & 1]
+  const rows = [new Float32Array(2 * hw), new Float32Array(2 * hw)];
+  const held = [-1, -1];
   for (let y = 0; y < h; y++) {
     const i = y >> 1;
     const j = y & 1 ? Math.min(i + 1, hh - 1) : Math.max(i - 1, 0);
-    const a = i * w;
-    const b = j * w;
+    if (held[i & 1] !== i) widen(half, i * hw, rows[i & 1], hw);
+    held[i & 1] = i;
+    if (held[j & 1] !== j) widen(half, j * hw, rows[j & 1], hw);
+    held[j & 1] = j;
+    const a = rows[i & 1];
+    const b = rows[j & 1];
     const o = y * w;
-    for (let x = 0; x < w; x++) out[o + x] = 0.75 * rows[a + x] + 0.25 * rows[b + x];
+    for (let x = 0; x < w; x++) out[o + x] = 0.75 * a[x] + 0.25 * b[x];
   }
-  return out;
+}
+
+function widen(half: Float32Array, o: number, to: Float32Array, hw: number) {
+  let before = half[o];
+  let here = before;
+  for (let p = 0; p < hw; p++) {
+    const after = p + 1 < hw ? half[o + p + 1] : here;
+    to[2 * p] = 0.75 * here + 0.25 * before;
+    to[2 * p + 1] = 0.75 * here + 0.25 * after;
+    before = here;
+    here = after;
+  }
 }
 
 function boxSizes(sigma: number, n: number): number[] {
@@ -1018,20 +1112,21 @@ function boxSizes(sigma: number, n: number): number[] {
   return Array.from({ length: n }, (_, i) => (i < m ? wl : wu));
 }
 
+/** [kernel] is symmetric, so pixels at the same distance are added first. */
 function convolveH(src: Float32Array, dst: Float32Array, w: number, h: number, kernel: Float32Array) {
   const r = (kernel.length - 1) / 2;
+  const line = new Float32Array(w + 2 * r);
   for (let y = 0; y < h; y++) {
     const o = y * w;
+    for (let x = 0; x < r; x++) {
+      line[x] = src[o];
+      line[w + r + x] = src[o + w - 1];
+    }
+    for (let x = 0; x < w; x++) line[x + r] = src[o + x];
     for (let x = 0; x < w; x++) {
-      let acc = 0;
-      if (x >= r && x + r < w) {
-        for (let k = 0; k < kernel.length; k++) acc += kernel[k] * src[o + x - r + k];
-      } else {
-        for (let k = 0; k < kernel.length; k++) {
-          const i = x - r + k;
-          acc += kernel[k] * src[o + (i < 0 ? 0 : i >= w ? w - 1 : i)];
-        }
-      }
+      const c = x + r;
+      let acc = kernel[r] * line[c];
+      for (let k = 1; k <= r; k++) acc += kernel[r + k] * (line[c - k] + line[c + k]);
       dst[o + x] = acc;
     }
   }
@@ -1041,29 +1136,37 @@ function convolveV(src: Float32Array, dst: Float32Array, w: number, h: number, k
   const r = (kernel.length - 1) / 2;
   for (let y = 0; y < h; y++) {
     const o = y * w;
-    for (let x = 0; x < w; x++) dst[o + x] = 0;
-    for (let k = 0; k < kernel.length; k++) {
-      const yy = y - r + k;
-      const so = (yy < 0 ? 0 : yy >= h ? h - 1 : yy) * w;
-      const kv = kernel[k];
-      for (let x = 0; x < w; x++) dst[o + x] += kv * src[so + x];
+    for (let x = 0; x < w; x++) dst[o + x] = kernel[r] * src[o + x];
+    for (let k = 1; k <= r; k++) {
+      const up = Math.max(0, y - k) * w;
+      const down = Math.min(h - 1, y + k) * w;
+      const kv = kernel[r + k];
+      for (let x = 0; x < w; x++) dst[o + x] += kv * (src[up + x] + src[down + x]);
     }
   }
 }
 
-function boxH(src: Float32Array, dst: Float32Array, w: number, h: number, r: number) {
-  const inv = 1 / (2 * r + 1);
+/** One box blur along the rows for each of [radii], row by row. */
+function boxH(src: Float32Array, dst: Float32Array, w: number, h: number, radii: number[]) {
   const last = w - 1;
+  let from = new Float32Array(w);
+  let to = new Float32Array(w);
   for (let y = 0; y < h; y++) {
     const o = y * w;
-    let acc = (r + 1) * src[o];
-    for (let i = 1; i <= r; i++) acc += src[o + (i > last ? last : i)];
-    for (let x = 0; x < w; x++) {
-      dst[o + x] = acc * inv;
-      const add = x + r + 1;
-      const rem = x - r;
-      acc += src[o + (add > last ? last : add)] - src[o + (rem < 0 ? 0 : rem)];
+    for (let x = 0; x < w; x++) from[x] = src[o + x];
+    for (const r of radii) {
+      const inv = 1 / (2 * r + 1);
+      let acc = (r + 1) * from[0];
+      for (let i = 1; i <= r; i++) acc += from[i > last ? last : i];
+      for (let x = 0; x < w; x++) {
+        to[x] = acc * inv;
+        const add = x + r + 1;
+        const rem = x - r;
+        acc += from[add > last ? last : add] - from[rem < 0 ? 0 : rem];
+      }
+      [from, to] = [to, from];
     }
+    for (let x = 0; x < w; x++) dst[o + x] = from[x];
   }
 }
 
@@ -1086,34 +1189,64 @@ function boxV(src: Float32Array, dst: Float32Array, w: number, h: number, r: num
   }
 }
 
+/** The smallest value within [r] pixels each way (a square). */
 export function minFilter(src: Float32Array, w: number, h: number, r: number): Float32Array {
   if (r <= 0) return new Float32Array(src);
-  const tmp = new Float32Array(src.length);
+  const tmp = scratch.take(src.length);
   const out = new Float32Array(src.length);
-  minPass(src, tmp, w, h, r, 1, w);
-  minPass(tmp, out, h, w, r, w, 1);
+  minH(src, tmp, w, h, r);
+  minV(tmp, out, w, h, r);
+  scratch.give(tmp);
   return out;
 }
 
-function minPass(src: Float32Array, dst: Float32Array, len: number, lines: number, r: number, step: number, lineStep: number) {
+/** van Herk's minimum: in blocks of the window's size, running minima from both ends; every window is the end of one and the start of the next. */
+function minH(src: Float32Array, dst: Float32Array, w: number, h: number, r: number) {
   const k = 2 * r + 1;
-  const padded = len + 2 * r;
-  const n = Math.ceil(padded / k) * k;
-  const v = new Float32Array(n);
+  const n = Math.ceil((w + 2 * r) / k) * k;
+  const v = new Float32Array(n).fill(Infinity);
   const g = new Float32Array(n);
-  const hh = new Float32Array(n);
-  for (let l = 0; l < lines; l++) {
-    const o = l * lineStep;
-    v.fill(Infinity);
-    for (let i = 0; i < len; i++) v[i + r] = src[o + i * step];
+  const b = new Float32Array(n);
+  for (let y = 0; y < h; y++) {
+    const o = y * w;
+    for (let i = 0; i < w; i++) v[i + r] = src[o + i];
     for (let s = 0; s < n; s += k) {
       g[s] = v[s];
-      for (let i = s + 1; i < s + k; i++) g[i] = Math.min(g[i - 1], v[i]);
-      hh[s + k - 1] = v[s + k - 1];
-      for (let i = s + k - 2; i >= s; i--) hh[i] = Math.min(hh[i + 1], v[i]);
+      for (let i = s + 1; i < s + k; i++) g[i] = v[i] < g[i - 1] ? v[i] : g[i - 1];
+      b[s + k - 1] = v[s + k - 1];
+      for (let i = s + k - 2; i >= s; i--) b[i] = v[i] < b[i + 1] ? v[i] : b[i + 1];
     }
-    for (let i = 0; i < len; i++) dst[o + i * step] = Math.min(hh[i], g[i + 2 * r]);
+    for (let i = 0; i < w; i++) dst[o + i] = b[i] < g[i + 2 * r] ? b[i] : g[i + 2 * r];
   }
+}
+
+/** The same down the columns, whole rows at a time (a column at a time misses the processor's cache on every pixel). */
+function minV(src: Float32Array, dst: Float32Array, w: number, h: number, r: number) {
+  const k = 2 * r + 1;
+  // tail: for each row of a block, the minimum from it to the block's end; run: from the next block's start to the row reached
+  const tail = scratch.take(k * w);
+  const run = new Float32Array(w);
+  for (let s = 0; s < h; s += k) {
+    // Windows that start in the block of rows s - r .. s + r belong to the rows s .. s + k - 1
+    for (let i = k - 1; i >= 0; i--) {
+      const y = s - r + i;
+      const o = y * w;
+      const t = i * w;
+      const known = y >= 0 && y < h;
+      if (i === k - 1) for (let x = 0; x < w; x++) tail[t + x] = known ? src[o + x] : Infinity;
+      else if (!known) for (let x = 0; x < w; x++) tail[t + x] = tail[t + w + x];
+      else for (let x = 0; x < w; x++) tail[t + x] = src[o + x] < tail[t + w + x] ? src[o + x] : tail[t + w + x];
+    }
+    run.fill(Infinity);
+    for (let i = 0; i < k && s + i < h; i++) {
+      const next = s + r + i; // the window's last row
+      if (i > 0 && next < h) for (let x = 0; x < w; x++) if (src[next * w + x] < run[x]) run[x] = src[next * w + x];
+      const o = (s + i) * w;
+      const t = i * w;
+      for (let x = 0; x < w; x++) dst[o + x] = tail[t + x] < run[x] ? tail[t + x] : run[x];
+    }
+  }
+  scratch.give(tail);
 }
 
 // ---- Running Stage 1 analysis off the page's thread ----
