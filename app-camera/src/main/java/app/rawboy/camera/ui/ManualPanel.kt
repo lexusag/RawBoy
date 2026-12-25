@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -19,6 +20,8 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.Icon
@@ -76,9 +79,6 @@ import app.rawboy.rawvideo.RawVideoFormat
 import kotlin.math.log2
 import kotlin.math.max
 import kotlin.math.roundToInt
-
-/** Held values and the selected one (design: the lock yellow). */
-internal val HELD_YELLOW = Color(0xFFFFD54F)
 
 /** Names, automatic values and AUTO while off: lighter than a plain grey, still apart from the white of held ones. */
 private val AUTO_GREY = Color.White.copy(alpha = 0.8f)
@@ -195,7 +195,7 @@ internal fun ManualPanel(
                     Text(
                         name(c),
                         style = TextStyle(fontSize = 11.sp, fontWeight = FontWeight.SemiBold, shadow = ShadowedText),
-                        color = if (isSelected) HELD_YELLOW else AUTO_GREY,
+                        color = if (isSelected) HeldYellow else AUTO_GREY,
                     )
                     Row(verticalAlignment = Alignment.Top) {
                         Text(
@@ -207,7 +207,7 @@ internal fun ManualPanel(
                                 shadow = ShadowedText,
                             ),
                             color = when {
-                                isSelected -> HELD_YELLOW
+                                isSelected -> HeldYellow
                                 known && manualNow -> Color.White
                                 else -> AUTO_GREY
                             },
@@ -217,7 +217,7 @@ internal fun ManualPanel(
                             Text(
                                 "A",
                                 style = TextStyle(fontSize = 9.sp, fontWeight = FontWeight.SemiBold, shadow = ShadowedText),
-                                color = if (isSelected) HELD_YELLOW else AUTO_GREY,
+                                color = if (isSelected) HeldYellow else AUTO_GREY,
                                 modifier = Modifier.padding(start = 1.dp),
                             )
                         }
@@ -266,7 +266,7 @@ internal fun ManualPanel(
                         Text(
                             title,
                             style = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum", shadow = ShadowedText),
-                            color = if (on && held) HELD_YELLOW else Color.White,
+                            color = if (on && held) HeldYellow else Color.White,
                             maxLines = 1,
                             overflow = TextOverflow.Clip,
                             modifier = Modifier
@@ -308,7 +308,7 @@ internal fun ManualPanel(
                         tick()
                         returnToAuto(current)
                     }
-                    .background(if (autoOn) Color(0xFFD1D1D1) else Color.Transparent)
+                    .background(if (autoOn) LensSelected else Color.Transparent)
                     .padding(horizontal = 10.dp, vertical = 6.dp)
                     .semantics { this.selected = autoOn },
             )
@@ -462,7 +462,7 @@ private fun LockToggle(locked: Boolean, lockLabel: String, unlockLabel: String, 
             Modifier
                 .size(28.dp)
                 .clip(CircleShape)
-                .background(if (locked) HELD_YELLOW else Color.White.copy(alpha = 0.14f)),
+                .background(if (locked) HeldYellow else Color.White.copy(alpha = 0.14f)),
             contentAlignment = Alignment.Center,
         ) {
             Icon(Icons.Filled.Lock, contentDescription = null, tint = if (locked) Color.Black else Color.White, modifier = Modifier.size(14.dp))
@@ -547,7 +547,7 @@ private fun Dial(
                 }
             }
             // The pointer, from under the bubble down to the ticks' foot.
-            drawLine(HELD_YELLOW, Offset(middle, BUBBLE_HEIGHT.toPx()), Offset(middle, line + 12.dp.toPx()), strokeWidth = 2.5.dp.toPx())
+            drawLine(HeldYellow, Offset(middle, BUBBLE_HEIGHT.toPx()), Offset(middle, line + 12.dp.toPx()), strokeWidth = 2.5.dp.toPx())
         }
         Text(
             text,
@@ -560,7 +560,7 @@ private fun Dial(
                 .width(64.dp)
                 .height(BUBBLE_HEIGHT)
                 .clip(RoundedCornerShape(11.dp))
-                .background(HELD_YELLOW)
+                .background(HeldYellow)
                 .padding(top = 2.dp),
             textAlign = androidx.compose.ui.text.style.TextAlign.Center,
         )
@@ -583,38 +583,28 @@ private val TuneIcon: ImageVector by lazy {
 }
 
 /**
- * The manual panel's button beside the look: white on its plate while the panel is open, yellow while a value is held
- * (the readout's ✕ puts them back), plain otherwise.
+ * The manual panel's button at the shutter row's end, as on the iPhone: yellow while the panel is open. Whether a value is
+ * held, the readout says.
  */
 @Composable
-internal fun ManualButton(open: Boolean, held: Boolean, onToggle: () -> Unit) {
+internal fun ManualButton(open: Boolean, onToggle: () -> Unit) {
     Box(
         Modifier
-            .padding(start = 8.dp)
-            .size(36.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (open) Color.White else Color(0xFF2A2A2A))
+            .size(56.dp)
+            .clip(CircleShape)
             .semantics { contentDescription = tr("Manual controls") }
             .toggleable(value = open, role = Role.Switch, onValueChange = { onToggle() }),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            TuneIcon,
-            contentDescription = null,
-            tint = when {
-                open -> Color.Black
-                held -> HELD_YELLOW
-                else -> Color.White
-            },
-            modifier = Modifier.size(22.dp),
-        )
+        Icon(TuneIcon, contentDescription = null, tint = if (open) HeldYellow else Color.White, modifier = Modifier.size(26.dp))
     }
 }
 
 /**
- * The info readout at the top of the picture (design page 15): shutter · ISO · kelvin, in photo and video. Held values
- * (ISO and shutter by hand or under AE LOCK, a held white balance) are yellow, with a ✕ that puts everything back to auto;
- * a tap on the values opens the manual panel.
+ * The info readout (design page 15): shutter · ISO · kelvin, in photo and video. Upright it stands in the top bar, with
+ * Exposure on a line of its own while it isn't 0 (four values don't fit between the buttons); sideways, [onPicture], it is
+ * one line on a pill at the top of the picture. Held values (ISO and shutter by hand or under AE LOCK, a held white
+ * balance) are yellow, with a ✕ that puts everything back to auto; a tap on the values opens the manual panel.
  */
 @Composable
 internal fun InfoReadoutBar(
@@ -624,48 +614,64 @@ internal fun InfoReadoutBar(
     onAuto: () -> Unit,
     modifier: Modifier = Modifier,
     videoMode: Boolean = false,
+    onPicture: Boolean = false,
 ) {
     val shutter = readout.exposureNs?.let(InfoReadout::shutterText) ?: NONE
     val iso = readout.iso?.let { "ISO $it" } ?: "ISO $NONE"
     val kelvin = readout.kelvin?.let(InfoReadout::kelvinText) ?: NONE
-    val exposureColour = if (state.exposureHeld) HELD_YELLOW else Color.White
-    val text = buildAnnotatedString {
+    val exposureColour = if (state.exposureHeld) HeldYellow else Color.White
+    val ev = if (state.evHeld) {
+        (if (videoMode) VideoExposure.formatEvShort(state.exposureEv) else formatExposure(state.exposureEv)) + " EV"
+    } else {
+        null
+    }
+    val values = buildAnnotatedString {
         withStyle(SpanStyle(color = exposureColour)) { append(shutter) }
         withStyle(SpanStyle(color = AUTO_GREY)) { append(" · ") }
         withStyle(SpanStyle(color = exposureColour)) { append(iso) }
         withStyle(SpanStyle(color = AUTO_GREY)) { append(" · ") }
-        withStyle(SpanStyle(color = if (state.whiteBalanceHeld) HELD_YELLOW else Color.White)) { append(kelvin) }
-        if (state.evHeld) {
-            val evText = if (videoMode) VideoExposure.formatEvShort(state.exposureEv) else formatExposure(state.exposureEv)
+        withStyle(SpanStyle(color = if (state.whiteBalanceHeld) HeldYellow else Color.White)) { append(kelvin) }
+        if (ev != null && onPicture) {
             withStyle(SpanStyle(color = AUTO_GREY)) { append(" · ") }
-            withStyle(SpanStyle(color = HELD_YELLOW)) { append("$evText EV") }
+            withStyle(SpanStyle(color = HeldYellow)) { append(ev) }
         }
     }
+    val style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum")
+    val height = if (onPicture) 26.dp else 48.dp
     Row(
         modifier
-            .height(26.dp)
-            .clip(RoundedCornerShape(13.dp))
-            .background(Color(0x88000000)),
+            .height(height)
+            .then(if (onPicture) Modifier.clip(CircleShape).background(CameraSurface) else Modifier),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            text,
-            style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum"),
-            maxLines = 1,
-            modifier = Modifier
+        Column(
+            Modifier
+                .weight(1f, fill = false)
+                .fillMaxHeight()
                 .clickable(role = Role.Button, onClickLabel = tr("Manual controls"), onClick = onOpen)
-                .padding(horizontal = 10.dp, vertical = 4.dp),
-        )
+                .padding(horizontal = if (onPicture) 10.dp else 2.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            // Between the bar's buttons a narrow phone has less room than the values take at full size.
+            BasicText(
+                values,
+                style = style,
+                maxLines = 1,
+                softWrap = false,
+                autoSize = if (onPicture) null else TextAutoSize.StepBased(minFontSize = 8.sp, maxFontSize = 12.sp, stepSize = 0.5.sp),
+            )
+            if (ev != null && !onPicture) BasicText(ev, style = style.copy(color = HeldYellow), maxLines = 1, softWrap = false)
+        }
         if (state.held) {
-            // 44 dp to the finger: the ✕'s box reaches past the pill's height.
             Box(
                 Modifier
-                    .size(width = 30.dp, height = 26.dp)
+                    .size(width = 32.dp, height = height)
                     .clickable(role = Role.Button, onClickLabel = tr("All back to auto"), onClick = onAuto)
                     .semantics { contentDescription = tr("All back to auto") },
                 contentAlignment = Alignment.Center,
             ) {
-                Text("✕", style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.SemiBold), color = HELD_YELLOW)
+                Text("✕", style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.SemiBold), color = HeldYellow)
             }
         }
     }
@@ -684,7 +690,7 @@ internal fun LockChip(chip: InfoReadout.Chip, onRelease: () -> Unit, modifier: M
         color = Color.Black,
         modifier = modifier
             .clip(RoundedCornerShape(16.dp))
-            .background(HELD_YELLOW)
+            .background(HeldYellow)
             .clickable(role = Role.Button, onClick = onRelease)
             .padding(horizontal = 16.dp, vertical = 8.dp),
     )

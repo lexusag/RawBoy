@@ -137,4 +137,4 @@ private val LONG_TICK = 14.dp
 private val SHORT_TICK = 8.dp
 
 /** The lock chip's yellow. */
-private val RULER_YELLOW = Color(0xFFFFD54F)
+private val RULER_YELLOW = HeldYellow

@@ -7,12 +7,12 @@ import org.junit.Test
 
 /** The fixed viewfinder zone (design page 18): controls keep their places whatever the picture's shape. */
 class PortraitGeometryTest {
-    // A Pixel 9 Pro at density 3 inside the system bars: 1280 x 2610 px; bar 48 dp, stock name 44 dp, shutter rows 132 dp.
+    // A Pixel 9 Pro at density 3 inside the system bars: 1280 x 2610 px; bar 48 dp, stock name 44 dp, shutter rows 148 dp.
     private val w = 1280
     private val h = 2610
     private val bar = 144
     private val name = 132
-    private val shutter = 396
+    private val shutter = 444
 
     private fun at(aspect: Float) = PortraitGeometry.portrait(w, h, bar, name, shutter, aspect)
 
@@ -64,17 +64,17 @@ class PortraitGeometryTest {
     @Test
     fun shortScreenLaysTheBarAndControlsOverThePicture() {
         // Pixel 2 at density 2.625: 1080 x 1730 px inside the system bars.
-        val g = PortraitGeometry.portrait(1080, 1730, 126, 116, 347, 3f / 4f)
+        val g = PortraitGeometry.portrait(1080, 1730, 126, 116, 389, 3f / 4f)
         assertTrue(g.compact)
         assertTrue(g.picture.width >= 1080 * COMPACT_PICTURE_SHARE)
         // The zone is what the bar and the controls leave uncovered; the controls sit right above the shutter rows.
         assertEquals(126, g.zone.top)
-        assertEquals(1730 - 347 - 116, g.zone.bottom)
+        assertEquals(1730 - 389 - 116, g.zone.bottom)
         assertEquals(g.zone.bottom, g.controls.top)
         assertTrue(g.pictureUnderBar)
         assertTrue(g.pictureUnderControls)
         // And it stays put for video too.
-        val video = PortraitGeometry.portrait(1080, 1730, 126, 116, 347, 9f / 16f)
+        val video = PortraitGeometry.portrait(1080, 1730, 126, 116, 389, 9f / 16f)
         assertEquals(g.zone, video.zone)
         assertEquals(g.controls, video.controls)
     }

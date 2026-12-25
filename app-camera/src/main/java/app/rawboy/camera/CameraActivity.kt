@@ -37,6 +37,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import app.rawboy.camera.qr.QrPayload
+import app.rawboy.camera.ui.CameraAccent
 import app.rawboy.camera.ui.CameraScreen
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
@@ -465,7 +466,7 @@ class CameraActivity : ComponentActivity() {
 // Neutral greys in place of Material's default purple-tinted containers (slider tracks, the selected filter chip, the
 // look menu and the Settings sheet): nothing but the amber accent carries colour next to the viewfinder.
 private val CameraColors = darkColorScheme(
-    primary = Color(0xFFFFB74D),
+    primary = CameraAccent,
     onPrimary = Color(0xFF2B1700),
     secondary = Color(0xFF80CBC4),
     secondaryContainer = Color(0xFF3A3A3C),

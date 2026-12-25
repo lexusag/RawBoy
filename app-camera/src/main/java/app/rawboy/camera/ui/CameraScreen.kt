@@ -70,7 +70,6 @@ import androidx.compose.runtime.key
 import androidx.compose.ui.zIndex
 import app.rawboy.camera.qr.QrPayload
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.ui.text.style.TextOverflow
 import app.rawboy.view.HistogramView
 import android.content.Intent
@@ -117,7 +116,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -133,7 +131,6 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -170,6 +167,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
@@ -347,7 +345,6 @@ fun CameraScreen(
     val context = LocalContext.current
     var showSettings by remember { mutableStateOf(false) }
     val appName = remember { context.applicationInfo.loadLabel(context.packageManager).toString() }
-    var showHelp by remember { mutableStateOf(false) }
     var showGallery by remember { mutableStateOf(false) }
     var stockTrayOpen by remember { mutableStateOf(false) }
     // The manual panel (ISO, shutter, WB, EV) over the bottom of the picture, and the value its dial turns.
@@ -397,7 +394,7 @@ fun CameraScreen(
     // Video wants the microphone: asked when the mode is first switched on.
     LaunchedEffect(videoMode) { if (videoMode && !vm.hasAudioPermission()) requestAudio() }
     // The volume keys don't shoot while a sheet or the gallery is open.
-    LaunchedEffect(showSettings, showHelp, showGallery) { vm.settingsOpen = showSettings || showHelp || showGallery }
+    LaunchedEffect(showSettings, showGallery) { vm.settingsOpen = showSettings || showGallery }
     // The viewfinder isn't drawn under Settings or the gallery (Viewfinder's `paused`): stop the camera's stream too.
     LaunchedEffect(showSettings, showGallery) { vm.setCovered(showSettings || showGallery) }
 
@@ -452,43 +449,39 @@ fun CameraScreen(
         // The status is the unsaved shots' Retry: tapping it saves them again.
         val retryShown = unsaved > 0 && pending == 0 && !merging && recordingMs == null && !longExposing && selfTimerLeft == null
         val onStatusClick: (() -> Unit)? = if (retryShown) ({ vm.retryUnsaved() }) else null
-        val barButtons = @Composable {
-            if (street) {
-                StreetModePill(onClick = vm::exitStreetMode)
-                RawButton(settings.keepDng) { vm.setKeepDng(!settings.keepDng) }
-            } else if (easy) {
-                // RAW, Frames, the flash and the way back to Settings (where Easy mode is switched off).
-                if (!videoMode) {
-                    RawButton(settings.keepDng) { vm.setKeepDng(!settings.keepDng) }
-                    AspectButton(settings.frameAspect, uprightAspect, vm::setFrameAspect)
-                    FrameButton(settings.photoFrame) { vm.togglePhotoFrame() }
-                    if (flashAvailable) FlashButton(settings.flash, screenFlashCamera, vm::cycleFlash)
-                } else if (torchAvailable) {
-                    TorchButton(videoTorch, vm::toggleVideoTorch)
-                }
-            } else if (!videoMode) {
-                RawButton(settings.keepDng) { vm.setKeepDng(!settings.keepDng) }
-                AspectButton(settings.frameAspect, uprightAspect, vm::setFrameAspect)
-                // Frames are in the FX panel by the shutter. Portrait (depth map) and burst merge need hundreds of MB: hidden under 6 GB (DeviceMemory).
-                if (DeviceMemory.heavyFeatures) {
-                    PortraitButton(settings.portraitActive, vm::togglePortrait)
-                    BurstButton(settings.burstMode, settings.burstFrames(lightLevel).takeIf { it > 1 } ?: settings.burstFrameCount, lowLight, hiRes, flashAvailable && settings.flash != FlashMode.OFF && !doubleMode && !longMode) { vm.setBurstMode(settings.burstMode.next()) }
-                }
-                // LONG and double exposures shoot without the flash (it waits for Photo mode).
-                if (flashAvailable && !longMode && !doubleMode) FlashButton(settings.flash, screenFlashCamera, vm::cycleFlash)
-            } else if (torchAvailable) {
+        // The bar's two ends (as on the iPhone): the flash and burst merge on one, RAW and Settings on the other. A button
+        // that isn't offered now keeps its place, so nothing in the bar moves.
+        val flashButton = @Composable {
+            if (videoMode) {
                 // Video: the flash LED held on while filming (also mid-recording); off again on leaving video mode.
-                TorchButton(videoTorch, vm::toggleVideoTorch)
-            }
-            if (!easy && !street) CameraHelpButton(onOpenChange = { showHelp = it })
-            IconButton(onClick = { showSettings = true }) {
-                Icon(Icons.Filled.Settings, contentDescription = tr("Settings"))
+                if (torchAvailable) TorchButton(videoTorch, vm::toggleVideoTorch) else Spacer(Modifier.size(BAR_BUTTON_SIZE))
+            } else if (flashAvailable && !longMode && !doubleMode) {
+                // LONG and double exposures shoot without the flash (it waits for Photo mode).
+                FlashButton(settings.flash, screenFlashCamera, vm::cycleFlash)
+            } else {
+                Spacer(Modifier.size(BAR_BUTTON_SIZE))
             }
         }
-        // Next to the shutter, under the thumb: the Photo / Long / Video switch, with the experimental timer beside it.
-        val extras = @Composable {
-            if (!videoMode && shown.experimental) {
-                TimerButton(settings.selfTimer) { vm.cycleSelfTimer() }
+        val barStart = @Composable {
+            if (street) {
+                StreetModePill(onClick = vm::exitStreetMode)
+            } else {
+                flashButton()
+                // Burst merge needs hundreds of MB: hidden under 6 GB (DeviceMemory). LONG stacks frames of its own.
+                if (!easy && !videoMode && !longMode && DeviceMemory.heavyFeatures) {
+                    BurstButton(settings.burstMode, settings.burstFrames(lightLevel).takeIf { it > 1 } ?: settings.burstFrameCount, lowLight, hiRes, flashAvailable && settings.flash != FlashMode.OFF && !doubleMode) { vm.setBurstMode(settings.burstMode.next()) }
+                }
+            }
+        }
+        val barEnd = @Composable {
+            if (street || !videoMode) RawButton(settings.keepDng) { vm.setKeepDng(!settings.keepDng) }
+            if (easy && !street && !videoMode) {
+                // Easy mode has no FX panel: its shape and frame stay up here.
+                AspectButton(settings.frameAspect, uprightAspect, vm::setFrameAspect)
+                FrameButton(settings.photoFrame) { vm.togglePhotoFrame() }
+            }
+            IconButton(onClick = { showSettings = true }) {
+                Icon(Icons.Filled.Settings, contentDescription = tr("Settings"))
             }
         }
         val selectMode = { mode: CaptureMode ->
@@ -587,9 +580,10 @@ fun CameraScreen(
                     Box(
                         Modifier
                             .fillMaxSize()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(Color(0xFF2A2A2A))
-                            .clickable(enabled = status != CameraStatus.OPENING) { vm.switchFacing() },
+                            .padding(4.dp)
+                            .clip(CircleShape)
+                            .background(PlateFill)
+                            .clickable(enabled = status != CameraStatus.OPENING, role = Role.Button) { vm.switchFacing() },
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
@@ -644,8 +638,21 @@ fun CameraScreen(
             with(screenDensity) { loupeAt(x, y, viewSize, LOUPE_SIZE.toPx(), LOUPE_GAP.toPx()) }
         }
         val pictureAspect = uprightAspect.let { if (turns % 2 == 1) 1f / it else it }
-        // The info readout's line at the top of the zone: the chips, histogram and status sit under it.
-        val readoutTop = if (!easy && !street) READOUT_HEIGHT else 0.dp
+        val readout = @Composable { m: Modifier ->
+            InfoReadoutBar(
+                readout = infoReadout,
+                state = readoutState,
+                // A second tap closes them again.
+                onOpen = { manualOpen = !manualOpen },
+                onAuto = vm::allToAuto,
+                modifier = m,
+                videoMode = videoMode,
+                onPicture = landscape,
+            )
+        }
+        // Sideways the info readout is a line at the top of the picture, with the chips, histogram and status under it;
+        // upright it is in the bar.
+        val readoutTop = if (landscape && !easy && !street) READOUT_HEIGHT else 0.dp
         CameraLayout(
             landscape = landscape,
             controlsWidth = if (easy || street) EASY_LANDSCAPE_CONTROLS_WIDTH else LANDSCAPE_CONTROLS_WIDTH,
@@ -660,7 +667,10 @@ fun CameraScreen(
                         Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
                         verticalArrangement = Arrangement.SpaceEvenly,
                         horizontalAlignment = Alignment.CenterHorizontally,
-                    ) { barButtons() }
+                    ) {
+                        barStart()
+                        barEnd()
+                    }
                 } else {
                     Row(
                         Modifier
@@ -669,8 +679,18 @@ fun CameraScreen(
                             .padding(horizontal = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Spacer(Modifier.weight(1f))
-                        barButtons()
+                        // Both ends take the same width, so the values between them stand in the middle.
+                        if (easy || street) {
+                            barStart()
+                            Spacer(Modifier.weight(1f))
+                        } else {
+                            Row(Modifier.width(BAR_BUTTON_SIZE * 2)) { barStart() }
+                            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { readout(Modifier) }
+                        }
+                        Row(
+                            if (easy || street) Modifier else Modifier.width(BAR_BUTTON_SIZE * 2),
+                            horizontalArrangement = Arrangement.End,
+                        ) { barEnd() }
                     }
                 }
             },
@@ -1007,7 +1027,7 @@ fun CameraScreen(
                                 .align(Alignment.BottomStart)
                                 .padding(start = 10.dp, bottom = 10.dp)
                                 .clip(RoundedCornerShape(6.dp))
-                                .background(Color(0x88000000))
+                                .background(CameraSurface)
                                 .padding(horizontal = 7.dp, vertical = 3.dp),
                         )
                     }
@@ -1054,8 +1074,7 @@ fun CameraScreen(
                             )
                         }
                     }
-                    // Top left: the one lock chip (AF LOCK, AE/AF LOCK or TRACKING); the histogram has the top right, the
-                    // info readout the top middle. Held exposure and white balance need no chip: the readout says it.
+                    // Top left: the one lock chip (AF LOCK, AE/AF LOCK or TRACKING); the histogram has the top right. Held exposure and white balance need no chip: the readout says it.
                     readoutState.chip?.let { chip ->
                         LockChip(
                             chip,
@@ -1063,17 +1082,7 @@ fun CameraScreen(
                             modifier = Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = 4.dp + readoutTop),
                         )
                     }
-                    if (!easy && !street) {
-                        InfoReadoutBar(
-                            readout = infoReadout,
-                            state = readoutState,
-                            // A second tap closes them again.
-                            onOpen = { manualOpen = !manualOpen },
-                            onAuto = vm::allToAuto,
-                            modifier = Modifier.align(Alignment.TopCenter).padding(top = 4.dp),
-                            videoMode = videoMode,
-                        )
-                    }
+                    if (landscape && !easy && !street) readout(Modifier.align(Alignment.TopCenter).padding(top = 4.dp))
                     // Top right; the AF lock chip is at the top left.
                     if (shown.showHistogram) {
                         LiveHistogramOverlay(
@@ -1082,7 +1091,7 @@ fun CameraScreen(
                                 .align(Alignment.TopEnd)
                                 .padding(top = readoutTop)
                                 .padding(8.dp)
-                                .size(width = 120.dp, height = 48.dp),
+                                .size(width = 80.dp, height = 48.dp),
                         )
                     }
                     // Video: stabilization on/off in one tap, under the histogram (Settings › Video stabilization picks the mode).
@@ -1144,7 +1153,7 @@ fun CameraScreen(
                                 .align(Alignment.TopCenter)
                                 .padding(top = statusTop, start = 12.dp, end = 12.dp)
                                 .clip(RoundedCornerShape(16.dp))
-                                .background(Color(0xCC000000))
+                                .background(NoticeSurface)
                                 .then(onStatusClick?.let { Modifier.clickable(onClick = it) } ?: Modifier)
                                 .padding(horizontal = 12.dp, vertical = 5.dp),
                         )
@@ -1153,14 +1162,14 @@ fun CameraScreen(
                         Text(
                             warning,
                             style = MaterialTheme.typography.labelMedium,
-                            color = EXPERIMENTAL_ORANGE,
+                            color = NoticeWarning,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
                                 .padding(top = if (!landscape && statusText.isNotEmpty()) statusTop + 32.dp else 8.dp + readoutTop, start = 12.dp, end = 12.dp)
                                 .clip(RoundedCornerShape(16.dp))
-                                .background(Color(0xCC000000))
+                                .background(NoticeSurface)
                                 .padding(horizontal = 12.dp, vertical = 5.dp),
                         )
                     }
@@ -1187,7 +1196,7 @@ fun CameraScreen(
                         exit = slideOutVertically(tween(160)) { it } + fadeOut(tween(120)),
                         modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
                     ) {
-                        EffectsPanel(settings, vm, onClose = { fxOpen = false })
+                        EffectsPanel(settings, vm, uprightAspect, timer = shown.experimental, onClose = { fxOpen = false })
                     }
                     // Non-blocking bottom-docked stock tray: keeps the upper viewfinder live while auditioning stocks.
                     AnimatedVisibility(
@@ -1254,7 +1263,7 @@ fun CameraScreen(
                             modifier = Modifier
                                 .align(Alignment.BottomStart)
                                 .padding(12.dp)
-                                .background(Color(0x99000000))
+                                .background(CameraSurface)
                                 .padding(horizontal = 8.dp, vertical = 4.dp),
                         )
                     }
@@ -1426,54 +1435,39 @@ fun CameraScreen(
                         videoMode = videoMode,
                     )
                 } else {
-                    // A clean screen (design page 01): the stock's name under the picture (a tap opens the stock tray
-                    // with Film, B&W and Warmth or the filter), the manual controls' button at its right.
+                    // A clean screen (design page 01): the stock's name alone under the picture, with the frame's name
+                    // after it while one is on. A tap opens the stock tray, as the film button by the shutter does.
                     val doubleHeldPill = doubleMode && doubleFirstHeld
                     val manualExposureOn = manualExposure != null && canSetExposure
-                    if (videoMode && recordingMs != null && !manualExposureOn) {
-                        // While recording video, the stock can't change: put a gradual Exposure slider right above the
-                        // record button so exposure is reachable with zero taps.
-                        Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
+                    val stockName = @Composable { paired: Boolean ->
+                        StockName(
+                            name = settings.look.name,
+                            frame = settings.photoFrame.takeIf { it != PhotoFrame.NONE && !videoMode }?.let { tr(it.label) },
+                            open = stockTrayOpen,
+                            enabled = recordingMs == null,
+                            onClick = { stockTrayOpen = !stockTrayOpen },
+                            paired = paired,
+                        )
+                    }
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (videoMode && recordingMs != null && !manualExposureOn) {
+                            // While recording video, the stock can't change: put a gradual Exposure slider right above
+                            // the record button so exposure is reachable with zero taps.
                             VideoExposureBar(
                                 exposureEv = settings.exposureEv,
                                 onChange = vm::setExposure,
                                 modifier = Modifier.weight(1f),
                             )
-                            ManualButton(open = manualOpen, held = readoutState.held) { manualOpen = !manualOpen }
+                        } else {
+                            // LONG's preset and length, or the held double exposure's blend · 1/2, beside the name.
+                            val paired = longMode || doubleHeldPill
+                            Box(Modifier.weight(1f, fill = false)) { stockName(paired) }
+                            if (longMode) longPill() else if (doubleHeldPill) doublePill()
                         }
-                    } else if (longMode || doubleHeldPill) {
-                        // LONG mode (as the iPhone): the preset and length beside the stock's name; double exposure:
-                        // once the first shot is held, its blend · 1/2 capsule and discard button.
-                        Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            StockName(
-                                name = settings.look.name,
-                                open = stockTrayOpen,
-                                enabled = recordingMs == null,
-                                onClick = { stockTrayOpen = !stockTrayOpen },
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
-                            if (longMode) longPill() else doublePill()
-                        }
-                    } else {
-                    Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp), contentAlignment = Alignment.Center) {
-                        StockName(
-                            name = settings.look.name,
-                            open = stockTrayOpen,
-                            enabled = recordingMs == null,
-                            onClick = { stockTrayOpen = !stockTrayOpen },
-                            modifier = Modifier.padding(horizontal = 52.dp),
-                        )
-                        Box(Modifier.align(Alignment.CenterEnd)) {
-                            ManualButton(open = manualOpen, held = readoutState.held) { manualOpen = !manualOpen }
-                        }
-                    }
                     }
                 }
                 }
@@ -1486,7 +1480,6 @@ fun CameraScreen(
                         verticalArrangement = Arrangement.SpaceEvenly,
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        extras()
                         if (!street) ModeSwitch(captureMode, showLong = !easy, enabled = modeSwitchEnabled, vertical = true, onSelect = selectMode)
                         switchButton()
                         shutterButton()
@@ -1509,50 +1502,57 @@ fun CameraScreen(
                         },
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        if (!street) {
-                            Row(
-                                Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
-                                    if (!videoMode && shown.experimental) TimerButton(settings.selfTimer) { vm.cycleSelfTimer() }
-                                }
-                                ModeSwitch(captureMode, showLong = !easy, enabled = modeSwitchEnabled, onSelect = selectMode)
-                                Spacer(Modifier.weight(1f))
-                            }
-                        }
+                        val sides = Modifier.fillMaxWidth().padding(horizontal = SHUTTER_ROW_PADDING)
+                        // Film, B&W, the shutter, FX and the manual controls. Both sides take the same width, so the
+                        // shutter stays in the middle; what isn't offered now keeps its place.
                         Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 24.dp, vertical = if (easy || street) 14.dp else 8.dp),
+                            sides.padding(vertical = if (easy || street) 14.dp else 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            // Both sides take the same width, so the shutter stays in the middle; B&W sits between it and the last photo.
                             Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                                lastPhoto()
-                                Spacer(Modifier.weight(1f))
-                                if (!easy && !street && Edition.monoLooks.isNotEmpty() && !stockTrayOpen && recordingMs == null) {
-                                    MonoToggle(settings.monoMode, toggleMono, touchTarget = 48.dp)
+                                if (easy || street) {
+                                    lastPhoto()
+                                } else {
+                                    FilmButton(settings.look.name, stockTrayOpen, enabled = recordingMs == null) { stockTrayOpen = !stockTrayOpen }
+                                    Spacer(Modifier.weight(1f))
+                                    if (Edition.monoLooks.isNotEmpty() && !stockTrayOpen && recordingMs == null) {
+                                        MonoToggle(settings.monoMode, toggleMono, touchTarget = 48.dp)
+                                    }
+                                    Spacer(Modifier.weight(1f))
                                 }
-                                Spacer(Modifier.weight(1f))
                             }
                             shutterButton()
-                            // FX mirrors B&W on the other side in photo mode; in video mode, EV sits there for one-tap Exposure.
+                            // FX mirrors B&W in photo mode; in video mode, EV sits there for one-tap Exposure.
                             Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
                                 Spacer(Modifier.weight(1f))
-                                if (!easy && !street && !videoMode && recordingMs == null) {
-                                    fxButton()
-                                } else if (!easy && !street && videoMode && recordingMs == null) {
-                                    VideoEvButton(
-                                        exposureEv = settings.exposureEv,
-                                        open = videoEvOpen,
-                                        disabled = manualExposure != null && canSetExposure,
-                                        onToggle = { videoEvOpen = !videoEvOpen },
-                                        onReset = { vm.setExposure(0f) },
-                                    )
+                                if (easy || street) {
+                                    switchButton()
+                                } else {
+                                    if (!videoMode) {
+                                        fxButton()
+                                    } else if (recordingMs == null) {
+                                        VideoEvButton(
+                                            exposureEv = settings.exposureEv,
+                                            open = videoEvOpen,
+                                            disabled = manualExposure != null && canSetExposure,
+                                            onToggle = { videoEvOpen = !videoEvOpen },
+                                            onReset = { vm.setExposure(0f) },
+                                        )
+                                    }
+                                    Spacer(Modifier.weight(1f))
+                                    ManualButton(open = manualOpen) { manualOpen = !manualOpen }
                                 }
-                                Spacer(Modifier.weight(1f))
-                                switchButton()
+                            }
+                        }
+                        // The last photo, the modes and the selfie switch; Easy and Street mode have the first and the last
+                        // beside their big shutter.
+                        if (!street) {
+                            Row(sides.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                if (!easy) lastPhoto()
+                                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                                    ModeSwitch(captureMode, showLong = !easy, enabled = modeSwitchEnabled, onSelect = selectMode)
+                                }
+                                if (!easy) switchButton()
                             }
                         }
                     }
@@ -1613,7 +1613,7 @@ private fun QrChip(code: QrPayload, onOpen: () -> Unit, onDismiss: () -> Unit, m
         modifier
             .widthIn(max = 360.dp)
             .clip(RoundedCornerShape(24.dp))
-            .background(Color(0xCC000000))
+            .background(NoticeSurface)
             .clickable(onClick = onOpen)
             .padding(start = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1654,7 +1654,7 @@ private fun ZoomControl(zoom: Float, onZoom: (Float) -> Unit, modifier: Modifier
     val label = zoomLabel(zoom)
     val next = ZOOM_PRESETS.firstOrNull { it > zoom + 0.05f } ?: ZOOM_PRESETS.first()
     Column(
-        modifier.clip(RoundedCornerShape(28.dp)).background(Color(0x99000000)).padding(4.dp),
+        modifier.clip(RoundedCornerShape(28.dp)).background(CameraSurface).padding(4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -1663,7 +1663,7 @@ private fun ZoomControl(zoom: Float, onZoom: (Float) -> Unit, modifier: Modifier
             Modifier
                 .size(48.dp)
                 .clip(CircleShape)
-                .background(if (zoom > 1.05f) Color(0xFFD0D0D0) else Color.Transparent)
+                .background(if (zoom > 1.05f) LensSelected else Color.Transparent)
                 .clickable(role = Role.Button, onClickLabel = tr("Zoom %s times", zoomLabel(next))) { onZoom(next) }
                 .semantics { contentDescription = tr("Zoom %s times", label); stateDescription = tr("%s times", label) },
             contentAlignment = Alignment.Center,
@@ -1749,7 +1749,7 @@ private fun LensSelector(
                 Modifier
                     .size(if (vertical) 44.dp else 48.dp)
                     .clip(CircleShape)
-                    .background(if (isSelected) Color(0xFFD0D0D0) else Color.Transparent)
+                    .background(if (isSelected) LensSelected else Color.Transparent)
                     .clickable(role = Role.Button) { onSelect(label) }
                     .semantics { this.selected = isSelected },
                 contentAlignment = Alignment.Center,
@@ -1764,7 +1764,7 @@ private fun LensSelector(
     }
     val shape = modifier
         .clip(RoundedCornerShape(28.dp))
-        .background(if (vertical) Color(0xFF1C1C1C) else Color(0x99000000))
+        .background(if (vertical) PanelChipFill else CameraSurface)
         .padding(4.dp)
     if (vertical) {
         Column(shape, verticalArrangement = Arrangement.spacedBy(4.dp), horizontalAlignment = Alignment.CenterHorizontally) { buttons() }
@@ -1793,7 +1793,7 @@ private fun ZoomSelector(
                 Modifier
                     .size(if (vertical) 44.dp else 48.dp)
                     .clip(CircleShape)
-                    .background(if (isSelected) Color(0xFFD0D0D0) else Color.Transparent)
+                    .background(if (isSelected) LensSelected else Color.Transparent)
                     .clickable(role = Role.Button) { onSelect(preset) }
                     .semantics { this.selected = isSelected },
                 contentAlignment = Alignment.Center,
@@ -1809,7 +1809,7 @@ private fun ZoomSelector(
     }
     val shape = modifier
         .clip(RoundedCornerShape(28.dp))
-        .background(if (vertical) Color(0xFF1C1C1C) else Color(0x99000000))
+        .background(if (vertical) PanelChipFill else CameraSurface)
         .padding(4.dp)
     if (vertical) {
         Column(shape, verticalArrangement = Arrangement.spacedBy(4.dp), horizontalAlignment = Alignment.CenterHorizontally) { buttons() }
@@ -1919,7 +1919,7 @@ private fun StabilizationButton(on: Boolean, enabled: Boolean, onClick: () -> Un
             .size(40.dp)
             .graphicsLayer { alpha = if (enabled) 1f else 0.4f }
             .clip(CircleShape)
-            .background(if (on) Color.White.copy(alpha = 0.92f) else Color(0x99000000))
+            .background(if (on) Color.White.copy(alpha = 0.92f) else CameraSurface)
             .clickable(enabled = enabled, role = Role.Switch, onClick = onClick)
             .semantics {
                 contentDescription = label
@@ -1996,7 +1996,7 @@ private fun Shutter(
     val accent = MaterialTheme.colorScheme.primary
     val ring = if (queued || mergeRing) accent else if (enabled) Color.White else Color.Gray
     // Video: a red dot; while recording, shooting a long exposure, or counting down a timer, a stop square.
-    val fill = if (!video) { if (queued) ring else if (enabled) Color.White else Color.Gray } else if (enabled) Color(0xFFE53935) else Color.Gray
+    val fill = if (!video) { if (queued) ring else if (enabled) Color.White else Color.Gray } else if (enabled) NoticeCritical else Color.Gray
     val shape = if (stopping) RoundedCornerShape(8.dp) else CircleShape
     val durationBadge = when {
         video || stopping -> null
@@ -2102,17 +2102,17 @@ private fun Shutter(
     }
 }
 
-/** Amber Street mode badge in the top bar; tapping exits Street mode into the full camera. */
+/** Street mode's badge (a mode's grey capsule) in the top bar; tapping exits Street mode into the full camera. */
 @Composable
 private fun StreetModePill(onClick: () -> Unit) {
     Text(
         tr("STREET"),
         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp),
-        color = Color.Black,
+        color = Color.White,
         modifier = Modifier
             .padding(horizontal = 4.dp)
             .clip(RoundedCornerShape(14.dp))
-            .background(MaterialTheme.colorScheme.primary)
+            .background(ActiveCapsule)
             .clickable(
                 onClickLabel = tr("Switch to full camera"),
                 role = Role.Button,
@@ -2132,7 +2132,7 @@ private fun SnapFocusBar(
     Row(
         Modifier
             .clip(RoundedCornerShape(18.dp))
-            .background(Color(0xFF262628))
+            .background(PlateFill)
             .padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -2145,7 +2145,7 @@ private fun SnapFocusBar(
                 color = if (active) Color.Black else Color.White.copy(alpha = 0.8f),
                 modifier = Modifier
                     .clip(RoundedCornerShape(15.dp))
-                    .background(if (active) MaterialTheme.colorScheme.primary else Color.Transparent)
+                    .background(if (active) SelectedFill else Color.Transparent)
                     .clickable(enabled = !active) { onSelect(preset) }
                     .semantics { stateDescription = if (active) tr("Selected") else tr("Not selected") }
                     .padding(horizontal = 11.dp, vertical = 6.dp),
@@ -2168,7 +2168,7 @@ private fun SnapFocusChip(
         color = if (fixed) Color.Black else Color.White,
         modifier = Modifier
             .clip(RoundedCornerShape(16.dp))
-            .background(if (fixed) MaterialTheme.colorScheme.primary else Color(0xFF2A2A2A))
+            .background(if (fixed) SelectedFill else PlateFill)
             .clickable(
                 onClickLabel = tr("Snap focus"),
                 role = Role.Button,
@@ -2229,32 +2229,50 @@ private fun FrameShade(target: Float) {
 private enum class CaptureMode(val label: String) { PHOTO("PHOTO"), LONG("LONG"), VIDEO("VIDEO") }
 
 /**
- * Photo / Long / Video pill under the viewfinder, by the shutter (as Google Camera has it): the active one is filled.
- * Vertical in landscape, where the shutter has its own column. Locked while recording. [showLong] false (Easy mode):
- * Photo and Video only.
+ * PHOTO, LONG and VIDEO by the shutter, as on the iPhone: the active one on a grey capsule, no plate round them. In a row
+ * under the shutter; vertical in landscape, where the shutter has its own column and the active one is also yellow.
+ * Locked while recording. [showLong] false (Easy mode): Photo and Video only.
  */
 @Composable
 private fun ModeSwitch(mode: CaptureMode, showLong: Boolean, enabled: Boolean, vertical: Boolean = false, onSelect: (CaptureMode) -> Unit) {
     val modes = CaptureMode.entries.filter { showLong || it != CaptureMode.LONG }
     val item = @Composable { m: CaptureMode ->
         val selected = m == mode
-        Text(
-            tr(m.label),
-            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold, letterSpacing = 0.8.sp),
-            color = if (selected) Color.Black else Color.White.copy(alpha = if (enabled) 0.8f else 0.4f),
-            modifier = Modifier
-                .clip(RoundedCornerShape(16.dp))
-                .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent)
-                .clickable(enabled = enabled && !selected) { onSelect(m) }
-                .semantics { stateDescription = if (selected) tr("Selected") else tr("Not selected") }
-                .padding(horizontal = if (showLong) 12.dp else 14.dp, vertical = 8.dp),
-        )
+        Box(
+            Modifier
+                .heightIn(min = if (vertical) 40.dp else 48.dp)
+                .clip(RoundedCornerShape(24.dp))
+                .clickable(enabled = enabled && !selected, role = Role.Tab) { onSelect(m) }
+                .semantics { this.selected = selected },
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                tr(m.label),
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = when {
+                    !selected -> Color.White.copy(alpha = 0.6f)
+                    vertical -> HeldYellow
+                    else -> Color.White
+                },
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(if (selected) ActiveCapsule else Color.Transparent)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+            )
+        }
     }
-    val mod = Modifier.clip(RoundedCornerShape(20.dp)).background(Color(0xFF2A2A2A)).padding(3.dp)
+    val dim = Modifier.alpha(if (enabled) 1f else 0.4f)
     if (vertical) {
-        Column(mod, horizontalAlignment = Alignment.CenterHorizontally) { modes.forEach { item(it) } }
+        Column(dim, horizontalAlignment = Alignment.CenterHorizontally) { modes.forEach { item(it) } }
     } else {
-        Row(mod) { modes.forEach { item(it) } }
+        // Fits on every phone; it scrolls only with very large text. Off otherwise, or it would take the swipe that
+        // changes the mode.
+        val scroll = rememberScrollState()
+        Row(dim.horizontalScroll(scroll, enabled = scroll.maxValue in 1 until Int.MAX_VALUE), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            modes.forEach { item(it) }
+        }
     }
 }
 
@@ -2275,14 +2293,14 @@ private fun TwoWaySwitch(
             color = if (selected) Color.Black else Color.White.copy(alpha = if (enabled) 0.8f else 0.4f),
             modifier = Modifier
                 .clip(RoundedCornerShape(16.dp))
-                .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent)
+                .background(if (selected) SelectedFill else Color.Transparent)
                 .clickable(enabled = enabled && !selected) { onSelect(target) }
                 .semantics { stateDescription = if (selected) tr("Selected") else tr("Not selected") }
                 .padding(horizontal = 14.dp, vertical = 8.dp),
         )
     }
     val shape = RoundedCornerShape(20.dp)
-    val mod = Modifier.clip(shape).background(Color(0xFF2A2A2A)).padding(3.dp)
+    val mod = Modifier.clip(shape).background(PlateFill).padding(3.dp)
     if (vertical) {
         Column(mod, horizontalAlignment = Alignment.CenterHorizontally) { item(first, !secondSelected, false); item(second, secondSelected, true) }
     } else {
@@ -2315,7 +2333,7 @@ private fun MonoToggle(on: Boolean, onChange: (Boolean) -> Unit, touchTarget: Dp
             Modifier
                 .size(36.dp)
                 .clip(RoundedCornerShape(10.dp))
-                .background(if (on) Color.White else Color(0xFF2A2A2A)),
+                .background(if (on) Color.White else PlateFill),
             contentAlignment = Alignment.Center,
         ) {
             Text(tr("B&W"), style = MaterialTheme.typography.labelMedium, color = if (on) Color.Black else Color.White)
@@ -2334,7 +2352,7 @@ private fun FilmToggle(on: Boolean, onChange: (Boolean) -> Unit, modifier: Modif
         modifier
             .size(36.dp)
             .clip(RoundedCornerShape(10.dp))
-            .background(if (on) Color.White else Color(0xFF2A2A2A))
+            .background(if (on) Color.White else PlateFill)
             // A switch for TalkBack (checkable, on/off), named on the node that takes the tap.
             .semantics { contentDescription = tr("Film stocks") }
             .toggleable(value = on, role = Role.Switch, onValueChange = onChange),
@@ -2356,7 +2374,6 @@ private fun StockPillButton(
     modifier: Modifier = Modifier,
     alignEnd: Boolean = false,
 ) {
-    val accent = MaterialTheme.colorScheme.primary
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = if (alignEnd) Arrangement.End else Arrangement.Start,
@@ -2365,9 +2382,9 @@ private fun StockPillButton(
         OutlinedButton(
             onClick = onClick,
             enabled = enabled,
-            border = BorderStroke(1.dp, if (open) accent else MaterialTheme.colorScheme.outline),
+            border = BorderStroke(1.dp, if (open) Color.White else MaterialTheme.colorScheme.outline),
             colors = ButtonDefaults.outlinedButtonColors(
-                containerColor = if (open) accent.copy(alpha = 0.14f) else Color.Transparent,
+                containerColor = if (open) Color.White.copy(alpha = 0.14f) else Color.Transparent,
             ),
             contentPadding = PaddingValues(start = 14.dp, end = 8.dp),
             modifier = Modifier
@@ -2387,46 +2404,74 @@ private fun StockPillButton(
     }
 }
 
-/** The stock's name under the picture (portrait): a tap opens the stock tray. */
+/**
+ * The stock's name under the picture (portrait), with the photo [frame]'s name after it while one is on: a tap opens the
+ * stock tray. [paired]: on a capsule, beside LONG's or the double exposure's.
+ */
 @Composable
-private fun StockName(name: String, open: Boolean, enabled: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    val accent = MaterialTheme.colorScheme.primary
-    Text(
-        name,
-        style = MaterialTheme.typography.titleSmall,
-        color = if (open) accent else Color.White.copy(alpha = if (enabled) 0.9f else 0.5f),
-        textAlign = TextAlign.Center,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-        modifier = modifier
+private fun StockName(name: String, frame: String?, open: Boolean, enabled: Boolean, onClick: () -> Unit, paired: Boolean = false) {
+    val shown = if (frame == null) name else "$name · $frame"
+    Box(
+        Modifier
             .heightIn(min = 44.dp)
             .clip(RoundedCornerShape(22.dp))
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .semantics(mergeDescendants = true) {
+                contentDescription = tr("Film stock, %s", shown)
+                stateDescription = if (open) tr("Expanded") else tr("Collapsed")
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            shown,
+            style = MaterialTheme.typography.titleSmall,
+            color = Color.White.copy(alpha = if (paired) 0.85f else 0.65f),
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = if (paired) {
+                Modifier.clip(CircleShape).background(PlateFill).padding(horizontal = 14.dp, vertical = 6.dp)
+            } else {
+                Modifier.padding(horizontal = 16.dp)
+            },
+        )
+    }
+}
+
+/** The film button at the shutter row's start: opens and closes the stock tray, as the stock's name does. */
+@Composable
+private fun FilmButton(name: String, open: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    Box(
+        Modifier
+            .size(56.dp)
+            .alpha(if (enabled) 1f else 0.4f)
+            .clip(CircleShape)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .semantics {
                 contentDescription = tr("Film stock, %s", name)
                 stateDescription = if (open) tr("Expanded") else tr("Collapsed")
-            }
-            .wrapContentHeight(Alignment.CenterVertically)
-            .padding(horizontal = 16.dp),
-    )
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(FilmIcon, contentDescription = null, tint = Color.White, modifier = Modifier.size(26.dp))
+    }
 }
 
 /** Brief translucent readout over the viewfinder when swiping stocks or toggling Film/B&W. */
 @Composable
 private fun StockSwitchHud(look: Look) {
-    val accent = MaterialTheme.colorScheme.primary
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
             .clip(RoundedCornerShape(12.dp))
-            .background(Color(0xCC121214))
+            .background(NoticeSurface)
             .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(12.dp))
             .padding(horizontal = 14.dp, vertical = 8.dp),
     ) {
         Text(
             tr(Looks.categoryLabel(look)).uppercase(),
             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold, letterSpacing = 0.6.sp),
-            color = accent,
+            color = Color.White.copy(alpha = 0.6f),
             maxLines = 1,
         )
         Text(
@@ -2464,7 +2509,6 @@ private fun StockTray(
     toggles: (@Composable RowScope.() -> Unit)? = null,
     sliders: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
-    val accent = MaterialTheme.colorScheme.primary
     val sections = remember(looks) { Looks.pickerSections(looks) }
     var activeCategory by remember(looks) { mutableStateOf<String?>(null) }
     val filterableSections = remember(sections) {
@@ -2480,14 +2524,12 @@ private fun StockTray(
     }
 
     Column(
-        verticalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .background(Color(0xEB121214))
-            .border(BorderStroke(1.dp, Color(0xFF333338)))
+            .panelSurface()
             // Consume taps on the tray surface so they don't fall through to viewfinder focus/dismiss.
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(horizontal = 12.dp, vertical = 4.dp),
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -2506,14 +2548,12 @@ private fun StockTray(
                     StockCategoryChip(
                         label = tr("All"),
                         selected = activeCategory == null,
-                        accent = accent,
                         onClick = { activeCategory = null },
                     )
                     for (sec in filterableSections) {
                         StockCategoryChip(
                             label = tr(sec.shortLabel),
                             selected = activeCategory == sec.id,
-                            accent = accent,
                             onClick = { activeCategory = sec.id },
                         )
                     }
@@ -2521,19 +2561,11 @@ private fun StockTray(
                     Text(
                         tr(Looks.categoryLabel(selected)),
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = accent,
+                        color = Color.White.copy(alpha = 0.6f),
                     )
                 }
             }
-            Text(
-                tr("Done"),
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                color = Color.White.copy(alpha = 0.85f),
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(onClick = onClose)
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-            )
+            PanelDone(onClose)
         }
 
         LazyRow(
@@ -2542,25 +2574,7 @@ private fun StockTray(
             modifier = Modifier.fillMaxWidth(),
         ) {
             items(visibleLooks, key = { it.id }) { look ->
-                val isSelected = look.id == selected.id
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (isSelected) accent else Color(0xFF1C1C1E))
-                        .border(1.dp, if (isSelected) accent else Color(0xFF333338), RoundedCornerShape(8.dp))
-                        .clickable { onSelect(look) }
-                        .semantics { this.selected = isSelected }
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                ) {
-                    Text(
-                        look.name,
-                        style = MaterialTheme.typography.labelLarge.copy(
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                        ),
-                        color = if (isSelected) Color(0xFF1A1206) else Color(0xFFECECEC),
-                        maxLines = 1,
-                    )
-                }
+                PanelChip(look.name, look.id == selected.id, onClick = { onSelect(look) })
             }
         }
 
@@ -2572,20 +2586,20 @@ private fun StockTray(
             Text(
                 tr(Looks.categoryLabel(selected)),
                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                color = accent,
+                color = Color.White.copy(alpha = 0.6f),
                 maxLines = 1,
             )
             if (noteText != null) {
                 Text(
                     " · $noteText",
                     style = MaterialTheme.typography.labelSmall,
-                    color = Color(0xFF9A9AA2),
+                    color = PanelNote,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
         }
-        sliders?.let { Column(content = it) }
+        sliders?.let { Column(Modifier.padding(top = 4.dp), content = it) }
     }
 }
 
@@ -2593,24 +2607,26 @@ private fun StockTray(
 private fun StockCategoryChip(
     label: String,
     selected: Boolean,
-    accent: Color,
     onClick: () -> Unit,
 ) {
     Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
-            .background(if (selected) accent else Color(0xFF26262A))
-            .clickable(onClick = onClick)
-            .semantics { this.selected = selected }
-            .padding(horizontal = 9.dp, vertical = 4.dp),
+        Modifier
+            .heightIn(min = 48.dp)
+            .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onClick)
+            .semantics { this.selected = selected },
+        contentAlignment = Alignment.Center,
     ) {
         Text(
             label,
             style = MaterialTheme.typography.labelSmall.copy(
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
             ),
-            color = if (selected) Color(0xFF1A1206) else Color(0xFFD0D0D6),
+            color = if (selected) OnSelected else Color.White.copy(alpha = 0.82f),
             maxLines = 1,
+            modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .background(if (selected) SelectedFill else PlateFill)
+                .padding(horizontal = 9.dp, vertical = 4.dp),
         )
     }
 }
@@ -2646,7 +2662,7 @@ private fun FilterRow(selected: BwFilter, onSelect: (BwFilter) -> Unit) {
                             Text(
                                 tr(f.label),
                                 fontWeight = if (isSelected) FontWeight.Bold else null,
-                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                color = MaterialTheme.colorScheme.onSurface,
                             )
                         },
                         onClick = {
@@ -3419,9 +3435,9 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
             LowRamNotice()
             SettingSwitch(
                 title = "Self-timer",
-                subtitle = "A timer button beside the Photo / Long / Video switch: 2, 5 or 10 s",
+                subtitle = "A timer in the FX panel: 2, 5 or 10 s",
                 checked = settings.experimental,
-                accent = EXPERIMENTAL_ORANGE,
+                accent = NoticeWarning,
                 onChange = vm::setExperimental,
             )
             // Phones whose profile doesn't allow RAW video yet (PreviewProfile.rawVideo).
@@ -3430,7 +3446,7 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
                     title = "Video from RAW",
                     subtitle = "Records video from the sensor's raw frames; not yet tried on this phone",
                     checked = settings.rawVideoUntested,
-                    accent = EXPERIMENTAL_ORANGE,
+                    accent = NoticeWarning,
                     enabled = !recording,
                     onChange = vm::setRawVideoUntested,
                 )
@@ -3440,7 +3456,7 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
                 title = "Highlight bracket in burst merge",
                 subtitle = "2 frames at −2 EV for +2 EV linear highlight headroom in 16-bit DNG; keeps normal look",
                 checked = settings.burstHighlightBracket,
-                accent = EXPERIMENTAL_ORANGE,
+                accent = NoticeWarning,
                 onChange = vm::setBurstHighlightBracket,
             )
             if (video4k) {
@@ -3448,7 +3464,7 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
                     title = "Softer 4K RAW video at high ISO",
                     subtitle = "Flat 4K from RAW in low light: from the binned sensor, less noise, about 1080p detail",
                     checked = settings.binnedHighIso4k,
-                    accent = EXPERIMENTAL_ORANGE,
+                    accent = NoticeWarning,
                     enabled = !recording,
                     onChange = vm::setBinnedHighIso4k,
                 )
@@ -3458,7 +3474,7 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
                 title = "Save depth map in DNG",
                 subtitle = "For portrait blur in RawBoy Pro",
                 checked = settings.saveDepth,
-                accent = EXPERIMENTAL_ORANGE,
+                accent = NoticeWarning,
                 onChange = vm::setSaveDepth,
             )
             if (settings.saveDepth) {
@@ -3499,7 +3515,7 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
                     title = "Generate portrait in camera",
                     subtitle = "Blur the background of saved JPEGs with the depth map",
                     checked = settings.depthPortrait,
-                    accent = EXPERIMENTAL_ORANGE,
+                    accent = NoticeWarning,
                     onChange = vm::setDepthPortrait,
                     indent = true,
                 )
@@ -3995,7 +4011,7 @@ private fun <T> SettingChoice(
     }
 }
 
-/** Keep the DNG next to the JPEG (the same setting as in Settings): "RAW" lit when on, dimmed and struck through when off. */
+/** Keep the DNG next to the JPEG (the same setting as in Settings): "RAW" white when on, dimmed and struck through when off. */
 @Composable
 private fun RawButton(keep: Boolean, onClick: () -> Unit) {
     IconButton(onClick = onClick, modifier = Modifier.semantics { stateDescription = if (keep) tr("On") else tr("Off") }) {
@@ -4005,33 +4021,21 @@ private fun RawButton(keep: Boolean, onClick: () -> Unit) {
                 fontWeight = FontWeight.Bold,
                 textDecoration = if (keep) null else TextDecoration.LineThrough,
             ),
-            color = if (keep) MaterialTheme.colorScheme.primary else LocalContentColor.current.copy(alpha = 0.6f),
+            color = if (keep) Color.White else LocalContentColor.current.copy(alpha = 0.6f),
             modifier = Modifier.semantics { contentDescription = tr("Keep RAW (DNG)") },
         )
     }
 }
 
 /**
- * Portrait: blur the saved JPEG's background from the depth map (Settings' Save depth map + Generate portrait in camera,
- * toggled on and off together). Lit while on.
- */
-@Composable
-private fun PortraitButton(on: Boolean, onClick: () -> Unit) {
-    val tint = if (on) MaterialTheme.colorScheme.primary else LocalContentColor.current.copy(alpha = 0.6f)
-    IconButton(onClick = onClick, modifier = Modifier.semantics { stateDescription = if (on) tr("On") else tr("Off") }) {
-        Icon(Icons.Filled.Person, contentDescription = tr("Portrait"), tint = tint)
-    }
-}
-
-/**
- * The photo's shape (Full, 1:1, 4:5, 3:2, 16:9...): its name in the bar, amber when it crops; a tap opens the list. The
+ * The photo's shape (Full, 1:1, 4:5, 3:2, 16:9...): its name in Easy mode's bar, bright when it crops; a tap opens the list. The
  * viewfinder shades what the shape crops off.
  */
 @Composable
 private fun AspectButton(aspect: FrameAspect, uprightAspect: Float, onSelect: (FrameAspect) -> Unit) {
     var open by remember { mutableStateOf(false) }
     val active = aspect != FrameAspect.FULL
-    val tint = if (active) MaterialTheme.colorScheme.primary else LocalContentColor.current.copy(alpha = 0.6f)
+    val tint = if (active) Color.White else LocalContentColor.current.copy(alpha = 0.6f)
     Box {
         TextButton(
             onClick = { open = true },
@@ -4098,7 +4102,7 @@ private fun aspectNote(aspect: FrameAspect): String = when (aspect) {
 @Composable
 private fun FrameButton(frame: PhotoFrame, onClick: () -> Unit) {
     val active = frame != PhotoFrame.NONE
-    val tint = if (active) MaterialTheme.colorScheme.primary else LocalContentColor.current.copy(alpha = 0.6f)
+    val tint = if (active) Color.White else LocalContentColor.current.copy(alpha = 0.6f)
     IconButton(
         onClick = onClick,
         modifier = Modifier.semantics { stateDescription = if (active) tr(frame.label) else tr("Off") },
@@ -4109,7 +4113,7 @@ private fun FrameButton(frame: PhotoFrame, onClick: () -> Unit) {
 
 /**
  * Merge [frameCount] frames (the next shot's 4 or 8), cycling On -> Auto -> Off (the same setting as in Settings).
- * Coloured while it will merge the next shot (On, or Auto in low light; never with the flash or at full sensor
+ * White while it will merge the next shot (On, or Auto in low light; never with the flash or at full sensor
  * resolution), gray otherwise; Auto carries a small "A".
  */
 @Composable
@@ -4122,7 +4126,7 @@ private fun BurstButton(mode: BurstMode, frameCount: Int, lowLight: Boolean, hiR
         mode == BurstMode.AUTO -> if (active) tr("Auto, merging (low light)") else tr("Auto, not merging (enough light)")
         else -> tr("Off")
     }
-    val tint = if (active) MaterialTheme.colorScheme.primary else LocalContentColor.current.copy(alpha = 0.6f)
+    val tint = if (active) Color.White else LocalContentColor.current.copy(alpha = 0.6f)
     IconButton(onClick = onClick, modifier = Modifier.semantics { stateDescription = state }) {
         Box {
             Icon(BurstIcon, contentDescription = tr("Merge %s frames", frameCount), tint = tint)
@@ -4138,44 +4142,18 @@ private fun BurstButton(mode: BurstMode, frameCount: Int, lowLight: Boolean, hiR
     }
 }
 
-/** Self-timer (Experimental), cycling Off, 2, 5, 10 s: the seconds in a badge when set. */
-@Composable
-private fun TimerButton(seconds: Int, onClick: () -> Unit) {
-    val on = seconds > 0
-    val tint = if (on) MaterialTheme.colorScheme.primary else LocalContentColor.current.copy(alpha = 0.6f)
-    IconButton(
-        onClick = onClick,
-        modifier = Modifier.size(40.dp).semantics { stateDescription = if (on) tr("%s seconds", seconds) else tr("Off") },
-    ) {
-        Box {
-            Icon(TimerIcon, contentDescription = tr("Self-timer"), tint = tint)
-            if (on) {
-                Text(
-                    seconds.toString(),
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, lineHeight = 9.sp, fontWeight = FontWeight.Bold),
-                    color = tint,
-                    modifier = Modifier.align(Alignment.BottomEnd).offset(x = 2.dp, y = 2.dp)
-                        .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(3.dp)).padding(horizontal = 1.dp),
-                )
-            }
-        }
-    }
-}
-
 /**
  * LONG mode's preset and length, beside the stock's name ("Water · 5s", as the iPhone's capsule): a tap opens
  * [LongExposurePanel]. Dimmed while the lens is at full sensor resolution, where long exposures don't run.
  */
 @Composable
 private fun LongExposurePill(stack: LongExposureStack, seconds: Int, open: Boolean, inactive: Boolean, onClick: () -> Unit) {
-    val accent = MaterialTheme.colorScheme.primary
-    val tint = if (inactive) Color.White.copy(alpha = 0.5f) else accent
+    val tint = Color.White.copy(alpha = if (inactive) 0.5f else 0.85f)
     Row(
         Modifier
             .heightIn(min = 36.dp)
             .clip(RoundedCornerShape(18.dp))
-            .background(Color(0xFF2A2A2A))
-            .border(1.dp, if (open) accent else Color.Transparent, RoundedCornerShape(18.dp))
+            .background(if (open) ActiveCapsule else PlateFill)
             .clickable(role = Role.Button, onClick = onClick)
             .semantics {
                 contentDescription = tr("Long exposure")
@@ -4223,7 +4201,7 @@ private fun DoubleExposureChip(
     val accent = MaterialTheme.colorScheme.primary
     val text = if (on) (if (held) "1/2" else tr(blend.label)) else null
     val fg = if (on) accent else Color.White.copy(alpha = 0.7f)
-    val bg = if (compact) Color(0xE6292929) else Color(0xA6000000)
+    val bg = if (compact) PlateFill.copy(alpha = 0.9f) else CameraSurface
     val spokenValue = when {
         !on -> tr("Off")
         held -> tr("%s, first shot taken", tr(blend.label))
@@ -4333,7 +4311,7 @@ private fun DoubleExposurePill(blend: DoubleExposureBlend, onDiscard: () -> Unit
             Modifier
                 .heightIn(min = 36.dp)
                 .clip(RoundedCornerShape(18.dp))
-                .background(Color(0xFF2A2A2A))
+                .background(PlateFill)
                 .clearAndSetSemantics {
                     contentDescription = tr("Double exposure")
                     stateDescription = tr("%s, first shot taken", tr(blend.label))
@@ -4357,7 +4335,7 @@ private fun DoubleExposurePill(blend: DoubleExposureBlend, onDiscard: () -> Unit
             Modifier
                 .size(36.dp)
                 .clip(RoundedCornerShape(18.dp))
-                .background(Color(0xFF2A2A2A))
+                .background(PlateFill)
                 .clickable(role = Role.Button, onClick = onDiscard)
                 .semantics { contentDescription = tr("Discard the first shot") },
             contentAlignment = Alignment.Center,
@@ -4367,63 +4345,99 @@ private fun DoubleExposurePill(blend: DoubleExposureBlend, onDiscard: () -> Unit
     }
 }
 
-/** A choice chip of the LONG and FX panels: filled with the accent while selected, dimmed while [enabled] is false. */
+/** The panels' dark surface over the picture, with one line along its top. */
+private fun Modifier.panelSurface(): Modifier = background(PanelSurface).drawBehind {
+    drawRect(PanelLine, size = Size(size.width, 1.dp.toPx()))
+}
+
+/** The panels' "Done", in a 48 dp target. */
 @Composable
-private fun PanelChip(label: String, selected: Boolean, onClick: () -> Unit, enabled: Boolean = true) {
-    val accent = MaterialTheme.colorScheme.primary
+private fun PanelDone(onClose: () -> Unit) {
     Box(
         Modifier
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(8.dp))
-            .background(if (selected) accent.copy(alpha = if (enabled) 1f else 0.4f) else Color(0xFF1C1C1E))
-            .border(1.dp, if (selected) Color.Transparent else Color(0xFF333338), RoundedCornerShape(8.dp))
-            .clickable(enabled = enabled, onClick = onClick)
-            .semantics { this.selected = selected }
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .clickable(role = Role.Button, onClick = onClose)
+            .padding(horizontal = 8.dp),
+        contentAlignment = Alignment.Center,
     ) {
         Text(
-            label,
-            style = MaterialTheme.typography.labelLarge.copy(fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal),
-            color = when {
-                selected -> Color(0xFF1A1206)
-                enabled -> Color(0xFFECECEC)
-                else -> Color(0xFFECECEC).copy(alpha = 0.4f)
-            },
-            maxLines = 1,
+            tr("Done"),
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+            color = Color.White.copy(alpha = 0.85f),
         )
     }
 }
 
-/** The LONG and FX panels' surface over the bottom of the picture, as the stock tray's, with a title and Done. */
+/** A choice chip of the stock tray, LONG and FX: white while selected, dimmed while [enabled] is false, 48 dp to the finger. */
+@Composable
+private fun PanelChip(label: String, selected: Boolean, onClick: () -> Unit, enabled: Boolean = true) {
+    Box(
+        Modifier
+            .heightIn(min = 48.dp)
+            .alpha(if (enabled) 1f else 0.4f)
+            .clickable(interactionSource = null, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
+            .semantics { this.selected = selected },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal),
+            color = if (selected) OnSelected else PanelText,
+            maxLines = 1,
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .background(if (selected) SelectedFill else PanelChipFill)
+                .border(1.dp, if (selected) SelectedFill else PanelLine, RoundedCornerShape(8.dp))
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+        )
+    }
+}
+
+/**
+ * The LONG and FX panels' surface over the bottom of the picture, as the stock tray's, with a title and Done. What doesn't
+ * fit (the phone held sideways) scrolls under them.
+ */
 @Composable
 private fun BottomPanel(title: String, onClose: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     Column(
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = Modifier
+        Modifier
             .fillMaxWidth()
-            .background(Color(0xEB121214))
-            .border(BorderStroke(1.dp, Color(0xFF333338)))
+            .panelSurface()
             // Taps on the panel don't fall through to the viewfinder's focus.
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(horizontal = 12.dp, vertical = 4.dp),
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
                 title,
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                color = MaterialTheme.colorScheme.primary,
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                 modifier = Modifier.weight(1f),
             )
+            PanelDone(onClose)
+        }
+        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), content = content)
+    }
+}
+
+/** A row of [PanelChip]s after its [label]; the chips scroll sideways where they don't fit. */
+@Composable
+private fun PanelChipRow(label: String? = null, enabled: Boolean = true, chips: @Composable RowScope.() -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        if (label != null) {
             Text(
-                tr("Done"),
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                color = Color.White.copy(alpha = 0.85f),
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(onClick = onClose)
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                label,
+                style = MaterialTheme.typography.labelMedium,
+                color = Color.White.copy(alpha = if (enabled) 0.6f else 0.3f),
+                modifier = Modifier.width(PANEL_LABEL_WIDTH).padding(end = 8.dp),
             )
         }
-        content()
+        Row(
+            Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            content = chips,
+        )
     }
 }
 
@@ -4443,10 +4457,10 @@ private fun LongExposurePanel(
     // Remove people and Night need ~170 MB more: phones under 6 GB get Water and Trails.
     val stacks = LongExposureStack.entries.filter { !it.heavy || DeviceMemory.heavyFeatures }
     BottomPanel(tr("Long exposure"), onClose) {
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        PanelChipRow {
             for (s in stacks) PanelChip(tr(s.label), s == stack, onClick = { onStack(s) })
         }
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        PanelChipRow {
             for (t in CameraSettings.LONG_EXPOSURES) PanelChip(tr("%ss", t), t == seconds, onClick = { onSeconds(t) })
         }
         Text(
@@ -4466,12 +4480,11 @@ private fun LongExposurePanel(
 }
 
 /**
- * FX by the shutter (as the iPhone's): opens [EffectsPanel]. Dots under the letters light up for the light leak and the
- * frame.
+ * FX by the shutter (as the iPhone's): opens [EffectsPanel]. A white dot under the letters for the light leak
+ * (left) and one for the frame (right), each only while it is on.
  */
 @Composable
 private fun FxButton(leak: Boolean, frame: Boolean, open: Boolean, onClick: () -> Unit) {
-    val accent = MaterialTheme.colorScheme.primary
     Box(
         Modifier
             .size(48.dp)
@@ -4490,15 +4503,14 @@ private fun FxButton(leak: Boolean, frame: Boolean, open: Boolean, onClick: () -
             Modifier
                 .size(36.dp)
                 .clip(RoundedCornerShape(10.dp))
-                .background(Color(0xFF2A2A2A))
-                .border(1.dp, if (open) accent else Color.Transparent, RoundedCornerShape(10.dp)),
+                .background(if (open) ActiveCapsule else PlateFill),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
             Text("FX", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), color = Color.White)
             Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                 for (on in listOf(leak, frame)) {
-                    Box(Modifier.size(4.dp).clip(CircleShape).background(if (on) accent else Color.White.copy(alpha = 0.25f)))
+                    Box(Modifier.size(4.dp).clip(CircleShape).background(if (on) Color.White else Color.Transparent))
                 }
             }
         }
@@ -4507,18 +4519,15 @@ private fun FxButton(leak: Boolean, frame: Boolean, open: Boolean, onClick: () -
 
 /**
  * The FX panel (the iPhone's): the random light leak and how often it comes, sprocket holes on the short sides too, and
- * the frame (tapping the selected one turns frames off), the same settings as Settings › Look and Frames.
+ * the frame (tapping the selected one turns frames off); then the photo's shape and, with [timer] (experimental), the
+ * self-timer. The same settings as in Settings.
  */
 @Composable
-private fun EffectsPanel(settings: CameraSettings, vm: CameraViewModel, onClose: () -> Unit) {
+private fun EffectsPanel(settings: CameraSettings, vm: CameraViewModel, uprightAspect: Float, timer: Boolean, onClose: () -> Unit) {
     val leak = settings.randomLightLeak
     BottomPanel(tr("Effects"), onClose) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(tr("Light leak"), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-            Switch(checked = leak, onCheckedChange = vm::setRandomLightLeak)
-        }
-        Text(tr("How often"), style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = if (leak) 0.72f else 0.4f))
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        PanelSwitch(tr("Light leak"), leak, onChange = vm::setRandomLightLeak)
+        PanelChipRow(tr("How often"), enabled = leak) {
             val n = CameraSettings.LIGHT_LEAK_SEQUENCE_SIZE
             for (rate in CameraSettings.LIGHT_LEAK_RATES.sortedDescending()) {
                 PanelChip(
@@ -4529,27 +4538,46 @@ private fun EffectsPanel(settings: CameraSettings, vm: CameraViewModel, onClose:
                 )
             }
         }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                tr("Sprockets on short sides too"),
-                style = MaterialTheme.typography.bodyMedium,
-                color = Color.White.copy(alpha = if (leak) 1f else 0.4f),
-                modifier = Modifier.weight(1f),
-            )
-            Switch(checked = settings.shortSideSprockets, enabled = leak, onCheckedChange = vm::setShortSideSprockets)
-        }
-        HorizontalDivider(color = Color(0xFF333338))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(tr("Frame"), style = MaterialTheme.typography.bodyMedium)
-            Spacer(Modifier.width(8.dp))
-            Text(tr("tap the selected frame to turn it off"), style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.55f))
-        }
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        PanelSwitch(tr("Sprockets on short sides too"), settings.shortSideSprockets, enabled = leak, onChange = vm::setShortSideSprockets)
+        HorizontalDivider(color = PanelLine)
+        PanelChipRow(tr("Frame")) {
             for (f in PhotoFrame.entries.filter { it != PhotoFrame.NONE }) {
                 val selected = settings.photoFrame == f
                 PanelChip(tr(f.label), selected, onClick = { vm.setPhotoFrame(if (selected) PhotoFrame.NONE else f) })
             }
         }
+        PanelChipRow(tr("Photo shape")) {
+            for (a in FrameAspect.entries) {
+                PanelChip(aspectLabel(a, uprightAspect), a == settings.frameAspect, onClick = { vm.setFrameAspect(a) })
+            }
+        }
+        if (timer) {
+            PanelChipRow(tr("Self-timer")) {
+                for (t in CameraSettings.SELF_TIMERS) {
+                    PanelChip(if (t == 0) tr("Off") else tr("%ss", t), t == settings.selfTimer, onClick = { vm.setSelfTimer(t) })
+                }
+            }
+        }
+    }
+}
+
+/** A switch of the FX panel with its name; the whole row takes the tap. */
+@Composable
+private fun PanelSwitch(label: String, on: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .toggleable(value = on, enabled = enabled, role = Role.Switch, onValueChange = onChange),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = Color.White.copy(alpha = if (enabled) 1f else 0.4f),
+            modifier = Modifier.weight(1f),
+        )
+        Switch(checked = on, enabled = enabled, onCheckedChange = null)
     }
 }
 
@@ -4569,13 +4597,13 @@ private fun FlashButton(mode: FlashMode, screen: Boolean, onClick: () -> Unit) {
             Icon(
                 if (mode == FlashMode.OFF) FlashOffIcon else FlashOnIcon,
                 contentDescription = description,
-                tint = if (mode == FlashMode.OFF) LocalContentColor.current else MaterialTheme.colorScheme.primary,
+                tint = Color.White,
             )
             if (mode == FlashMode.FOCUS_FLASH && !screen) {
                 Text(
                     "AF",
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp, lineHeight = 8.sp),
-                    color = MaterialTheme.colorScheme.primary,
+                    color = Color.White,
                     modifier = Modifier.align(Alignment.BottomEnd).offset(x = 8.dp),
                 )
             }
@@ -4583,14 +4611,14 @@ private fun FlashButton(mode: FlashMode, screen: Boolean, onClick: () -> Unit) {
     }
 }
 
-/** Video mode's torch: the flash LED held on while filming (the torch lit and amber when on). */
+/** Video mode's torch: the flash LED held on while filming (bright when on). */
 @Composable
 private fun TorchButton(on: Boolean, onClick: () -> Unit) {
     IconButton(onClick = onClick) {
         Icon(
             if (on) TorchOnIcon else TorchOffIcon,
             contentDescription = if (on) tr("Torch on") else tr("Torch off"),
-            tint = if (on) MaterialTheme.colorScheme.primary else LocalContentColor.current,
+            tint = Color.White.copy(alpha = if (on) 1f else 0.6f),
         )
     }
 }
@@ -4817,9 +4845,6 @@ private fun NonRawLensesSetting(settings: CameraSettings, vm: CameraViewModel) {
     }
 }
 
-/** Experimental features stand out in Settings: bright orange. */
-private val EXPERIMENTAL_ORANGE = Color(0xFFFF9100)
-
 private const val COMPARE_DELAY_MS = 250L
 private val STOCK_SWIPE_THRESHOLD = 48.dp
 private const val STOCK_HUD_MS = 1350L
@@ -4838,16 +4863,25 @@ private const val LOUPE_ZOOM = 3f
 /** Width of the landscape controls column (look menu, S/B/W picker and the tall slider) beside the shutter column. */
 private val LANDSCAPE_CONTROLS_WIDTH = 216.dp
 
+/** A button of the top bar (Material's IconButton): two at each end leave the middle to the info readout. */
+private val BAR_BUTTON_SIZE = 48.dp
+
+/** The shutter row's and the bottom row's distance from the screen's edges. */
+private val SHUTTER_ROW_PADDING = 24.dp
+
+/** The FX panel's names before their chips, so the chips of all rows start in one line. */
+private val PANEL_LABEL_WIDTH = 92.dp
+
 /** Easy mode's shutter: bigger than the usual 76 dp, so it can't be missed. */
 private val EASY_SHUTTER_SIZE = 96.dp
 
 /** Behind the bar and the controls where they lie over the picture (short screens, see [CameraLayout]). */
-private val OVERLAY_SCRIM = Color.Black.copy(alpha = 0.6f)
+private val OVERLAY_SCRIM = CameraSurface
 
 /** A portrait picture narrower than this puts the status pill under the lock chips, not beside them. */
 private val NARROW_PICTURE = 360.dp
 
-/** The info readout's line at the top of the picture (its pill and gap). */
+/** The info readout's line at the top of the picture, sideways (its pill and gap). */
 private val READOUT_HEIGHT = 30.dp
 
 /** One lock chip's height and gap, for the status pill under them on a [NARROW_PICTURE]. */
@@ -5037,7 +5071,7 @@ private fun VideoExposureTray(
                 .size(40.dp)
                 .alpha(if (manualActive) 0.35f else 1f)
                 .clip(CircleShape)
-                .background(if (aeLocked) HELD_YELLOW else Color.White.copy(alpha = 0.14f))
+                .background(if (aeLocked) HeldYellow else Color.White.copy(alpha = 0.14f))
                 .clickable(enabled = !manualActive, role = Role.Button, onClickLabel = lockDesc, onClick = onToggleAeLock)
                 .semantics { contentDescription = lockDesc; selected = aeLocked },
             contentAlignment = Alignment.Center,
@@ -5092,7 +5126,7 @@ private fun VideoEvButton(
                 .height(32.dp)
                 .widthIn(min = 38.dp)
                 .clip(RoundedCornerShape(10.dp))
-                .background(if (open) Color.White else Color(0xFF2A2A2A))
+                .background(if (open) Color.White else PlateFill)
                 .padding(horizontal = 7.dp),
             contentAlignment = Alignment.Center,
         ) {
@@ -5101,7 +5135,7 @@ private fun VideoEvButton(
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"),
                 color = when {
                     open -> Color.Black
-                    active -> HELD_YELLOW
+                    active -> HeldYellow
                     else -> Color.White
                 },
                 maxLines = 1,
@@ -5120,12 +5154,11 @@ private data class SliderSpec(
 /** A round picker chip: the setting's letter with its value under it; filled while its setting is on the slider. */
 @Composable
 private fun AdjustChip(letter: String, name: String, value: String, selected: Boolean, onSelect: () -> Unit, onReset: () -> Unit) {
-    val primary = MaterialTheme.colorScheme.primary
     Column(
         Modifier
             .size(44.dp)
             .clip(CircleShape)
-            .background(if (selected) primary else Color(0xFF2A2A2A))
+            .background(if (selected) SelectedFill else PlateFill)
             .pointerInput(Unit) {
                 detectTapGestures(
                     onTap = { onSelect() },
@@ -5252,7 +5285,7 @@ private fun LevelOverlay(tilt: Float?, modifier: Modifier = Modifier) {
     if (tilt != null) level = kotlin.math.abs(tilt - nearest) <= if (level) LEVEL_TOLERANCE * 1.5f else LEVEL_TOLERANCE
     val angle by animateFloatAsState(target, spring(dampingRatio = 1f, stiffness = Spring.StiffnessMedium), label = "levelAngle")
     val colour by animateColorAsState(
-        if (level) Color(0xFFFFD54F) else Color.White.copy(alpha = 0.7f), tween(150), label = "levelColour",
+        if (level) HeldYellow else Color.White.copy(alpha = 0.7f), tween(150), label = "levelColour",
     )
     val shown by animateFloatAsState(if (tilt == null) 0f else 1f, tween(150), label = "levelShown")
     if (shown == 0f) return
@@ -5338,7 +5371,7 @@ private fun LiveHistogramOverlay(vm: CameraViewModel, modifier: Modifier) {
         .collectAsStateWithLifecycle(false)
     if (!hasParams) return
     val histogram by vm.histogram.collectAsStateWithLifecycle()
-    HistogramView(histogram, modifier, background = Color(0x99000000))
+    HistogramView(histogram, modifier, background = CameraSurface)
 }
 
 
