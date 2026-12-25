@@ -281,7 +281,9 @@ extension VideoEditorModel {
 
     /** Finds out in the background what [p] needs to know about its files: movement, speech, beats, frames in between. */
     func lookInto(_ p: VideoProject) {
+        findDrops()
         makeBetween()
+        makePatches()
         makeTapes(p)
         coverByItself()
         for path in Set(p.clips.filter { $0.stabilise && !$0.isPhoto }.map(\.path)) where material.steady[path] == nil {
@@ -394,14 +396,19 @@ extension VideoEditorModel {
 
     /** The copy [clip] should take its frames from at [fps], and the moments in it; nil when the recorded frames do. */
     private func wantedCopy(_ clip: VideoClip, fps: Double, _ m: VideoMaterial) -> (copy: VideoSmoothCopy, media: VideoMedia, times: [Double])? {
-        guard !clip.isPhoto, clip.hold == nil, let media = m.media[clip.path], clip.gains(from: clip.between, sourceFps: media.fps, fps: fps),
-              clip.between != .drawn || VideoRetime.canDraw else { return nil }
+        guard !clip.isPhoto, clip.hold == nil, let media = m.media[clip.path], takesFramesFromCopy(clip, fps: fps, media),
+              !clip.patches || drops[clip.path] != nil else { return nil }
         let from = max(0, clip.sourceIn - VideoRetime.handle)
         let to = min(media.duration > 0 ? media.duration : clip.sourceOut, clip.sourceOut + VideoRetime.handle)
         let recipe = clip.betweenRecipe(fps: fps)
-        let mark = String(recipe.utf8.reduce(UInt64(0xcbf2_9ce4_8422_2325)) { ($0 ^ UInt64($1)) &* 0x100_0000_01b3 } & 0xffff_ffff, radix: 16)
+        let mark = VideoCache.mark(recipe)
         let url = VideoCache.derived(from: media.url, String(format: "%@ %.2f-%.2f %@", clip.between.rawValue, from, to, mark), extension: "mov")
         return (VideoSmoothCopy(path: url.path, from: from, to: to, recipe: recipe), media, clip.shownMoments(from: from, to: to, fps: fps))
+    }
+
+    /** Whether the frames [clip] shows at [fps] are made for its speed. */
+    private func takesFramesFromCopy(_ clip: VideoClip, fps: Double, _ media: VideoMedia) -> Bool {
+        clip.gains(from: clip.between, sourceFps: media.fps, fps: fps) && (clip.between != .drawn || VideoRetime.canDraw)
     }
 
     /** Whether [clip] has the copy its speed needs at [fps]. */
@@ -473,9 +480,9 @@ extension VideoEditorModel {
     }
 
     private func writeCopy(_ clip: VideoClip, _ copy: VideoSmoothCopy, _ media: VideoMedia, _ times: [Double], _ work: VideoWork) async -> Bool {
-        let url = URL(fileURLWithPath: copy.path), between = clip.between
+        let url = URL(fileURLWithPath: copy.path), between = clip.between, holes = clip.patches ? drops[clip.path]?.holes ?? [] : []
         let done: Bool? = await perform(between == .drawn ? "Drawing frames for \(clip.name)" : "Blending \(clip.name)", work: work) { work in
-            try await VideoRetime.make(media, between, times: times, from: copy.from, to: copy.to, to: url, work: work)
+            try await VideoRetime.make(media, between, times: times, from: copy.from, to: copy.to, holes: holes, to: url, work: work)
             return true
         }
         guard done == true else { return false }
@@ -497,7 +504,8 @@ extension VideoEditorModel {
             // The player lets go of the old one first.
             try? await Task.sleep(nanoseconds: 5_000_000_000)
             guard !jobs.contains(where: \.isActive), !isDragging else { return }
-            let used = Set((project.clips + project.overlays.map(\.clip)).compactMap { $0.smooth?.path } + betweenJobs.values.map(\.copy.path))
+            let used = Set((project.clips + project.overlays.map(\.clip)).flatMap { [$0.smooth?.path, $0.patched?.path] }.compactMap { $0 }
+                + betweenJobs.values.map(\.copy.path) + patchJobs.keys)
             for path in betweenMade.subtracting(used) {
                 try? FileManager.default.removeItem(atPath: path)
                 material.media[path] = nil
@@ -509,6 +517,11 @@ extension VideoEditorModel {
     /** [p] with every copy its clips' speeds need, made now where they aren't there yet, and opened: for an export. */
     func withCopies(_ p: VideoProject, _ m: VideoMaterial, work: VideoWork) async throws -> (VideoProject, VideoMaterial) {
         var p = p, m = m
+        for clip in p.clips where !clip.hidden && clip.patches && !clip.isPhoto && clip.hold == nil && drops[clip.path] == nil {
+            guard let media = m.media[clip.path] else { continue }
+            guard let found = await lookForDrops(media, work: work) else { throw CancellationError() }
+            drops[clip.path] = found
+        }
         for i in p.clips.indices where !p.clips[i].hidden && p.clips[i].between != .recorded {
             let clip = p.clips[i]
             if !hasCopy(clip, fps: p.fps) {
@@ -524,6 +537,20 @@ extension VideoEditorModel {
             }
             if let path = p.clips[i].smooth?.path, m.media[path] == nil { m.media[path] = try await VideoMedia.load(URL(fileURLWithPath: path)) }
         }
+        for i in p.clips.indices where !p.clips[i].hidden && p.clips[i].patches {
+            guard let w = wantedPatch(p.clips[i], fps: p.fps, m) else { continue }
+            if !hasPatchFile(p.clips[i]) {
+                while patchJobs[w.copy.path] != nil {
+                    try work.check()
+                    try await Task.sleep(nanoseconds: 100_000_000)
+                }
+                if !VideoCache.isFresh(URL(fileURLWithPath: w.copy.path), from: w.media.url) {
+                    guard await writePatch(w.copy, w.media, work) else { throw CancellationError() }
+                }
+                p.clips[i].patched = w.copy
+            }
+            if let path = p.clips[i].patched?.path, m.media[path] == nil { m.media[path] = try await VideoMedia.load(URL(fileURLWithPath: path)) }
+        }
         for w in VideoTape.wanted(p, m) {
             let file = w.tape.file(for: w.source)
             guard m.media[file.path] == nil else { continue }
@@ -532,6 +559,133 @@ extension VideoEditorModel {
             m.media[file.path] = try await VideoMedia.load(file)
         }
         return (p, m)
+    }
+
+    // MARK: Dropped frames
+
+    /** Switches patching on for every clip. */
+    func patchAll() {
+        edit { p in for i in p.clips.indices where !p.clips[i].isPhoto { p.clips[i].patches = true } }
+    }
+
+    /** What is known to be missing in [clip]'s file: all of it once it was looked through, else what its frames' times tell. */
+    func knownDrops(in clip: VideoClip) -> VideoDrops? { drops[clip.path] ?? gaps[clip.path] }
+
+    /** Moves the playhead to the next (or last) place in [clip] where frames are missing, round and round. */
+    func goToDrop(in clip: VideoClip, forward: Bool) {
+        guard let i = shown.clips.firstIndex(where: { $0.id == clip.id }), let all = knownDrops(in: clip) else { return }
+        // A step into the hole: the first frame that is missing.
+        let places = all.holes(from: clip.sourceIn, to: clip.sourceOut).map { shown.starts[i] + clip.offset(ofSource: $0.from + $0.step) }
+        let near = 0.5 / VideoRate.exact(shown.fps), t = currentTime
+        guard let to = forward ? places.first(where: { $0 > t + near }) ?? places.first : places.last(where: { $0 < t - near }) ?? places.last else { return }
+        player.pause()
+        seek(to: to)
+    }
+
+    private func lookForDrops(_ m: VideoMedia, work: VideoWork = VideoWork()) async -> VideoDrops? {
+        await perform("Looking for dropped frames in \(m.url.lastPathComponent)", work: work) { try VideoDropFinder.analyse(m, work: $0) }
+    }
+
+    /** Reads every clip's frame times, and looks through those whose dropped frames are to be patched. */
+    private func findDrops() {
+        for clip in project.clips where !clip.isPhoto && !clip.hidden {
+            let path = clip.path
+            guard let m = material.media[path] else { continue }
+            if gaps[path] == nil, lookingInto.insert("gaps|\(path)").inserted {
+                Task {
+                    let found = await Task.detached(priority: .utility) { VideoDropFinder.gaps(m) }.value
+                    if let found { gaps[path] = found }
+                }
+            }
+            guard clip.patches, clip.hold == nil, drops[path] == nil, lookingInto.insert("drops|\(path)").inserted else { continue }
+            Task {
+                let found = await lookForDrops(m)
+                lookingInto.remove("drops|\(path)")
+                guard let found else {
+                    // Cancelled: switched off again, rather than started once more.
+                    leaveDrops(in: path)
+                    return
+                }
+                drops[path] = found
+                scheduleRebuild()
+            }
+        }
+    }
+
+    private func leaveDrops(in path: String) {
+        edit { p in for i in p.clips.indices where p.clips[i].path == path { p.clips[i].patches = false } }
+    }
+
+    /** The file with new frames that [clip] should have; nil when nothing is missing or its speed has a copy with all frames. */
+    private func wantedPatch(_ clip: VideoClip, fps: Double, _ m: VideoMaterial) -> (copy: VideoPatchCopy, media: VideoMedia)? {
+        guard clip.patches, !clip.isPhoto, clip.hold == nil, let media = m.media[clip.path], !takesFramesFromCopy(clip, fps: fps, media),
+              let w = drops[clip.path]?.wanted(from: clip.sourceIn, to: clip.sourceOut, length: media.duration, handle: VideoRetime.handle)
+        else { return nil }
+        let recipe = w.holes.map { String(format: "%.4f %.4f %d", $0.from, $0.to, $0.missing) }.joined(separator: " ")
+        let url = VideoCache.derived(from: media.url, String(format: "patched %.2f-%.2f %@", w.from, w.to, VideoCache.mark(recipe)), extension: "mov")
+        return (VideoPatchCopy(path: url.path, from: w.from, to: w.to, holes: w.holes), media)
+    }
+
+    /** Whether [clip] has a file with a frame for each one it lacks, or lacks none. */
+    func hasPatch(_ clip: VideoClip) -> Bool {
+        guard let needed = drops[clip.path]?.holes(from: clip.sourceIn, to: clip.sourceOut) else { return false }
+        return needed.isEmpty || clip.patched?.serves(clip.sourceIn, clip.sourceOut, needed) == true
+    }
+
+    /** Whether that file is still where it was. */
+    private func hasPatchFile(_ clip: VideoClip) -> Bool { hasPatch(clip) && clip.patched.map { FileManager.default.fileExists(atPath: $0.path) } ?? true }
+
+    /** Makes the frames missing in the clips in the background, one file for all clips that can share it. */
+    private func makePatches() {
+        let fps = project.fps
+        let wanted = project.clips.filter { !$0.hidden && $0.patches && !hasPatchFile($0) }.compactMap { wantedPatch($0, fps: fps, material) }
+        for (path, work) in patchJobs where !wanted.contains(where: { $0.copy.path == path }) {
+            work.cancel()
+            patchJobs[path] = nil
+        }
+        for w in wanted where patchJobs[w.copy.path] == nil {
+            if VideoCache.isFresh(URL(fileURLWithPath: w.copy.path), from: w.media.url) {
+                take(w.copy)
+                continue
+            }
+            let work = VideoWork()
+            patchJobs[w.copy.path] = work
+            Task {
+                // An edge may still be moving.
+                try? await Task.sleep(nanoseconds: 700_000_000)
+                guard patchJobs[w.copy.path] === work else { return }
+                let made = await writePatch(w.copy, w.media, work)
+                guard patchJobs[w.copy.path] === work else { return }
+                patchJobs[w.copy.path] = nil
+                if made { take(w.copy) } else { leaveDrops(in: w.media.url.path) }
+            }
+        }
+    }
+
+    private func writePatch(_ copy: VideoPatchCopy, _ media: VideoMedia, _ work: VideoWork) async -> Bool {
+        let url = URL(fileURLWithPath: copy.path)
+        let done: Bool? = await perform("Patching dropped frames in \(media.url.lastPathComponent)", work: work) { work in
+            try await VideoRetime.patch(media, copy, to: url, work: work)
+            return true
+        }
+        guard done == true else { return false }
+        material.media[copy.path] = nil
+        betweenMade.insert(copy.path)
+        return true
+    }
+
+    /** Gives [copy] to every clip it was made for; it belongs to them, not to an undo step. */
+    private func take(_ copy: VideoPatchCopy) {
+        let fps = project.fps
+        var taken = false
+        for i in project.clips.indices {
+            guard let w = wantedPatch(project.clips[i], fps: fps, material), w.copy.path == copy.path else { continue }
+            project.clips[i].patched = copy
+            taken = true
+        }
+        guard taken else { return }
+        rebuildAnew()
+        dropOldCopies()
     }
 
     // MARK: Captions

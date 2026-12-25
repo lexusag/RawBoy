@@ -27,8 +27,12 @@ enum VideoRetime {
     /** A moment this near a recorded frame (in frames) shows that frame. */
     static let near = 0.02
 
-    /** Writes the frames of [media] at [times] (ascending) to [url]; its 0 is [from] in the file. */
-    static func make(_ media: VideoMedia, _ between: VideoBetween, times: [Double], from: Double, to: Double, to url: URL, work: VideoWork) async throws {
+    /**
+     * Writes the frames of [media] at [times] (ascending) to [url]; its 0 is [from] in the file. Where frames are missing in
+     * it ([holes]), those round them stand in as they do anywhere between two recorded ones.
+     */
+    static func make(_ media: VideoMedia, _ between: VideoBetween, times: [Double], from: Double, to: Double, holes: [VideoHole] = [],
+                     to url: URL, work: VideoWork) async throws {
         guard let track = media.video, let start = times.first, let end = times.last else {
             throw VideoFrames.Failure(message: "\(media.url.lastPathComponent) has no picture")
         }
@@ -36,7 +40,8 @@ enum VideoRetime {
         let width = Int(abs(size.width)), height = Int(abs(size.height))
         let writer = try VideoRetimeWriter(url, of: media.url, width: width, height: height, transform: transform, format: formats.first, work: work)
         let frame = 1 / max(1, media.fps > 0 ? media.fps : 30)
-        let reader = try VideoRetimeReader(media, track, from: start - 3 * frame, to: end + 2 * frame)
+        // Drawing goes by the frames' times, so a gap is filled by itself; mixing would hold the frame before it.
+        let reader = try VideoRetimeReader(media, track, from: start - 3 * frame, to: end + 2 * frame, holes: holes, mixes: between == .blend)
 
         /** The time in the copy of moment [n]: a little early, so that rounding never shows the frame before it. */
         func place(_ n: Int) -> Double {
@@ -67,6 +72,71 @@ enum VideoRetime {
             writer.cancel()
             throw error
         }
+    }
+
+    /**
+     * Writes [copy]: its stretches of [media] with new frames in the holes, drawn where this Mac can and mixed otherwise.
+     * Across a cut nothing is made up: the nearer frame is shown.
+     */
+    static func patch(_ media: VideoMedia, _ copy: VideoPatchCopy, to url: URL, work: VideoWork) async throws {
+        guard let track = media.video, let step = copy.holes.map(\.step).min(), let end = copy.stretches.last?.to else {
+            throw VideoFrames.Failure(message: "\(media.url.lastPathComponent) has nothing to patch")
+        }
+        let (size, transform, formats) = try await track.load(.naturalSize, .preferredTransform, .formatDescriptions)
+        let width = Int(abs(size.width)), height = Int(abs(size.height)), start = copy.start
+        let writer = try VideoRetimeWriter(url, of: media.url, width: width, height: height, transform: transform, format: formats.first, work: work)
+        let filler = makeFiller(width: width, height: height)
+        defer { filler.end() }
+        let whole = max(1e-3, copy.stretches.reduce(0) { $0 + $1.to - $1.from })
+        var done = 0.0
+        /** The frame before, in the file's time: every frame begins a little early, so that rounding never shows that one. */
+        var written: Double?
+        func write(_ b: CVPixelBuffer, at t: Double) async throws {
+            let gap = written.map { min(step, t - $0) } ?? 0
+            try await writer.write(b, at: max(0, t - gap / 4 - start))
+            written = t
+        }
+        do {
+            for s in copy.stretches {
+                let reader = try VideoRetimeReader(media, track, from: s.from - step / 2, to: s.to + step, holes: copy.holes)
+                try reader.start(format: filler.format)
+                var last: (buffer: CVPixelBuffer, time: Double)?
+                while true {
+                    try reader.hold(1)
+                    guard let f = reader.held.first else { break }
+                    reader.drop()
+                    // The reader may begin with the frame before.
+                    if f.time < s.from - VideoDrops.same { continue }
+                    if f.time > s.to + VideoDrops.same { break }
+                    if let a = last, let h = copy.holes.first(where: { abs($0.from - a.time) < VideoDrops.same && abs($0.to - f.time) < VideoDrops.same }) {
+                        let isCut = VideoFrameBlender.change(a.buffer, f.buffer) > VideoFrameBlender.cut
+                        // A few at a time, for the memory's sake.
+                        for part in stride(from: 0, to: h.missing, by: 4).map({ h.moments[$0..<min(h.missing, $0 + 4)] }) {
+                            let phases = part.map { Float(($0 - h.from) / (h.to - h.from)) }
+                            let made = isCut ? phases.map { $0 < 0.5 ? a.buffer : f.buffer } : try await filler.between(a, f, phases)
+                            for (b, t) in zip(made, part) { try await write(b, at: t) }
+                        }
+                    }
+                    try await write(f.buffer, at: f.time)
+                    last = f
+                    work.progress = (done + f.time - s.from) / whole
+                }
+                guard let last, abs(last.time - s.to) < VideoDrops.same else {
+                    throw VideoFrames.Failure(message: "\(media.url.lastPathComponent) can't be read at \(Int(s.from)) s")
+                }
+                done += s.to - s.from
+            }
+            try await writer.finish(at: end + step - start)
+        } catch {
+            writer.cancel()
+            throw error
+        }
+    }
+
+    /** What makes frames of this size: a size the system can't draw is mixed. */
+    private static func makeFiller(width: Int, height: Int) -> VideoHoleFiller {
+        if #available(macOS 15.4, *), canDraw, let d = try? VideoFrameDrawer(width: width, height: height) { return d }
+        return VideoFrameMixer()
     }
 
     /**
@@ -136,15 +206,44 @@ enum VideoRetime {
     }
 }
 
-/** Reads a stretch of a file, holding the frames that are still needed. */
+/** Makes the frames between two recorded ones. */
+private protocol VideoHoleFiller: AnyObject {
+    /** What it reads. */
+    var format: OSType { get }
+    /** The frames between [a] and [b] at [phases] (0 = a, 1 = b). */
+    func between(_ a: (buffer: CVPixelBuffer, time: Double), _ b: (buffer: CVPixelBuffer, time: Double), _ phases: [Float]) async throws -> [CVPixelBuffer]
+    func end()
+}
+
+/** Mixes the two by nearness. */
+private final class VideoFrameMixer: VideoHoleFiller {
+    let format = kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange
+    private let blender = VideoFrameBlender()
+
+    func between(_ a: (buffer: CVPixelBuffer, time: Double), _ b: (buffer: CVPixelBuffer, time: Double), _ phases: [Float]) async throws -> [CVPixelBuffer] {
+        try phases.map { try blender.mix(a.buffer, b.buffer, $0) }
+    }
+
+    func end() {}
+}
+
+/**
+ * Reads a stretch of a file, holding the frames that are still needed. Frames that only repeat the one before a hole are
+ * left out; with [mixes] the holes are filled with mixed ones.
+ */
 private final class VideoRetimeReader {
     private let reader: AVAssetReader
     private let track: AVAssetTrack
     private let name: String
     private var out: AVAssetReaderTrackOutput?
     private(set) var held: [(buffer: CVPixelBuffer, time: Double)] = []
+    private var holes: ArraySlice<VideoHole>
+    private let blender: VideoFrameBlender?
+    private var last: (buffer: CVPixelBuffer, time: Double)?
 
-    init(_ media: VideoMedia, _ track: AVAssetTrack, from: Double, to: Double) throws {
+    init(_ media: VideoMedia, _ track: AVAssetTrack, from: Double, to: Double, holes: [VideoHole] = [], mixes: Bool = false) throws {
+        self.holes = holes[...]
+        blender = mixes ? VideoFrameBlender() : nil
         reader = try AVAssetReader(asset: media.asset)
         reader.timeRange = CMTimeRange(start: VideoTimeline.time(from), end: VideoTimeline.time(to))
         self.track = track
@@ -165,9 +264,26 @@ private final class VideoRetimeReader {
     func hold(_ count: Int) throws {
         while held.count < count, reader.status == .reading {
             guard let sample = out?.copyNextSampleBuffer() else { break }
-            if let b = CMSampleBufferGetImageBuffer(sample) { held.append((b, CMSampleBufferGetPresentationTimeStamp(sample).seconds)) }
+            if let b = CMSampleBufferGetImageBuffer(sample) { try take(b, CMSampleBufferGetPresentationTimeStamp(sample).seconds) }
         }
         if reader.status == .failed { throw reader.error ?? VideoFrames.Failure(message: "Cannot read \(name)") }
+    }
+
+    private func take(_ b: CVPixelBuffer, _ t: Double) throws {
+        while let h = holes.first, h.to < t - VideoDrops.same { holes.removeFirst() }
+        if let h = holes.first {
+            if t > h.from + VideoDrops.same, t < h.to - VideoDrops.same { return }
+            if let blender, let a = last, abs(a.time - h.from) < VideoDrops.same, abs(t - h.to) < VideoDrops.same {
+                let isCut = VideoFrameBlender.change(a.buffer, b) > VideoFrameBlender.cut
+                for m in h.moments {
+                    let k = Float((m - h.from) / (h.to - h.from))
+                    let made = isCut ? (k < 0.5 ? a.buffer : b) : try blender.mix(a.buffer, b, k)
+                    held.append((made, m))
+                }
+            }
+        }
+        last = (b, t)
+        held.append((b, t))
     }
 
     func drop() { held.removeFirst() }
@@ -263,6 +379,14 @@ final class VideoFrameBlender {
         mix(b, w)
     }
 
+    /** [a] and [b] mixed: [phase] of [b]. */
+    func mix(_ a: CVPixelBuffer, _ b: CVPixelBuffer, _ phase: Float) throws -> CVPixelBuffer {
+        try add(a, 1 - phase)
+        try add(b, phase)
+        guard let made = try finish() else { throw VideoFrames.Failure(message: "No memory for frames") }
+        return made
+    }
+
     /** The mix of what was added since the last time, nil when nothing was. */
     func finish() throws -> CVPixelBuffer? {
         defer {
@@ -334,6 +458,9 @@ final class VideoFrameBlender {
         }
     }
 
+    /** Two frames more different than this are two scenes ([change]). */
+    static let cut = 0.125
+
     /**
      * How different two frames are: the mean changes of brightness and of both colour differences over a coarse grid, added
      * up. The interpolation picks its own format, so planes and packed colours are both read.
@@ -384,7 +511,7 @@ final class VideoFrameBlender {
 
 /** Apple's frame interpolation: draws the frames between two recorded ones. */
 @available(macOS 15.4, *)
-private final class VideoFrameDrawer {
+private final class VideoFrameDrawer: VideoHoleFiller {
     typealias Frame = (buffer: CVPixelBuffer, time: Double)
     private let processor = VTFrameProcessor()
     private let pool: CVPixelBufferPool

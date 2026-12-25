@@ -275,6 +275,39 @@ enum VideoShake {
     }
 }
 
+/** Frames missing in a file. */
+enum VideoDropFinder {
+    /** What is missing in the whole file, frames that only repeat the last one among it (kept in Caches). */
+    static func analyse(_ media: VideoMedia, work: VideoWork) throws -> VideoDrops {
+        let kept = VideoCache.file(for: media.url, kind: "drops-v1", extension: "json")
+        if let data = try? Data(contentsOf: kept), let d = try? JSONDecoder().decode(VideoDrops.self, from: data) { return d }
+        var times: [Double] = [], changes: [Double] = []
+        var before: CVPixelBuffer?
+        try VideoFrames.read(media, from: 0, to: media.duration, longSide: 256, format: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange) { b, t in
+            try work.check()
+            changes.append(before.map { VideoFrameBlender.change($0, b) } ?? 0)
+            times.append(t)
+            before = b
+            work.progress = t / max(0.1, media.duration)
+            return true
+        }
+        let d = VideoDrops(times: times, changes: changes)
+        if let data = try? JSONEncoder().encode(d) { try? data.write(to: kept, options: .atomic) }
+        return d
+    }
+
+    /** What the frames' times alone tell: read from the file's table in a moment, no picture is decoded. Nil when it has none. */
+    static func gaps(_ media: VideoMedia) -> VideoDrops? {
+        guard let track = media.video, track.canProvideSampleCursors, let c = track.makeSampleCursorAtFirstSampleInDecodeOrder() else { return nil }
+        var times: [Double] = []
+        repeat {
+            let t = c.presentationTimeStamp.seconds
+            if t.isFinite { times.append(t) }
+        } while c.stepInDecodeOrder(byCount: 1) == 1
+        return VideoDrops(times: times.sorted())
+    }
+}
+
 /** Files Video mode can make again at any time. */
 enum VideoCache {
     static let folder: URL = {
@@ -297,6 +330,11 @@ enum VideoCache {
     static func derived(from source: URL, _ what: String, extension ext: String) -> URL {
         let folder = VideoConverter.proxyURL(for: source).deletingLastPathComponent()
         return folder.appendingPathComponent("\(source.deletingPathExtension().lastPathComponent) (\(what)).\(ext)")
+    }
+
+    /** A short name for what a copy was made for. */
+    static func mark(_ recipe: String) -> String {
+        String(recipe.utf8.reduce(UInt64(0xcbf2_9ce4_8422_2325)) { ($0 ^ UInt64($1)) &* 0x100_0000_01b3 } & 0xffff_ffff, radix: 16)
     }
 
     /** Whether [made] exists and is newer than [source]. */

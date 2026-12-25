@@ -153,6 +153,11 @@ final class VideoEditorModel: ObservableObject {
     var betweenJobs: [UUID: VideoBetweenJob] = [:]
     /** The files of such copies made since the app started. */
     var betweenMade = Set<String>()
+    /** What is missing in the files looked through for it, by path, and in the others going by their frames' times alone. */
+    @Published var drops: [String: VideoDrops] = [:]
+    @Published var gaps: [String: VideoDrops] = [:]
+    /** The files with frames for what is missing that are being made, by path. */
+    var patchJobs: [String: VideoWork] = [:]
     /** Auto Cover is looking through a clip. */
     var coveringByItself = false
     /** What it found, by clip file and stretch, so that undoing something doesn't have it look again; and the searches going on. */
@@ -866,7 +871,7 @@ final class VideoEditorModel: ObservableObject {
                 do { _ = try await load(url) } catch { lost.append(clip.path) }
             }
             // Copies made from the clip are done without when they are gone.
-            for made in [clip.smooth?.path, clip.voice?.path].compactMap({ $0 }) where material.media[made] == nil {
+            for made in [clip.smooth?.path, clip.patched?.path, clip.voice?.path].compactMap({ $0 }) where material.media[made] == nil {
                 _ = try? await load(URL(fileURLWithPath: made))
             }
         }

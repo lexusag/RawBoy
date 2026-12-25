@@ -526,25 +526,40 @@ enum VideoTimeline {
 
     /**
      * The file a clip's frames come from and how its source times map into it: its copy with the frames in between where that
-     * has them all. One made for another speed still shows more than the recording does, until the new one is there.
+     * has them all. One made for another speed still shows more than the recording does, until the new one is there. The
+     * recording comes with the frames for what is missing in it.
      */
-    private static func pictureFile(_ clip: VideoClip, _ m: VideoMaterial) -> (media: VideoMedia, shift: Double)? {
+    private static func pictureFile(_ clip: VideoClip, _ m: VideoMaterial) -> (media: VideoMedia, shift: Double, patch: Lane.Patch?)? {
         if clip.between != .recorded, let s = clip.smooth, clip.hold == nil, s.covers(clip.sourceIn, clip.sourceOut), let copy = m.media[s.path], copy.video != nil {
-            return (copy, -s.from)
+            return (copy, -s.from, nil)
         }
-        return m.media[clip.path].map { ($0, 0) }
+        return m.media[clip.path].map { ($0, 0, patch(clip, m)) }
+    }
+
+    /** The file with frames for what is missing in [clip], where it is wanted and open. */
+    private static func patch(_ clip: VideoClip, _ m: VideoMaterial) -> Lane.Patch? {
+        guard clip.patches, clip.hold == nil, let copy = clip.patched, !copy.holes.isEmpty, let made = m.media[copy.path], let track = made.video else { return nil }
+        return Lane.Patch(copy: copy, track: track, length: made.duration)
     }
 
     /** One composition track being filled from left to right. */
     private struct Lane {
+        /** Frames that take the place of missing ones. */
+        struct Patch {
+            let copy: VideoPatchCopy
+            let track: AVAssetTrack
+            let length: Double
+        }
+
         let track: AVMutableCompositionTrack
         var end = CMTime.zero
 
         /**
          * Puts [clip]'s source on the track over [span]: piece by piece where its speed changes, one frame stretched for a
-         * freeze. [shift] is added to its source times; [length] is the file's length.
+         * freeze. [shift] is added to its source times; [length] is the file's length; [patch] shows where it has frames.
          */
-        mutating func add(_ clip: VideoClip, _ source: AVAssetTrack, over span: CMTimeRange, shift: Double, length: Double, frame: Double) throws {
+        mutating func add(_ clip: VideoClip, _ source: AVAssetTrack, over span: CMTimeRange, shift: Double, length: Double, frame: Double,
+                          patch: Patch? = nil) throws {
             let gap = CMTimeSubtract(span.start, end)
             if CMTimeCompare(gap, .zero) > 0 { track.insertEmptyTimeRange(CMTimeRange(start: end, duration: gap)) }
             let limit = length > 0 ? length : .greatestFiniteMagnitude
@@ -552,15 +567,21 @@ enum VideoTimeline {
                 let at = min(max(0, clip.sourceIn + shift), max(0, limit - frame * 1.5))
                 try place(source, from: at, to: at + frame, start: span.start, end: span.end)
             } else {
-                let segments = clip.segments
+                let pieces = clip.segments.flatMap { s in
+                    (patch?.copy.pieces(from: s.from, to: s.to) ?? [(s.from, s.to, false)])
+                        .map { (part: VideoSpeedSegment(from: $0.from, to: $0.to, speed: s.speed), patched: $0.patched) }
+                }
                 var done = 0.0
                 var at = span.start
-                for (k, s) in segments.enumerated() {
+                for (k, p) in pieces.enumerated() {
+                    let s = p.part
                     done += s.duration
-                    let next = k == segments.count - 1 ? span.end : min(span.end, CMTimeAdd(span.start, time(done)))
+                    let next = k == pieces.count - 1 ? span.end : min(span.end, CMTimeAdd(span.start, time(done)))
                     if CMTimeCompare(next, at) <= 0 { continue }
-                    let from = min(s.from + shift, limit), to = min(s.to + shift, limit)
-                    try place(source, from: from, to: max(to, from + 1e-3), start: at, end: next)
+                    var file = source, move = shift, most = limit
+                    if p.patched, let patch { (file, move, most) = (patch.track, -patch.copy.start, patch.length) }
+                    let from = min(s.from + move, most), to = min(s.to + move, most)
+                    try place(file, from: from, to: max(to, from + 1e-3), start: at, end: next)
                     at = next
                 }
             }
@@ -613,7 +634,7 @@ enum VideoTimeline {
             let picture = clip.isPhoto ? nil : pictureFile(clip, material)
             if let picture, let v = picture.media.video {
                 try pictures[k].add(clip, v, over: span, shift: picture.shift, length: picture.media.duration,
-                                    frame: 1 / max(1, picture.media.fps > 0 ? picture.media.fps : 30))
+                                    frame: 1 / max(1, picture.media.fps > 0 ? picture.media.fps : 30), patch: picture.patch)
             } else if let f = material.filler, let v = f.video {
                 var still = clip
                 still.hold = 1
@@ -658,7 +679,8 @@ enum VideoTimeline {
             if clip.duration > room { clip.sourceOut = clip.sourceTime(at: room) }
             let span = CMTimeRange(start: time(o.start), end: min(total, time(o.start + clip.duration)))
             guard CMTimeCompare(span.duration, .zero) > 0 else { continue }
-            try above[row].add(clip, v, over: span, shift: picture.shift, length: picture.media.duration, frame: 1 / max(1, picture.media.fps))
+            try above[row].add(clip, v, over: span, shift: picture.shift, length: picture.media.duration, frame: 1 / max(1, picture.media.fps),
+                               patch: picture.patch)
             overlayIDs[o.id] = above[row].track.trackID
             if clip.volume > 0, clip.hold == nil, let own = media[clip.path]?.audio {
                 var lane = try aboveSound[row] ?? Lane(track: newTrack(.audio))
@@ -762,7 +784,9 @@ enum VideoTimeline {
             grade: ResolvedVideoGrade(clip.grade, source: source),
             turns: (clip.isPhoto ? 0 : (material.media[clip.path]?.turns ?? 0)) + clip.turns, width: w, height: h,
             follow: clip.followOn ? clip.follow?.smoothed(seconds: 0.5) : nil,
-            steady: clip.stabilise && !clip.isPhoto ? material.steady[clip.path].map { $0.displayed(turns: clip.turns, flip: clip.flip) } : nil,
+            steady: clip.stabilise && !clip.isPhoto ? material.steady[clip.path].map {
+                $0.filled(patch(clip, material)?.copy.holes ?? []).displayed(turns: clip.turns, flip: clip.flip)
+            } : nil,
             covers: covers, lights: covers.map { $0.kind == .blur ? $0.path : $0.path.steadied(seconds: 0.15) }, start: start, end: start + clip.duration)
     }
 

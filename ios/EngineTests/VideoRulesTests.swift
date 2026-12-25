@@ -87,6 +87,146 @@ final class VideoRulesTests: XCTestCase {
         XCTAssertNotEqual(half.betweenRecipe(fps: 30), c.betweenRecipe(fps: 30))
     }
 
+    // MARK: Dropped frames
+
+    /** Frame times at [fps] without those numbered in [left]. */
+    private func times(_ count: Int, fps: Double = 30, without left: Set<Int> = []) -> [Double] {
+        (0..<count).filter { !left.contains($0) }.map { Double($0) / fps }
+    }
+
+    func testMissingFramesAreFoundByTheirTimes() {
+        let d = VideoDrops(times: times(120, without: [10, 50, 51, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89]))
+        XCTAssertEqual(d.step, 1.0 / 30, accuracy: 1e-9)
+        XCTAssertEqual(d.holes.map(\.missing), [1, 2])
+        XCTAssertEqual(d.holes[1].from, 49.0 / 30, accuracy: 1e-9)
+        XCTAssertEqual(d.holes[1].to, 52.0 / 30, accuracy: 1e-9)
+        for (m, k) in zip(d.holes[1].moments, [50.0, 51]) { XCTAssertEqual(m, k / 30, accuracy: 1e-9) }
+        // A third of a second is too long to make up.
+        XCTAssertEqual(d.long.map(\.missing), [10])
+        // Times that waver a little, as phones write them, miss nothing; no frames at all neither.
+        let wavering = (0..<90).map { Double($0) / 30 + ($0 % 3 == 0 ? 0.004 : -0.003) }
+        XCTAssertEqual(VideoDrops(times: wavering).holes, [])
+        XCTAssertEqual(VideoDrops(times: []).holes, [])
+        XCTAssertEqual(VideoDrops(times: [0]).holes, [])
+    }
+
+    func testRepeatedFramesCountOnlyWhereThePictureJumpsAfterThem() {
+        let t = times(90)
+        var c = t.indices.map { 0.01 + 0.002 * sin(Double($0)) }
+        c[0] = 0
+        // Frame 20 shows 19 again, 40 and 41 show 39.
+        c[20] = 0.0002
+        c[21] = 0.019
+        (c[40], c[41], c[42]) = (0, 0.0004, 0.026)
+        let d = VideoDrops(times: t, changes: c)
+        XCTAssertEqual(d.holes, [VideoHole(from: t[19], to: t[21], missing: 1), VideoHole(from: t[39], to: t[42], missing: 2)])
+        XCTAssertEqual(VideoDrops(times: t).holes, [])
+        // 24 frames stored as 30: every fifth repeats, and what follows moves on as usual.
+        let film = t.indices.map { $0 % 5 == 4 ? 0.0001 : 0.01 }
+        XCTAssertEqual(VideoDrops(times: t, changes: film).holes, [])
+        // Nothing moves: a frame can't be told from its neighbour.
+        var still = [Double](repeating: 0.0006, count: 90)
+        still[30] = 0
+        still[31] = 0.001
+        XCTAssertEqual(VideoDrops(times: t, changes: still).holes, [])
+        // One repeated and one left out next to each other are one hole.
+        var both = [Double](repeating: 0.01, count: 89)
+        both[20] = 0
+        both[21] = 0.024
+        let hole = VideoDrops(times: times(90, without: [21]), changes: both).holes
+        XCTAssertEqual(hole.map(\.missing), [2])
+        XCTAssertEqual(hole[0].from, 19.0 / 30, accuracy: 1e-9)
+        XCTAssertEqual(hole[0].to, 22.0 / 30, accuracy: 1e-9)
+    }
+
+    func testOnlyShortStretchesComeFromThePatch() {
+        let d = VideoDrops(times: times(300, without: [30, 33, 150]))
+        let w = d.wanted(from: 0, to: 10, length: 10, handle: 0.25)
+        XCTAssertEqual(w?.from, 0)
+        XCTAssertEqual(w?.to, 10)
+        let copy = VideoPatchCopy(path: "/p.mov", from: 0, to: 10, holes: w?.holes ?? [])
+        // Two near each other share a stretch.
+        XCTAssertEqual(copy.stretches.count, 2)
+        XCTAssertEqual(copy.start, 29.0 / 30, accuracy: 1e-9)
+        for (a, b) in [(0.0, 10.0), (1.0, 5.0), (1.05, 1.1), (29.0 / 30, 34.0 / 30), (2, 4), (0, 1.0005), (5.0335, 6)] {
+            let p = copy.pieces(from: a, to: b)
+            XCTAssertEqual(p.first?.from, a)
+            XCTAssertEqual(p.last?.to, b)
+            for (x, y) in zip(p, p.dropFirst()) {
+                XCTAssertEqual(x.to, y.from)
+                XCTAssertNotEqual(x.patched, y.patched)
+            }
+            for x in p { XCTAssertGreaterThan(x.to, x.from) }
+            // Every missing frame is shown from the patch for as long as it lasts.
+            for h in copy.holes {
+                for m in h.moments where m > a + 0.002 && m < b - 0.002 {
+                    XCTAssertTrue(p.contains { $0.patched && $0.from <= m && (m < $0.to) }, "\(m) in \(a)-\(b)")
+                }
+            }
+        }
+        XCTAssertEqual(copy.pieces(from: 2, to: 4).map(\.patched), [false])
+        XCTAssertEqual(copy.pieces(from: 0, to: 10).map(\.patched), [false, true, false, true, false])
+        // A change of file falls where both show the same frame.
+        for s in copy.stretches {
+            XCTAssertGreaterThan(s.enter, s.from + 0.005)
+            XCTAssertLessThan(s.enter, s.from + 1.0 / 30 - 0.005)
+            XCTAssertGreaterThan(s.leave, s.to + 0.005)
+            XCTAssertLessThan(s.leave, s.to + 1.0 / 30 - 0.005)
+        }
+        // Nothing missing in the part a clip plays: no copy. Much missing in a long file: only the clip's part.
+        XCTAssertNil(d.wanted(from: 2, to: 4, length: 10, handle: 0.25))
+        let dark = VideoDrops(times: times(9000, without: Set(stride(from: 1, to: 9000, by: 3))))
+        let part = dark.wanted(from: 100, to: 104, length: 300, handle: 0.25)
+        XCTAssertEqual(part?.from, 99.75)
+        XCTAssertEqual(part?.to, 104.25)
+        XCTAssertEqual(part?.holes.count ?? 0, 45, accuracy: 2)
+        let short = VideoPatchCopy(path: "/p.mov", from: 99.75, to: 104.25, holes: part?.holes ?? [])
+        XCTAssertTrue(short.serves(100, 104, dark.holes(from: 100, to: 104)))
+        XCTAssertFalse(short.serves(100, 105, dark.holes(from: 100, to: 105)))
+    }
+
+    func testPatchesStayWithTheClip() throws {
+        var p = VideoProject()
+        var c = VideoClip(path: "/v/a.mov", sourceDuration: 10)
+        XCTAssertFalse(try JSONDecoder().decode(VideoClip.self, from: Data("{\"path\":\"/a.mov\"}".utf8)).patches)
+        c.patches = true
+        c.patched = VideoPatchCopy(path: "/v/RawBoy Proxies/a (patched).mov", from: 0, to: 10, holes: [VideoHole(from: 1, to: 1.1, missing: 2)])
+        p.clips = [c]
+        let folder = URL(fileURLWithPath: "/v")
+        let saved = p.relativized(to: folder)
+        XCTAssertEqual(saved.clips[0].patched?.path, "RawBoy Proxies/a (patched).mov")
+        let opened = try JSONDecoder().decode(VideoProject.self, from: JSONEncoder().encode(saved)).resolved(from: folder)
+        XCTAssertEqual(opened.clips[0].patched, c.patched)
+        XCTAssertTrue(opened.clips[0].patches)
+        // Frames made for a speed hold others once missing ones are filled.
+        c.between = .blend
+        var without = c
+        without.patches = false
+        XCTAssertNotEqual(c.betweenRecipe(fps: 30), without.betweenRecipe(fps: 30))
+    }
+
+    func testNewFramesAreSteadiedByTheirPlaceBetweenTheOthers() {
+        var s = VideoStabiliser(times: [0, 0.1, 0.2, 0.3, 0.6, 0.7], shifts: Array(repeating: (dx: 0, dy: 0), count: 6))
+        s.x = [0, 0.01, 0.01, 0.03, 0.06, 0.05]
+        s.y = [0, 0, 0, 0, -0.03, 0]
+        // One frame repeated, two left out.
+        let f = s.filled([VideoHole(from: 0.1, to: 0.3, missing: 1), VideoHole(from: 0.3, to: 0.6, missing: 2)])
+        for (a, b) in zip(f.times, [0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7]) { XCTAssertEqual(a, b, accuracy: 1e-9) }
+        for (a, b) in zip(f.x, [0, 0.01, 0.02, 0.03, 0.04, 0.05, 0.06, 0.05]) { XCTAssertEqual(a, b, accuracy: 1e-9) }
+        XCTAssertEqual(f.y.count, 8)
+        XCTAssertEqual(f.shift(at: 0.5).y, -0.02, accuracy: 1e-9)
+        XCTAssertEqual(s.filled([]), s)
+    }
+
+    func testThePanelSaysWhatIsMissing() {
+        let d = VideoDrops(times: times(120, without: [10, 50, 51, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89]))
+        XCTAssertEqual(d.says(from: 0, to: 4, patched: true, drawn: true),
+                       "3 frames are missing at 2 places; new ones are drawn there. 1 longer gap stays as recorded.")
+        XCTAssertEqual(d.says(from: 0, to: 1, patched: nil, drawn: true),
+                       "1 frame is missing at 1 place: the camera left it out, and movement jerks there.")
+        XCTAssertEqual(d.says(from: 0.5, to: 1, patched: true, drawn: false), "No frames are missing here.")
+    }
+
     func testFramesInBetweenAreOfferedWhereTheyChangeSomething() {
         var c = VideoClip(path: "/a.mov", sourceDuration: 10)
         func gains(_ b: VideoBetween, _ speed: Double, _ source: Double, _ fps: Double) -> Bool {

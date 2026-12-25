@@ -9,9 +9,9 @@ enum VideoTestClip {
     /** The writer took nothing for a long time. */
     struct Stuck: Error {}
 
-    /** A clip of [seconds] whose pixels [colour] gives (x, y in 0..1, time), with a tone of [volume] when above 0. */
+    /** A clip of [seconds] whose pixels [colour] gives (x, y in 0..1, time), with a tone of [volume] when above 0; the frames [left] are missing in it. */
     static func make(in folder: URL, _ name: String, width: Int = 320, height: Int = 180, fps: Int32 = 30, seconds: Double = 2, volume: Float = 0,
-                     _ colour: @escaping (Double, Double, Double) -> SIMD3<Double>) async throws -> URL {
+                     without left: Set<Int> = [], _ colour: @escaping (Double, Double, Double) -> SIMD3<Double>) async throws -> URL {
         let url = folder.appendingPathComponent(name)
         let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
@@ -33,6 +33,7 @@ enum VideoTestClip {
         XCTAssertTrue(writer.startWriting(), "\(String(describing: writer.error))")
         writer.startSession(atSourceTime: .zero)
         func appendFrame(_ f: Int) throws {
+            if left.contains(f) { return }
             var buffer: CVPixelBuffer?
             CVPixelBufferPoolCreatePixelBuffer(nil, try XCTUnwrap(adaptor.pixelBufferPool), &buffer)
             let b = try XCTUnwrap(buffer)
@@ -124,8 +125,8 @@ final class VideoPipelineTests: XCTestCase {
     override func tearDown() { try? FileManager.default.removeItem(at: folder) }
 
     private func makeClip(_ name: String, width: Int = 320, height: Int = 180, fps: Int32 = 30, seconds: Double = 2, volume: Float = 0,
-                          _ colour: @escaping (Double, Double, Double) -> SIMD3<Double>) async throws -> URL {
-        try await VideoTestClip.make(in: folder, name, width: width, height: height, fps: fps, seconds: seconds, volume: volume, colour)
+                          without left: Set<Int> = [], _ colour: @escaping (Double, Double, Double) -> SIMD3<Double>) async throws -> URL {
+        try await VideoTestClip.make(in: folder, name, width: width, height: height, fps: fps, seconds: seconds, volume: volume, without: left, colour)
     }
 
     private func material(_ urls: [URL]) async throws -> VideoMaterial {
@@ -1023,6 +1024,87 @@ final class VideoPipelineTests: XCTestCase {
         for k in 17..<26 {
             let c = try await frame(q, n, at: (Double(k) + 0.5) / 30).at(0.5, 0.5)
             XCTAssertTrue(max(c.x, c.z) < 0.35 || c.x > 0.65, "frame \(k) mixes both pictures: \(c)")
+        }
+    }
+
+    /** Frames the camera left out or repeated are found, and every frame of the video is where it belongs again. */
+    func testDroppedFramesArePatched() async throws {
+        // Brighter from frame to frame: what a frame shows says which moment it is. 20 and 21 are left out, 40 repeats 39.
+        func light(_ frame: Double) -> Double { 0.2 + 0.01 * frame }
+        let url = try await makeClip("drops.mov", without: [20, 21]) { _, _, t in
+            let f = (t * 30).rounded()
+            return SIMD3(repeating: light(f == 40 ? 39 : f))
+        }
+        var m = try await material([url])
+        let media = try XCTUnwrap(m.media[url.path])
+        // The times alone tell of those left out.
+        let gaps = try XCTUnwrap(VideoDropFinder.gaps(media))
+        XCTAssertEqual(gaps.holes.map(\.missing), [2])
+        XCTAssertEqual(gaps.holes[0].from, 19.0 / 30, accuracy: 1e-3)
+        let drops = try VideoDropFinder.analyse(media, work: VideoWork())
+        XCTAssertEqual(drops.holes.map(\.missing), [2, 1])
+        XCTAssertEqual(drops.holes.last?.from ?? 0, 39.0 / 30, accuracy: 1e-3)
+
+        var p = project([url], m)
+        p.fps = 30
+        func check(_ p: VideoProject, _ m: VideoMaterial, _ frames: [Int], speed: Double = 1, _ accuracy: Float, _ what: String) async throws {
+            for k in frames {
+                let f = try await frame(p, m, at: (Double(k) + 0.5) / 30)
+                assertNear(f.at(0.5, 0.5), SIMD3(repeating: Float(light(Double(k) * speed))), accuracy, "\(what), frame \(k)")
+            }
+        }
+        let shown = try await frame(p, m, at: 21.5 / 30).at(0.5, 0.5)
+        XCTAssertEqual(shown.x, Float(light(19)), accuracy: 0.005, "the test's clip should lack the frame")
+
+        let w = try XCTUnwrap(drops.wanted(from: 0, to: media.duration, length: media.duration, handle: 0.25))
+        let copy = VideoPatchCopy(path: folder.appendingPathComponent("patch.mov").path, from: w.from, to: w.to, holes: w.holes)
+        try await VideoRetime.patch(media, copy, to: URL(fileURLWithPath: copy.path), work: VideoWork())
+        let made = try await VideoMedia.load(URL(fileURLWithPath: copy.path))
+        XCTAssertLessThan(made.duration, 1, "only the places round the holes are copied")
+        m.media[copy.path] = made
+        p.clips[0].patches = true
+        p.clips[0].patched = copy
+        try await check(p, m, [0, 17, 18, 19, 20, 21, 22, 23, 24, 37, 38, 39, 40, 41, 42, 58], 0.005, "patched")
+        // Trimmed into the middle of a hole, and slowed down.
+        p.clips[0].sourceIn = 20.0 / 30
+        for k in [0, 1, 2, 3, 20, 21] {
+            let f = try await frame(p, m, at: (Double(k) + 0.5) / 30)
+            assertNear(f.at(0.5, 0.5), SIMD3(repeating: Float(light(Double(k + 20)))), 0.005, "trimmed, frame \(k)")
+        }
+        p.clips[0].sourceIn = 0
+        p.clips[0].speed = 0.5
+        try await check(p, m, [38, 40, 42, 44, 46, 78, 80, 82, 84], speed: 0.5, 0.005, "at half speed")
+        // Frames mixed for the speed go by the patched recording too.
+        p.clips[0].between = .blend
+        let c = p.clips[0], url2 = folder.appendingPathComponent("slow.mov")
+        try await VideoRetime.make(media, .blend, times: c.shownMoments(from: 0, to: media.duration, fps: 30), from: 0, to: media.duration,
+                                   holes: drops.holes, to: url2, work: VideoWork())
+        p.clips[0].smooth = VideoSmoothCopy(path: url2.path, from: 0, to: media.duration, recipe: c.betweenRecipe(fps: 30))
+        m.media[url2.path] = try await VideoMedia.load(url2)
+        try await check(p, m, Array(36...46) + Array(76...85), speed: 0.5, 0.008, "mixed at half speed")
+    }
+
+    /** Across a cut nothing is mixed: each new frame is one of the two beside it. */
+    func testNothingIsMixedAcrossACut() async throws {
+        let url = try await makeClip("cut drops.mov", seconds: 1, without: [14, 15, 16]) { x, _, t in
+            t < 0.5 ? SIMD3(0.7 + 0.1 * x, 0.1, 0.1) : SIMD3(0.1, 0.1, 0.7 + 0.1 * x)
+        }
+        var m = try await material([url])
+        let media = try XCTUnwrap(m.media[url.path])
+        let drops = try VideoDropFinder.analyse(media, work: VideoWork())
+        XCTAssertEqual(drops.holes.map(\.missing), [3])
+        let copy = VideoPatchCopy(path: folder.appendingPathComponent("patch.mov").path, from: 0, to: 1, holes: drops.holes)
+        try await VideoRetime.patch(media, copy, to: URL(fileURLWithPath: copy.path), work: VideoWork())
+        m.media[copy.path] = try await VideoMedia.load(URL(fileURLWithPath: copy.path))
+        var p = project([url], m)
+        p.fps = 30
+        p.clips[0].patches = true
+        p.clips[0].patched = copy
+        for k in 12..<19 {
+            let c = try await frame(p, m, at: (Double(k) + 0.5) / 30).at(0.5, 0.5)
+            XCTAssertTrue((c.x > 0.65 && c.z < 0.2) || (c.z > 0.65 && c.x < 0.2), "frame \(k) mixes both pictures: \(c)")
+            if k == 14 { XCTAssertGreaterThan(c.x, 0.65) }
+            if k == 16 { XCTAssertGreaterThan(c.z, 0.65) }
         }
     }
 

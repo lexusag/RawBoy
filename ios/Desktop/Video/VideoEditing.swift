@@ -208,6 +208,7 @@ extension VideoEditorModel {
                 c.searched = nil
                 c.voice = nil
                 c.smooth = nil
+                c.patched = nil
                 p.clips[i] = c
             }
             selected = id

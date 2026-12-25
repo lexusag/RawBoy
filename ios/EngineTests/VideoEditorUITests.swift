@@ -37,8 +37,9 @@ final class VideoEditorUITests: XCTestCase {
     }
 
     /** A gradient with a lighter shape in it that moves, so frames and clips differ. */
-    private func clip(_ name: String, _ tint: SIMD3<Double>, width: Int = 480, height: Int = 270, seconds: Double = 2, volume: Float = 0) async throws -> URL {
-        try await VideoTestClip.make(in: folder, name, width: width, height: height, fps: 15, seconds: seconds, volume: volume) { x, y, t in
+    private func clip(_ name: String, _ tint: SIMD3<Double>, width: Int = 480, height: Int = 270, seconds: Double = 2, volume: Float = 0,
+                      without left: Set<Int> = []) async throws -> URL {
+        try await VideoTestClip.make(in: folder, name, width: width, height: height, fps: 15, seconds: seconds, volume: volume, without: left) { x, y, t in
             let d = hypot(x - 0.3 - 0.2 * t, (y - 0.5) * Double(height) / Double(width))
             return tint * (0.25 + 0.5 * x) + (d < 0.12 ? SIMD3(0.35, 0.3, 0.25) : SIMD3(0, 0, 0))
         }
@@ -555,6 +556,49 @@ final class VideoEditorUITests: XCTestCase {
         XCTAssertNil(m.message)
     }
 
+    /** Dropped frames are told of, patched when asked, and taken along by an export; one file serves both halves of a cut clip. */
+    func testDroppedFramesArePatchedByThemselves() async throws {
+        let m = model()
+        m.addFiles([try await clip("Walk.mov", SIMD3(0.8, 0.7, 0.6), without: [8, 20, 21]), try await clip("Whole.mov", SIMD3(0.5, 0.7, 0.9))])
+        try await wait("the clips") { m.project.clips.count == 2 }
+        let path = m.project.clips[0].path
+        try await wait("the times") { m.gaps.count == 2 }
+        XCTAssertEqual(m.gaps[path]?.holes.map(\.missing), [1, 2])
+        XCTAssertEqual(m.gaps[m.project.clips[1].path]?.holes, [])
+        m.selected = m.project.clips[0].id
+        // From place to place, and round.
+        m.goToDrop(in: m.project.clips[0], forward: true)
+        XCTAssertEqual(m.currentTime, 8.0 / 15, accuracy: 0.01)
+        m.goToDrop(in: m.project.clips[0], forward: true)
+        XCTAssertEqual(m.currentTime, 20.0 / 15, accuracy: 0.01)
+        m.goToDrop(in: m.project.clips[0], forward: true)
+        XCTAssertEqual(m.currentTime, 8.0 / 15, accuracy: 0.01)
+        m.goToDrop(in: m.project.clips[0], forward: false)
+        XCTAssertEqual(m.currentTime, 20.0 / 15, accuracy: 0.01)
+
+        m.editSelected { $0.patches = true }
+        XCTAssertFalse(m.hasPatch(m.project.clips[0]))
+        try await wait("the patch") { m.project.clips[0].patched.map { m.material.media[$0.path]?.video != nil } == true && m.patchJobs.isEmpty && !m.isRebuilding }
+        let copy = try XCTUnwrap(m.project.clips[0].patched)
+        XCTAssertEqual(copy.holes.map(\.missing), [1, 2])
+        XCTAssertTrue(m.hasPatch(m.project.clips[0]))
+        // Another trim needs no other file, a clip that lacks nothing needs none.
+        m.editSelected { $0.sourceIn = 0.4; $0.sourceOut = 1.2 }
+        m.patchAll()
+        try await wait("the other clip") { m.drops.count == 2 && !m.isRebuilding }
+        XCTAssertEqual(m.project.clips[0].patched, copy)
+        XCTAssertNil(m.project.clips[1].patched)
+        XCTAssertTrue(m.hasPatch(m.project.clips[1]))
+        XCTAssertTrue(m.patchJobs.isEmpty)
+        // An export makes it when it isn't there.
+        try FileManager.default.removeItem(atPath: copy.path)
+        let (p, material) = try await m.withCopies(m.project, m.material, work: VideoWork())
+        XCTAssertTrue(FileManager.default.fileExists(atPath: copy.path))
+        XCTAssertNotNil(material.media[try XCTUnwrap(p.clips[0].patched).path]?.video)
+        XCTAssertTrue(m.works.isEmpty)
+        XCTAssertNil(m.message)
+    }
+
     /** Sound whose pitch goes with the speed is worked out by itself and taken along by an export. */
     func testThePitchFollowsTheSpeed() async throws {
         let m = model()
@@ -649,6 +693,8 @@ final class VideoEditorUITests: XCTestCase {
             m.editSelected { $0.between = b; $0.keepPitch = false }
             check("frames in between: \(b)", clip)
         }
+        m.editSelected { $0.patches = true }
+        check("dropped frames", clip)
         m.versionID = m.project.versions.first?.id
         check("a clip in a version", clip)
         check("a version", nil)
