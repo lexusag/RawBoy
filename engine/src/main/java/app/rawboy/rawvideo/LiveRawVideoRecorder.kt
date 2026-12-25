@@ -422,6 +422,12 @@ class LiveRawVideoRecorder(
         return true
     }
 
+    /**
+     * Shows the frame [submitFrame] has just taken (it returned true) in [viewfinder] too, from this recorder's own copy:
+     * a second copy for the viewfinder was 25 MB a frame at 4080 × 3072. Camera thread.
+     */
+    fun showLast(viewfinder: RawPreviewFrames) = viewfinder.offerLent(rawQueue)
+
     /** Frames waiting for the GPU now (the viewfinder sheds work as this grows). */
     val queuedFrames: Int get() = rawQueue.queuedCount + (uploads?.waiting ?: 0)
 

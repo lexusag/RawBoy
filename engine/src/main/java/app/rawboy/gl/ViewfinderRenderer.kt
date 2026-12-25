@@ -18,7 +18,6 @@ import java.util.concurrent.atomic.AtomicBoolean
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.abs
-import kotlin.math.log2
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
@@ -258,8 +257,11 @@ class ViewfinderRenderer(
     var rawFrames: RawPreviewFrames? = null
         set(value) {
             field?.onFrame = null
+            field?.admit = null
             field?.paused = false
-            value?.onFrame = { if (!isRenderingPaused && admitFrame(rawPacer)) requestRender() }
+            // Asked before a frame is copied: a frame a capped viewfinder won't draw costs no 25 MB copy either.
+            value?.admit = { !isRenderingPaused && admitFrame(rawPacer) }
+            value?.onFrame = ::requestFrame
             field = value
             syncRawPaused()
         }
@@ -327,7 +329,7 @@ class ViewfinderRenderer(
 
     private var linearize: LinearizeProgram? = null
     private var fastPreview: FastPreviewProgram? = null
-    private var copy: PassProgram? = null
+    private var copy: BoxDownProgram? = null
     private var boost: PassProgram? = null
     private var halationPrepass: HalationPrepass? = null
     /** This frame's develop reads [halationPrepass]'s texture on the bloom-halo unit (set by the copies). */
@@ -379,9 +381,9 @@ class ViewfinderRenderer(
     private var reportedPassthrough = false
     private var reportedDeveloped = false
 
-    private fun ensureBoost(): PassProgram = boost ?: PassProgram(PassProgram.BOOST, trilinear = false).also { boost = it }
-    private fun ensureBoxDown(): PassProgram = boxDown ?: PassProgram(PassProgram.BOX_DOWN, trilinear = false).also { boxDown = it }
-    private fun ensureTailScatter(): PassProgram = tailScatter ?: PassProgram(PassProgram.TAIL_SCATTER, trilinear = false).also { tailScatter = it }
+    private fun ensureBoost(): PassProgram = boost ?: PassProgram(PassProgram.BOOST).also { boost = it }
+    private fun ensureBoxDown(): PassProgram = boxDown ?: PassProgram(PassProgram.BOX_DOWN).also { boxDown = it }
+    private fun ensureTailScatter(): PassProgram = tailScatter ?: PassProgram(PassProgram.TAIL_SCATTER).also { tailScatter = it }
     private fun ensureRawLinearize(): RawLinearizeProgram = rawLinearize ?: RawLinearizeProgram().also { rawLinearize = it }
     private fun ensureLumaProgram(): LumaProgram = lumaProgram ?: LumaProgram().also { lumaProgram = it }
     private fun ensureTurn(): TurnProgram = turn ?: TurnProgram().also { turn = it }
@@ -461,7 +463,7 @@ class ViewfinderRenderer(
         fastPreview = FastPreviewProgram()
         rawShown?.let { rawFrames?.recycle(it) }
         rawShown = null
-        copy = PassProgram(PassProgram.COPY, trilinear = true)
+        copy = BoxDownProgram()
         lutTexture = LutTexture()
         filmTextures = FilmTextures()
         shadingTexture = ShadingTexture()
@@ -474,7 +476,9 @@ class ViewfinderRenderer(
     }
 
     private fun onCameraFrameAvailable() {
-        if (isRenderingPaused || !admitFrame(texturePacer)) {
+        // Phones that stream the ISP's preview next to the raw (PreviewProfile.rawVideoStream): the raw frame is what is
+        // drawn, and it asks for its own draw. Drawing for the preview's too developed every picture twice.
+        if (isRenderingPaused || (drawingRaw && frame?.raw == true) || !admitFrame(texturePacer)) {
             val queue = queueGlEvent ?: return
             if (drainQueued.compareAndSet(false, true)) {
                 queue {
@@ -488,7 +492,39 @@ class ViewfinderRenderer(
             }
             return
         }
+        requestFrame()
+    }
+
+    /** The picture shown comes from [rawFrames] (set on the GL thread). */
+    @Volatile
+    private var drawingRaw = false
+
+    /** When a camera frame last asked for a draw (uptime ms). */
+    @Volatile
+    private var frameAskedAt = 0L
+
+    /** A change waits for the next camera frame's draw ([requestUpdate]). */
+    private val updateWaiting = AtomicBoolean(false)
+
+    private val drawUpdate = Runnable { if (updateWaiting.getAndSet(false)) requestRender() }
+
+    private fun requestFrame() {
+        frameAskedAt = SystemClock.uptimeMillis()
         requestRender()
+    }
+
+    /**
+     * Asks for a draw after [frame] or [params] changed. While camera frames arrive, the next one shows the change (within
+     * a frame): the live develop hands over new params three times a second and new white balance about as often, and a
+     * draw for each developed the same camera frame again, a tenth to a fifth more work for the GPU. With no frame soon
+     * (paused, a player standing still, the camera gone) it is drawn after [UPDATE_WAIT_MS] at most.
+     */
+    fun requestUpdate() {
+        if (SystemClock.uptimeMillis() - frameAskedAt > FRAMES_FLOW_MS) {
+            requestRender()
+        } else if (updateWaiting.compareAndSet(false, true)) {
+            frameHandler.postDelayed(drawUpdate, UPDATE_WAIT_MS)
+        }
     }
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
@@ -498,6 +534,7 @@ class ViewfinderRenderer(
 
     override fun onDrawFrame(gl: GL10?) {
         val st = surfaceTexture ?: return
+        if (updateWaiting.getAndSet(false)) frameHandler.removeCallbacks(drawUpdate) // drawn now
         val sink = videoSink
         if (paused && (sink == null || sink.closing)) {
             if (encoder != null || sink != null) {
@@ -508,10 +545,7 @@ class ViewfinderRenderer(
                 sink?.released = true
             }
             st.updateTexImage()
-            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
-            GLES30.glViewport(0, 0, viewWidth, viewHeight)
-            GLES30.glClearColor(0f, 0f, 0f, 1f)
-            GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
+            bindWindow()
             return
         }
         drops.begin()
@@ -519,11 +553,7 @@ class ViewfinderRenderer(
         st.getTransformMatrix(texMatrix)
         drops.mark(DropLog.LATCH)
 
-        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
-        GLES30.glViewport(0, 0, viewWidth, viewHeight)
-        GLES30.glClearColor(0f, 0f, 0f, 1f)
-        GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
-        val targetF = frame ?: return
+        val targetF = frame ?: return bindWindow()
         val targetZoom = zoom.coerceAtLeast(1f)
         // Atomic lens-switch handoff: when [targetF.generation] advances (new lens or session), keep drawing the
         // previous lens's frame at its own [activeZoom] until the new lens's first frame actually arrives, so the
@@ -586,7 +616,8 @@ class ViewfinderRenderer(
                 lastBase = 0L
             }
         }
-        val f = activeFrame ?: return
+        val f = activeFrame ?: return bindWindow()
+        drawingRaw = f.raw
         val drawnZoom = activeZoom
         val p = params
         val recording = sink != null && !sink.closing
@@ -596,7 +627,7 @@ class ViewfinderRenderer(
 
         // While recording: non-camera requestRender() calls (e.g. UI/param updates) arrive with the same SurfaceTexture
         // timestamp as the frame just encoded. Re-blit the already-developed target instead of re-running Pass 1,
-        // mipmaps and the heavy develop shader for a frame that will never be encoded again.
+        // copies and the heavy develop shader for a frame that will never be encoded again.
         if (activeSink != null && p != null && !f.raw && st.timestamp == lastEncodedNs && lastEncodedNs != Long.MIN_VALUE && activeVideoTarget.texture != 0) {
             val viewW = if (k % 2 == 1) this.viewHeight else this.viewWidth
             val viewH = if (k % 2 == 1) this.viewWidth else this.viewHeight
@@ -604,9 +635,8 @@ class ViewfinderRenderer(
             val pw = if (vk % 2 == 1) activeSink.height else activeSink.width
             val ph = if (vk % 2 == 1) activeSink.width else activeSink.height
             val sr = ZoomMath.fitRect(viewW, viewH, pw, ph, 0)
-            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
-            GLES30.glViewport(0, 0, this.viewWidth, this.viewHeight)
-            ensureTurn().draw(quad!!, activeVideoTarget.texture, k, sr[2] / viewW, sr[3] / viewH, trilinear = activeVideoTarget.isMipmapped)
+            bindWindow()
+            ensureTurn().draw(quad!!, activeVideoTarget.texture, k, sr[2] / viewW, sr[3] / viewH, minified = videoMinified)
             return
         }
 
@@ -623,13 +653,14 @@ class ViewfinderRenderer(
         val w = f.uprightWidth
         val h = f.uprightHeight
         val needCopies = p != null || !pauseAnalysis || onLuma != null || onTrackLuma != null
-        linear.ensure(w, h, mipmapped = needCopies)
+        linear.ensure(w, h)
         linear.bindForDrawing()
         val frameNs = if (f.raw) {
             // The newest raw frame instead of the ISP's preview (nothing drawn until the first arrives).
             // With rawViewfinderAlone the SurfaceTexture receives no frames, so its timestamp never advances.
             drawRaw(f, drawnZoom, skipTake = preUploadedRaw) ?: run {
                 timer?.end()
+                bindWindow()
                 return
             }
         } else {
@@ -643,7 +674,7 @@ class ViewfinderRenderer(
 
         // The whole-image copies, from this frame: built from a readback instead, they lagged the image by
         // a few hundred ms and bright lights left a trailing glow when the camera moved.
-        // Skip mipmaps and copies entirely in fast ungraded monitor mode (p == null with analysis/luma off).
+        // Skip the copies entirely in fast ungraded monitor mode (p == null with analysis/luma off).
         val now = SystemClock.uptimeMillis()
         val scale = BASE_MAX_DIMENSION.toFloat() / max(w, h)
         val sw = max(1, (w * scale).roundToInt())
@@ -655,7 +686,7 @@ class ViewfinderRenderer(
         val needHalo = needTail || (p != null && p.film != null && p.filmAmount > 0f && p.halation > 0f)
         haloPre = false
         if (needCopies) {
-            makeCopies(sw, sh, tw, th, needHalo = needHalo, needTail = needTail)
+            makeCopies(w, h, sw, sh, tw, th, needHalo = needHalo, needTail = needTail)
             // Halation gathered once on the copy instead of per screen/encoder pixel (HalationPrepass).
             if (p != null && needHalo && HalationPrepass.applies(p)) {
                 val pre = halationPrepass ?: HalationPrepass().also { halationPrepass = it }
@@ -694,8 +725,7 @@ class ViewfinderRenderer(
             val viewW = if (k % 2 == 1) this.viewHeight else this.viewWidth
             val viewH = if (k % 2 == 1) this.viewWidth else this.viewHeight
             val r = ZoomMath.fitRect(viewW, viewH, f.fullWidth, f.fullHeight, 0)
-            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
-            GLES30.glViewport(0, 0, this.viewWidth, this.viewHeight)
+            bindWindow()
             fastPreview!!.draw(quad!!, linear.texture, k, r[2] / viewW, r[3] / viewH, fastMono)
             if (!reportedPassthrough) {
                 reportedPassthrough = true
@@ -730,9 +760,10 @@ class ViewfinderRenderer(
             val pw = ((if (vk % 2 == 1) activeSink.height else activeSink.width) * scale).roundToInt()
             val ph = ((if (vk % 2 == 1) activeSink.width else activeSink.height) * scale).roundToInt()
             val cover = max(pw.toFloat() / outW, ph.toFloat() / outH)
-            // Mipmap 4K output for the smaller screen preview so fine grain/detail doesn't shimmer; skip when thermally throttled.
-            val needMip = (pw > viewWidth * 1.5f || ph > viewHeight * 1.5f) && activeSink.screenStride <= 1
-            activeVideoTarget.ensure(pw, ph, mipmapped = needMip)
+            // 4K on the smaller screen: more samples a pixel, so fine grain/detail doesn't shimmer; not when thermally throttled.
+            val minified = (pw > viewWidth * 1.5f || ph > viewHeight * 1.5f) && activeSink.screenStride <= 1
+            activeVideoTarget.ensure(pw, ph)
+            videoMinified = minified
             activeVideoTarget.bindForDrawing()
             bindDevelopTextures(p)
             dev.bind(p, geometry, outW * cover / pw, outH * cover / ph, flipY = true)
@@ -750,15 +781,10 @@ class ViewfinderRenderer(
             timer?.end()
             drops.mark(DropLog.VIDEO)
 
-            if (needMip) {
-                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, activeVideoTarget.texture)
-                GLES30.glGenerateMipmap(GLES30.GL_TEXTURE_2D)
-            }
             val sr = ZoomMath.fitRect(viewWidth, viewHeight, pw, ph, 0)
-            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
-            GLES30.glViewport(0, 0, this.viewWidth, this.viewHeight)
+            bindWindow()
             timer?.begin(GPU_SCREEN)
-            ensureTurn().draw(quad!!, activeVideoTarget.texture, k, sr[2] / viewWidth, sr[3] / viewHeight, trilinear = needMip)
+            ensureTurn().draw(quad!!, activeVideoTarget.texture, k, sr[2] / viewWidth, sr[3] / viewHeight, minified = minified)
             timer?.end()
             timer?.endFrame()
             drops.end()
@@ -779,12 +805,12 @@ class ViewfinderRenderer(
         val targetH = if (renderScale < 1f) (viewHeight * renderScale).roundToInt().coerceAtLeast(1) else viewHeight
         val tr = if (renderScale < 1f) ZoomMath.fitRect(targetW, targetH, outW, outH, 0) else r
         if (useOffscreen) {
-            screen.ensure(targetW, targetH, mipmapped = false)
+            screen.ensure(targetW, targetH)
             screen.bindForDrawing()
+            GLES30.glClearColor(0f, 0f, 0f, 1f)
             GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
         } else {
-            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
-            GLES30.glViewport(0, 0, viewWidth, viewHeight)
+            bindWindow()
         }
         bindDevelopTextures(p)
         dev.bind(p, geometry, tr[2] / targetW, tr[3] / targetH, flipY = true)
@@ -810,8 +836,7 @@ class ViewfinderRenderer(
         }
         timer?.end()
         if (useOffscreen) {
-            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
-            GLES30.glViewport(0, 0, this.viewWidth, this.viewHeight)
+            bindWindow()
             timer?.begin(GPU_SCREEN)
             ensureTurn().draw(quad!!, screen.texture, k)
             timer?.end()
@@ -832,9 +857,23 @@ class ViewfinderRenderer(
         stats.frame(SystemClock.uptimeMillis() - now)
     }
 
+    /**
+     * The window, cleared to black, for the pass that draws it (GL thread). Only right before that pass (or before giving
+     * up on the frame): cleared at the start of the frame and drawn after the other targets, a tile-based GPU stores the
+     * black window and loads it again.
+     */
+    private fun bindWindow() {
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+        GLES30.glViewport(0, 0, viewWidth, viewHeight)
+        GLES30.glClearColor(0f, 0f, 0f, 1f)
+        GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
+    }
+
     /** How large a developed video's frames are drawn, and the recording that is for (GL thread). */
     private var videoLadder: RecorderRules.DetailLadder? = null
     private var videoLadderFor: VideoSink? = null
+    /** The developed video is well over the screen's size ([TurnProgram] averages it down). */
+    private var videoMinified = false
 
     /** Feeds completed GPU frame timings into [qualityGovernor] (GL thread). */
     private fun onGpuFrameComplete(totalMs: Double, stageMs: DoubleArray) {
@@ -908,11 +947,23 @@ class ViewfinderRenderer(
     }
 
     /**
-     * Uploads a frame that stayed in the ZSL ring ([RawPreviewFrame.shared]): pinned for the upload only, so the
-     * ring's own copy is the viewfinder's too. False when the ring has let it go (drained by a shot, cleared, a new
-     * lens): the last frame stays on screen.
+     * Uploads a frame whose samples stayed in the ZSL ring or a recorder's queue ([RawPreviewFrame.shared]): pinned for
+     * the upload only, so that one copy is the viewfinder's too. False when they have let it go (drained by a shot,
+     * cleared, a new lens, filled again): the last frame stays on screen.
      */
     private fun uploadShared(program: RawLinearizeProgram, source: RawPreviewFrames, frame: RawPreviewFrame): Boolean {
+        frame.lender?.let { lender ->
+            val lent = lender.pin(frame) ?: return false
+            try {
+                program.upload(frame, lent.data.duplicate(), lent.rowStride) // the recorder reads it at the same time
+            } finally {
+                lender.unpin(lent)
+            }
+            // On the GPU now; kept, it would hold on to the recorder's memory after the take.
+            frame.lender = null
+            frame.lent = null
+            return true
+        }
         val pinnedTs = LongArray(1)
         val (ring, data) = source.ring.pin(frame.timestampNs, pinnedTs) ?: return false
         try {
@@ -1035,7 +1086,7 @@ class ViewfinderRenderer(
         val ph = if (k % 2 == 1) sink.width else sink.height
         val target = if (sink.tenBit) videoTurned10 else videoTurned
         if (k != 0 || enc.ownContext) {
-            target.ensure(pw, ph, mipmapped = false)
+            target.ensure(pw, ph)
             target.bindForDrawing()
         } else {
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
@@ -1102,7 +1153,7 @@ class ViewfinderRenderer(
 
     /**
      * The copies a decoded raw gets from PhotoSession (base, bloomSourcesOf), from the linear frame: [small] the
-     * ~512 px base (trilinear, from mipmaps), [halo] the same highlight-boosted (only when bloom or film halation is
+     * ~512 px base (box-averaged, [BoxDownProgram]), [halo] the same highlight-boosted (only when bloom or film halation is
      * active), and [tail] box-filtered to ~64 px and scattered by [BloomTail]'s kernel (only when bloom is active).
      */
     /**
@@ -1129,7 +1180,7 @@ class ViewfinderRenderer(
             heldTextureId = held.imageId
         }
         val program = heldBlend ?: HeldBlendProgram().also { heldBlend = it }
-        linear.bindForDrawing()
+        linear.bindKeeping()
         GLES30.glEnable(GLES30.GL_BLEND)
         // The alpha keeps the frame's own; min/max ignore the factors.
         when (held.blend) {
@@ -1158,21 +1209,19 @@ class ViewfinderRenderer(
         heldBlended = true
     }
 
-    private fun makeCopies(sw: Int, sh: Int, tw: Int, th: Int, needHalo: Boolean, needTail: Boolean) {
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, linear.texture)
-        GLES30.glGenerateMipmap(GLES30.GL_TEXTURE_2D)
-        small.ensure(sw, sh, mipmapped = false)
+    private fun makeCopies(w: Int, h: Int, sw: Int, sh: Int, tw: Int, th: Int, needHalo: Boolean, needTail: Boolean) {
+        small.ensure(sw, sh)
         small.bindForDrawing()
-        copy!!.draw(quad!!, linear.texture, sw, sh)
+        copy!!.draw(quad!!, linear.texture, w, h, sw, sh)
         if (!needHalo && !needTail) return
-        halo.ensure(sw, sh, mipmapped = false)
+        halo.ensure(sw, sh)
         halo.bindForDrawing()
         ensureBoost().draw(quad!!, small.texture, sw, sh)
         if (!needTail) return
-        tailRaw.ensure(tw, th, mipmapped = false)
+        tailRaw.ensure(tw, th)
         tailRaw.bindForDrawing()
         ensureBoxDown().draw(quad!!, halo.texture, sw, sh)
-        tail.ensure(tw, th * BloomTail.BANDS, mipmapped = false)
+        tail.ensure(tw, th * BloomTail.BANDS)
         tail.bindForDrawing()
         ensureTailScatter().draw(quad!!, tailRaw.texture, tw, th)
     }
@@ -1191,12 +1240,12 @@ class ViewfinderRenderer(
     private fun startBase(sw: Int, sh: Int, frameNs: Long) {
         val f32 = baseRead
         if (f32 != null) {
-            // The same pass as [small]'s, into a format glReadPixels(GL_FLOAT) copies without converting.
-            f32.ensure(sw, sh, mipmapped = false)
+            // [small], texel for texel, in a format glReadPixels(GL_FLOAT) copies without converting.
+            f32.ensure(sw, sh)
             f32.bindForDrawing()
-            copy!!.draw(quad!!, linear.texture, sw, sh)
+            copy!!.draw(quad!!, small.texture, sw, sh, sw, sh)
         } else {
-            small.bindForDrawing()
+            small.bindKeeping()
         }
         val bytes = sw * sh * 16
         if (pixelBuffer == 0) {
@@ -1222,16 +1271,16 @@ class ViewfinderRenderer(
     }
 
     /**
-     * Draws a greyscale copy of the [w] x [h] linear frame (its mipmaps are current), at most [maxDimension] px on the
+     * Draws a greyscale copy of the [w] x [h] linear frame, at most [maxDimension] px on the
      * long side, into [target] and starts [read]ing it back.
      */
     private fun startLuma(w: Int, h: Int, target: Target, read: LumaRead, maxDimension: Int) {
         val scale = min(1f, maxDimension.toFloat() / max(w, h))
         val lw = max(4, (w * scale).roundToInt() / 4 * 4)
         val lh = max(1, (h * scale).roundToInt())
-        target.ensure(lw / 4, lh, mipmapped = false)
+        target.ensure(lw / 4, lh)
         target.bindForDrawing()
-        ensureLumaProgram().draw(quad!!, linear.texture, lw, max(0f, log2(max(w, h).toFloat() / max(lw, lh))))
+        ensureLumaProgram().draw(quad!!, linear.texture, w, h, lw, lh)
         read.start(lw, lh)
     }
 
@@ -1473,6 +1522,7 @@ class ViewfinderRenderer(
     fun release() {
         surfaceTexture?.setOnFrameAvailableListener(null)
         rawFrames?.onFrame = null
+        rawFrames?.admit = null
         rawFrames?.paused = false
         rawShown?.let { rawFrames?.recycle(it) }
         rawShown = null
@@ -1488,19 +1538,16 @@ class ViewfinderRenderer(
         private var framebuffer = 0
         private var width = 0
         private var height = 0
-        private var mipmapped = false
-        val isMipmapped get() = mipmapped
 
         fun reset() {
             texture = 0
             framebuffer = 0
             width = 0
             height = 0
-            mipmapped = false
         }
 
-        fun ensure(w: Int, h: Int, mipmapped: Boolean) {
-            if (texture != 0 && w == width && h == height && mipmapped == this.mipmapped) return
+        fun ensure(w: Int, h: Int) {
+            if (texture != 0 && w == width && h == height) return
             if (texture == 0) {
                 texture = GlUtil.createTexture(GLES30.GL_LINEAR)
                 val ids = IntArray(1)
@@ -1509,34 +1556,24 @@ class ViewfinderRenderer(
             }
             width = w
             height = h
-            this.mipmapped = mipmapped
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texture)
-            // Storage for the whole mip chain, so the base readback or 4K preview blit can sample a filtered level.
-            val levels = if (mipmapped) 32 - Integer.numberOfLeadingZeros(max(w, h)) else 1
-            var lw = w
-            var lh = h
-            for (level in 0 until levels) {
-                GLES30.glTexImage2D(
-                    GLES30.GL_TEXTURE_2D, level,
-                    when {
-                        tenBit -> GLES30.GL_RGB10_A2
-                        bytes -> GLES30.GL_RGBA8
-                        float32 -> GLES30.GL_RGBA32F
-                        else -> GLES30.GL_RGBA16F
-                    },
-                    lw, lh, 0, GLES30.GL_RGBA,
-                    when {
-                        tenBit -> GLES30.GL_UNSIGNED_INT_2_10_10_10_REV
-                        bytes -> GLES30.GL_UNSIGNED_BYTE
-                        float32 -> GLES30.GL_FLOAT
-                        else -> GLES30.GL_HALF_FLOAT
-                    },
-                    null,
-                )
-                lw = max(1, lw / 2)
-                lh = max(1, lh / 2)
-            }
-            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAX_LEVEL, levels - 1)
+            GLES30.glTexImage2D(
+                GLES30.GL_TEXTURE_2D, 0,
+                when {
+                    tenBit -> GLES30.GL_RGB10_A2
+                    bytes -> GLES30.GL_RGBA8
+                    float32 -> GLES30.GL_RGBA32F
+                    else -> GLES30.GL_RGBA16F
+                },
+                w, h, 0, GLES30.GL_RGBA,
+                when {
+                    tenBit -> GLES30.GL_UNSIGNED_INT_2_10_10_10_REV
+                    bytes -> GLES30.GL_UNSIGNED_BYTE
+                    float32 -> GLES30.GL_FLOAT
+                    else -> GLES30.GL_HALF_FLOAT
+                },
+                null,
+            )
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, framebuffer)
             GLES30.glFramebufferTexture2D(
                 GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0, GLES30.GL_TEXTURE_2D, texture, 0,
@@ -1545,7 +1582,14 @@ class ViewfinderRenderer(
             check(status == GLES30.GL_FRAMEBUFFER_COMPLETE) { "Viewfinder framebuffer incomplete: 0x${status.toString(16)}" }
         }
 
+        /** For a pass that draws the whole target: its old picture isn't kept. */
         fun bindForDrawing() {
+            bindKeeping()
+            discardOldPicture()
+        }
+
+        /** For drawing over the picture in it, or reading it. */
+        fun bindKeeping() {
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, framebuffer)
             GLES30.glViewport(0, 0, width, height)
         }
@@ -1754,8 +1798,8 @@ void main() {
         }
     }
 
-    /** Draws one of [COPY], [BOOST], [BOX_DOWN] over the whole target (row 0 = top) from one source texture. */
-    private class PassProgram(fragment: String, private val trilinear: Boolean) {
+    /** Draws one of [BOOST], [BOX_DOWN], [TAIL_SCATTER] over the whole target (row 0 = top) from one source texture. */
+    private class PassProgram(fragment: String) {
         private val id = GlUtil.createProgram(LinearizeProgram.VERTEX, fragment)
         private val uSource = GLES30.glGetUniformLocation(id, "uSource")
         private val uSourceTexel = GLES30.glGetUniformLocation(id, "uSourceTexel")
@@ -1764,27 +1808,12 @@ void main() {
             GLES30.glUseProgram(id)
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texture)
-            if (trilinear) {
-                GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR_MIPMAP_LINEAR)
-            }
             GLES30.glUniform1i(uSource, 0)
             GLES30.glUniform2f(uSourceTexel, 1f / sourceWidth, 1f / sourceHeight)
             quad.draw()
-            // The develop pass samples level 0 only.
-            if (trilinear) GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
         }
 
         companion object {
-            /** Trilinear from the source's mipmaps. */
-            const val COPY = """#version 300 es
-precision highp float;
-uniform sampler2D uSource;
-in vec2 vUp;
-out vec4 fragColor;
-void main() {
-    fragColor = vec4(texture(uSource, vUp).rgb, 1.0);
-}
-"""
             /** Same-size copy with the shader's bloomBoost (and the native downsample's). */
             const val BOOST = """#version 300 es
 precision highp float;
@@ -1946,23 +1975,19 @@ void main() {
         private val uSource = GLES30.glGetUniformLocation(id, "uSource")
         private val uTurns = GLES30.glGetUniformLocation(id, "uTurns")
         private val uScale = GLES30.glGetUniformLocation(id, "uScale")
+        private val uMinified = GLES30.glGetUniformLocation(id, "uMinified")
 
         fun draw(
-            quad: FullscreenQuad, texture: Int, turns: Int, scaleX: Float = 1f, scaleY: Float = 1f, trilinear: Boolean = false,
+            quad: FullscreenQuad, texture: Int, turns: Int, scaleX: Float = 1f, scaleY: Float = 1f, minified: Boolean = false,
         ) {
             GLES30.glUseProgram(id)
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texture)
-            if (trilinear) {
-                GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR_MIPMAP_LINEAR)
-            }
             GLES30.glUniform1i(uSource, 0)
             GLES30.glUniform1i(uTurns, turns)
             GLES30.glUniform2f(uScale, scaleX, scaleY)
+            GLES30.glUniform1i(uMinified, if (minified) 1 else 0)
             quad.draw()
-            if (trilinear) {
-                GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
-            }
         }
 
         companion object {
@@ -1972,6 +1997,7 @@ precision highp int;
 uniform sampler2D uSource;
 uniform int uTurns;
 uniform vec2 uScale;
+uniform int uMinified; // 1: the texture is 1.5 to 4 times the window's size
 in vec2 vUp;
 out vec4 fragColor;
 void main() {
@@ -1982,8 +2008,15 @@ void main() {
     else if (uTurns == 3) p = vec2(vUp.y, 1.0 - vUp.x);
     else p = vUp;
     vec2 uv = 0.5 + (p - 0.5) / uScale;
+    vec2 across = dFdx(uv) * 0.25;
+    vec2 down = dFdy(uv) * 0.25;
     if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
         fragColor = vec4(0.0, 0.0, 0.0, 1.0);
+    } else if (uMinified == 1) {
+        // Four bilinear taps, each the mean of 2 x 2 texels, spread over the window's pixel: no mipmaps needed.
+        vec3 sum = texture(uSource, uv - across - down).rgb + texture(uSource, uv + across - down).rgb
+            + texture(uSource, uv - across + down).rgb + texture(uSource, uv + across + down).rgb;
+        fragColor = vec4(sum * 0.25, 1.0);
     } else {
         fragColor = vec4(texture(uSource, uv).rgb, 1.0);
     }
@@ -1994,25 +2027,25 @@ void main() {
 
     /**
      * The linear frame -> grey for reading QR codes, 4 pixels per RGBA8 texel (a quarter of the bytes an RGBA readback
-     * would move), each sampled from the mip level of the copy's scale.
+     * would move), each averaged over its share of the frame.
      */
     private class LumaProgram {
         private val id = GlUtil.createProgram(LinearizeProgram.VERTEX, FRAGMENT)
         private val uSource = GLES30.glGetUniformLocation(id, "uSource")
         private val uWidth = GLES30.glGetUniformLocation(id, "uWidth")
-        private val uLod = GLES30.glGetUniformLocation(id, "uLod")
+        private val uSpan = GLES30.glGetUniformLocation(id, "uSpan")
+        private val uTaps = GLES30.glGetUniformLocation(id, "uTaps")
 
-        fun draw(quad: FullscreenQuad, texture: Int, width: Int, lod: Float) {
+        fun draw(quad: FullscreenQuad, texture: Int, w: Int, h: Int, width: Int, height: Int) {
             GLES30.glUseProgram(id)
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texture)
-            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR_MIPMAP_LINEAR)
             GLES30.glUniform1i(uSource, 0)
             GLES30.glUniform1f(uWidth, width.toFloat())
-            GLES30.glUniform1f(uLod, lod)
+            GLES30.glUniform2f(uSpan, 1f / width, 1f / height)
+            // Two across at least: one tap between 1 and 2 pixels apart would skip some of them.
+            GLES30.glUniform1i(uTaps, BoxDownProgram.taps(w, h, width, height).coerceAtLeast(2))
             quad.draw()
-            // The develop pass samples level 0 only.
-            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
         }
 
         companion object {
@@ -2022,11 +2055,18 @@ void main() {
 precision highp float;
 uniform sampler2D uSource;
 uniform float uWidth; // grey pixels across: 4 per texel
-uniform float uLod;
+uniform vec2 uSpan;   // one grey pixel, in texture coordinates
+uniform int uTaps;    // bilinear taps across and down one grey pixel
 in vec2 vUp;
 out vec4 fragColor;
 float grey(float px) {
-    vec3 c = max(textureLod(uSource, vec2((px + 0.5) / uWidth, vUp.y), uLod).rgb, 0.0);
+    vec2 at = vec2((px + 0.5) / uWidth, vUp.y);
+    vec3 c = vec3(0.0);
+    float n = float(uTaps);
+    for (int j = 0; j < uTaps; ++j) {
+        for (int i = 0; i < uTaps; ++i) c += texture(uSource, at + ((vec2(i, j) + 0.5) / n - 0.5) * uSpan).rgb;
+    }
+    c = max(c / (n * n), 0.0);
     float y = dot(c, vec3(0.2627, 0.6780, 0.0593)); // Rec.2020 luminance
     return y / (y + 0.06);
 }
@@ -2108,6 +2148,12 @@ void main() {
         }
 
         const val BASE_MAX_DIMENSION = 512
+
+        /** Camera frames count as arriving while the last asked for a draw no longer ago than this (12 fps, hot: 83 ms). */
+        private const val FRAMES_FLOW_MS = 100L
+
+        /** The longest a change waits for a camera frame to be drawn with ([requestUpdate]). */
+        private const val UPDATE_WAIT_MS = 100L
 
         /** Grace period after [holdQuality] releases so in-flight GPU work drains before timing resumes. */
         private const val HOLD_SETTLE_MS = 1_500L

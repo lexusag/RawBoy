@@ -418,6 +418,25 @@ gimbal made no difference; the time per frame was simply too close to the frame 
   drawing time; a look at 4K starts at half size (`RecorderRules.ispStartLevel`).
 - Logcat: `RawBoyRawRec` (`render … ms/frame … detail level N`), `RawBoyPack` (`pack avg … % of rows coded quickly`).
 
+## 6l. Less work per frame (2026-12-25)
+
+The same picture for less GPU and memory traffic, in RawBoy Camera's viewfinder and RawBoy Video's monitor. Not yet measured
+on a phone; the numbers are sizes and rates worked out from the code, except where they say otherwise.
+
+- **One copy of a raw frame while recording.** The recorder's queue and the viewfinder each copied every frame (25 MB at
+  4080 × 3072, 0.75 GB/s at 30 fps). The viewfinder now uploads the recorder's copy (`RawPreviewFrames.offerLent`, pinned for
+  the upload). The recorder never waits for it, except up to 20 ms when that copy is the only free one; a copy that has been
+  filled again is passed over.
+- **Frames that won't be drawn aren't copied.** The frame rate cap on a hot phone was applied after the copy
+  (`RawPreviewFrames.admit`).
+- **No mipmaps in the viewfinder.** The full chain was made each frame for one 512 px copy; 5 ms of GPU on the Pixel 9 Pro where
+  it was measured (2040 × 1536). `gl/BoxDown.kt` averages the pixels directly. Against the exact average of a test picture its median
+  error is 0.010 EV (mipmaps: 0.024).
+- **One develop per camera frame.** New live-develop settings (about three a second) drew the last frame again; they now go
+  with the next one (`requestUpdate`). On phones that stream a preview beside the raw, both used to ask for a draw.
+- **No loading of old pictures** into the GPU's tiles before a pass that draws over all of it (`discardOldPicture`), and the
+  window is cleared right before it is drawn.
+
 ## 7. Phased Roadmap
 
 | Phase | Scope | Status |

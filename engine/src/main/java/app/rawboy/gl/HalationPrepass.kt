@@ -51,6 +51,7 @@ internal class HalationPrepass {
         val rim2 = minOf(6.25f * s2, 12.25f)
         val taps = taps(s2, rim2)
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, kneeFramebuffer)
+        discardOldPicture()
         GLES30.glViewport(0, 0, copyWidth, copyHeight)
         GLES30.glUseProgram(knee)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
@@ -60,6 +61,7 @@ internal class HalationPrepass {
         quad.draw()
 
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, framebuffer)
+        discardOldPicture()
         GLES30.glViewport(0, 0, width, height)
         GLES30.glUseProgram(program)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, kneeTexture)

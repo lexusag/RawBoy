@@ -64,11 +64,11 @@ fun VideoViewfinder(
     }
     LaunchedEffect(frame) {
         renderer.frame = frame
-        view[0]?.requestRender()
+        renderer.requestUpdate()
     }
     LaunchedEffect(params) {
         renderer.params = params
-        view[0]?.requestRender()
+        renderer.requestUpdate()
     }
     LaunchedEffect(turns) {
         renderer.turns = turns
