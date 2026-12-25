@@ -477,8 +477,7 @@ final class VideoBodyTests: XCTestCase {
         c.covers[2].size = 2
         c.covers[2].change(at: c.covers[2].firstSeen, dy: 0.1)
         let kept = c.covers[2].id
-        let left = c.cover([found(.chest, x: 0.72), found(.chest, x: 0.3)], parts: VideoBodySearch.intimate.parts, from: 1, to: 8)
-        XCTAssertEqual(left, 0)
+        c.cover([found(.chest, x: 0.72), found(.chest, x: 0.3)], parts: VideoBodySearch.intimate.parts, from: 1, to: 8)
         XCTAssertEqual(c.covers.map(\.found), [nil, .chest, .chest])
         XCTAssertEqual(c.covers[1].id, kept)
         XCTAssertEqual(c.covers[1].kind, .blur)
@@ -487,9 +486,119 @@ final class VideoBodyTests: XCTestCase {
         XCTAssertEqual(c.covers[1].track.points[0].x, 0.72)
         XCTAssertEqual(c.covers[2].kind, .leak)
         XCTAssertEqual(Set(c.covers.map(\.id)).count, 3)
-        // No more than can be drawn, and what is too much is told.
-        XCTAssertEqual(c.cover((0..<9).map { found(.face, x: Double($0) / 10) }, parts: [.face], from: 1, to: 8), 4)
-        XCTAssertEqual(c.covers.count, VideoCover.most)
+        // As many as there are.
+        c.cover((0..<30).map { found(.face, x: Double($0) / 30) }, parts: [.face], from: 1, to: 8)
+        XCTAssertEqual(c.covers.count, 33)
+    }
+
+    func testClipsThatHadTooManyCoversAreLookedThroughAgain() {
+        var c = clip(3, 5)
+        c.cover((0..<8).map { found(.chest, x: Double($0) / 8) }, parts: VideoBodySearch.intimate.parts, from: 2, to: 6, bareOnly: true)
+        XCTAssertTrue(c.unsearched(VideoBodySearch.intimate.parts, bareOnly: true).isEmpty, "all of them are covered")
+        c.searched?.way = 2
+        XCTAssertEqual(c.unsearched(VideoBodySearch.intimate.parts, bareOnly: true), VideoBodySearch.intimate.parts, "there may be more")
+        // Looking for faces says nothing about them.
+        var faces = c
+        faces.cover([], parts: [.face], from: 2, to: 6)
+        XCTAssertEqual(faces.unsearched(VideoBodySearch.both.parts), VideoBodySearch.intimate.parts)
+        // With fewer covers nothing was left out.
+        c.covers.removeLast()
+        XCTAssertTrue(c.unsearched(VideoBodySearch.intimate.parts, bareOnly: true).isEmpty)
+    }
+
+    // MARK: Covers over the same thing
+
+    /** A path of the chest from [from] to [to] with 15 looks a second, there all along. */
+    private func path(_ from: Double, _ to: Double, x: Double = 0.4, y: Double = 0.4, w: Double = 0.2, sure: Double = 1,
+                      _ part: VideoBodyPart = .chest) -> VideoCoverPath {
+        var points = stride(from: from, through: to + 0.001, by: 1.0 / 15).map { VideoTrackPoint(t: $0, x: x, y: y, w: w, h: w, sure: sure) }
+        if from > 0 { points.insert(.absent(points[0], at: from - 0.002), at: 0) }
+        points.append(.absent(points[points.count - 1], at: points[points.count - 1].t + 0.002))
+        return VideoCoverPath(part: part, track: VideoTrack(points: points))
+    }
+
+    private func isThere(_ p: VideoCoverPath, _ t: Double) -> Bool { p.track.at(t).map { !$0.isAbsent } ?? false }
+
+    func testTwoCoversOnTheSameSpotBecomeOne() {
+        // One within the other, in whatever order they come.
+        for paths in [[path(0, 10), path(2, 5, x: 0.41)], [path(2, 5, x: 0.41), path(0, 10)]] {
+            let one = VideoCoverPath.tidied(paths)
+            XCTAssertEqual(one, [path(0, 10)])
+        }
+        // Next to one another, another part, or one that is larger than the cover over it: both stay.
+        XCTAssertEqual(VideoCoverPath.tidied([path(0, 10), path(2, 5, x: 0.55)]).count, 2)
+        XCTAssertEqual(VideoCoverPath.tidied([path(0, 10), path(2, 5, .groin)]).count, 2)
+        XCTAssertEqual(VideoCoverPath.tidied([path(0, 10), path(2, 5, w: 0.3)]).count, 2)
+        // A cover that is only believed to be there takes nothing from one that is seen.
+        XCTAssertEqual(VideoCoverPath.tidied([path(0, 10, sure: 0.1), path(2, 5)]).count, 2)
+        XCTAssertEqual(VideoCoverPath.tidied([path(0, 10), path(2, 5, sure: 0.1)]).count, 1)
+        XCTAssertTrue(VideoCoverPath.tidied([]).isEmpty)
+    }
+
+    func testACoverGivesWayOnlyWhileItIsHidden() {
+        // Somebody walks past somebody else.
+        let still = path(0, 12)
+        var walker = path(1, 9, y: 0.4)
+        for i in walker.track.points.indices where !walker.track.points[i].isAbsent { walker.track.points[i].x = 0.1 * walker.track.points[i].t }
+        let both = VideoCoverPath.tidied([walker, still])
+        XCTAssertEqual(both.count, 2)
+        XCTAssertEqual(both[0], still)
+        XCTAssertFalse(isThere(both[1], 4), "one cover is enough there")
+        for t in stride(from: 1.0, through: 8.9, by: 0.05) where !isThere(both[1], t) {
+            guard let w = walker.track.at(t), let s = still.track.at(t) else { return XCTFail() }
+            XCTAssertTrue(VideoCoverPath.hides(s, w, size: 1.2), "open at \(t)")
+        }
+        XCTAssertTrue(isThere(both[1], 2) && isThere(both[1], 8))
+        XCTAssertFalse(isThere(both[1], 0.5) || isThere(both[1], 9.5), "nobody was there")
+        XCTAssertEqual(zip(both[1].track.points, both[1].track.points.dropFirst()).filter { $0.t >= $1.t }.count, 0, "in order")
+    }
+
+    func testACoverStaysWhereTheOtherOneIsGoneForAMoment() {
+        // The long one is away between two points of the short one, which are far apart.
+        var long = path(0, 10)
+        long.track.points = long.track.points.map { $0.t > 4.4 && $0.t < 4.8 ? .absent($0, at: $0.t) : $0 }
+        let ends = [VideoTrackPoint(t: 1.998, x: 0.4, y: 0.4, w: 0, h: 0), VideoTrackPoint(t: 2, x: 0.4, y: 0.4, w: 0.2, h: 0.2), VideoTrackPoint(t: 3, x: 0.4, y: 0.4, w: 0.2, h: 0.2),
+                    VideoTrackPoint(t: 4, x: 0.4, y: 0.4, w: 0.2, h: 0.2), VideoTrackPoint(t: 5, x: 0.4, y: 0.4, w: 0.2, h: 0.2), VideoTrackPoint(t: 5.002, x: 0.4, y: 0.4, w: 0, h: 0)]
+        let tidy = VideoCoverPath.tidied([long, VideoCoverPath(part: .chest, track: VideoTrack(points: ends))])
+        for t in stride(from: 2.0, through: 5, by: 0.05) { XCTAssertTrue(tidy.contains { isThere($0, t) }, "open at \(t)") }
+    }
+
+    func testPathsThatFollowOneAnotherAreOneCover() {
+        let tidy = VideoCoverPath.tidied([path(0, 2), path(1, 9, x: 0.8), path(3, 5, x: 0.2), path(6, 8, x: 0.6), path(6, 7, .face)])
+        XCTAssertEqual(tidy.map(\.part), [.chest, .chest, .face])
+        XCTAssertTrue(isThere(tidy[0], 1.5) && !isThere(tidy[0], 0.5))
+        XCTAssertEqual([1, 2.5, 4, 5.5, 7, 9].map { isThere(tidy[1], $0) }, [true, false, true, false, true, false])
+        XCTAssertEqual(tidy[1].track.at(4)?.x ?? 0, 0.2, accuracy: 1e-9)
+        XCTAssertEqual(tidy[1].track.at(7)?.x ?? 0, 0.6, accuracy: 1e-9)
+    }
+
+    func testMomentsWithMoreCoversThanAreDrawnAreFound() {
+        func cover(_ from: Double, _ to: Double, _ i: Int) -> VideoCover { VideoCover(kind: .blur, track: path(from, to, x: Double(i) / 40).track) }
+        var p = VideoProject()
+        p.clips = [clip(0, 4), clip(2, 8)]
+        p.clips[1].covers = (0..<16).map { cover(1, 7.5, $0) } + (0..<16).map { cover(8, 9, $0) }
+        XCTAssertTrue(p.crowdedCovers().isEmpty, "as many as are drawn")
+        p.clips[1].covers.append(cover(5, 6, 20))
+        let at = p.crowdedCovers()
+        XCTAssertEqual(at.map(\.clip.id), [p.clips[1].id])
+        XCTAssertEqual(at.first?.at ?? 0, 7, accuracy: 0.05, "the second clip starts at 4 with its second 2")
+        XCTAssertTrue(p.crowdedCovers(from: 0, to: 6).isEmpty)
+        XCTAssertEqual(p.crowdedCovers(from: 7.5, to: 7.501).count, 1)
+        XCTAssertTrue(p.crowdedCovers(from: 8.5, to: 10).isEmpty)
+        // Those that aren't shown don't matter.
+        var off = p
+        off.coversShown = false
+        XCTAssertTrue(off.crowdedCovers().isEmpty)
+        off = p
+        off.clips[1].hidden = true
+        XCTAssertTrue(off.crowdedCovers().isEmpty)
+        // A clip that lies above.
+        p.overlays = [VideoOverlay(start: 1, clip: p.clips[1])]
+        XCTAssertEqual(p.crowdedCovers().map { ($0.at * 10).rounded() / 10 }, [4, 7])
+        // A trim takes the moment away.
+        p.overlays = []
+        p.clips[1].sourceOut = 4.9
+        XCTAssertTrue(p.crowdedCovers().isEmpty)
     }
 
     func testAutoCoverInTheProject() throws {

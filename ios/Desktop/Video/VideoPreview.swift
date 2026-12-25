@@ -297,7 +297,7 @@ struct VideoPreviewTools: View {
                     Button("Find \(s.label)") { if let id = model.selected { model.coverFound(s, in: id) } }
                 }
             }
-            .disabled(model.selectedClip.map { $0.covers.count >= VideoCover.most } ?? true)
+            .disabled(model.selectedClip == nil)
             Divider()
             Button("Save This Frame…") { model.grabFrame() }
         }

@@ -97,8 +97,8 @@ struct VideoCoverChange: Codable, Equatable, Sendable {
  * box. The settings of every look are kept, so trying another one loses nothing.
  */
 struct VideoCover: Codable, Equatable, Identifiable, Sendable {
-    /** Covers a clip can have: as many as are drawn. */
-    static let most = 8
+    /** Covers drawn on a clip's picture at once. The clip can have any number of them. */
+    static let most = 16
     static let sizes = 0.5...4.0
     /** The range of [blur], fractions of the picture's long side (Censor's Effect size). */
     static let blurs = 0.006...0.08
@@ -277,8 +277,11 @@ struct VideoCoverSearch: Codable, Equatable, Sendable {
     /** Which way of telling that did it. */
     var way = VideoCoverSearch.way
 
-    /** 1: a single close look; took white clothes for bare, and what a tracker had lost too. */
-    static let way = 2
+    /**
+     * 1: a single close look; took white clothes for bare, and what a tracker had lost too. 2: a clip could have eight covers,
+     * and what was found beyond those was left open.
+     */
+    static let way = 3
 
     init(parts: [VideoBodyPart], from: Double, to: Double, bareOnly: Bool = false) {
         (self.parts, self.from, self.to, self.bareOnly) = (parts, from, to, bareOnly)
@@ -295,7 +298,7 @@ struct VideoCoverSearch: Codable, Equatable, Sendable {
 
     /** What it says about [parts], when private parts are wanted only where they are bare, or not. */
     func known(bareOnly: Bool) -> Set<VideoBodyPart> {
-        Set(parts.filter { $0 == .face || (self.bareOnly == bareOnly && (!bareOnly || way == Self.way)) })
+        Set(parts.filter { $0 == .face || (self.bareOnly == bareOnly && (!bareOnly || way >= 2)) })
     }
 }
 
@@ -320,9 +323,13 @@ struct VideoAutoCover: Codable, Equatable, Sendable {
 }
 
 extension VideoClip {
+    /** Whether an earlier version may have left something open: a clip could have eight covers then. */
+    private var wasCutShort: Bool { covers.count >= 8 && (searched?.way ?? VideoCoverSearch.way) < 3 }
+
     /** Which of [parts] the shown part of the clip has yet to be looked through for. */
     func unsearched(_ parts: Set<VideoBodyPart>, bareOnly: Bool = false) -> Set<VideoBodyPart> {
         guard let s = searched else { return parts }
+        if wasCutShort { return parts }
         // A hundredth of a second: times in files are rounded.
         let whole = isPhoto || (s.from <= sourceIn + 0.01 && (hold != nil ? sourceIn : sourceOut) <= s.to + 0.01)
         return whole ? parts.subtracting(s.known(bareOnly: bareOnly)) : parts
@@ -330,15 +337,14 @@ extension VideoClip {
 
     /**
      * Puts [new], what a search for [parts] between [from] and [to] found, in place of what an earlier one had found. A
-     * cover that is still about the same thing keeps its look, its size and what was changed by hand. Returns how many were too many.
+     * cover that is still about the same thing keeps its look, its size and what was changed by hand.
      */
-    @discardableResult
-    mutating func cover(_ new: [VideoCover], parts: Set<VideoBodyPart>, from: Double, to: Double, bareOnly: Bool = false) -> Int {
+    mutating func cover(_ new: [VideoCover], parts: Set<VideoBodyPart>, from: Double, to: Double, bareOnly: Bool = false) {
         func isOld(_ c: VideoCover) -> Bool { c.found.map(parts.contains) ?? false }
+        let cut = wasCutShort
         var old = covers.filter(isOld)
         covers.removeAll(where: isOld)
-        let room = max(0, VideoCover.most - covers.count)
-        covers += new.prefix(room).map { c in
+        covers += new.map { c in
             guard let k = old.firstIndex(where: { $0.found == c.found && $0.track.meets(c.track) }) else { return c }
             var c = c
             let was = old.remove(at: k)
@@ -350,9 +356,8 @@ extension VideoClip {
         }
         // A search for faces says nothing about whether private parts were left out where they are dressed.
         let bare = parts == [.face] ? searched?.bareOnly ?? bareOnly : bareOnly
-        let before = searched.map { $0.from <= from + 0.01 && $0.to >= to - 0.01 ? $0.known(bareOnly: bare) : [] } ?? []
+        let before = searched.map { !cut && $0.from <= from + 0.01 && $0.to >= to - 0.01 ? $0.known(bareOnly: bare) : [] } ?? []
         searched = VideoCoverSearch(parts: VideoBodyPart.allCases.filter(before.union(parts).contains), from: from, to: to, bareOnly: bare)
-        return max(0, new.count - room)
     }
 
     /** Takes away the covers that were found for [parts], as if nobody had looked. */

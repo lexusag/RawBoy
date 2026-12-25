@@ -620,24 +620,31 @@ final class VideoPipelineTests: XCTestCase {
         }
     }
 
-    func testEightCoversAreAllDrawn() async throws {
-        let url = try await makeClip("eight.mov", width: 640, height: 360, seconds: 0.5) { x, y, _ in
+    func testSixteenCoversAreAllDrawn() async throws {
+        let url = try await makeClip("sixteen.mov", width: 640, height: 360, seconds: 0.5) { x, y, _ in
             SIMD3(repeating: (Int(x * 640) / 6 + Int(y * 360) / 6) % 2 == 0 ? 0.8 : 0.1)
         }
         let m = try await material([url])
         var p = project([url], m, width: 640, height: 360)
-        let places = (0..<8).map { (x: 0.15 + 0.23 * Double($0 % 4), y: $0 < 4 ? 0.25 : 0.75) }
+        var places: [(x: Double, y: Double)] = []
+        for row in 0..<4 {
+            let y: Double = 0.14 + 0.24 * Double(row)
+            for column in 0..<4 {
+                let x: Double = 0.14 + 0.24 * Double(column)
+                places.append((x: x, y: y))
+            }
+        }
         p.clips[0].covers = places.map { VideoCover.new(.blur, VideoTrack(points: [VideoTrackPoint(t: 0, x: $0.x, y: $0.y, w: 0.1, h: 0.16)]), at: 0) }
         // One that has nothing to cover now.
-        p.clips[0].covers[7].track = VideoTrack(points: [VideoTrackPoint(t: 0, x: places[7].x, y: places[7].y, w: 0, h: 0)])
+        p.clips[0].covers[15].track = VideoTrack(points: [VideoTrackPoint(t: 0, x: places[15].x, y: places[15].y, w: 0, h: 0)])
         let f = try await frame(p, m, at: 0.2)
         func contrast(_ c: (x: Double, y: Double)) -> Float {
             let row = f.row(c.y)[(Int(c.x * 640) - 12)..<(Int(c.x * 640) + 12)].map(\.y)
             return (row.max() ?? 1) - (row.min() ?? 0)
         }
-        for k in 0..<7 { XCTAssertLessThan(contrast(places[k]), 0.12, "cover \(k)") }
-        XCTAssertGreaterThan(contrast(places[7]), 0.5)
-        XCTAssertEqual(VideoCover.most, 8)
+        for k in 0..<15 { XCTAssertLessThan(contrast(places[k]), 0.12, "cover \(k)") }
+        XCTAssertGreaterThan(contrast(places[15]), 0.5)
+        XCTAssertEqual(VideoCover.most, 16)
     }
 
     /**
