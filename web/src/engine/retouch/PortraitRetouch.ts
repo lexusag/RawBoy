@@ -134,7 +134,7 @@ const COLOUR_GAIN = [1, 0.4, 0.15];
 /** What Under-eyes takes of the dark side of the two finest bands at 100: creases. */
 const CREASE_GAIN = [0.35, 0.5];
 /** How far Under-eyes brings hollows, bulges and colour to the cheek's at 100, and how wide it looks for the cheek (face widths). */
-const BAG_HOLLOW = 0.8;
+const BAG_HOLLOW = 0.7;
 const BAG_BULGE = 0.35;
 const BAG_COLOUR = 0.7;
 const BAG_REACH = 0.06;
@@ -342,11 +342,12 @@ export function analyzePortrait(preview: PreviewImage, skin: SkinMask): Portrait
   const refAt = gauss(ref, w, h, BAG_REACH * fw);
   const lowA = blur.masked(A, 0.012 * fw);
   const lowB = blur.masked(B, 0.012 * fw);
-  const [cheekL, cheekA, cheekB] = [bl[2], lowA, lowB].map((x) => {
+  // Two scales, the smaller step of both: by the wide one alone light skin beside a mole or lashes was lifted too, and glowed.
+  const [cheekL, cheekA, cheekB] = [[bl[2], bl[1]], [lowA, aBand[1]], [lowB, bBand[1]]].map(([x, near]) => {
     const val = new Float32Array(n);
     for (let i = 0; i < n; i++) val[i] = x[i] * ref[i];
     const sum = gauss(val, w, h, BAG_REACH * fw);
-    for (let i = 0; i < n; i++) sum[i] = refAt[i] > 1e-3 ? sum[i] / refAt[i] - x[i] : 0;
+    for (let i = 0; i < n; i++) sum[i] = refAt[i] > 1e-3 ? smallerStep(sum[i] / refAt[i] - x[i], sum[i] / refAt[i] - near[i]) : 0;
     return sum;
   });
   for (let i = 0; i < n; i++) {
@@ -356,11 +357,11 @@ export function analyzePortrait(preview: PreviewImage, skin: SkinMask): Portrait
     const l = cheekL[i];
     // Not a deep cast shadow, nor make-up; and only where there is cheek to go by
     const paint = smoothstep(14, 26, Math.hypot(cheekA[i], cheekB[i]));
-    const share = Math.min(1, 1.3 * underEye[i]) * (1 - paint) * smoothstep(0.004, 0.03, refAt[i]);
+    const share = underEye[i] * (1 - paint) * smoothstep(0.004, 0.03, refAt[i]);
     lift += l * share * (l > 0 ? BAG_HOLLOW : BAG_BULGE) * (1 - smoothstep(1.1, 2.2, Math.abs(l)));
     underEyeL[i] = lift;
-    // Lightened skin gets more colourful with it (a and b grow with the cube root of the light): taken back
-    const grown = 2 ** (lift / 3) - 1;
+    // Lightened skin gets more colourful with it (a and b grow with the cube root of the light): half of that is taken back
+    const grown = 0.5 * (2 ** (lift / 3) - 1);
     underEyeA[i] = cheekA[i] * share * BAG_COLOUR - lowA[i] * grown;
     underEyeB[i] = cheekB[i] * share * BAG_COLOUR - lowB[i] * grown;
   }
@@ -722,6 +723,11 @@ function faceFrameFromMesh(pt: (i: number) => [number, number], fw: number): Fac
     dy = -dy;
   }
   return { rx, ry, dx, dy, fw };
+}
+
+/** The smaller of two steps in the same direction; none where they disagree. */
+function smallerStep(a: number, b: number): number {
+  return a * b <= 0 ? 0 : a > 0 ? Math.min(a, b) : Math.max(a, b);
 }
 
 /** The skin below both eyes from [from] to [to] face widths under the lower lids, with soft edges. */

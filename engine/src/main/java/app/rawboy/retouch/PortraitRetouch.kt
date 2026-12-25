@@ -161,7 +161,7 @@ object PortraitRetouch {
     /** What Under-eyes takes of the dark side of the two finest bands at 100: creases. */
     private val CREASE_GAIN = floatArrayOf(0.35f, 0.5f)
     /** How far Under-eyes brings hollows, bulges and colour to the cheek's at 100, and how wide it looks for the cheek (face widths). */
-    private const val BAG_HOLLOW = 0.8f
+    private const val BAG_HOLLOW = 0.7f
     private const val BAG_BULGE = 0.35f
     private const val BAG_COLOUR = 0.7f
     private const val BAG_REACH = 0.06f
@@ -406,16 +406,19 @@ object PortraitRetouch {
         val underEyeB = FloatArray(n)
         val ref = FloatArray(n) { sArr[it] * cheek[it] * (1f - underEye[it]) * (1f - underEye[it]) }
         val refAt = gauss(ref, w, h, BAG_REACH * fw)
-        val toCheek = { x: FloatArray ->
+        // Two scales, the smaller step of both: by the wide one alone light skin beside a mole or lashes was lifted too, and glowed.
+        val toCheek = { x: FloatArray, near: FloatArray ->
             val sum = gauss(FloatArray(n) { x[it] * ref[it] }, w, h, BAG_REACH * fw)
-            for (i in 0 until n) sum[i] = if (refAt[i] > 1e-3f) sum[i] / refAt[i] - x[i] else 0f
+            for (i in 0 until n) {
+                sum[i] = if (refAt[i] > 1e-3f) smallerStep(sum[i] / refAt[i] - x[i], sum[i] / refAt[i] - near[i]) else 0f
+            }
             sum
         }
         val lowA = blur.masked(aArr, 0.012f * fw)
         val lowB = blur.masked(bArr, 0.012f * fw)
-        val cheekL = toCheek(bl[2])
-        val cheekA = toCheek(lowA)
-        val cheekB = toCheek(lowB)
+        val cheekL = toCheek(bl[2], bl[1])
+        val cheekA = toCheek(lowA, aBand[1])
+        val cheekB = toCheek(lowB, bBand[1])
         for (i in 0 until n) {
             if (underEye[i] <= 0f || coreKeep[i] <= KEEP_MIN) continue
             var lift = 0f
@@ -423,11 +426,11 @@ object PortraitRetouch {
             val l = cheekL[i]
             // Not a deep cast shadow, nor make-up; and only where there is cheek to go by
             val paint = smoothstep(14f, 26f, hypot(cheekA[i], cheekB[i]))
-            val share = min(1f, 1.3f * underEye[i]) * (1f - paint) * smoothstep(0.004f, 0.03f, refAt[i])
+            val share = underEye[i] * (1f - paint) * smoothstep(0.004f, 0.03f, refAt[i])
             lift += l * share * (if (l > 0f) BAG_HOLLOW else BAG_BULGE) * (1f - smoothstep(1.1f, 2.2f, abs(l)))
             underEyeL[i] = lift
-            // Lightened skin gets more colourful with it (a and b grow with the cube root of the light): taken back
-            val grown = 2f.pow(lift / 3f) - 1f
+            // Lightened skin gets more colourful with it (a and b grow with the cube root of the light): half of that is taken back
+            val grown = 0.5f * (2f.pow(lift / 3f) - 1f)
             underEyeA[i] = cheekA[i] * share * BAG_COLOUR - lowA[i] * grown
             underEyeB[i] = cheekB[i] * share * BAG_COLOUR - lowB[i] * grown
         }
@@ -820,6 +823,9 @@ object PortraitRetouch {
         }
         return FaceFrame(rx, ry, dx, dy, fw)
     }
+
+    /** The smaller of two steps in the same direction; none where they disagree. */
+    private fun smallerStep(a: Float, b: Float): Float = if (a * b <= 0f) 0f else if (a > 0f) min(a, b) else max(a, b)
 
     /** The skin below both eyes from [from] to [to] face widths under the lower lids, with soft edges. */
     private fun belowEyesMask(

@@ -138,7 +138,7 @@ public enum PortraitRetouch {
     /** What Under-eyes takes of the dark side of the two finest bands at 100: creases. */
     private static let creaseGain: [Float] = [0.35, 0.5]
     /** How far Under-eyes brings hollows, bulges and colour to the cheek's at 100, and how wide it looks for the cheek (face widths). */
-    private static let bagHollow: Float = 0.8
+    private static let bagHollow: Float = 0.7
     private static let bagBulge: Float = 0.35
     private static let bagColour: Float = 0.7
     private static let bagReach: Float = 0.06
@@ -378,18 +378,22 @@ public enum PortraitRetouch {
             ref[i] = S[i] * cheek[i] * clear * clear
         }
         let refAt = gauss(ref, w, h, bagReach * fw)
-        func toCheek(_ x: [Float]) -> [Float] {
+        // Two scales, the smaller step of both: by the wide one alone light skin beside a mole or lashes was lifted too, and glowed.
+        func toCheek(_ x: [Float], _ near: [Float]) -> [Float] {
             var val = [Float](repeating: 0, count: n)
             for i in 0..<n { val[i] = x[i] * ref[i] }
             var sum = gauss(val, w, h, bagReach * fw)
-            for i in 0..<n { sum[i] = refAt[i] > 1e-3 ? sum[i] / refAt[i] - x[i] : 0 }
+            for i in 0..<n {
+                let to: Float = refAt[i] > 1e-3 ? sum[i] / refAt[i] : 0
+                sum[i] = refAt[i] > 1e-3 ? smallerStep(to - x[i], to - near[i]) : 0
+            }
             return sum
         }
         let lowA = blur.masked(A, 0.012 * fw)
         let lowB = blur.masked(B, 0.012 * fw)
-        let cheekL = toCheek(bl[2])
-        let cheekA = toCheek(lowA)
-        let cheekB = toCheek(lowB)
+        let cheekL = toCheek(bl[2], bl[1])
+        let cheekA = toCheek(lowA, aBand[1])
+        let cheekB = toCheek(lowB, bBand[1])
         for i in 0..<n where underEye[i] > 0 && coreKeep[i] > keepMin {
             var lift: Float = 0
             for j in 0..<creaseGain.count { lift -= min(d[j][i], 0) * underEye[i] * creaseGain[j] }
@@ -397,12 +401,12 @@ public enum PortraitRetouch {
             // Not a deep cast shadow, nor make-up; and only where there is cheek to go by
             let paint: Float = smoothstep(14, 26, hypot(cheekA[i], cheekB[i]))
             let sure: Float = smoothstep(0.004, 0.03, refAt[i])
-            let share: Float = min(1, 1.3 * underEye[i]) * (1 - paint) * sure
+            let share: Float = underEye[i] * (1 - paint) * sure
             let near: Float = 1 - smoothstep(1.1, 2.2, abs(l))
             lift += l * share * (l > 0 ? bagHollow : bagBulge) * near
             underEyeL[i] = lift
-            // Lightened skin gets more colourful with it (a and b grow with the cube root of the light): taken back
-            let grown: Float = pow(2, lift / 3) - 1
+            // Lightened skin gets more colourful with it (a and b grow with the cube root of the light): half of that is taken back
+            let grown: Float = 0.5 * (pow(2, lift / 3) - 1)
             underEyeA[i] = cheekA[i] * share * bagColour - lowA[i] * grown
             underEyeB[i] = cheekB[i] * share * bagColour - lowB[i] * grown
         }
@@ -750,6 +754,11 @@ public enum PortraitRetouch {
             dy = -dy
         }
         return FaceFrame(rx: rx, ry: ry, dx: dx, dy: dy, fw: fw)
+    }
+
+    /** The smaller of two steps in the same direction; none where they disagree. */
+    private static func smallerStep(_ a: Float, _ b: Float) -> Float {
+        a * b <= 0 ? 0 : a > 0 ? min(a, b) : max(a, b)
     }
 
     /** The skin below both eyes from `from` to `to` face widths under the lower lids, with soft edges. */
