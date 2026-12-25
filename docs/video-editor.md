@@ -109,6 +109,14 @@ page; the web Video page stays for grading flat clips quickly on a phone.
 
   The frames are made for exactly the moments the video shows, on this Mac, into a ProRes copy in `RawBoy Proxies` next to
   the clip. After a change of speed or a longer trim they are made again by themselves, and an export waits for them.
+- **Dropped frames:** the panel says how many frames the camera left out of a clip, and at how many places. **Patch dropped
+  frames** also looks for places where the last frame was only repeated, and puts new frames in all of them. The arrows go
+  from place to place, **In All Clips** does the same for the rest.
+  - The new frames are drawn from those on both sides (macOS 15.4 or later on Apple silicon), otherwise mixed. Everything else
+    still plays from the recording; only short stretches round the holes are copied, into `RawBoy Proxies`.
+  - A gap longer than 0.3 s stays as it is, and nothing is made up across a cut. In a scene where nothing moves, a repeated
+    frame can't be told from a recorded one, and doesn't show either.
+  - It works with slow motion, ramps and the steady picture. An export waits until the frames are made.
 - **Sound:** volume, fades, and **Clean up the voice** (Apple's voice isolation, with an amount).
 - **Transition in:** cut, crossfade, dip to black or white, push, wipe, zoom, light leak, lens flare. A transition is at
   most half of either clip.
@@ -212,6 +220,8 @@ the timeline's mouse methods and the screens in `VideoEditorUITests.swift`; `RAW
   (Apple's AUSoundIsolation), thumbnails, the microphone. `VideoBodyFinder.swift`: faces and body poses all through a clip, 15
   times a second, with a tracker where one isn't seen. `VideoRetime.swift`: the copies with frames in between
   (blended, or drawn by VideoToolbox's frame interpolation); `VideoClip.shownMoments` says which moments they hold.
+  `VideoDrops.swift` (pure) finds missing frames by the frames' times and by how much each differs from the one before, and
+  says which pieces of a clip the timeline takes from the file `VideoRetime.patch` made.
   The interpolation takes half-float RGB alone (an M4 on macOS 27 lists no other format).
   `Desktop/Speech/VideoCaptioner.swift`: Whisper through WhisperKit, the only code that needs it.
 - `VideoConverter.swift`: ffmpeg discovery and proxy conversion (`Process`).

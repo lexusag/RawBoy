@@ -291,6 +291,9 @@ struct VideoClip: Codable, Equatable, Identifiable, Sendable {
     var between: VideoBetween = .recorded
     /** A copy of a stretch of the file with the frames [between] asks for. */
     var smooth: VideoSmoothCopy?
+    /** Whether frames the camera left out are replaced by new ones, and the file that has those. */
+    var patches = false
+    var patched: VideoPatchCopy?
     /** Slowed or hurried sound keeps its pitch; otherwise it goes deep or high, as a tape does. */
     var keepPitch = true
 
@@ -358,7 +361,7 @@ struct VideoClip: Codable, Equatable, Identifiable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, path, kind, sourceIn, sourceOut, sourceDuration, grade, crop, motion, volume, fadeIn, fadeOut, speed, turns,
-             flip, transition, ramp, hold, hidden, fill, follow, followOn, covers, searched, stabilise, voice, smooth, between, keepPitch
+             flip, transition, ramp, hold, hidden, fill, follow, followOn, covers, searched, stabilise, voice, smooth, between, patches, patched, keepPitch
     }
 
     init(from decoder: Decoder) throws {
@@ -392,6 +395,8 @@ struct VideoClip: Codable, Equatable, Identifiable, Sendable {
         smooth = c.value(.smooth, nil)
         // Projects from before the choice had a switch on the copy.
         between = c.value(.between, smooth?.on == true ? .drawn : .recorded)
+        patches = c.value(.patches, false)
+        patched = c.value(.patched, nil)
         keepPitch = c.value(.keepPitch, true)
     }
 }
@@ -765,6 +770,7 @@ struct VideoProject: Codable, Equatable, Sendable {
             c.path = change(c.path)
             if let f = c.voice?.path { c.voice?.path = change(f) }
             if let f = c.smooth?.path { c.smooth?.path = change(f) }
+            if let f = c.patched?.path { c.patched?.path = change(f) }
         }
         for i in p.clips.indices { fix(&p.clips[i]) }
         for i in p.overlays.indices where !p.overlays[i].clip.path.isEmpty { fix(&p.overlays[i].clip) }

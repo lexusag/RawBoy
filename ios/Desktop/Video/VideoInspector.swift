@@ -46,6 +46,7 @@ struct VideoInspector: View {
             }
         } else if !clip.isPhoto {
             speed(clip)
+            dropped(clip)
             sound(clip)
         }
         transition(clip)
@@ -205,6 +206,34 @@ struct VideoInspector: View {
                 Toggle("Keep the sound's pitch", isOn: bind("pitch", clip.keepPitch) { $0.keepPitch = $1 })
                     .help("Off: slowed sound goes deep and hurried sound goes high, as on a tape")
             }
+        }
+    }
+
+    private func dropped(_ clip: VideoClip) -> some View {
+        let known = model.knownDrops(in: clip), looked = model.drops[clip.path] != nil
+        let here = known?.holes(from: clip.sourceIn, to: clip.sourceOut) ?? []
+        return VideoSection("Dropped frames", edited: clip.patches, onReset: { model.editSelected { $0.patches = false } }) {
+            Toggle("Patch dropped frames", isOn: bind("patches", clip.patches) { $0.patches = $1 })
+                .help("Finds frames the camera left out or repeated and puts new ones there; all others stay as recorded")
+            if clip.patches, !looked {
+                VideoHint("Looking through the clip.")
+            } else if let known {
+                VideoHint(known.says(from: clip.sourceIn, to: clip.sourceOut, patched: clip.patches ? model.hasPatch(clip) || clip.between != .recorded : nil, drawn: VideoRetime.canDraw))
+            } else {
+                VideoHint("Looks for frames the camera left out or repeated.")
+            }
+            HStack {
+                if !here.isEmpty {
+                    Button { model.goToDrop(in: clip, forward: false) } label: { Image(systemName: "chevron.left") }
+                        .help("The place before").accessibilityLabel("Dropped frames before")
+                    Button { model.goToDrop(in: clip, forward: true) } label: { Image(systemName: "chevron.right") }
+                        .help("The next place").accessibilityLabel("Next dropped frames")
+                }
+                if clip.patches, model.project.clips.contains(where: { !$0.isPhoto && !$0.patches }) {
+                    Button("In All Clips") { model.patchAll() }.help("Looks through every clip for dropped frames")
+                }
+            }
+            .controlSize(.small)
         }
     }
 

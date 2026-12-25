@@ -148,6 +148,7 @@ extension VideoClip {
     func betweenRecipe(fps: Double) -> String {
         var s = String(format: "%@ %.3f %.4f", between.rawValue, VideoRate.exact(fps), speed)
         if let r = ramp { s += String(format: " %@ %.4f %.4f %.4f", r.shape.rawValue, r.factor, r.from, r.to) }
+        if patches { s += " patched" }
         return s
     }
 
