@@ -632,7 +632,7 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
     return true;
   };
 
-  // Censor keys: O ellipse, R rectangle, P paint, E erase, I pick a colour, M show cover, [ ] brush size, Delete removes the
+  // Censor keys: O ellipse, R rectangle, S stripe, P paint, E erase, I pick a colour, M show cover, [ ] brush size, Delete removes the
   // selected shape, Enter finishes, Space pans.
   const censorKeys = useRef({ censorBrush, censorId, shapeId });
   censorKeys.current = { censorBrush, censorId, shapeId };
@@ -650,6 +650,8 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
         setCensorTool('ellipse');
       } else if (key === 'r') {
         setCensorTool('rect');
+      } else if (key === 's') {
+        setCensorTool('stripe');
       } else if (key === 'm' && !e.repeat) {
         setShowCover((v) => !v);
       } else if ((e.key === 'Delete' || e.key === 'Backspace') && k.censorId && k.shapeId) {

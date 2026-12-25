@@ -11,7 +11,7 @@ public struct CensorUniforms: @unchecked Sendable {
         var param = [Float](repeating: 0, count: Censor.maxLayers * 4)
         /** maxLayers x maxShapes x vec4: centre px, half sizes px. */
         var shape = [Float](repeating: 0, count: Censor.maxLayers * Censor.maxShapes * 4)
-        /** As shape: cos, sin, soft edge, 0 ellipse / 1 rounded rectangle. */
+        /** As shape: cos, sin, soft edge (a stripe: its bend, 1/px), 0 ellipse / 1 rounded rectangle / 2 stripe. */
         var turn = [Float](repeating: 0, count: Censor.maxLayers * Censor.maxShapes * 4)
         /** maxLayers x vec4: glass colour, contrast, keep colour (0..1), lens blur's blades. */
         var extra = [Float](repeating: 0, count: Censor.maxLayers * 4)
@@ -77,7 +77,13 @@ public struct CensorUniforms: @unchecked Sendable {
                 let a = e.angle * .pi / 180
                 v.shape.replaceSubrange(s, with: [e.cx * w, e.cy * h, rx, ry])
                 // Soft edge: 15% of the radius, at least 2 px.
-                v.turn.replaceSubrange(s, with: [cos(a), sin(a), min(0.9, max(0.15, 2 / min(rx, ry))), e.kind == .rect ? 1 : 0])
+                let soft = min(0.9, max(0.15, 2 / min(rx, ry)))
+                let kind: Float = switch e.kind {
+                case .ellipse: 0
+                case .rect: 1
+                case .stripe: 2
+                }
+                v.turn.replaceSubrange(s, with: [cos(a), sin(a), e.kind == .stripe ? e.curve / long : soft, kind])
                 next += 1
             }
             rasters.append(l.strokes.isEmpty ? nil : rasterFor(l))

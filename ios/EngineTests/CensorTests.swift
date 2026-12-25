@@ -16,8 +16,8 @@ final class CensorTests: XCTestCase {
     }
 
     private func shape(_ kind: CensorShape.Kind = .ellipse, cx: Float = 0.5, cy: Float = 0.5, rx: Float = 0.1, ry: Float = 0.05,
-                       angle: Float = 0) -> CensorShape {
-        CensorShape(kind: kind, cx: cx, cy: cy, rx: rx, ry: ry, angle: angle)
+                       angle: Float = 0, bend: Float = 0) -> CensorShape {
+        CensorShape(kind: kind, cx: cx, cy: cy, rx: rx, ry: ry, angle: angle, bend: bend)
     }
 
     private func layer(_ effect: CensorEffect = .mosaic, shapes: [CensorShape] = [], strokes: [CensorStroke] = []) -> CensorLayer {
@@ -214,6 +214,83 @@ final class CensorTests: XCTestCase {
         XCTAssertNil(parsed[0].strokes[0].colour)
         XCTAssertEqual(Censor.parse([["effect": "ink"], ["effect": "heal"], ["effect": "hatching"]]).map(\.effect), [.glass, .paint, .hatching])
         XCTAssertEqual(Censor.parse([[String: Any]](repeating: [:], count: 9)).count, Censor.maxLayers)
+    }
+
+    // MARK: - Stripes
+
+    func testAStripeKeepsItsBend() {
+        let shapes = [shape(), shape(.stripe, rx: 0.2, bend: 50)]
+        let back = Censor.parse(Censor.toJson([layer(.wash, shapes: shapes)]))[0].shapes
+        XCTAssertEqual(back.map(\.kind), [.ellipse, .stripe])
+        XCTAssertEqual(back.map(\.bend), [0, 50])
+        XCTAssertNil((Censor.toJson([layer(shapes: [shape(.rect, bend: 9)])])[0]["shapes"] as? [[String: Any]])?[0]["bend"])
+        let far = Censor.parse([["effect": "blur", "shapes": [["kind": "stripe", "cx": 0.5, "cy": 0.5, "rx": 0.2, "ry": 0.05, "bend": 400]]]])
+        XCTAssertEqual(far[0].shapes[0].bend, 100)
+    }
+
+    func testABentStripesBoxHangsToItsSide() throws {
+        let bent = shape(.stripe, rx: 0.2, bend: 50)
+        let one = try XCTUnwrap(Censor.coverBox(layer(shapes: [bent]), 3000, 2000))
+        XCTAssertEqual(one.cx, 1500, accuracy: 1e-3)
+        XCTAssertEqual(one.cy, 1080.2, accuracy: 0.5)
+        XCTAssertEqual(one.hy, 230.2, accuracy: 0.5)
+        var turned = bent
+        turned.angle = 90
+        let two = try XCTUnwrap(Censor.coverBox(layer(shapes: [turned, shape(rx: 0.01, ry: 0.01)]), 3000, 2000))
+        XCTAssertEqual(two.hx, one.hy, accuracy: 0.5)
+        XCTAssertEqual(two.cx, 1500 - 80.2, accuracy: 0.5)
+    }
+
+    func testAStripeStartsSoftUnlessSetByHand() {
+        func adding(_ l: CensorLayer, _ kind: CensorShape.Kind) -> CensorLayer {
+            var next = l
+            next.shapes.append(CensorShape(kind: kind))
+            return Censor.withCover(l, next)
+        }
+        XCTAssertEqual(adding(layer(), .stripe).softness, 80)
+        XCTAssertEqual(adding(layer(), .rect).softness, 0)
+        var hand = layer()
+        hand.softness = 12
+        XCTAssertEqual(adding(hand, .stripe).softness, 12)
+        var two = adding(layer(.blur), .stripe)
+        two.softness = 50
+        two = adding(two, .stripe)
+        XCTAssertEqual(two.softness, 50)
+        XCTAssertEqual(two.with(effect: .paint).softness, 80)
+    }
+
+    func testLightRunsAlongAStripe() throws {
+        let bent = shape(.stripe, rx: 0.2, bend: 50)
+        var l = layer(.leak, shapes: [bent])
+        l.softness = 80
+        let band = try XCTUnwrap(Censor.leaks([l], 3000, 2000).first)
+        XCTAssertTrue(band.band)
+        XCTAssertEqual(band.w, 2 * 0.26, accuracy: 1e-5)
+        XCTAssertEqual(band.h, 2 * 0.11 * 1.5, accuracy: 1e-5)
+        XCTAssertEqual(band.variant, 100 * 0.05 / 0.11, accuracy: 1e-4)
+        XCTAssertEqual(band.amount, 100 * (.pi / 4 / 0.2) * 0.26, accuracy: 1e-3)
+        XCTAssertEqual(Array(FilmLeaks.pack([band], imageWidth: 3000, imageHeight: 2000, free: [band.id]).form.prefix(2)), [14, 4])
+        // With a second shape it is a beam over both again.
+        l.shapes.append(shape())
+        XCTAssertFalse(try XCTUnwrap(Censor.leaks([l], 3000, 2000).first).band)
+        var f = layer(.flare, shapes: [shape(.stripe, rx: 0.2)])
+        f.flare = Censor.flare(.ball, seed: 0.3)
+        XCTAssertEqual(try XCTUnwrap(Censor.fitFlare(f, 3000, 2000)).size, 2.5 * 0.05 / 0.13, accuracy: 1e-5)
+    }
+
+    func testABentStripeCoversItsMiddleLine() throws {
+        let halo = PreviewImage(width: 64, height: 48, pixels: [UInt16](repeating: 0, count: 64 * 48 * 3), fullWidth: 4000, fullHeight: 3000)
+        func cover(_ s: CensorShape) throws -> [Float] { CensorScatter.cover(try XCTUnwrap(pack([layer(shapes: [s])], source: halo)), 64, 48) }
+        // A straight stripe is a rectangle.
+        let (flat, box) = (try cover(shape(.stripe, rx: 0.2, ry: 0.1)), try cover(shape(.rect, rx: 0.2, ry: 0.1)))
+        XCTAssertTrue(zip(flat, box).allSatisfy { abs($0 - $1) < 1e-5 })
+        let bent = try cover(shape(.stripe, rx: 0.3, bend: 60))
+        for u: Float in [-0.28, -0.15, 0, 0.15, 0.28] {
+            let p = shape(.stripe, rx: 0.3, bend: 60).along(CGFloat(u) / 0.3, 64, 48)
+            let (x, y) = (Int(p.x), Int(p.y))
+            XCTAssertEqual(bent[y * 64 + x], 1)
+            XCTAssertEqual(bent[(y - 12) * 64 + x], 0)
+        }
     }
 
     // MARK: - Scattered light and colours

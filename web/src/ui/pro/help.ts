@@ -87,13 +87,13 @@ export const PRO_HELP: HelpSection[] = [
   {
     title: 'Censor',
     items: [
-      { how: 'Cover an area', text: 'Drag out an Ellipse or a Rectangle on the photo, or paint over the area. Drag a shape inside to move it, its dots to size it and the round knob to turn it; Shift keeps it even, or turns it in steps of 15°. Up to 4 layers of one look each, with up to 8 shapes and your brush strokes on every layer; Erase takes away from all of them.' },
+      { how: 'Cover an area', text: 'Drag out an Ellipse, a Rectangle or a Stripe on the photo, or paint over the area. Drag a shape inside to move it, its dots to size it and the round knob to turn it; Shift keeps it even, or turns it in steps of 15°. A stripe\'s square bends it; move one over the photo\'s side and widen it, and it fades into the photo like a gradient. Up to 4 layers of one look each, with up to 8 shapes and your brush strokes on every layer; Erase takes away from all of them.' },
       { how: 'Looks', text: 'Lens blur (round discs, or those of an iris with 5 to 9 blades; it grows from the edge inwards like real focus), Light leak and Lens flare (with their bright part over the cover; a Streak is a beam from the photo\'s nearer side), Soft colour (one smooth patch of the area\'s own colour), Smear, Frosted glass, Mosaic, Oil paint, Halftone, Hatching and Ink brush. The photo under a cover is averaged away before any other edit, over an area that grows with the cover, so no slider brings it back. A large dark or light patch can still be guessed from its tone: look at the result before you post it, and make the cover a little larger than what it hides.' },
       { how: 'Blur or Effect size, Edge softness, Strength', text: 'The size of the blur, strokes, tiles, dots or lines. Edge softness fades a shape out past its outline and never uncovers what is inside it. Keep Strength at 100: below it some of the original shows through. Mosaic\'s Glass colour tints the pieces like coloured glass; Halftone and Hatching have Contrast, and Hatching\'s Keep colour draws in the area\'s colours. New pattern lays the look out anew.' },
       { how: 'Brush', text: 'Brush size, Hardness (how wide the smooth edge is) and Smoothing (the line trails the pointer and comes out steadier) apply to new strokes. A pen\'s pressure changes the brush size; its eraser end erases.' },
       { how: 'Colour', text: 'Auto keeps the area\'s own colours; pick a colour with the swatch, a hex value, Pick (the eyedropper on the photo) or a recent colour, and Colour mix sets how far the look moves towards it. The light looks have colours of their own.' },
       { keys: ['X'], text: 'Open or close Censor' },
-      { keys: ['O', 'R'], text: 'Drag out an ellipse, a rectangle' },
+      { keys: ['O', 'R', 'S'], text: 'Drag out an ellipse, a rectangle, a stripe' },
       { keys: ['P', 'E', 'I'], text: 'Paint, Erase, Pick a colour' },
       { keys: ['M'], how: 'or Show cover', text: 'Mark the covered area: red is fully covered, yellow is the soft edge' },
       { keys: ['Alt'], text: 'Hold to erase while painting' },

@@ -37,9 +37,20 @@ export function censorCover(c: CensorUniforms, w: number, h: number): Float32Arr
           const o = k * 4;
           const dx = px - c.shape[o];
           const dy = py - c.shape[o + 1];
-          const u = c.turn[o] * dx + c.turn[o + 1] * dy;
-          const v = -c.turn[o + 1] * dx + c.turn[o] * dy;
-          const [hx, hy, soft] = [c.shape[o + 2], c.shape[o + 3], c.turn[o + 2]];
+          let u = c.turn[o] * dx + c.turn[o + 1] * dy;
+          let v = -c.turn[o + 1] * dx + c.turn[o] * dy;
+          const [hx, hy] = [c.shape[o + 2], c.shape[o + 3]];
+          let soft = c.turn[o + 2];
+          if (c.turn[o + 3] > 1.5) {
+            const k = soft;
+            if (k) {
+              // film_leak.glsl's alongArc.
+              const [a, b] = [k * u, 1 - k * v];
+              v = (2 * v - k * (u * u + v * v)) / (1 + Math.hypot(a, b));
+              u = Math.atan2(a, b) / k;
+            }
+            soft = Math.min(0.9, Math.max(0.15, 2 / Math.min(hx, hy)));
+          }
           let s: number;
           if (c.turn[o + 3] < 0.5) s = 1 - step(1 - soft, 1 + fade, Math.hypot(u / hx, v / hy));
           else {

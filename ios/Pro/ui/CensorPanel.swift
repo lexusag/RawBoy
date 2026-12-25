@@ -41,7 +41,7 @@ struct CensorPanelActions {
 /**
  * Censor (port of the web's CensorPanel): cover parts of the photo, before posting it, with a look that hides what is
  * under it: a lens blur, a light leak, a lens flare, or a painted, printed or drawn one. Each layer is one look over its
- * ellipses, rectangles and what is painted on it (CensorOverlay).
+ * ellipses, rectangles, stripes and what is painted on it (CensorOverlay).
  */
 struct CensorPanel: View {
     let layers: [CensorLayer]
@@ -106,13 +106,13 @@ struct CensorPanel: View {
 
     private var tools: some View {
         Picker("Tool", selection: Binding(get: { tool }, set: actions.onTool)) {
-            ForEach([CensorTool.ellipse, .rect, .paint, .erase], id: \.self) { Text($0.label).tag($0) }
+            ForEach([CensorTool.ellipse, .rect, .stripe, .paint, .erase], id: \.self) { Text($0.label).tag($0) }
         }
         .labelsHidden()
         .pickerStyle(.segmented)
         .neutralSegments()
         .controlSize(.small)
-        .help("Ellipse (O) and Rectangle (R): drag one out on the photo, ⇧ for a circle or a square. Paint (P) and Erase (E, or hold ⌥)")
+        .help("Ellipse (O) and Rectangle (R): drag one out on the photo, ⇧ for a circle or a square. Stripe (S): drag it from end to end, ⇧ for steps of 15°. Paint (P) and Erase (E, or hold ⌥)")
     }
 
     // MARK: - Layers
@@ -120,7 +120,7 @@ struct CensorPanel: View {
     private func layerList(_ layer: CensorLayer?) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             if layers.isEmpty {
-                Note("Cover parts of the photo before you post it: drag out an ellipse or a rectangle on the photo, or paint over the area, then choose a look. What is underneath is averaged away before any other edit, so nothing (sharpening, clarity, bloom) can bring it back. It changes only what you export; the original file is untouched.")
+                Note("Cover parts of the photo before you post it: drag out an ellipse, a rectangle or a stripe on the photo, or paint over the area, then choose a look. What is underneath is averaged away before any other edit, so nothing (sharpening, clarity, bloom) can bring it back. It changes only what you export; the original file is untouched.")
             } else {
                 LayerCount(title: "Layers", count: layers.count, most: Censor.maxLayers)
                 VStack(spacing: 3) {
@@ -192,8 +192,15 @@ struct CensorPanel: View {
                         set(l) { $0.size = Self.effectSize.from(v) }
                     }
                 }
+                if let stripe = l.shapes.first(where: { $0.id == shapeId && $0.kind == .stripe }) {
+                    ParamSlider(label: "Bend", value: stripe.bend, range: -100...100, defaultValue: 0, format: formatPlain) { v in
+                        set(l) { l in
+                            if let i = l.shapes.firstIndex(where: { $0.id == stripe.id }) { l.shapes[i].bend = v }
+                        }
+                    }
+                }
                 if !l.shapes.isEmpty {
-                    ParamSlider(label: "Edge softness", value: l.softness, range: 0...100, defaultValue: l.effect.defaultSoftness,
+                    ParamSlider(label: "Edge softness", value: l.softness, range: 0...100, defaultValue: l.startSoftness,
                                 format: formatPlain) { v in set(l) { $0.softness = v } }
                 }
                 ParamSlider(label: "Strength", value: l.strength, range: 0...100, defaultValue: 100, format: formatPlain) { v in
@@ -285,8 +292,11 @@ struct CensorPanel: View {
         .padding(.vertical, 4)
         again(random: { change(true) { $0 = Censor.leak() } },
               variation: { change(true) { $0 = FilmLeaks.newVariation($0, seed: Float(FilmLeaks.newSeed())) } })
-        ParamSlider(label: "Rotation", value: leak.angle, range: -180...180, defaultValue: 0,
-                    format: { "\(Int($0.rounded()))°" }) { v in change(false) { $0.angle = v } }
+        // Along a stripe the light turns with it.
+        if leak.type != .streak || l.loneStripe == nil {
+            ParamSlider(label: "Rotation", value: leak.angle, range: -180...180, defaultValue: 0,
+                        format: { "\(Int($0.rounded()))°" }) { v in change(false) { $0.angle = v } }
+        }
         ParamSlider(label: "Brightness", value: leak.intensity, range: 0...100, defaultValue: 90,
                     format: { "\(Int($0.rounded()))%" }) { v in change(false) { $0.intensity = v } }
         ParamSlider(label: "Softness", value: leak.softness, range: 0...100, defaultValue: 50, format: formatPlain) { v in
@@ -342,14 +352,14 @@ struct CensorPanel: View {
         let shapesFull = l.shapes.count >= Censor.maxShapes
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                ForEach([CensorShape.Kind.ellipse, .rect], id: \.self) { k in
-                    Button(k == .ellipse ? "+ Ellipse" : "+ Rectangle") { actions.onAddShape(k) }
+                ForEach([CensorTool.ellipse, .rect, .stripe], id: \.self) { t in
+                    Button("+ \(t.label)") { if let kind = t.shape { actions.onAddShape(kind) } }
                         .disabled(shapesFull)
                         .help(shapesFull ? "Up to \(Censor.maxShapes) shapes on a layer" : "Put one in the middle of the view")
                 }
-                if let shapeId, l.shapes.contains(where: { $0.id == shapeId }) {
-                    Button("Remove shape") { actions.onRemoveShape(shapeId) }.help("Remove the selected shape (⌫)")
-                }
+            }
+            if let shapeId, l.shapes.contains(where: { $0.id == shapeId }) {
+                Button("Remove shape") { actions.onRemoveShape(shapeId) }.help("Remove the selected shape (⌫)")
             }
             HStack(spacing: 6) {
                 Button("Undo stroke") { actions.onUndoStroke(l.id) }.disabled(l.strokes.isEmpty)
@@ -359,7 +369,7 @@ struct CensorPanel: View {
             if l.strokes.count >= Censor.maxStrokes {
                 Note("That is the most strokes a layer takes; add another layer to paint more.")
             }
-            Note("Drag a shape by its middle, pull its dots to size it and its round knob to turn it (⇧: steps of 15°).")
+            Note("Drag a shape by its middle, pull its dots to size it and its round knob to turn it (⇧: steps of 15°). A stripe’s square bends it; widen one over the photo’s side and it fades in from there like a gradient.")
         }
         .buttonStyle(.bordered)
         .controlSize(.small)

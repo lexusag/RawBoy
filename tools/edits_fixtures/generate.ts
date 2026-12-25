@@ -22,6 +22,7 @@ const leak = { ...newLightLeak(0.3, 0.6, 'glow'), seed: 0.123, texture: 40, cove
 const fx = { ...newLightEffect('sparks', 0.5, 0.5), seed: 0.123456789 };
 const ellipse = { id: 'e1', kind: 'ellipse' as const, cx: 0.4, cy: 0.6, rx: 0.1, ry: 0.05, angle: 30 };
 const rect = { id: 'r1', kind: 'rect' as const, cx: 0.7, cy: 0.3, rx: 0.08, ry: 0.06, angle: -15 };
+const stripe = { id: 's1', kind: 'stripe' as const, cx: 0, cy: 0.5, rx: 0.6, ry: 0.2, angle: 90, bend: -35 };
 const censor: CensorLayer[] = [
   { ...newCensorLayer('blur'), id: 'c1', seed: 12.5, blades: 7, shapes: [ellipse, rect], strokes: [
     { id: 'p1', erase: false, radius: 0.03, hardness: 50, points: [0.1, 0.2, 0.15, 0.25, 0.2, 0.2], widths: [0.3, 1, 0.6], colour: '#c8a088', colourMix: 70 },
@@ -29,7 +30,7 @@ const censor: CensorLayer[] = [
   ] },
   { ...newCensorLayer('leak'), id: 'c2', seed: 3, shapes: [rect], light: { ...censorLeak('streak', 0.4), id: 'l1' } },
   { ...newCensorLayer('flare'), id: 'c3', seed: 4, strength: 80, shapes: [ellipse], flare: { ...censorFlare('rays', 0.6), id: 'f1' } },
-  { ...newCensorLayer('mosaic'), id: 'c4', seed: 5, mosaicShape: 'hex', glassColour: 30, enabled: false, strokes: [] },
+  { ...newCensorLayer('mosaic'), id: 'c4', seed: 5, mosaicShape: 'hex', glassColour: 30, enabled: false, shapes: [stripe], strokes: [] },
 ];
 
 const cases: Record<string, unknown> = {

@@ -57,6 +57,34 @@ final class CensorDrawingTests: XCTestCase {
         XCTAssertEqual(drag(s, .ry, (0, 0), (1500, 1000)).ry, CensorShape.minRadius)
     }
 
+    func testAStripeIsDrawnFromEndToEndAndBent() {
+        let start = CensorShape(kind: .stripe, cx: 0.5, cy: 0.5, rx: CensorShape.minRadius)
+        let s = drag(start, .new, (1500, 1000), (1500, 1600))
+        XCTAssertEqual(s.angle, 90, accuracy: 1e-3)
+        XCTAssertEqual(s.cy, 0.65, accuracy: 1e-5)
+        XCTAssertEqual(s.rx, 0.1, accuracy: 1e-5)
+        XCTAssertEqual(s.ry, 0.05)
+        XCTAssertEqual(drag(start, .new, (1500, 1000), (2100, 1140), even: true).angle, 15)
+        // Its square halfway to the end bends it, and lies on the middle line it draws.
+        let flat = CensorShape(kind: .stripe, cx: 0.5, cy: 0.5, rx: 0.2, ry: 0.05)
+        let half = CensorShape(kind: .stripe, cx: 0.5, cy: 0.5, rx: 0.2, ry: 0.05, bend: 50)
+        let to = half.along(0.5, w, h)
+        let bent = drag(flat, .bend, (1800, 1000), (to.x, to.y))
+        XCTAssertEqual(bent.bend, 50, accuracy: 0.05)
+        XCTAssertEqual(drag(bent, .bend, (1800, 1075), (1510, 1000)).bend, bent.bend)
+        // At 100 it is a half circle: its ends lie straight across from its middle.
+        let round = CensorShape(kind: .stripe, cx: 0.5, cy: 0.5, rx: 0.2, ry: 0.05, bend: 100).along(1, w, h)
+        XCTAssertEqual(round.x - 1500, round.y - 1000, accuracy: 0.01)
+        // Its end pulled further out keeps the bend.
+        let far = CensorShape(kind: .stripe, cx: 0.5, cy: 0.5, rx: 0.3, ry: 0.05, bend: 50).along(1, w, h)
+        XCTAssertEqual(drag(half, .rx, (0, 0), (far.x, far.y)).rx, 0.3, accuracy: 1e-4)
+        // Picked up by its knob it doesn't jump.
+        let knob = bent.along(1.1, w, h)
+        XCTAssertEqual(drag(bent, .turn, (knob.x, knob.y), (knob.x, knob.y)).angle, 0, accuracy: 1e-3)
+        XCTAssertEqual(half.outline(w, h).map(\.y).max()!, 1000 + 0.10347 * 3000, accuracy: 1)
+        XCTAssertEqual(half.outline(w, h, grow: 0.03).map(\.y).min()!, 1000 - 0.08 * 3000, accuracy: 0.01)
+    }
+
     func testOutlinesLieOnTheShape() {
         let box = CensorShape(kind: .rect, cx: 0.5, cy: 0.5, rx: 0.1, ry: 0.05).outline(w, h)
         XCTAssertEqual(box.map(\.x).max()!, 1800, accuracy: 0.01)

@@ -1428,6 +1428,13 @@ select {
   border-radius: 0;
 }
 
+/* Censor's five tools side by side in the panel's width. */
+.censor-panel .mask-tools button {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding-inline: 6px;
+}
+
 .segmented button:first-child {
   border-radius: 8px 0 0 8px;
 }
