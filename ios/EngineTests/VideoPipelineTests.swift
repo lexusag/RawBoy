@@ -351,7 +351,7 @@ final class VideoPipelineTests: XCTestCase {
 
     /** A clip without anybody in it is looked through once. */
     func testClipsAreLookedThroughForFaces() async throws {
-        let url = try await makeClip("nobody") { x, y, _ in SIMD3(0.3 + 0.2 * x, 0.5, 0.4 + 0.3 * y) }
+        let url = try await makeClip("nobody.mov") { x, y, _ in SIMD3(0.3 + 0.2 * x, 0.5, 0.4 + 0.3 * y) }
         let m = try await material([url])
         let media = try XCTUnwrap(m.media[url.path])
         let faces = try VideoFaceFinder.analyse(media, from: 0, to: 1, known: nil, work: VideoWork())

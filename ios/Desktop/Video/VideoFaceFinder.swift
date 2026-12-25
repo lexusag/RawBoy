@@ -16,6 +16,7 @@ enum VideoFaceFinder {
         let whole = missing.reduce(0) { $0 + $1.to - $1.from }
         var before = 0.0
         for part in missing {
+            try work.check()
             var seen: [(t: Double, faces: [VideoFacePose])] = []
             try VideoFrames.read(media, from: part.from, to: part.to, longSide: side, format: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
                                  rate: VideoFaces.rate) { b, t in
