@@ -38,7 +38,7 @@ uniform vec4 uCensorSlot[MAX_CENSOR];    // atlas origin.xy, size.zw (uv); size 
 uniform vec4 uCensorKind[MAX_CENSOR];    // effect (0 oil paint, 1 mosaic, 2 smear, 3 glass, 4 halftone, 5 hatching, 6 ink brush, 7 lens blur, 8 light leak, 9 lens flare, 10 soft colour), the cover's radius (full-res px), mosaic shape, seed
 uniform vec4 uCensorParam[MAX_CENSOR];   // effect size (full-res px; lens blur: the disc's radius), strength 0..1, first shape, shapes
 uniform vec4 uCensorShape[MAX_SHAPES];   // centre (full-res px), half sizes (px)
-uniform vec4 uCensorTurn[MAX_SHAPES];    // cos, sin of its angle; soft edge (fraction of the short half); 0 ellipse, 1 rounded rectangle
+uniform vec4 uCensorTurn[MAX_SHAPES];    // cos, sin of its angle; soft edge (fraction of the short half; a stripe: its bend, 1/px); 0 ellipse, 1 rounded rectangle, 2 stripe
 uniform vec4 uCensorExtra[MAX_CENSOR];   // mosaic glass colour, halftone/hatching contrast, hatching keep colour (0..1); lens blur's blades (0 = round)
 uniform vec4 uCensorEdge;                // per layer: how far its shapes fade out past their outline (fraction of the radius)
 uniform float uCensorView;               // 1 = show the cover (solid red, its soft edge yellow)
@@ -130,9 +130,14 @@ float shapeCover(int k, vec2 p, float fade) {
     vec2 q = vec2(t.x * d.x + t.y * d.y, -t.y * d.x + t.x * d.y);
     if (t.w < 0.5) return 1.0 - smoothstep(1.0 - t.z, 1.0 + fade, length(q / e.zw));
     float m = min(e.z, e.w);
+    float soft = t.z;
+    if (t.w > 1.5) {
+        q = alongArc(q, t.z);
+        soft = clamp(2.0 / m, 0.15, 0.9);
+    }
     vec2 b = abs(q) - e.zw + 0.35 * m;
     float dist = length(max(b, 0.0)) + min(max(b.x, b.y), 0.0) - 0.35 * m;
-    return 1.0 - smoothstep(-t.z * m, fade * m, dist);
+    return 1.0 - smoothstep(-soft * m, fade * m, dist);
 }
 float coverage(int i, vec2 p) {
     vec4 m = maskAt(i, p / uImageSize);

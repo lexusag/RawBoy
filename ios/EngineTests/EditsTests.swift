@@ -133,6 +133,8 @@ final class EditsTests: XCTestCase {
         XCTAssertEqual(d.params.censor[2].flare?.type, .rays)
         XCTAssertEqual(d.params.censor[3].mosaicShape, .hex)
         XCTAssertFalse(d.params.censor[3].enabled)
+        XCTAssertEqual(d.params.censor[3].shapes.map(\.kind), [.stripe])
+        XCTAssertEqual(d.params.censor[3].shapes.map(\.bend), [-35])
     }
 
     func testLensFlaresAndHidingLeaksDecode() throws {

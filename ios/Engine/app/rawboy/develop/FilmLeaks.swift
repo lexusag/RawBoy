@@ -132,6 +132,8 @@ public struct FilmLeak: Equatable, Identifiable, Sendable {
     public var fade: Float
     public var contrast: Float
     public var hide: Bool
+    /** Made for the GPU, never saved: a streak laid along a Censor stripe (Censor's `bandLeak`). */
+    var band = false
 
     public init(
         id: String = Masks.newId(),
@@ -517,7 +519,7 @@ public enum FilmLeaks {
             box[o + 1] = l.cy * h
             box[o + 2] = 2.0 / max(l.w * w, 1)
             box[o + 3] = 2.0 / max(l.h * h, 1)
-            form[o] = l.type.shaderId
+            form[o] = l.band ? 14 : l.type.shaderId // film_leak.glsl's FL_BAND
             form[o + 1] = Float(((l.turn % 4) + 4) % 4 + (free.contains(l.id) ? 4 : 0))
             form[o + 2] = l.mirror ? 1 : 0
             form[o + 3] = l.seed

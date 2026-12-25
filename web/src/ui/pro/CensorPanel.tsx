@@ -9,7 +9,6 @@ import {
   CENSOR_SIZE_MAX,
   CENSOR_SIZE_MIN,
   CENSOR_DEFAULT_SIZES,
-  CENSOR_DEFAULT_SOFTNESS,
   DEFAULT_GLASS_COLOUR,
   DEFAULT_HALFTONE_CONTRAST,
   DEFAULT_HATCHING_CONTRAST,
@@ -20,6 +19,8 @@ import {
   MOSAIC_SHAPES,
   censorFlare,
   censorLeak,
+  censorSoftness,
+  loneStripe,
   newCensorSeed,
   parseColour,
   type CensorEffect,
@@ -61,6 +62,7 @@ const TOOL_NAMES: Record<CensorTool, string> = {
   erase: 'Erase',
   ellipse: 'Ellipse',
   rect: 'Rectangle',
+  stripe: 'Stripe',
   pick: 'Pick colour',
 };
 const TOOL_TITLES: Record<CensorTool, string> = {
@@ -68,6 +70,7 @@ const TOOL_TITLES: Record<CensorTool, string> = {
   erase: 'Take it away again (E, or hold Alt; a pen’s eraser end)',
   ellipse: 'Drag out an ellipse, the quickest cover (O; Shift: a circle)',
   rect: 'Drag out a rectangle from corner to corner (R; Shift: a square)',
+  stripe: 'Drag out a stripe from end to end (S; Shift: steps of 15°); its square bends it',
   pick: 'Pick the brush colour from the photo (I)',
 };
 /** The looks, plainest first: optics and light, then painted and printed ones. */
@@ -114,7 +117,7 @@ interface Props {
   onUndoStroke: (id: string) => void;
   onClear: (id: string) => void;
   shapeId: string | null;
-  /** Adds an ellipse or a rectangle in the middle of the view. */
+  /** Adds a shape in the middle of the view. */
   onAddShape: (kind: CensorShapeKind) => void;
   onRemoveShape: (shapeId: string) => void;
   /** Whether a layer can take [effect] now (the light looks share the Light tool's leaks and flares). */
@@ -127,7 +130,7 @@ interface Props {
 
 /**
  * Censor: cover parts of the photo (nudity, for posting) with a look that hides what is under it: a lens blur, a light
- * leak, a lens flare, or a painted, printed or drawn one. Each layer is one look over its ellipses, rectangles and what is
+ * leak, a lens flare, or a painted, printed or drawn one. Each layer is one look over its ellipses, rectangles, stripes and what is
  * painted on it (CensorOverlay). A top-bar mode like Healing brush.
  */
 export function CensorPanel(props: Props) {
@@ -136,6 +139,7 @@ export function CensorPanel(props: Props) {
   const [recent, setRecent] = useState(loadRecent);
   const [hexText, setHexText] = useState<string | null>(null);
   const full = layers.length >= MAX_CENSOR_LAYERS;
+  const stripe = layer?.shapes.find((s) => s.id === props.shapeId && s.kind === 'stripe') ?? null;
 
   const set = (change: (l: CensorLayer) => CensorLayer, force = false) => layer && onUpdate(layer.id, change, force);
   const pickColour = (c: string | null) => {
@@ -156,7 +160,7 @@ export function CensorPanel(props: Props) {
       </div>
       {layers.length === 0 && (
         <Note>
-          Cover parts of the photo before you post it: drag out an ellipse or a rectangle on the photo, or paint over the area, then choose a look. What
+          Cover parts of the photo before you post it: drag out an ellipse, a rectangle or a stripe on the photo, or paint over the area, then choose a look. What
           is underneath is averaged away before any other edit, so nothing (sharpening, clarity, bloom) can bring it back. It changes only what you
           export; the original file is untouched.
         </Note>
@@ -233,7 +237,7 @@ export function CensorPanel(props: Props) {
               })}
             </div>
           ))}
-          {layer.effect === 'leak' && layer.light && <LeakLook leak={layer.light} onChange={(f, force) => set((l) => (l.light ? { ...l, light: f(l.light) } : l), force)} />}
+          {layer.effect === 'leak' && layer.light && <LeakLook leak={layer.light} alongStripe={layer.light.type === 'streak' && loneStripe(layer) != null} onChange={(f, force) => set((l) => (l.light ? { ...l, light: f(l.light) } : l), force)} />}
           {layer.effect === 'flare' && layer.flare && <FlareLook flare={layer.flare} onChange={(f, force) => set((l) => (l.flare ? { ...l, flare: f(l.flare) } : l), force)} />}
           {LIGHT_LOOKS.includes(layer.effect) && layer.shapes.length > 1 && (
             <Note>One light covers all of the layer’s shapes. Put shapes far apart on layers of their own.</Note>
@@ -280,13 +284,24 @@ export function CensorPanel(props: Props) {
               format={(v) => `${(effectSize.from(v) * 100).toFixed(1)}%`}
               onChange={(v) => set((l) => ({ ...l, size: effectSize.from(v) }))}
             />}
+            {stripe && (
+              <ParamSlider
+                label="Bend"
+                value={stripe.bend ?? 0}
+                min={-100}
+                max={100}
+                defaultValue={0}
+                format={formatPlain}
+                onChange={(v) => set((l) => ({ ...l, shapes: l.shapes.map((s) => (s.id === stripe.id ? { ...s, bend: v } : s)) }))}
+              />
+            )}
             {layer.shapes.length > 0 && (
               <ParamSlider
                 label="Edge softness"
                 value={layer.softness}
                 min={0}
                 max={100}
-                defaultValue={CENSOR_DEFAULT_SOFTNESS[layer.effect]}
+                defaultValue={censorSoftness(layer)}
                 format={formatPlain}
                 onChange={(v) => set((l) => ({ ...l, softness: v }))}
               />
@@ -345,7 +360,7 @@ export function CensorPanel(props: Props) {
                   New pattern
                 </button>
               )}
-              {(['ellipse', 'rect'] as const).map((k) => (
+              {(['ellipse', 'rect', 'stripe'] as const).map((k) => (
                 <button
                   key={k}
                   type="button"
@@ -366,7 +381,7 @@ export function CensorPanel(props: Props) {
           </>
 
           <div className="segmented mask-tools" role="group" aria-label="Tool">
-            {(['ellipse', 'rect', 'paint', 'erase'] as const).map((t) => (
+            {(['ellipse', 'rect', 'stripe', 'paint', 'erase'] as const).map((t) => (
               <button key={t} type="button" className={tool === t ? 'active' : ''} onClick={() => onTool(t)} title={TOOL_TITLES[t]}>
                 {TOOL_NAMES[t]}
               </button>
@@ -492,8 +507,8 @@ export function CensorPanel(props: Props) {
           </div>
           {layer.strokes.length >= MAX_CENSOR_STROKES && <Note>That is the most strokes a layer takes; add another layer to paint more.</Note>}
           <Note>
-            Drag a shape by its middle, pull its dots to size it and its round knob to turn it (Shift: steps of 15°). Brush settings and colour apply to
-            new strokes. O and R draw shapes, P paints, E erases, [ and ] change the brush size, I picks a colour, M shows the cover; a pen’s pressure
+            Drag a shape by its middle, pull its dots to size it and its round knob to turn it (Shift: steps of 15°). A stripe’s square bends it; widen one over the photo’s side and it fades in from there like a gradient. Brush settings and colour apply to
+            new strokes. O, R and S draw shapes, P paints, E erases, [ and ] change the brush size, I picks a colour, M shows the cover; a pen’s pressure
             changes the brush size. Zoom (double-click or Z) for edges; Space pans.
           </Note>
         </>
@@ -506,7 +521,7 @@ const degrees = (v: number) => `${Math.round(v)}°`;
 const percent = (v: number) => `${Math.round(v)}%`;
 
 /** The light leak a cover is made of: its place and size follow the cover. */
-function LeakLook({ leak, onChange }: { leak: FilmLeak; onChange: (f: (l: FilmLeak) => FilmLeak, force?: boolean) => void }) {
+function LeakLook({ leak, alongStripe, onChange }: { leak: FilmLeak; alongStripe: boolean; onChange: (f: (l: FilmLeak) => FilmLeak, force?: boolean) => void }) {
   return (
     <>
       <div className="leak-gen-row">
@@ -538,7 +553,7 @@ function LeakLook({ leak, onChange }: { leak: FilmLeak; onChange: (f: (l: FilmLe
           New variation
         </button>
       </div>
-      <ParamSlider label="Rotation" value={leak.angle} min={-180} max={180} defaultValue={0} format={degrees} onChange={(v) => onChange((l) => ({ ...l, angle: v }))} />
+      {!alongStripe && <ParamSlider label="Rotation" value={leak.angle} min={-180} max={180} defaultValue={0} format={degrees} onChange={(v) => onChange((l) => ({ ...l, angle: v }))} />}
       <ParamSlider label="Brightness" value={leak.intensity} min={0} max={100} defaultValue={90} format={percent} onChange={(v) => onChange((l) => ({ ...l, intensity: v }))} />
       <ParamSlider label="Softness" value={leak.softness} min={0} max={100} defaultValue={50} format={formatPlain} onChange={(v) => onChange((l) => ({ ...l, softness: v }))} />
       <ParamSlider label="Texture" value={leak.texture} min={0} max={100} defaultValue={65} format={formatPlain} onChange={(v) => onChange((l) => ({ ...l, texture: v }))} />

@@ -7,7 +7,7 @@ import { newId } from './Masks';
  * for social media), applied to the *source* image before anything else develops it (CensorPass), so no later stage
  * (sharpening, clarity, bloom...) can bring the original back. See docs/rawboy.md, Censor.
  *
- * A layer is one look over its own cover: ellipses and rounded rectangles, and brush strokes (painted or erased, in
+ * A layer is one look over its own cover: ellipses, rounded rectangles and stripes, and brush strokes (painted or erased, in
  * order). Positions are fractions of the decoded image (display orientation, before crop and lens), so a layer stays on
  * the content through crop, rotation, flips and lens corrections.
  *
@@ -76,6 +76,8 @@ export const CENSOR_DEFAULT_SOFTNESS: Record<CensorEffect, number> = {
   brush: 0,
   wash: 60,
 };
+/** The least Edge softness a layer starts with once it has a stripe: pulled over the photo's side it fades out like a gradient. */
+export const CENSOR_STRIPE_SOFTNESS = 80;
 /** How far past its outline a shape fades out at Edge softness 100 (fraction of its radius). */
 export const CENSOR_FADE_MAX = 1.5;
 /** Old effect ids (first web version) and what they open as. */
@@ -98,9 +100,9 @@ export interface CensorStroke {
   colourMix?: number;
 }
 
-export type CensorShapeKind = 'ellipse' | 'rect';
+export type CensorShapeKind = 'ellipse' | 'rect' | 'stripe';
 
-/** An ellipse or a rounded rectangle: the quickest cover. */
+/** An ellipse, a rounded rectangle or a stripe (a long rounded rectangle that can bend): the quickest cover. */
 export interface CensorShape {
   id: string;
   kind: CensorShapeKind;
@@ -111,6 +113,8 @@ export interface CensorShape {
   ry: number;
   /** Degrees, clockwise. */
   angle: number;
+  /** A stripe's bend, -100..100 (an arc: at 100 a half circle, its length kept); absent = straight. */
+  bend?: number;
 }
 
 export interface CensorLayer {
@@ -139,7 +143,7 @@ export interface CensorLayer {
   light: FilmLeak | null;
   /** Lens flare: the flare laid over the cover (placed by fitFlare; angle is its own), or null. */
   flare: LensFlare | null;
-  /** Ellipses and rectangles; painted strokes add to them or erase from them. */
+  /** Ellipses, rectangles and stripes; painted strokes add to them or erase from them. */
   shapes: readonly CensorShape[];
   strokes: readonly CensorStroke[];
 }
@@ -223,7 +227,66 @@ export function newCensorLayer(effect: CensorEffect = 'blur', name = CENSOR_EFFE
 }
 
 /** A new shape centred on image fractions (x, y). */
-export const newCensorShape = (kind: CensorShapeKind = 'ellipse', x = 0.5, y = 0.5, r = 0.05): CensorShape => ({ id: newId(), kind, cx: x, cy: y, rx: r, ry: r * 0.8, angle: 0 });
+export const newCensorShape = (kind: CensorShapeKind = 'ellipse', x = 0.5, y = 0.5, r = 0.05): CensorShape =>
+  kind === 'stripe' ? { id: newId(), kind, cx: x, cy: y, rx: r * 5, ry: r, angle: 0, bend: 0 } : { id: newId(), kind, cx: x, cy: y, rx: r, ry: r * 0.8, angle: 0 };
+
+/** A rounded rectangle's (and a stripe's) corner radius over its short half side (censor.frag's shapeCover). */
+export const CENSOR_CORNER = 0.35;
+
+/** The curvature of the arc [s] bends along (1 / its radius, in fractions of the long side); 0 for all but a bent stripe. */
+export const shapeCurve = (s: CensorShape): number => (s.kind === 'stripe' ? ((s.bend ?? 0) / 100) * (Math.PI / 2 / Math.max(s.rx, 1e-4)) : 0);
+
+/** The point of [s]'s own, unturned frame [along] from its middle on its middle line and [across] from it (fractions of the long side). */
+export function shapeAt(s: CensorShape, along: number, across = 0): [number, number] {
+  const k = shapeCurve(s);
+  if (!k) return [along, across];
+  // From the arc's centre; what lies past it on the inside is the centre.
+  const r = Math.max(0, 1 - k * across) / k;
+  return [Math.sin(k * along) * r, 1 / k - Math.cos(k * along) * r];
+}
+
+/** The bend of a stripe whose handle, halfway to its end, is pulled towards (u, v) in its own frame; null too near its middle to tell. */
+export function bendTowards(s: CensorShape, u: number, v: number): number | null {
+  if (Math.hypot(u, v) < 0.15 * s.rx) return null;
+  // Seen from the middle, a half circle's handle lies 22.5 degrees off its straight line.
+  return Math.round(clamp((800 / Math.PI) * Math.atan2(v, Math.abs(u)), -100, 100) * 10) / 10;
+}
+
+/** Half the length [s] has with its end pulled to (u, v) in its own frame, its bend kept. */
+export function lengthTo(s: CensorShape, u: number, v: number): number {
+  const [eu, ev] = shapeAt(s, s.rx);
+  return (s.rx * Math.abs(u * eu + v * ev)) / (eu * eu + ev * ev);
+}
+
+/**
+ * [s]'s outline in its own, unturned frame (flat u, v, fractions of the long side), [grow] wider on every side: a stripe's
+ * where its soft edge ends. The same shape as censor.frag's shapeCover.
+ */
+export function shapeOutline(s: CensorShape, grow = 0): number[] {
+  const out: number[] = [];
+  if (s.kind === 'ellipse') {
+    for (let i = 0; i < 72; i++) out.push((s.rx + grow) * Math.cos((i / 36) * Math.PI), (s.ry + grow) * Math.sin((i / 36) * Math.PI));
+    return out;
+  }
+  const c = CENSOR_CORNER * Math.min(s.rx, s.ry);
+  const add = (along: number, across: number) => out.push(...shapeAt(s, along, across));
+  for (let quarter = 0; quarter < 4; quarter++) {
+    const sx = quarter === 0 || quarter === 3 ? 1 : -1;
+    const sy = quarter < 2 ? 1 : -1;
+    for (let i = 0; i < 10; i++) {
+      const t = ((quarter + i / 9) / 2) * Math.PI;
+      add(sx * (s.rx - c) + (c + grow) * Math.cos(t), sy * (s.ry - c) + (c + grow) * Math.sin(t));
+    }
+    // A bent stripe's long sides are curves.
+    if (shapeCurve(s) && quarter % 2 === 0) for (let i = 1; i < 24; i++) add(sx * (s.rx - c) * (1 - i / 12), sy * (s.ry + grow));
+  }
+  return out;
+}
+
+const hasStripe = (l: CensorLayer): boolean => l.shapes.some((s) => s.kind === 'stripe');
+
+/** The Edge softness [l] starts with: its look's own, more once it has a stripe. */
+export const censorSoftness = (l: CensorLayer): number => Math.max(CENSOR_DEFAULT_SOFTNESS[l.effect], hasStripe(l) ? CENSOR_STRIPE_SOFTNESS : 0);
 
 /** Whether the layer covers anything at all. */
 export const censorHasCoverage = (l: CensorLayer): boolean => l.shapes.length > 0 || l.strokes.some((s) => !s.erase);
@@ -240,7 +303,7 @@ export function withCensorEffect(layer: CensorLayer, effect: CensorEffect): Cens
     effect,
     name: layer.name === CENSOR_EFFECT_NAMES[layer.effect] ? CENSOR_EFFECT_NAMES[effect] : layer.name,
     size: CENSOR_DEFAULT_SIZES[effect],
-    softness: CENSOR_DEFAULT_SOFTNESS[effect],
+    softness: censorSoftness({ ...layer, effect }),
     contrast: effect === 'hatching' ? DEFAULT_HATCHING_CONTRAST : effect === 'halftone' ? DEFAULT_HALFTONE_CONTRAST : layer.contrast,
     light: effect === 'leak' ? (layer.light ?? firstLeak()) : layer.light,
     flare: effect === 'flare' ? (layer.flare ?? censorFlare()) : layer.flare,
@@ -262,7 +325,15 @@ export function coverBox(l: CensorLayer, width: number, height: number): CoverBo
   const painted = l.strokes.filter((s) => !s.erase);
   if (l.shapes.length === 1 && !painted.length) {
     const s = l.shapes[0];
-    return { cx: s.cx * width, cy: s.cy * height, hx: s.rx * long, hy: s.ry * long, angle: (s.angle * Math.PI) / 180 };
+    const a = (s.angle * Math.PI) / 180;
+    if (!shapeCurve(s)) return { cx: s.cx * width, cy: s.cy * height, hx: s.rx * long, hy: s.ry * long, angle: a };
+    // A bent stripe hangs to one side of its middle.
+    const p = shapeOutline(s);
+    const v = p.filter((_, i) => i % 2 === 1);
+    const [lo, hi] = [Math.min(...v), Math.max(...v)];
+    const off = ((lo + hi) / 2) * long;
+    const hx = Math.max(...p.filter((_, i) => i % 2 === 0)) * long;
+    return { cx: s.cx * width - Math.sin(a) * off, cy: s.cy * height + Math.cos(a) * off, hx, hy: ((hi - lo) / 2) * long, angle: a };
   }
   let [x0, y0, x1, y1] = [Infinity, Infinity, -Infinity, -Infinity];
   const add = (x: number, y: number, ex: number, ey: number) => {
@@ -273,6 +344,13 @@ export function coverBox(l: CensorLayer, width: number, height: number): CoverBo
   };
   for (const s of l.shapes) {
     const a = (s.angle * Math.PI) / 180;
+    if (shapeCurve(s)) {
+      const p = shapeOutline(s);
+      for (let i = 0; i < p.length; i += 2) {
+        add(s.cx * width + (Math.cos(a) * p[i] - Math.sin(a) * p[i + 1]) * long, s.cy * height + (Math.sin(a) * p[i] + Math.cos(a) * p[i + 1]) * long, 0, 0);
+      }
+      continue;
+    }
     const [c, n] = [Math.abs(Math.cos(a)), Math.abs(Math.sin(a))];
     const round = s.kind === 'ellipse';
     const ex = round ? Math.hypot(s.rx * c, s.ry * n) : s.rx * c + s.ry * n;
@@ -320,13 +398,39 @@ export function facingCover(l: CensorLayer): CensorLayer {
   return { ...l, light: { ...l.light, angle: l.light.angle > 0 ? l.light.angle - 180 : l.light.angle + 180 } };
 }
 
-/** [next], which is [l] with a shape or a stroke more: its first cover turns its light the right way (facingCover). */
-export const withCover = (l: CensorLayer, next: CensorLayer): CensorLayer => (censorHasCoverage(l) ? next : facingCover(next));
+/**
+ * [next], which is [l] with a shape or a stroke more: its first cover turns its light the right way (facingCover), its first
+ * stripe gives it a stripe's softness, unless that was set by hand.
+ */
+export function withCover(l: CensorLayer, next: CensorLayer): CensorLayer {
+  const n = censorHasCoverage(l) ? next : facingCover(next);
+  return hasStripe(next) && !hasStripe(l) && l.softness === censorSoftness(l) ? { ...n, softness: censorSoftness(n) } : n;
+}
+
+/** The stripe that is all [l] covers, or null. */
+export const loneStripe = (l: CensorLayer): CensorShape | null =>
+  l.shapes.length === 1 && l.shapes[0].kind === 'stripe' && l.strokes.every((s) => s.erase) ? l.shapes[0] : null;
+
+/**
+ * A streak of light over a lone stripe [s] is the stripe itself: a band as long and as bent, burnt white along its
+ * middle and falling through orange to red where its soft edge ends (film_leak.glsl's FL_BAND).
+ */
+function bandLeak(light: FilmLeak, s: CensorShape, softness: number, width: number, height: number): FilmLeak {
+  const long = Math.max(width, height);
+  const fade = Math.max(0.15, (CENSOR_FADE_MAX * softness) / 100) * Math.min(s.rx, s.ry);
+  const [hw, hh] = [s.rx + fade, s.ry + fade];
+  return {
+    ...light, enabled: true, band: true, turn: 0, mirror: false, angle: s.angle, cx: s.cx, cy: s.cy, w: (2 * hw * long) / width, h: (2 * hh * long) / height,
+    amount: 100 * shapeCurve(s) * hw, variant: (100 * s.ry) / hh,
+  };
+}
 
 /** [l]'s light leak with its box laid over the cover, so that the leak's brightest part lies on it; null without either. */
 export function fitLeak(l: CensorLayer, width: number, height: number): FilmLeak | null {
   const b = l.effect === 'leak' && l.light ? coverBox(l, width, height) : null;
   if (!b || !l.light) return null;
+  const stripe = l.light.type === 'streak' ? loneStripe(l) : null;
+  if (stripe) return bandLeak(l.light, stripe, l.softness, width, height);
   const long = Math.max(width, height);
   const a = (l.light.angle * Math.PI) / 180;
   const [ax, ay] = [extent(b, a), extent(b, a + Math.PI / 2)];
@@ -371,7 +475,8 @@ export function fitFlare(l: CensorLayer, width: number, height: number): LensFla
   const b = l.effect === 'flare' && l.flare ? coverBox(l, width, height) : null;
   if (!b || !l.flare) return null;
   const f = l.flare;
-  const r = Math.max(b.hx, b.hy);
+  // Over a long stripe the flare lies on its middle: one as bright from end to end would wash out the whole photo.
+  const r = loneStripe(l) ? Math.min(Math.max(b.hx, b.hy), 2.5 * Math.min(b.hx, b.hy)) : Math.max(b.hx, b.hy);
   // How far out (in flare sizes) each type is still bright.
   const reach: Partial<Record<FlareType, number>> = { ball: 0.13, veil: 0.2, aperture: 0.2, rays: 0.16, star: 0.12, orbs: 0.3 };
   const size = Math.min(3 * Math.max(width, height), r / (reach[f.type] ?? 0.2));
@@ -412,14 +517,16 @@ function parseShape(raw: unknown, kind?: CensorShapeKind): CensorShape | null {
   if (!raw || typeof raw !== 'object') return null;
   const e = raw as Record<string, unknown>;
   if (!finite(e.cx) || !finite(e.cy) || !finite(e.rx) || !finite(e.ry)) return null;
+  const k = kind ?? (e.kind === 'rect' || e.kind === 'stripe' ? e.kind : 'ellipse');
   return {
     id: newId(),
-    kind: kind ?? (e.kind === 'rect' ? 'rect' : 'ellipse'),
+    kind: k,
     cx: clamp(e.cx, -0.5, 1.5),
     cy: clamp(e.cy, -0.5, 1.5),
     rx: clamp(e.rx, 0.001, 1),
     ry: clamp(e.ry, 0.001, 1),
     angle: finite(e.angle) ? e.angle : 0,
+    ...(k === 'stripe' ? { bend: finite(e.bend) ? clamp(e.bend, -100, 100) : 0 } : {}),
   };
 }
 

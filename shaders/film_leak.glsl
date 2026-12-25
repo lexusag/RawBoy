@@ -34,6 +34,7 @@ const int FL_DUST = 10;
 const int FL_STAIN = 11;
 const int FL_SCRATCH = 12;
 const int FL_BEAM = 13; // a streak that stands free (flFree)
+const int FL_BAND = 14; // a streak over a Censor stripe (Censor.ts' bandLeak): amount = its curvature times half the box's length, variant = the outline's half width in the box
 
 // A free-standing layer (the Censor's light leaks): light on the photo itself rather than from the film's edge, so it
 // fades out on every side of its box, a blob sits in the box's middle and a streak is a beam with a point.
@@ -44,6 +45,15 @@ bool flFree(int i) {
 int flTurns(int i) {
     int turns = int(uFlForm[i].y + 0.5);
     return turns > 3 ? turns - 4 : turns;
+}
+
+// Where [q] lies along and across an arc of curvature [k] that leaves the origin along x (k = 0: a straight line). In a form
+// that stays exact for a nearly straight one.
+vec2 alongArc(vec2 q, float k) {
+    if (k == 0.0) return q;
+    vec2 c = vec2(k * q.x, 1.0 - k * q.y);
+    float h = length(c);
+    return vec2(h > 0.0 ? atan(c.x, c.y) / k : 0.0, (2.0 * q.y - k * dot(q, q)) / (1.0 + h));
 }
 
 // The point's place in layer i's own frame: q = -1..1 inside the box, the source edge at q.x = -1.
@@ -59,6 +69,10 @@ vec2 flFrame(int i, vec2 p) {
     else if (turns == 2) q = -q;
     else if (turns == 3) q = vec2(-q.y, q.x);
     if (uFlForm[i].z > 0.5) q.y = -q.y;
+    if (int(uFlForm[i].x + 0.5) == FL_BAND) {
+        // Along a bent stripe's arc, as censor.frag's shapeCover.
+        q = alongArc(q / b.zw, uFlLook[i].z * b.z) * b.zw;
+    }
     if (a != 0.0 && !flFree(i)) {
         // A box turned freely no longer sits on the photo's edge, so its corners would show there. What burns in from
         // an edge carries on behind the box's source side (thin glows and beams fade out there instead, see below), and
@@ -163,6 +177,17 @@ vec2 flLight(int type, vec2 q, vec2 so, float soft, float tex, float amount, flo
         float e = max(1.0 - pow(t, 1.5) - side, 0.0);
         L = 15.0 * e * e * mottle * mix(1.0, rays, 0.5);
         shift = 1.0 - smoothstep(0.1, 0.85, e);
+    } else if (type == FL_BAND) {
+        // Light laid evenly along a stripe: burnt white along its middle, falling through yellow and orange to red where its
+        // soft edge ends, so over the photo's side it is the gradient of a leak from the film's edge.
+        float fadeW = aspect.y * (1.0 - variant);
+        vec2 solid = aspect - fadeW;
+        float m = min(solid.x, solid.y);
+        float d = 1.0 + flRoundBox(q * aspect, solid, 0.35 * m) / m; // 0 along the middle, 1 on the outline
+        d = d * m / (m + fadeW) + (leakFbm(vec2(pn.x * 1.2, 0.7) + so) - 0.5) * 0.3 * tex;
+        float e = max(1.0 - pow(max(d, 0.0), mix(2.4, 1.1, soft)), 0.0);
+        L = 9.0 * e * e * e * mottle * mix(1.0, rays, 0.5);
+        shift = 1.0 - smoothstep(0.35, 1.0, e);
     } else if (type == FL_SPROCKET) {
         // Light through the perforations: a row of rounded slots along the source edge with light needles shooting
         // inward from each perforation and a warm bleed along the margin.
@@ -208,7 +233,7 @@ vec3 flExposeLight(vec3 c, vec2 p) {
     for (int i = 0; i < MAX_FILM_LEAKS; ++i) {
         if (i >= uFlCount) break;
         int type = int(uFlForm[i].x + 0.5);
-        if (type > FL_START) continue;
+        if (type > FL_START && type != FL_BAND) continue;
         vec2 q = flFrame(i, p);
         if (any(greaterThan(abs(q), vec2(1.6)))) continue;
         vec4 tint = uFlTint[i];
@@ -223,7 +248,7 @@ vec3 flExposeLight(vec3 c, vec2 p) {
             if (type == FL_STREAK) {
                 type = FL_BEAM; // ends by itself
                 fade = 1.0;
-            }
+            } else if (type == FL_BAND) fade = 1.0;
         } else if (look.w != 0.0) {
             // Turned: what runs along an edge has no ends, and a blob's ends lie on the photo, so they fade out longer.
             if (type == FL_EDGE || type == FL_SPROCKET || type == FL_REBATE || type == FL_START) fade = flBoxFade(vec2(q.x, 0.0), type == FL_START ? 0.25 : 0.12 + 0.3 * look.x);
@@ -248,7 +273,7 @@ vec3 flExposeLight(vec3 c, vec2 p) {
             ratio = mix(ratio, uFlTint2[i].rgb, clamp(ls.y * 0.9 + drift * 0.5, 0.0, 1.0));
             if (type == FL_FOG) ratio = mix(ratio, vec3(1.0), 0.55); // fog is a milky veil, only faintly coloured
             // A beam's rim is a purer red, and its middle burns out in every channel.
-            if (type == FL_BEAM) ratio = mix(mix(ratio, vec3(1.0), 0.25), pow(ratio, vec3(1.4)) + 0.04, ls.y);
+            if (type == FL_BEAM || type == FL_BAND) ratio = mix(mix(ratio, vec3(1.0), 0.25), pow(ratio, vec3(type == FL_BAND ? 1.9 : 1.4)) + 0.04, ls.y);
         }
         c = 1.0 - (1.0 - c) * exp(-L * ratio * 1.6 - L * 0.03);
     }

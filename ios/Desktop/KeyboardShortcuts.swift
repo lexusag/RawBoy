@@ -278,6 +278,7 @@ final class KeyboardShortcuts {
         switch key {
         case .o: .censorTool(.ellipse)
         case .r: .censorTool(.rect)
+        case .s: .censorTool(.stripe)
         case .p: .censorTool(.paint)
         case .e: .censorTool(.erase)
         case .i: .censorTool(.pick)

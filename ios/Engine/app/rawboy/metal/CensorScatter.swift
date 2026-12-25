@@ -82,9 +82,20 @@ final class CensorScatter {
                     var cov = painted[at]
                     for o in stride(from: first * 4, to: last * 4, by: 4) {
                         let dx = px - v.shape[o], dy = py - v.shape[o + 1]
-                        let a = v.turn[o] * dx + v.turn[o + 1] * dy
-                        let b = v.turn[o] * dy - v.turn[o + 1] * dx
-                        let hx = v.shape[o + 2], hy = v.shape[o + 3], soft = v.turn[o + 2]
+                        var a = v.turn[o] * dx + v.turn[o + 1] * dy
+                        var b = v.turn[o] * dy - v.turn[o + 1] * dx
+                        let hx = v.shape[o + 2], hy = v.shape[o + 3]
+                        var soft = v.turn[o + 2]
+                        if v.turn[o + 3] > 1.5 {
+                            let k = soft
+                            if k != 0 {
+                                // film_leak.glsl's alongArc.
+                                let (ax, ay) = (k * a, 1 - k * b)
+                                b = (2 * b - k * (a * a + b * b)) / (1 + hypot(ax, ay))
+                                a = atan2(ax, ay) / k
+                            }
+                            soft = min(0.9, max(0.15, 2 / min(hx, hy)))
+                        }
                         var s: Float
                         if v.turn[o + 3] < 0.5 {
                             s = 1 - step(1 - soft, 1 + fade, hypot(a / hx, b / hy))

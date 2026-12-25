@@ -14,7 +14,9 @@ import {
   MAX_CENSOR_LAYERS,
   MAX_CENSOR_SHAPES,
   MOSAIC_SHAPE_ID,
+  shapeCurve,
   type CensorLayer,
+  type CensorShapeKind,
 } from '../develop/Censor';
 import type { CensorRaster } from '../develop/CensorRaster';
 import { NO_FILM_LEAKS, packFilmLeaks, type FilmLeak, type FilmLeakUniforms } from '../develop/FilmLeaks';
@@ -41,13 +43,16 @@ const FRAGMENT = CENSOR_FRAG.replace(
   () => `const float uGrain = 0.0;\nconst float uGrainSize = 1.0;\nvec3 grainNoise(vec2 p, float tone) { return vec3(0.0); }\n${LIGHT_LEAK}\n${FILM_LEAK}\n${LENS_FLARE}`,
 );
 
+/** Shader ids of the shapes (uCensorTurn.w). */
+const SHAPE_ID: Record<CensorShapeKind, number> = { ellipse: 0, rect: 1, stripe: 2 };
+
 /** The censor layers packed for censor.frag (null in ShaderParams = nothing to censor). */
 export interface CensorUniforms {
   count: number;
   kind: Float32Array; // MAX x vec4: effect, the cover's radius px, mosaic shape, seed
   param: Float32Array; // MAX x vec4: size px, strength, first shape, shapes
   shape: Float32Array; // MAX x MAX_CENSOR_SHAPES x vec4: centre px, half sizes px
-  turn: Float32Array; // as shape: cos, sin, soft edge, 0 ellipse / 1 rounded rectangle
+  turn: Float32Array; // as shape: cos, sin, soft edge (a stripe: its bend, 1/px), 0 ellipse / 1 rounded rectangle / 2 stripe
   extra: Float32Array; // MAX x vec4: glass colour, contrast, keep colour (0..1), lens blur's blades
   edge: Float32Array; // one per layer: how far its shapes fade out past their outline
   rasters: (CensorRaster | null)[];
@@ -121,7 +126,8 @@ export function packCensor(
       const a = (e.angle * Math.PI) / 180;
       u.shape.set([e.cx * width, e.cy * height, rx, ry], next * 4);
       // Soft edge: 15% of the radius, at least 2 px.
-      u.turn.set([Math.cos(a), Math.sin(a), Math.min(0.9, Math.max(0.15, 2 / Math.min(rx, ry))), e.kind === 'rect' ? 1 : 0], next * 4);
+      const soft = Math.min(0.9, Math.max(0.15, 2 / Math.min(rx, ry)));
+      u.turn.set([Math.cos(a), Math.sin(a), e.kind === 'stripe' ? shapeCurve(e) / long : soft, SHAPE_ID[e.kind]], next * 4);
       next++;
     }
     u.rasters.push(l.strokes.length ? rasterFor(l) : null);

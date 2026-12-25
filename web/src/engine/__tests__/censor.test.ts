@@ -15,9 +15,14 @@ import {
   colourHex,
   MAX_CENSOR_LAYERS,
   MAX_CENSOR_SHAPES,
+  bendTowards,
   newCensorLayer,
+  newCensorShape,
   parseCensor,
   parseColour,
+  lengthTo,
+  shapeAt,
+  shapeOutline,
   withCensorEffect,
   withCover,
   type CensorLayer,
@@ -29,7 +34,7 @@ import { CensorRaster } from '../develop/CensorRaster';
 import { developParams } from '../develop/DevelopParams';
 import { decodeEdits, encodeEdits } from '../develop/Edits';
 import { capturePreset, PRESET_GROUPS } from '../develop/Presets';
-import { randomFilmLeak } from '../develop/FilmLeaks';
+import { packFilmLeaks, randomFilmLeak } from '../develop/FilmLeaks';
 import { randomFlare } from '../develop/LensFlares';
 import { packCensor } from '../gl/CensorPass';
 import { CensorScatter, censorCover } from '../gl/CensorScatter';
@@ -283,6 +288,72 @@ describe('censor layers', () => {
   });
 });
 
+describe('censor stripes', () => {
+  const bent = shape({ kind: 'stripe', rx: 0.2, ry: 0.05, bend: 50 });
+
+  it('keeps its bend in edits sidecars; other shapes have none', () => {
+    const l: CensorLayer = { ...newCensorLayer('wash'), shapes: [shape(), bent] };
+    const back = decodeEdits(encodeEdits({ ...developParams(), censor: [l] }, developParams())!, developParams())!.censor;
+    expect(back[0].shapes.map(({ id: _id, ...s }) => s)).toEqual(l.shapes.map(({ id: _id, ...s }) => s));
+    const [s, e] = parseCensor([{ effect: 'blur', shapes: [{ ...bent, bend: 400 }, { ...shape(), bend: 40 }] }])[0].shapes;
+    expect(s.bend).toBe(100);
+    expect(e.bend).toBeUndefined();
+  });
+
+  it('is as wide at its ends as in its middle, and grows evenly', () => {
+    // Half of a half circle: its ends point 45 degrees up, 0.2 along an arc of radius 0.255.
+    const uv = shapeOutline(bent);
+    const v = uv.filter((_, i) => i % 2 === 1);
+    expect(Math.min(...v)).toBeCloseTo(-0.05, 5);
+    expect(Math.max(...v)).toBeCloseTo(0.10347, 3);
+    expect(Math.max(...uv.filter((_, i) => i % 2 === 0))).toBeCloseTo(0.2076, 3);
+    expect(Math.min(...shapeOutline(bent, 0.03).filter((_, i) => i % 2 === 1))).toBeCloseTo(-0.08, 5);
+    expect(bendTowards(bent, ...shapeAt(bent, 0.1))).toBe(50);
+    expect(lengthTo(bent, ...shapeAt({ ...bent, rx: 0.3 }, 0.3))).toBeCloseTo(0.3, 5);
+    expect(shapeAt({ ...bent, bend: 100 }, 0.2, 0.01)[0]).toBeCloseTo(0.4 / Math.PI - 0.01, 5);
+    expect(bendTowards(bent, 0.1, -5)).toBe(-100);
+    expect(bendTowards(bent, 0.01, 0.025)).toBeNull();
+  });
+
+  it('boxes the side it hangs to', () => {
+    const one = coverBox({ ...newCensorLayer('blur'), shapes: [bent] }, 3000, 2000)!;
+    expect(one.cx).toBeCloseTo(1500, 3);
+    expect(one.cy).toBeCloseTo(1000 + ((0.10347 - 0.05) / 2) * 3000, 0);
+    expect(one.hy).toBeCloseTo(((0.10347 + 0.05) / 2) * 3000, 0);
+    const turned = coverBox({ ...newCensorLayer('blur'), shapes: [{ ...bent, angle: 90 }, shape({ rx: 0.01, ry: 0.01 })] }, 3000, 2000)!;
+    expect(turned.hx).toBeCloseTo(one.hy, 0);
+    expect(turned.cx).toBeCloseTo(1500 - (one.cy - 1000), 0);
+  });
+
+  it('starts soft enough to be a gradient, unless the softness was set by hand', () => {
+    const add = (l: CensorLayer, s: CensorShape) => withCover(l, { ...l, shapes: [...l.shapes, s] });
+    expect(add(newCensorLayer('mosaic'), newCensorShape('stripe')).softness).toBe(80);
+    expect(add(newCensorLayer('mosaic'), newCensorShape('rect')).softness).toBe(0);
+    expect(add({ ...newCensorLayer('mosaic'), softness: 12 }, newCensorShape('stripe')).softness).toBe(12);
+    const two = add({ ...add(newCensorLayer('blur'), newCensorShape('stripe')), softness: 50 }, newCensorShape('stripe'));
+    expect(two.softness).toBe(50);
+    expect(withCensorEffect(two, 'paint').softness).toBe(80);
+  });
+
+  it('lays a streak of light along itself, and a flare on its middle', () => {
+    const l: CensorLayer = { ...newCensorLayer('leak'), shapes: [bent], softness: 80 };
+    const [band] = censorLeaks([l], 3000, 2000);
+    expect(band).toMatchObject({ band: true, cx: 0.5, cy: 0.5, angle: 0, turn: 0 });
+    // Its soft edge reaches 1.2 short radii past the outline: 0.06 of the long side.
+    expect(band.w).toBeCloseTo(2 * 0.26, 5);
+    expect(band.h).toBeCloseTo(2 * 0.11 * 1.5, 5);
+    expect(band.variant).toBeCloseTo((100 * 0.05) / 0.11, 5);
+    expect(band.amount).toBeCloseTo(100 * (Math.PI / 4 / 0.2) * 0.26, 4);
+    expect(packFilmLeaks([band], 3000, 2000, new Set([band.id])).form.slice(0, 2)).toEqual(new Float32Array([14, 4]));
+    expect(JSON.stringify(encodeEdits({ ...developParams(), censor: [l] }, developParams()))).not.toContain('band');
+    // With a second shape it is a beam over both again.
+    expect(censorLeaks([{ ...l, shapes: [bent, shape()] }], 3000, 2000)[0].band).toBeUndefined();
+    const flare = (s: CensorShape) => censorFlares([{ ...newCensorLayer('flare'), flare: censorFlare('ball', 0.3), shapes: [s] }], 3000, 2000)[0].size;
+    expect(flare({ ...bent, bend: 0 })).toBeCloseTo((2.5 * 0.05) / 0.13, 5);
+    expect(flare(shape({ rx: 0.2 }))).toBeCloseTo(0.2 / 0.13, 5);
+  });
+});
+
 describe('light that hides what is under it', () => {
   const src = { width: 4, height: 3, pixels: new Uint16Array(36), fullWidth: 4000, fullHeight: 3000 };
   it('goes to the censor pass without a censor layer', () => {
@@ -312,6 +383,15 @@ describe('light scattered from under a cover', () => {
     expect(c[24 * 64 + 2]).toBe(0);
     const r = censorCover(pack([shape({ kind: 'rect', rx: 0.2, ry: 0.1 })]), 64, 48);
     expect(r.reduce((a, b) => a + b)).toBeGreaterThan(c.reduce((a, b) => a + b));
+    // A straight stripe is a rectangle; a bent one covers its own middle line from end to end.
+    censorCover(pack([shape({ kind: 'stripe', rx: 0.2, ry: 0.1, bend: 0 })]), 64, 48).forEach((v, i) => expect(v).toBeCloseTo(r[i], 5));
+    const b = censorCover(pack([shape({ kind: 'stripe', rx: 0.3, ry: 0.05, bend: 60 })]), 64, 48);
+    for (const u of [-0.28, -0.15, 0, 0.15, 0.28]) {
+      const [x, down] = shapeAt(shape({ kind: 'stripe', rx: 0.3, bend: 60 }), u);
+      const y = Math.floor((0.5 + (down * 4) / 3) * 48);
+      expect(b[y * 64 + Math.floor((0.5 + x) * 64)]).toBe(1);
+      expect(b[(y - 12) * 64 + Math.floor((0.5 + x) * 64)]).toBe(0);
+    }
     // Edge softness fades out past the outline and uncovers nothing inside it.
     const soft = censorCover(packCensor([{ ...layerOf([shape({ rx: 0.2, ry: 0.1 })]), softness: 50 }], 4000, 3000, () => null, halo, IDENTITY, 1, 1)!, 64, 48);
     expect(soft.every((v, i) => v >= c[i])).toBe(true);

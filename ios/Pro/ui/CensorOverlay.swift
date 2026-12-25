@@ -5,15 +5,26 @@ import SwiftUI
 
 /** What a press on the photo does in the Censor tool. */
 enum CensorTool: CaseIterable, Equatable {
-    case ellipse, rect, paint, erase, pick
+    case ellipse, rect, stripe, paint, erase, pick
 
     var label: String {
         switch self {
         case .ellipse: "Ellipse"
         case .rect: "Rectangle"
+        case .stripe: "Stripe"
         case .paint: "Paint"
         case .erase: "Erase"
         case .pick: "Pick colour"
+        }
+    }
+
+    /** What the tool drags out on the photo, nil for the brush and the eyedropper. */
+    var shape: CensorShape.Kind? {
+        switch self {
+        case .ellipse: .ellipse
+        case .rect: .rect
+        case .stripe: .stripe
+        case .paint, .erase, .pick: nil
         }
     }
 }
@@ -47,11 +58,11 @@ struct CensorOverlayActions {
 }
 
 /**
- * The Censor's covers over the preview, fit or zoomed (port of the web's CensorOverlay). The ellipse and rectangle tools
- * drag out a new shape each time (Shift: a circle, a square); the selected one has handles to move, size and turn it, the
- * others a dot to select them by, whatever the tool. Paint lays a stroke that the censor pass draws live underneath, Erase
- * (or Option) takes coverage away; a tablet pen's pressure changes the brush size only, never how solid the cover is.
- * Space, and a drag beside the photo, pan.
+ * The Censor's covers over the preview, fit or zoomed (port of the web's CensorOverlay). The ellipse, rectangle and stripe
+ * tools drag out a new shape each time (Shift: a circle, a square, steps of 15 degrees); the selected one has handles to
+ * move, size, turn and (a stripe) bend it, the others a dot to select them by, whatever the tool. Paint lays a stroke that
+ * the censor pass draws live underneath, Erase (or Option) takes coverage away; a tablet pen's pressure changes the brush
+ * size only, never how solid the cover is. Space, and a drag beside the photo, pan.
  */
 struct CensorOverlay: View {
     let lens: LensTransform
@@ -147,13 +158,24 @@ struct CensorOverlay: View {
     }
 
     private func place(_ g: MaskGeometry, _ s: CensorShape, _ handle: CensorShape.Handle) -> CGPoint {
-        let (u, v): (CGFloat, CGFloat) = switch handle {
-        case .new, .move: (0, 0)
-        case .rx: (1, 0)
-        case .ry: (0, 1)
-        case .turn: (1 + Self.knobGap * pixelsPerPoint(g) / (CGFloat(s.rx) * g.long), 0)
+        let at: CGPoint = switch handle {
+        case .new, .move: s.along(0, g.w, g.h)
+        case .rx: s.along(1, g.w, g.h)
+        case .ry: s.point(0, 1, g.w, g.h)
+        case .bend: s.along(0.5, g.w, g.h)
+        case .turn: s.along(1 + knobGap(g, s), g.w, g.h)
         }
-        return onScreen(g, s.point(u, v, g.w, g.h))
+        return onScreen(g, at)
+    }
+
+    /** From the end of [s] to its knob along the middle line, in half lengths. */
+    private func knobGap(_ g: MaskGeometry, _ s: CensorShape) -> CGFloat {
+        Self.knobGap * pixelsPerPoint(g) / (CGFloat(s.rx) * g.long)
+    }
+
+    /** The handles of [s], the first to grab first. */
+    private func handles(_ s: CensorShape) -> [CensorShape.Handle] {
+        s.kind == .stripe ? [.turn, .rx, .ry, .bend, .move] : [.turn, .rx, .ry, .move]
     }
 
     var body: some View {
@@ -194,16 +216,32 @@ struct CensorOverlay: View {
     private func draw(_ ctx: GraphicsContext, _ g: MaskGeometry) {
         for s in shapes {
             let on = s.id == shapeId
-            var path = Path()
-            path.addLines(s.outline(g.w, g.h).map { onScreen(g, $0) })
-            path.closeSubpath()
+            func outline(_ grow: CGFloat = 0) -> Path {
+                var path = Path()
+                path.addLines(s.outline(g.w, g.h, grow: grow).map { onScreen(g, $0) })
+                path.closeSubpath()
+                return path
+            }
+            let path = outline()
+            // Where the selected stripe's soft edge ends: how far its gradient reaches.
+            if on, s.kind == .stripe, let softness = layer?.softness, softness > 0 {
+                let reach = CGFloat(Censor.fadeMax * softness / 100 * min(s.rx, s.ry))
+                ctx.stroke(outline(reach), with: .color(.white.opacity(0.45)), lineWidth: 1)
+            }
             var faint = ctx
             faint.opacity = on ? 1 : 0.6
             faint.stroke(path, with: .color(.black.opacity(0.55)), lineWidth: on ? 3.5 : 2.5)
             faint.stroke(path, with: .color(.white), style: StrokeStyle(lineWidth: on ? 1.5 : 1, dash: [6, 5]))
             if on {
-                for h in [CensorShape.Handle.move, .rx, .ry, .turn] {
-                    dot(ctx, place(g, s, h), h == .move ? 6 : 5, knob: h == .turn)
+                for h in handles(s).reversed() {
+                    if h == .bend {
+                        let at = place(g, s, h)
+                        let square = Path(CGRect(x: at.x - 5, y: at.y - 5, width: 10, height: 10))
+                        ctx.fill(square, with: .color(.white))
+                        ctx.stroke(square, with: .color(.black.opacity(0.6)), lineWidth: 1.5)
+                    } else {
+                        dot(ctx, place(g, s, h), h == .move ? 6 : 5, knob: h == .turn)
+                    }
                 }
             } else {
                 dot(faint, place(g, s, .move), 4)
@@ -223,7 +261,7 @@ struct CensorOverlay: View {
         case .pick:
             ring(6, .black.opacity(0.5), 3)
             ring(6, .white, 1.5)
-        case .ellipse, .rect: break
+        case .ellipse, .rect, .stripe: break
         }
     }
 
@@ -237,7 +275,7 @@ struct CensorOverlay: View {
         // The shapes' handles and dots first, whatever the tool.
         if let layer {
             if let s = shapes.first(where: { $0.id == shapeId }),
-               let h = [CensorShape.Handle.turn, .rx, .ry, .move].first(where: { near(place(g, s, $0)) }) {
+               let h = handles(s).first(where: { near(place(g, s, $0)) }) {
                 return .shape(ShapeDrag(layer: layer.id, handle: h, from: at, start: s, now: s))
             }
             if let s = shapes.last(where: { $0.id != shapeId && near(place(g, $0, .move)) }) {
@@ -251,9 +289,9 @@ struct CensorOverlay: View {
         case .pick:
             actions.onPick(x, y)
             return .spent
-        case .ellipse, .rect:
+        case .ellipse, .rect, .stripe:
             let least = CensorShape.minRadius
-            let s = CensorShape(kind: tool == .rect ? .rect : .ellipse, cx: x, cy: y, rx: least, ry: least, angle: viewAngle(g))
+            let s = CensorShape(kind: tool.shape ?? .ellipse, cx: x, cy: y, rx: least, ry: tool == .stripe ? nil : least, angle: viewAngle(g))
             guard let id = actions.onAddShape(s) else { return .spent }
             return .shape(ShapeDrag(layer: id, handle: .new, from: at, start: s, now: s))
         case .paint, .erase:
@@ -297,10 +335,14 @@ struct CensorOverlay: View {
         switch drag {
         case let .paint(p):
             if let to = p.line.end() { extend(p, to, g) }
-        case let .shape(d) where d.handle == .new && max(d.now.rx, d.now.ry) < 2 * CensorShape.minRadius:
+        case let .shape(d) where d.handle == .new && (d.now.kind == .stripe ? d.now.rx : max(d.now.rx, d.now.ry)) < 2 * CensorShape.minRadius:
             // A click: a shape of a useful size there, to be pulled into place.
             var s = d.start
-            (s.rx, s.ry) = (CensorShape.clickRadius, CensorShape.clickRadius)
+            if s.kind == .stripe {
+                s.rx = CensorShape(kind: .stripe).rx
+            } else {
+                (s.rx, s.ry) = (CensorShape.clickRadius, CensorShape.clickRadius)
+            }
             actions.onShape(d.layer, s)
         default: break
         }

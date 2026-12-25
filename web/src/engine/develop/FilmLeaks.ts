@@ -49,12 +49,17 @@ export interface FilmLeak {
   fade: number;
   contrast: number;
   hide: boolean;
+  /** Made for the GPU, never saved: a streak laid along a Censor stripe (Censor.ts' bandLeak). */
+  band?: boolean;
 }
 
 /** Order matches the FL_* constants in film_leak.glsl. */
 export const FILM_LEAK_TYPES: readonly FilmLeakType[] = [
   'edge', 'blob', 'streak', 'sprocket', 'fog', 'rebate', 'flare', 'start', 'end', 'tear', 'dust', 'stain', 'scratches',
 ];
+
+/** film_leak.glsl's FL_BAND. */
+const FL_BAND = 14;
 
 export const FILM_LEAK_LABELS: Record<FilmLeakType, string> = {
   edge: 'Edge burn',
@@ -399,7 +404,7 @@ export function packFilmLeaks(leaks: readonly FilmLeak[], width: number, height:
     const o = i * 4;
     const pal = PALETTE_RGB[l.palette];
     u.box.set([l.cx * width, l.cy * height, 2 / Math.max(l.w * width, 1), 2 / Math.max(l.h * height, 1)], o);
-    u.form.set([FILM_LEAK_TYPES.indexOf(l.type), (((l.turn % 4) + 4) % 4) + (free.has(l.id) ? 4 : 0), l.mirror ? 1 : 0, l.seed], o);
+    u.form.set([l.band ? FL_BAND : FILM_LEAK_TYPES.indexOf(l.type), (((l.turn % 4) + 4) % 4) + (free.has(l.id) ? 4 : 0), l.mirror ? 1 : 0, l.seed], o);
     u.tint.set([pal.a[0], pal.a[1], pal.a[2], l.intensity / 100], o);
     u.tint2.set([pal.b[0], pal.b[1], pal.b[2], l.variant / 100], o);
     u.look.set([l.softness / 100, l.texture / 100, l.amount / 100, (l.angle * Math.PI) / 180], o);
