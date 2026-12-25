@@ -497,8 +497,10 @@ final class VideoEditorUITests: XCTestCase {
         let m = model()
         m.coverFinder = { clip, parts in
             let n = clip.name.hasPrefix("Morning") ? VideoCover.most + 1 : 1
-            let found = (0..<n).map { i in
-                VideoFound(part: .face, track: VideoTrack(points: [VideoTrackPoint(t: 0, x: 0.05 + 0.055 * Double(i), y: 0.5, w: 0.03, h: 0.05)]))
+            var found: [VideoFound] = []
+            for i in 0..<n {
+                let x: Double = 0.05 + 0.055 * Double(i)
+                found.append(VideoFound(part: .face, track: VideoTrack(points: [VideoTrackPoint(t: 0, x: x, y: 0.5, w: 0.03, h: 0.05)])))
             }
             return VideoCoverFinds(found: found, from: 0, to: 2)
         }

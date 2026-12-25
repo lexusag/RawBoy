@@ -626,7 +626,14 @@ final class VideoPipelineTests: XCTestCase {
         }
         let m = try await material([url])
         var p = project([url], m, width: 640, height: 360)
-        let places = (0..<16).map { (x: 0.14 + 0.24 * Double($0 % 4), y: 0.14 + 0.24 * Double($0 / 4)) }
+        var places: [(x: Double, y: Double)] = []
+        for row in 0..<4 {
+            let y: Double = 0.14 + 0.24 * Double(row)
+            for column in 0..<4 {
+                let x: Double = 0.14 + 0.24 * Double(column)
+                places.append((x: x, y: y))
+            }
+        }
         p.clips[0].covers = places.map { VideoCover.new(.blur, VideoTrack(points: [VideoTrackPoint(t: 0, x: $0.x, y: $0.y, w: 0.1, h: 0.16)]), at: 0) }
         // One that has nothing to cover now.
         p.clips[0].covers[15].track = VideoTrack(points: [VideoTrackPoint(t: 0, x: places[15].x, y: places[15].y, w: 0, h: 0)])
