@@ -716,9 +716,17 @@ final class VideoEditorUITests: XCTestCase {
             p.audio = [VideoAudio(path: p.clips[1].path)]
         }
         let panel = VideoEditorView.panelWidth
+        // The column never grows with a row, so each row is asked. With less room than there is: system controls are wider in
+        // some versions of macOS than in the one that runs this.
+        let tight = panel - 20
+        var tooWide = 0.0
+        VideoColumn.tooWide = { needs, has in tooWide = max(tooWide, needs - has) }
+        defer { VideoColumn.tooWide = nil }
         func check(_ what: String, _ id: UUID?) {
             m.selected = id
-            XCTAssertLessThanOrEqual(width(of: VideoInspector(model: m), offered: panel), panel + 0.5, what)
+            tooWide = 0
+            XCTAssertLessThanOrEqual(width(of: VideoInspector(model: m), offered: tight), tight + 0.5, what)
+            XCTAssertEqual(tooWide, 0, "\(what): a row is wider than the panel")
         }
         check("the video", nil)
         m.coverFinder = { _, parts in
@@ -773,10 +781,46 @@ final class VideoEditorUITests: XCTestCase {
         check("a version", nil)
 
         // The bar under the picture, in the smallest window (720 points; Interface size doesn't change Video mode).
-        let room = 720 - panel - 29
+        let room = 720 - VideoEditorView.sideWidth - 1
         XCTAssertLessThanOrEqual(width(of: VideoEditBar(model: m), offered: room), room + 0.5)
         // The whole mode never asks for more than the window has.
         XCTAssertLessThanOrEqual(width(of: VideoEditorView(model: m).frame(height: 700), offered: 720), 720.5)
+    }
+
+    /** A row that asks for more than the panel has is cut off alone; the sliders beside it once grew with it, past the window's edge. */
+    func testAWideRowLeavesTheOthersInPlace() async throws {
+        let panel = VideoEditorView.panelWidth
+        let rows = VideoColumn {
+            VideoSection("Rows") {
+                Color.gray.frame(width: 344, height: 10)
+                VideoSlider("Contrast", .constant(50), 0...100, reset: 50, format: VideoSlider.number)
+            }
+        }
+        var heard = 0.0
+        VideoColumn.tooWide = { needs, _ in heard = max(heard, needs) }
+        defer { VideoColumn.tooWide = nil }
+        let host = NSHostingView(rootView: rows.frame(width: panel, alignment: .leading))
+        host.frame = CGRect(x: 0, y: 0, width: panel, height: 300)
+        let window = NSWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        for _ in 0..<5 {
+            host.layoutSubtreeIfNeeded()
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        func slider(_ v: NSView) -> NSSlider? {
+            if let s = v as? NSSlider { return s }
+            for u in v.subviews { if let s = slider(u) { return s } }
+            return nil
+        }
+        let s = try XCTUnwrap(slider(host))
+        let place = s.convert(s.bounds, to: host)
+        // A control's frame reaches a little past what it draws.
+        XCTAssertEqual(place.minX, 0, accuracy: 4)
+        XCTAssertEqual(place.maxX, panel, accuracy: 4)
+        XCTAssertEqual(heard, 344, accuracy: 0.5)
+        window.contentView = nil
+        window.close()
     }
 
     private func show<V: View>(_ name: String, _ size: CGSize, _ view: V, then act: () -> Void = {}) async throws {

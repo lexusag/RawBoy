@@ -7,7 +7,7 @@ struct VideoInspector: View {
     @State private var browsing = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VideoColumn(spacing: 4) {
             if let tap = model.aids.tap { VideoScopes(tap: tap).padding(.bottom, 6) }
             if let clip = model.selectedClip {
                 clipSections(clip)
@@ -30,7 +30,7 @@ struct VideoInspector: View {
     private func clipSections(_ clip: VideoClip) -> some View {
         VideoPanelTitle(model: model, text: clip.name)
         if clip.hidden {
-            HStack {
+            VideoRow {
                 Text(model.version == nil ? "Left out of the video." : "Left out of \(model.version?.name ?? "").").font(.callout)
                 Button("Show Again") { model.toggleHidden() }.controlSize(.small)
             }
@@ -58,7 +58,7 @@ struct VideoInspector: View {
         VideoSection("Photo") {
             VideoSlider("Shown for", bind("photo-length", clip.sourceOut - clip.sourceIn) { $0.sourceOut = $0.sourceIn + $1 }, 0.5...15, reset: 3,
                         format: VideoSlider.seconds)
-            HStack {
+            VideoRow {
                 Toggle("Slow move across it", isOn: Binding(get: { clip.motion != nil }, set: { _ in model.toggleKenBurns() }))
                 if clip.motion != nil { Button("Another") { model.toggleKenBurns(); model.toggleKenBurns() }.controlSize(.small) }
             }
@@ -67,15 +67,13 @@ struct VideoInspector: View {
 
     private func look(_ clip: VideoClip) -> some View {
         VideoSection("Look", edited: clip.grade.kind != .original) {
-            Picker("Type", selection: bind("kind", clip.grade.kind) { c, k in
+            let kind = bind("kind", clip.grade.kind) { c, k in
                 c.grade.kind = k
                 // A new type starts on its first choice, so the change shows at once.
                 if k == .look, !model.looks.contains(where: { $0.id == c.grade.choice }) { c.grade.choice = model.looks.first?.id }
                 if k == .film, !model.filmStocks.contains(where: { $0.id == c.grade.choice }) { c.grade.choice = model.filmStocks.first?.id }
-            }) {
-                ForEach(VideoLookKind.allCases, id: \.self) { Text($0.label).tag($0) }
             }
-            .pickerStyle(.segmented).labelsHidden().neutralSegments()
+            FittedSegments("Type", VideoLookKind.allCases.map { ($0, $0.label) }, selection: clip.grade.kind) { kind.wrappedValue = $0 }
             if clip.grade.kind == .look {
                 VideoChoice("Look", bind("choice", clip.grade.choice ?? "") { $0.grade.choice = $1 }, model.looks.map { ($0.id, $0.name) })
             } else if clip.grade.kind == .film {
@@ -88,7 +86,7 @@ struct VideoInspector: View {
             if clip.grade.kind == .look || clip.grade.kind == .film {
                 VideoSlider("Strength", bind("strength", clip.grade.strength * 100) { $0.grade.strength = $1 / 100 }, 0...100, reset: 100, format: VideoSlider.number)
             }
-            HStack {
+            VideoRow {
                 Button("Copy") { model.copyGrade() }.help("Copy this clip's look and settings (⌘C)")
                 Button("Paste") { model.pasteGrade() }.disabled(model.copiedClip == nil).help("Paste the look (⌘V); ⌥⌘V asks which settings")
                 Button("Onto All Clips") { model.applyGradeToAll() }.help("Give every clip this look and colour (each keeps its own source format)")
@@ -160,7 +158,7 @@ struct VideoInspector: View {
                     Toggle("Follow the subject", isOn: frame("follow", clip.followOn) { $0.followOn = $1 })
                     if clip.followOn { VideoHint("Where it goes wrong, stop there and drag the picture: the path is corrected around that moment.") }
                 }
-                HStack {
+                VideoRow {
                     Button(clip.follow == nil ? "Follow the Subject" : "Follow Again") { model.followSubject(clip.id) }
                         .help("Keeps the largest person, or what draws the eye, in the frame")
                     Button("Choose…") { model.startPicking(.follow) }.help("Click whom to follow, or draw a box around anything")
@@ -219,7 +217,13 @@ struct VideoInspector: View {
                 VideoHint(hint(clip, range))
             }
             if fps > model.project.fps * 1.2 {
-                Button("Every Recorded Frame (\(VideoRate.label(fps)) as \(VideoRate.label(model.project.fps)))") { model.conformSelected() }.controlSize(.small)
+                Button { model.conformSelected() } label: {
+                    ViewThatFits(in: .horizontal) {
+                        Text("Every Recorded Frame (\(VideoRate.label(fps)) as \(VideoRate.label(model.project.fps)))")
+                        Text("Every Recorded Frame")
+                    }
+                }
+                .controlSize(.small)
                     .help("Slow motion with nothing made up: \(Int((model.project.fps / fps * 100).rounded()))% speed, sound muted")
             }
             if changed, clip.volume > 0 {
@@ -310,7 +314,7 @@ struct VideoInspector: View {
                 let fps = model.sourceFps(clip)
                 VideoHint("\(Int(size.width)) × \(Int(size.height)), \(fps > 0 ? VideoRate.label(fps) + " fps, " : "")\(VideoEditBar.clock(clip.sourceDuration)) long; uses \(VideoEditBar.clock(clip.sourceIn)) to \(VideoEditBar.clock(clip.sourceOut))")
             }
-            HStack {
+            VideoRow {
                 Button("Use the Whole File") { model.editSelected { $0.sourceIn = 0; $0.sourceOut = $0.sourceDuration } }
                 Button("Replace…") { model.replacePanel() }.help("Another file in this clip's place; look, framing and length stay")
             }
@@ -344,7 +348,7 @@ struct VideoInspector: View {
             VideoHint("\(model.shown.clips.filter { !$0.hidden }.count) clips, \(VideoEditBar.clock(model.shown.duration)).")
             if model.project.rangeIn != nil || model.project.rangeOut != nil {
                 let r = model.shown.exportRange
-                HStack {
+                VideoRow {
                     Text("Exports \(VideoEditBar.clock(r.start)) to \(VideoEditBar.clock(r.end))").font(.caption)
                     Button("All of It") { model.clearRange() }.controlSize(.small)
                 }
@@ -362,7 +366,7 @@ struct VideoInspector: View {
                         .help("Remove this sound").accessibilityLabel("Remove \(a.name)")
                 }
             }
-            HStack {
+            VideoRow {
                 Button("Add Music…") { model.addSoundPanel() }
                 Button(model.recordingFrom == nil ? "Record a Voice-over" : "Stop Recording") { model.toggleVoiceOver() }.disabled(model.shown.clips.isEmpty)
             }
@@ -377,7 +381,7 @@ struct VideoInspector: View {
             }
         }
         VideoSection("Project") {
-            HStack {
+            VideoRow {
                 Button("Open…") { model.openPanel() }
                 Button("Save") { model.save() }.disabled(model.project.clips.isEmpty)
                 Button("New") { model.newProject() }
