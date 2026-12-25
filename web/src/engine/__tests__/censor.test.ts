@@ -271,6 +271,22 @@ describe('censor layers', () => {
     expect(disc(0.3, 0.02).edge[0]).toBeCloseTo(0.75, 6);
   });
 
+  it('goes on to a light blur below the smallest size that hides', () => {
+    const src = { width: 4, height: 3, pixels: new Uint16Array(36), fullWidth: 4000, fullHeight: 3000 };
+    const pack = (ry: number, size: number, effect: CensorLayer['effect'] = 'blur') => packCensor([{ ...newCensorLayer(effect), size, shapes: [shape({ rx: 0.4, ry })] }], 4000, 3000, () => null, src, IDENTITY, 1, 1)!;
+    const disc = (ry: number, size: number) => pack(ry, size).param[0];
+    expect(disc(0.3, 0.001)).toBeCloseTo(4, 4);
+    expect(disc(0.01, 0.001)).toBeCloseTo(4, 4);
+    expect(disc(0.3, 0.005999)).toBeCloseTo(112, 0);
+    const sizes = Array.from({ length: 60 }, (_, i) => 0.001 * 80 ** (i / 59)).map((s) => disc(0.3, s));
+    for (let i = 1; i < sizes.length; i++) expect(sizes[i]).toBeGreaterThan(sizes[i - 1]);
+    // Over what another layer hides it stays as wide as one that hides.
+    expect(pack(0.3, 0.001).extra[0]).toBeCloseTo(112, 3);
+    expect(pack(0.3, 0.02).extra[0]).toBeCloseTo(disc(0.3, 0.02), 3);
+    // Only the lens blur: the other looks keep their floor.
+    expect(parseCensor([{ effect: 'blur', size: 0.0001 }, { effect: 'mosaic', size: 0.0001 }]).map((l) => l.size)).toEqual([0.001, 0.006]);
+  });
+
   it('packs sizes in full-resolution pixels', () => {
     const src = { width: 4, height: 3, pixels: new Uint16Array(36), fullWidth: 4000, fullHeight: 3000 };
     const u = packCensor([layer({ size: 0.02, shapes: [shape({ angle: 90 }), shape({ kind: 'rect' })] })], 4000, 3000, () => null, src, IDENTITY, 1, 1)!;

@@ -68,7 +68,8 @@ public struct CensorUniforms: @unchecked Sendable {
             v.edge[i] = Censor.fadeMax * l.softness / 100
             let cover = Censor.coverRadius(l) * long
             v.kind.replaceSubrange(o, with: [l.effect.shaderId, cover, l.mosaicShape.shaderId, Float(l.seed)])
-            v.extra.replaceSubrange(o, with: [l.glassColour / 100, l.contrast / 100, l.keepColour / 100, Float(l.blades)])
+            let first = l.effect == .blur ? Censor.blurRadius(max(l.size, Censor.sizeMin), cover: cover, long: long) : l.glassColour / 100
+            v.extra.replaceSubrange(o, with: [first, l.contrast / 100, l.keepColour / 100, Float(l.blades)])
             let size = l.effect == .blur ? Censor.blurRadius(l.size, cover: cover, long: long) : max(2, l.size * long)
             v.param.replaceSubrange(o, with: [size, l.strength / 100, Float(next), Float(l.shapes.count)])
             for e in l.shapes {

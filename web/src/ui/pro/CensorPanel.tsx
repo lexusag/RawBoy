@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import {
   CENSOR_BLADES,
+  CENSOR_BLUR_MIN,
   CENSOR_EFFECT_NAMES,
   CENSOR_FLARES,
   CENSOR_LEAKS,
@@ -17,9 +18,11 @@ import {
   MAX_CENSOR_SHAPES,
   MAX_CENSOR_STROKES,
   MOSAIC_SHAPES,
+  blurRadius,
   censorFlare,
   censorLeak,
   censorSoftness,
+  coverRadius,
   loneStripe,
   newCensorSeed,
   parseColour,
@@ -43,6 +46,9 @@ const logScale = (lo: number, hi: number) => ({
 });
 export const censorBrushSize = logScale(CENSOR_RADIUS_MIN, CENSOR_RADIUS_MAX);
 const effectSize = logScale(CENSOR_SIZE_MIN, CENSOR_SIZE_MAX);
+const blurSize = logScale(CENSOR_BLUR_MIN, CENSOR_SIZE_MAX);
+/** The disc a lens blur really has on [l]'s cover, fraction of the long side. */
+const blurOf = (l: CensorLayer, size: number) => blurRadius(size, coverRadius(l) * 1e4, 1e4) / 1e4;
 
 export const DEFAULT_CENSOR_BRUSH: CensorBrush = {
   radius: 0.03,
@@ -275,8 +281,20 @@ export function CensorPanel(props: Props) {
             </div>
           )}
           <>
-            {!LIGHT_LOOKS.includes(layer.effect) && layer.effect !== 'wash' && <ParamSlider
-              label={layer.effect === 'blur' ? 'Blur' : 'Effect size'}
+            {layer.effect === 'blur' && (
+              <ParamSlider
+                label="Blur"
+                value={blurSize.to(layer.size)}
+                min={0}
+                max={100}
+                defaultValue={blurSize.to(CENSOR_DEFAULT_SIZES.blur)}
+                format={(v) => `${(blurOf(layer, blurSize.from(v)) * 100).toFixed(1)}%`}
+                onChange={(v) => set((l) => ({ ...l, size: blurSize.from(v) }))}
+              />
+            )}
+            {layer.effect === 'blur' && layer.size < CENSOR_SIZE_MIN * 0.999 && <Note>A blur this light leaves what is underneath recognisable. Raise Blur for a cover that hides it.</Note>}
+            {!LIGHT_LOOKS.includes(layer.effect) && layer.effect !== 'wash' && layer.effect !== 'blur' && <ParamSlider
+              label="Effect size"
               value={effectSize.to(layer.size)}
               min={0}
               max={100}

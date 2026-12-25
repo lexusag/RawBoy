@@ -57,6 +57,7 @@ struct CensorPanel: View {
 
     static let brushSize = LogSlider(lo: Censor.radiusMin, hi: Censor.radiusMax)
     private static let effectSize = LogSlider(lo: Censor.sizeMin, hi: Censor.sizeMax)
+    private static let blurSize = LogSlider(lo: Censor.blurMin, hi: Censor.sizeMax)
     /** The looks, plainest first: optics and light, then textures, then painted and printed ones. */
     private static let groups: [(label: String, effects: [CensorEffect])] = [
         ("Light", [.blur, .leak, .flare]),
@@ -105,13 +106,9 @@ struct CensorPanel: View {
     }
 
     private var tools: some View {
-        Picker("Tool", selection: Binding(get: { tool }, set: actions.onTool)) {
-            ForEach([CensorTool.ellipse, .rect, .stripe, .paint, .erase], id: \.self) { Text($0.label).tag($0) }
-        }
-        .labelsHidden()
-        .pickerStyle(.segmented)
-        .neutralSegments()
-        .controlSize(.small)
+        // Five words are wider than the panel as a segmented Picker, whose segments all take the widest one's width.
+        FittedSegments("Tool", [CensorTool.ellipse, .rect, .stripe, .paint, .erase].map { ($0, $0.label) }, selection: tool,
+                       onPick: actions.onTool)
         .help("Ellipse (O) and Rectangle (R): drag one out on the photo, ⇧ for a circle or a square. Stripe (S): drag it from end to end, ⇧ for steps of 15°. Paint (P) and Erase (E, or hold ⌥)")
     }
 
@@ -185,8 +182,22 @@ struct CensorPanel: View {
                         }
                     }) { s in set(l, true) { $0.mosaicShape = s } }
                 }
-                if !isLight(l) && l.effect != .wash {
-                    ParamSlider(label: l.effect == .blur ? "Blur" : "Effect size", value: Self.effectSize.to(l.size), range: 0...100,
+                if l.effect == .blur {
+                    let cover = Censor.coverRadius(l) * 10000
+                    ParamSlider(label: "Blur", value: Self.blurSize.to(l.size), range: 0...100,
+                                defaultValue: Self.blurSize.to(l.effect.defaultSize),
+                                format: { v in
+                                    // The disc it really has on this cover.
+                                    String(format: "%.1f%%", Censor.blurRadius(Self.blurSize.from(v), cover: cover, long: 10000) / 100)
+                                }) { v in
+                        set(l) { $0.size = Self.blurSize.from(v) }
+                    }
+                    if l.size < Censor.sizeMin * 0.999 {
+                        Note("A blur this light leaves what is underneath recognisable. Raise Blur for a cover that hides it.")
+                    }
+                }
+                if !isLight(l) && l.effect != .wash && l.effect != .blur {
+                    ParamSlider(label: "Effect size", value: Self.effectSize.to(l.size), range: 0...100,
                                 defaultValue: Self.effectSize.to(l.effect.defaultSize),
                                 format: { String(format: "%.1f%%", Self.effectSize.from($0) * 100) }) { v in
                         set(l) { $0.size = Self.effectSize.from(v) }

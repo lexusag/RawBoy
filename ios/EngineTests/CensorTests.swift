@@ -136,6 +136,24 @@ final class CensorTests: XCTestCase {
         XCTAssertEqual(try disc(0.3, 0.02).edge, [0.75, 0, 0, 0])
     }
 
+    func testGoesOnToALightBlurBelowTheSmallestSizeThatHides() throws {
+        func disc(_ ry: Float, _ size: Float) throws -> CensorUniforms.Values {
+            var l = layer(.blur, shapes: [shape(rx: 0.4, ry: ry)])
+            l.size = size
+            return try XCTUnwrap(pack([l])).values
+        }
+        XCTAssertEqual(try disc(0.3, 0.001).param[0], 4, accuracy: 1e-2)
+        XCTAssertEqual(try disc(0.01, 0.001).param[0], 4, accuracy: 1e-2)
+        XCTAssertEqual(try disc(0.3, 0.005999).param[0], 112, accuracy: 0.5)
+        let sizes = try (0..<60).map { try disc(0.3, 0.001 * powf(80, Float($0) / 59)).param[0] }
+        for (a, b) in zip(sizes, sizes.dropFirst()) { XCTAssertGreaterThan(b, a) }
+        // Over what another layer hides it stays as wide as one that hides.
+        XCTAssertEqual(try disc(0.3, 0.001).extra[0], 112, accuracy: 1e-2)
+        XCTAssertEqual(try disc(0.3, 0.02).extra[0], try disc(0.3, 0.02).param[0], accuracy: 1e-2)
+        // Only the lens blur: the other looks keep their floor.
+        XCTAssertEqual(Censor.parse([["effect": "blur", "size": 0.0001], ["effect": "mosaic", "size": 0.0001]]).map(\.size), [0.001, 0.006])
+    }
+
     func testAStreakComesInFromTheNearerSide() throws {
         for i in 0..<40 {
             let angle = abs(Censor.leak(.streak, seed: Double(i) / 40).angle)
