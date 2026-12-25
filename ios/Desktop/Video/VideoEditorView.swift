@@ -8,6 +8,8 @@ import SwiftUI
 struct VideoEditorView: View {
     /** What the side panel's settings have to fit into. */
     static let panelWidth = 282.0
+    /** The side panel itself. A classic scroll bar takes room of its own: it gets the right margin, so that nothing moves over for it. */
+    static let sideWidth: CGFloat = 14 + CGFloat(panelWidth) + max(14, NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy))
 
     @ObservedObject var model: VideoEditorModel
     @AppStorage("desktop.video.timelineHeight") private var timelineHeight = 210.0
@@ -26,9 +28,10 @@ struct VideoEditorView: View {
             .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading).clipped()
             Divider()
             ScrollView {
-                VideoInspector(model: model).frame(width: Self.panelWidth, alignment: .leading).padding(.horizontal, 14).padding(.vertical, 10)
+                VideoInspector(model: model).frame(width: Self.panelWidth, alignment: .leading).padding(.leading, 14).padding(.vertical, 10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(width: Self.panelWidth + 28).clipped()
+            .frame(width: Self.sideWidth).clipped()
             .background(Color(nsColor: .windowBackgroundColor))
         }
         .sheet(isPresented: $model.showingExport) { VideoExportSheet(model: model) }

@@ -11,7 +11,7 @@ struct VideoCoverPanel: View {
     @State private var open = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
+        VideoColumn(spacing: 7) {
             HStack {
                 VideoChoice(cover.found?.label ?? "Cover", Binding(get: { cover.kind }, set: { v in
                     model.editCover(clip, cover.id) { $0.kind = v }
@@ -67,19 +67,21 @@ struct VideoCoversSection: View {
                 }
             }
             ForEach(clip.covers) { c in VideoCoverPanel(model: model, clip: clip.id, cover: c, alone: clip.covers.count == 1).id(c.id) }
-            HStack {
+            VideoRow {
                 if !above {
                     Menu("Cover Something…") {
                         ForEach(VideoCoverKind.allCases, id: \.self) { k in Button(k.label) { model.startPicking(.cover(k)) } }
                     }
+                    .fixedSize()
                     .help("Click a face, a body part or a sign on the picture, or draw a box around anything")
                 }
                 Menu("Find") {
                     ForEach(VideoBodySearch.allCases, id: \.self) { s in Button(s.label) { model.coverFound(s, in: clip.id) } }
                 }
+                .fixedSize()
                 .help("Looks through the whole clip and covers every face or private part it finds")
             }
-            .controlSize(.small).fixedSize()
+            .controlSize(.small)
             if clip.covers.isEmpty {
                 VideoHint("Hides a face, a body part, a sign or anything else under a blur, a light leak or a flare that follows it. "
                     + "Find looks for them in this clip, Auto Cover in all of them.")
@@ -226,7 +228,7 @@ struct VideoCoverLookPanel: View {
     }
 
     private func again(random: @escaping (inout VideoCover) -> Void, variation: @escaping (inout VideoCover) -> Void) -> some View {
-        HStack(spacing: 6) {
+        VideoRow {
             Button("Random", systemImage: "dice") { change(nil, random) }.help("Another one, of any type")
             Button("New Variation") { change(nil, variation) }.help("The same type and colours, drawn anew")
         }

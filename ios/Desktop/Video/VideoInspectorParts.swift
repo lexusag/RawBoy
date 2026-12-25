@@ -146,6 +146,60 @@ struct VideoLengthField: View {
     }
 }
 
+/**
+ * What stands under each other in the side panel. A VStack takes the width of its widest row and gives that to all the others,
+ * so one row that asked for too much (a system control grown wider in a new macOS) cut every slider off at the window's edge.
+ * This one keeps to the width it is given.
+ */
+struct VideoColumn: SwiftUI.Layout {
+    var spacing: CGFloat = 9
+
+    #if DEBUG
+    /** Debug only: hears of every row that needs more than the column has (the tests listen). */
+    nonisolated(unsafe) static var tooWide: ((_ needs: Double, _ has: Double) -> Void)?
+    #endif
+
+    static var layoutProperties: LayoutProperties {
+        var p = LayoutProperties()
+        p.stackOrientation = .vertical  // dividers lie flat
+        return p
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        var width: CGFloat = proposal.width ?? .infinity
+        if !width.isFinite { width = subviews.map { $0.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil)).width }.max() ?? 0 }
+        let sizes = subviews.map { $0.sizeThatFits(ProposedViewSize(width: width, height: nil)) }
+        #if DEBUG
+        // A width of 0 only asks how narrow it could be.
+        if width > 0 { for s in sizes where s.width > width + 0.5 { Self.tooWide?(s.width, width) } }
+        #endif
+        var height = spacing * CGFloat(max(0, sizes.count - 1))
+        for s in sizes { height += s.height }
+        return CGSize(width: width, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let own = ProposedViewSize(width: bounds.width, height: nil)
+        var y = bounds.minY
+        for v in subviews {
+            v.place(at: CGPoint(x: bounds.minX, y: y), anchor: .topLeading, proposal: own)
+            y += v.sizeThatFits(own).height + spacing
+        }
+    }
+}
+
+/** Buttons beside each other or, where they don't fit, under each other. */
+struct VideoRow<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack { content }
+            VStack(alignment: .leading, spacing: 6) { content }
+        }
+    }
+}
+
 /** A part of the side panel that folds away; which ones are closed is kept. */
 struct VideoSection<Content: View>: View {
     let title: String
@@ -164,7 +218,7 @@ struct VideoSection<Content: View>: View {
     var body: some View {
         InspectorSection(title, open: !InspectorSections.closed(closed).contains(title), edited: edited,
                          onToggle: { closed = InspectorSections.toggled(closed, title) }, onReset: onReset) {
-            VStack(alignment: .leading, spacing: 9) { content }
+            VideoColumn { content }
         }
     }
 }
@@ -284,7 +338,7 @@ struct VideoOverlayPanel: View {
                         $0 == 0 ? "Muted" : VideoSlider.percent($0)
                     }
                 }
-                HStack {
+                VideoRow {
                     Button("Corner") { corner() }.help("Into the next corner of the frame")
                     Button("Move Between the Clips") { model.dropSelected() }
                 }
@@ -364,7 +418,7 @@ struct VideoCaptionPanel: View {
         let captions = model.captions
         VideoSection("Captions") {
             VideoChoice("Spoken language", $language, [("uk", "Ukrainian"), ("en", "English"), ("", "Find out")])
-            HStack {
+            VideoRow {
                 Button(captions.isEmpty ? "Write Captions" : "Write Missing Ones") { model.makeCaptions(language: language.isEmpty ? nil : language) }
                     .disabled(model.captioner == nil || model.shown.clips.isEmpty)
                 if !captions.isEmpty {
@@ -383,7 +437,7 @@ struct VideoCaptionPanel: View {
                     VideoSlider("Size", bind("scale", s.scale * 100) { $0.scale = $1 / 100 }, 50...200, reset: 100, format: VideoSlider.percent)
                     VideoHint("Drag the captions up or down in the picture.")
                 }
-                HStack {
+                VideoRow {
                     Button("Save SRT…") { model.saveCaptions(vtt: false) }
                     Button("Save VTT…") { model.saveCaptions(vtt: true) }
                 }
