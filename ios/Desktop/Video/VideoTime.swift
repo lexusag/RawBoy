@@ -324,6 +324,35 @@ enum VideoDrag {
         return best
     }
 
+    /** The times of the first and the last frame that show clip, title or picture [id]; nil for anything else. */
+    static func ends(_ p: VideoProject, _ id: UUID) -> (first: Double, last: Double)? {
+        let start: Double, length: Double
+        if let i = p.clips.firstIndex(where: { $0.id == id }) {
+            (start, length) = (p.starts[i], p.length(i))
+        } else if let t = p.titles.first(where: { $0.id == id }) {
+            (start, length) = (t.start, t.duration)
+        } else if let o = p.overlays.first(where: { $0.id == id }) {
+            (start, length) = (o.start, o.duration)
+        } else { return nil }
+        let end = min(start + length, p.duration)
+        return (min(start, max(0, end - p.minimumClip)), max(start, end - p.minimumClip))
+    }
+
+    /** Clip [id] by itself as the video shows it, with nothing over it and no transition into it; nil when there is none. */
+    static func alone(_ p: VideoProject, _ id: UUID) -> VideoProject? {
+        guard var c = p.clips.first(where: { $0.id == id }), !c.hidden else { return nil }
+        c.transition = nil
+        var q = p
+        q.clips = [c]
+        q.audio = []
+        q.titles = []
+        q.overlays = []
+        q.transcripts = [:]
+        q.fadeIn = 0
+        q.fadeOut = 0
+        return q
+    }
+
     /** The place in the clip row (0 = first) a clip dropped at timeline time [t] goes to: before or after what it is over. */
     static func insertion(_ p: VideoProject, at t: Double) -> Int {
         let starts = p.starts

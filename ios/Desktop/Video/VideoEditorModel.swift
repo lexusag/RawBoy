@@ -21,6 +21,12 @@ final class VideoClock: ObservableObject {
     @Published var time: Double = 0
 }
 
+/** A frame shown over the preview while an edge is dragged. */
+struct VideoPeek {
+    let image: CGImage
+    let note: String
+}
+
 /** What a click on the preview is for, when it isn't framing or picking things. */
 enum VideoPick: Equatable {
     /** The person or thing the frame should follow. */
@@ -94,8 +100,8 @@ final class VideoEditorModel: ObservableObject {
     @Published var found: [VideoFinder.Found] = []
     /** The clip's whole graded picture, shown while picking: the frame may crop the very person to pick. */
     @Published var pickPicture: CGImage?
-    /** The source frame at the edge being trimmed, shown over the preview meanwhile. */
-    @Published var peek: CGImage?
+    /** The frame at the edge being dragged, shown over the preview meanwhile. */
+    @Published var peek: VideoPeek?
     /** Zooms the timeline by a factor, or shows all of it (nil); set by the timeline. */
     var timelineZoom: (Double?) -> Void = { _ in }
     /** Whether dragged edges stick to cuts, markers and the playhead. */
@@ -168,6 +174,12 @@ final class VideoEditorModel: ObservableObject {
     private var rebuilding = false
     var saveTask: Task<Void, Never>?
     var peekTask: Task<Void, Never>?
+    /** The playhead stands on an edge being dragged; the player doesn't. */
+    var onEdge = false
+    /** The place whose frame is made next. */
+    var peekWanted: (project: VideoProject, time: Double, note: String)?
+    /** Takes [peek] away once the player shows the same. */
+    var peekEnd: Task<Void, Never>?
     let recoveryFile: URL
     var exporter: VideoExporter?
     /** What an export has made before it can start (frames in between); cancelled with it. */
@@ -235,7 +247,10 @@ final class VideoEditorModel: ObservableObject {
         recovery = VideoRecovery.newest(in: folder)
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 30), queue: .main) { [weak self] t in
             MainActor.assumeIsolated {
-                guard let self, t.isValid, t.seconds.isFinite, self.player.rate != 0 || abs(t.seconds - self.clock.time) > 0.5 else { return }
+                // While an edge is dragged the playhead is on it, not where the player stands.
+                guard let self, !self.onEdge, t.isValid, t.seconds.isFinite else { return }
+                // A new timeline starts at 0 before it is taken to the playhead.
+                guard self.player.rate != 0 || (!self.rebuilding && abs(t.seconds - self.clock.time) > 0.5) else { return }
                 self.clock.time = min(t.seconds, max(self.shown.duration, 0))
             }
         }
@@ -369,17 +384,25 @@ final class VideoEditorModel: ObservableObject {
     func endDrag() {
         guard let base = dragBase else { return }
         dragBase = nil
-        endPeek()
-        guard project != base else { return }
+        guard project != base else {
+            endPeek()
+            // The edge came back to where it was.
+            if onEdge { seek(to: currentTime) }
+            onEdge = false
+            return
+        }
+        onEdge = false
         remember(base)
         coalesceKey = nil
         changed()
+        endPeekOnceRebuilt()
     }
 
     /** Esc while dragging: everything back to where it was. */
     func cancelDrag() {
         guard let base = dragBase else { return }
         dragBase = nil
+        onEdge = false
         endPeek()
         project = base
         scheduleRebuild()

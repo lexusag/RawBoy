@@ -465,32 +465,88 @@ extension VideoEditorModel {
 
     // MARK: While trimming
 
-    /** Shows [clip]'s own frame at source time [t] over the preview (soon; a newer place overtakes it). */
-    func showPeek(_ clip: VideoClip, at t: Double) {
-        peekTask?.cancel()
-        peekTask = Task { [weak self] in
-            guard let self else { return }
-            let image: CGImage?
-            if clip.isPhoto {
-                image = nil
-            } else if let asset = self.material.media[clip.path]?.asset {
-                let g = AVAssetImageGenerator(asset: asset)
-                g.appliesPreferredTrackTransform = true
-                g.maximumSize = CGSize(width: 960, height: 960)
-                g.requestedTimeToleranceBefore = CMTime(value: 1, timescale: 30)
-                g.requestedTimeToleranceAfter = CMTime(value: 1, timescale: 30)
-                image = try? await g.image(at: VideoTimeline.time(max(0, t))).image
-            } else {
-                image = nil
-            }
-            guard !Task.isCancelled, self.isDragging, let image else { return }
-            self.peek = image
+    /**
+     * An edge of [id] is being dragged: the playhead stands on it, and the preview shows the frame there, the first one with
+     * [start], else the last. A clip is shown without what a transition or a title would lay over that very frame.
+     */
+    func showEdge(_ id: UUID, start: Bool) {
+        let p = shown
+        if let a = p.audio.first(where: { $0.id == id }) {
+            return seek(to: start ? a.start : a.start + soundLength(a) - p.minimumClip)
+        }
+        guard let at = VideoDrag.ends(p, id) else { return }
+        // The player's own timeline is still the one from before the drag: only the playhead goes there.
+        onEdge = true
+        clock.time = start ? at.first : at.last
+        if VideoDrag.alone(p, id) != nil {
+            showFrame(ofClip: id, start: start)
+        } else {
+            var q = p
+            q.audio = []
+            showPeek(q, at: clock.time, note: start ? "First frame" : "Last frame")
         }
     }
 
+    /** Shows the first or last frame of clip [id] over the preview. */
+    func showFrame(ofClip id: UUID, start: Bool) {
+        guard let q = VideoDrag.alone(shown, id), let c = q.clips.first else { return }
+        let t = start ? 0 : max(0, q.duration - q.minimumClip)
+        let name = start ? "First frame" : "Last frame"
+        showPeek(q, at: t, note: c.isPhoto || c.hold != nil ? name : "\(name), \(VideoEditBar.clock(c.sourceTime(at: t))) in the file")
+    }
+
+    /**
+     * Shows [p]'s frame at [t] over the preview, soon. One is made at a time, and of the places asked for meanwhile only the
+     * newest is made next: giving up on a frame at each move of the mouse would show none until it rests.
+     */
+    private func showPeek(_ p: VideoProject, at t: Double, note: String) {
+        peekEnd?.cancel()
+        peekWanted = (p, t, note)
+        guard peekTask == nil else { return }
+        peekTask = Task { [weak self] in
+            while let self, let next = self.peekWanted {
+                self.peekWanted = nil
+                let image = await Self.frame(next.project, self.material, self.aids, at: next.time)
+                guard !Task.isCancelled else { return }
+                if let image { self.peek = VideoPeek(image: image, note: next.note) }
+            }
+            self?.peekTask = nil
+        }
+    }
+
+    /** One finished frame of [p], off the main thread. */
+    private nonisolated static func frame(_ p: VideoProject, _ material: VideoMaterial, _ aids: VideoPreviewAids, at t: Double) async -> CGImage? {
+        await Task.detached(priority: .userInitiated) {
+            guard let b = try? VideoTimeline.build(p, material, aids: aids) else { return nil }
+            let g = AVAssetImageGenerator(asset: b.composition)
+            g.videoComposition = b.videoComposition
+            g.maximumSize = CGSize(width: 1280, height: 1280)
+            g.requestedTimeToleranceBefore = .zero
+            g.requestedTimeToleranceAfter = .zero
+            return try? await g.image(at: VideoTimeline.time(t)).image
+        }.value
+    }
+
     func endPeek() {
+        peekEnd?.cancel()
+        peekEnd = nil
         peekTask?.cancel()
         peekTask = nil
+        peekWanted = nil
         peek = nil
+    }
+
+    /** The drag is over: the frame stays until the player shows the new timeline, which would else flash the old one. */
+    func endPeekOnceRebuilt() {
+        peekTask?.cancel()
+        peekTask = nil
+        peekWanted = nil
+        guard peek != nil else { return }
+        peekEnd?.cancel()
+        peekEnd = Task { [weak self] in
+            while let self, self.isRebuilding, self.player.rate == 0, !Task.isCancelled { try? await Task.sleep(nanoseconds: 20_000_000) }
+            guard !Task.isCancelled else { return }
+            self?.endPeek()
+        }
     }
 }
