@@ -73,7 +73,6 @@ struct VideoCoversSection: View {
                         ForEach(VideoCoverKind.allCases, id: \.self) { k in Button(k.label) { model.startPicking(.cover(k)) } }
                     }
                     .help("Click a face, a body part or a sign on the picture, or draw a box around anything")
-                    .disabled(clip.covers.count >= VideoCover.most)
                 }
                 Menu("Find") {
                     ForEach(VideoBodySearch.allCases, id: \.self) { s in Button(s.label) { model.coverFound(s, in: clip.id) } }
@@ -88,6 +87,7 @@ struct VideoCoversSection: View {
                 Toggle(model.version.map { "Covers in “\($0.name)”" } ?? "Covers in the main version", isOn: Binding(get: { model.shown.coversShown }, set: { on in
                     if let v = model.versionID { model.editVersion(v) { $0.coversShown = on } } else { model.edit { $0.coversShown = on } }
                 }))
+                if let note = model.crowdedNote(model.shown) { VideoHint(note + " Until then nothing is exported.") }
                 if above {
                     VideoHint("Watch the clip through before you publish it.")
                 } else if doubts.isEmpty {
@@ -129,6 +129,7 @@ struct VideoAutoCoverSection: View {
                 }
                 if open { VideoCoverLookPanel(cover: auto.look) { key, f in model.changeAutoLook(key, f) } }
                 VideoHint(state)
+                if let note = model.crowdedNote(model.shown) { VideoHint(note + " Until then nothing is exported.") }
                 VideoHint(limits)
             } else {
                 VideoHint("Finds private parts or faces in every clip and covers them by itself, on this Mac. Clips you add later too.")

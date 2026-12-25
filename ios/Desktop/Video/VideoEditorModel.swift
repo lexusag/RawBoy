@@ -963,6 +963,10 @@ final class VideoEditorModel: ObservableObject {
             message = "The frame isn't saved: Auto Cover couldn't look through every clip."
             return
         }
+        if let note = crowdedNote(shown, from: t, to: t + 0.001) {
+            message = "The frame isn't saved. \(note)"
+            return
+        }
         guard let built, built.videoComposition != nil else { return }
         let generator = AVAssetImageGenerator(asset: built.composition)
         generator.videoComposition = VideoTimeline.videoComposition(shown, material, trackIDs: built.trackIDs, overlayIDs: built.overlayIDs)

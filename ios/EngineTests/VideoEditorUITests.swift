@@ -492,6 +492,40 @@ final class VideoEditorUITests: XCTestCase {
     }
 
     /** Cancelled in the corner: off, and what is covered so far stays. */
+    /** What can't be drawn would be left open, so nothing is written until there are fewer covers at once. */
+    func testMoreCoversThanAreDrawnStopAnExport() async throws {
+        let m = model()
+        m.coverFinder = { clip, parts in
+            let n = clip.name.hasPrefix("Morning") ? VideoCover.most + 1 : 1
+            let found = (0..<n).map { i in
+                VideoFound(part: .face, track: VideoTrack(points: [VideoTrackPoint(t: 0, x: 0.05 + 0.055 * Double(i), y: 0.5, w: 0.03, h: 0.05)]))
+            }
+            return VideoCoverFinds(found: found, from: 0, to: 2)
+        }
+        try await three(m)
+        m.setAutoCover(.faces)
+        try await wait("three clips to be looked through") { m.project.unsearched.isEmpty && !m.isRebuilding }
+        XCTAssertEqual(m.project.clips.map(\.covers.count), [VideoCover.most + 1, 1, 1], "none is left out")
+        let out = folder.appendingPathComponent("Out", isDirectory: true)
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        var choice = VideoSiteChoice()
+        choice.sites = ["youtube"]
+        m.exportForSites(choice, to: out)
+        m.runQueue()
+        try await wait("the export's end", seconds: 60) { !m.exporting }
+        guard case .failed(let why)? = m.jobs.first?.state else { return XCTFail("\(m.jobs)") }
+        XCTAssertTrue(why.contains("Morning"), why)
+        await m.writeFrame(to: out.appendingPathComponent("frame.png"), quiet: false)
+        XCTAssertTrue(m.message?.contains("Morning") == true, m.message ?? "")
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: out.path).filter { !$0.hasPrefix(".") }.isEmpty)
+        // With one fewer it goes out.
+        m.edit { p in p.changeClip(p.clips[0].id) { $0.covers.removeLast() } }
+        m.exportForSites(choice, to: out)
+        m.runQueue()
+        try await wait("the second export", seconds: 60) { !m.exporting }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: out.path).filter { $0.hasSuffix(".mp4") }.count, 1)
+    }
+
     func testCancellingSwitchesAutoCoverOff() async throws {
         let m = model()
         m.coverFinder = { clip, _ in

@@ -227,6 +227,7 @@ extension VideoEditorModel {
         do {
             // A timeline of its own: the player keeps its composition.
             let covered = try await withCovers(job.project, job.material, work: work)
+            if let note = crowdedNote(covered, from: job.range.start, to: job.range.end) { throw VideoFinder.Trouble(message: "Nothing was written. \(note)") }
             let (p, m) = try await withCopies(covered, job.material, work: work)
             let s = job.settings, even = p.evenLoudness
             let timeline = try VideoTimeline.build(p, m, deep: s.writesTenBit)

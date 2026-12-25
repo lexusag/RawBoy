@@ -118,14 +118,12 @@ extension VideoEditorModel {
     /** Covers what was found in [clip], unless it has become another picture meanwhile. It belongs to the clip, not to an undo step. */
     private func take(_ finds: VideoCoverFinds, for clip: VideoClip, _ parts: Set<VideoBodyPart>, bareOnly: Bool) {
         guard let look = project.autoCover?.look else { return }
-        var left = 0
         learn { p in
             p.changeClip(clip.id) { c in
                 guard c.path == clip.path, c.turns == clip.turns, c.flip == clip.flip else { return }
-                left = c.cover(covers(finds, in: clip, bareOnly: bareOnly) { look }, parts: parts, from: finds.from, to: finds.to, bareOnly: bareOnly)
+                c.cover(covers(finds, in: clip, bareOnly: bareOnly) { look }, parts: parts, from: finds.from, to: finds.to, bareOnly: bareOnly)
             }
         }
-        if left > 0 { tooMany(left, clip) }
     }
 
     /** [p] with everything covered that Auto Cover has to: for an export, which mustn't be written without. */
@@ -140,9 +138,7 @@ extension VideoEditorModel {
                 throw VideoFinder.Trouble(message: "Auto Cover couldn't look through \(next.clip.name), so nothing was written. \(e.localizedDescription)")
             }
             let made = covers(found, in: next.clip, bareOnly: auto.bareOnly) { auto.look }
-            var left = 0
-            p.changeClip(next.clip.id) { left = $0.cover(made, parts: next.parts, from: found.from, to: found.to, bareOnly: auto.bareOnly) }
-            if left > 0 { tooMany(left, next.clip) }
+            p.changeClip(next.clip.id) { $0.cover(made, parts: next.parts, from: found.from, to: found.to, bareOnly: auto.bareOnly) }
         }
         return p
     }

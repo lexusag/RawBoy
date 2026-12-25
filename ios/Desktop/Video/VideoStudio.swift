@@ -174,16 +174,13 @@ extension VideoEditorModel {
             guard let track else { return }
             var c = VideoCover.new(kind, track, at: t)
             // Its box holds the whole part already.
-            if subject.part != nil, subject != .face { c.size = Self.partSize }
+            if subject.part != nil, subject != .face { c.size = VideoBodyPart.chest.coverSize }
             edit { p in
-                p.changeClip(id) { if $0.covers.count < VideoCover.most { $0.covers.append(c) } }
+                p.changeClip(id) { $0.covers.append(c) }
                 showCovers(&p)
             }
         }
     }
-
-    /** How much larger than its box the cover of a private part starts: the box already has room for how a body turns. */
-    private static let partSize = 1.2
 
     /** Every face or part of [parts] in all of [clip], a little past both ends for trims that open them again. */
     func find(_ parts: Set<VideoBodyPart>, in clip: VideoClip, fabric: Bool = false, work: VideoWork = VideoWork()) async throws -> VideoCoverFinds {
@@ -210,21 +207,24 @@ extension VideoEditorModel {
 
     /** Covers with [look] for what was found in [clip]; with [bareOnly] none where a private part is dressed. */
     func covers(_ finds: VideoCoverFinds, in clip: VideoClip, bareOnly: Bool = false, _ look: () -> VideoCover) -> [VideoCover] {
-        finds.found.compactMap { f in
-            guard let track = bareOnly ? f.bare : f.track else { return nil }
-            var c = VideoCover(kind: .blur, track: track)
+        let paths = finds.found.compactMap { f in (bareOnly ? f.bare : f.track).map { VideoCoverPath(part: f.part, track: $0) } }
+        return VideoCoverPath.tidied(paths).map { f in
+            var c = VideoCover(kind: .blur, track: f.track)
             c.takeLook(of: look())
             // Its light comes from the side it is on when it is first seen.
             c.faceLight(at: c.firstSeen)
             c.found = f.part
-            if f.part != .face { c.size = Self.partSize }
+            c.size = f.part.coverSize
             return c
         }
     }
 
-    func tooMany(_ left: Int, _ clip: VideoClip) {
-        message = "A clip can have \(VideoCover.most) covers, and \(left) more would be needed here: some things in \(clip.name) aren't covered. "
-            + "Split the clip, so that fewer are in each part."
+    /** What to do where [p] has more covers at once than are drawn, between [from] and [to] on its timeline; nil when all are. */
+    func crowdedNote(_ p: VideoProject, from: Double = 0, to: Double = .infinity) -> String? {
+        p.crowdedCovers(from: from, to: to).first.map { c in
+            "\(c.clip.name) has more than \(VideoCover.most) covers at once at \(VideoEditBar.clock(c.at)), and only \(VideoCover.most) can be drawn. "
+                + "Remove some that hide nothing, or cover several things with one."
+        }
     }
 
     /** Looks through the whole clip and covers what is found, with the look last used. */
@@ -242,12 +242,10 @@ extension VideoEditorModel {
             if finds.found.isEmpty { message = "\(search.nothing) in \(clip.name). Use Cover Something… to cover by hand." }
             let kind = coverKind
             let covers = covers(finds, in: clip) { .automatic(kind) }
-            var left = 0
             edit { p in
-                p.changeClip(id) { left = $0.cover(covers, parts: search.parts, from: finds.from, to: finds.to) }
+                p.changeClip(id) { $0.cover(covers, parts: search.parts, from: finds.from, to: finds.to) }
                 if !covers.isEmpty { showCovers(&p) }
             }
-            if left > 0 { tooMany(left, clip) }
         }
     }
 

@@ -81,7 +81,8 @@ page; the web Video page stays for grading flat clips quickly on a phone.
     flare** (six types, direction, colour), each with its size and edge softness, **Random** and **New Variation**. Under every
     look the picture is averaged first over a good part of the cover's size, so a light never lets the original through.
   - **Cover Something…** covers what you click or draw a box around; **Find** looks through the whole clip for faces, private
-    parts or both. Up to eight covers a clip.
+    parts or both. A clip can have any number of covers, and up to 16 of them on the picture at once. With more at once
+    nothing is exported: RawBoy names the clip and the time.
   - **Correct it on the picture:** drag a cover, or its corner to resize it. That holds for the moment you see and goes back to
     what was found in 1.5 seconds before and after; correct it again further on where it stays wrong. **Size throughout** in the
     panel is for all of the clip. Right-click a cover for **Undo My Changes Here**, **Remove Only Here** (until it next goes away
@@ -89,7 +90,8 @@ page; the web Video page stays for grading flat clips quickly on a phone.
   - RawBoy lists the stretches where its tracker wasn't sure, to be looked at one by one. A version can leave the covers out.
 - **Auto Cover** (the tool bar, or the panel of the whole video): switch it on for private parts, faces or both, choose a look,
   and every clip, those you add later too, is looked through in the background and covered. An export waits until all of it is
-  done, and isn't written when a clip can't be looked through. Remove a cover that hides the wrong thing (right-click it):
+  done, and isn't written when a clip can't be looked through. Two covers on the same spot become one, but only where the one
+  that stays hides what is under the other. Remove a cover that hides the wrong thing (right-click it):
   it isn't put back unless the clip is trimmed longer. Its look can be changed for all covers at once; a cover with a look of
   its own keeps it.
 

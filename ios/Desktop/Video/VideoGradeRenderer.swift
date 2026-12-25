@@ -72,8 +72,8 @@ private struct VGUniforms {
     /** The displayed picture's size over its long side, and the ground copy's pixels on that side. */
     var picture: SIMD4<Float>
     /** Covers ([VideoCover.most]): centre and radii in the displayed picture; then what [VideoCoverGround] says. */
-    var boxes: Eight
-    var looks: Eight
+    var boxes: (Eight, Eight)
+    var looks: (Eight, Eight)
     /** Skin retouch: x: faces, y: how much, z: the stored frame's long side in pixels, w: the ground copy's. */
     var retouch: SIMD4<Float>
     /** Five for each face ([VideoGradeRenderer.uniforms(of:)]). */
@@ -82,9 +82,10 @@ private struct VGUniforms {
     typealias Four = (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>)
     typealias Eight = (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>)
 
-    static func eight(_ v: [SIMD4<Float>]) -> Eight {
+    static func sixteen(_ v: [SIMD4<Float>]) -> (Eight, Eight) {
         func at(_ i: Int) -> SIMD4<Float> { i < v.count ? v[i] : .zero }
-        return (at(0), at(1), at(2), at(3), at(4), at(5), at(6), at(7))
+        func eight(_ i: Int) -> Eight { (at(i), at(i + 1), at(i + 2), at(i + 3), at(i + 4), at(i + 5), at(i + 6), at(i + 7)) }
+        return (eight(0), eight(8))
     }
 
     static func twenty(_ v: [SIMD4<Float>]) -> (Four, Four, Four, Four, Four) {
@@ -457,8 +458,8 @@ final class VideoGradeRenderer: @unchecked Sendable {
             kind: SIMD4(kind, Int32(covers.count), layer.blurred ? 1 : 0, flags),
             gamut0: column(0), gamut1: column(1), gamut2: column(2),
             picture: SIMD4(Float(shownW) / long, Float(shownH) / long, copy, 0),
-            boxes: VGUniforms.eight(covers.map { SIMD4($0.x, $0.y, max(1e-3, $0.rx), max(1e-3, $0.ry)) }),
-            looks: VGUniforms.eight(covers.map { VideoCoverGround.look($0, width: shownW, height: shownH, blurred: layer.blurred) }),
+            boxes: VGUniforms.sixteen(covers.map { SIMD4($0.x, $0.y, max(1e-3, $0.rx), max(1e-3, $0.ry)) }),
+            looks: VGUniforms.sixteen(covers.map { VideoCoverGround.look($0, width: shownW, height: shownH, blurred: layer.blurred) }),
             retouch: SIMD4(Float(faces.count), min(max(layer.retouch, 0), 1), long, copy),
             faces: VGUniforms.twenty(faces.flatMap(Self.uniforms)))
         if kind == 2 { u.dMin = SIMD4(colour, 1) }
@@ -676,8 +677,8 @@ final class VideoGradeRenderer: @unchecked Sendable {
         int4 kind;
         float4 gamut0, gamut1, gamut2;
         float4 picture;
-        float4 boxes[8];
-        float4 looks[8];
+        float4 boxes[16];
+        float4 looks[16];
         float4 retouch;
         float4 faces[20];
     };
@@ -969,7 +970,7 @@ final class VideoGradeRenderer: @unchecked Sendable {
             VGGround ground = {under, su, u.picture.xy, u.picture.z, u.turns, u.flip};
             float2 q = up * u.picture.xy;
             float4 c = raw;
-            float shown[8];
+            float shown[16];
             // Of lens blurs that overlap only the strongest at this place counts: towards its edge one is almost sharp, which
             // drawn over another would bring back what that one hides.
             int lens = -1;
