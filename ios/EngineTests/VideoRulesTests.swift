@@ -790,4 +790,111 @@ final class VideoRulesTests: XCTestCase {
         // And back: where a moment of the version is in the whole edit.
         XCTAssertEqual(p.moved(4, from: q), 6, accuracy: 1e-6)
     }
+
+    // MARK: Skin retouch
+
+    private typealias P = VideoFacePose.Point
+
+    /** The points of an upright face 0.2 wide around (0.5, 0.4), moved by [turn]. */
+    private func points(_ turn: (P) -> P = { $0 }) -> (outline: [P], eyes: [[P]], brows: [[P]], lips: [P]) {
+        func arc(_ x: Double, _ y: Double, _ rx: Double, _ ry: Double, _ from: Double = 0, _ to: Double = 2 * .pi) -> [P] {
+            // A closed one doesn't come back to its first point.
+            (0..<(to - from > 6 ? 16 : 17)).map { k in
+                let a = from + (to - from) * Double(k) / 16
+                return turn(P(x + rx * cos(a), y + ry * sin(a)))
+            }
+        }
+        return (arc(0.5, 0.36, 0.1, 0.14, 0, .pi), [arc(0.46, 0.36, 0.015, 0.006), arc(0.54, 0.36, 0.015, 0.006)],
+                [arc(0.46, 0.335, 0.02, 0.002), arc(0.54, 0.335, 0.02, 0.002)], arc(0.5, 0.44, 0.03, 0.01))
+    }
+
+    private func pose(_ turn: (P) -> P = { $0 }) throws -> VideoFacePose {
+        let p = points(turn)
+        return try XCTUnwrap(VideoFacePose(outline: p.outline, eyes: p.eyes, brows: p.brows, lips: p.lips))
+    }
+
+    func testAFaceIsMeasuredWhicheverWayItLies() throws {
+        let up = try pose()
+        XCTAssertEqual(up.middle.x, 0.5, accuracy: 1e-6)
+        XCTAssertEqual(up.halfWidth, 0.1, accuracy: 1e-6)
+        // From three quarters of eyes to chin above the eyes down to the chin.
+        XCTAssertEqual(up.middle.y + up.chin.y, 0.5, accuracy: 1e-6)
+        XCTAssertEqual(up.middle.y - up.chin.y, 0.36 - 0.14 * 0.75, accuracy: 1e-6)
+        // Eyes with their brows above the middle, the mouth below.
+        XCTAssertEqual(up.parts[0].x, -0.4, accuracy: 0.01)
+        XCTAssertEqual(up.parts[1].x, 0.4, accuracy: 0.01)
+        XCTAssertGreaterThan(up.parts[2].y, 0.3)
+        // Tilted and moved, only the middle and the directions differ.
+        let c = cos(0.6), s = sin(0.6)
+        let tilted = try pose { P(0.2 + c * $0.x - s * $0.y, 0.1 + s * $0.x + c * $0.y) }
+        XCTAssertEqual(tilted.halfWidth, 0.1, accuracy: 1e-6)
+        for (a, b) in zip(up.parts, tilted.parts) {
+            XCTAssertEqual(a.x, b.x, accuracy: 1e-6)
+            XCTAssertEqual(a.y, b.y, accuracy: 1e-6)
+            XCTAssertEqual(a.rx, b.rx, accuracy: 1e-6)
+        }
+        XCTAssertNil(VideoFacePose(outline: [], eyes: [[], []], brows: [], lips: []))
+        // A frame stored on its side (upright picture 0.5625 x 1): as the renderer reads it, upright (x, y) lies at (y, 1 - x).
+        let side = up.stored(turns: 1, width: 0.5625, height: 1)
+        XCTAssertEqual(side.middle.x, up.middle.y, accuracy: 1e-9)
+        XCTAssertEqual(side.middle.y, 0.5625 - up.middle.x, accuracy: 1e-9)
+        XCTAssertEqual(side.chin.x, up.chin.y, accuracy: 1e-9)
+        XCTAssertEqual(up.stored(turns: 1, width: 0.5625, height: 1).stored(turns: 3, width: 1, height: 0.5625).middle.x, up.middle.x, accuracy: 1e-9)
+        XCTAssertEqual(up.stored(turns: 2, width: 1, height: 0.5625).middle.y, 0.5625 - up.middle.y, accuracy: 1e-9)
+    }
+
+    func testFacesAreFollowedAndComeSoftly() throws {
+        func face(_ x: Double, _ half: Double = 0.1) -> VideoFacePose { VideoFacePose(middle: P(x, 0.4), halfWidth: half, halfHeight: half * 1.3) }
+        var faces = VideoFaces()
+        // One goes to the right and is missed for a moment; another comes at 1 s and leaves at 2 s; something at 2.5 s is no face.
+        let seen = (0..<45).map { k -> (t: Double, faces: [VideoFacePose]) in
+            let t = Double(k) / 15
+            var all: [VideoFacePose] = []
+            if !(12...15).contains(k) { all.append(face(0.2 + 0.1 * t)) }
+            if k >= 15, k <= 30 { all.insert(face(0.8, 0.05), at: 0) }
+            if k == 38 { all.append(face(0.6, 0.03)) }
+            return (t, all)
+        }
+        faces.add(from: 0, to: 3, seen)
+        XCTAssertEqual(faces.tracks.count, 2)
+        // From the first frame to the last, through the gap too.
+        for t in [0, 0.03, 0.9, 1.5, 2.98] {
+            let first = try XCTUnwrap(faces.at(t).first)
+            XCTAssertEqual(first.weight, 1, "\(t)")
+            XCTAssertEqual(first.pose.middle.x, 0.2 + 0.1 * min(t, 44.0 / 15), accuracy: 0.002, "\(t)")
+        }
+        XCTAssertEqual(faces.at(0.95).count, 1)
+        XCTAssertEqual(try XCTUnwrap(faces.at(1.1).last).weight, 0.5, accuracy: 0.01)
+        XCTAssertEqual(faces.at(1.5).map(\.weight), [1, 1])
+        XCTAssertEqual(faces.at(2.05).count, 1)
+        XCTAssertTrue(faces.any(from: 0, to: 0.5))
+        // Another part of the file later, and back from the cache.
+        XCTAssertEqual(faces.missing(from: 1, to: 5).map(\.from), [3])
+        faces.add(from: 5, to: 6, [(5.5, [])])
+        XCTAssertEqual(faces.missing(from: 0, to: 9).map { [$0.from, $0.to] }, [[3, 5], [6, 9]])
+        XCTAssertTrue(faces.missing(from: 0.5, to: 2.5).isEmpty)
+        XCTAssertFalse(faces.any(from: 5, to: 6))
+        XCTAssertEqual(try JSONDecoder().decode(VideoFaces.self, from: JSONEncoder().encode(faces)), faces)
+        XCTAssertThrowsError(try JSONDecoder().decode(VideoFacePose.self, from: Data("[1, 2]".utf8)))
+    }
+
+    func testRetouchStaysWithTheClip() throws {
+        var c = VideoClip(path: "/a.mov", sourceDuration: 60)
+        XCTAssertFalse(c.isRetouched)
+        c.retouch = 0.6
+        c.sourceIn = 10
+        c.sourceOut = 20
+        XCTAssertTrue(c.isRetouched)
+        XCTAssertEqual(c.faceSpan(length: 60).from, 8)
+        XCTAssertEqual(c.faceSpan(length: 21).to, 21)
+        XCTAssertEqual(try JSONDecoder().decode(VideoClip.self, from: JSONEncoder().encode(c)).retouch, 0.6)
+        XCTAssertEqual(try JSONDecoder().decode(VideoClip.self, from: Data(#"{"path": "/a.mov"}"#.utf8)).retouch, 0)
+        c.hold = 2
+        XCTAssertEqual(c.faceSpan(length: 60).to, 12)
+        var p = VideoProject()
+        p.clips = [c, VideoClip(path: "/b.mov", sourceDuration: 5)]
+        XCTAssertEqual(p.retouched.map(\.path), ["/a.mov"])
+        p.clips[0].hidden = true
+        XCTAssertTrue(p.retouched.isEmpty)
+    }
 }

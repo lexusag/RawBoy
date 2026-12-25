@@ -286,6 +286,7 @@ extension VideoEditorModel {
         makePatches()
         makeTapes(p)
         coverByItself()
+        findFaces(p)
         for path in Set(p.clips.filter { $0.stabilise && !$0.isPhoto }.map(\.path)) where material.steady[path] == nil {
             guard let m = material.media[path], lookingInto.insert("steady|\(path)").inserted else { continue }
             Task {
@@ -522,6 +523,23 @@ extension VideoEditorModel {
             guard let found = await lookForDrops(media, work: work) else { throw CancellationError() }
             drops[clip.path] = found
         }
+        for clip in p.retouched {
+            guard let media = m.media[clip.path] else { continue }
+            let key = "faces|\(clip.path)"
+            while lookingInto.contains(key) {
+                try work.check()
+                try await Task.sleep(nanoseconds: 100_000_000)
+            }
+            let span = clip.faceSpan(length: media.duration)
+            func all(_ f: VideoFaces?) -> Bool { f?.missing(from: span.from, to: span.to).isEmpty == true }
+            if all(m.faces[clip.path]) { continue }
+            if all(material.faces[clip.path]) {
+                m.faces[clip.path] = material.faces[clip.path]
+                continue
+            }
+            guard let found = await lookForFaces(media, span, known: m.faces[clip.path], work: work) else { throw CancellationError() }
+            m.faces[clip.path] = found
+        }
         for i in p.clips.indices where !p.clips[i].hidden && p.clips[i].between != .recorded {
             let clip = p.clips[i]
             if !hasCopy(clip, fps: p.fps) {
@@ -559,6 +577,49 @@ extension VideoEditorModel {
             m.media[file.path] = try await VideoMedia.load(file)
         }
         return (p, m)
+    }
+
+    // MARK: Skin retouch
+
+    /** Gives every clip the same retouch. */
+    func retouchAll(_ amount: Double) {
+        edit { p in for i in p.clips.indices where !p.clips[i].isPhoto { p.clips[i].retouch = amount } }
+    }
+
+    /** Whether there is a face in [clip]; nil until it was looked through. */
+    func hasFaces(_ clip: VideoClip) -> Bool? {
+        let span = clip.faceSpan(length: material.media[clip.path]?.duration ?? 0)
+        guard let f = material.faces[clip.path], f.missing(from: span.from, to: span.to).isEmpty else { return nil }
+        return f.any(from: clip.sourceIn, to: clip.hold == nil ? clip.sourceOut : clip.sourceIn)
+    }
+
+    private func lookForFaces(_ m: VideoMedia, _ span: (from: Double, to: Double), known: VideoFaces?, work: VideoWork = VideoWork()) async -> VideoFaces? {
+        let finder = faceFinder
+        return await perform("Looking for faces in \(m.url.lastPathComponent)", work: work) { try finder(m, span.from, span.to, known, $0) }
+    }
+
+    /** Looks for the faces in the clips that are to be retouched, one job for a file at a time. */
+    private func findFaces(_ p: VideoProject) {
+        for clip in p.retouched {
+            let path = clip.path
+            guard let m = material.media[path] else { continue }
+            let span = clip.faceSpan(length: m.duration)
+            guard material.faces[path]?.missing(from: span.from, to: span.to).isEmpty != true, lookingInto.insert("faces|\(path)").inserted else { continue }
+            Task {
+                let found = await lookForFaces(m, span, known: material.faces[path])
+                lookingInto.remove("faces|\(path)")
+                guard let found else {
+                    // Cancelled: switched off again, rather than started once more.
+                    edit { q in
+                        for i in q.clips.indices where q.clips[i].path == path { q.clips[i].retouch = 0 }
+                        for i in q.overlays.indices where q.overlays[i].clip.path == path { q.overlays[i].clip.retouch = 0 }
+                    }
+                    return
+                }
+                material.faces[path] = found
+                scheduleRebuild()
+            }
+        }
     }
 
     // MARK: Dropped frames

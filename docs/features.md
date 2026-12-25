@@ -260,7 +260,7 @@ flat clips quickly on a phone; editing moves to **RawBoy Desktop's Video mode** 
   music that goes down under speech, even loudness (-14 LUFS), voice clean-up, voice-over.
 - **Looks and movement:** the web page's grade in Metal plus white balance, highlights, shadows, saturation; Rec.709, Apple
   Log, HLG, Sony S-Log3, Fujifilm F-Log / F-Log2, Nikon N-Log; looks shown on your own frame, matching two clips, histogram and
-  clipping; speed 10-2000% with ramps, blended or drawn frames for slow motion, dropped frames found and patched, nine transitions, light leaks and lens flares, photos with Ken Burns moves.
+  clipping; speed 10-2000% with ramps, blended or drawn frames for slow motion, dropped frames found and patched, automatic skin retouch, nine transitions, light leaks and lens flares, photos with Ken Burns moves.
 - **Export:** YouTube, Shorts, Reels, TikTok and Patreon in one go with chapters, cover, preview and captions; or one file in
   H.264 / HEVC (8 or 10 bit) / ProRes 422 HQ by quality, bitrate or file size, multi-pass, presets, queue, In/Out range.
 - An auto montage to music (the web Montage page's planner), RawBoy Video's `.rbraw` takes (developed into Apple Log

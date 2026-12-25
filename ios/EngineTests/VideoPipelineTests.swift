@@ -235,6 +235,138 @@ final class VideoPipelineTests: XCTestCase {
         XCTAssertEqual(a.z, b.z, accuracy: accuracy, "blue \(what): \(a) \(b)", line: line)
     }
 
+    // MARK: Skin retouch
+
+    /**
+     * Blemishes on a drawn face fade, while its eyes, the edge of its hair and everything around it stay, whatever the clip was
+     * recorded as and however it is turned; at 0 nothing changes at all.
+     */
+    func testSkinIsSmoothedAndNothingElse() throws {
+        let renderer = try XCTUnwrap(VideoGradeRenderer.shared)
+        let w = 960, h = 540, cx = 480.0, cy = 260.0, half = 120.0, high = 160.0
+        // Spots 12 pixels apart everywhere, a quarter of a stop darker: on the face, on the wall and in the eyes.
+        func colour(_ x: Double, _ y: Double, log: Bool) -> SIMD3<Double> {
+            let fx = (x - cx) / half, fy = (y - cy) / high
+            var c = SIMD3(0.35, 0.5, 0.65)
+            if fx * fx + fy * fy < 1 { c = fy < -0.75 ? SIMD3(0.2, 0.13, 0.1) : SIMD3(0.82, 0.62, 0.53) }
+            for side in [-0.42, 0.42] where abs(fx - side) < 0.15 && abs(fy + 0.25) < 0.08 { c = SIMD3(0.15, 0.2, 0.25) }
+            let sx = x.truncatingRemainder(dividingBy: 12) - 6, sy = y.truncatingRemainder(dividingBy: 12) - 6
+            if sx * sx + sy * sy >= 5 { return c }
+            return log ? c - SIMD3(repeating: 0.022) : c * 0.93
+        }
+        func picture(log: Bool) throws -> MTLTexture {
+            let context = try XCTUnwrap(CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                                  bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue))
+            let data = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
+            for y in 0..<h {
+                for x in 0..<w {
+                    let c = colour(Double(x), Double(y), log: log), i = y * context.bytesPerRow + x * 4
+                    data[i] = UInt8((c.z * 255).rounded())
+                    data[i + 1] = UInt8((c.y * 255).rounded())
+                    data[i + 2] = UInt8((c.x * 255).rounded())
+                    data[i + 3] = 255
+                }
+            }
+            return try XCTUnwrap(renderer.texture(of: context))
+        }
+        let plain = try picture(log: false), log = try picture(log: true)
+        let long = Double(w)
+        let face = VideoFaceDraw(pose: VideoFacePose(middle: .init(cx / long, cy / long), halfWidth: half / long, halfHeight: high / long), weight: 1)
+        func draw(_ amount: Float, source: VideoSourceFormat = .rec709, turns: Int = 0, divider: Double = 0) throws -> (Int, Int) -> SIMD3<Float> {
+            var layer = VideoLayerDraw(source: .photo(source == .rec709 ? plain : log), grade: ResolvedVideoGrade(VideoGrade(), source: source), turns: turns)
+            layer.faces = [face]
+            layer.retouch = amount
+            let (ow, oh) = turns % 2 == 0 ? (w, h) : (h, w)
+            let b = try XCTUnwrap(renderer.still([layer], width: ow, height: oh, aids: VideoPreviewAids(divider: divider)))
+            CVPixelBufferLockBaseAddress(b, .readOnly)
+            defer { CVPixelBufferUnlockBaseAddress(b, .readOnly) }
+            let row = CVPixelBufferGetBytesPerRow(b), p = try XCTUnwrap(CVPixelBufferGetBaseAddress(b)).assumingMemoryBound(to: UInt8.self)
+            let all = Array(UnsafeBufferPointer(start: p, count: row * oh))
+            // Asked for by the place in the stored picture.
+            return { x, y in
+                let i = turns == 1 ? x * row + (h - 1 - y) * 4 : y * row + x * 4
+                return SIMD3(Float(all[i + 2]), Float(all[i + 1]), Float(all[i]))
+            }
+        }
+        /** How much the brightness varies around a place. */
+        func spots(_ at: (Int, Int) -> SIMD3<Float>, _ x: Int, _ y: Int, _ r: Int = 18) -> Float {
+            var v: [Float] = []
+            for j in (y - r)..<(y + r) { for i in (x - r)..<(x + r) { v.append(at(i, j).y) } }
+            let mean = v.reduce(0, +) / Float(v.count)
+            return (v.reduce(0) { $0 + ($1 - mean) * ($1 - mean) } / Float(v.count)).squareRoot()
+        }
+        let cheek = (Int(cx), Int(cy) + 20), wall = (120, 260), eye = (Int(cx - 0.42 * half), Int(cy - 0.25 * high))
+        let kinds: [(VideoSourceFormat, Int)] = [(.rec709, 0), (.rec709, 1), (.appleLog, 0), (.hlg, 0)]
+        for (source, turns) in kinds {
+            let name = "\(source) \(turns)"
+            let before = try draw(0, source: source, turns: turns), after = try draw(1, source: source, turns: turns)
+            let was = spots(before, cheek.0, cheek.1), now = spots(after, cheek.0, cheek.1)
+            print("VIDEO-TEST retouch \(name): spots \(was) -> \(now)")
+            XCTAssertGreaterThan(was, 1, name)
+            XCTAssertLessThan(now, was * 0.6, name)
+            // As light as it was, and of the same colour.
+            let (a, b) = (before(cheek.0 + 6, cheek.1 + 6), after(cheek.0 + 6, cheek.1 + 6))
+            XCTAssertLessThan(abs(a.x - b.x) + abs(a.y - b.y) + abs(a.z - b.z), 18, name)
+            for j in -5...5 { for i in -5...5 { XCTAssertEqual(before(eye.0 + i, eye.1 + j), after(eye.0 + i, eye.1 + j), name) } }
+            for j in stride(from: 0, to: h, by: 7) { for i in stride(from: 0, to: 300, by: 7) { XCTAssertEqual(before(i, j), after(i, j), name) } }
+            XCTAssertGreaterThan(spots(after, wall.0, wall.1), 1, name)
+            // The hairline is as sharp as it was.
+            let line = Int(cy - 0.75 * high)
+            let step = { (at: (Int, Int) -> SIMD3<Float>) in at(Int(cx) + 5, line + 4).y - at(Int(cx) + 5, line - 4).y }
+            XCTAssertGreaterThan(step(after), step(before) * 0.85, name)
+        }
+        // Half of it does less.
+        let whole = spots(try draw(1), cheek.0, cheek.1), some = spots(try draw(0.4), cheek.0, cheek.1)
+        XCTAssertGreaterThan(some, whole)
+        // Left of the divider the clip is as recorded.
+        let before = try draw(0), split = try draw(1, divider: 0.6), after = try draw(1)
+        XCTAssertEqual(spots(split, cheek.0, cheek.1), spots(before, cheek.0, cheek.1))
+        XCTAssertEqual(split(585, cheek.1), after(585, cheek.1))
+    }
+
+    /** A 4K frame with a large face, retouched: quick enough to play. */
+    func testRetouchIsQuickEnoughToPlay() throws {
+        let renderer = try XCTUnwrap(VideoGradeRenderer.shared)
+        let context = try XCTUnwrap(CGContext(data: nil, width: 3840, height: 2160, bitsPerComponent: 8, bytesPerRow: 3840 * 4,
+                                              space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                              bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue))
+        context.setFillColor(CGColor(srgbRed: 0.8, green: 0.6, blue: 0.5, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 3840, height: 2160))
+        var layer = VideoLayerDraw(source: .photo(try XCTUnwrap(renderer.texture(of: context))))
+        layer.faces = [VideoFaceDraw(pose: VideoFacePose(middle: .init(0.5, 0.28), halfWidth: 0.1, halfHeight: 0.13), weight: 1)]
+        func time() -> Double {
+            let start = Date()
+            for _ in 0..<10 { _ = renderer.still([layer], width: 3840, height: 2160) }
+            return Date().timeIntervalSince(start) * 100
+        }
+        _ = time()
+        let none = time()
+        layer.retouch = 1
+        _ = time()
+        let ms = time()
+        print(String(format: "VIDEO-TEST 4K frame, retouch: %.1f ms (without %.1f)", ms, none))
+        XCTAssertLessThan(ms, 200)
+    }
+
+    /** A clip without anybody in it is looked through once. */
+    func testClipsAreLookedThroughForFaces() async throws {
+        let url = try await makeClip("nobody.mov") { x, y, _ in SIMD3(0.3 + 0.2 * x, 0.5, 0.4 + 0.3 * y) }
+        let m = try await material([url])
+        let media = try XCTUnwrap(m.media[url.path])
+        let faces = try VideoFaceFinder.analyse(media, from: 0, to: 1, known: nil, work: VideoWork())
+        XCTAssertGreaterThan(faces.times.count, 12)
+        XCTAssertFalse(faces.any(from: 0, to: 1))
+        XCTAssertTrue(faces.missing(from: 0, to: 1).isEmpty)
+        let more = try VideoFaceFinder.analyse(media, from: 0, to: media.duration, known: faces, work: VideoWork())
+        XCTAssertGreaterThan(more.times.count, faces.times.count)
+        XCTAssertEqual(more.spans.count, 1)
+        XCTAssertEqual(try VideoFaceFinder.analyse(media, from: 0, to: media.duration, known: nil, work: VideoWork()), more)
+        let stopped = VideoWork()
+        stopped.cancel()
+        XCTAssertThrowsError(try VideoFaceFinder.analyse(try XCTUnwrap(m.media[url.path]), from: 0, to: media.duration + 1, known: more, work: stopped))
+    }
+
     // MARK: 10 bits
 
     func testTenBitExportsKeepLevelsAndSteps() async throws {
