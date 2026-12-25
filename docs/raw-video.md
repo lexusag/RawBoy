@@ -446,6 +446,19 @@ Measured on a Pixel 9 Pro (debug builds, before and after, two takes each, on th
   after: both spent much of a take at 0.8-0.5 of the size, without a dropped frame. Two takes per version said otherwise at
   first; compare at least three, started at the same temperature.
 
+**The viewfinder's size decides the file's detail in RawBoy Camera.** Both draw on one GPU, and most of the recorder's time per
+frame is waiting (`swap` 15-17 of ~20 ms), at any detail level. Eight 45 s takes on the Pixel 9 Pro (1080p30, film look, 36 → 37 °C, two each):
+
+| Viewfinder while recording | Full detail, % of the take | At 0.65 or less, % |
+|---|---|---|
+| 30 fps, full size (before) | 20, 4 | 51, 66 |
+| 24 fps, full size | 40, 16 | 0, 7 |
+| 30 fps, 75% | 16, 73 | 0, 0 |
+| 30 fps, 50% | 83, 100 | 0, 0 |
+
+It is drawn at 75% while a RAW take records (`VideoCaptureEngines.screenScale`), 50% when it also sheds frames. No take dropped a
+frame. Not measured: Flat and 4K takes, a phone at SEVERE.
+
 ## 7. Phased Roadmap
 
 | Phase | Scope | Status |

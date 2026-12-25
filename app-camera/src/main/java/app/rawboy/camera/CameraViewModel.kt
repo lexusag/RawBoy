@@ -715,6 +715,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
      */
     val recordingScreenFps = _recordingScreenFps.asStateFlow()
 
+    private val _recordingScreenScale = MutableStateFlow(1f)
+
+    /** The viewfinder's resolution as a fraction of the screen's: under 1 only while a RAW take records ([VideoCaptureEngines.screenScale]). */
+    val recordingScreenScale = _recordingScreenScale.asStateFlow()
+
     /** The RAW video take being recorded, or null (the ISP path's is [recorder]). */
     private var rawTake: RawVideoTake? = null
 
@@ -1830,6 +1835,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         _thermalWarning.value = null
         _dimScreen.value = false
         _recordingMs.value = 0
+        // Before the recorder's warm-up, which picks the first detail level by what the GPU has left.
+        _recordingScreenScale.value = VideoCaptureEngines.screenScale(0)
         recordingJob = viewModelScope.launch {
             val take = try {
                 withContext(Dispatchers.IO) {
@@ -1845,6 +1852,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             }
             if (take == null) {
                 _recordingMs.value = null
+                _recordingScreenScale.value = 1f
                 stopRequested = false
                 onRawVideoFailed(RawVideoFailure.RECORDER_FAILED)
                 return@launch
@@ -1882,6 +1890,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 calmTicks = 0
             }
             _recordingScreenFps.value = VideoCaptureEngines.screenFps(level, take.fps)
+            _recordingScreenScale.value = VideoCaptureEngines.screenScale(level)
             _dimScreen.value = action.dimScreen
             _thermalWarning.value = action.warning?.let { tr(it) }
             if (action.stopReason != null) {
@@ -1907,6 +1916,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         rawTake = null
         recordingJob = null
         _recordingScreenFps.value = 0
+        _recordingScreenScale.value = 1f
         controller.rawVideoRecorder = null
         if (take.motion != null) controller.motionListener = null
         _thermalWarning.value = null
