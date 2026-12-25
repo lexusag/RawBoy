@@ -32,7 +32,7 @@ public struct PortraitWeights: Equatable, Sendable {
     public static let zero = PortraitWeights()
 
     /** Each slider's share of the one Retouch slider (Auto, masks). At 40 they add up to about Reblum's Natural 40. */
-    private static let master = PortraitWeights(blemishes: 1.25, skinEven: 0.5, redness: 0.8, underEye: 0.6, lines: 0.6)
+    private static let master = PortraitWeights(blemishes: 1.25, skinEven: 0.9, redness: 1.1, underEye: 0.6, lines: 0.6)
 
     public var isActive: Bool {
         blemishes > 0 || skinEven > 0 || redness > 0 || underEye > 0 || lines > 0 || shine > 0
@@ -123,11 +123,18 @@ public struct PortraitBasis: @unchecked Sendable {
 public enum PortraitRetouch {
     /** Detail bands: band k lies between Gaussians of these sigmas (fractions of the face width). */
     private static let bands: [Float] = [0.0025, 0.0055, 0.012, 0.024, 0.048, 0.09]
-    /** What Skin even takes of each band at 100 (half on body skin): mostly 0.25-2.5% of the face, hardly any of its shape. */
-    private static let evenGain: [Float] = [0.6, 0.65, 0.5, 0.25, 0.06]
-    /** The same for Redness, in colour bands of 0.25-1%, 1-2.8% and 2.8-6% of the face width. */
-    private static let colourGain: [Float] = [1, 0.65, 0.25]
-    private static let colourBands: [Float] = [0.0025, 0.01, 0.028]
+    /**
+     * What Skin even takes of each band at 100 (half on body skin): mostly 0.25-1.2% of the face, hardly any of its shape.
+     * What is finer than the first band (pores, fine hair, grain) always stays.
+     */
+    private static let evenGain: [Float] = [0.8, 0.8, 0.4, 0.14, 0.03]
+    /** The same for Redness, in colour bands between Gaussians of these sigmas (fractions of the face width). */
+    private static let colourBands: [Float] = [0.0025, 0.006, 0.028, 0.06]
+    private static let colourGain: [Float] = [1, 0.4, 0.15]
+    /** Where the kept core of the skin is no more than this nothing is retouched, so nothing is worked out. */
+    private static let keepMin: Float = 1e-4
+    /** Blurs this wide or wider are made at half size. */
+    private static let halfSizeSigma: Float = 3
     /** What Under-eyes takes of the dark side of each band at 100: fine creases as well as the circle itself. */
     private static let underEyeGain: [Float] = [0.25, 0.4, 0.7, 0.8, 0.7]
     /** Spot sizes Blemishes looks for (inner and outer Gaussian, fractions of the face width). */
@@ -235,7 +242,7 @@ public enum PortraitRetouch {
         let bl = bands.map { blur.masked(L, $0 * fw) }
         let d = (0..<(bl.count - 1)).map { sub(bl[$0], bl[$0 + 1]) }
         let spread: [[Float]] = d.enumerated().map { j, x in
-            blur.masked(mul(x, x), 4 * bands[j] * fw).map { sqrt(max(0, $0)) + 0.012 }
+            blur.masked(x, 4 * bands[j] * fw, squared: true).map { sqrt(max(0, $0)) + 0.012 }
         }
 
         let faceConf = skin.face.map {
@@ -268,7 +275,7 @@ public enum PortraitRetouch {
         }
 
         // Protection mask: preserve sharp dark moles and non-skin-hue tattoo ink.
-        let aWide = blur.masked(A, 0.06 * fw)
+        let aWide = blur.masked(A, colourBands[3] * fw)
         let aFine = gauss(A, w, h, 0.004 * fw)
         var moleRaw = [Float](repeating: 0, count: n)
         for i in 0..<n { moleRaw[i] = smoothstep(0.5, 0.85, -(bl[0][i] - bl[2][i])) }
@@ -292,8 +299,8 @@ public enum PortraitRetouch {
         for (f0, f1) in spotScales {
             let D = sub(blur.masked(L, f0 * fw), blur.masked(L, f1 * fw))
             let DA = sub(blur.masked(A, f0 * fw), blur.masked(A, f1 * fw))
-            let spD = blur.masked(mul(D, D), 6.5 * f1 * fw)
-            let spA = blur.masked(mul(DA, DA), 9.5 * f1 * fw)
+            let spD = blur.masked(D, 6.5 * f1 * fw, squared: true)
+            let spA = blur.masked(DA, 9.5 * f1 * fw, squared: true)
             for i in 0..<n {
                 if S[i] < 0.5 { continue }
                 let z: Float = D[i] / (sqrt(max(0, spD[i])) + 0.01)
@@ -305,43 +312,43 @@ public enum PortraitRetouch {
             }
         }
         let spots = findSpots(spotHit, w, h, fw)
-        let spotL = fillFromAround(L, spots.found, S, w, h, fw)
-        let spotA = fillFromAround(A, spots.found, S, w, h, fw)
-        let spotB = fillFromAround(B, spots.found, S, w, h, fw)
+        let filled = fillFromAround([L, A, B], spots.found, S, w, h, fw)
+        let spotL = filled[0], spotA = filled[1], spotB = filled[2]
         let (spotMask, spotRank) = chooseSpots(spots, spotL, spotA, S, isFace, w, h, fw)
 
         // 2. Skin even: every detail band loses a share of its unevenness. What stands far out of its surroundings
         // (features, the edge of a hard shadow) is form and stays.
         var evenL = [Float](repeating: 0, count: n)
-        for j in 0..<d.count {
-            let g = evenGain[j]
-            let e = j < 2 ? fine : wide
-            for i in 0..<n {
-                let a = abs(d[j][i])
-                let edge = smoothstep(0.4, 0.75, e.coherence[i]) * smoothstep(0.1, 0.3, e.amount[i])
-                let pattern = smoothstep(0.1, 0.22, min(spread[0][i], spread[1][i])) // fishnet, stubble, hair: not skin
+        for i in 0..<n where coreKeep[i] > keepMin {
+            let pattern = smoothstep(0.1, 0.22, min(spread[0][i], spread[1][i])) // fishnet, stubble, hair: not skin
+            let edgeFine: Float = smoothstep(0.4, 0.75, fine.coherence[i]) * smoothstep(0.1, 0.3, fine.amount[i])
+            let edgeWide: Float = smoothstep(0.4, 0.75, wide.coherence[i]) * smoothstep(0.1, 0.3, wide.amount[i])
+            var sum: Float = 0
+            for j in 0..<d.count {
+                let x = d[j][i]
+                let a = abs(x)
                 let near: Float = (1 - smoothstep(2.2, 4.5, a / spread[j][i])) * (1 - smoothstep(0.15, 0.45, a))
-                let calm: Float = near * (1 - edge) * (1 - pattern)
+                let calm: Float = near * (1 - (j < 2 ? edgeFine : edgeWide)) * (1 - pattern)
                 let inside: Float = j < 2 ? 0.35 + 0.65 * inner[i] : inner[i]
-                let share: Float = g * (0.5 + 0.5 * isFace[i])
-                evenL[i] -= d[j][i] * calm * inside * share
+                sum -= x * calm * inside * evenGain[j]
             }
+            evenL[i] = sum * (0.5 + 0.5 * isFace[i])
         }
 
         // 3. Redness / colour: patches of colour go, the broad colour of a face (blush, contour, a warm light) stays
-        let bWide = blur.masked(B, 0.06 * fw)
-        let aBand = colourBands.map { blur.masked(A, $0 * fw) } + [aWide]
-        let bBand = colourBands.map { blur.masked(B, $0 * fw) } + [bWide]
+        let aBand = colourBands[0..<3].map { blur.masked(A, $0 * fw) } + [aWide]
+        let bBand = colourBands.map { blur.masked(B, $0 * fw) }
+        let bWide = bBand[3]
         let devA = sub(aBand[0], aWide)
         let devB = sub(bBand[0], bWide)
-        let spDevA = blur.masked(mul(devA, devA), 0.1 * fw)
-        let spDevB = blur.masked(mul(devB, devB), 0.1 * fw)
+        let spDevA = blur.masked(devA, 0.1 * fw, squared: true)
+        let spDevB = blur.masked(devB, 0.1 * fw, squared: true)
         var redA = [Float](repeating: 0, count: n)
         var redB = [Float](repeating: 0, count: n)
-        for i in 0..<n {
+        for i in 0..<n where coreKeep[i] > keepMin {
             let za: Float = abs(devA[i]) / (sqrt(max(0, spDevA[i])) + 1.2)
             let zb: Float = abs(devB[i]) / (sqrt(max(0, spDevB[i])) + 1.2)
-            let inside: Float = 0.35 + 0.65 * inner[i]
+            let inside: Float = (0.35 + 0.65 * inner[i]) * (0.4 + 0.6 * isFace[i])
             let calmA: Float = (1 - smoothstep(3.2, 6.0, za)) * inside
             let calmB: Float = (1 - smoothstep(2.6, 5.0, zb)) * inside
             for j in 0..<colourGain.count {
@@ -382,7 +389,7 @@ public enum PortraitRetouch {
         var shineB = [Float](repeating: 0, count: n)
         let lWide = bl[4]
         let lFine = bl[1]
-        for i in 0..<n {
+        for i in 0..<n where coreKeep[i] > keepMin {
             let excessL = lFine[i] - lWide[i]
             if excessL <= 0.14 { continue }
             let chromaLocal = hypot(A[i], B[i])
@@ -432,7 +439,7 @@ public enum PortraitRetouch {
         let k = basis.k
         for i in 0..<n {
             let c = basis.coreKeep[i]
-            if c <= 1e-4 { continue }
+            if c <= keepMin { continue }
             let sp = spotWeight(wb, basis.spotMask[i], basis.spotRank[i])
             let rest: Float = 1 - sp // a healed spot has no unevenness of its own left
             let calmL: Float = we * basis.evenL[i] + wl * basis.linesL[i]
@@ -609,21 +616,23 @@ public enum PortraitRetouch {
         return gauss(maxFilter(x, w, h, r), w, h, 0.002 * fw)
     }
 
-    /** What brings [x] to the skin around the spots in [mask], keeping the finest texture; 0 away from them. */
-    private static func fillFromAround(_ x: [Float], _ mask: [Float], _ skin: [Float], _ w: Int, _ h: Int,
-                                       _ fw: Float) -> [Float] {
-        let n = x.count
+    /** What brings each of [xs] to the skin around the spots in [mask], keeping the finest texture; 0 away from them. */
+    private static func fillFromAround(_ xs: [[Float]], _ mask: [Float], _ skin: [Float], _ w: Int, _ h: Int,
+                                       _ fw: Float) -> [[Float]] {
+        let n = mask.count
         var clean = [Float](repeating: 0, count: n)
         for i in 0..<n {
             let away: Float = 1 - mask[i]
             clean[i] = max(1e-4, skin[i] * away * away)
         }
-        let sum = gauss(mul(x, clean), w, h, 0.01 * fw)
         let weight = gauss(clean, w, h, 0.01 * fw)
-        let now = gauss(x, w, h, 0.0015 * fw)
-        var out = [Float](repeating: 0, count: n)
-        for i in 0..<n where mask[i] > 1e-3 { out[i] = sum[i] / weight[i] - now[i] }
-        return out
+        return xs.map { x in
+            let sum = gauss(mul(x, clean), w, h, 0.01 * fw)
+            let now = gauss(x, w, h, 0.0015 * fw)
+            var out = [Float](repeating: 0, count: n)
+            for i in 0..<n where mask[i] > 1e-3 { out[i] = sum[i] / weight[i] - now[i] }
+            return out
+        }
     }
 
     private static func maxFilter(_ src: [Float], _ w: Int, _ h: Int, _ r: Int) -> [Float] {
@@ -1066,30 +1075,61 @@ public enum PortraitRetouch {
         resizeRegion(src, sw, sh, fullW, fullH, x0, y0, w, h)
     }
 
-    /** Gaussian blurs normalised by a weight map (skin only), caching the blurred weights per sigma. */
+    /**
+     * Gaussian blurs normalised by a weight map (skin only), caching the blurred weights per sigma: at half size for the
+     * sigmas that are blurred there.
+     */
     private final class Blur {
         private var weights: [Float: [Float]] = [:]
         private let w: Int, h: Int
         private let weight: [Float]
+        /** The weights at half size: they come from a small skin mask, so blurring them there loses nothing. */
+        private let half: [Float]
+        private let hw: Int, hh: Int
 
         init(_ w: Int, _ h: Int, _ weight: [Float]) {
             self.w = w
             self.h = h
             self.weight = weight
+            half = PortraitRetouch.down2(weight, w, h)
+            hw = (w + 1) / 2
+            hh = (h + 1) / 2
         }
 
-        func masked(_ x: [Float], _ sigma: Float) -> [Float] {
-            let ws: [Float]
-            if let cached = weights[sigma] {
-                ws = cached
+        /** [x] blurred by [sigma], or its square with [squared]. */
+        func masked(_ x: [Float], _ sigma: Float, squared: Bool = false) -> [Float] {
+            var num = [Float](repeating: 0, count: x.count)
+            if squared {
+                for i in num.indices { num[i] = x[i] * x[i] * weight[i] }
             } else {
-                ws = PortraitRetouch.gauss(weight, w, h, sigma)
-                weights[sigma] = ws
+                for i in num.indices { num[i] = x[i] * weight[i] }
             }
-            var num = PortraitRetouch.gauss(PortraitRetouch.mul(x, weight), w, h, sigma)
-            for i in num.indices { num[i] /= max(ws[i], 1e-4) }
-            return num
+            if sigma >= PortraitRetouch.halfSizeSigma && w >= 32 && h >= 32 {
+                var small = PortraitRetouch.gauss(PortraitRetouch.down2(num, w, h), hw, hh, PortraitRetouch.halfSigma(sigma))
+                divide(&small, by: weightAt(sigma, atHalf: true))
+                return PortraitRetouch.up2(small, hw, hh, w, h)
+            }
+            var out = PortraitRetouch.gauss(num, w, h, sigma)
+            divide(&out, by: weightAt(sigma, atHalf: false))
+            return out
         }
+
+        private func weightAt(_ sigma: Float, atHalf: Bool) -> [Float] {
+            if let known = weights[sigma] { return known }
+            var out = PortraitRetouch.gauss(half, hw, hh, PortraitRetouch.halfSigma(sigma))
+            if !atHalf { out = PortraitRetouch.up2(out, hw, hh, w, h) }
+            weights[sigma] = out
+            return out
+        }
+
+        private func divide(_ x: inout [Float], by: [Float]) {
+            for i in x.indices { x[i] /= max(by[i], 1e-4) }
+        }
+    }
+
+    /** What is left of [sigma] to blur at half size, after the averaging down. */
+    private static func halfSigma(_ sigma: Float) -> Float {
+        max(0, sigma * sigma - 1).squareRoot() / 2
     }
 
     /**
@@ -1098,10 +1138,10 @@ public enum PortraitRetouch {
      */
     static func gauss(_ src: [Float], _ w: Int, _ h: Int, _ sigma: Float) -> [Float] {
         let s = max(0.4, sigma)
-        if s >= 6 && w >= 32 && h >= 32 {
+        if s >= halfSizeSigma && w >= 32 && h >= 32 {
             // Wide blurs at half size: the 2x2 averaging and the bilinear way back add about one full-size pixel of blur.
             let hw = (w + 1) / 2, hh = (h + 1) / 2
-            return up2(gauss(down2(src, w, h), hw, hh, (s * s - 1).squareRoot() / 2), hw, hh, w, h)
+            return up2(gauss(down2(src, w, h), hw, hh, halfSigma(s)), hw, hh, w, h)
         }
         var a = [Float](repeating: 0, count: src.count)
         var b = [Float](repeating: 0, count: src.count)
