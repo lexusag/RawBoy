@@ -576,12 +576,14 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "Закрити",
     "Starting the camera…" to
         "Запуск камери…",
+    "Portrait blur" to
+        "Портретне розмиття",
     "Portrait blur (Experimental)" to
         "Портретне розмиття (експериментально)",
     "Photo shape (in FX)" to
         "Форма фото (у FX)",
-    "Blurs the background of saved photos from a depth map (switch on Settings › Experimental › Save depth map in DNG and Generate portrait in camera; Depth from picks how the depth is found). The focused subject stays sharp. Saving takes a few seconds longer." to
-        "Розмиває фон збережених фото за картою глибини (увімкніть Налаштування › Експериментальне › Зберігати карту глибини в DNG та «Генерувати портрет у камері»; «Глибина з» обирає, як знайти глибину). Предмет у фокусі лишається різким. Збереження триває на кілька секунд довше.",
+    "Blurs the background of saved photos from a depth map: switch on Portrait blur in the FX panel (it switches Save depth map in DNG and Generate portrait in camera together; Settings › Experimental › Depth from picks how the depth is found). The focused subject stays sharp. Saving takes a few seconds longer." to
+        "Розмиває фон збережених фото за картою глибини: увімкніть «Портретне розмиття» в панелі FX (воно разом вмикає «Зберігати карту глибини в DNG» і «Генерувати портрет у камері»; Налаштування › Експериментальне › «Глибина з» обирає, як знайти глибину). Предмет у фокусі лишається різким. Збереження триває на кілька секунд довше.",
     "Generate portrait in camera" to
         "Генерувати портрет у камері",
     "Blur the background of saved JPEGs with the depth map" to
@@ -1226,8 +1228,8 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "ДОВГА поруч із ФОТО і ВІДЕО складає кадри в одне фото, як ND-фільтр. Кнопка біля назви плівки показує пресет і тривалість (Вода · 5 с); торкніться її, щоб вибрати пресет і 5, 10, 30 або 60 с. Вода: середнє кадрів (гладка вода й хмари). Сліди: найяскравіше з них (сліди вогнів і зірок). Без людей: те, у чому сходиться більшість кадрів, тож люди й авто, що проходять, зникають. Ніч: те саме з довшими кадрами, для нічної сцени без літаків і фар. Кожен пресет має свою тривалість. Крім Слідів, кадри вирівнюються для невеликого тремтіння рук, якщо не ввімкнено Штатив; штатив усе одно дає найрізкіший результат. Кнопка затвора зупиняє зйомку раніше. У режимі ДОВГА немає спалаху та ручних ISO і витримки; не на повній роздільності сенсора. Без людей і Ніч потребують більше пам’яті й недоступні на телефонах з пам’яттю менше 6 ГБ.",
     "FX (beside the shutter)" to
         "FX (біля кнопки затвора)",
-    "Opens the effects for photos: Light leak adds a random film light leak, every shot or 1 to 4 of every 5, with sprocket holes on the short sides too if you like; Frame picks the date stamp or a film border (tap the selected one to turn frames off); Photo shape crops the photo; Self-timer is there too once Settings › Experimental turns it on. A dot under FX shows on the left for the leak, on the right for the frame. The same settings as in Settings." to
-        "Відкриває ефекти для фото: Засвітка додає випадкову плівкову засвітку, на кожен кадр або 1–4 з кожних 5, за бажання з перфорацією й на коротких сторонах; Рамка вибирає штамп дати або плівкову рамку (торкніться вибраної, щоб вимкнути рамки); Форма фото обрізає знімок; там само й Автоспуск, якщо його ввімкнено в Налаштування › Експериментальні. Крапка під FX ліворуч — засвітка, праворуч — рамка. Ті самі налаштування, що й у Налаштуваннях.",
+    "Opens the effects for photos: Portrait blur blurs the background; Light leak adds a random film light leak, every shot or 1 to 4 of every 5, with sprocket holes on the short sides too if you like; Frame picks the date stamp or a film border (tap the selected one to turn frames off); Photo shape crops the photo; Self-timer is there too once Settings › Experimental turns it on. White dots under FX show what is on: the leak, the frame, portrait blur. The same settings as in Settings." to
+        "Відкриває ефекти для фото: Портретне розмиття розмиває фон; Засвітка додає випадкову плівкову засвітку, на кожен кадр або 1–4 з кожних 5, за бажання з перфорацією й на коротких сторонах; Рамка вибирає штамп дати або плівкову рамку (торкніться вибраної, щоб вимкнути рамки); Форма фото обрізає знімок; там само й Автоспуск, якщо його ввімкнено в Налаштування › Експериментальні. Білі крапки під FX показують, що ввімкнено: засвітку, рамку, портретне розмиття. Ті самі налаштування, що й у Налаштуваннях.",
     "Self-timer (Experimental)" to
         "Автоспуск (експериментально)",
     "Turn on Settings › Experimental › Self-timer to get a timer in the FX panel: Off, 2, 5 or 10 s; the shutter counts down first so the phone can settle on a tripod, and pressing it again cancels." to

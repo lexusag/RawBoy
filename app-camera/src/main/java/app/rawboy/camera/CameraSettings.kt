@@ -557,6 +557,15 @@ data class CameraSettings(
     /** Pure RAW: save only the DNG with no embedded processed preview, bypassing develop entirely. */
     val pureRaw: Boolean get() = keepDng && !rawWithJpeg && rawPreview == RawPreview.NONE
 
+    /** Whether the FX panel's Portrait blur is on (both [saveDepth] and [depthPortrait]). */
+    val portraitActive: Boolean get() = saveDepth && depthPortrait
+
+    /**
+     * The FX panel's Portrait blur: on switches both [saveDepth] and [depthPortrait] on; off switches both off, so
+     * normal shots stop computing and saving depth maps.
+     */
+    fun withPortrait(on: Boolean): CameraSettings = copy(saveDepth = on, depthPortrait = on)
+
     /** Resets all user settings to their defaults while keeping learned lens calibration. */
     fun resetToDefaults(): CameraSettings = CameraSettings(previewScales = previewScales, flashGuides = flashGuides, language = language)
 
