@@ -1347,6 +1347,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     /** Experimental, with [setSaveDepth]: blur the background of saved JPEGs from the depth map around the focused subject. */
     fun setDepthPortrait(on: Boolean) = change { it.copy(depthPortrait = on) }
 
+    /** The FX panel's Portrait blur: Save depth map and Generate portrait in camera, on and off together. */
+    fun setPortrait(on: Boolean) {
+        val prev = _settings.value
+        change { it.withPortrait(on) }
+        syncDepthStream(prev, _settings.value)
+    }
+
     init {
         // Entries left IS_PENDING by a save the process didn't finish (killed, crashed) clutter Storage cleanup; once per process.
         if (pendingSwept.compareAndSet(false, true)) {

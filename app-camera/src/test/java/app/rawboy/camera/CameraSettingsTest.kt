@@ -510,4 +510,19 @@ class CameraSettingsTest {
         val off = CameraSettings(burstMode = BurstMode.OFF, burstFrameCount = 8)
         assertEquals(1, off.burstFrames(LowLight.Level.DEEP))
     }
+
+    @Test
+    fun portraitSwitchesDepthSaveAndPortraitTogether() {
+        val base = CameraSettings(depthSource = DepthSource.DUAL_PIXEL)
+        assertFalse(base.portraitActive)
+        // One of the two alone is not portrait blur; the switch sets both either way and leaves the depth source.
+        for (from in listOf(base, base.copy(saveDepth = true), base.copy(depthPortrait = true))) {
+            assertFalse(from.portraitActive)
+            val on = from.withPortrait(true)
+            assertTrue(on.saveDepth && on.depthPortrait && on.portraitActive)
+            val off = on.withPortrait(false)
+            assertFalse(off.saveDepth || off.depthPortrait || off.portraitActive)
+            assertEquals(DepthSource.DUAL_PIXEL, off.depthSource)
+        }
+    }
 }

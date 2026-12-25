@@ -517,6 +517,7 @@ fun CameraScreen(
             FxButton(
                 leak = settings.randomLightLeak,
                 frame = settings.photoFrame != PhotoFrame.NONE,
+                portrait = settings.portraitActive && DeviceMemory.heavyFeatures,
                 open = fxOpen,
                 onClick = { fxOpen = !fxOpen },
             )
@@ -4480,11 +4481,11 @@ private fun LongExposurePanel(
 }
 
 /**
- * FX by the shutter (as the iPhone's): opens [EffectsPanel]. A white dot under the letters for the light leak
- * (left) and one for the frame (right), each only while it is on.
+ * FX by the shutter (as the iPhone's): opens [EffectsPanel]. White dots under the letters for the light leak,
+ * the frame and portrait blur (left to right), each only while it is on.
  */
 @Composable
-private fun FxButton(leak: Boolean, frame: Boolean, open: Boolean, onClick: () -> Unit) {
+private fun FxButton(leak: Boolean, frame: Boolean, portrait: Boolean, open: Boolean, onClick: () -> Unit) {
     Box(
         Modifier
             .size(48.dp)
@@ -4495,6 +4496,7 @@ private fun FxButton(leak: Boolean, frame: Boolean, open: Boolean, onClick: () -
                 stateDescription = listOfNotNull(
                     if (leak) tr("Light leak") else null,
                     if (frame) tr("Frames") else null,
+                    if (portrait) tr("Portrait blur") else null,
                 ).joinToString(", ").ifEmpty { tr("Off") }
             },
         contentAlignment = Alignment.Center,
@@ -4509,7 +4511,7 @@ private fun FxButton(leak: Boolean, frame: Boolean, open: Boolean, onClick: () -
         ) {
             Text("FX", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), color = Color.White)
             Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                for (on in listOf(leak, frame)) {
+                for (on in listOf(leak, frame, portrait)) {
                     Box(Modifier.size(4.dp).clip(CircleShape).background(if (on) Color.White else Color.Transparent))
                 }
             }
@@ -4526,6 +4528,11 @@ private fun FxButton(leak: Boolean, frame: Boolean, open: Boolean, onClick: () -
 private fun EffectsPanel(settings: CameraSettings, vm: CameraViewModel, uprightAspect: Float, timer: Boolean, onClose: () -> Unit) {
     val leak = settings.randomLightLeak
     BottomPanel(tr("Effects"), onClose) {
+        // The depth map behind it needs hundreds of MB: hidden under 6 GB (DeviceMemory).
+        if (DeviceMemory.heavyFeatures) {
+            PanelSwitch(tr("Portrait blur"), settings.portraitActive, onChange = vm::setPortrait)
+            HorizontalDivider(color = PanelLine)
+        }
         PanelSwitch(tr("Light leak"), leak, onChange = vm::setRandomLightLeak)
         PanelChipRow(tr("How often"), enabled = leak) {
             val n = CameraSettings.LIGHT_LEAK_SEQUENCE_SIZE
