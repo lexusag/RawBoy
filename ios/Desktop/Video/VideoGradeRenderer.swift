@@ -74,12 +74,23 @@ private struct VGUniforms {
     /** Covers ([VideoCover.most]): centre and radii in the displayed picture; then what [VideoCoverGround] says. */
     var boxes: Eight
     var looks: Eight
+    /** Skin retouch: x: faces, y: how much, z: the stored frame's long side in pixels, w: the ground copy's. */
+    var retouch: SIMD4<Float>
+    /** Five for each face ([VideoGradeRenderer.uniforms(of:)]). */
+    var faces: (Four, Four, Four, Four, Four)
 
+    typealias Four = (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>)
     typealias Eight = (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>)
 
     static func eight(_ v: [SIMD4<Float>]) -> Eight {
         func at(_ i: Int) -> SIMD4<Float> { i < v.count ? v[i] : .zero }
         return (at(0), at(1), at(2), at(3), at(4), at(5), at(6), at(7))
+    }
+
+    static func twenty(_ v: [SIMD4<Float>]) -> (Four, Four, Four, Four, Four) {
+        func at(_ i: Int) -> SIMD4<Float> { i < v.count ? v[i] : .zero }
+        func four(_ i: Int) -> Four { (at(i), at(i + 1), at(i + 2), at(i + 3)) }
+        return (four(0), four(4), four(8), four(12), four(16))
     }
 }
 
@@ -114,6 +125,9 @@ struct VideoLayerDraw {
     /** Draws the picture's blurred copy (behind one that doesn't fill the frame). */
     var blurred = false
     var covers: [VideoCoverDraw] = []
+    /** Faces whose skin is smoothed, by [retouch] (0..1). */
+    var faces: [VideoFaceDraw] = []
+    var retouch: Float = 0
 
     init(source: VideoLayerSource, grade: ResolvedVideoGrade = ResolvedVideoGrade(VideoGrade(), source: .rec709), turns: Int = 0,
          flip: Bool = false, rect: SIMD4<Float> = SIMD4(0, 0, 1, 1)) {
@@ -285,7 +299,9 @@ final class VideoGradeRenderer: @unchecked Sendable {
         // The pictures first, and the small copies that blurs are made from (each a pass of its own).
         var ready: [(layer: VideoLayerDraw, picture: MTLTexture?, small: MTLTexture?, ground: MTLTexture?)] = []
         var smallOf: [ObjectIdentifier: MTLTexture] = [:], groundOf: [ObjectIdentifier: MTLTexture] = [:]
-        for layer in layers where layer.opacity > 0 && layer.place.x < 1 && layer.place.x + layer.place.z > 0 {
+        for given in layers where given.opacity > 0 && given.place.x < 1 && given.place.x + given.place.z > 0 {
+            var layer = given
+            if layer.retouch <= 0 || layer.blurred { layer.faces = [] }
             var picture: MTLTexture?
             switch layer.source {
             case .photo(let t), .picture(let t): picture = t
@@ -310,11 +326,12 @@ final class VideoGradeRenderer: @unchecked Sendable {
                 guard small != nil else { continue }
                 smallOf[ObjectIdentifier(picture)] = small
             }
-            if let picture, !layer.covers.isEmpty {
+            if let picture, !layer.covers.isEmpty || !layer.faces.isEmpty {
                 ground = groundOf[ObjectIdentifier(picture)]
                     ?? makeCopy(picture, side: Self.groundSide, groundPipeline, commands, &grounds, input: layer.grade.input)
                 // Without the copy a cover couldn't hide anything: rather no picture.
-                guard ground != nil else { continue }
+                guard ground != nil || layer.covers.isEmpty else { continue }
+                if ground == nil { layer.faces = [] }
                 groundOf[ObjectIdentifier(picture)] = ground
             }
             ready.append((layer, picture, small, ground))
@@ -334,13 +351,15 @@ final class VideoGradeRenderer: @unchecked Sendable {
         for (layer, picture, small, ground) in ready {
             encoder.setRenderPipelineState(layer.screen ? pipe.screen : pipe.over)
             let split = Float(aids.divider)
-            var parts: [(grade: ResolvedVideoGrade, x: Int, width: Int)] = [(layer.grade, 0, outW)]
+            var parts: [(grade: ResolvedVideoGrade, x: Int, width: Int, before: Bool)] = [(layer.grade, 0, outW, false)]
             if split > 0, case .picture = layer.source {} else if split > 0 {
                 let x = min(outW, max(0, Int((split * Float(outW)).rounded())))
-                parts = [(layer.grade.ungraded, 0, x), (layer.grade, x, outW - x)]
+                parts = [(layer.grade.ungraded, 0, x, true), (layer.grade, x, outW - x, false)]
             }
             for part in parts where part.width > 0 {
                 encoder.setScissorRect(MTLScissorRect(x: part.x, y: 0, width: part.width, height: outH))
+                var layer = layer
+                if part.before { layer.faces = [] }
                 draw(layer, part.grade, picture: picture, small: small, ground: ground, encoder, frame: frame, aspect: Float(outW) / Float(max(1, outH)),
                      flags: (deep ? 0 : 1) | (aids.clipping ? 2 : 0))
             }
@@ -424,7 +443,8 @@ final class VideoGradeRenderer: @unchecked Sendable {
         func column(_ k: Int) -> SIMD4<Float> { SIMD4(Float(g[0][k]), Float(g[1][k]), Float(g[2][k]), 0) }
         let (shownW, shownH) = Self.shownSize(picture, turns: layer.turns)
         let covers = layer.covers.prefix(VideoCover.most)
-        let long = Float(max(shownW, shownH))
+        let long = Float(max(shownW, shownH)), copy = Float(max(ground?.width ?? 1, ground?.height ?? 1))
+        let faces = layer.faces.prefix(VideoFaces.most)
         var u = VGUniforms(
             rect: layer.rect, ev: grade.exposureEv, contrast: grade.contrast, strength: grade.strength, grain: grade.grain,
             frame: Float(frame % 100_000), lookSize: Float(lookTex.width), filmSize: Float(filmTex.width),
@@ -436,9 +456,11 @@ final class VideoGradeRenderer: @unchecked Sendable {
             more: SIMD4(grade.highlights, progress, layer.screen && kind == 0 ? -1 : Float(abs(seed) % 1000), aspect),
             kind: SIMD4(kind, Int32(covers.count), layer.blurred ? 1 : 0, flags),
             gamut0: column(0), gamut1: column(1), gamut2: column(2),
-            picture: SIMD4(Float(shownW) / long, Float(shownH) / long, Float(max(ground?.width ?? 1, ground?.height ?? 1)), 0),
+            picture: SIMD4(Float(shownW) / long, Float(shownH) / long, copy, 0),
             boxes: VGUniforms.eight(covers.map { SIMD4($0.x, $0.y, max(1e-3, $0.rx), max(1e-3, $0.ry)) }),
-            looks: VGUniforms.eight(covers.map { VideoCoverGround.look($0, width: shownW, height: shownH, blurred: layer.blurred) }))
+            looks: VGUniforms.eight(covers.map { VideoCoverGround.look($0, width: shownW, height: shownH, blurred: layer.blurred) }),
+            retouch: SIMD4(Float(faces.count), min(max(layer.retouch, 0), 1), long, copy),
+            faces: VGUniforms.twenty(faces.flatMap(Self.uniforms)))
         if kind == 2 { u.dMin = SIMD4(colour, 1) }
         encoder.setFragmentBytes(&u, length: MemoryLayout<VGUniforms>.stride, index: 0)
         encoder.setFragmentTexture(picture ?? emptyPicture, index: 0)
@@ -448,6 +470,15 @@ final class VideoGradeRenderer: @unchecked Sendable {
         encoder.setFragmentTexture(small ?? emptyPicture, index: 4)
         encoder.setFragmentTexture(ground ?? emptyPicture, index: 5)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+    }
+
+    /** A face as the shader takes it: its middle and what a step to the side counts; the same for the chin, its weight and half its width; its parts. */
+    private static func uniforms(of face: VideoFaceDraw) -> [SIMD4<Float>] {
+        func four(_ a: Double, _ b: Double, _ c: Double, _ d: Double) -> SIMD4<Float> { SIMD4(Float(a), Float(b), Float(c), Float(d)) }
+        let p = face.pose
+        let side = p.side / max(1e-9, p.side.x * p.side.x + p.side.y * p.side.y), chin = p.chin / max(1e-9, p.chin.x * p.chin.x + p.chin.y * p.chin.y)
+        return [four(p.middle.x, p.middle.y, side.x, side.y), four(chin.x, chin.y, min(max(face.weight, 0), 1), p.halfWidth)]
+            + p.parts.map { four($0.x, $0.y, max(1e-3, $0.rx), max(1e-3, $0.ry)) }
     }
 
     /** The camera primaries the shader needs a matrix for. */
@@ -647,6 +678,8 @@ final class VideoGradeRenderer: @unchecked Sendable {
         float4 picture;
         float4 boxes[8];
         float4 looks[8];
+        float4 retouch;
+        float4 faces[20];
     };
 
     constant float R0 = -0.05641088, RT = 0.01, LC = 47.28711236, LB = 0.00964052, LG = 0.08550479, BETA = 0.69336945;
@@ -853,6 +886,76 @@ final class VideoGradeRenderer: @unchecked Sendable {
         return 1.0 - exp(-c);
     }
 
+    /** 1 on the skin of face [f], 0 off it and on its eyes, brows and mouth; [q] is measured in the stored frame's long side. */
+    float vgFace(constant float4* f, float2 q) {
+        float2 d = q - f[0].xy, p = float2(dot(d, f[0].zw), dot(d, f[1].xy));
+        float m = f[1].z * (1.0 - smoothstep(0.85, 1.1, length(p)));
+        for (int k = 2; k < 5; k++) m *= smoothstep(0.8, 1.3, length((p - f[k].xy) / f[k].zw));
+        return m;
+    }
+    float3 vgLight(float3 c, int input) { return max(input > 0 ? logDecode(c, input) : srgbDecode(c), 0.0); }
+
+    /**
+     * The skin of faces smoothed, in the picture's own light: an average of what is alike around each pixel, so edges stay,
+     * with the finest detail (pores) put back and the colour a little evened out. Only what has the colour of the face's own
+     * cheeks and forehead changes, so hair, glasses and hands before it don't.
+     */
+    float3 vgRetouch(float3 raw, float2 b, constant VGUniforms& u, texture2d<float> video, texture2d<float> under, sampler s, sampler su) {
+        float2 size = (u.turns % 2) != 0 ? u.picture.yx : u.picture.xy;
+        float2 q = b * size;
+        float most = 0.0;
+        int at = 0;
+        for (int k = 0; k < int(u.retouch.x); k++) {
+            float m = vgFace(u.faces + k * 5, q);
+            if (m > most) { most = m; at = k * 5; }
+        }
+        most *= u.retouch.y;
+        if (most < 0.004) return raw;
+        constant float4* f = u.faces + at;
+        float width = f[1].w;
+        const float3 luma = float3(0.2627, 0.6780, 0.0593);
+        // The face's own colour: the middle one of both cheeks and the forehead.
+        float2 side = f[0].zw / dot(f[0].zw, f[0].zw), chin = f[1].xy / dot(f[1].xy, f[1].xy);
+        float broad = log2(max(0.3 * width * u.retouch.w, 1.0));
+        float3 c0 = under.sample(su, (f[0].xy + side * 0.5 + chin * 0.2) / size, level(broad)).rgb;
+        float3 c1 = under.sample(su, (f[0].xy - side * 0.5 + chin * 0.2) / size, level(broad)).rgb;
+        float3 c2 = under.sample(su, (f[0].xy - chin * 0.55) / size, level(broad)).rgb;
+        float3 skin = max(min(c0, c1), min(max(c0, c1), c2));
+        // Keeps noise in the darkest channel from counting as a difference.
+        float low = 0.03 * max(dot(skin, luma), 1e-4);
+        float3 x = vgLight(raw, u.input);
+        // One pixel, and the size of a pore.
+        float2 px = 1.0 / (size * u.retouch.z);
+        float pore = clamp(0.005 * width * u.retouch.z, 1.0, 4.0);
+        float3 fine = float3(0.0);
+        for (int k = 0; k < 9; k++) {
+            float2 o = float2(float(k % 3) - 1.0, float(k / 3) - 1.0);
+            fine += vgLight(clamp(video.sample(s, b + o * pore * px).rgb, 0.0, 1.0), u.input) * (o.x == 0.0 ? 2.0 : 1.0) * (o.y == 0.0 ? 2.0 : 1.0);
+        }
+        fine /= 16.0;
+        float3 here = log2(fine + low), off = here - log2(skin + low);
+        float lighter = dot(off, luma);
+        most *= (1.0 - smoothstep(0.7, 1.4, length(off - lighter))) * smoothstep(-3.2, -2.0, lighter) * (1.0 - smoothstep(1.6, 2.6, lighter));
+        if (most < 0.004) return raw;
+        float reach = 0.09 * width * u.retouch.z;
+        float3 sum = fine;
+        float all = 1.0;
+        for (int k = 0; k < 40; k++) {
+            float a = float(k) * 2.39996323, r = sqrt((float(k) + 0.5) / 40.0);
+            float3 c = vgLight(clamp(video.sample(s, b + float2(cos(a), sin(a)) * r * reach * px).rgb, 0.0, 1.0), u.input);
+            float3 d = log2(c + low) - here;
+            float w = exp(-3.0 * r * r - 4.0 * dot(d, d));
+            sum += c * w;
+            all += w;
+        }
+        float3 even = sum / all;
+        // Red patches: a third of the way to the colour of the skin around.
+        float3 wide = log2(under.sample(su, q / size, level(broad)).rgb + low) - log2(even + low);
+        even *= exp2(clamp(0.35 * (wide - dot(wide, luma)), -0.2, 0.2));
+        float3 out = mix(x, even * mix(float3(1.0), clamp((x + low) / (fine + low), 0.5, 2.0), 0.9), most);
+        return clamp(u.input > 0 ? logEncode(out, u.input) : srgbEncode(out), 0.0, 1.0);
+    }
+
     float3 vgGrade(VOut in, constant VGUniforms& u, texture2d<float> video, texture3d<float> look, texture3d<float> film,
                    texture3d<float> print, texture2d<float> small, texture2d<float> under, sampler s, sampler s3, sampler sm,
                    sampler su, thread float& alpha, thread bool& covered) {
@@ -860,6 +963,7 @@ final class VideoGradeRenderer: @unchecked Sendable {
         float2 up = u.rect.xy + in.uv * u.rect.zw;
         float2 b = vgStored(up, u.turns, u.flip);
         float4 raw = u.kind.z != 0 ? vgSoft(small, sm, b, 4.0) : video.sample(s, b);
+        if (u.retouch.x > 0.0 && raw.a > 0.99) raw.rgb = vgRetouch(clamp(raw.rgb, 0.0, 1.0), b, u, video, under, s, su);
         if (u.kind.y > 0) {
             // Under a cover there is only an average of the picture, in linear light, whatever is drawn over it.
             VGGround ground = {under, su, u.picture.xy, u.picture.z, u.turns, u.flip};

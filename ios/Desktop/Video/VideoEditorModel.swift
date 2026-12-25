@@ -164,6 +164,9 @@ final class VideoEditorModel: ObservableObject {
     var coverFinds: [String: VideoCoverFinds] = [:]
     var coverSearches = Set<String>()
     /** Looks through a clip in place of [find]: for tests. */
+    var faceFinder: @Sendable (VideoMedia, Double, Double, VideoFaces?, VideoWork) throws -> VideoFaces = {
+        try VideoFaceFinder.analyse($0, from: $1, to: $2, known: $3, work: $4)
+    }
     var coverFinder: ((VideoClip, Set<VideoBodyPart>) async throws -> VideoCoverFinds)?
     /** The files it couldn't look through, and why. */
     @Published var coverTrouble: [String: String] = [:]
@@ -218,6 +221,7 @@ final class VideoEditorModel: ObservableObject {
                 c.covers = []
                 c.searched = nil
                 c.stabilise = false
+                c.retouch = 0
                 c.turns = 0
                 c.flip = false
             }

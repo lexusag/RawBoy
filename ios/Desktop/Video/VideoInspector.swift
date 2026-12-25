@@ -38,6 +38,7 @@ struct VideoInspector: View {
         if clip.isPhoto { photo(clip) }
         look(clip)
         colour(clip)
+        if !clip.isPhoto { skin(clip) }
         framing(clip)
         VideoCoversSection(model: model, clip: clip)
         if clip.hold != nil {
@@ -119,6 +120,25 @@ struct VideoInspector: View {
                 }
                 .controlSize(.small).fixedSize()
                 .help("Sets this clip's exposure, warmth and tint so that its middle tones match the other clip's")
+            }
+        }
+    }
+
+    private func skin(_ clip: VideoClip) -> some View {
+        VideoSection("Skin retouch", edited: clip.retouch > 0, onReset: { model.editSelected { $0.retouch = 0 } }) {
+            VideoSlider("Smooth skin", bind("retouch", clip.retouch * 100) { $0.retouch = $1 / 100 }, 0...100, reset: 0) {
+                $0 < 0.5 ? "Off" : VideoSlider.number($0)
+            }
+            .help("Finds the faces in the clip and smooths their skin; pores, eyes, brows and lips stay")
+            if clip.retouch > 0 {
+                switch model.hasFaces(clip) {
+                case nil: VideoHint("Looking for faces.")
+                case false?: VideoHint("No face was found in this clip.")
+                case true?: VideoHint("Smooths the skin of the faces. Eyes, brows and lips stay as recorded.")
+                }
+                if model.project.clips.contains(where: { !$0.isPhoto && $0.retouch != clip.retouch }) {
+                    Button("In All Clips") { model.retouchAll(clip.retouch) }.controlSize(.small).help("Retouches every clip this much")
+                }
             }
         }
     }

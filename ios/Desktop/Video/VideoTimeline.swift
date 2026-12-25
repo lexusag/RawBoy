@@ -172,6 +172,8 @@ struct VideoLayerSpec: @unchecked Sendable {
     /** The subject's path with its jitter out, when the frame follows it. */
     let follow: VideoTrack?
     let steady: VideoStabiliser?
+    /** The faces whose skin is smoothed. */
+    let faces: VideoFaces?
     let covers: [VideoCover]
     /** Where the covers' light lies: the paths without their jitter, which a beam as long as the picture would enlarge. */
     let lights: [VideoTrack]
@@ -201,6 +203,9 @@ struct VideoLayerSpec: @unchecked Sendable {
         p.source.y = min(max(p.source.y + s.y, 0), 1 - p.source.h)
         return p
     }
+
+    /** The faces to retouch at timeline time [t]. */
+    func faces(at t: Double) -> [VideoFaceDraw] { faces?.at(clip.sourceTime(at: t - start)) ?? [] }
 
     /** The clip's covers at timeline time [t]. */
     func covers(at t: Double) -> [VideoCoverDraw] {
@@ -371,6 +376,8 @@ class VideoGradeCompositor: NSObject, AVVideoCompositing, @unchecked Sendable {
                                    rect: SIMD4(Float(s.x), Float(s.y), Float(s.w), Float(s.h)))
             d.place = moved(place.frame)
             d.covers = covers
+            d.faces = layer.faces(at: t)
+            d.retouch = Float(layer.clip.retouch)
             finish(&d)
             draws.append(d)
         }
@@ -400,6 +407,8 @@ class VideoGradeCompositor: NSObject, AVVideoCompositing, @unchecked Sendable {
             let h = o.place.width * stage.width / stage.height * layer.height / max(1, layer.width)
             d.place = SIMD4(Float(o.place.x - o.place.width / 2), Float(o.place.y - h / 2), Float(o.place.width), Float(h))
             d.covers = layer.covers(at: t)
+            d.faces = layer.faces(at: t)
+            d.retouch = Float(layer.clip.retouch)
             d.opacity = Float(opacity)
             d.gain = fade
             d.screen = o.blend == .screen
@@ -452,6 +461,7 @@ struct VideoMaterial: @unchecked Sendable {
     var stills: [String: VideoStill] = [:]
     var filler: VideoMedia?
     var steady: [String: VideoStabiliser] = [:]
+    var faces: [String: VideoFaces] = [:]
 }
 
 /** The project laid into AVFoundation's objects: what the player plays and the exporter reads. */
@@ -787,6 +797,7 @@ enum VideoTimeline {
             steady: clip.stabilise && !clip.isPhoto ? material.steady[clip.path].map {
                 $0.filled(patch(clip, material)?.copy.holes ?? []).displayed(turns: clip.turns, flip: clip.flip)
             } : nil,
+            faces: clip.isRetouched ? material.faces[clip.path] : nil,
             covers: covers, lights: covers.map { $0.kind == .blur ? $0.path : $0.path.steadied(seconds: 0.15) }, start: start, end: start + clip.duration)
     }
 

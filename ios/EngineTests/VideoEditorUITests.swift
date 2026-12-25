@@ -556,6 +556,41 @@ final class VideoEditorUITests: XCTestCase {
         XCTAssertNil(m.message)
     }
 
+    /** Faces are looked for once retouch is on, an export waits for them, and a cancelled look switches it off. */
+    func testSkinRetouchFindsTheFacesItself() async throws {
+        let m = model()
+        let face = VideoFacePose(middle: .init(0.5, 0.3), halfWidth: 0.1, halfHeight: 0.13)
+        m.faceFinder = { _, from, to, known, work in
+            try work.check()
+            var f = known ?? VideoFaces()
+            for part in f.missing(from: from, to: to) {
+                f.add(from: part.from, to: part.to, stride(from: part.from, to: part.to, by: 1 / VideoFaces.rate).map { ($0, [face]) })
+            }
+            return f
+        }
+        m.addFiles([try await clip("One.mov", SIMD3(0.8, 0.7, 0.6)), try await clip("Two.mov", SIMD3(0.5, 0.7, 0.9))])
+        try await wait("the clips") { m.project.clips.count == 2 }
+        let one = m.project.clips[0], two = m.project.clips[1]
+        m.selected = one.id
+        XCTAssertNil(m.hasFaces(one))
+        m.editSelected { $0.retouch = 0.5 }
+        try await wait("the faces") { m.hasFaces(m.project.clips[0]) == true && !m.isRebuilding }
+        XCTAssertNil(m.material.faces[two.path])
+        // An export of the other clip finds its faces before it starts.
+        var p = m.project
+        p.clips[1].retouch = 0.3
+        let (_, material) = try await m.withCopies(p, m.material, work: VideoWork())
+        XCTAssertEqual(material.faces.count, 2)
+        // Cancelled: off, and nothing starts again.
+        m.faceFinder = { _, _, _, _, _ in throw CancellationError() }
+        m.retouchAll(0.7)
+        XCTAssertEqual(m.project.clips.map(\.retouch), [0.7, 0.7])
+        try await wait("the end") { m.project.clips[1].retouch == 0 && !m.isRebuilding }
+        XCTAssertEqual(m.project.clips[0].retouch, 0.7)
+        XCTAssertTrue(m.works.isEmpty)
+        XCTAssertNil(m.message)
+    }
+
     /** Dropped frames are told of, patched when asked, and taken along by an export; one file serves both halves of a cut clip. */
     func testDroppedFramesArePatchedByThemselves() async throws {
         let m = model()
@@ -695,6 +730,8 @@ final class VideoEditorUITests: XCTestCase {
         }
         m.editSelected { $0.patches = true }
         check("dropped frames", clip)
+        m.editSelected { $0.retouch = 0.5 }
+        check("skin retouch", clip)
         m.versionID = m.project.versions.first?.id
         check("a clip in a version", clip)
         check("a version", nil)

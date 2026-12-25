@@ -64,6 +64,12 @@ page; the web Video page stays for grading flat clips quickly on a phone.
   shows them all on the clip's own frame.
 - **Light and colour:** exposure, contrast, highlights, shadows, warmth, tint, saturation, grain. **Match to…** brings the
   exposure and white balance to another clip's.
+- **Skin retouch:** one slider, **Smooth skin**, off until you move it. RawBoy finds the faces in the clip (Apple's Vision, on
+  this Mac) and evens out their skin; pores, eyes, brows, lips and hair stay as recorded. **In All Clips** gives every clip the
+  same amount.
+  - It follows up to four faces at once through the clip, and works with log and HLG clips, turned clips and slow motion.
+  - Only faces, not necks or hands. Faces turned well to the side may not be found. Photos are retouched in Pro.
+  - An export waits until the faces are found. The divider shows the clip without it on the left.
 - **Recorded as:** Rec.709, Apple Log, HLG, Sony S-Log3 (S-Gamut3 and S-Gamut3.Cine), Fujifilm F-Log and F-Log2, Nikon
   N-Log. Automatic reads what the file says; camera logs often don't say, so choose them by hand.
 - **Frame:** fill the frame, or show the whole picture over a blurred copy or a plain colour; quarter turns, mirror. **Follow
@@ -222,6 +228,8 @@ the timeline's mouse methods and the screens in `VideoEditorUITests.swift`; `RAW
   (blended, or drawn by VideoToolbox's frame interpolation); `VideoClip.shownMoments` says which moments they hold.
   `VideoDrops.swift` (pure) finds missing frames by the frames' times and by how much each differs from the one before, and
   says which pieces of a clip the timeline takes from the file `VideoRetime.patch` made.
+  `VideoFaces.swift` (pure) follows the faces `VideoFaceFinder` finds, 15 times a second, in the stored frame's own
+  coordinates; `vgRetouch` in the renderer's shader smooths them before covers and grade.
   The interpolation takes half-float RGB alone (an M4 on macOS 27 lists no other format).
   `Desktop/Speech/VideoCaptioner.swift`: Whisper through WhisperKit, the only code that needs it.
 - `VideoConverter.swift`: ffmpeg discovery and proxy conversion (`Process`).

@@ -294,6 +294,8 @@ struct VideoClip: Codable, Equatable, Identifiable, Sendable {
     /** Whether frames the camera left out are replaced by new ones, and the file that has those. */
     var patches = false
     var patched: VideoPatchCopy?
+    /** How much the skin of the faces in it is smoothed, 0..1 (0 = not at all). */
+    var retouch = 0.0
     /** Slowed or hurried sound keeps its pitch; otherwise it goes deep or high, as a tape does. */
     var keepPitch = true
 
@@ -361,7 +363,7 @@ struct VideoClip: Codable, Equatable, Identifiable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, path, kind, sourceIn, sourceOut, sourceDuration, grade, crop, motion, volume, fadeIn, fadeOut, speed, turns,
-             flip, transition, ramp, hold, hidden, fill, follow, followOn, covers, searched, stabilise, voice, smooth, between, patches, patched, keepPitch
+             flip, transition, ramp, hold, hidden, fill, follow, followOn, covers, searched, stabilise, voice, smooth, between, patches, patched, retouch, keepPitch
     }
 
     init(from decoder: Decoder) throws {
@@ -397,6 +399,7 @@ struct VideoClip: Codable, Equatable, Identifiable, Sendable {
         between = c.value(.between, smooth?.on == true ? .drawn : .recorded)
         patches = c.value(.patches, false)
         patched = c.value(.patched, nil)
+        retouch = min(1, max(0, c.value(.retouch, 0)))
         keepPitch = c.value(.keepPitch, true)
     }
 }
