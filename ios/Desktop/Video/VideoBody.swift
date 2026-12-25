@@ -60,8 +60,15 @@ struct VideoSighting: Equatable, Sendable {
     var part: VideoBodyPart
     var rect: VideoRect
     var sure = 1.0
-    /** How much of it is under fabric, 0...1; nil where nobody looked or it can't be told. */
+    /** How much of it is under fabric, 0...1 ([VideoFabric.share]); nil where nobody looked or it can't be told. */
     var fabric: Double?
+}
+
+/** What the model of VideoFabricFinder.swift tells apart, in its order. */
+enum VideoSkinKind: Int, CaseIterable, Sendable {
+    case background, hair, bodySkin, faceSkin, clothes, other
+
+    var isSkin: Bool { self == .bodySkin || self == .faceSkin }
 }
 
 /** How much of a part was under fabric at one moment. */
@@ -70,11 +77,29 @@ struct VideoFabric: Equatable, Sendable {
     var share: Double
 
     /** From here on the part is dressed. Less may be a low neckline, or half of it bare. */
-    static let dressed = 0.7
+    static let dressed = 0.6
     /** Seconds between two moments that are both dressed for which it is taken to be dressed in between. */
     static let gap = 3.0
     /** The shortest time a cover is left out for, so that it doesn't flicker. */
     static let least = 1.0
+
+    /**
+     * The share of a part that is under fabric, 1 when nothing bare is there at all; nil when it can't be told. [middle] and
+     * [around] are places in its middle and all over it and a little past, each with what every look at the picture made of it.
+     * One look that sees skin is enough: close up the model takes white clothes before a white wall for the wall, in the dark
+     * skin for nothing. [seen] says that a body was found here; else a tracker was only believed to follow one.
+     */
+    static func share(middle: [[VideoSkinKind]], around: [[VideoSkinKind]], seen: Bool) -> Double? {
+        guard !middle.isEmpty, !around.isEmpty else { return nil }
+        func isSkin(_ p: [VideoSkinKind]) -> Bool { p.contains(where: \.isSkin) }
+        let noSkin = Double(around.filter(isSkin).count) < 0.03 * Double(around.count)
+        let body = middle.filter { $0.contains { $0 != .background } }
+        // Mostly wall: whoever was here has gone, or the model misses somebody.
+        guard Double(body.count) >= 0.4 * Double(middle.count) else { return seen || !noSkin ? nil : 1 }
+        if noSkin { return 1 }
+        let fabric = body.filter { p in !isSkin(p) && p.contains { $0 == .clothes || $0 == .other } }
+        return Double(fabric.count) / Double(body.count)
+    }
 }
 
 /** Something found in a clip: its path, and where anybody looked, how far it is dressed. */
@@ -332,8 +357,9 @@ struct VideoSightings {
         return missing
     }
 
-    /** Where a tracker says that path [i] is at [t]; nil when it has lost it. */
-    mutating func follow(_ i: Int, _ rect: VideoRect?, at t: Double) {
+    /** Where a tracker says that path [i] is at [t]; nil when it has lost it. [fabric]: how far what is there is dressed. */
+    mutating func follow(_ i: Int, _ rect: VideoRect?, fabric: Double? = nil, at t: Double) {
+        if let fabric { paths[i].fabric.append(VideoFabric(t: t, share: fabric)) }
         let unseen = t - paths[i].last
         if let rect, unseen < Self.trust {
             paths[i].points.append(Self.point(rect, Self.followed, t))

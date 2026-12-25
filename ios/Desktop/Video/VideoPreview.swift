@@ -375,7 +375,7 @@ struct VideoPreviewTools: View {
         if let (clip, start) = framed, clip.id == model.selected, p.coversShown, !clip.covers.isEmpty {
             let place = placement(clip, start), at = clip.sourceTime(at: t - start)
             ForEach(clip.covers) { c in
-                if let b = c.track.at(at), !b.isAbsent {
+                if let b = c.at(at), !b.isAbsent {
                     cover(clip, c, b, place, at)
                 }
             }
@@ -496,6 +496,8 @@ struct VideoPreviewTools: View {
         func x(_ v: Double) -> Double { (f.x + (v - s.x) / s.w * f.w) * w }
         func y(_ v: Double) -> Double { (f.y + (v - s.y) / s.h * f.h) * h }
         let bw = b.w * c.size / s.w * f.w * w, bh = b.h * c.size / s.h * f.h * h
+        // As long on the screen whatever the clip's speed.
+        let reach = VideoCoverChange.seconds * clip.rate(ofSource: at)
         return VideoBox(rect: CGRect(x: x(b.x) - bw / 2, y: y(b.y) - bh / 2, width: bw, height: bh), selected: true, name: c.kind.label, round: true,
                         tap: {}, double: {},
                         move: { by, done in
@@ -504,13 +506,17 @@ struct VideoPreviewTools: View {
                             model.beginDrag()
                             let dx = by.width / (f.w * w) * s.w, dy = by.height / (f.h * h) * s.h
                             model.drag(live: true) { p in
-                                p.changeCover(clip.id, c.id) { $0.track.nudge(at: at, dx: dx, dy: dy) }
+                                p.changeCover(clip.id, c.id) { $0.change(at: at, dx: dx, dy: dy, reach: reach) }
                             }
                         },
                         scale: { k, done in resize(done) { model.drag(live: true) { p in
-                            p.changeCover(clip.id, c.id) { $0.size = min(4, max(0.5, $0.size * k)) }
+                            p.changeCover(clip.id, c.id) { $0.change(at: at, scale: k, reach: reach) }
                         } } })
-            .contextMenu { Button("Remove This Cover") { model.removeCover(clip.id, c.id) } }
+            .contextMenu {
+                if c.change(at: at).weight > 0 { Button("Undo My Changes Here") { model.editCover(clip.id, c.id) { $0.unchange(at: at) } } }
+                if c.track.isBroken { Button("Remove Only Here") { model.editCover(clip.id, c.id) { $0.track = $0.track.without(stretchAt: at) } } }
+                Button("Remove This Cover") { model.removeCover(clip.id, c.id) }
+            }
     }
 
     // MARK: Aids

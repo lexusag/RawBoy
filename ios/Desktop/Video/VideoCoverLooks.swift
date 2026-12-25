@@ -33,7 +33,7 @@ struct VideoCoverDraw: Equatable {
 extension VideoCover {
     /** The cover as it is drawn at source time [t], [light] being its path for the light; nil while there is nothing to cover. */
     func draw(at t: Double, light path: VideoTrack) -> VideoCoverDraw? {
-        guard let p = track.at(t), !p.isAbsent else { return nil }
+        guard let p = at(t), !p.isAbsent else { return nil }
         func shape(_ p: VideoTrackPoint) -> VideoCoverShape {
             let k = size * Self.margin(sure: p.sure) * 0.5
             return VideoCoverShape(x: Float(p.x), y: Float(p.y), rx: Float(p.w * k), ry: Float(p.h * k))

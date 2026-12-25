@@ -74,6 +74,10 @@ page; the web Video page stays for grading flat clips quickly on a phone.
     look the picture is averaged first over a good part of the cover's size, so a light never lets the original through.
   - **Cover Something…** covers what you click or draw a box around; **Find** looks through the whole clip for faces, private
     parts or both. Up to eight covers a clip.
+  - **Correct it on the picture:** drag a cover, or its corner to resize it. That holds for the moment you see and goes back to
+    what was found in 1.5 seconds before and after; correct it again further on where it stays wrong. **Size throughout** in the
+    panel is for all of the clip. Right-click a cover for **Undo My Changes Here**, **Remove Only Here** (until it next goes away
+    by itself) and **Remove This Cover**.
   - RawBoy lists the stretches where its tracker wasn't sure, to be looked at one by one. A version can leave the covers out.
 - **Auto Cover** (the tool bar, or the panel of the whole video): switch it on for private parts, faces or both, choose a look,
   and every clip, those you add later too, is looked through in the background and covered. An export waits until all of it is
@@ -82,8 +86,9 @@ page; the web Video page stays for grading flat clips quickly on a phone.
   its own keeps it.
 
   **Bare skin only** leaves chests and hips uncovered while they are dressed. A model that tells skin from clothes looks at them
-  twice a second; the cover comes on a moment before the clothes go, and stays wherever it isn't clear. So swimwear and low
-  necklines are covered too. Sheer or tight fabric counts as dressed.
+  twice a second, close up and from further away, as they are and with the light levelled; if one of these looks sees skin, it
+  counts. It also checks places where a tracker only believes somebody still is. The cover comes on a moment before the clothes
+  go, and stays wherever it isn't clear. So swimwear and low necklines are covered too. Sheer or tight fabric counts as dressed.
 
   Everything happens on this Mac. Chests and hips are found from how a body stands (Apple's Vision), dressed or not, and both
   men's and women's. **It can miss something:** a close-up that shows no more of the body, somebody small, dark or half

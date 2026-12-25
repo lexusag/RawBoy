@@ -12,9 +12,9 @@ extension VideoFinder {
         var errorDescription: String? { message }
     }
 
-    /** The [parts] in a picture that needs [turns] quarter turns to be upright; [size] is its upright size. */
+    /** The [parts] in a picture whose upright size is [size]; [fabric], the same picture, is asked how far the private ones are dressed. */
     private static func sightings(_ handler: VNImageRequestHandler, size: CGSize, flip: Bool, _ parts: Set<VideoBodyPart>,
-                                  fabric: Bool) throws -> [VideoSighting] {
+                                  fabric: VideoFabricFinder?) throws -> [VideoSighting] {
         let faces = VNDetectFaceRectanglesRequest(), bodies = VNDetectHumanBodyPoseRequest()
         try handler.perform((parts.contains(.face) ? [faces] : []) + [bodies])
         let w = Double(size.width), h = Double(size.height)
@@ -27,7 +27,7 @@ extension VideoFinder {
                 found.append(face)
             }
         }
-        if fabric { for i in found.indices where found[i].part != .face { found[i].fabric = VideoFabricFinder.share(handler, found[i], size: size, flip: flip) } }
+        if let fabric { for i in found.indices where found[i].part != .face { found[i].fabric = fabric.share(found[i].part, found[i].rect, seen: true) } }
         return found
     }
 
@@ -47,20 +47,21 @@ extension VideoFinder {
     static func sightings(in frame: CVPixelBuffer, turns: Int, flip: Bool, _ parts: Set<VideoBodyPart>, fabric: Bool = false) throws -> [VideoSighting] {
         let w = CVPixelBufferGetWidth(frame), h = CVPixelBufferGetHeight(frame)
         return try sightings(VNImageRequestHandler(cvPixelBuffer: frame, orientation: orientation(turns)),
-                             size: turns % 2 == 0 ? CGSize(width: w, height: h) : CGSize(width: h, height: w), flip: flip, parts, fabric: fabric)
+                             size: turns % 2 == 0 ? CGSize(width: w, height: h) : CGSize(width: h, height: w), flip: flip, parts,
+                             fabric: fabric ? VideoFabricFinder(frame, turns: turns, flip: flip) : nil)
     }
 
     /** The [parts] in a photo. */
     static func sightings(in image: CGImage, turns: Int, flip: Bool, _ parts: Set<VideoBodyPart>, fabric: Bool = false) throws -> [VideoSighting] {
         try sightings(VNImageRequestHandler(cgImage: image, orientation: orientation(turns)),
                       size: turns % 2 == 0 ? CGSize(width: image.width, height: image.height) : CGSize(width: image.height, height: image.width),
-                      flip: flip, parts, fabric: fabric)
+                      flip: flip, parts, fabric: fabric ? VideoFabricFinder(image, turns: turns, flip: flip) : nil)
     }
 
     /**
      * Looks for [parts] in every fifteenth of a second between [from] and [to]: a track for each that is in the picture at the
      * same time as others like it. Where one isn't seen, an object tracker goes on from where it was; those stretches are
-     * marked as unsure. With [fabric] it is looked twice a second how far the private ones are dressed.
+     * marked as unsure. With [fabric] it is looked twice a second how far the private ones are dressed, and whether anybody is there at all.
      */
     static func find(_ parts: Set<VideoBodyPart>, in media: VideoMedia, turns: Int, flip: Bool, from: Double, to: Double,
                      fabric: Bool = false, work: VideoWork) throws -> [VideoFound] {
@@ -105,7 +106,12 @@ extension VideoFinder {
             if look { nextLook = t + 0.45 }
             let missing = seen.add(try sightings(in: frame, turns: media.turns + turns, flip: flip, parts, fabric: look), at: t)
             for i in followers.keys where !missing.contains(i) { followers[i] = nil }
-            for i in missing { seen.follow(i, follow(i, frame), at: t) }
+            // A tracker goes on with whatever is where somebody was, a curtain too.
+            let there = look && !missing.isEmpty ? VideoFabricFinder(frame, turns: media.turns + turns, flip: flip) : nil
+            for i in missing {
+                let r = follow(i, frame), path = seen.paths[i]
+                seen.follow(i, r, fabric: path.part == .face ? nil : there?.share(path.part, r ?? path.box, seen: false), at: t)
+            }
             before = frame
             work.progress = (t - from) / max(0.1, to - from)
             return true

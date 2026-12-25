@@ -763,7 +763,7 @@ enum VideoTimeline {
             turns: (clip.isPhoto ? 0 : (material.media[clip.path]?.turns ?? 0)) + clip.turns, width: w, height: h,
             follow: clip.followOn ? clip.follow?.smoothed(seconds: 0.5) : nil,
             steady: clip.stabilise && !clip.isPhoto ? material.steady[clip.path].map { $0.displayed(turns: clip.turns, flip: clip.flip) } : nil,
-            covers: covers, lights: covers.map { $0.kind == .blur ? $0.track : $0.track.steadied(seconds: 0.15) }, start: start, end: start + clip.duration)
+            covers: covers, lights: covers.map { $0.kind == .blur ? $0.path : $0.path.steadied(seconds: 0.15) }, start: start, end: start + clip.duration)
     }
 
     /**

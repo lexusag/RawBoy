@@ -75,6 +75,23 @@ struct VideoCoverFlare: Codable, Equatable, Sendable {
 }
 
 /**
+ * What the person set by hand at one moment: how far the cover is moved from where it was found, and how many times as large
+ * it is. It holds for that moment and fades out on both sides.
+ */
+struct VideoCoverChange: Codable, Equatable, Sendable {
+    /** Source time. */
+    var t: Double
+    var dx = 0.0
+    var dy = 0.0
+    var scale = 1.0
+    /** Source seconds until nothing of it is left. */
+    var reach = VideoCoverChange.seconds
+
+    /** Seconds of the video, not of the file, that a change takes to fade. */
+    static let seconds = 1.5
+}
+
+/**
  * Hides a tracked part of a clip with one of the looks of Pro's Censor. Whatever the look, the picture under it is averaged
  * away first over a good part of the cover's own size, so a light never lets the original through. [size] scales the tracked
  * box. The settings of every look are kept, so trying another one loses nothing.
@@ -90,6 +107,8 @@ struct VideoCover: Codable, Equatable, Identifiable, Sendable {
     var kind: VideoCoverKind = .blur
     var track: VideoTrack
     var size: Double = 1.4
+    /** What the person changed by hand here and there, in the order of time. [track] stays as it was found. */
+    var changes: [VideoCoverChange] = []
     /** What it was put on by itself, nil when it was picked by hand. */
     var found: VideoBodyPart?
     /** 0...100, how far it fades out past its outline; nil = as the kind has it. What is inside stays covered. */
@@ -133,6 +152,7 @@ struct VideoCover: Codable, Equatable, Identifiable, Sendable {
     func turned(_ turns: Int) -> VideoCover {
         var c = self
         c.track = track.turned(turns)
+        for _ in 0..<(((turns % 4) + 4) % 4) { for i in c.changes.indices { (c.changes[i].dx, c.changes[i].dy) = (-c.changes[i].dy, c.changes[i].dx) } }
         c.leak.angle = Self.angle(leak.angle + 90 * Double(turns))
         c.flare.angle = Self.angle(flare.angle + 90 * Double(turns))
         return c
@@ -141,6 +161,7 @@ struct VideoCover: Codable, Equatable, Identifiable, Sendable {
     var mirrored: VideoCover {
         var c = self
         c.track = track.mirrored
+        for i in c.changes.indices { c.changes[i].dx = -c.changes[i].dx }
         c.leak.angle = Self.angle(180 - leak.angle)
         c.flare.angle = Self.angle(180 - flare.angle)
         return c
@@ -152,7 +173,7 @@ struct VideoCover: Codable, Equatable, Identifiable, Sendable {
         return (d < 0 ? d + 360 : d) - 180
     }
 
-    private enum CodingKeys: String, CodingKey { case id, kind, track, size, found, edge, blur, blades, leak, flare }
+    private enum CodingKeys: String, CodingKey { case id, kind, track, size, changes, found, edge, blur, blades, leak, flare }
     /** What covers had before they had looks of their own. */
     private enum OldKeys: String, CodingKey { case seed }
 
@@ -162,6 +183,7 @@ struct VideoCover: Codable, Equatable, Identifiable, Sendable {
         kind = c.value(.kind, .blur)
         track = c.value(.track, VideoTrack(points: []))
         size = c.value(.size, 1.4)
+        changes = c.value(.changes, [])
         found = c.value(.found, nil)
         edge = c.value(.edge, nil)
         blur = c.value(.blur, 0.022)
@@ -184,6 +206,67 @@ struct VideoCover: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
+// MARK: Changes by hand
+
+extension VideoCover {
+    /**
+     * What the changes come to at source time [t]. Each holds in full at its own moment, whatever the others are: one fades
+     * out by the next at the latest. [weight] is how much of it is the person's.
+     */
+    func change(at t: Double) -> (dx: Double, dy: Double, scale: Double, weight: Double) {
+        var dx = 0.0, dy = 0.0, scale = 0.0, weight = 0.0
+        for (i, c) in changes.enumerated() {
+            var reach = max(0.05, c.reach)
+            if t < c.t, i > 0 { reach = min(reach, c.t - changes[i - 1].t) }
+            if t > c.t, i + 1 < changes.count { reach = min(reach, changes[i + 1].t - c.t) }
+            let d = abs(t - c.t) / max(1e-6, reach)
+            guard d < 1 else { continue }
+            let w = 1 - d * d * (3 - 2 * d)
+            dx += w * c.dx
+            dy += w * c.dy
+            scale += w * log(max(1e-3, c.scale))
+            weight += w
+        }
+        return (dx, dy, exp(scale), min(1, weight))
+    }
+
+    /** The box it covers at source time [t], before [size]: where it was found, with what was changed by hand. */
+    func at(_ t: Double) -> VideoTrackPoint? { track.at(t).map(changed) }
+
+    /** The path with the changes in it. */
+    var path: VideoTrack { changes.isEmpty ? track : VideoTrack(points: track.points.map(changed)) }
+
+    private func changed(_ p: VideoTrackPoint) -> VideoTrackPoint {
+        guard !p.isAbsent, !changes.isEmpty else { return p }
+        let c = change(at: p.t)
+        guard c.weight > 0 else { return p }
+        var q = p
+        q.x = min(1, max(0, p.x + c.dx))
+        q.y = min(1, max(0, p.y + c.dy))
+        q.w *= c.scale
+        q.h *= c.scale
+        // What the person has set by hand is certain.
+        if c.weight > 0.7 { q.sure = 1 }
+        return q
+    }
+
+    /** Moves the cover by [dx], [dy] and makes it [scale] times as large at source time [t], going back in [reach] seconds either way. */
+    mutating func change(at t: Double, dx: Double = 0, dy: Double = 0, scale: Double = 1, reach: Double = VideoCoverChange.seconds) {
+        guard let found = track.at(t), !found.isAbsent else { return }
+        let was = change(at: t)
+        // Not off the picture, or the way back would be longer than what is seen.
+        let x = min(1, max(0, found.x + was.dx + dx)) - found.x, y = min(1, max(0, found.y + was.dy + dy)) - found.y
+        let whole = min(Self.sizes.upperBound, max(Self.sizes.lowerBound, size * was.scale * scale))
+        // The same frame, or as good as: one change.
+        changes.removeAll { abs($0.t - t) < 0.05 }
+        changes.append(VideoCoverChange(t: t, dx: x, dy: y, scale: whole / max(1e-3, size), reach: reach))
+        changes.sort { $0.t < $1.t }
+    }
+
+    /** Takes back what was changed by hand round source time [t]. */
+    mutating func unchange(at t: Double) { changes.removeAll { abs($0.t - t) < $0.reach } }
+}
+
 /** What a clip was looked through for, and which part of its file (seconds). What was found is among the clip's covers. */
 struct VideoCoverSearch: Codable, Equatable, Sendable {
     var parts: [VideoBodyPart]
@@ -191,6 +274,11 @@ struct VideoCoverSearch: Codable, Equatable, Sendable {
     var to: Double
     /** Private parts were left uncovered where they are dressed. */
     var bareOnly = false
+    /** Which way of telling that did it. */
+    var way = VideoCoverSearch.way
+
+    /** 1: a single close look; took white clothes for bare, and what a tracker had lost too. */
+    static let way = 2
 
     init(parts: [VideoBodyPart], from: Double, to: Double, bareOnly: Bool = false) {
         (self.parts, self.from, self.to, self.bareOnly) = (parts, from, to, bareOnly)
@@ -202,10 +290,13 @@ struct VideoCoverSearch: Codable, Equatable, Sendable {
         from = try c.decode(Double.self, forKey: .from)
         to = try c.decode(Double.self, forKey: .to)
         bareOnly = c.value(.bareOnly, false)
+        way = c.value(.way, 1)
     }
 
     /** What it says about [parts], when private parts are wanted only where they are bare, or not. */
-    func known(bareOnly: Bool) -> Set<VideoBodyPart> { Set(parts.filter { $0 == .face || self.bareOnly == bareOnly }) }
+    func known(bareOnly: Bool) -> Set<VideoBodyPart> {
+        Set(parts.filter { $0 == .face || (self.bareOnly == bareOnly && (!bareOnly || way == Self.way)) })
+    }
 }
 
 /** Auto Cover: every clip is looked through for [search] by itself, and what is found gets [look]. */
@@ -239,7 +330,7 @@ extension VideoClip {
 
     /**
      * Puts [new], what a search for [parts] between [from] and [to] found, in place of what an earlier one had found. A
-     * cover that is still about the same thing keeps its look and size. Returns how many were too many.
+     * cover that is still about the same thing keeps its look, its size and what was changed by hand. Returns how many were too many.
      */
     @discardableResult
     mutating func cover(_ new: [VideoCover], parts: Set<VideoBodyPart>, from: Double, to: Double, bareOnly: Bool = false) -> Int {
@@ -253,6 +344,7 @@ extension VideoClip {
             let was = old.remove(at: k)
             c.id = was.id
             c.size = was.size
+            c.changes = was.changes
             c.takeLook(of: was)
             return c
         }
@@ -277,6 +369,22 @@ extension VideoTrack {
             guard !p.isAbsent, let o = other.at(p.t), !o.isAbsent else { return false }
             return p.box.touches(o.box)
         }
+    }
+}
+
+extension VideoTrack {
+    /** Whether it is there more than once, with nothing to cover in between. */
+    var isBroken: Bool { zip(points, points.dropFirst()).filter { !$0.isAbsent && $1.isAbsent }.count + (points.last.map { $0.isAbsent ? 0 : 1 } ?? 0) > 1 }
+
+    /** The path without the stretch round source time [t], from where it comes to where it goes. */
+    func without(stretchAt t: Double) -> VideoTrack {
+        guard let i = points.lastIndex(where: { $0.t <= t }) ?? points.indices.first, !points[i].isAbsent else { return self }
+        var a = i, b = i
+        while a > 0, !points[a - 1].isAbsent { a -= 1 }
+        while b + 1 < points.count, !points[b + 1].isAbsent { b += 1 }
+        var out = points
+        out.replaceSubrange(a...b, with: [.absent(points[a], at: points[a].t)] + (b > a ? [.absent(points[b], at: points[b].t)] : []))
+        return VideoTrack(points: out)
     }
 }
 
@@ -331,7 +439,7 @@ extension VideoProject {
         for (i, c) in clips.enumerated() where !c.hidden {
             let to = c.hold != nil ? c.sourceIn + 0.001 : c.sourceOut
             var spans: [(from: Double, to: Double)] = []
-            for s in c.covers.flatMap({ $0.track.unsureSpans(from: c.sourceIn, to: to) }).sorted(by: { $0.from < $1.from }) {
+            for s in c.covers.flatMap({ $0.path.unsureSpans(from: c.sourceIn, to: to) }).sorted(by: { $0.from < $1.from }) {
                 if let last = spans.last, s.from <= last.to { spans[spans.count - 1].to = max(last.to, s.to) } else { spans.append(s) }
             }
             out += spans.map { s in
