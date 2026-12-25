@@ -8,8 +8,8 @@ import {
   activeCensorLayers,
   CENSOR_EFFECT_ID,
   CENSOR_FADE_MAX,
-  CENSOR_SIZE_MAX,
   CENSOR_SIZE_MIN,
+  blurRadius,
   coverRadius,
   MAX_CENSOR_LAYERS,
   MAX_CENSOR_SHAPES,
@@ -118,7 +118,7 @@ export function packCensor(
     u.edge[i] = (CENSOR_FADE_MAX * l.softness) / 100;
     const cover = coverRadius(l) * long;
     u.kind.set([CENSOR_EFFECT_ID[l.effect], cover, MOSAIC_SHAPE_ID[l.mosaicShape], l.seed], o);
-    u.extra.set([l.glassColour / 100, l.contrast / 100, l.keepColour / 100, l.blades], o);
+    u.extra.set([l.effect === 'blur' ? blurRadius(Math.max(l.size, CENSOR_SIZE_MIN), cover, long) : l.glassColour / 100, l.contrast / 100, l.keepColour / 100, l.blades], o);
     u.param.set([l.effect === 'blur' ? blurRadius(l.size, cover, long) : Math.max(2, l.size * long), l.strength / 100, next, l.shapes.length], o);
     for (const e of l.shapes) {
       const rx = Math.max(1, e.rx * long);
@@ -139,16 +139,6 @@ export function packCensor(
     ...(flares.length ? [u.hideFlares.at, u.hideFlares.form, u.hideFlares.tint, u.hideFlares.look].map((a) => Array.from(a).join(',')) : []),
   ].join('|');
   return u;
-}
-
-/**
- * A lens blur's disc for a layer covering [cover] pixels: Size goes from about the cover's radius to 2.6 times it, so a small
- * cover is always blurred enough. Over a large one it stops at what a lens does to a photo (2.8% to 8% of the long side,
- * 4.7% by default; blurs made by hand for posting measured 2% to 3.5%, but at 2% a small detail still showed).
- */
-function blurRadius(size: number, cover: number, long: number): number {
-  const t = Math.log(Math.min(CENSOR_SIZE_MAX, Math.max(CENSOR_SIZE_MIN, size)) / CENSOR_SIZE_MIN) / Math.log(CENSOR_SIZE_MAX / CENSOR_SIZE_MIN);
-  return Math.max(2, size * long, Math.min(cover * (0.9 + 1.7 * t), long * 0.028 * (0.08 / 0.028) ** t));
 }
 
 function invertColumnMajor(m: Float32Array): Float32Array {

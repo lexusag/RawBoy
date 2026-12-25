@@ -252,6 +252,8 @@ public enum Censor {
     /** Effect size range, fractions of the long side; the floor keeps every effect coarser than any contour under it. */
     public static let sizeMin: Float = 0.006
     public static let sizeMax: Float = 0.08
+    /** Lens blur goes on below that, down to a disc of this size: a light blur, which no longer hides what is under it. */
+    public static let blurMin: Float = 0.001
     static let defaultSize: Float = 0.025
     /** The least Edge softness a layer starts with once it has a stripe: pulled over the photo's side it fades out like a gradient. */
     static let stripeSoftness: Float = 80
@@ -377,10 +379,15 @@ public enum Censor {
      * A lens blur's disc for a layer covering `cover` pixels: Size goes from about the cover's radius to 2.6 times it, so
      * a small cover is always blurred enough. Over a large one it stops at what a lens does to a photo (2.8% to 8% of the
      * long side, 4.7% by default; blurs made by hand for posting measured 2% to 3.5%, but at 2% a small detail still showed).
+     * Below `sizeMin` it is a light blur, down to `blurMin` of the long side whatever the cover.
      */
     public static func blurRadius(_ size: Float, cover: Float, long: Float) -> Float {
-        let t = log(size.clamped(sizeMin, sizeMax) / sizeMin) / log(sizeMax / sizeMin)
-        return max(2, size * long, min(cover * (0.9 + 1.7 * t), long * 0.028 * pow(0.08 / 0.028, t)))
+        let s = size.clamped(sizeMin, sizeMax)
+        let t = log(s / sizeMin) / log(sizeMax / sizeMin)
+        let hiding: Float = max(2, s * long, min(cover * (0.9 + 1.7 * t), long * 0.028 * pow(0.08 / 0.028, t)))
+        if size >= sizeMin { return hiding }
+        let least: Float = max(1, blurMin * long)
+        return least * pow(hiding / least, log(max(size, blurMin) / blurMin) / log(sizeMin / blurMin))
     }
 
     /** Where film_leak.glsl's free streak starts in its box (behind the middle, in half lengths), and how much of its length still covers. */
@@ -563,7 +570,7 @@ public enum Censor {
             var l = CensorLayer(effect)
             l.name = o["name"] as? String ?? effect.label
             l.enabled = o["enabled"] as? Bool ?? true
-            l.size = num(o["size"], sizeMin, sizeMax) ?? defaultSize
+            l.size = num(o["size"], effect == .blur ? blurMin : sizeMin, sizeMax) ?? defaultSize
             l.strength = num(o["strength"], 0, 100) ?? 100
             l.softness = num(o["softness"], 0, 100) ?? 0
             l.seed = number(o["seed"]) == nil ? 0 : (o["seed"] as? NSNumber)?.doubleValue ?? 0

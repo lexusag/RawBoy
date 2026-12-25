@@ -164,6 +164,8 @@ export const CENSOR_RADIUS_MAX = 0.15;
  */
 export const CENSOR_SIZE_MIN = 0.006;
 export const CENSOR_SIZE_MAX = 0.08;
+/** Lens blur goes on below that, down to a disc of this size: a light blur, which no longer hides what is under it. */
+export const CENSOR_BLUR_MIN = 0.001;
 export const DEFAULT_CENSOR_SIZE = 0.025;
 /** Defaults of the effects' own sliders. */
 export const DEFAULT_GLASS_COLOUR = 0;
@@ -376,6 +378,21 @@ export function coverRadius(l: CensorLayer): number {
   return r;
 }
 
+/**
+ * A lens blur's disc for a layer covering [cover] pixels: Size goes from about the cover's radius to 2.6 times it, so a small
+ * cover is always blurred enough. Over a large one it stops at what a lens does to a photo (2.8% to 8% of the long side,
+ * 4.7% by default; blurs made by hand for posting measured 2% to 3.5%, but at 2% a small detail still showed). Below
+ * CENSOR_SIZE_MIN it is a light blur, down to CENSOR_BLUR_MIN of the long side whatever the cover.
+ */
+export function blurRadius(size: number, cover: number, long: number): number {
+  const s = Math.min(CENSOR_SIZE_MAX, Math.max(CENSOR_SIZE_MIN, size));
+  const t = Math.log(s / CENSOR_SIZE_MIN) / Math.log(CENSOR_SIZE_MAX / CENSOR_SIZE_MIN);
+  const hiding = Math.max(2, s * long, Math.min(cover * (0.9 + 1.7 * t), long * 0.028 * (0.08 / 0.028) ** t));
+  if (size >= CENSOR_SIZE_MIN) return hiding;
+  const least = Math.max(1, CENSOR_BLUR_MIN * long);
+  return least * (hiding / least) ** (Math.log(Math.max(size, CENSOR_BLUR_MIN) / CENSOR_BLUR_MIN) / Math.log(CENSOR_SIZE_MIN / CENSOR_BLUR_MIN));
+}
+
 /** Half the box's extent along direction [a] (radians). */
 const extent = (b: CoverBox, a: number) => Math.abs(Math.cos(a - b.angle)) * b.hx + Math.abs(Math.sin(a - b.angle)) * b.hy;
 
@@ -572,7 +589,7 @@ export function parseCensor(raw: unknown): CensorLayer[] {
       name: typeof l.name === 'string' ? l.name : CENSOR_EFFECT_NAMES[effect],
       enabled: l.enabled !== false,
       effect,
-      size: finite(l.size) ? clamp(l.size, CENSOR_SIZE_MIN, CENSOR_SIZE_MAX) : DEFAULT_CENSOR_SIZE,
+      size: finite(l.size) ? clamp(l.size, effect === 'blur' ? CENSOR_BLUR_MIN : CENSOR_SIZE_MIN, CENSOR_SIZE_MAX) : DEFAULT_CENSOR_SIZE,
       softness: finite(l.softness) ? clamp(l.softness, 0, 100) : 0,
       strength: finite(l.strength) ? clamp(l.strength, 0, 100) : 100,
       seed: finite(l.seed) ? l.seed : 0,

@@ -39,7 +39,7 @@ uniform vec4 uCensorKind[MAX_CENSOR];    // effect (0 oil paint, 1 mosaic, 2 sme
 uniform vec4 uCensorParam[MAX_CENSOR];   // effect size (full-res px; lens blur: the disc's radius), strength 0..1, first shape, shapes
 uniform vec4 uCensorShape[MAX_SHAPES];   // centre (full-res px), half sizes (px)
 uniform vec4 uCensorTurn[MAX_SHAPES];    // cos, sin of its angle; soft edge (fraction of the short half; a stripe: its bend, 1/px); 0 ellipse, 1 rounded rectangle, 2 stripe
-uniform vec4 uCensorExtra[MAX_CENSOR];   // mosaic glass colour, halftone/hatching contrast, hatching keep colour (0..1); lens blur's blades (0 = round)
+uniform vec4 uCensorExtra[MAX_CENSOR];   // mosaic glass colour, halftone/hatching contrast, hatching keep colour (0..1), lens blur's blades (0 = round); a lens blur's first: the least disc that hides (full-res px)
 uniform vec4 uCensorEdge;                // per layer: how far its shapes fade out past their outline (fraction of the radius)
 uniform float uCensorView;               // 1 = show the cover (solid red, its soft edge yellow)
 uniform float uHidePx;                   // how far the photo is averaged under light that hides it (full-res px)
@@ -451,13 +451,14 @@ void main() {
     vec4 orig = texelFetch(uInput, texel, 0);
     vec2 p = uInputRect.xy + gl_FragCoord.xy * uInputRect.zw; // full-resolution position
     vec3 c = orig.rgb;
+    float shown = 0.0;
+    float hidden = 0.0; // how far the lights and layers so far hide the photo here
     if (uFlCount > 0 || uLfCount > 0) {
         vec3 light = lfExpose(flExposeLight(vec3(0.0), p), p);
         float m = smoothstep(0.35, 0.65, max(light.r, max(light.g, light.b)));
         if (m > 0.0) c = mix(c, smoothAt(p, uHidePx), m);
+        hidden = m;
     }
-    float shown = 0.0;
-    float hidden = 0.0; // how far the layers so far hide the photo here
     for (int i = 0; i < MAX_CENSOR; i++) {
         if (i >= uCensorCount) break;
         float cov = coverage(i, p);
@@ -469,6 +470,7 @@ void main() {
         float seed = kind.w;
         vec4 extra = uCensorExtra[i];
         float alpha = cov;
+        float hides = 1.0;
         gFloor = 0.7 * kind.y;
         vec4 e;
         if (kind.x < 0.5) e = paint(p, size, seed);
@@ -482,7 +484,9 @@ void main() {
             // Focus falls off as behind a lens: the disc grows with the coverage, so the sharp photo is never seen through a
             // blurred one. It only mixes in where the disc is smaller than the source copy can show.
             // Over another layer its almost sharp edge would bring back what that one hides: there the disc keeps its size
-            // and the edge is a mix.
+            // and the edge is a mix. So does a light blur, which hides little itself: there it is as wide as one that hides.
+            hides = smoothstep(0.3, 1.0, size / extra.x);
+            size = mix(size, extra.x, hidden);
             float full = max(cov, hidden);
             alpha = smoothstep(0.0, min(2.0 * uImageSize.x / uSourceSize.x, 0.9 * size), size * cov);
             alpha = mix(alpha, min(alpha, cov), hidden);
@@ -498,7 +502,7 @@ void main() {
             eff = mix(eff, displayToScene(brush.rgb) * e.a, brush.a);
         }
         c = mix(c, eff, alpha);
-        hidden = max(hidden, cov * par.y);
+        hidden = max(hidden, cov * par.y * hides);
     }
     if (uCensorView > 0.5 && shown > 0.0) {
         vec3 mark = displayToScene(mix(vec3(1.0, 0.8, 0.1), vec3(0.95, 0.1, 0.08), step(0.98, shown)));

@@ -150,7 +150,7 @@ enum VideoCoverGround {
             return SIMD4(1, max(1.4 * cover / long, blurred ? 0.06 : 0.004), 0, fade)
         }
         // A face that fills the picture is still known at what a lens does to a photo: at least 40% of the cover's radius.
-        return SIMD4(0, max(Censor.blurRadius(c.blur, cover: cover, long: long), 0.4 * cover) / long, Float(c.blades), fade)
+        return SIMD4(0, max(Censor.blurRadius(max(c.blur, Censor.sizeMin), cover: cover, long: long), 0.4 * cover) / long, Float(c.blades), fade)
     }
 
     /** The covers' leaks and flares, laid over them in a picture of [width] × [height] pixels. */
