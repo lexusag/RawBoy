@@ -20,15 +20,16 @@ const W = 400;
 const H = 400;
 const FACE = 300; // face width in pixels: landmarks spread over it
 
-/** Even skin-coloured image (linear Rec.2020) with [spots]: (x, y, radius, brightness factor). */
-function image(spots: [number, number, number, number][]): PreviewImage {
+/** Even skin-coloured image (linear Rec.2020) with [spots]: (x, y, radius, brightness factor, its red channel's if other). */
+function image(spots: [number, number, number, number, number?][]): PreviewImage {
   const pixels = new Uint16Array(W * H * 3);
   for (let y = 0; y < H; y++) {
     for (let x = 0; x < W; x++) {
       let f = 1;
-      for (const [sx, sy, r, k] of spots) if ((x - sx) ** 2 + (y - sy) ** 2 <= r * r) f = k;
+      let red = 1;
+      for (const [sx, sy, r, k, kr = k] of spots) if ((x - sx) ** 2 + (y - sy) ** 2 <= r * r) [f, red] = [k, kr];
       const i = (y * W + x) * 3;
-      pixels[i] = floatToHalf(0.3 * f);
+      pixels[i] = floatToHalf(0.3 * red);
       pixels[i + 1] = floatToHalf(0.2 * f);
       pixels[i + 2] = floatToHalf(0.15 * f);
     }
@@ -50,21 +51,37 @@ function skin(): SkinMask {
 const gainAt = (m: { width: number; data: Float32Array }, x: number, y: number, ch = 2) => m.data[(y * m.width + x) * 4 + ch];
 
 describe('PortraitRetouch', () => {
-  it('heals a small dark spot and leaves even skin alone', () => {
-    const map = buildRetouchMap(image([[200, 250, 2, 0.6]]), skin(), 40)!;
+  const PIMPLE: [number, number, number, number, number] = [200, 250, 2, 0.78, 0.97]; // a little darker, and red
+
+  it('heals a pimple by half at 40 and leaves even skin alone', () => {
+    const map = buildRetouchMap(image([PIMPLE]), skin(), 40)!;
     expect(map.width).toBe(W);
-    expect(gainAt(map, 200, 250)).toBeGreaterThan(0.2); // lifted toward the surrounding skin (0.74 EV down)
+    const gone = Math.log2(1 / 0.78); // what green lacks
+    expect(gainAt(map, 200, 250)).toBeGreaterThan(0.3 * gone);
+    expect(gainAt(map, 200, 250)).toBeLessThan(0.7 * gone);
     expect(Math.abs(gainAt(map, 100, 300))).toBeLessThan(0.01);
     expect(map.data[(300 * W + 100) * 4]).toBeCloseTo(1, 3); // the skin mask rides along in r
   });
 
-  it('keeps moles (very dark, sharp)', () => {
-    const map = buildRetouchMap(image([[200, 250, 3, 0.2]]), skin(), 40)!;
-    expect(gainAt(map, 200, 250)).toBeLessThan(0.1);
+  it('heals a pimple completely with Blemishes at 100', () => {
+    const map = buildRetouchMap(image([PIMPLE]), skin(), { ...ZERO_RETOUCH_WEIGHTS, blemishes: 100 })!;
+    const green = 0.2 * 0.78 * 2 ** gainAt(map, 200, 250);
+    const red = 0.3 * 0.97 * 2 ** gainAt(map, 200, 250, 1);
+    expect(green / 0.2).toBeGreaterThan(0.93);
+    expect(green / 0.2).toBeLessThan(1.05);
+    expect(red / 0.3).toBeGreaterThan(0.93);
+    expect(red / 0.3).toBeLessThan(1.05);
+  });
+
+  it('keeps moles: very dark ones, and dark brown ones', () => {
+    for (const [r, k] of [[3, 0.2], [3, 0.6], [2, 0.6]]) {
+      const map = buildRetouchMap(image([[200, 250, r, k]]), skin(), { ...ZERO_RETOUCH_WEIGHTS, blemishes: 100 })!;
+      expect(gainAt(map, 200, 250), `radius ${r}, ${k}`).toBeLessThan(0.1);
+    }
   });
 
   it('heals more at higher strength', () => {
-    const img = image([[200, 250, 2, 0.75]]);
+    const img = image([PIMPLE]);
     expect(gainAt(buildRetouchMap(img, skin(), 80)!, 200, 250)).toBeGreaterThan(gainAt(buildRetouchMap(img, skin(), 20)!, 200, 250));
   });
 
