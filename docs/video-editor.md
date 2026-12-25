@@ -154,10 +154,11 @@ file. Once saved, a project **saves its changes by itself**. A video that was ne
 is offered the next time. Files that were moved or renamed are looked for by name and length next to the project and next
 to the other clips; **Locate…** searches another folder.
 
-**From RawBoy Viewer:** its **Send to RawBoy Video** (right-click menu and Photo menu, for the selected videos) opens
-`rawboy-desktop://video?path=…`: Desktop switches to Video and adds the videos (folders: the videos inside) as clips at the
-end of the timeline, converted through ffmpeg when AVFoundation can't show them. In Browse mode the same command is
-in-process (`DesktopHandOff`).
+**From RawBoy Viewer:** its **Send to RawBoy Video** (right-click menu and Photo menu, for the selected videos, RAW takes
+and folders; double-clicking a `.rbraw` take does the same) opens `rawboy-desktop://video?path=…`: Desktop switches to
+Video and adds them (folders: the videos and takes inside) as clips at the end of the timeline, converting through ffmpeg
+when AVFoundation can't show them and developing takes as above. In Browse mode the same command is in-process
+(`DesktopHandOff`).
 
 ## New Montage
 
