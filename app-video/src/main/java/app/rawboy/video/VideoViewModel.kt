@@ -23,6 +23,7 @@ import app.rawboy.film.FilmStocks
 import app.rawboy.rawvideo.TorchRules
 import app.rawboy.rawvideo.VideoDenoise
 import app.rawboy.track.SubjectFinder
+import app.rawboy.track.SubjectTracker
 import app.rawboy.gimbal.ExposureGlide
 import app.rawboy.gimbal.Gimbal
 import app.rawboy.gimbal.GimbalEvent
@@ -350,7 +351,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
     /** Follows a subject in the viewfinder: focus stays on it, and the gimbal turns after it. */
     val follower = SubjectFollower(
         listener = object : SubjectFollower.Listener {
-            override fun onSeen(x: Float, y: Float, changed: Boolean, ageMs: Long) = turnGimbal(x, y, changed, ageMs)
+            override fun onSeen(sight: SubjectTracker.Sight) = turnGimbal(sight)
             override fun onFocus(x: Float, y: Float) = camera.followFocus(x, y)
             override fun onEnded(why: SubjectFollower.End) {
                 gimbal.unfollow()
@@ -802,8 +803,8 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         camera.clearFocusLock()
     }
 
-    /** The gimbal turns to keep the followed subject, now at ([x], [y]) of the picture, where it was; to another one it glides. */
-    private fun turnGimbal(x: Float, y: Float, changed: Boolean, ageMs: Long) {
+    /** The gimbal turns to keep the followed subject, now at [sight] of the picture, where it was; to another one it glides. */
+    private fun turnGimbal(sight: SubjectTracker.Sight) {
         val state = _ui.value
         val lens = state.activeLens ?: return
         val frame = state.viewfinderFrame ?: return
@@ -812,8 +813,8 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         )
         val degrees = deviceDegrees
         gimbal.see(
-            ViewAngles.of(x, y, tanWidth, tanHeight, degrees), System.nanoTime() - TRACK_COPY_AGE_NS - ageMs * 1_000_000,
-            front = false, degrees, changed,
+            ViewAngles.of(sight.x, sight.y, tanWidth, tanHeight, degrees, sight.sureX, sight.sureY),
+            System.nanoTime() - TRACK_COPY_AGE_NS - sight.ageMs * 1_000_000, front = false, degrees, sight.changed,
         )
     }
 

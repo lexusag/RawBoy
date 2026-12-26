@@ -33,11 +33,8 @@ class SubjectFollower(
     }
 
     interface Listener {
-        /**
-         * The subject is at ([x], [y]), [ageMs] before the newest copy. [changed]: it is another one than before, or
-         * another part of it.
-         */
-        fun onSeen(x: Float, y: Float, changed: Boolean, ageMs: Long)
+        /** The subject is seen in the newest copy, or was a moment before it. */
+        fun onSeen(sight: SubjectTracker.Sight)
 
         /** Focus and metering belong at ([x], [y]) now: a few times a second, only while the subject is seen. */
         fun onFocus(x: Float, y: Float)
@@ -111,7 +108,7 @@ class SubjectFollower(
         val at = Spot(s.markX, s.markY, hidden = !s.seen)
         _spot.value = at
         if (!s.seen) return
-        listener.onSeen(s.x, s.y, s.changed, s.ageMs)
+        listener.onSeen(s)
         // Each move is a new camera request: a few a second keep the focus box on the subject.
         val last = focused
         val moved = last == null || abs(at.x - last.x) >= MIN_FOCUS_MOVE || abs(at.y - last.y) >= MIN_FOCUS_MOVE

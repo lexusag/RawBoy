@@ -113,6 +113,8 @@ correctly); **Settings › Mirror selfies** (Android; iOS: *Mirror front camera*
     picture when tracking began (not nearer the edge than 60% of the way out); its stick moves that place. Another subject
     (a double-tap on somebody else, or the head when the face was lost) isn't swung to: the gimbal glides there, slow at both ends and at
     28° a second at most, and the new subject comes to the old one's place in the picture. So does one that was out of sight.
+    On a plain edge (of a screen, a door) the picture doesn't tell where along it the spot is: the gimbal turns only the other way. If it swings
+    to and fro all the same, it slows to 8° a second for a while.
   - The first time, the gimbal wiggles about 4° to and fro for a second: that shows which way pan and tilt go, whatever
     the subject does, and is remembered. Then it turns at up to 60° a second. The gimbal stops within 0.4 s of losing the subject,
     and by itself 0.2 s after the last command. It is let go 5 s after leaving the camera.
@@ -157,8 +159,9 @@ correctly); **Settings › Mirror selfies** (Android; iOS: *Mirror front camera*
   the pose, so it is followed with the face turned away or covered too, and the ring goes back to it whenever the pattern loses it or slides
   off. A tap on an animal (cat, dog, bird, horse and the like) tracks it as a whole: the models don't tell its head. The ring slides over instead
   of jumping. While the pattern still sees the subject, nobody else is taken for it; while it doesn't, only somebody near its place and of a like
-  size, or after 1.5 s the only person in the picture. Dragging the ring tracks exactly that spot. People smaller than about a third of the
-  picture's height may not be found; they are tracked as a spot, as before. Logcat `RawBoySubjects`.
+  size, or after 1.5 s the only person in the picture. Dragging the ring tracks exactly that spot. The
+  part of the picture around a tap or a small subject is looked at enlarged, and a thing three times before it is taken for one. People smaller than about
+  a third of the picture's height may not be found; they are tracked as a spot, as before. Logcat `RawBoySubjects`.
   Tracking doesn't use LiDAR: the back wide lens stays the plain camera, since swapping to the LiDAR camera restarted
   the viewfinder and shifted its colour and brightness.
 - **Selfie flash (Android):** the selfie camera has no flash unit, so the bolt button there turns on a **screen flash**: on the

@@ -10,8 +10,11 @@ import kotlin.math.min
 
 /** Finds people and animals in a small grey copy of the viewfinder ([SubjectFinder]; a stand-in in tests). */
 interface FigureFinder {
-    /** All of them; a person's [Figure.aim] is where the head should be, judging by the figure. */
-    fun figures(frame: LumaFrame): List<Figure>
+    /**
+     * All of them; a person's [Figure.aim] is where the head should be, judging by the figure. [around]: only those near it,
+     * looked for larger: small figures are found there that are missed in the whole picture.
+     */
+    fun figures(frame: LumaFrame, around: Box? = null): List<Figure>
 
     /** The head of the person [figure], seen from any side; null when it can't be told. */
     fun head(frame: LumaFrame, figure: Figure): Box?
@@ -45,6 +48,8 @@ class SubjectTracker(
      * One copy's answer. ([x], [y]): the subject, or where it was last while not [seen]. ([markX], [markY]): where to show
      * it: it slides over to another place instead of jumping. [changed]: another subject, or another part of it, than in
      * the copy before: whoever turns after it has to glide there. [ageMs]: how long before this copy it was seen there.
+     * [sureX], [sureY]: whether the picture tells its place that way: along an edge it slides, and a gimbal turning after it
+     * would push it on.
      */
     data class Sight(
         val x: Float,
@@ -56,6 +61,8 @@ class SubjectTracker(
         val changed: Boolean = false,
         val end: End? = null,
         val ageMs: Long = 0,
+        val sureX: Boolean = true,
+        val sureY: Boolean = true,
     )
 
     /** What was asked for by [start], for the first copy after it. */
@@ -87,6 +94,8 @@ class SubjectTracker(
     private var lastSeen = 0L
     private var lastLook = 0L
     private var looking = false
+    /** Looks still to come at a tapped thing: a figure missed in one copy is often found in the next. */
+    private var tries = 0
     /** What the last look cost. */
     private var lookMs = 0L
     private val answer = AtomicReference<Answer?>()
@@ -125,6 +134,7 @@ class SubjectTracker(
         begin = null
         active = false
         choosing = false
+        tries = 0
         moved = false
         target = null
         patch = null
@@ -210,6 +220,8 @@ class SubjectTracker(
         look(frame, now)
         val seen = patch != null || fromLook
         return sight(now, seen, searching = !seen && unseen > PatternTracker.LOST_AFTER_MS, changed, ageMs = if (fromLook) ageMs else 0L)
+            // On a figure the looks put a slid patch right.
+            .copy(sureX = target != null || r?.looseX != true, sureY = target != null || r?.looseY != true)
     }
 
     /** The first copy: the spot is followed at once, while the finder looks who is there. */
@@ -227,6 +239,7 @@ class SubjectTracker(
         }
         choosing = finder != null && b.face == null && !b.exact
         if (!started && !choosing && target == null) return over(End.TOO_PLAIN)
+        tries = if (choosing) TRIES else 0
         lastLook = 0L
         looking = false
         look(frame, now, b)
@@ -236,9 +249,11 @@ class SubjectTracker(
     /** Asks the finder about this copy when it is time: soon after a start, then a few times a second while on a figure. */
     private fun look(frame: LumaFrame, now: Long, first: Begin? = null) {
         val finder = finder ?: return
-        if (looking || (!choosing && target == null) || now - lastLook < lookEvery()) return
+        if (target == null && !choosing && (tries == 0 || patch == null)) return
+        if (looking || now - lastLook < lookEvery()) return
         looking = true
         lastLook = now
+        if (tries > 0) tries--
         val ask = Look(run, frame, now, patch, first?.takeIf { it.face == null }, target, now - lastSeen)
         looks.execute {
             val from = clock()
@@ -256,14 +271,16 @@ class SubjectTracker(
 
     /** On the finder's thread: the figure meant, with its head. */
     private fun choose(finder: FigureFinder, ask: Look): Figure? {
-        val figures = finder.figures(ask.frame)
         val b = ask.begin
         val t = ask.target
         val figure = when {
-            t != null -> SubjectPick.again(t, ask.patch, ask.unseenMs, figures)
-            b == null -> null
-            b.any -> SubjectPick.main(figures)
-            else -> SubjectPick.at(b.x, b.y, figures)
+            t != null -> SubjectPick.again(t, ask.patch, ask.unseenMs, finder.figures(ask.frame, t.box.takeIf { ask.patch != null }))
+            b?.any == true -> SubjectPick.main(finder.figures(ask.frame))
+            else -> {
+                val (x, y) = b?.let { it.x to it.y } ?: ask.patch ?: return null
+                SubjectPick.at(x, y, finder.figures(ask.frame))
+                    ?: SubjectPick.at(x, y, finder.figures(ask.frame, Box.around(x, y, 0f, 0f)))
+            }
         } ?: return null
         return if (figure.kind == Figure.Kind.PERSON) figure.copy(aim = finder.head(ask.frame, figure) ?: figure.aim) else figure
     }
@@ -353,6 +370,8 @@ class SubjectTracker(
         /** On a hot phone, and at most on one where a look takes long: [LOOK_REST] times as long as it takes. */
         const val SAVING_LOOK_MS = 700L
         private const val LOOK_REST = 3
+        /** Looks for a figure at a tap before it is taken for a thing. */
+        const val TRIES = 3
         private const val GIVE_UP_MS = PatternTracker.LOST_AFTER_MS + PatternTracker.SEARCH_FOR_MS
         const val MARK_GLIDE_MS = 350L
         private const val ONLY_FACE_MS = 1_500L

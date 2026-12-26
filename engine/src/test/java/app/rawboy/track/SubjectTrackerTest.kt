@@ -32,7 +32,7 @@ class SubjectTrackerTest {
     private var cost = 0L
     private val tracker = SubjectTracker(
         object : FigureFinder {
-            override fun figures(frame: LumaFrame): List<Figure> {
+            override fun figures(frame: LumaFrame, around: Box?): List<Figure> {
                 looks++
                 now += cost
                 // The guess is a little low, as from the figure alone.
@@ -98,7 +98,32 @@ class SubjectTrackerTest {
         assertEquals(a.x / W.toFloat(), s.x, 0.02f)
         assertEquals(a.y / H.toFloat(), s.y, 0.02f)
         assertFalse(tracker.onFigure)
-        assertEquals("one look at the start", 1, looks)
+        assertEquals("each look also closer around the tap", 2 * SubjectTracker.TRIES, looks)
+    }
+
+    @Test
+    fun aFigureMissedAtTheTapIsFoundInTheNextLook() {
+        val a = Someone(90, 200, 2).also { people += it }
+        a.found = false
+        tracker.start(a.x / W.toFloat(), a.y / H.toFloat())
+        repeat(4) { next() }
+        assertFalse(tracker.onFigure)
+        a.found = true
+        val sights = (1..8).map { next()!! }
+        assertEquals("told once that it is another place", 1, sights.count { it.changed })
+        assertOn(a, sights.last())
+    }
+
+    @Test
+    fun anUprightEdgeTellsOnlyWhereItIsSideways() {
+        val edge = { shift: Int -> LumaFrame(W, H, ByteArray(W * H) { (if (it % W < 100 + shift) 40 else 160).toByte() }, 0) }
+        val alone = SubjectTracker(null, { it.run() }, { now })
+        alone.start(100f / W, 0.5f)
+        repeat(5) {
+            now += 40
+            val s = alone.frame(edge(it))!!
+            if (it > 0) assertTrue("$s", s.seen && s.sureX && !s.sureY)
+        }
     }
 
     /** 214 ms a look on the phone, four times a second, kept a core busy. */

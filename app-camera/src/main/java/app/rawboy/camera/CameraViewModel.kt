@@ -3256,7 +3256,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         )
         val degrees = deviceDegrees
         gimbal.see(
-            ViewAngles.of(sight.x, sight.y, tanWidth, tanHeight, degrees),
+            ViewAngles.of(sight.x, sight.y, tanWidth, tanHeight, degrees, sight.sureX, sight.sureY),
             System.nanoTime() - TRACK_COPY_AGE_NS - sight.ageMs * 1_000_000, lens.isFront, degrees, sight.changed,
         )
     }

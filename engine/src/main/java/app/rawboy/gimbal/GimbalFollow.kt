@@ -11,17 +11,21 @@ import kotlin.math.sign
 /**
  * Where a point of the viewfinder is, as angles from the middle of the picture: [right] and [up] in degrees, as the
  * person looking at the screen has them, however the phone is held. [halfWidth] is half the picture's angle from side
- * to side that way, [halfHeight] from top to bottom.
+ * to side that way, [halfHeight] from top to bottom. [rightSure], [upSure]: whether the picture tells its place that way.
  */
-data class ViewAngles(val right: Float, val up: Float, val halfWidth: Float, val halfHeight: Float) {
+data class ViewAngles(
+    val right: Float, val up: Float, val halfWidth: Float, val halfHeight: Float, val rightSure: Boolean = true, val upSure: Boolean = true,
+) {
     companion object {
         /**
          * [x], [y]: the point as the viewfinder shows it (fractions, phone upright). [tanWidth], [tanHeight]: tangents of
          * half the picture's angle of view along the phone's short and long side. [degrees]: the phone's turn clockwise
          * from upright, in quarter turns. A selfie's mirrored viewfinder needs nothing else: what it shows on the right
-         * is on the viewer's right.
+         * is on the viewer's right. [sureX], [sureY]: whether [x] and [y] can be trusted.
          */
-        fun of(x: Float, y: Float, tanWidth: Float, tanHeight: Float, degrees: Int): ViewAngles {
+        fun of(
+            x: Float, y: Float, tanWidth: Float, tanHeight: Float, degrees: Int, sureX: Boolean = true, sureY: Boolean = true,
+        ): ViewAngles {
             val gx = (2f * x - 1f) * tanWidth
             val gy = (1f - 2f * y) * tanHeight
             val (right, up) = when (degrees) {
@@ -34,6 +38,7 @@ data class ViewAngles(val right: Float, val up: Float, val halfWidth: Float, val
             return ViewAngles(
                 atanDegrees(right), atanDegrees(up),
                 atanDegrees(if (sideways) tanHeight else tanWidth), atanDegrees(if (sideways) tanWidth else tanHeight),
+                if (sideways) sureY else sureX, if (sideways) sureX else sureY,
             )
         }
 
@@ -64,6 +69,10 @@ data class ViewAngles(val right: Float, val up: Float, val halfWidth: Float, val
  * Another subject (or another part of it) isn't swung to: the place followed glides from the old one to the new, slow at
  * both ends, and the new subject comes to where the old one was in the picture. So does one that was out of sight.
  *
+ * An axis whose place the picture doesn't tell stays still ([ViewAngles.rightSure]): the patch slides along an edge, the
+ * gimbal would turn after it and carry it on. And whatever makes the gimbal swing to and fro, it is slowed down
+ * ([Axis.calmed]).
+ *
  * Which way an axis turns is found out once ([Directions], remembered) by a small wiggle to and fro: only a movement of
  * its own tells the camera's turning from the subject's. Judged from ordinary following, a subject that walks faster than
  * the gimbal turns looks just like an axis turning the wrong way.
@@ -93,6 +102,8 @@ class GimbalFollow(var directions: Directions = Directions()) {
         var own = 0f
         /** Whether [place] is known; not before the first sighting, nor after the axis turned out reversed. */
         var placed = false
+        /** When the picture last told [place]. */
+        var told = 0L
         /** Where in the picture it should be, and how far the stick may move that. */
         var aim = 0f
         var aimLimit = 0f
@@ -183,8 +194,29 @@ class GimbalFollow(var directions: Directions = Directions()) {
         /** How far the followed place was from the new subject when the glide to it began. */
         var off = 0f
 
-        /** Where in the picture the followed place should be by [at], as [place] and the turning have it. */
-        fun expected(at: Long, since: Float): Float = if (placed) place + own * since - headingAt(at - ANSWER_NS) else aim
+        /** Where in the picture the followed place should be by [at], as [place] and the turning have it; untold for long, at rest. */
+        fun expected(at: Long): Float =
+            if (placed && at - told <= LOST_NS) place + own * ((at - told) / 1e9f) - headingAt(at - ANSWER_NS) else aim
+
+        /** Fast turns that went the other way than the fast one before, and that one's way. */
+        private val swings = ArrayDeque<Long>()
+        private var way = 0f
+        private var calmUntil = 0L
+
+        /** [v], or a slow one for a while when the axis swings to and fro: no subject is followed that way. */
+        private fun calmed(v: Float, now: Long): Float {
+            if (abs(v) >= SWING_SPEED && sign(v) != way) {
+                if (way != 0f) swings.addLast(now)
+                way = sign(v)
+            }
+            while (swings.isNotEmpty() && now - swings.first() > SWING_NS) swings.removeFirst()
+            if (swings.size >= SWINGS) {
+                calmUntil = now + CALM_NS
+                swings.clear()
+                way = 0f
+            }
+            return if (now < calmUntil) v.coerceIn(-CALM_SPEED, CALM_SPEED) else v
+        }
 
         /** What was thought about where the camera points is wrong: starts afresh, for the same [aim]. */
         fun clear() {
@@ -220,11 +252,13 @@ class GimbalFollow(var directions: Directions = Directions()) {
             return if (later >= 0) headings[later] else heading
         }
 
-        /** The subject is at [angle] in the picture of [at]; [dt] since the sighting before, or null for the first. */
-        fun see(angle: Float, at: Long, dt: Float?) {
+        /** The subject is at [angle] in the picture of [at]; [fresh]: the first sighting, or the first after a while. */
+        fun see(angle: Float, at: Long, fresh: Boolean) {
+            val dt = (at - told) / 1e9f
             val turned = headingAt(at - ANSWER_NS)
             val now = angle + turned
-            if (placed && dt != null) {
+            if (at - told > LOST_NS) own = 0f
+            if (placed && !fresh && at - told in 1..LOST_NS) {
                 // A jump is the tracker settling on another part of the subject, not the subject's speed; a small one (from
                 // one line of a text to the next) looks just like a fast start, but nobody gets going within one frame.
                 val v = (now - place) / dt
@@ -233,6 +267,7 @@ class GimbalFollow(var directions: Directions = Directions()) {
             }
             place = now
             placed = true
+            told = at
         }
 
         /**
@@ -257,13 +292,14 @@ class GimbalFollow(var directions: Directions = Directions()) {
             speed += (target - speed).coerceIn(-ACCELERATION * dt, ACCELERATION * dt)
         }
 
-        /** The speed wanted [age] seconds after the last sighting; [slack] is left alone, so breathing doesn't turn it. */
-        fun wanted(age: Float, slack: Float, cap: Float): Float {
-            if (!placed) return 0f
+        /** The speed wanted [now]; [slack] is left alone, so breathing doesn't turn it. */
+        fun wanted(now: Long, slack: Float, cap: Float): Float {
+            if (!placed || now - told > LOST_NS) return 0f
+            val age = (now - told) / 1e9f
             val error = place + own * age - heading - aim
             val beyond = if (abs(error) <= slack) 0f else error - sign(error) * slack
             val along = if (abs(own) <= OWN_SLACK) 0f else own - sign(own) * OWN_SLACK
-            return (KEEP_UP * along + PULL * beyond).coerceIn(-cap, cap)
+            return calmed((KEEP_UP * along + PULL * beyond).coerceIn(-cap, cap), now)
         }
     }
 
@@ -324,9 +360,9 @@ class GimbalFollow(var directions: Directions = Directions()) {
         } else if (fresh) {
             // The gimbal has come to rest meanwhile, with the subject due at its place.
             glide(pan.aim, tilt.aim, angles, at)
-        } else if (changed) {
-            val since = (at - lastSeen) / 1e9f
-            glide(pan.expected(at, since), tilt.expected(at, since), angles, at)
+        } else if (changed || angles.rightSure && at - pan.told > LOST_NS || angles.upSure && at - tilt.told > LOST_NS) {
+            // Another subject, or one whose place is told again.
+            glide(pan.expected(at), tilt.expected(at), angles, at)
         }
         // Zoomed in, the same angle is more of the picture.
         scale = (max(angles.halfWidth, angles.halfHeight) / WIDE_HALF).coerceIn(0.1f, 1f)
@@ -338,14 +374,13 @@ class GimbalFollow(var directions: Directions = Directions()) {
             pan.tries = 0
             tilt.tries = 0
         }
-        val dt = if (fresh) null else (at - lastSeen) / 1e9f
         val left = left(at)
-        pan.see(angles.right + pan.off * left, at, dt)
-        tilt.see(angles.up + tilt.off * left, at, dt)
+        if (angles.rightSure) pan.see(angles.right + pan.off * left, at, fresh)
+        if (angles.upSure) tilt.see(angles.up + tilt.off * left, at, fresh)
         started = true
         lastSeen = at
         val d = directions
-        if (d.panKnown) {
+        if (!angles.rightSure) pan.forget() else if (d.panKnown) {
             if (pan.doubtful(angles.right, at)) {
                 directions = directions.copy(panKnown = false)
                 pan.forget()
@@ -357,7 +392,7 @@ class GimbalFollow(var directions: Directions = Directions()) {
                 pan.clear()
             }
         }
-        if (d.tiltKnown) {
+        if (!angles.upSure) tilt.forget() else if (d.tiltKnown) {
             if (tilt.doubtful(angles.up, at)) {
                 directions = directions.copy(tiltKnown = false)
                 tilt.forget()
@@ -393,12 +428,11 @@ class GimbalFollow(var directions: Directions = Directions()) {
         pan.turn(now, dt)
         tilt.turn(now, dt)
         val view = if (front) -1f else 1f
-        val age = (now - lastSeen) / 1e9f
         if (started && now - lastSeen <= LOST_NS) {
             nudge(pan, view * stickX, dt)
             nudge(tilt, view * stickY, dt)
-            pan.drive(command(pan, directions.panKnown, now, age), dt)
-            tilt.drive(command(tilt, directions.tiltKnown, now, age), dt)
+            pan.drive(command(pan, directions.panKnown, now), dt)
+            tilt.drive(command(tilt, directions.tiltKnown, now), dt)
         } else {
             pan.drive(0f, dt)
             tilt.drive(0f, dt)
@@ -408,10 +442,11 @@ class GimbalFollow(var directions: Directions = Directions()) {
     }
 
     /** Following at full speed once the axis is [known]; before that the wiggle, or slowly if wiggling told nothing. */
-    private fun command(axis: Axis, known: Boolean, now: Long, age: Float): Float = when {
-        known -> axis.wanted(age, SLACK * scale, MAX)
+    private fun command(axis: Axis, known: Boolean, now: Long): Float = when {
+        now - axis.told > LOST_NS -> 0f
+        known -> axis.wanted(now, SLACK * scale, MAX)
         axis.tries < WIGGLES -> axis.wiggle(now)
-        else -> axis.wanted(age, SLACK * scale, UNSURE_MAX)
+        else -> axis.wanted(now, SLACK * scale, UNSURE_MAX)
     }
 
     private fun nudge(axis: Axis, stick: Float, dt: Float) {
@@ -450,6 +485,12 @@ class GimbalFollow(var directions: Directions = Directions()) {
         /** Closer than this the new subject is as good as the old one, degrees. */
         private const val GLIDE_MIN = 0.5f
         private const val RESUME_NS = 1_500_000_000L
+        /** This many fast turns the other way within [SWING_NS] are a swing; then it stays slow for [CALM_NS]. */
+        private const val SWINGS = 3
+        private const val SWING_SPEED = 15f
+        private const val SWING_NS = 4_000_000_000L
+        private const val CALM_NS = 5_000_000_000L
+        private const val CALM_SPEED = 8f
         private const val WIDE_HALF = 34f
         private const val STICK_SPEED = 15f
         private const val STICK_DEAD = 0.15f

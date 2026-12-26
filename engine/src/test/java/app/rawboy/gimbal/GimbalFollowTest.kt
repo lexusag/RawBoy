@@ -198,6 +198,43 @@ class GimbalFollowTest {
         assertTrue("up to ${s.tilts.maxOf { abs(it) }}", s.tilts.all { abs(it) < 5f })
     }
 
+    /** On the phone: a spot on a screen's edge slid along it, the gimbal turned after it at up to 60 degrees a second. */
+    @Test
+    fun anAxisThePictureDoesNotTellStaysStill() {
+        val follow = GimbalFollow(known)
+        val turns = ArrayList<Pair<Float, Float>>()
+        val start = 10_000_000_000L
+        for (i in 0 until 150) {
+            val at = start + i * 33_000_000L
+            // Held for 3 s; then the picture tells its height again.
+            val sure = i > 90
+            val up = if (sure) 9f else 14f * kotlin.math.sin(i * 0.2f)
+            follow.see(ViewAngles(0.1f * i, up, 33f, 26f, upSure = sure), at, false, 0)
+            turns += follow.speed(at + 70_000_000L)
+        }
+        assertTrue(turns.take(90).all { it.second == 0f })
+        assertTrue("the other one follows", turns[80].first > 1f)
+        // No swing over to it.
+        assertTrue("${turns.map { it.second }}", turns.map { it.second }.zipWithNext().all { (a, b) -> abs(a - b) < 5f })
+        assertTrue(turns.drop(95).any { it.second > 1f })
+    }
+
+    @Test
+    fun whateverSwingsIsSlowedDown() {
+        val s = Scene(GimbalFollow(known)) { t -> 14f * kotlin.math.sin(t * 4.5f) to 0f }
+        s.run(9f)
+        val calm = s.commands.drop(100)
+        assertTrue("up to ${calm.maxOf { abs(it) }}", calm.all { abs(it) <= 8.1f })
+    }
+
+    @Test
+    fun turningThePhoneTurnsWhatIsSure() {
+        val a = ViewAngles.of(0.3f, 0.3f, 0.5f, 0.7f, 90, sureX = true, sureY = false)
+        assertTrue(!a.rightSure && a.upSure)
+        val b = ViewAngles.of(0.3f, 0.3f, 0.5f, 0.7f, 0, sureX = true, sureY = false)
+        assertTrue(b.rightSure && !b.upSure)
+    }
+
     @Test
     fun theStickMovesTheSubjectInThePicture() {
         val s = Scene(GimbalFollow(known), stick = { if (it in 1f..2f) 1f else 0f }) { 0f to 0f }

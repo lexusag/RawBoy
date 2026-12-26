@@ -96,18 +96,25 @@ class SubjectFinder(context: Context) : FigureFinder {
 
     private fun base(model: String) = BaseOptions.builder().setModelAssetPath(model).setDelegate(Delegate.CPU).build()
 
-    override fun figures(frame: LumaFrame): List<Figure> {
+    override fun figures(frame: LumaFrame, around: Box?): List<Figure> {
         if (!load()) return emptyList()
         val started = System.nanoTime()
         val upright = Upright(frame)
+        // The part of the picture around a place, enlarged: a figure a third of the picture's height was found twice as often.
+        val near = around?.turned(frame.degrees)
+        val side = max(PART * max(upright.width, upright.height), near?.let { max(it.width * upright.width, it.height * upright.height) * PART_MARGIN } ?: 0f)
+        val part = near != null && side < WHOLE * max(upright.width, upright.height)
+        val left = if (part) near!!.x * upright.width - side / 2f else 0f
+        val top = if (part) near!!.y * upright.height - side / 2f else 0f
+        val size = if (part) side / PART_SIDE else 1f
         val found = try {
-            val image = BitmapImageBuilder(upright.whole()).build()
+            val image = BitmapImageBuilder(if (part) upright.part(left, top, side, PART_SIDE) else upright.whole()).build()
             image.use { detector!!.detect(it) }.detections().mapNotNull { d ->
                 val c = d.categories().firstOrNull() ?: return@mapNotNull null
                 val b = d.boundingBox()
                 val box = Box(
-                    (b.left / upright.width).coerceIn(0f, 1f), (b.top / upright.height).coerceIn(0f, 1f),
-                    (b.right / upright.width).coerceIn(0f, 1f), (b.bottom / upright.height).coerceIn(0f, 1f),
+                    ((left + b.left * size) / upright.width).coerceIn(0f, 1f), ((top + b.top * size) / upright.height).coerceIn(0f, 1f),
+                    ((left + b.right * size) / upright.width).coerceIn(0f, 1f), ((top + b.bottom * size) / upright.height).coerceIn(0f, 1f),
                 )
                 val person = c.categoryName() == PERSON
                 val aim = if (person) FigureHead.guess(box, upright.width, upright.height) else box
@@ -121,6 +128,7 @@ class SubjectFinder(context: Context) : FigureFinder {
             emptyList()
         }
         count(System.nanoTime() - started)
+        Log.d(TAG, "${found.size} found${if (part) " in a part" else ""}, best %.2f".format(found.maxOfOrNull { it.score } ?: 0f))
         return found
     }
 
@@ -213,7 +221,13 @@ class SubjectFinder(context: Context) : FigureFinder {
         /** The square shown to the pose model against the figure's long side, and its size, px. */
         private const val POSE_MARGIN = 1.25f
         private const val POSE_SIDE = 256
-        private const val LOG_EVERY = 40
+        private const val LOG_EVERY = 10
+        /** A part of the picture that is looked at larger: its least share of the long side, against a figure's, and its size, px. */
+        private const val PART = 0.5f
+        private const val PART_MARGIN = 2f
+        private const val PART_SIDE = 320
+        /** From this share on the whole picture does. */
+        private const val WHOLE = 0.85f
     }
 }
 
