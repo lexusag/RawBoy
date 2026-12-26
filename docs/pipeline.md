@@ -60,6 +60,7 @@ raw ──LibRaw (or Adobe DNG SDK)──▶ defective column + hot pixel remova
 - `engine/`: the shared library both apps use
   - `src/main/cpp/`: decoders, JNI bridge, CMake (fetches LibRaw at configure time)
   - `src/main/java/app/rawboy/gl/Shaders.kt`: assembles the develop + AgX shader from `shaders/*.glsl`
+    (`LiveShader.kt`: the viewfinder's and video's versions of it without the effects that are off)
   - `src/main/java/app/rawboy/export/`: tiled export, TIFF writer, MediaStore naming
 - `shaders/`: the GLSL, compiled into the engine at build time (and shared with a future web build)
 - `app-pro/`, `app-auto/`, `app-camera/`: the three apps

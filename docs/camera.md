@@ -326,6 +326,10 @@ correctly); **Settings › Mirror selfies** (Android; iOS: *Mirror front camera*
   memory, GPU, every camera's formats with their ISO and shutter ranges, the raw formats the lens offers, and the preview
   and noise scales learned on the phone) and the camera's own log lines. `tools/camera_fit/fit.py` reads the zip as it
   reads Android's.
+- **Only what the look uses** (Android): the viewfinder and developed video run a version of the develop shader without the effects
+  that are off (`gl/LiveShader.kt`; numbers in `docs/raw-video.md` 6n). A look that needs a version not made yet
+  appears when it is ready, once per version and app update; until then the last look stays on the screen. Photos use the
+  whole shader; the picture is the same.
 - **Older phones** (Android and iOS): the viewfinder measures each frame's GPU time (`GL_EXT_disjoint_timer_query` on
   Android, Metal GPU timestamps on iOS); when it can't keep 30 fps it first leaves out its colour denoise (as video
   already does), then draws the develop at 75%, then 50% of the screen's resolution, and steps back up when there is

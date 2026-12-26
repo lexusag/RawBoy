@@ -496,6 +496,41 @@ The gain is in the film look: the recorder's time per frame is about the same (i
 size and at a lower GPU clock. The last take of each "after" row is the final build, one take each. With the focus loupe open during a film take
 the viewfinder develops for itself again, and one 5 s stretch of the file fell to 0.8. Not measured: thermal status SEVERE, other phones.
 
+## 6n. The live shader without what a picture doesn't use (2026-12-26)
+
+One develop shader has every slider in it. What is off is skipped as it runs, but the GPU sets each pixel up for the largest
+effect in the program (registers, and with them how many pixels it works on at once), on or not. The live renderers (both apps'
+viewfinders, ISP and RAW video, RawBoy Video's player and MP4 export) now draw with a version of the same source in which the
+uniforms of everything that is off are constants (`gl/LiveShader.kt`), so the driver's compiler leaves that code out. As optimised SPIR-V
+the whole shader is 467 KB, the versions 17 to 65 KB. The maths left is the shader's own.
+
+- **Versions:** film (off, mixed with the tone mapper, alone), LUT, bloom, grain, colour denoise, live colour denoise, high-pass
+  contrast, halation summed per pixel. A picture that uses anything else (`needsWhole`: masks, leaks, lens corrections, curves...) gets
+  the whole shader. A new effect in the shader is in every version until it is added there.
+- **No pause when the look changes** (`LivePrograms`, `ShaderMaker`): a picture that needs a version not made yet keeps the last look on
+  the screen while it is made on another thread, in a GL context of its own, into the program cache (`GlProgramCache`). It
+  happens once per version, app version and driver. The first picture, and phones whose driver gives out no program files, make it
+  at once as before.
+- **Photos** are still developed by the whole shader.
+
+Pixel 9 Pro, debug builds, three windows (viewfinder, ~21 s) or takes (~22 s) a side, alternating. The GPU lowers its clock when it has
+less to do, so the last column multiplies the time by it (sampled every 1.5 s, not locked):
+
+| Picture | Shader | Develop, ms | All GPU passes, ms | GPU clock, MHz | Develop, ms x MHz |
+|---|---|---|---|---|---|
+| Photo viewfinder, film look | whole | 9.1 | 14.6 | 307 | 2797 |
+| | small | 3.1 | 8.6 | 302 | 939 (-66%) |
+| Photo viewfinder, LUT look | whole | 14.2 | 16.4 | 637 | 9045 |
+| | small | 13.5 | 16.6 | 384 | 5196 (-43%) |
+| Photo viewfinder, no look | whole | 14.5 | 16.9 | 360 | 5206 |
+| | small | 8.5 | 11.3 | 304 | 2575 (-51%) |
+| RAW video 1080p30, film look | whole | 10.4 | 16.3 | 586 | 6083 |
+| | small | 4.5 | 10.9 | 566 | 2553 (-58%) |
+
+The film takes kept full detail and dropped no frame on either side; the recorder's whole time a frame went from 20.7 to 14.8 ms. In Flat
+takes the file isn't developed; only the screen's develop got shorter (2.4-2.9 to 1.5 ms). The pictures of the two shaders
+differ no more than two shots of the same one. Not measured: battery, temperature over a long take, other phones.
+
 ## 7. Phased Roadmap
 
 | Phase | Scope | Status |
