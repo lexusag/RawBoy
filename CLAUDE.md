@@ -69,6 +69,9 @@ Gradle modules: `:engine` (Android library, namespace `app.rawboy.engine`; Kotli
 - `engine/src/main/java/app/rawboy/`
   - `gl/Shaders.kt` — assembles the develop shader (GLSL ES 3.00) from `shaders/`; `shaders/main_body.glsl` shows the stage order.
     Edit the `.glsl` files, never the generated `ShaderSources.kt`.
+  - `gl/LiveShader.kt` — the live renderers' smaller versions of that shader (`docs/raw-video.md` 6n): uniforms of what a picture doesn't use become constants, by the
+    name in their declaration (one `uniform` per line, or the tests fail). A new effect stays in every version until it has an entry in `NEVER_LIVE` **and** `needsWhole` (or a field of its own);
+    an entry in the first alone silently drops it. Get programs from `LivePrograms` (`drawable`, then `of`), never `DevelopProgram(...)`, in a live renderer.
   - `gl/ShaderParams.kt` — slider values → uniforms; WB and RGB-primaries matrices are combined here.
   - `gl/GlCommon.kt` — program/uniform binding, texture slots (units 0–6, see below), `SampleGeometry`.
   - `gl/DevelopRenderer.kt` (preview, fit + 100% view, exposure frame), `gl/OffscreenDeveloper.kt` (export tiles).

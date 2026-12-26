@@ -127,5 +127,5 @@ void main() {
     if (uFilmAmount > 0.0) x = filmOptics(x, uvG, srcG);
     x *= lensGain(sG, srcG);
     vec3 c = develop(max(x, 0.0), outPx, lm);
-    if (uMaskView > 0) c = mix(c, vec3(1.0, 0.0, 0.0), 0.5 * lm[uMaskView - 1]);
+    if (uMaskView > 0) c = mix(c, vec3(1.0, 0.0, 0.0), 0.5 * lm[max(uMaskView, 1) - 1]);
     else if (uMaskView < 0) c = retouchCheckView(c, uvG, srcG, uMaskView);

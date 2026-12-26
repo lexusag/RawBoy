@@ -230,12 +230,17 @@ class RawVideoFrameRenderer(
     /**
      * Compiles the graded path's programs ahead of the first [renderFrame] (the develop shader takes seconds to compile
      * without a cached binary), so a live recorder can do it while it warms up instead of stalling its first frame.
+     * [params]: the look the take starts with, whose develop shader is made.
      */
-    fun prepareGraded() {
+    fun prepareGraded(params: ShaderParams?) {
         check(!closed) { "RawVideoFrameRenderer already closed" }
-        if (graded == null) graded = Graded()
+        val g = graded ?: Graded().also { graded = it }
+        params?.let { g.programs.of(it) }
         if (group != null && pictures == null) pictures = PictureRing(group).also { viewfinder?.share?.pictures = it }
     }
+
+    /** What a live recorder draws now for [wanted]: see [LivePrograms.drawable]. */
+    fun drawable(wanted: ShaderParams): ShaderParams = graded?.programs?.drawable(wanted) ?: wanted
 
     /**
      * Grades one frame of an already encoded video: [textureId] is a `GL_TEXTURE_EXTERNAL_OES` texture in this
@@ -286,7 +291,6 @@ class RawVideoFrameRenderer(
         sensorNs: Long = 0L,
     ) {
         val g = graded ?: Graded().also { graded = it }
-        val develop = g.develop
         val copyProgram = g.copyProgram
         val boostProgram = g.boostProgram
         val lutTexture = g.lutTexture
@@ -369,6 +373,7 @@ class RawVideoFrameRenderer(
             imageWidth = fullW,
             imageHeight = fullH,
         )
+        val develop = g.programs.of(params)
         develop.bind(
             p = params,
             g = geometry,
@@ -687,7 +692,7 @@ class RawVideoFrameRenderer(
     }
 
     private class Graded {
-        val develop = DevelopProgram(forExport = false)
+        val programs = LivePrograms()
         val copyProgram = BoxDownProgram()
         val boostProgram = SimplePassProgram(BOOST_FRAGMENT)
         // Compiled on the first take with film halation only.
@@ -699,7 +704,7 @@ class RawVideoFrameRenderer(
         val maskTexture = MaskTexture()
 
         fun release() {
-            develop.release()
+            programs.release()
             copyProgram.release()
             boostProgram.release()
             if (prepass.isInitialized()) halationPrepass.release()
