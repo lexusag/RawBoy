@@ -67,7 +67,7 @@ vec3 filmOptics(vec3 x, vec2 uvG, vec2 imagePx) {
         vec3 halo = texture(uBloomHalo, imagePx / uImageSize).rgb;
         vec3 lit = scatterLight(x);
         x += uFormHalation * (halo - bloomKnee(lit, uExposure) * lit);
-    } else if (texel.x < 1.0 && dot(uFormHalation, uFormHalation) > 0.0) {
+    } else if (uHaloPre < 0.5 && texel.x < 1.0 && dot(uFormHalation, uFormHalation) > 0.0) {
         float copyPerPx = 1.0 / (texel.x * uImageSize.x);
         float sigma = 0.5 * uFormHaloUm / uFilmUmPerPx * copyPerPx; // copy pixels, ~1.6 for any image
         // The disc is only a few copy texels wide, so it is summed over the copy's texels themselves, each weighed

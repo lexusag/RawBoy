@@ -101,14 +101,8 @@ internal object GlUtil {
     private const val TAG = "RawBoyGl"
 
     fun createProgram(vertexSource: String, fragmentSource: String): Int {
-        val cacheDir = GlProgramCache.dir
-        val formats = IntArray(1)
-        if (cacheDir != null) GLES30.glGetIntegerv(GLES30.GL_NUM_PROGRAM_BINARY_FORMATS, formats, 0)
-        val canCache = cacheDir != null && formats[0] > 0
-        val cacheFile = if (canCache) {
-            val key = cacheKey(vertexSource, fragmentSource)
-            java.io.File(cacheDir, "$key.bin")
-        } else null
+        val canCache = canCache()
+        val cacheFile = if (canCache) cacheFile(vertexSource, fragmentSource) else null
 
         if (cacheFile != null && cacheFile.isFile) {
             val cached = tryLoadBinary(cacheFile)
@@ -143,6 +137,20 @@ internal object GlUtil {
         }
         return program
     }
+
+    /** Whether programs can be kept as files: a folder ([GlProgramCache.init]) and a driver that gives them out. */
+    fun canCache(): Boolean {
+        if (GlProgramCache.dir == null) return false
+        val formats = IntArray(1)
+        GLES30.glGetIntegerv(GLES30.GL_NUM_PROGRAM_BINARY_FORMATS, formats, 0)
+        return formats[0] > 0
+    }
+
+    /** Whether [createProgram] would find this program's file. */
+    fun isCached(vertexSource: String, fragmentSource: String): Boolean = cacheFile(vertexSource, fragmentSource).isFile
+
+    private fun cacheFile(vertexSource: String, fragmentSource: String) =
+        java.io.File(GlProgramCache.dir, "${cacheKey(vertexSource, fragmentSource)}.bin")
 
     private fun cacheKey(vertexSource: String, fragmentSource: String): String {
         val digest = java.security.MessageDigest.getInstance("SHA-256")
