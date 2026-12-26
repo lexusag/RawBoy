@@ -300,7 +300,7 @@ Gradle modules: `:engine` (Android library, namespace `app.rawboy.engine`; Kotli
   per build + lens in `RawVideoFallbacks`, debug `engine=raw|isp`); `CameraController`'s RAW video session streams the raw
   (Tensor alone, OnePlus with a small preview stream: `PreviewProfile.rawVideoStream`) to `rawFrames` (viewfinder,
   `Frame.rawBoost`) and `RawVideoTake` (engine `LiveRawVideoRecorder`); while recording, the viewfinder shows the recorder's own picture
-  (`ViewfinderShare`, RAW video core above); where it draws itself (Flat, loupe, zoom) it is drawn at 75% (`VideoCaptureEngines.screenScale`: at full size the file lost detail) and sheds frames (`sheddingLevel`, ≥ 12 fps). Enhanced stabilization (`VideoStabilizationMode.ENHANCED`) =
+  (`ViewfinderShare`, RAW video core above); where it draws itself (Flat, loupe) it is drawn at 75% (`VideoCaptureEngines.screenScale`: at full size the file lost detail) and sheds frames (`sheddingLevel`, ≥ 12 fps). Digital zoom is cut in the recorder's first pass (`RawVideoZoom`, asked per frame) and written into the motion data (`MotionFormat.ZOOM`) for `StabPlan`. Enhanced stabilization (`VideoStabilizationMode.ENHANCED`) =
   `videoMotionData` (derived, no stored switch); Saved files Stabilized only deletes the original only after
   `Stabilizer.render` saved the copy. RAW video takes ISO/shutter by hand (`CameraViewModel.manualExposureRange` caps the
   shutter at a frame; `metered` counts the frame's boost).

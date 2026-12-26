@@ -659,7 +659,7 @@ class ViewfinderRenderer(
             share.context = viewContext
             share.offerToShow(
                 f.raw && f.rawBoost && p != null && sink == null && pauseAnalysis && loupe == null && heldFrame == null &&
-                    drawnZoom == 1f && onLuma == null,
+                    onLuma == null,
             )
             if (share.wanted) share.pictures?.let { ring -> ring.newest()?.let { takePicture(it, ring, f.generation) } }
             val shown = shownPicture

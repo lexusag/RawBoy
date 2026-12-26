@@ -16,7 +16,7 @@ import java.util.concurrent.LinkedBlockingQueue
  *
  * Layout, little-endian:
  * - `RBMOTION` (8 bytes), u16 [VERSION], u32 header length, the header: UTF-8 JSON (lens, stream, sensors, device).
- * - Records, each a u8 tag then its fields ([GYRO], [ACCEL], [FRAME], [ENCODED], [END]). Times are ns on the
+ * - Records, each a u8 tag then its fields ([GYRO], [ACCEL], [FRAME], [ENCODED], [ZOOM], [END]). Times are ns on the
  *   camera's sensor clock (CLOCK_BOOTTIME where the camera's timestamp source is REALTIME, as SensorEvent's).
  *   Unknown longs are -1, unknown floats NaN. A file cut short (the app was killed) still reads up to its last whole
  *   record; [MotionData.ended] tells.
@@ -36,6 +36,9 @@ object MotionFormat {
 
     /** A frame that went into the file: its sensor timestamp and its presentation time in the MP4 (ns). */
     const val ENCODED: Int = 4
+
+    /** From the encoded frame with this sensor timestamp on, the file shows the centre 1 / zoom of the frame (1 before the first). */
+    const val ZOOM: Int = 5
 
     /** The recording ended normally: t (elapsedRealtimeNanos), the recording's start (its PTS 0) and the clock offset. */
     const val END: Int = 255
@@ -133,6 +136,10 @@ class MotionWriter(private val out: OutputStream, headerJson: String, private va
         put(MotionFormat.ENCODED.toByte()); putLong(sensorT); putLong(ptsNs)
     }
 
+    fun zoom(sensorT: Long, zoom: Float) = record {
+        put(MotionFormat.ZOOM.toByte()); putLong(sensorT); putFloat(zoom)
+    }
+
     fun end(t: Long, recordingStartNs: Long, clockOffsetNs: Long) = record {
         put(MotionFormat.END.toByte()); putLong(t); putLong(recordingStartNs); putLong(clockOffsetNs)
     }
@@ -204,7 +211,16 @@ class MotionData(
     val encoded: LongArray,
     /** END's fields (t, recording start, clock offset), or null for a file cut short. */
     val ended: LongArray?,
+    /** Where the digital zoom changed (sensor t of the frame, in order) and to what. */
+    val zoomT: LongArray = LongArray(0),
+    val zoom: FloatArray = FloatArray(0),
 ) {
+    /** The digital zoom of the encoded frame taken at sensor time [t]. */
+    fun zoomAt(t: Long): Double {
+        val i = zoomT.binarySearch(t).let { if (it >= 0) it else -it - 2 }
+        return if (i < 0) 1.0 else zoom[i].toDouble().coerceAtLeast(1.0)
+    }
+
     companion object {
         /** Reads [bytes]; throws [IllegalArgumentException] when it isn't a `.motion` file this version knows. */
         fun read(bytes: ByteArray): MotionData = read(ByteArrayInputStream(bytes))
@@ -245,6 +261,7 @@ class MotionData(
             val accelT = LongList(); val accel = FloatList()
             val frames = ArrayList<MotionFrame>()
             val encoded = LongList()
+            val zoomT = LongList(); val zoom = FloatList()
             var ended: LongArray? = null
             while (true) {
                 val rawTag = dis.read()
@@ -266,6 +283,10 @@ class MotionData(
                             val b = fill(16)
                             encoded.add(b.long); encoded.add(b.long)
                         }
+                        MotionFormat.ZOOM -> {
+                            val b = fill(12)
+                            zoomT.add(b.long); zoom.add(b.float)
+                        }
                         MotionFormat.END -> {
                             val b = fill(24)
                             ended = longArrayOf(b.long, b.long, b.long)
@@ -276,7 +297,7 @@ class MotionData(
                     break // the last record was cut off
                 }
             }
-            return MotionData(version, header, gyroT.toArray(), gyro.toArray(), accelT.toArray(), accel.toArray(), frames, encoded.toArray(), ended)
+            return MotionData(version, header, gyroT.toArray(), gyro.toArray(), accelT.toArray(), accel.toArray(), frames, encoded.toArray(), ended, zoomT.toArray(), zoom.toArray())
         }
 
         private fun readFrame(dis: DataInputStream, fill: (Int) -> ByteBuffer): MotionFrame {

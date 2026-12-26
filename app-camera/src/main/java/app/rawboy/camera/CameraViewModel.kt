@@ -1836,6 +1836,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             binnedDemosaic = binned,
             viewfinder = rawFrames,
             flatGainEv = { activeManual()?.developEv ?: takeDigitalEv },
+            zoom = { _zoom.value },
         )
         stopRequested = false
         rawStarting = true

@@ -89,6 +89,8 @@ class RawVideoTake private constructor(
         val viewfinder: RawPreviewFrames? = null,
         /** Flat takes: the EV of gain a frame gets over its own exposure, asked per frame (graded ones have it in the develop; the GL thread asks). */
         val flatGainEv: () -> Float = { 0f },
+        /** The viewfinder's digital zoom, asked per frame ([LiveRawVideoRecorder.Config.zoomOf]). */
+        val zoom: () -> Float = { 1f },
     )
 
     companion object {
@@ -153,6 +155,7 @@ class RawVideoTake private constructor(
                 queueCapacity = queueFor(app.rawboy.device.DeviceMemory.totalMegabytes),
                 binnedDemosaic = r.binnedDemosaic,
                 viewfinder = r.viewfinder,
+                zoomOf = r.zoom,
             ).let { c ->
                 if (r.flat) c.copy(gainOf = { f -> c.gainOf(f) * 2f.pow(r.flatGainEv()) }) else c
             }

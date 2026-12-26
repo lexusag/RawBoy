@@ -72,7 +72,7 @@ class LiveHwVideoRecorder(
     val bitrateBps: Int
 
     /** Forwarded to [LiveRawVideoRecorder.onPresented] for `MotionRecording.onEncoded`. */
-    var onPresented: ((sensorNs: Long, filePtsNs: Long) -> Unit)?
+    var onPresented: ((sensorNs: Long, filePtsNs: Long, zoom: Float) -> Unit)?
         get() = recorder.onPresented
         set(value) {
             recorder.onPresented = value

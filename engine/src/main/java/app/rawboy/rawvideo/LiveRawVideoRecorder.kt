@@ -125,6 +125,8 @@ class LiveRawVideoRecorder(
         val threadPriority: Int? = null,
         /** Exposure gain for a frame (raw units × gain before developing); by default its post-raw boost. */
         val gainOf: (RawPreviewFrame) -> Float = { f -> (f.postRawBoost / 100f).coerceIn(1f, 8f) },
+        /** Digital zoom, asked for each frame: the file shows the centre 1 / zoom, as the viewfinder does ([RawVideoZoom]). */
+        val zoomOf: () -> Float = { 1f },
         /** Thread name prefix (logs, profilers). */
         val threadName: String = "RawBoy-rawrec",
         /**
@@ -181,10 +183,10 @@ class LiveRawVideoRecorder(
 
     /**
      * Told each camera frame that went into the file: its sensor timestamp and its time in the file (ns from the
-     * file's start), on the recorder's thread. For the motion data (`MotionRecording.onEncoded`).
+     * file's start), and its digital zoom, on the recorder's thread. For the motion data (`MotionRecording.onEncoded`).
      */
     @Volatile
-    var onPresented: ((sensorNs: Long, filePtsNs: Long) -> Unit)? = null
+    var onPresented: ((sensorNs: Long, filePtsNs: Long, zoom: Float) -> Unit)? = null
 
     private val rawQueue = RawPreviewFrames(poolSize = config.queueCapacity, fifo = true)
 
@@ -258,8 +260,8 @@ class LiveRawVideoRecorder(
     private var fileStartSensorNs = 0L
     private val pendingPackets = ArrayDeque<BufferedPacket>()
 
-    /** Encoder timestamp (µs) → sensor timestamp of frames sent to the encoder, until their packets come out. */
-    private val sensorOfPts = LinkedHashMap<Long, Long>()
+    /** Encoder timestamp (µs) → sensor timestamp and zoom of frames sent to the encoder, until their packets come out. */
+    private val sensorOfPts = LinkedHashMap<Long, Pair<Long, Float>>()
 
     private var videoEncoder: MediaCodec? = null
     private var inputSurface: Surface? = null
@@ -601,10 +603,11 @@ class LiveRawVideoRecorder(
                         }.onFailure { Log.w(TAG, "Key frame request failed", it) }
                         Log.i(TAG, "Warm-up done after ${warm.count} frames${if (warm.timedOut) " (timed out)" else ""}")
                     }
+                    val zoom = config.zoomOf().coerceAtLeast(1f)
                     if (warm.done) {
                         lastTsNs = ts
                         synchronized(muxerLock) {
-                            sensorOfPts[ptsNs / 1000L] = ts
+                            sensorOfPts[ptsNs / 1000L] = ts to zoom
                             while (sensorOfPts.size > PTS_MAP_LIMIT) sensorOfPts.remove(sensorOfPts.keys.first())
                         }
                     }
@@ -624,6 +627,7 @@ class LiveRawVideoRecorder(
                             exposureGain = gain,
                             binned = config.binnedDemosaic || ladder.level > 0,
                             uploaded = uploaded,
+                            zoom = zoom,
                         )
                     } else {
                         renderer.renderLogFrame(
@@ -635,6 +639,7 @@ class LiveRawVideoRecorder(
                             cropY = cropY,
                             binned = config.binnedDemosaic || ladder.level > 0,
                             uploaded = uploaded,
+                            zoom = zoom,
                         )
                     }
                     val renderEnd = System.nanoTime()
@@ -990,7 +995,7 @@ class LiveRawVideoRecorder(
     /** Muxes (or holds until the muxer starts) one encoded packet. False for a warm-up packet, which is dropped. */
     private fun writeOrQueueSample(isVideo: Boolean, data: ByteBuffer, info: MediaCodec.BufferInfo): Boolean {
         var startedNow = false
-        var presented: Pair<Long, Long>? = null
+        var presented: Triple<Long, Long, Float>? = null
         synchronized(muxerLock) {
             if (isVideo && muxBaseUs < 0L) {
                 val key = (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
@@ -1006,7 +1011,7 @@ class LiveRawVideoRecorder(
                 val rel = info.presentationTimeUs - muxBaseUs
                 val p = if (lastMuxVideoPtsUs == Long.MIN_VALUE) rel else max(rel, lastMuxVideoPtsUs + 1L)
                 lastMuxVideoPtsUs = p
-                sensorOfPts.remove(info.presentationTimeUs)?.let { presented = it to p * 1000L }
+                sensorOfPts.remove(info.presentationTimeUs)?.let { (sensorNs, zoom) -> presented = Triple(sensorNs, p * 1000L, zoom) }
                 // Older entries never came out as packets (none should): forget them.
                 while (sensorOfPts.isNotEmpty() && sensorOfPts.keys.first() < info.presentationTimeUs) {
                     sensorOfPts.remove(sensorOfPts.keys.first())
@@ -1035,7 +1040,7 @@ class LiveRawVideoRecorder(
                 pendingPackets.addLast(BufferedPacket(isVideo, copy, ptsUs, cleanFlags))
             }
         }
-        presented?.let { (sensorNs, filePtsNs) -> onPresented?.invoke(sensorNs, filePtsNs) }
+        presented?.let { (sensorNs, filePtsNs, zoom) -> onPresented?.invoke(sensorNs, filePtsNs, zoom) }
         if (startedNow) {
             live = true
             onRecordingLive?.invoke()
