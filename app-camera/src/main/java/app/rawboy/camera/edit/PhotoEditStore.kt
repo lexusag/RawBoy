@@ -67,6 +67,23 @@ internal class PhotoEditStore(private val dir: File) {
         return true
     }
 
+    /** An edit with its picture, to be put back by an undo. */
+    class Kept(internal val edit: String?, internal val preview: ByteArray?)
+
+    fun kept(key: String): Kept = Kept(read(File(dir, key + EDIT)), previewFile(key)?.let { runCatching { it.readBytes() }.getOrNull() })
+
+    @Synchronized
+    fun restore(key: String, kept: Kept) {
+        if (kept.edit == null) {
+            removeEdit(key)
+            return
+        }
+        if (!write(File(dir, key + EDIT), kept.edit.toByteArray())) return
+        preview(key).delete()
+        kept.preview?.let { write(preview(key), it) }
+        touch(key, true)
+    }
+
     @Synchronized
     fun removeEdit(key: String) {
         File(dir, key + EDIT).delete()

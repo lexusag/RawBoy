@@ -163,6 +163,8 @@ data class DevelopParams(
     val fx: List<LightEffect> = emptyList(),
     /** Up to [HealSpots.MAX_SPOTS] healing/clone brush strokes (see HealSpots.kt); per photo, not in presets. */
     val healSpots: List<HealSpot> = emptyList(),
+    /** Retouch of the faces one by one (see FaceRetouch.kt), RawBoy Camera's photo editor; per photo, not in presets. */
+    val faces: FaceRetouch = FaceRetouch.NONE,
     /**
      * The photo is display-referred (JPEG, HEIC: see display_inverse.cpp), rendered with AgX per channel. Set only on
      * a photo's as-shot defaults, from the decoder; never a slider or preset value.

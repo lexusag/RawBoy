@@ -49,6 +49,7 @@ object Edits {
         values["healSpots"] = HealSpots.toJson(p.healSpots)
         values["tone"] = p.tone.toJson()
         values["finish"] = p.finish.toJson()
+        values["faces"] = p.faces.toJson()
         values["filmHalo"] = num(p.filmHalo)
         return values
     }
@@ -141,6 +142,7 @@ object Edits {
             fx = if (v.has("fx")) LightEffects.parseEffects(v.opt("fx")) else p.fx,
             healSpots = if (v.has("healSpots")) HealSpots.parse(v.opt("healSpots")) else p.healSpots,
             tone = if (v.has("tone")) Tone.parse(v.opt("tone")) else p.tone,
+            faces = if (v.has("faces")) FaceRetouch.parse(v.opt("faces")) else p.faces,
             finish = if (v.has("finish")) Finish.parse(v.opt("finish")) else p.finish,
             filmHalo = f("filmHalo", 0f, 100f) ?: p.filmHalo,
         )

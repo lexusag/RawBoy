@@ -17,13 +17,13 @@ data class EditState(val params: DevelopParams, val look: String? = null)
  * `LookBases.swift`.
  */
 internal class LookBases(
-    val shot: DevelopParams,
+    override val shot: DevelopParams,
     private val defaults: DevelopParams,
     private val recipe: CaptureRecipe,
     private val platform: CameraPlatform,
-) {
-    val raw: Boolean = recipe.baked == null
-    val baked: Set<BakedEffect> = recipe.baked.orEmpty()
+) : PhotoLooks {
+    override val raw: Boolean = recipe.baked == null
+    override val baked: Set<BakedEffect> = recipe.baked.orEmpty()
 
     /** The look the photo was shot with; null for a JPEG or HEIC, whose look is in its pixels. */
     val shotLook: LookPick? = if (raw) recipe.pick.look else null
@@ -45,10 +45,10 @@ internal class LookBases(
     }
 
     /** The look a state is developed with; null: a JPEG as it is. */
-    fun look(text: String?): LookPick? = LookPick.parse(text) ?: shotLook
+    override fun look(text: String?): LookPick? = LookPick.parse(text) ?: shotLook
 
     /** [pick] as it is kept: null for the photo's own look at the strength it was shot with, so that going back to it is no edit. */
-    fun text(pick: LookPick?): String? = if (pick == shotLook) null else pick?.text
+    override fun text(pick: LookPick?): String? = if (pick == shotLook) null else pick?.text
 
     private fun settings(text: String?): CameraSettings {
         val shot = recipe.pick.settings()
@@ -56,7 +56,7 @@ internal class LookBases(
     }
 
     /** The photo with [text]'s look and nothing else changed. */
-    fun base(text: String?): DevelopParams {
+    override fun base(text: String?): DevelopParams {
         val pick = LookPick.parse(text) ?: return shot
         return made.getOrPut(pick.text) {
             val new = if (raw) {
@@ -71,7 +71,7 @@ internal class LookBases(
     }
 
     /** [state]'s look at another strength or another look altogether, with what was turned by hand; [saturation] as in [LookBase.carry]. */
-    fun carry(state: EditState, to: String?, saturation: Float = 0f): EditState =
+    override fun carry(state: EditState, to: String?, saturation: Float): EditState =
         EditState(LookBase.carry(state.params, base(state.look), base(to), saturation), to)
 
     /**

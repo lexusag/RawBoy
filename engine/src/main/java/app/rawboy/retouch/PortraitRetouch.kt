@@ -202,6 +202,8 @@ object PortraitRetouch {
     /** The shader's `uSkinFix` for [p] with [map]: 1.0 when modular weights are baked into [map]. */
     fun skinFix(p: DevelopParams, map: RetouchMap?): Float {
         if (map == null || map.strength <= 0f) return 0f
+        // The faces' own values are baked into their map (FaceWork).
+        if (p.faces.isActive) return 1f
         if (!PortraitWeights.of(p).isActive) return 0f
         if (hasModular(p) || map.strength == 100f) return 1f
         return min(2.5f, p.portraitRetouch / map.strength)

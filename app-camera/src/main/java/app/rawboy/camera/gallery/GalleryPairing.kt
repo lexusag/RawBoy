@@ -11,6 +11,9 @@ enum class GalleryFilter {
     PHOTOS,
     RAW,
     VIDEO,
+
+    /** Marked with Keep ([PhotoMarks]). */
+    KEPT,
 }
 
 /** Media shape of a gallery entry after pairing RAW + JPEG/HEIC captures. */
@@ -149,9 +152,9 @@ object GalleryPairing {
         return result
     }
 
-    /** Filters paired items by [filter]. */
+    /** Filters paired items by [filter]; the marks are [PhotoMarks.filter]'s. */
     fun filter(items: List<GalleryItemGroup>, filter: GalleryFilter): List<GalleryItemGroup> = when (filter) {
-        GalleryFilter.ALL -> items
+        GalleryFilter.ALL, GalleryFilter.KEPT -> items
         GalleryFilter.PHOTOS -> items.filter { it.kind == GalleryMediaKind.PHOTO || it.kind == GalleryMediaKind.RAW_PLUS_PHOTO }
         GalleryFilter.RAW -> items.filter { it.kind == GalleryMediaKind.RAW || it.kind == GalleryMediaKind.RAW_PLUS_PHOTO }
         GalleryFilter.VIDEO -> items.filter { it.kind == GalleryMediaKind.VIDEO }

@@ -94,7 +94,11 @@ internal object Shaders {
             append("    fragColor = uvec4(uvec3(c * 65535.0 + 0.5), 65535u);\n")
         } else {
             append("    float fm = uClipFrame > 0.5 ? frameMask(srcG) : 1.0;\n")
-            if (editor) append("    if (uMaskView > 0) c = mix(c, vec3(1.0, 0.0, 0.0), 0.5 * lm[max(uMaskView, 1) - 1]);\n")
+            if (editor) {
+                // Past the last layer it is the same mask in blue, for what is red itself.
+                append("    if (uMaskView > 0) c = mix(c, uMaskView > MAX_LAYERS ? vec3(0.16, 0.42, 1.0) : vec3(1.0, 0.0, 0.0), ")
+                append("0.5 * lm[(max(uMaskView, 1) - 1) % MAX_LAYERS]);\n")
+            }
             append("    if (uClipWarn > 0.0 && fm >= 1.0) c = ${if (editor) "lookClipWarning" else "clipWarning"}(c);\n")
             append("    fragColor = vec4(c * fm, 1.0);\n")
         }

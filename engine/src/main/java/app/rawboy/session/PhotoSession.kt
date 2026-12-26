@@ -12,6 +12,8 @@ import app.rawboy.develop.CropRect
 import app.rawboy.develop.BrushGuide
 import app.rawboy.develop.BrushRaster
 import app.rawboy.develop.DevelopParams
+import app.rawboy.develop.FaceRetouch
+import app.rawboy.develop.FaceRoster
 import app.rawboy.develop.HealSpots
 import app.rawboy.develop.MaskLayer
 import app.rawboy.develop.Masks
@@ -39,6 +41,7 @@ import app.rawboy.lut.LutData
 import app.rawboy.lut.LutLoader
 import app.rawboy.raw.RawImage
 import app.rawboy.raw.ShotInfo
+import app.rawboy.retouch.FaceWork
 import app.rawboy.retouch.PortraitBasis
 import app.rawboy.retouch.PortraitRetouch
 import app.rawboy.retouch.PortraitWeights
@@ -123,6 +126,11 @@ class PhotoSession(
     /** The last Portrait retouch analysis or compose for this photo failed (e.g. out of memory); shown under the sliders. */
     private val _retouchFailed = MutableStateFlow(false)
     val retouchFailed = _retouchFailed.asStateFlow()
+
+    /** The photo's faces, one by one (RawBoy Camera's editor); null until something asks for them. */
+    private var faceWork: FaceWork? = null
+    private var facesJob: Job? = null
+    private var facesFor: Pair<PreviewImage, FaceRetouch>? = null
 
     private var retouchJob: Job? = null
     private var retouchBasis: Pair<PreviewImage, PortraitBasis?>? = null
@@ -275,6 +283,9 @@ class PhotoSession(
         retouchAnalyzing = false
         retouchAgain = false
         _retouchMap.value = null
+        facesJob?.cancel()
+        faceWork = null
+        facesFor = null
         _retouchWorking.value = false
         _retouchFailed.value = false
         brushes.clear()
@@ -282,6 +293,7 @@ class PhotoSession(
         guideSource = null
         params = initialParams(defaults)
         ensureSkinMask()
+        if (params.faces.isActive) scheduleFaces()
         if (params.blemishRemoval > 0f || params.bumpRemoval > 0f || params.healSpots.isNotEmpty()) scheduleBlemishes()
         ensureBokehSource()
         ensureFlareSource()
@@ -308,7 +320,9 @@ class PhotoSession(
             scheduleBlemishes()
         }
         if (bloomStale && (newParams.bloom > 0f || newParams.film != null)) refreshBloom()
-        if (effectiveRetouchWeights(newParams) != null) {
+        if (newParams.faces.isActive) {
+            scheduleFaces()
+        } else if (effectiveRetouchWeights(newParams) != null) {
             scheduleRetouch(waitMs = 0L)
         } else {
             retouchJob?.cancel()
@@ -330,13 +344,14 @@ class PhotoSession(
         defaults: DevelopParams,
         lut: LutData? = _lutData.value,
         maskView: String? = null,
+        maskBlue: Boolean = false,
         film: FilmData? = _filmData.value,
         checkView: Int = 0,
     ): ShaderParams =
         ShaderParams.from(
             p, defaults, lut, lensFor(p), _base.value, _bloomSources.value, (_skin.value as? SkinState.Ready)?.mask,
             grainSizeScale = render.grainSize, grainStrength = render.grainStrength,
-            maskView = maskView, brushFor = ::brushRaster, film = film, bokehSource = _bokehSource.value,
+            maskView = maskView, maskBlue = maskBlue, brushFor = ::brushRaster, film = film, bokehSource = _bokehSource.value,
             flareSource = _flareSource.value, haloSource = _haloSource.value,
             retouchMap = _retouchMap.value, checkView = checkView,
             depthMap = depthMap, depthBlurPx = depthBlurPx(p), depthFocus = (p.depthFocus / 100f).coerceIn(0f, 1f),
@@ -588,6 +603,9 @@ class PhotoSession(
         setZoomCenter(c.first - dx / s, c.second - dy / s)
     }
 
+    /** Shows the place ([cx], [cy]) of the finished photo, in its full-resolution pixels, at [scale]. */
+    fun zoomTo(cx: Float, cy: Float, scale: Float) = setZoomCenter(cx, cy, scale)
+
     fun exitZoom() {
         tileJob?.cancel()
         tileJob = null
@@ -776,7 +794,7 @@ class PhotoSession(
             ensureFlareSource()
             ensureHaloSource()
             _detail.value = rebuilt.detail
-            scheduleRetouch(waitMs = 0L) // the healed preview changes what's left to retouch
+            if (params.faces.isActive) scheduleFaces() else scheduleRetouch(waitMs = 0L) // the healed preview changes what's left to retouch
             recheckZoomTile()
         }
         _blemish.value = BlemishState(working = false, healed = count, detected = (blemishSpots?.size ?: 0) / 4)
@@ -938,6 +956,47 @@ class PhotoSession(
         }
     }
 
+    /** The open photo's faces, to be found, masked and marked; null without a photo. [roster]: those saved with its edits. */
+    fun faces(roster: FaceRoster = params.faces.roster): FaceWork? =
+        faceWork ?: _preview.value?.let { p -> FaceWork(context, p, roster).also { faceWork = it } }
+
+    /** Makes the map of [DevelopParams.faces]: one at a time, always of the newest values. */
+    private fun scheduleFaces() {
+        if (facesJob?.isActive == true) return // it picks the new values up
+        val img = image ?: return
+        facesJob = scope.launch {
+            try {
+                while (true) {
+                    val wanted = params.faces
+                    val preview = _preview.value ?: return@launch
+                    if (!wanted.isActive || facesFor?.let { it.first === preview && it.second == wanted } == true) return@launch
+                    _retouchWorking.value = true
+                    val map = faces()?.map(preview, wanted, (_skin.value as? SkinState.Ready)?.mask)
+                    if (image !== img) return@launch
+                    _retouchMap.value = map
+                    _retouchFailed.value = false
+                    facesFor = preview to wanted
+                }
+            } catch (e: Throwable) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                facesFor = _preview.value?.let { it to params.faces }
+                _retouchMap.value = null
+                retouchFailed(e)
+            } finally {
+                _retouchWorking.value = false
+            }
+        }
+    }
+
+    /** Waits until the retouch of the newest params is in [shaderParams]: healed spots and faces. */
+    suspend fun retouchNow() {
+        healNow()
+        if (params.faces.isActive) {
+            scheduleFaces()
+            facesJob?.join()
+        }
+    }
+
     private fun retouchFailed(e: Throwable) {
         _retouchWorking.value = false
         _retouchFailed.value = true
@@ -947,6 +1006,11 @@ class PhotoSession(
 
     /** The Portrait retouch map for exporting [p]: reuses current map or cached basis when valid, else builds now. */
     private suspend fun retouchMapFor(p: DevelopParams): RetouchMap? {
+        if (p.faces.isActive) {
+            val preview = _preview.value ?: return null
+            facesFor?.let { if (it.first === preview && it.second == p.faces) return _retouchMap.value }
+            return faces(p.faces.roster)?.map(preview, p.faces, (_skin.value as? SkinState.Ready)?.mask)
+        }
         val weights = effectiveRetouchWeights(p) ?: return null
         val mask = skinMask()?.takeIf { it.hasSkin } ?: return null
         val preview = _preview.value ?: return null

@@ -60,6 +60,9 @@ class GalleryStore(private val app: Context) {
         return file.takeIf { it.isFile && it.length() > 0 }
     }
 
+    /** Keep and Reject. */
+    val marks by lazy { PhotoMarksStore(app) }
+
     /** The photos' edits; the first use lists a folder. */
     internal val edits by lazy { PhotoEditStore.get(app) }
 
@@ -144,6 +147,7 @@ class GalleryStore(private val app: Context) {
                 val rows = runCatching { app.contentResolver.delete(Uri.parse(id), null, null) }.getOrDefault(0)
                 if (rows > 0) deleted++ else gone = false
             }
+            if (gone) marks.set(null, item)
             if (gone && !item.primary.isVideo) edits.forget(PhotoEditStore.key(item))
         }
         val grouped = queryPaired(sessionOnlyUris)

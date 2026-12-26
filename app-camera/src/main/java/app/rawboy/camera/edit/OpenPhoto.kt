@@ -13,6 +13,7 @@ import app.rawboy.camera.ShotSaver
 import app.rawboy.camera.StackedNames
 import app.rawboy.camera.gallery.GalleryItemGroup
 import app.rawboy.camera.platform.ActivePlatform
+import app.rawboy.develop.ClipLevels
 import app.rawboy.develop.DevelopParams
 import app.rawboy.develop.Edits
 import app.rawboy.develop.Imprint
@@ -145,6 +146,35 @@ internal class OpenPhoto(
         )
     }
 
+    private var scene: SeriesMatch.Scene? = null
+
+    /** What the photo looks like as it was shot, to even it out with others; null when it can't be told. */
+    private suspend fun scene(): SeriesMatch.Scene? = scene ?: session.base.value?.let { base ->
+        withContext(Dispatchers.Default) { SeriesMatch.scene(base, defaults, bases.shot, session.iso.toFloat(), bases.raw) }
+    }.also { scene = it }
+
+    /** [parts] of [state]; [face]: whose retouch is taken when faces differ. */
+    suspend fun copied(state: EditState, parts: Set<EditPart> = EditPart.ALL, face: Int? = null): CopiedEdits =
+        CopiedEdits.of(state, bases, key, parts, MaskFrame(session.lensFor(state.params)), face)
+            .copy(scene = scene()?.let { SeriesMatch.Source(it, state.params) })
+
+    /** [copied] on this photo when it is [now]. */
+    suspend fun pasted(copied: CopiedEdits, now: EditState): CopiedEdits.Result {
+        // A new frame says what is known of this photo, and takes its colour from it: both are looked up before the paste.
+        val new = copied.frame?.takeIf { it != now.params.imprint?.kind && it != bases.shot.imprint?.kind }
+            ?.let { settings.imprint(it, facts()) }?.let { settled(it, now.params) }
+        return copied.pasted(now, bases, { new }) { MaskFrame(session.lensFor(it)) }
+    }
+
+    /** What evens this photo out with the one [copied] came from; null for a preset, or another scene. */
+    suspend fun matched(copied: CopiedEdits, pasted: DevelopParams): SeriesMatch.Change? {
+        val from = copied.scene?.takeIf { copied.source != key } ?: return null
+        val light = EditPart.LIGHT in copied.parts
+        val color = EditPart.COLOR in copied.parts
+        if (!light && !color) return null
+        return scene()?.let { SeriesMatch.change(it, from, pasted, light, color) }?.takeIf { !it.isNone }
+    }
+
     /** Makes the session show [state]. */
     fun apply(state: EditState, onError: (String) -> Unit = {}) {
         val p = state.params
@@ -175,8 +205,17 @@ internal class OpenPhoto(
 
     suspend fun render(params: ShaderParams, from: PreviewImage, size: Int): Bitmap = renderer.render(params, from, size)
 
+    /** The white and black of [state]'s look, for the clipping warning. */
+    suspend fun clipLevels(state: EditState): ClipLevels {
+        val film = state.params.film?.let { ShotSaver.loadFilm(app, it) }
+        val lut = state.params.lut?.takeIf { film == null }?.let { ShotSaver.loadLut(app, it) }
+        return ClipLevels.of(state.params, defaults, lut, film, renderer)
+    }
+
     /** Keeps the edited photo at screen size for the gallery. */
     suspend fun keepPreview(state: EditState) {
+        apply(state)
+        session.retouchNow()
         val preview = session.preview.value ?: return
         if (state.params.skinRetouch > 0f) session.skinMask()
         val params = shaderParams(state)
@@ -196,6 +235,7 @@ internal class OpenPhoto(
      */
     suspend fun export(state: EditState, onProgress: (Float) -> Unit): Uri {
         apply(state)
+        session.retouchNow()
         if (state.params.skinRetouch > 0f) session.skinMask()
         val done = session.exportFile(
             state.params, defaults, uri, copyName(source.displayName),

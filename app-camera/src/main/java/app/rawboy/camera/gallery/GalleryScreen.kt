@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -43,6 +44,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -99,6 +101,9 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
@@ -109,8 +114,13 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.rawboy.camera.CameraSettings
 import app.rawboy.camera.Edition
+import app.rawboy.camera.edit.CopiedEdits
+import app.rawboy.camera.edit.EditClipboard
 import app.rawboy.camera.edit.OpenPhoto
+import app.rawboy.camera.edit.PastePartsSheet
 import app.rawboy.camera.edit.PhotoEditorScreen
+import app.rawboy.camera.edit.PresetPickerSheet
+import app.rawboy.camera.edit.SeriesPaste
 import app.rawboy.camera.i18n.tr
 import app.rawboy.camera.ui.CameraAccent
 import java.text.DateFormat
@@ -151,6 +161,7 @@ fun GalleryScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val currentSettings by rememberUpdatedState(settings)
     val allItems by store.items.collectAsStateWithLifecycle()
     val loading by store.loading.collectAsStateWithLifecycle()
     val proInstalled = remember { GalleryStore.isRawBoyProInstalled(context) }
@@ -210,11 +221,17 @@ fun GalleryScreen(
             allItems.filter { it.primary.id in allowed }
         }
     }
-    val visibleItems = remember(scopedItems, filter) { GalleryPairing.filter(scopedItems, filter) }
-    val showFilterBar = remember(scopedItems) {
+    val marks by store.marks.marks.collectAsStateWithLifecycle()
+    val visibleItems = remember(scopedItems, filter, marks) { marks.filter(scopedItems, filter) }
+    val filters = remember(scopedItems, marks, filter) {
         val kinds = scopedItems.mapTo(HashSet()) { it.kind }
-        kinds.size > 1 || GalleryMediaKind.RAW_PLUS_PHOTO in kinds
+        val mixed = kinds.size > 1 || GalleryMediaKind.RAW_PLUS_PHOTO in kinds
+        val kept = filter == GalleryFilter.KEPT || marks.of(PhotoMark.KEEP, scopedItems).isNotEmpty()
+        GalleryFilter.entries.filter { it == GalleryFilter.ALL || if (it == GalleryFilter.KEPT) kept else mixed }
     }
+    val series = remember { SeriesPaste(context.applicationContext, scope) { currentSettings } }
+    var pasting by remember { mutableStateOf<CopiedEdits?>(null) }
+    var pickingPreset by remember { mutableStateOf(false) }
 
     LaunchedEffect(visibleItems) {
         val valid = visibleItems.mapTo(HashSet()) { it.id }
@@ -228,6 +245,7 @@ fun GalleryScreen(
     BackHandler(enabled = wifiShare == null && editing == null) {
         when {
             preparing != null -> preparing?.cancel()
+            series.progress != null -> series.stop()
             selecting -> {
                 selecting = false
                 selectedIds = emptySet()
@@ -250,7 +268,8 @@ fun GalleryScreen(
                 items = visibleItems,
                 loading = loading,
                 sessionOnly = sessionOnly,
-                showFilterBar = showFilterBar,
+                filters = filters,
+                marks = marks,
                 filter = filter,
                 selecting = selecting,
                 selectedIds = selectedIds,
@@ -289,6 +308,13 @@ fun GalleryScreen(
                     val chosen = visibleItems.filter { it.id in selectedIds }
                     if (chosen.isNotEmpty()) confirmDelete = chosen
                 },
+                onSelect = { chosen ->
+                    selecting = true
+                    selectedIds = chosen.mapTo(HashSet()) { it.id }
+                },
+                onDeleteRejected = { confirmDelete = it },
+                onPaste = { pasting = EditClipboard.edits },
+                onPresets = { pickingPreset = true },
                 onDismiss = onDismiss,
             )
         } else {
@@ -316,13 +342,26 @@ fun GalleryScreen(
                 onStabilize = { item -> store.motionFileOf(item)?.let { onStabilize(item, it) } },
                 canStabilize = { store.motionFileOf(it) != null },
                 onDelete = { confirmDelete = listOf(it) },
+                marks = marks,
+                onMark = { item, mark ->
+                    val off = marks[item] == mark
+                    val at = visibleItems.indexOfFirst { it.id == item.id }
+                    // A mark goes on to the next photo; taking it off stays.
+                    if (!off) visibleItems.getOrNull(at + 1)?.let { selectedId = it.id }
+                    store.marks.set(if (off) null else mark, item)
+                },
                 onDismiss = onDismiss,
             )
         }
         wifiShare?.let { chosen -> WifiShareScreen(items = chosen, onClose = { wifiShare = null }) }
         editing?.let { item ->
             PhotoEditorScreen(
-                item, settings, onSaved,
+                remember(visibleItems) { visibleItems.filter { !it.primary.isVideo } }, item,
+                onItem = {
+                    editing = it
+                    selectedId = it.id
+                },
+                store, settings, onSaved,
                 onEditInRawBoy = if (!proInstalled) null else {
                     {
                         val entry = item.raw ?: item.primary
@@ -331,6 +370,38 @@ fun GalleryScreen(
                 },
                 onClose = { editing = null },
             )
+        }
+        series.progress?.let { (done, of) ->
+            Column(
+                Modifier.fillMaxSize().background(Color(0x99000000)).pointerInput(Unit) { detectTapGestures {} },
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                CircularProgressIndicator(color = GalleryAccent)
+                Spacer(Modifier.height(10.dp))
+                Text(tr("Photo %s of %s", done + 1, of), color = Color.White, fontSize = 14.sp)
+                TextButton(onClick = series::stop) { Text(tr("Stop"), color = Color.White) }
+            }
+        }
+        series.outcome?.let { result ->
+            Row(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(start = 12.dp, end = 12.dp, bottom = 116.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(GalleryRaised)
+                    .padding(start = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f).padding(vertical = 10.dp)) {
+                    Text(tr(if (result.preset) "Preset on photos: %s" else "Pasted to photos: %s", result.done), color = Color.White, fontSize = 14.sp)
+                    if (result.full > 0) Text(tr("No room for the local edits: %s", result.full), color = Color(0xFFB5B5BD), fontSize = 12.sp)
+                    if (result.failed > 0) Text(tr("Could not be opened: %s", result.failed), color = Color(0xFFB5B5BD), fontSize = 12.sp)
+                }
+                if (result.done > 0) TextButton(series::undo) { Text(tr("Undo"), color = GalleryAccent) }
+                IconButton(series::close) { Icon(Icons.Filled.Close, contentDescription = tr("Close"), tint = Color.White) }
+            }
         }
         if (preparing != null) {
             Column(
@@ -343,6 +414,25 @@ fun GalleryScreen(
                 Text(tr("Saving a copy with the edit…"), color = Color.White, fontSize = 14.sp)
                 TextButton(onClick = { preparing?.cancel() }) { Text(tr("Cancel"), color = Color.White) }
             }
+        }
+    }
+
+    fun selected() = visibleItems.filter { it.id in selectedIds && !it.primary.isVideo }
+    fun put(edits: CopiedEdits, preset: Boolean) {
+        series.start(selected(), edits, preset)
+        selecting = false
+        selectedIds = emptySet()
+    }
+    pasting?.let { edits ->
+        PastePartsSheet(edits, tr("Paste edits"), tr("Paste to photos: %s", selected().size), { pasting = null }) { parts ->
+            pasting = null
+            put(edits.taking(parts), preset = false)
+        }
+    }
+    if (pickingPreset) {
+        PresetPickerSheet({ pickingPreset = false }) {
+            pickingPreset = false
+            put(it.edits, preset = true)
         }
     }
 
@@ -368,7 +458,11 @@ fun GalleryScreen(
 
     confirmDelete?.let { targets ->
         val hasRawPairs = targets.any { it.kind == GalleryMediaKind.RAW_PLUS_PHOTO }
-        val title = if (targets.size == 1) tr("Delete this item?") else tr("Delete %s items?", targets.size)
+        val title = when {
+            targets.size == 1 -> tr("Delete this item?")
+            targets.all { marks[it] == PhotoMark.REJECT } -> tr("Delete %s rejected photos?", targets.size)
+            else -> tr("Delete %s items?", targets.size)
+        }
         val body = if (hasRawPairs) {
             tr("This removes the photo and its paired RAW file from the device.")
         } else {
@@ -422,6 +516,8 @@ private fun GalleryPagerView(
     onStabilize: (GalleryItemGroup) -> Unit,
     canStabilize: (GalleryItemGroup) -> Boolean,
     onDelete: (GalleryItemGroup) -> Unit,
+    marks: PhotoMarks,
+    onMark: (GalleryItemGroup, PhotoMark) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val initialIndex = remember(items, selectedId) {
@@ -576,19 +672,27 @@ private fun GalleryPagerView(
                         .clip(CircleShape)
                         .background(Color(0x73000000)),
                 ) {
-                    GridIcon(tint = Color.White)
+                    val allPhotos = tr("All Photos")
+                    GridIcon(tint = Color.White, modifier = Modifier.semantics { contentDescription = allPhotos })
                 }
             }
 
             // Bottom action bar
             if (currentItem != null) {
-                Row(
-                    modifier = Modifier
+                Column(
+                    Modifier
                         .fillMaxWidth()
                         .align(Alignment.BottomCenter)
                         .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xD9000000))))
                         .navigationBarsPadding()
                         .padding(horizontal = 12.dp, vertical = 12.dp),
+                ) {
+                Row(Modifier.fillMaxWidth().padding(bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally)) {
+                    MarkButton(PhotoMark.REJECT, marks[currentItem]) { onMark(currentItem, PhotoMark.REJECT) }
+                    MarkButton(PhotoMark.KEEP, marks[currentItem]) { onMark(currentItem, PhotoMark.KEEP) }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -633,8 +737,30 @@ private fun GalleryPagerView(
                         onClick = { onDelete(currentItem) },
                     )
                 }
+                }
             }
         }
+    }
+}
+
+/** Keep or Reject in the viewer; filled while the photo has that mark. */
+@Composable
+private fun MarkButton(mark: PhotoMark, now: PhotoMark?, onClick: () -> Unit) {
+    val on = now == mark
+    val fill = if (!on) GalleryRaised.copy(alpha = 0.85f) else if (mark == PhotoMark.KEEP) GalleryAccent else GalleryDanger
+    val ink = if (on) GalleryAccentInk else Color.White
+    Row(
+        Modifier
+            .clip(RoundedCornerShape(22.dp))
+            .background(fill)
+            .toggleable(on, role = Role.Button) { onClick() }
+            .heightIn(min = 44.dp)
+            .padding(horizontal = 18.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(if (mark == PhotoMark.KEEP) Icons.Filled.Check else Icons.Filled.Close, contentDescription = null, tint = ink, modifier = Modifier.size(18.dp))
+        Text(tr(if (mark == PhotoMark.KEEP) "Keep" else "Reject"), color = ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 
@@ -1100,7 +1226,8 @@ private fun GalleryGridView(
     items: List<GalleryItemGroup>,
     loading: Boolean,
     sessionOnly: Boolean,
-    showFilterBar: Boolean,
+    filters: List<GalleryFilter>,
+    marks: PhotoMarks,
     filter: GalleryFilter,
     selecting: Boolean,
     selectedIds: Set<String>,
@@ -1111,6 +1238,10 @@ private fun GalleryGridView(
     onBatchShare: () -> Unit,
     onBatchWifi: () -> Unit,
     onBatchDelete: () -> Unit,
+    onSelect: (List<GalleryItemGroup>) -> Unit,
+    onDeleteRejected: (List<GalleryItemGroup>) -> Unit,
+    onPaste: () -> Unit,
+    onPresets: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val density = LocalDensity.current
@@ -1235,7 +1366,7 @@ private fun GalleryGridView(
             )
         }
 
-        if (showFilterBar) {
+        if (filters.size > 1) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1243,13 +1374,14 @@ private fun GalleryGridView(
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                for (opt in GalleryFilter.entries) {
+                for (opt in filters) {
                     val active = opt == filter
                     val label = when (opt) {
                         GalleryFilter.ALL -> tr("All")
                         GalleryFilter.PHOTOS -> tr("Photos")
                         GalleryFilter.RAW -> "RAW"
                         GalleryFilter.VIDEO -> tr("Video")
+                        GalleryFilter.KEPT -> tr("Kept")
                     }
                     Box(
                         modifier = Modifier
@@ -1294,6 +1426,7 @@ private fun GalleryGridView(
                             item = item,
                             selecting = selecting,
                             selected = item.id in selectedIds,
+                            mark = marks[item],
                             onClick = { onItemClick(item) },
                             onLongClick = {
                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -1302,6 +1435,33 @@ private fun GalleryGridView(
                         )
                     }
                 }
+            }
+        }
+
+        val kept = remember(items, marks) { marks.of(PhotoMark.KEEP, items) }
+        val rejected = remember(items, marks) { marks.of(PhotoMark.REJECT, items) }
+        if (!selecting && (kept.isNotEmpty() || rejected.isNotEmpty())) {
+            Row(
+                Modifier.fillMaxWidth().background(GallerySurface).navigationBarsPadding().padding(horizontal = 16.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                if (kept.isNotEmpty()) {
+                    TextButton({ onSelect(kept) }) { Text(tr("Select Kept (%s)", kept.size), color = Color.White, fontWeight = FontWeight.SemiBold) }
+                } else {
+                    Spacer(Modifier)
+                }
+                if (rejected.isNotEmpty()) {
+                    TextButton({ onDeleteRejected(rejected) }) {
+                        Text(tr("Delete Rejected (%s)", rejected.size), color = GalleryDanger, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+
+        if (selecting && items.any { it.id in selectedIds && !it.primary.isVideo }) {
+            Row(Modifier.fillMaxWidth().background(GallerySurface).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (EditClipboard.edits != null) TextButton(onPaste) { Text(tr("Paste edits"), color = Color.White, fontWeight = FontWeight.SemiBold) }
+                TextButton(onPresets) { Text(tr("Presets"), color = Color.White, fontWeight = FontWeight.SemiBold) }
             }
         }
 
@@ -1354,6 +1514,7 @@ private fun GalleryGridTile(
     item: GalleryItemGroup,
     selecting: Boolean,
     selected: Boolean,
+    mark: PhotoMark?,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
@@ -1375,7 +1536,22 @@ private fun GalleryGridTile(
                 bitmap = bmp.asImageBitmap(),
                 contentDescription = item.primary.displayName,
                 contentScale = ContentScale.Crop,
+                alpha = if (mark == PhotoMark.REJECT) 0.35f else 1f,
                 modifier = Modifier.fillMaxSize(),
+            )
+        }
+
+        if (mark != null) {
+            Icon(
+                if (mark == PhotoMark.KEEP) Icons.Filled.Check else Icons.Filled.Close,
+                contentDescription = tr(if (mark == PhotoMark.KEEP) "Kept" else "Rejected"),
+                tint = if (mark == PhotoMark.KEEP) GalleryAccentInk else Color.White,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(4.dp)
+                    .background(if (mark == PhotoMark.KEEP) GalleryAccent else GalleryDanger, CircleShape)
+                    .padding(3.dp)
+                    .size(12.dp),
             )
         }
 
@@ -1495,8 +1671,8 @@ private fun ExifRow(label: String, value: String) {
 
 /** Crisp 3×3 grid icon drawn directly so we don't depend on material-icons-extended. */
 @Composable
-private fun GridIcon(tint: Color) {
-    Canvas(Modifier.size(18.dp)) {
+private fun GridIcon(tint: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier.size(18.dp)) {
         val gap = size.width * 0.12f
         val cell = (size.width - gap * 2f) / 3f
         val radius = CornerRadius(cell * 0.2f, cell * 0.2f)

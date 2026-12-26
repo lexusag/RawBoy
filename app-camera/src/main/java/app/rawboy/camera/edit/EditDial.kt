@@ -12,7 +12,7 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /** The editor's tabs. */
-enum class EditTab { LOOK, ADJUST, CROP }
+enum class EditTab { LOOK, ADJUST, RETOUCH, CROP }
 
 /** A tick of a ruler: [x] dp from the pointer, and the number under a major one. */
 data class Tick(val x: Float, val label: String?)

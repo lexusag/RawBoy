@@ -216,6 +216,7 @@ class ShaderParams(
             grainStrength: Float = 1f,
             /** Mask layer whose mask is shown in red (Masks tool), or null. */
             maskView: String? = null,
+            maskBlue: Boolean = false,
             /** Each layer's painted mask (the session's cache); none by default (Auto, Camera). */
             brushFor: (MaskLayer) -> BrushRaster? = { null },
             /** Loaded film stock for DevelopParams.film (Camera). */
@@ -289,7 +290,7 @@ class ShaderParams(
                 displaySource = if (asShot.displaySource) 1f else 0f,
                 layers = packLayers(
                     p.masks, lens.width, lens.height, p.temperature, p.tint, base != null, maskView,
-                    retouchMap?.strength ?: 0f, brushFor,
+                    retouchMap?.strength ?: 0f, maskBlue, brushFor,
                 ),
                 film = filmUsed,
                 filmAmount = if (filmUsed != null) (p.filmAmount / 100f).coerceIn(0f, 1f) else 0f,
@@ -340,6 +341,7 @@ class ShaderParams(
             clarityReady: Boolean,
             viewId: String? = null,
             retouchStrength: Float = 0f,
+            viewBlue: Boolean = false,
             brushFor: (MaskLayer) -> BrushRaster? = { null },
         ): LayerUniforms {
             val used = masks.filter { it.hasMask && (!it.isIdentity || (it.id == viewId && it.enabled)) }.take(Masks.MAX_LAYERS)
@@ -405,7 +407,7 @@ class ShaderParams(
                 blur[i] = a.lensBlur / 100f * Masks.MAX_LENS_BLUR * long
                 retouch[i] = if (retouchStrength > 0f && a.retouch > 0f) min(2.5f, a.retouch / retouchStrength) else 0f
                 tones[i] = ToneTable.of(a.tone)
-                if (l.id == viewId) view = i + 1
+                if (l.id == viewId) view = i + 1 + if (viewBlue) Masks.MAX_LAYERS else 0
                 if (l.strokes.isNotEmpty()) brush[i] = brushFor(l)
             }
             return LayerUniforms(used.size, geom, shape, tone, color, wbs, view, brush.toList(), blur, form, retouch, tones.toList())
@@ -425,7 +427,7 @@ class LayerUniforms(
     val color: FloatArray,
     /** Masks.MAX_LAYERS column-major 3x3 matrices. */
     val whiteBalance: FloatArray,
-    /** 0 = off, else the shown layer's packed index + 1. */
+    /** 0 = off, else the shown layer's packed index + 1; [Masks.MAX_LAYERS] more: in blue, not red (the photo editor). */
     val view: Int,
     /** Painted mask of each packed layer (null = no strokes); slot i of the brush atlas. */
     val brush: List<BrushRaster?>,
