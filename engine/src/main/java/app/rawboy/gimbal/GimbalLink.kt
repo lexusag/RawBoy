@@ -22,7 +22,10 @@ import java.util.UUID
 /**
  * The Bluetooth LE connection to a DJI Osmo Mobile: finds it, connects, reports what it sends ([onData]) and writes
  * frames to it. No pairing in the phone's settings is needed. While [start]ed it keeps trying: a gimbal known by its
- * [start] address is waited for (Android connects when it is switched on), otherwise the nearest one is searched for.
+ * [start] address is listened for and waited for by turns, otherwise the nearest one is searched for.
+ *
+ * Listening matters for a known one too: an address alone doesn't say of which kind it is (public or random), Android
+ * knows that only for devices it has heard since Bluetooth started, and calls of the wrong kind are never answered.
  *
  * Everything runs on [handler]'s thread, the callbacks too. The caller holds the Bluetooth permissions.
  */
@@ -47,7 +50,11 @@ class GimbalLink(private val context: Context, private val handler: Handler) {
     private var scanning = false
     /** The likeliest gimbal heard in this search. */
     private var nearest: ScanResult? = null
+    /** Gimbals heard in this search that aren't the known one. */
+    private val others = HashSet<String>()
     private var retryMs = FIRST_RETRY_MS
+    /** What the next try for a known gimbal is: to listen for it (a second, if it is on), else to wait for it. */
+    private var listenNext = true
     private var writing = false
     private var writeSince = 0L
 
@@ -56,8 +63,8 @@ class GimbalLink(private val context: Context, private val handler: Handler) {
         wanted = true
         address = known
         retryMs = FIRST_RETRY_MS
-        // At once for a gimbal that is already on; if that fails, wait for it.
-        connectOrSearch(patient = false)
+        listenNext = true
+        connectOrSearch()
     }
 
     fun stop() {
@@ -68,13 +75,13 @@ class GimbalLink(private val context: Context, private val handler: Handler) {
         close()
     }
 
-    private val retry = Runnable { if (wanted) connectOrSearch(patient = true) }
+    private val retry = Runnable { if (wanted) connectOrSearch() }
     private val timeout = Runnable {
         Log.i(TAG, "no answer from the gimbal")
         failed()
     }
 
-    private fun connectOrSearch(patient: Boolean) {
+    private fun connectOrSearch() {
         close()
         val adapter = manager?.adapter
         if (adapter == null || !adapter.isEnabled) {
@@ -83,7 +90,10 @@ class GimbalLink(private val context: Context, private val handler: Handler) {
         }
         val known = address
         try {
-            if (known == null) search() else connect(adapter.getRemoteDevice(known), patient)
+            // Waiting finds one that announces nothing because this phone still holds it (our other app lets go late).
+            val listen = known == null || listenNext
+            listenNext = !listen
+            if (listen) search() else connect(adapter.getRemoteDevice(known), patient = true)
         } catch (e: Exception) { // a permission taken away, a bad address, Bluetooth going off
             Log.w(TAG, "could not reach the gimbal", e)
             again()
@@ -109,6 +119,7 @@ class GimbalLink(private val context: Context, private val handler: Handler) {
     private fun search() {
         val scanner = manager?.adapter?.bluetoothLeScanner ?: return again()
         nearest = null
+        others.clear()
         scanning = true
         // No filter: the gimbal's service isn't always in what it announces, its name is.
         scanner.startScan(null, ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(), scan)
@@ -144,7 +155,20 @@ class GimbalLink(private val context: Context, private val handler: Handler) {
         override fun onScanResult(callbackType: Int, result: ScanResult) {
             handler.post {
                 val likely = result.scanRecord?.serviceUuids?.any { it.uuid == SERVICE } == true || isGimbalName(nameOf(result))
-                if (scanning && likely && result.rssi > (nearest?.rssi ?: Int.MIN_VALUE)) nearest = result
+                if (!scanning) return@post
+                val known = address
+                if (known != null) {
+                    // Only the one we know, and at once.
+                    if (result.device.address != known) {
+                        if (likely && others.add(result.device.address)) Log.i(TAG, "another gimbal: ${nameOf(result)} (${result.rssi} dBm)")
+                        return@post
+                    }
+                    nearest = result
+                    handler.removeCallbacks(searched)
+                    searched.run()
+                } else if (likely && result.rssi > (nearest?.rssi ?: Int.MIN_VALUE)) {
+                    nearest = result
+                }
             }
         }
 
@@ -157,13 +181,13 @@ class GimbalLink(private val context: Context, private val handler: Handler) {
 
     // ---- Connection ----
 
-    /** [patient]: Android waits for the gimbal, however long, at little cost; otherwise it must answer soon. */
+    /** [patient]: Android waits for the gimbal, at little cost, for [PATIENT_MS]; otherwise it must answer soon. */
     private fun connect(device: BluetoothDevice, patient: Boolean) {
         gatt = device.connectGatt(
             context, patient, callback, BluetoothDevice.TRANSPORT_LE, BluetoothDevice.PHY_LE_1M_MASK, handler,
         )
         if (gatt == null) return again()
-        if (!patient) handler.postDelayed(timeout, TIMEOUT_MS)
+        handler.postDelayed(timeout, if (patient) PATIENT_MS else TIMEOUT_MS)
     }
 
     private fun close() {
@@ -296,6 +320,7 @@ class GimbalLink(private val context: Context, private val handler: Handler) {
         private const val MTU = 247
         private const val SEARCH_MS = 4_000L
         private const val TIMEOUT_MS = 12_000L
+        private const val PATIENT_MS = 20_000L
         private const val FIRST_RETRY_MS = 1_000L
         private const val LAST_RETRY_MS = 15_000L
         private const val WRITE_STUCK_MS = 200L

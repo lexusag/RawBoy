@@ -120,6 +120,9 @@ correctly); **Settings › Mirror selfies** (Android; iOS: *Mirror front camera*
   - Only turning speeds are ever sent, no settings, calibration or firmware commands. Other Osmo Mobile models may follow
     a subject, but their buttons are ignored (their reports differ).
   - RawBoy Video has it too (`docs/raw-video.md`).
+  - Connecting: a known gimbal is listened for (4 s), then waited for (20 s), by turns. Its address is a random one, which Android
+    knows only from having heard the gimbal since Bluetooth started: `getRemoteDevice(address)` alone takes it for a public
+    one and is never answered (2026-12-26, Pixel 9 Pro: neither app connected after Bluetooth had restarted).
   - Code: the engine's `gimbal/` (`Duml` framing, `OsmoHandle` buttons, `GimbalFollow` control, `ExposureGlide`, `GimbalLink` Bluetooth,
     `Gimbal`). DJI doesn't publish the protocol; the frame layout, commands and the OM 7's button codes come from the
     community's work (github.com/lochan28/om7-tracker and the projects it credits); the code is our own. Logcat `RawBoyGimbal`, and
