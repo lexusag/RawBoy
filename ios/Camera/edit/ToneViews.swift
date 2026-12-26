@@ -47,33 +47,38 @@ struct ToneChannels: View {
     var onPhoto = false
 
     var body: some View {
-        HStack(spacing: 4) {
-            if onPhoto {
-                if tone.section == .curve { dropper }
-            } else if let back = model.back {
-                RowPill(item: back)
-            }
-            ViewThatFits(in: .horizontal) {
-                channels
-                ScrollView(.horizontal, showsIndicators: false) { channels }
-                    .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-                    .clipShape(Capsule())
-            }
-            .frame(maxWidth: onPhoto ? nil : .infinity)
-            if !onPhoto {
-                if tone.section == .curve { dropper } else if let auto = Self.auto(tone, model) { RowPill(item: auto) }
-            }
-            RowPill(item: RowAction(id: "editor.tone.reset", title: tr("Reset"), enabled: tone.canReset, action: tone.resetChannel))
+        // Every channel is in sight: the pills beside them give up their words first, long ones in some languages.
+        ViewThatFits(in: .horizontal) {
+            row
+            row.environment(\.pillIcons, true)
         }
         .padding(.horizontal, 8)
         .frame(height: 48)
         .buttonStyle(.plain)
     }
 
+    private var row: some View {
+        HStack(spacing: 4) {
+            if onPhoto {
+                if tone.section == .curve { dropper }
+            } else if let back = model.back {
+                RowPill(item: back).fixedSize()
+            }
+            channels.frame(maxWidth: onPhoto ? nil : .infinity)
+            Group {
+                if !onPhoto {
+                    if tone.section == .curve { dropper } else if let auto = Self.auto(tone, model) { RowPill(item: auto) }
+                }
+                RowPill(item: RowAction(id: "editor.tone.reset", title: tr("Reset"), icon: "arrow.counterclockwise", enabled: tone.canReset, action: tone.resetChannel))
+            }
+            .fixedSize()
+        }
+    }
+
     /** The levels of a part have none: the histogram is the whole photo's. */
     static func auto(_ tone: ToneEditor, _ model: PhotoEditorModel) -> RowAction? {
         guard tone.section == .levels, model.layers.onPhoto else { return nil }
-        return RowAction(id: "editor.auto", title: tr("Auto"), spoken: tr("Auto levels"), action: tone.auto)
+        return RowAction(id: "editor.auto", title: tr("Auto"), spoken: tr("Auto levels"), icon: "wand.and.stars", action: tone.auto)
     }
 
     private var dropper: some View {
@@ -95,12 +100,14 @@ struct ToneChannels: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
                 .foregroundStyle(on ? .black : ToneStyle.color(c))
-                .frame(width: 40, height: 32)
+                .frame(maxWidth: .infinity)
+                .frame(height: 32)
                 .background(on ? EditorStyle.thumb : .clear, in: Capsule())
                 .overlay(alignment: .top) {
                     Circle().fill(on ? .black : .white).frame(width: 4, height: 4).padding(.top, 2.5).opacity(edited ? 1 : 0)
                 }
-                .frame(width: 44, height: 44)
+                .padding(.horizontal, 2)
+                .frame(minWidth: 32, idealWidth: onPhoto ? 44 : 38, maxWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
         }
         .accessibilityLabel(ToneStyle.name(c))

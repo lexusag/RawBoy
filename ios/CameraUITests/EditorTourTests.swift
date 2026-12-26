@@ -397,7 +397,7 @@ final class EditorTourTests: XCTestCase {
         tap("white"); shot("11 dropper"); tap("whitePicker")
         app.more("noise"); shot("12 detail")
         app.openTone("curve"); shot("13 curve")
-        tap("channel.a"); shot("14 curve lab")
+        tap("curves.lab"); tap("channel.a"); shot("14 curve lab")
         app.openTone("levels"); shot("15 levels")
         app.back()
         if app.buttons["editor.strip"].exists { app.openStrip(); shot("16 strip"); tap("strip") }

@@ -677,6 +677,40 @@ final class PhotoEditorTests: XCTestCase {
         XCTAssertFalse(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'Edited'")).firstMatch.exists, "left as it was found")
     }
 
+    /** No channel is under the pills beside them, on a narrow phone and with long words too. */
+    func testToneChannelsFit() throws {
+        for language in ["en", "uk"] {
+            launch(["RAWBOY_OPEN_GALLERY": "1"], language: language, seed: language == "en")
+            let edit = app.buttons["gallery.edit"]
+            try XCTSkipUnless(edit.waitForExistence(timeout: 30), "No photo in the gallery, or no access to Photos")
+            sleep(3)
+            edit.tap()
+            XCTAssertTrue(photo.waitForExistence(timeout: 30))
+            sleep(2)
+            app.openAdjust()
+            func fits(_ names: [String], _ beside: [String]) {
+                sleep(1)
+                shot("\(language) \(names.joined())")
+                let row = names.map { app.buttons["editor.channel.\($0)"] } + beside.map { app.buttons[$0] }
+                for (a, b) in zip(row, row.dropFirst()) {
+                    XCTAssertTrue(a.exists && b.exists)
+                    XCTAssertLessThanOrEqual(a.frame.maxX, b.frame.minX + 1, "\(language) \(a.identifier)")
+                }
+                for name in names { XCTAssertGreaterThanOrEqual(app.buttons["editor.channel.\(name)"].frame.width, 32, name) }
+                XCTAssertGreaterThanOrEqual(row[0].frame.minX, app.buttons["editor.row.back"].frame.maxX - 1)
+                XCTAssertLessThanOrEqual(row.last!.frame.maxX, app.frame.maxX)
+            }
+            app.openTone("levels")
+            fits(["rgb", "luma", "red", "green", "blue"], ["editor.auto", "editor.tone.reset"])
+            app.openTone("curve")
+            fits(["rgb", "red", "green", "blue"], ["editor.dropper", "editor.tone.reset"])
+            app.buttons["editor.curves.lab"].tap()
+            fits(["luma", "a", "b"], ["editor.dropper", "editor.tone.reset"])
+            app.buttons["editor.back"].tap()
+            XCTAssertTrue(edit.waitForExistence(timeout: 5))
+        }
+    }
+
     /** Pictures of what the tour (EditorTourTests) has not, in Ukrainian, whose words are longer. What it edits it reverts. */
     func testUkrainianFits() throws {
         launch(["RAWBOY_OPEN_GALLERY": "1"], language: "uk")

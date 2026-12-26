@@ -143,6 +143,7 @@ Today the curve's row holds two groups, `RGB · Light · R · G · B` and `L · 
 - On the photo, left of `Curve | Levels`, a second switch `RGB | Lab` (frames `all_a_curve`, `all_s_lab_a`, `land_l_curve`, `land_l_lab`). Only in Curve; Levels has none.
 - RGB: the channel bar is `RGB · R · G · B` (component `Editor/RGB Channel Bar`, Channel=RGB, Red, Green, Blue). Lab: `L · a · b` (`Editor/Lab Channel Bar`). Nothing scrolls.
 - The word `Light` is not used for a channel anywhere. Levels' bar is `RGB · L · R · G · B` (frame `all_a_levels`): the same lightness, the same name as in the curve.
+- Every channel is in sight on every phone and in every language: where the row is too narrow, Auto and Reset become icons (`wand.and.stars`, `arrow.counterclockwise`; not drawn), then the channels get narrower, 32 pt at least.
 - The switch remembers its side per photo while the editor is open. A dot on `RGB` or `Lab` in the switch says that side has a changed curve (not drawn).
 - Same on a part's curve and on Effects › Tone's curve (frames `all_s_layer_curve`, `all_s_finish_curve`).
 

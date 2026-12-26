@@ -36,7 +36,7 @@ extension EnvironmentValues {
     }
 
     /** There is no room for the words of the pills that have an icon too. */
-    fileprivate var pillIcons: Bool {
+    var pillIcons: Bool {
         get { self[PillIconsKey.self] }
         set { self[PillIconsKey.self] = newValue }
     }
