@@ -264,7 +264,6 @@ targets:
           - VideoRulesTests.swift
           - VideoPipelineTests.swift
           - VideoEditorUITests.swift
-          - VideoReviewShots.swift
       # Camera's orientation tracker and rotation math (pure Foundation).
       - path: Camera/capture/CameraOrientation.swift
       # Camera's picture and column rects (pure, CoreGraphics).

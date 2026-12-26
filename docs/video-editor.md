@@ -162,9 +162,10 @@ microphone while the video plays. **Markers on the Beats** marks a song's beats.
 
 ### Versions
 
-The menu over the preview has the shapes the video goes out in: **Main**, and 16:9, 9:16, 4:5, 1:1 or your own. Each has its own
+The tabs over the preview (one menu in a narrow window) are the shapes the video goes out in: **Main**, and 16:9, 9:16, 4:5, 1:1 or your own. Each has its own
 framing and places for titles, and may leave clips out; everything else is one edit. In an upright shape, captions and new titles
-start clear of what Reels, Shorts and TikTok draw over the picture.
+start clear of what Reels, Shorts and TikTok draw over the picture. In every shape a new title that would lie over the
+captions goes above them.
 
 ### Projects
 
@@ -241,7 +242,7 @@ the timeline's mouse methods and the screens in `VideoEditorUITests.swift`; `RAW
   blurred fills, covers and lights. Covers: a small copy of the picture with mipmaps, from which each cover's ground is averaged
   or blurred, then the leaks and flares over them, drawn by Pro's own shaders (`shaders/cover_light.glsl`, engine
   `metal/CoverLight.swift`); `VideoCoverLooks.swift` turns a cover into Censor's terms. `VideoText.swift` draws titles and captions into pictures it lays over.
-- `VideoExporter.swift`: `AVAssetReader` → `AVAssetWriter`, 10-bit, multi-pass, loudness measured first, then applied with
+- `VideoExporter.swift`: `AVAssetReader` (one for the pictures, one for the sound) → `AVAssetWriter`, 10-bit, multi-pass, loudness measured first, then applied with
   a limiter.
 - `VideoAnalysis.swift`: Vision's people and object tracking, shake, speech (SoundAnalysis), waveforms, voice isolation
   (Apple's AUSoundIsolation), thumbnails, the microphone. `VideoBodyFinder.swift`: faces and body poses all through a clip, 15
