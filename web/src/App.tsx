@@ -48,6 +48,9 @@ auto.subscribe(leaveGuard.refresh);
 auto.saveLensPresets = pro.putLensPresets;
 auto.deleteLensPreset = pro.deletePreset;
 let presets = pro.state.presets;
+// Stored presets hold no ids: each store makes its own on reading them. Auto takes Pro's from the start, or the first
+// preset saved in Pro would drop every photo's picked lens preset.
+auto.setLensPresets(presets.filter(isLensPreset));
 pro.subscribe(() => {
   if (pro.state.presets === presets) return;
   presets = pro.state.presets;

@@ -360,8 +360,8 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "Під’єднано",
     "Searching… Switch the gimbal on and close DJI Mimo" to
         "Пошук… Увімкніть стабілізатор і закрийте DJI Mimo",
-    "Settings › Viewfinder › Osmo Mobile gimbal connects a DJI Osmo Mobile 7 over Bluetooth (close DJI Mimo first). Red button: photo or recording. Trigger once: track the largest face, or what is in the middle, and the gimbal turns to keep it where it was in the picture; once more stops. Its stick moves the subject in the picture meanwhile. Zoom slider: exposure, a push for a third of a stop, held for a gradual change. Switch button once: selfie camera, three times: photo or video. A subject you double-tap is followed too." to
-        "Налаштування › Видошукач › Стабілізатор Osmo Mobile під’єднує DJI Osmo Mobile 7 через Bluetooth (спершу закрийте DJI Mimo). Червона кнопка: фото або запис. Курок один раз: стежити за найбільшим обличчям або за тим, що посередині, і стабілізатор повертається, щоб об’єкт лишався на своєму місці в кадрі; ще раз: зупинити. Джойстик тим часом пересуває об’єкт у кадрі. Повзунок масштабу: експозиція, поштовх змінює її на третину ступеня, утримання змінює поступово. Кнопка перемикання один раз: селфі-камера, тричі: фото або відео. За об’єктом, якого ви двічі торкнулися, він теж стежить.",
+    "Settings › Viewfinder › Osmo Mobile gimbal connects a DJI Osmo Mobile 7 over Bluetooth (close DJI Mimo first). Red button: photo or recording. Trigger once: track the main person (by the face, or the head from behind) or animal, else what is in the middle, and the gimbal turns to keep it where it was in the picture; once more stops. Its stick moves the subject in the picture meanwhile. Zoom slider: exposure, a push for a third of a stop, held for a gradual change. Switch button once: selfie camera, three times: photo or video. A subject you double-tap is followed too; double-tap another one and the gimbal glides over to it." to
+        "Налаштування › Видошукач › Стабілізатор Osmo Mobile під’єднує DJI Osmo Mobile 7 через Bluetooth (спершу закрийте DJI Mimo). Червона кнопка: фото або запис. Курок один раз: стежити за головною людиною (за обличчям, а зі спини за головою) чи твариною, інакше за тим, що посередині, і стабілізатор повертається, щоб об’єкт лишався на своєму місці в кадрі; ще раз: зупинити. Джойстик тим часом пересуває об’єкт у кадрі. Повзунок масштабу: експозиція, поштовх змінює її на третину ступеня, утримання змінює поступово. Кнопка перемикання один раз: селфі-камера, тричі: фото або відео. За об’єктом, якого ви двічі торкнулися, він теж стежить; торкніться двічі іншого, і стабілізатор плавно перейде до нього.",
     "Gimbal connected" to
         "Стабілізатор під’єднано",
     "Forget %s" to
@@ -370,8 +370,8 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "Немає доступу до Bluetooth: стабілізатор не під’єднати",
     "No tracking in Easy and Street modes" to
         "У простому та вуличному режимах стеження немає",
-    "Focus follows what you tapped" to
-        "Фокус іде за тим, чого ви торкнулися",
+    "Focus follows what you tapped: a face, a person, an animal or a thing" to
+        "Фокус іде за тим, чого ви торкнулися: за обличчям, людиною, твариною чи річчю",
     "Grain" to
         "Зерно",
     "Film grain on the viewfinder and photos" to
@@ -670,8 +670,8 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "Переміщує точку фокуса зі збільшувальною лупою; фокус наводиться, коли відпустите.",
     "Double-tap the viewfinder" to
         "Двічі торкніться видошукача",
-    "Tracks what is there: the focus ring follows it (TRACKING ✕). Out of sight, it is looked for over the whole picture for about ten seconds (the ring dims and turns dashed), then autofocus comes back. Settings › Track subject after tap makes every tap track." to
-        "Стежить за тим, що там: кільце фокуса йде за ним (СТЕЖЕННЯ ✕). Зниклий об’єкт шукається по всій картинці близько десяти секунд (кільце тьмяніє і стає пунктирним), потім повертається автофокус. Налаштування › Стежити за об’єктом після дотику робить так кожен дотик.",
+    "Tracks what is there: the focus ring follows it (TRACKING ✕). On a person it goes to the face, or to the head while no face shows; an animal is followed whole. To follow another spot on them, drag the ring there. Out of sight, it is looked for over the whole picture for about ten seconds (the ring dims and turns dashed), then autofocus comes back. Settings › Track subject after tap makes every tap track." to
+        "Стежить за тим, що там: кільце фокуса йде за ним (СТЕЖЕННЯ ✕). На людині воно переходить на обличчя, а коли обличчя не видно, на голову; за твариною стежить цілком. Щоб стежити за іншим місцем, перетягніть туди кільце. Зниклий об’єкт шукається по всій картинці близько десяти секунд (кільце тьмяніє і стає пунктирним), потім повертається автофокус. Налаштування › Стежити за об’єктом після дотику робить так кожен дотик.",
     "Press and hold" to
         "Натисніть і утримуйте",
     "See the photo without the look." to
