@@ -3,6 +3,10 @@ package app.rawboy.gimbal
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
@@ -98,12 +102,38 @@ class Gimbal(context: Context, private val onEvent: (GimbalEvent) -> Unit) {
     /** The tracked subject is at [angles] in a viewfinder frame taken at [at] (System.nanoTime); [changed]: it is another one. */
     fun see(angles: ViewAngles, at: Long, front: Boolean, degrees: Int, changed: Boolean = false) {
         if (_status.value != Status.CONNECTED) return
-        handler.post { follow.see(angles, at, front, degrees, changed) }
+        handler.post {
+            feel(true)
+            follow.see(angles, at, front, degrees, changed)
+        }
     }
 
     /** Nothing is tracked any more: the gimbal eases to a stop. */
     fun unfollow() {
-        if (_status.value == Status.CONNECTED) handler.post { follow.stop() }
+        if (_status.value == Status.CONNECTED) handler.post {
+            follow.stop()
+            feel(false)
+        }
+    }
+
+    private val sensors = app.getSystemService(Context.SENSOR_SERVICE) as SensorManager
+    private var feeling = false
+    private val gyroscope = object : SensorEventListener {
+        override fun onSensorChanged(e: SensorEvent) =
+            follow.felt(e.values[0] * DEGREES, e.values[1] * DEGREES, e.values[2] * DEGREES, System.nanoTime())
+
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+    }
+
+    /** The phone's gyroscope is read only while something is followed. */
+    private fun feel(on: Boolean) {
+        if (on == feeling) return
+        feeling = on
+        if (on) {
+            sensors.getDefaultSensor(Sensor.TYPE_GYROSCOPE)?.let { sensors.registerListener(gyroscope, it, SensorManager.SENSOR_DELAY_GAME, handler) }
+        } else {
+            sensors.unregisterListener(gyroscope)
+        }
     }
 
     private fun received(f: Duml.Frame) {
@@ -206,6 +236,7 @@ class Gimbal(context: Context, private val onEvent: (GimbalEvent) -> Unit) {
             handler.removeCallbacks(tick)
             handle.letGo().forEach(onEvent)
             follow.stop()
+            feel(false)
             _status.value = Status.SEARCHING
         }
         link.onData = { data -> parser.feed(data).forEach(::received) }
@@ -213,6 +244,7 @@ class Gimbal(context: Context, private val onEvent: (GimbalEvent) -> Unit) {
 
     private fun halt() {
         follow.stop()
+        feel(false)
         if (link.ready) send(0f, 0f)
         moving = false
     }
@@ -244,6 +276,7 @@ class Gimbal(context: Context, private val onEvent: (GimbalEvent) -> Unit) {
         private const val COMMAND_SECONDS = 0.2f
         private const val TURN_LOG_MS = 1_000L
         private const val MIN_SPEED = 0.05f
+        private val DEGREES = Math.toDegrees(1.0).toFloat()
         private const val LINGER_MS = 5_000L
 
         /** Before Android 12, finding a Bluetooth device takes location access. */

@@ -14,7 +14,7 @@ class GimbalFollowTest {
      */
     private inner class Scene(
         val follow: GimbalFollow, val panSign: Float = 1f, val tiltSign: Float = 1f, val front: Boolean = false,
-        val stick: (Float) -> Float = { 0f }, val changes: List<Float> = emptyList(), val stopsAt: Float = -1f, val subject: (Float) -> Pair<Float, Float>,
+        val stick: (Float) -> Float = { 0f }, val changes: List<Float> = emptyList(), val stopsAt: Float = -1f, val lowest: Float = -1e9f, val feels: Boolean = false, val subject: (Float) -> Pair<Float, Float>,
     ) {
         var yaw = 0f
         var pitch = 0f
@@ -33,8 +33,10 @@ class GimbalFollowTest {
                 val t = i * step
                 val now = start + (t * 1e9).toLong()
                 while (asked.isNotEmpty() && asked.first().first <= t) asked.removeFirst().let { speed = it.second to it.third }
+                val before = yaw to pitch
+                pitch = (pitch + speed.second * tiltSign * step).coerceAtLeast(lowest)
                 yaw += speed.first * panSign * step
-                pitch += speed.second * tiltSign * step
+                if (feels) follow.felt((pitch - before.second) / step, (yaw - before.first) / step, 0f, now)
                 val (sx, sy) = subject(t)
                 // The selfie camera looks the other way: the viewer's right is its left, its tilt is upside down.
                 val view = if (front) -1f else 1f
@@ -225,6 +227,18 @@ class GimbalFollowTest {
         s.run(9f)
         val calm = s.commands.drop(100)
         assertTrue("up to ${calm.maxOf { abs(it) }}", calm.all { abs(it) <= 8.1f })
+    }
+
+    /** On the phone: at the end of its reach it was told to tilt on at 60 degrees a second for 23 s. */
+    @Test
+    fun atTheEndOfItsReachItStopsPushing() {
+        // The subject goes 25 degrees below where the gimbal can point, then comes back up.
+        val s = Scene(GimbalFollow(known), lowest = -10f, feels = true) { t -> 0f to (if (t < 8f) maxOf(-25f, -20f * t) else -25f + 10f * (t - 8f)) }
+        s.run(14f)
+        val stuck = s.tilts.subList(3 * 25, 8 * 25)
+        assertTrue("$stuck", stuck.count { abs(it) > 1f } < 40)
+        assertTrue(stuck.all { abs(it) < 45f })
+        assertEquals("follows again on the way back", 0f, s.offCentre.last().second, 5f)
     }
 
     @Test

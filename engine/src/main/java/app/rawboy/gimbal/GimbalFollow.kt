@@ -73,6 +73,9 @@ data class ViewAngles(
  * gimbal would turn after it and carry it on. And whatever makes the gimbal swing to and fro, it is slowed down
  * ([Axis.calmed]).
  *
+ * The phone's gyroscope says whether an axis turns at all ([felt]). At the end of its reach it doesn't, and the picture
+ * stands still: that looks just like a subject keeping pace with the gimbal, which would then push on for ever.
+ *
  * Which way an axis turns is found out once ([Directions], remembered) by a small wiggle to and fro: only a movement of
  * its own tells the camera's turning from the subject's. Judged from ordinary following, a subject that walks faster than
  * the gimbal turns looks just like an axis turning the wrong way.
@@ -205,6 +208,7 @@ class GimbalFollow(var directions: Directions = Directions()) {
 
         /** [v], or a slow one for a while when the axis swings to and fro: no subject is followed that way. */
         private fun calmed(v: Float, now: Long): Float {
+            if (v * blocked > 0f) return 0f
             if (abs(v) >= SWING_SPEED && sign(v) != way) {
                 if (way != 0f) swings.addLast(now)
                 way = sign(v)
@@ -229,7 +233,28 @@ class GimbalFollow(var directions: Directions = Directions()) {
             forget()
         }
 
-        fun turn(now: Long, dt: Float) {
+        /** How long it was told to turn and didn't, s; the way that is blocked then (its sign), and until when. */
+        private var stuckFor = 0f
+        var blocked = 0f
+            private set
+        private var blockedUntil = 0L
+
+        /** The axis really turns at [rate], null when nobody knows. */
+        private fun check(now: Long, dt: Float, rate: Float?) {
+            val stuck = rate != null && abs(speed) > STUCK_SPEED && rate < STUCK_SHARE * abs(speed)
+            stuckFor = if (stuck) stuckFor + dt else 0f
+            if (now >= blockedUntil) blocked = 0f
+            if (stuckFor < STUCK_SECONDS) return
+            val way = sign(speed)
+            // It never turned as far as thought.
+            clear()
+            stuckFor = 0f
+            blocked = way
+            blockedUntil = now + BLOCKED_NS
+        }
+
+        fun turn(now: Long, dt: Float, rate: Float?) {
+            check(now, dt, rate)
             heading += speed * dt
             times[next] = now
             headings[next] = heading
@@ -314,6 +339,10 @@ class GimbalFollow(var directions: Directions = Directions()) {
     /** The glide to another subject under way: when it began and how long it takes, ns (0 = none). */
     private var glideFrom = 0L
     private var glideFor = 0L
+    /** How fast the phone turned at last by its gyroscope, along pan and tilt, and when. */
+    private var feltPan = 0f
+    private var feltTilt = 0f
+    private var feltAt = 0L
     /** When following was last ended by [stop]. */
     private var stoppedAt = 0L
 
@@ -406,9 +435,21 @@ class GimbalFollow(var directions: Directions = Directions()) {
         }
     }
 
+    /**
+     * The phone turns at [x], [y], [z] (degrees a second about its own axes, as Android has them) at [now]. Held as in the
+     * last sighting, tilting is a turn about the axis that is level then, panning one about the others.
+     */
+    fun felt(x: Float, y: Float, z: Float, now: Long) {
+        val sideways = degrees % 180 != 0
+        feltTilt = abs(if (sideways) y else x)
+        feltPan = hypot(if (sideways) x else y, z)
+        feltAt = now
+    }
+
     /** Where the subject is in the picture and where it should be, for the log. */
-    fun state(): String = "subject at %.1f, %.1f deg, to be at %.1f, %.1f; %s".format(
-        Locale.ROOT, pan.place - pan.heading, tilt.place - tilt.heading, pan.aim, tilt.aim, directions,
+    fun state(): String = "subject at %.1f, %.1f deg, to be at %.1f, %.1f; really turning at %.0f, %.0f%s; %s".format(
+        Locale.ROOT, pan.place - pan.heading, tilt.place - tilt.heading, pan.aim, tilt.aim, feltPan, feltTilt,
+        if (pan.blocked != 0f || tilt.blocked != 0f) ", at the end of its reach" else "", directions,
     )
 
     /** Following ends; the gimbal eases to a stop over the next [speed]s. */
@@ -425,8 +466,9 @@ class GimbalFollow(var directions: Directions = Directions()) {
         val dt = if (lastTick == 0L) TICK else ((now - lastTick) / 1e9f).coerceIn(0f, 0.2f)
         lastTick = now
         // The turning of the time just past, at the speeds commanded then.
-        pan.turn(now, dt)
-        tilt.turn(now, dt)
+        val felt = now - feltAt < FELT_NS
+        pan.turn(now, dt, feltPan.takeIf { felt })
+        tilt.turn(now, dt, feltTilt.takeIf { felt })
         val view = if (front) -1f else 1f
         if (started && now - lastSeen <= LOST_NS) {
             nudge(pan, view * stickX, dt)
@@ -491,6 +533,13 @@ class GimbalFollow(var directions: Directions = Directions()) {
         private const val SWING_NS = 4_000_000_000L
         private const val CALM_NS = 5_000_000_000L
         private const val CALM_SPEED = 8f
+        /** Told to turn faster than this and turning at less than this share of it for so long: it can't go on that way. */
+        private const val STUCK_SPEED = 8f
+        private const val STUCK_SHARE = 0.25f
+        private const val STUCK_SECONDS = 0.5f
+        /** Then it is tried again. */
+        private const val BLOCKED_NS = 4_000_000_000L
+        private const val FELT_NS = 200_000_000L
         private const val WIDE_HALF = 34f
         private const val STICK_SPEED = 15f
         private const val STICK_DEAD = 0.15f

@@ -257,7 +257,7 @@ class SubjectTracker(
         val ask = Look(run, frame, now, patch, first?.takeIf { it.face == null }, target, now - lastSeen)
         looks.execute {
             val from = clock()
-            val figure = runCatching { choose(finder, ask) }.getOrNull()
+            val figure = runCatching { choose(finder, ask) }.onFailure { log("a look failed: $it") }.getOrNull()
             answer.set(Answer(ask, figure, clock() - from))
         }
     }

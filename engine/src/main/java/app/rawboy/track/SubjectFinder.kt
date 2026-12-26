@@ -10,6 +10,7 @@ import com.google.mediapipe.tasks.core.Delegate
 import com.google.mediapipe.tasks.vision.core.RunningMode
 import com.google.mediapipe.tasks.vision.objectdetector.ObjectDetector
 import com.google.mediapipe.tasks.vision.poselandmarker.PoseLandmarker
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.LinkedBlockingQueue
@@ -68,7 +69,7 @@ class SubjectFinder(context: Context) : FigureFinder {
                         .setBaseOptions(base(DETECTOR))
                         .setRunningMode(RunningMode.IMAGE)
                         .setMaxResults(MAX_FIGURES)
-                        .setScoreThreshold(MIN_SCORE)
+                        .setScoreThreshold(TOLD_SCORE)
                         .setCategoryAllowlist(listOf(PERSON) + ANIMALS)
                         .build(),
                 )
@@ -107,10 +108,13 @@ class SubjectFinder(context: Context) : FigureFinder {
         val left = if (part) near!!.x * upright.width - side / 2f else 0f
         val top = if (part) near!!.y * upright.height - side / 2f else 0f
         val size = if (part) side / PART_SIDE else 1f
+        var best = 0f
         val found = try {
             val image = BitmapImageBuilder(if (part) upright.part(left, top, side, PART_SIDE) else upright.whole()).build()
             image.use { detector!!.detect(it) }.detections().mapNotNull { d ->
                 val c = d.categories().firstOrNull() ?: return@mapNotNull null
+                best = max(best, c.score())
+                if (c.score() < MIN_SCORE) return@mapNotNull null
                 val b = d.boundingBox()
                 val box = Box(
                     ((left + b.left * size) / upright.width).coerceIn(0f, 1f), ((top + b.top * size) / upright.height).coerceIn(0f, 1f),
@@ -128,7 +132,7 @@ class SubjectFinder(context: Context) : FigureFinder {
             emptyList()
         }
         count(System.nanoTime() - started)
-        Log.d(TAG, "${found.size} found${if (part) " in a part" else ""}, best %.2f".format(found.maxOfOrNull { it.score } ?: 0f))
+        Log.d(TAG, "${found.size} found${if (part) " in a part" else ""}, best %.2f of at least %.2f%s".format(Locale.ROOT, best, MIN_SCORE, if (upright.dark) ", dark" else ""))
         return found
     }
 
@@ -168,6 +172,7 @@ class SubjectFinder(context: Context) : FigureFinder {
         private val turned = frame.degrees % 180 != 0
         val width = if (turned) frame.height else frame.width
         val height = if (turned) frame.width else frame.height
+        val dark get() = levels != null
         private val levels = DarkLevels.of(frame.luma, frame.width * frame.height)
 
         private fun grey(x: Int, y: Int): Int {
@@ -217,6 +222,8 @@ class SubjectFinder(context: Context) : FigureFinder {
         private val ANIMALS = listOf("cat", "dog", "bird", "horse", "sheep", "cow", "elephant", "bear", "zebra", "giraffe")
         private const val MAX_FIGURES = 10
         private const val MIN_SCORE = 0.35f
+        /** Also asked for, only for the log. */
+        private const val TOLD_SCORE = 0.15f
         private const val MIN_POSE = 0.4f
         /** The square shown to the pose model against the figure's long side, and its size, px. */
         private const val POSE_MARGIN = 1.25f
