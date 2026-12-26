@@ -130,7 +130,8 @@ class GimbalLink(private val context: Context, private val handler: Handler) {
         endSearch()
         val found = nearest
         if (found == null) {
-            again()
+            // A known one not heard: wait for it at once, so that one switched on now is noticed.
+            if (address != null && wanted) connectOrSearch() else again()
         } else {
             name = nameOf(found)
             Log.i(TAG, "found $name (${found.rssi} dBm)")
@@ -322,7 +323,8 @@ class GimbalLink(private val context: Context, private val handler: Handler) {
         private const val TIMEOUT_MS = 12_000L
         private const val PATIENT_MS = 20_000L
         private const val FIRST_RETRY_MS = 1_000L
-        private const val LAST_RETRY_MS = 15_000L
+        /** Nobody listens during this pause, so a gimbal switched on in it seems dead. Android allows 5 searches in 30 s. */
+        private const val LAST_RETRY_MS = 5_000L
         private const val WRITE_STUCK_MS = 200L
 
         private fun uuid(short: String): UUID = UUID.fromString("0000$short-0000-1000-8000-00805F9B34FB")
