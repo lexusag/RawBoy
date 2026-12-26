@@ -286,7 +286,6 @@ class RawVideoFrameRenderer(
         sensorNs: Long = 0L,
     ) {
         val g = graded ?: Graded().also { graded = it }
-        val develop = g.develop
         val copyProgram = g.copyProgram
         val boostProgram = g.boostProgram
         val lutTexture = g.lutTexture
@@ -369,6 +368,7 @@ class RawVideoFrameRenderer(
             imageWidth = fullW,
             imageHeight = fullH,
         )
+        val develop = g.programs.of(params, haloPre)
         develop.bind(
             p = params,
             g = geometry,
@@ -687,7 +687,7 @@ class RawVideoFrameRenderer(
     }
 
     private class Graded {
-        val develop = DevelopProgram(forExport = false)
+        val programs = LivePrograms()
         val copyProgram = BoxDownProgram()
         val boostProgram = SimplePassProgram(BOOST_FRAGMENT)
         // Compiled on the first take with film halation only.
@@ -699,7 +699,7 @@ class RawVideoFrameRenderer(
         val maskTexture = MaskTexture()
 
         fun release() {
-            develop.release()
+            programs.release()
             copyProgram.release()
             boostProgram.release()
             if (prepass.isInitialized()) halationPrepass.release()
