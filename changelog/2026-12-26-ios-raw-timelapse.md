@@ -6,3 +6,4 @@
 - The screen goes black after 10 seconds while the series goes on. A series that is cut short keeps every frame.
 - One edit for the whole series: look, light and colour, crop, trim, 24, 25 or 30 fps. Export a 4K video, a GIF or the DNG originals.
 - The manual panel has a **FRAME** column: photo shape, grid and level. The grid follows the shape.
+- Holding a timelapse in the gallery opens its menu again.
