@@ -273,6 +273,29 @@ fragment float4 boostFragment(PassOut in [[stage_in]], texture2d<float> source [
     return float4(c * (1.0 + 6.0 * t * t), 1.0);
 }
 
+/** The boosted copy's highlights (develop.glsl's bloomKnee) times their light, for haloGatherFragment (HalationPrepass). */
+fragment float4 haloKneeFragment(PassOut in [[stage_in]], texture2d<float> source [[texture(0)]],
+                                 constant float& exposure [[buffer(0)]]) {
+    float3 c = source.read(uint2(in.position.xy)).rgb;
+    return float4(c * smoothstep(0.36, 1.44, max(c.r, max(c.g, c.b)) * exposure), 1.0);
+}
+
+/**
+ * filmOptics' halation sum (film_form.glsl) at each point of a grid of twice the copy's size: keep them in step
+ * (HalationPrepass.taps has its weights). grid = 1 / copy size, number of taps; taps = offset from the nearest texel's
+ * centre, weight.
+ */
+fragment float4 haloGatherFragment(PassOut in [[stage_in]], texture2d<float> source [[texture(0)]], sampler s [[sampler(0)]],
+                                   constant float4& grid [[buffer(0)]], constant float4* taps [[buffer(1)]]) {
+    float2 st = in.position.xy * 0.5 - 0.5; // in copy texels, centres on whole numbers
+    float2 t0 = floor(st + 0.5);
+    // A grid point lies a quarter texel from its nearest one, either way: the taps are those for +0.25, mirrored.
+    float2 side = sign(st - t0);
+    float3 halo = float3(0.0);
+    for (int i = 0; i < int(grid.z); ++i) halo += taps[i].z * source.sample(s, (t0 + 0.5 + taps[i].xy * side) * grid.xy).rgb;
+    return float4(halo, 1.0);
+}
+
 /** 8x box downscale: 4x4 bilinear taps, each the mean of 2x2 source texels. */
 fragment float4 boxDownFragment(PassOut in [[stage_in]], texture2d<float> source [[texture(0)]], sampler s [[sampler(0)]],
                                 constant float2& texel [[buffer(0)]]) {

@@ -264,4 +264,77 @@ final class ViewfinderTests: XCTestCase {
         XCTAssertEqual(sink.framesSent, 1)
         XCTAssertEqual(sink.framesDropped, 0)
     }
+
+    /**
+     * Video with a film look, through the renderer's own passes: the first frames come from the whole shader, later ones from
+     * the smaller version made meanwhile (LivePipelines), with the halation gathered once per frame. The file must not show
+     * the change.
+     */
+    func testVideoLooksTheSameOnceTheSmallerShaderIsThere() throws {
+        let (w, h) = (320, 240)
+        var buffer: CVPixelBuffer?
+        CVPixelBufferCreate(nil, w, h, kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
+                            [kCVPixelBufferMetalCompatibilityKey: true, kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary,
+                            &buffer)
+        let pb = try XCTUnwrap(buffer)
+        /** Rows of a plane of a 10-bit frame, as 16-bit samples. */
+        func plane(_ b: CVPixelBuffer, _ index: Int) -> (base: UnsafeMutablePointer<UInt16>, stride: Int) {
+            (CVPixelBufferGetBaseAddressOfPlane(b, index)!.assumingMemoryBound(to: UInt16.self), CVPixelBufferGetBytesPerRowOfPlane(b, index) / 2)
+        }
+        // A ramp with a bright light in it, grey.
+        CVPixelBufferLockBaseAddress(pb, [])
+        let (luma, lumaStride) = plane(pb, 0)
+        for y in 0..<h {
+            for x in 0..<w {
+                let isLight = abs(x - 200) < 4 && abs(y - 80) < 4
+                let code = isLight ? 1 : 0.2 + 0.4 * Double(x) / Double(w)
+                luma[y * lumaStride + x] = UInt16((64 + 876 * code).rounded()) << 6
+            }
+        }
+        let (chroma, chromaStride) = plane(pb, 1)
+        for y in 0..<(h / 2) { for x in 0..<w { chroma[y * chromaStride + x] = 512 << 6 } }
+        CVPixelBufferUnlockBaseAddress(pb, [])
+
+        let renderer = ViewfinderRenderer()
+        renderer.frame = ViewfinderRenderer.Frame(fullWidth: w, fullHeight: h, scale: Float(VideoTransferMath.rawUnitScale),
+                                                  transfer: .appleLog, videoPipeline: true)
+        let film = try FilmStocks.load(FilmStocks.all().max { $0.formation.halation[0] < $1.formation.halation[0] }!)
+        var develop = DevelopParams()
+        develop.film = film.stock.id
+        develop.filmGrain = 0  // it moves with every frame of a recording
+        let lens = LensTransform(info: LensInfo.none(width: w, height: h), params: develop)
+        let p = ShaderParams.from(develop, asShot: DevelopParams(), lut: nil, lens: lens, base: nil, bloomSources: nil,
+                                  skinMask: nil, film: film)
+        XCTAssertTrue(HalationPrepass.applies(p))
+        renderer.params = p
+
+        let sink = VideoSink(width: w, height: h, turns: 0, tenBit: true)
+        var frames = 0
+        /** The luma codes (0...1023) of the next recorded frame. */
+        func record() -> [Int] {
+            let got = expectation(description: "frame \(frames)")
+            var out: [Int] = []
+            sink.onFrame = { b, _ in
+                CVPixelBufferLockBaseAddress(b, .readOnly)
+                let (base, stride) = plane(b, 0)
+                for y in 0..<h { for x in 0..<w { out.append(Int(base[y * stride + x] >> 6)) } }
+                CVPixelBufferUnlockBaseAddress(b, .readOnly)
+                got.fulfill()
+            }
+            frames += 1
+            renderer.enqueue(pb, time: CMTime(value: CMTimeValue(frames), timescale: 24))
+            wait(for: [got], timeout: 20)
+            return out
+        }
+        renderer.videoSink = sink
+        let first = record()
+        let end = Date().addingTimeInterval(60)
+        while !renderer.videoPipelines.isReady(for: p) && Date() < end { Thread.sleep(forTimeInterval: 0.05) }
+        XCTAssertTrue(renderer.videoPipelines.isReady(for: p))
+        let later = record()
+        XCTAssertEqual(first.count, w * h)
+        XCTAssertGreaterThan((first.max() ?? 0) - (first.min() ?? 0), 200, "there is a picture")
+        let worst = zip(first, later).map { abs($0 - $1) }.max() ?? .max
+        XCTAssertLessThanOrEqual(worst, 2, "10-bit codes")
+    }
 }
