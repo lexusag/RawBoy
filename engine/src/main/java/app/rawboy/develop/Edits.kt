@@ -77,6 +77,7 @@ object Edits {
         all.put("monoFx", params.monoFx)
         all.put("masks", Masks.toFullJson(params.masks))
         all.put("bwFilter", params.bwFilter.key)
+        params.imprint?.let { all.put("imprint", it.toJson()) }
         return JSONObject().put("format", FORMAT).put("version", VERSION).put("full", true).put("values", all)
     }
 
@@ -90,6 +91,7 @@ object Edits {
             monoFx = v.opt("monoFx") as? Boolean ?: false,
             bwFilter = BwFilter.entries.firstOrNull { it.key == v.opt("bwFilter") } ?: BwFilter.NONE,
             masks = Masks.parseFull(v.opt("masks")),
+            imprint = Imprint.parse(v.opt("imprint")),
             // The same state read twice is the same edit: ids aren't kept, and new ones would tell the two apart.
             filmLeaks = p.filmLeaks.mapIndexed { i, l -> l.copy(id = "leak-$i") },
         )

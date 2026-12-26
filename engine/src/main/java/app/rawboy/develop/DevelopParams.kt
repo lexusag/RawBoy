@@ -126,6 +126,8 @@ data class DevelopParams(
     val tone: Tone = Tone.NONE,
     /** The last step, over everything else (see [Finish]). */
     val finish: Finish = Finish.NONE,
+    /** The film frame or date stamp over the picture: RawBoy Camera's, only in its own records of a photo. */
+    val imprint: Imprint? = null,
     val lensProfile: Boolean = true,
     val lensDistortion: Float = 0f,
     val lensAnamorphic: Float = 0f,

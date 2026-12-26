@@ -38,6 +38,7 @@ import app.rawboy.lens.LensTransform
 import app.rawboy.lut.LutData
 import app.rawboy.lut.LutLoader
 import app.rawboy.raw.RawImage
+import app.rawboy.raw.ShotInfo
 import app.rawboy.retouch.PortraitBasis
 import app.rawboy.retouch.PortraitRetouch
 import app.rawboy.retouch.PortraitWeights
@@ -288,6 +289,9 @@ class PhotoSession(
         // Camera and exposure (ISO, shutter, aperture, focal length); the decoder's summary if none of it is known.
         return Opened(loaded.image.shotInfo.line().ifEmpty { loaded.image.description }, defaults, params)
     }
+
+    /** What the open photo's file says of the shot; null while none is open. */
+    val shotInfo: ShotInfo? get() = image?.shotInfo
 
     /** The grain's size and strength factors from here on (RawBoy Camera: they go with the look). Call [shaderParams] again. */
     fun setGrain(size: Float, strength: Float) {

@@ -153,9 +153,8 @@ object LookBase {
             val by = a.read(p) - a.read(old)
             out = a.write(out, if (by == 0f) a.read(new) else (a.read(new) + by).coerceIn(a.limits))
         }
-        // The glow is a film's: a photo without one has nothing to turn.
-        val glow = p.halation - old.halation
-        out = out.copy(halation = if (glow == 0f || old.film == null || new.film == null) new.halation else (new.halation + glow).coerceIn(0f, 200f))
+        // The glow a stock has of its own; the Halation effect lies over any.
+        out = out.copy(halation = new.halation)
         // A film stock has a grain of its own: what was turned on one is turned on the other.
         val grain = EditDial.grain(old)
         val other = EditDial.grain(new)

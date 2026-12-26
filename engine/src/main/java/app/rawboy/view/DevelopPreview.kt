@@ -85,8 +85,10 @@ fun DevelopPreview(
             main.removeCallbacks(settleRunnable)
             main.postDelayed(settleRunnable, LiveRenderBudget.SETTLE_MS)
         }
+        renderer.onNeedFrame = { view?.requestRender() }
         onDispose {
             renderer.onNeedSettle = null
+            renderer.onNeedFrame = null
             main.removeCallbacks(settleRunnable)
         }
     }

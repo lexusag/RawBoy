@@ -1,6 +1,8 @@
 package app.rawboy.camera.edit
 
 import app.rawboy.develop.DevelopParams
+import app.rawboy.develop.FilmLeaks
+import app.rawboy.export.PhotoFrame
 
 /**
  * An effect that is in a finished JPEG or HEIC already: it is in the pixels, so it can't be taken off and mustn't be put on
@@ -12,7 +14,9 @@ enum class BakedEffect(val key: String) {
     GRAIN("grain"),
     BLOOM("bloom"),
     HALATION("halation"),
-    LEAK("leak");
+    LEAK("leak"),
+    FRAME("frame"),
+    DATE("date");
 
     companion object {
         /** What a picture developed with [p] has in it. */
@@ -21,8 +25,9 @@ enum class BakedEffect(val key: String) {
             if (film || (p.film == null && p.lut != null && p.lutAmount > 0f) || p.monoFx || p.saturation <= -100f) add(FILM)
             if ((if (p.film != null) p.filmGrain else p.grain) > 0f) add(GRAIN)
             if (p.bloom > 0f) add(BLOOM)
-            if (film && p.halation > 0f) add(HALATION)
-            if (p.filmLeaks.isNotEmpty() || p.leaks.isNotEmpty()) add(LEAK)
+            if (p.filmHalo > 0f || (film && p.halation > 0f)) add(HALATION)
+            if (p.filmLeaks.any { !FilmLeaks.isIdentity(it) } || p.leaks.isNotEmpty()) add(LEAK)
+            p.imprint?.takeIf { it.on }?.let { add(if (it.kind == PhotoFrame.DATE_STAMP) DATE else FRAME) }
         }
 
         fun byKey(key: String): BakedEffect? = entries.firstOrNull { it.key == key }

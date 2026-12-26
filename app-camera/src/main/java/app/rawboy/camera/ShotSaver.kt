@@ -27,6 +27,8 @@ import app.rawboy.camera.capture.DualPixelFrame
 import app.rawboy.camera.edit.BakedEffect
 import app.rawboy.camera.edit.CaptureRecipe
 import app.rawboy.camera.edit.PhotoEditStore
+import app.rawboy.camera.edit.imprint
+import app.rawboy.camera.edit.imprintMode
 import app.rawboy.camera.i18n.tr
 import app.rawboy.camera.depth.AiDepth
 import app.rawboy.camera.depth.DualPixelCalibrations
@@ -37,8 +39,8 @@ import app.rawboy.camera.platform.PreviewLevel
 import app.rawboy.auto.analysis.MeterArea
 import app.rawboy.auto.analysis.SceneLight
 import app.rawboy.develop.FilmLeaks
+import app.rawboy.develop.ImprintFacts
 import app.rawboy.develop.Masks
-import app.rawboy.export.DateStamp
 import app.rawboy.export.DepthMap
 import app.rawboy.export.DngDepth
 import app.rawboy.export.ExportFormat
@@ -48,10 +50,6 @@ import app.rawboy.export.ExportSettings
 import app.rawboy.export.Exporter
 import app.rawboy.export.JpegEncoder
 import app.rawboy.export.MediaStoreOutput
-import app.rawboy.export.FilmFrameStyle
-import app.rawboy.export.Pentax645Field
-import app.rawboy.export.Pentax645Frame
-import app.rawboy.export.Pentax645Info
 import app.rawboy.export.PhotoFrame
 import app.rawboy.export.PreviewOrientation
 import app.rawboy.film.FilmData
@@ -743,6 +741,19 @@ internal object ShotSaver {
                 bokehSource = bokehSource, depthMap = depthMap, depthBlurPx = depthBlurPx,
                 depthFocus = depthMap?.focusDepth ?: 0.2f, depthFalloff = 0.5f, depthEdge = PORTRAIT_EDGE,
             )
+            val info = img.shotInfo
+            val facts = ImprintFacts(
+                date = ImprintFacts.text(shot.timeMs),
+                frameNumber = shot.frameNumber,
+                mode = s.imprintMode,
+                exposureTime = info.exposureTime.takeIf { it.isFinite() } ?: 0.0,
+                fNumber = info.fNumber.takeIf { it.isFinite() } ?: 0.0,
+                focalLength = info.focalLength35mm.takeIf { it.isFinite() && it > 0 } ?: info.focalLength.takeIf { it.isFinite() } ?: 0.0,
+                iso = info.iso.takeIf { it.isFinite() && it > 0 } ?: shot.iso.toDouble(),
+                compensationEv = s.exposureEv,
+                spotMetered = shot.meter is MeterArea.Spot,
+            )
+            val imprint = s.imprint(s.photoFrame, facts)
             val export = ExportSettings(
                 // HEIC only with a hardware encoder (a setting restored on another phone falls back to JPEG).
                 format = if (s.saveHeic && HeicSupport.available) ExportFormat.HEIC else ExportFormat.JPEG,
@@ -752,55 +763,23 @@ internal object ShotSaver {
                 downscaleSharpen = CameraSettings.SMALL_SHARPEN,
                 hdrGainMap = s.hdrGainMap,
                 description = shot.description,
-                dateStamp = if (s.photoFrame == PhotoFrame.DATE_STAMP) DateStamp.format(shot.timeMs, s.dateStampFormat) else "",
-                dateStampStyle = s.dateStampStyle,
-                pentax645 = if (s.photoFrame == PhotoFrame.PENTAX_645 || s.photoFrame == PhotoFrame.CONTAX_645) {
-                    val info = img.shotInfo
-                    val fields = s.pentax645Fields
-                    val focalMm = info.focalLength35mm.takeIf { it.isFinite() && it > 0 } ?: info.focalLength
-                    val isoVal = info.iso.takeIf { it.isFinite() && it > 0 } ?: shot.iso.toDouble()
-                    val mode = when {
-                        s.monoMode -> "BW"
-                        s.filmMode -> "FILM"
-                        else -> "LOOK"
-                    }
-                    Pentax645Info(
-                        frameNumber = if (Pentax645Field.FRAME_NUMBER in fields) shot.frameNumber else null,
-                        mode = if (Pentax645Field.MODE in fields) mode else null,
-                        exposureTime = if (Pentax645Field.SHUTTER in fields) info.exposureTime else null,
-                        fNumber = if (Pentax645Field.APERTURE in fields) info.fNumber else null,
-                        compensationEv = if (Pentax645Field.EXPOSURE_COMP in fields) s.exposureEv else null,
-                        spotMetered = if (Pentax645Field.METERING in fields) shot.meter is MeterArea.Spot else null,
-                        focalLengthMm = if (Pentax645Field.FOCAL_LENGTH in fields) focalMm else null,
-                        iso = if (Pentax645Field.ISO in fields) isoVal else null,
-                        date = if (Pentax645Field.DATE in fields) Pentax645Frame.formatDate(shot.timeMs, s.dateStampFormat) else null,
-                        time = if (Pentax645Field.TIME in fields) Pentax645Frame.formatTime(shot.timeMs, s.timeStampFormat) else null,
-                        flipped = s.pentax645Flip,
-                        fieldOrder = s.pentax645Order.map { it.key },
-                        color = s.frameColor,
-                        autoColor = s.frameColorAuto,
-                        matchColor = s.frameColorMatch,
-                        style = if (s.photoFrame == PhotoFrame.CONTAX_645) FilmFrameStyle.CONTAX_645 else FilmFrameStyle.PENTAX_645,
-                    )
-                } else {
-                    null
-                },
                 monochromeImprint = s.monoMode,
-            )
+            ).with(imprint)
             Log.d(TAG, "${shot.name}: decode $decodeMs ms, analysis $analysisMs ms")
             val pick = CaptureRecipe.Pick.of(s)
             val recipe = if (s.keepDng && shot.temporary == null && !displaySource) {
-                val shotParams = if (!portraitActive) params else params.copy(
+                val shotParams = if (!portraitActive) params.copy(imprint = imprint) else params.copy(
+                    imprint = imprint,
                     depthBlur = PORTRAIT_BLUR * 100f, depthFalloff = 50f, depthEdge = PORTRAIT_EDGE * 100f,
                     depthFocus = ((depthMap?.focusDepth ?: 0.2f) * 100f).roundToInt().toFloat(),
                 )
                 val free = ShotDevelop.autoBase(a.autoBase, a.stats, sceneLight, shot.flashGuide != null, null)
                 CaptureRecipe(
                     pick, RenderContext(decodeExtraBlack(shot), decodeBlackFix(shot)),
-                    CaptureRecipe.sceneOf(shotParams, autoBase, free, a.stats.hasFace, floors),
+                    CaptureRecipe.sceneOf(shotParams, autoBase, free, a.stats.hasFace, floors), facts = facts,
                 )
             } else {
-                CaptureRecipe(pick, baked = BakedEffect.of(params))
+                CaptureRecipe(pick, baked = BakedEffect.of(params.copy(imprint = imprint)), facts = facts)
             }
             return Prepared(app, shot, img, shader, export, a.stats.key, a.autoBase.exposure, started, recipe)
         } catch (t: Throwable) {
@@ -925,6 +904,11 @@ internal object ShotSaver {
                 captureEv = shot.compensationEv, lockedEv = shot.lockedExposureEv, flash = shot.flashGuide != null, white = shot.manualWhite,
                 iso = shot.iso, exposureSeconds = if (shot.exposureNs > 0L) shot.exposureNs / 1e9f else 0f, postRawBoost = shot.postRawBoost,
                 aspect = s.frameAspect, zoom = shot.digitalZoom,
+            ),
+            facts = ImprintFacts(
+                date = ImprintFacts.text(shot.timeMs), frameNumber = shot.frameNumber, mode = s.imprintMode,
+                exposureTime = if (shot.exposureNs > 0L) shot.exposureNs / 1e9 else 0.0, iso = shot.iso.toDouble(),
+                compensationEv = s.exposureEv, spotMetered = shot.meter is MeterArea.Spot,
             ),
         )
     }

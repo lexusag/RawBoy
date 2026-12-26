@@ -56,6 +56,10 @@ class DevelopRenderer : GLSurfaceView.Renderer {
     @Volatile
     var onNeedSettle: (() -> Unit)? = null
 
+    /** Called on a background thread: something the last frame was drawn without is ready ([ImprintPass]). */
+    @Volatile
+    var onNeedFrame: (() -> Unit)? = null
+
     private val settlePending = AtomicBoolean(false)
     private val liveBudget = LiveRenderBudget()
 
@@ -82,6 +86,11 @@ class DevelopRenderer : GLSurfaceView.Renderer {
     private var editorProgram: DevelopProgram? = null
     private var toneTexture: ToneTexture? = null
     private var filmHalo: FilmHalo? = null
+    private var imprint: ImprintPass? = null
+
+    /** Where the photo is on screen, and which part of it that is ([ImprintPass.draw]). */
+    private var photoRect = FloatArray(4)
+    private var photoPart = FloatArray(4)
     private var quad: FullscreenQuad? = null
     private var lutTexture: LutTexture? = null
     private var shadingTexture: ShadingTexture? = null
@@ -142,6 +151,7 @@ class DevelopRenderer : GLSurfaceView.Renderer {
         quad = FullscreenQuad()
         toneTexture = ToneTexture()
         filmHalo = FilmHalo(quad!!)
+        imprint = ImprintPass(quad!!) { onNeedFrame?.invoke() }
         lutTexture = LutTexture()
         shadingTexture = ShadingTexture()
         baseTexture = ImageTexture(ImageTexture.BASE_UNIT)
@@ -274,6 +284,7 @@ class DevelopRenderer : GLSurfaceView.Renderer {
         program!!.setDenoisePre(denoisedInput)
         if (program === editorProgram) bindEditor(p)
         quad!!.draw()
+        imprint!!.draw(p, photoRect, photoPart, viewWidth, viewHeight)
 
         if (targetFbo != 0) {
             GLES30.glBindFramebuffer(GLES30.GL_READ_FRAMEBUFFER, targetFbo)
@@ -362,6 +373,8 @@ class DevelopRenderer : GLSurfaceView.Renderer {
         val output = PixelRect(0, 0, outW, outH)
         val geometry = SampleGeometry(img.width, img.height, input, output, img.fullWidth, img.fullHeight)
         program!!.bind(p, geometry, sx, sy, flipY = true)
+        photoRect = floatArrayOf(r[0], r[1], r[2], r[3])
+        photoPart = floatArrayOf(0f, 0f, outW.toFloat(), outH.toFloat())
     }
 
     private fun drawZoomed(p: ShaderParams, img: PreviewImage, tile: DetailTile?, center: Pair<Float, Float>, scale: Float) {
@@ -396,6 +409,8 @@ class DevelopRenderer : GLSurfaceView.Renderer {
             SampleGeometry(img.width, img.height, input, view, img.fullWidth, img.fullHeight, outputF = viewF)
         }
         program!!.bind(p, geometry, scaleX = w / viewWidth, scaleY = h / viewHeight, flipY = true)
+        photoRect = floatArrayOf((viewWidth - w) / 2f, (viewHeight - h) / 2f, w, h)
+        photoPart = viewF
     }
 
     /**

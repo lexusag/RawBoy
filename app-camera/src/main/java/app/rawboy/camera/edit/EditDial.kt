@@ -69,8 +69,8 @@ enum class EditDial(
     FILM_GRAIN("Grain", { it.filmGrain }, { p, v -> p.copy(filmGrain = v) }, 0f..200f),
     BLOOM("Bloom", { it.bloom }, { p, v -> p.copy(bloom = v) }, 0f..100f),
 
-    /** The glow of the film's base around strong light: 100 is the stock's own. Only with a film. */
-    HALATION("Halation", { it.halation }, { p, v -> p.copy(halation = v) }, 0f..200f),
+    /** The glow of a film's base around strong light, as an effect of its own: with any film, or none. */
+    HALATION("Halation", { it.filmHalo }, { p, v -> p.copy(filmHalo = v) }, 0f..100f),
     LOCAL_CONTRAST("Local contrast", { it.localContrast }, { p, v -> p.copy(localContrast = v) });
 
     val isEffect: Boolean get() = this == GRAIN || this == FILM_GRAIN || this == BLOOM || this == HALATION
@@ -92,7 +92,6 @@ enum class EditDial(
     /** The dial for this one on a photo with other colours or another film. */
     fun on(raw: Boolean, base: DevelopParams): EditDial {
         if (this == GRAIN || this == FILM_GRAIN) return grain(base)
-        if (this == HALATION && base.film == null) return grain(base)
         if (this != TEMPERATURE && this != WARMTH && this != SATURATION) return this
         val have = color(raw, base)
         return if (this in have) this else have[0]
@@ -248,7 +247,7 @@ enum class EditDial(
         fun grain(base: DevelopParams): EditDial = if (base.film != null) FILM_GRAIN else GRAIN
 
         /** The effects of the Look tab. */
-        fun effects(base: DevelopParams): List<EditDial> = listOf(grain(base), BLOOM) + if (base.film != null) listOf(HALATION) else emptyList()
+        fun effects(base: DevelopParams): List<EditDial> = listOf(grain(base), BLOOM, HALATION)
 
         /** The colour of [base]. A black and white photo has no saturation to turn: it would only bring colour back. */
         fun color(raw: Boolean, base: DevelopParams): List<EditDial> =

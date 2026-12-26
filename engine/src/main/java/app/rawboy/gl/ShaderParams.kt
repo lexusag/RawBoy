@@ -10,6 +10,7 @@ import app.rawboy.develop.FilmLeakUniforms
 import app.rawboy.develop.FilmLeaks
 import app.rawboy.develop.FinishTable
 import app.rawboy.develop.FxUniforms
+import app.rawboy.develop.Imprint
 import app.rawboy.develop.LeakUniforms
 import app.rawboy.develop.LightEffects
 import app.rawboy.develop.LightLeaks
@@ -18,6 +19,7 @@ import app.rawboy.develop.MaskShape
 import app.rawboy.develop.Masks
 import app.rawboy.develop.ToneTable
 import app.rawboy.export.DepthMap
+import app.rawboy.export.ImprintOverlay
 import app.rawboy.film.FilmData
 import app.rawboy.lens.LensTransform
 import app.rawboy.lut.LutData
@@ -139,7 +141,15 @@ class ShaderParams(
     val filmHalo: FloatArray = FloatArray(4),
     /** What the Halation effect takes its light from ([FilmHalo.source]). */
     val haloSource: PreviewImage? = null,
+    /** The film frame or date stamp laid over the photo in the preview, or null: none, or switched off. */
+    val imprint: Imprint? = null,
 ) {
+    /** Printed on a photo without colour, a frame or stamp has none either. */
+    val isMonochrome: Boolean get() = saturation <= 0f || monoFx > 0f
+
+    val imprintKey: ImprintOverlay.Key?
+        get() = imprint?.let { ImprintOverlay.Key(it, isMonochrome, lens.outputWidth, lens.outputHeight) }
+
     /** Something is on that only the editor's version of the shader draws ([Shaders.fragment]). */
     val editor: Boolean
         get() = tone != null || finish != null || layers.tones.any { it != null } || (haloSource != null && filmHalo[0] > 0f)
@@ -308,6 +318,7 @@ class ShaderParams(
                 finish = FinishTable.of(p.finish),
                 filmHalo = if (p.filmHalo > 0f) FilmHalo.strength(p.filmHalo, mono = p.saturation <= -100f || isMono(p)) else FloatArray(4),
                 haloSource = haloSource,
+                imprint = p.imprint?.takeIf { it.on },
             )
         }
 

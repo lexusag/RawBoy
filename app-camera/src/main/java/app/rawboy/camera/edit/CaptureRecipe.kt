@@ -13,6 +13,7 @@ import app.rawboy.camera.platform.CameraPlatform
 import app.rawboy.color.BwFilter
 import app.rawboy.develop.DevelopParams
 import app.rawboy.develop.Edits
+import app.rawboy.develop.ImprintFacts
 import app.rawboy.develop.withCrop
 import app.rawboy.lens.FrameAspect
 import app.rawboy.gl.PreviewImage
@@ -36,6 +37,8 @@ internal data class CaptureRecipe(
     val undeveloped: Undeveloped? = null,
     /** Effects in a JPEG's or HEIC's pixels; null for a raw. */
     val baked: Set<BakedEffect>? = null,
+    /** What a frame or stamp added later can say of the shot; null: only what the file says. */
+    val facts: ImprintFacts? = null,
 ) {
     /** The look and the sliders as they were set in the camera. */
     data class Pick(
@@ -131,6 +134,7 @@ internal data class CaptureRecipe(
             o.put("undeveloped", j)
         }
         baked?.let { b -> o.put("baked", JSONArray(b.map { it.key })) }
+        facts?.let { o.put("facts", it.toJson()) }
         return o
     }
 
@@ -178,7 +182,7 @@ internal data class CaptureRecipe(
                 )
             }
             val baked = o.optJSONArray("baked")?.let { a -> (0 until a.length()).mapNotNull { BakedEffect.byKey(a.optString(it)) }.toSet() }
-            return CaptureRecipe(pick, RenderContext.parse(o.optJSONObject("render")), scene, undeveloped, baked)
+            return CaptureRecipe(pick, RenderContext.parse(o.optJSONObject("render")), scene, undeveloped, baked, ImprintFacts.parse(o.optJSONObject("facts")))
         }
 
         private val NOTE = Regex("""cameraMode=(\w+) lut=(\S+)""")

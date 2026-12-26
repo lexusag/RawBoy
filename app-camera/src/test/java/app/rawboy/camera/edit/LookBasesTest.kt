@@ -109,10 +109,11 @@ class LookBasesTest {
     fun aFilmsGrainAndGlowGoAlong() {
         val b = bases(recipe(film))
         val other = LookPick(LookPick.Kind.FILM, Edition.filmLooks.first { it.film != null && it.id != "portra400" }.id)
-        var p = EditDial.HALATION.set(150f, b.shot, b.shot)
+        var p = EditDial.HALATION.set(40f, b.shot, b.shot)
         p = EditDial.FILM_GRAIN.set(b.shot.filmGrain + 40f, p, b.shot)
         val there = b.carry(EditState(p), other.text).params
-        assertEquals(b.base(other.text).halation + 150f - b.shot.halation, there.halation, 1e-4f)
+        assertEquals(b.base(other.text).halation, there.halation, 0f)
+        assertEquals(40f, there.filmHalo, 0f)
         // On a look without a film the same turn is on the other grain, half as many units of it.
         val lut = LookPick(LookPick.Kind.LUT, "gold200").takeIf { Edition.look("gold200").lutFile != null } ?: LookPick(LookPick.Kind.LUT, Edition.defaultLookId)
         val onLut = b.carry(EditState(p), lut.text).params

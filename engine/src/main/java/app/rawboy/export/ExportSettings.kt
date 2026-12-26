@@ -1,6 +1,7 @@
 package app.rawboy.export
 
 import android.content.Context
+import app.rawboy.develop.Imprint
 import app.rawboy.raw.RawImage
 
 enum class ExportFormat(val extension: String, val mimeType: String) {
@@ -93,6 +94,16 @@ data class ExportSettings(
     /** Output dimensions: the size setting's; a [PhotoFrame.PENTAX_645] / [PhotoFrame.CONTAX_645] rebate covers the photo's edges and adds nothing. */
     fun outputSize(outputWidth: Int, outputHeight: Int): Pair<Int, Int> =
         BandDownscaler.outputSize(outputWidth, outputHeight, maxLongSide)
+
+    /** With [imprint] drawn over the photo, whose texts are settled already, in place of any frame or stamp of these settings; null: with none. */
+    fun with(imprint: Imprint?): ExportSettings {
+        val content = imprint?.takeIf { it.on }?.content
+        val date = content as? Imprint.Content.Date
+        return copy(
+            photoFrame = PhotoFrame.NONE, dateStamp = date?.text.orEmpty(), dateStampStyle = date?.style ?: dateStampStyle,
+            pentax645 = (content as? Imprint.Content.Frame)?.info,
+        )
+    }
 
     /**
      * Resolves [photoFrame] into [dateStamp] or [pentax645] from [image]'s EXIF metadata and [exifDate] when not

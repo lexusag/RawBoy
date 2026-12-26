@@ -99,9 +99,9 @@ class EditDialTest {
         assertTrue(EditDial.SATURATION in EditDial.main(true, shot))
         assertFalse(EditDial.SATURATION in EditDial.main(true, grey))
         assertEquals(listOf(EditDial.FILM_GRAIN, EditDial.BLOOM, EditDial.HALATION), EditDial.effects(film))
-        assertEquals(listOf(EditDial.GRAIN, EditDial.BLOOM), EditDial.effects(shot))
+        assertEquals(listOf(EditDial.GRAIN, EditDial.BLOOM, EditDial.HALATION), EditDial.effects(shot))
         assertEquals(EditDial.TEMPERATURE, EditDial.SATURATION.on(true, grey))
-        assertEquals(EditDial.GRAIN, EditDial.HALATION.on(true, shot))
+        assertEquals(EditDial.HALATION, EditDial.HALATION.on(true, shot))
         assertTrue(EditDial.GRAIN.isBaked(setOf(BakedEffect.GRAIN)))
     }
 
