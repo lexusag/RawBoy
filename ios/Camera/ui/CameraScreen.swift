@@ -447,12 +447,7 @@ struct CameraScreen: View {
         .background(Color.black)
         .foregroundStyle(.white)
         // Messages (heat, errors, saving) show in the viewfinder's bottom stack, above the lenses, never over the controls.
-        .sheet(isPresented: $showSettings, onDismiss: {
-            guard showInApp else { return }
-            showInApp = false
-            galleryFilter = .onlyInRawBoy
-            showGallery = true
-        }) {
+        .sheet(isPresented: $showSettings, onDismiss: settingsClosed) {
             SettingsSheet(vm: vm, onShowInApp: {
                 showInApp = true
                 showSettings = false
@@ -478,11 +473,7 @@ struct CameraScreen: View {
                     .gesture(DragGesture(minimumDistance: 0).onEnded { _ in vm.userActivity() })
             }
         }
-        .fullScreenCover(isPresented: $showGallery, onDismiss: {
-            restoreEdit = nil
-            galleryFilter = nil
-            vm.syncLastShotFromGallery()
-        }) {
+        .fullScreenCover(isPresented: $showGallery, onDismiss: galleryDismissed) {
             GalleryView(store: vm.gallery, onDismiss: { showGallery = false },
                         saveTimelapse: { await vm.saveTimelapseVideo($0) }, restore: restoreEdit, onEditor: vm.photoEditorOpened,
                         savesInApp: vm.settings.onlyInRawBoy, openFilter: galleryFilter)
@@ -503,47 +494,80 @@ struct CameraScreen: View {
             if open { vm.galleryOpened() } else { vm.galleryClosed() }
         }
         // The system ended the app while a photo was being edited, moments ago: back to it. Later the camera comes first.
-        .onAppear {
-            guard let session = vm.gallery.editing.store.session else { return }
-            if session.isFresh(Date()) {
-                restoreEdit = session
-                vm.gallery.refresh()
-                showGallery = true
-            } else {
-                vm.gallery.editing.store.session = nil
-            }
-        }
+        .onAppear(perform: restoreEditor)
         #if DEBUG
         // Debug: RAWBOY_OPEN_GALLERY=1 opens the gallery at launch (the simulator has no shots to tap).
         .onAppear { if ProcessInfo.processInfo.environment["RAWBOY_OPEN_GALLERY"] != nil { showGallery = true } }
         // Debug: RAWBOY_SEED_GALLERY=a.RAF:b.jpg copies these files of the Mac into the gallery's albums (JPEGs into the
         // photos', the rest into the raws').
-        .task {
-            for path in ProcessInfo.processInfo.environment["RAWBOY_SEED_GALLERY"]?.split(separator: ":") ?? [] {
-                let from = URL(fileURLWithPath: String(path))
-                let file = FileManager.default.temporaryDirectory.appendingPathComponent(from.lastPathComponent)
-                try? FileManager.default.copyItem(at: from, to: file)
-                let photo = from.pathExtension.lowercased() == "jpg"
-                _ = try? await PhotoLibraryOutput.save(file, naming: photo ? CameraViewModel.jpegNaming : CameraViewModel.rawNaming)
-            }
-            // Debug: RAWBOY_SEED_IN_APP, the same for shots that stay in the app; "a.jpg+a.dng" is one shot.
-            for shot in ProcessInfo.processInfo.environment["RAWBOY_SEED_IN_APP"]?.split(separator: ":") ?? [] {
-                let dir = FileManager.default.temporaryDirectory
-                let files = shot.split(separator: "+").compactMap { try? InAppLibrary.copy(of: URL(fileURLWithPath: String($0)), into: dir) }
-                _ = try? InAppLibrary.shared.add(files)
-            }
-            vm.gallery.refresh()
-        }
+        .task { await seedGallery() }
         #endif
-        .onChange(of: vm.shutterCount) { _, _ in
-            // Shutter feedback: the viewfinder blinks dark, the shutter button dips, and a haptic tick.
-            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-            shutterScale = 0.85
-            withAnimation(.easeOut(duration: 0.22)) { shutterScale = 1 }
-            blink = 0.85
-            withAnimation(.easeOut(duration: 0.2)) { blink = 0 }
+        .onChange(of: vm.shutterCount) { _, _ in shutterFeedback() }
+    }
+
+    /** The viewfinder blinks dark, the shutter button dips, and a haptic tick. */
+    private func shutterFeedback() {
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        shutterScale = 0.85
+        withAnimation(.easeOut(duration: 0.22)) { shutterScale = 1 }
+        blink = 0.85
+        withAnimation(.easeOut(duration: 0.2)) { blink = 0 }
+    }
+
+    /** After Settings: its line about the shots that are only here opens the gallery on them. */
+    private func settingsClosed() {
+        guard showInApp else { return }
+        showInApp = false
+        galleryFilter = .onlyInRawBoy
+        showGallery = true
+    }
+
+    private func galleryDismissed() {
+        restoreEdit = nil
+        galleryFilter = nil
+        vm.syncLastShotFromGallery()
+    }
+
+    /** Back to the photo that was being edited when the system ended the app moments ago. Later the camera comes first. */
+    private func restoreEditor() {
+        guard let session = vm.gallery.editing.store.session else { return }
+        if session.isFresh(Date()) {
+            restoreEdit = session
+            vm.gallery.refresh()
+            showGallery = true
+        } else {
+            vm.gallery.editing.store.session = nil
         }
     }
+
+    #if DEBUG
+    /**
+     * RAWBOY_SEED_GALLERY's files go into the gallery's albums (JPEGs into the photos', the rest into the raws'),
+     * RAWBOY_SEED_IN_APP's stay in the app; there "a.jpg+a.dng" is one shot.
+     */
+    private func seedGallery() async {
+        func listed(_ name: String) -> [String] {
+            guard let value: String = ProcessInfo.processInfo.environment[name] else { return [] }
+            return value.components(separatedBy: ":").filter { !$0.isEmpty }
+        }
+        let dir: URL = FileManager.default.temporaryDirectory
+        for path in listed("RAWBOY_SEED_GALLERY") {
+            let from = URL(fileURLWithPath: path)
+            let file = dir.appendingPathComponent(from.lastPathComponent)
+            try? FileManager.default.copyItem(at: from, to: file)
+            let photo = from.pathExtension.lowercased() == "jpg"
+            _ = try? await PhotoLibraryOutput.save(file, naming: photo ? CameraViewModel.jpegNaming : CameraViewModel.rawNaming)
+        }
+        for shot in listed("RAWBOY_SEED_IN_APP") {
+            var files: [URL] = []
+            for path in shot.components(separatedBy: "+") where !path.isEmpty {
+                if let copy = try? InAppLibrary.copy(of: URL(fileURLWithPath: path), into: dir) { files.append(copy) }
+            }
+            _ = try? InAppLibrary.shared.add(files)
+        }
+        vm.gallery.refresh()
+    }
+    #endif
 
     // MARK: - The Long Exposure choices
 
