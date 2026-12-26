@@ -329,7 +329,9 @@ private struct ExportSheet: View {
         }
         let own = pixels(estimate.size)
         guard own > 0 else { return "–" }
-        return text(Int(photos.reduce(0) { $0 + pixels(ExportEstimate.size($1, gallery)) } / own * Double(bytes)), photos.count)
+        var all: Double = 0
+        for photo in photos { all += pixels(ExportEstimate.size(photo, gallery)) }
+        return text(Int(all / own * Double(bytes)), photos.count)
     }
 
     private var note: some View {

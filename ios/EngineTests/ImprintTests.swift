@@ -75,11 +75,17 @@ final class ImprintTests: XCTestCase {
                     for bx in stride(from: 600, to: 1200, by: 8) where bx != 792 && bx != 800 {
                         var a: Float = 0, b: Float = 0
                         for y in by..<(by + 8) {
-                            for x in bx..<(bx + 8) { a += Float(data[(y * 1200 + x) * 4]) - Float(plain[(y * 1200 + x) * 4]) }
+                            for x in bx..<(bx + 8) {
+                                let at = (y * 1200 + x) * 4
+                                a += Float(data[at]) - Float(plain[at])
+                            }
                         }
                         let k = zoom == nil ? 1 : 2, x0 = zoom == nil ? bx : (bx - 600) * 2, y0 = zoom == nil ? by : (by - 400) * 2
                         for y in y0..<(y0 + 8 * k) {
-                            for x in x0..<(x0 + 8 * k) { b += Float(screen[(y * 1200 + x) * 4 + 2]) - Float(clean[(y * 1200 + x) * 4 + 2]) }
+                            for x in x0..<(x0 + 8 * k) {
+                                let at = (y * 1200 + x) * 4 + 2
+                                b += Float(screen[at]) - Float(clean[at])
+                            }
                         }
                         worst = max(worst, abs(a / 64 - b / Float(64 * k * k)))
                         most = max(most, abs(a / 64))
@@ -101,9 +107,14 @@ final class ImprintTests: XCTestCase {
             let i = try await copy.image(p, lut: nil, film: nil, maxDimension: 1200, renderer: ThumbnailRenderer())
             let d = try XCTUnwrap(i.dataProvider?.data as Data?)
             // The stamp's corner.
-            return (i.height * 3 / 4..<i.height).reduce(0) { most, y in
-                (i.width / 2..<i.width).reduce(most) { max($0, abs(Int(d[(y * i.width + $1) * 4]) - Int(d[(y * i.width + $1) * 4 + 2]))) }
+            var most = 0
+            for y in i.height * 3 / 4..<i.height {
+                for x in i.width / 2..<i.width {
+                    let at = (y * i.width + x) * 4
+                    most = max(most, abs(Int(d[at]) - Int(d[at + 2])))
+                }
             }
+            return most
         }
         let red = try await colour()
         XCTAssertGreaterThan(red, 40)
@@ -122,7 +133,10 @@ final class ImprintTests: XCTestCase {
             let i = try await copy.image(p, lut: nil, film: nil, maxDimension: side, renderer: ThumbnailRenderer())
             let d = try XCTUnwrap(i.dataProvider?.data as Data?)
             // Columns of the white sky at the right that the frame has darkened.
-            return (0..<i.width / 4).reduce(0) { $0 + (255 - Float(d[(i.height / 2 * i.width + i.width - 1 - $1) * 4])) } / Float(i.width)
+            let end = i.height / 2 * i.width + i.width - 1
+            var dark: Float = 0
+            for x in 0..<i.width / 4 { dark += 255 - Float(d[(end - x) * 4]) }
+            return dark / Float(i.width)
         }
         let big = try await left(1200), small = try await left(200)
         XCTAssertEqual(big, small, accuracy: big * 0.25 + 0.1)

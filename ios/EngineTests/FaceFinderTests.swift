@@ -102,7 +102,8 @@ final class FaceFinderTests: XCTestCase {
                     var v = px[j * w + i] * gain
                     v = simd_max(v, .zero) / (1 + simd_max(v, .zero)) * 1.5
                     v = SIMD3(powf(v.x, 0.45), powf(v.y, 0.45), powf(v.z, 0.45))
-                    let p = CGPoint(x: (CGFloat(r.x) + (CGFloat(i) + 0.5) / CGFloat(k)) / CGFloat(preview.width), y: (CGFloat(r.y) + (CGFloat(j) + 0.5) / CGFloat(k)) / CGFloat(preview.height))
+                    let px0: CGFloat = CGFloat(r.x) + (CGFloat(i) + 0.5) / CGFloat(k), py0: CGFloat = CGFloat(r.y) + (CGFloat(j) + 0.5) / CGFloat(k)
+                    let p = CGPoint(x: px0 / CGFloat(preview.width), y: py0 / CGFloat(preview.height))
                     for (patch, colour) in marks where patch.rect.contains(p) {
                         let mx = min(Int((p.x - patch.rect.minX) / patch.rect.width * CGFloat(patch.width)), patch.width - 1)
                         let my = min(Int((p.y - patch.rect.minY) / patch.rect.height * CGFloat(patch.height)), patch.height - 1)

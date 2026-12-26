@@ -145,7 +145,8 @@ enum ToneDial: String, CaseIterable, RulerScale {
             return out
         }
         let per = unit.major / small, spacing = EditDial.majorSpacing / small
-        let ends = Int((range.lowerBound / per).rounded(.up))...max(Int((range.upperBound / per).rounded(.down)), Int((range.lowerBound / per).rounded(.up)))
+        let first = Int((range.lowerBound / per).rounded(.up)), last = Int((range.upperBound / per).rounded(.down))
+        let ends = first...max(first, last)
         for i in ends {
             add((Float(i) - v / per) * spacing, i % EditDial.ticksPerMajor == 0 ? unit.text(i / EditDial.ticksPerMajor * Int(unit.major)) : nil)
         }

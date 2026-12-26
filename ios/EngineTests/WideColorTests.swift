@@ -139,7 +139,8 @@ final class WideColorTests: XCTestCase {
     private static func encode(_ v: Double) -> Double { v <= 0.0031308 ? v * 12.92 : 1.055 * pow(v, 1 / 2.4) - 0.055 }
     private static func mul(_ m: [SIMD3<Double>], _ c: SIMD3<Double>) -> SIMD3<Double> { m[0] * c.x + m[1] * c.y + m[2] * c.z }
     private static func pixel(_ a: [UInt16], _ i: Int) -> SIMD3<Double> {
-        SIMD3(decode(Double(a[i * 4]) / 65535), decode(Double(a[i * 4 + 1]) / 65535), decode(Double(a[i * 4 + 2]) / 65535))
+        func value(_ c: Int) -> Double { decode(Double(a[i * 4 + c]) / 65535) }
+        return SIMD3<Double>(value(0), value(1), value(2))
     }
 
     private static func wide(_ p: DevelopParams, film: Bool = false) -> DevelopParams {
@@ -220,7 +221,10 @@ final class WideColorTests: XCTestCase {
         grey.lutAmount = 60
         let px = try Self.rendered(copy, Self.wide(grey))
         var most = 0
-        for i in 0..<px.count / 4 { most = max(most, Int(max(px[i * 4], px[i * 4 + 1], px[i * 4 + 2])) - Int(min(px[i * 4], px[i * 4 + 1], px[i * 4 + 2]))) }
+        for i in 0..<px.count / 4 {
+            let c: [Int] = [Int(px[i * 4]), Int(px[i * 4 + 1]), Int(px[i * 4 + 2])]
+            most = max(most, c.max()! - c.min()!)
+        }
         XCTAssertLessThan(most, 200, "of 65535")
         // The chart's grey row through the plain develop.
         let plain = try Self.rendered(copy, Self.wide(copy.defaults))
@@ -279,7 +283,14 @@ final class WideColorTests: XCTestCase {
                 try OffscreenDeveloper(imageWidth: 320, imageHeight: 240).renderPreview(params, preview: copy.preview, width: 320, height: 240, output: $0.baseAddress!)
             }
             func off(_ picture: [UInt8]) -> [Int] {
-                (0..<320 * 240).flatMap { i in [2, 1, 0].enumerated().map { k, b in abs(Int(picture[i * 4 + b]) - (Int(file[i * 4 + k]) + 128) / 257) } }.sorted()
+                var all: [Int] = []
+                for i in 0..<320 * 240 {
+                    for k in 0..<3 {
+                        let want = (Int(file[i * 4 + k]) + 128) / 257
+                        all.append(abs(Int(picture[i * 4 + 2 - k]) - want))
+                    }
+                }
+                return all.sorted()
             }
             // The export denoises in whole floats; a renderer that does too gives the same picture.
             let exact = StagedDevelopTests.Canvas(copy, staged: false, width: 320, height: 240, half: false)

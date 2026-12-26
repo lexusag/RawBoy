@@ -97,7 +97,11 @@ final class CensorPassTests: XCTestCase {
     func testFlaresAddLightAndHideWhatIsUnderThemWhenAsked() throws {
         let dev = OffscreenDeveloper(imageWidth: w, imageHeight: h)
         let plain = try render(dev) { _ in }
-        func mean(_ o: [UInt16]) -> Double { o.enumerated().reduce(0.0) { $1.offset % 4 == 3 ? $0 : $0 + Double($1.element) } / Double(w * h * 3) }
+        func mean(_ o: [UInt16]) -> Double {
+            var sum: Double = 0
+            for (i, v) in o.enumerated() where i % 4 != 3 { sum += Double(v) }
+            return sum / Double(w * h * 3)
+        }
         for type in FlareType.allCases {
             let f = LensFlares.random(type: type, aspect: Double(w) / Double(h), seed: 0.4)
             XCTAssertGreaterThan(mean(try render(dev) { $0.flares = [f] }), mean(plain) + 20, type.label)

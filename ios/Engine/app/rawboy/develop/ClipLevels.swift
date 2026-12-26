@@ -43,7 +43,9 @@ public struct ClipLevels: Equatable, Sendable {
               let data = out.dataProvider?.data as Data? else { return nil }
         func at(_ share: CGFloat) -> SIMD3<Float> {
             let o = out.height / 2 * out.bytesPerRow + Int(CGFloat(out.width) * share) * 4
-            return SIMD3(Float(data[data.startIndex + o]), Float(data[data.startIndex + o + 1]), Float(data[data.startIndex + o + 2])) / 255
+            let at = data.startIndex + o
+            let sum = SIMD3<Float>(Float(data[at]), Float(data[at + 1]), Float(data[at + 2]))
+            return sum / 255
         }
         let white = at(0.25), black = at(0.75)
         // An inverted curve or the like: there is no white to speak of.

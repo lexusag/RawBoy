@@ -210,7 +210,9 @@ enum FaceParts {
         let n = outline.count, half = n / 2, width = length(outline[half] - outline[0])
         guard width > 0 else { return 0 }
         let middle = (half / 2 - 1)...(half / 2 + 1)
-        return middle.reduce(0) { $0 + length(outline[$1] - outline[n - $1]) } / Float(middle.count) / width
+        var sum: Float = 0
+        for i in middle { sum += length(outline[i] - outline[n - i]) }
+        return sum / Float(middle.count) / width
     }
 
     /** Coverage (smooth edges) of the closed [outline] in a [w] x [h] map laid over [area]. */
@@ -416,7 +418,8 @@ enum FaceParts {
         let white = soft(pixels.map { whiteness($0, skin: tone) }, w, h)
         for i in mouth.indices { data[i] = UInt8(Float(mouth[i]) * white[i] + 0.5) }
         // An open mouth without teeth to see, or something in front of it.
-        guard data.reduce(0, { $0 + Int($1) }) * 3 > mouth.reduce(0, { $0 + Int($1) }) else { return nil }
+        let teeth: Int = data.reduce(0) { $0 + Int($1) }, open: Int = mouth.reduce(0) { $0 + Int($1) }
+        guard teeth * 3 > open else { return nil }
         return MaskPatch(rect: FaceCrop.fractions(area, image.width, image.height), width: w, height: h, data: data)
     }
 
@@ -476,8 +479,9 @@ enum FaceParts {
     private static func field(_ outline: [Point], _ image: PreviewImage) -> (PixelRect, Int, Int) {
         let xs = outline.map(\.x), ys = outline.map(\.y)
         let pad = 0.12 * (xs.max()! - xs.min()!) + 1
-        let x0 = min(max(Int(xs.min()! - pad), 0), image.width - 2), y0 = min(max(Int(ys.min()! - pad), 0), image.height - 2)
-        let x1 = min(max(Int(xs.max()! + pad) + 1, x0 + 2), image.width), y1 = min(max(Int(ys.max()! + pad) + 1, y0 + 2), image.height)
+        let left = Int(xs.min()! - pad), top = Int(ys.min()! - pad), right = Int(xs.max()! + pad) + 1, bottom = Int(ys.max()! + pad) + 1
+        let x0 = min(max(left, 0), image.width - 2), y0 = min(max(top, 0), image.height - 2)
+        let x1 = min(max(right, x0 + 2), image.width), y1 = min(max(bottom, y0 + 2), image.height)
         let area = PixelRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0)
         let long = max(area.width, area.height)
         let scale = Float(min(max(long * 2, 48), 256)) / Float(long)

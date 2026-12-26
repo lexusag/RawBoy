@@ -309,7 +309,12 @@ struct MaskMath: Equatable, Codable {
     func outlines(_ l: MaskLayer, corners: [SIMD2<Double>]) -> [Outline] {
         if LayerKind(l) == .whole { return painted(l) }
         if let e = ellipse(l) {
-            func ring(_ k: Double) -> [SIMD2<Double>] { (0...72).map { e.at(k * cos(Double($0) * .pi / 36), k * sin(Double($0) * .pi / 36)) } }
+            func ring(_ k: Double) -> [SIMD2<Double>] {
+                (0...72).map { (i: Int) -> SIMD2<Double> in
+                    let turn: Double = Double(i) * .pi / 36
+                    return e.at(k * cos(turn), k * sin(turn))
+                }
+            }
             let full = 1 - e.feather
             return [Outline(points: ring(1))] + (full > 0.02 && full < 0.99 ? [Outline(points: ring(full), dashed: true)] : [])
         }
@@ -349,7 +354,11 @@ struct MaskMath: Equatable, Codable {
     /** What was painted, as the ways the brush went. */
     func painted(_ l: MaskLayer) -> [Outline] {
         l.strokes.filter { !$0.erase }.map { s in
-            Outline(points: stride(from: 0, to: s.points.count - 1, by: 2).map { SIMD2(Double(s.points[$0]) * width, Double(s.points[$0 + 1]) * height) }, faint: true)
+            var points: [SIMD2<Double>] = []
+            for i in stride(from: 0, to: s.points.count - 1, by: 2) {
+                points.append(SIMD2<Double>(Double(s.points[i]) * width, Double(s.points[i + 1]) * height))
+            }
+            return Outline(points: points, faint: true)
         }
     }
 }

@@ -134,8 +134,12 @@ final class LookFinishCropTests: XCTestCase {
             var grey = p
             grey.finish.saturation = -100
             let px = canvas.draw(copy.shaderParams(grey, lut: nil, film: nil))
-            let spread = stride(from: 0, to: px.count, by: 4).map { i in Int(max(px[i], px[i + 1], px[i + 2])) - Int(min(px[i], px[i + 1], px[i + 2])) }.max()
-            XCTAssertLessThanOrEqual(spread ?? 99, 2, "no colour left, wide \(wide)")
+            var spread = 0
+            for i in stride(from: 0, to: px.count, by: 4) {
+                let c: [Int] = [Int(px[i]), Int(px[i + 1]), Int(px[i + 2])]
+                spread = max(spread, c.max()! - c.min()!)
+            }
+            XCTAssertLessThanOrEqual(spread, 2, "no colour left, wide \(wide)")
         }
     }
 
@@ -428,7 +432,10 @@ final class LookFinishCropTests: XCTestCase {
         let w = 640, h = 480
         var px = [UInt16](repeating: 0, count: w * h)
         for y in 0..<h {
-            for x in 0..<w { px[y * w + x] = UInt16(560 + 1800 * x / w + ((x + y) % 2 == 0 ? 500 * y / h : 0)) }
+            for x in 0..<w {
+            let more: Int = (x + y) % 2 == 0 ? 500 * y / h : 0
+            px[y * w + x] = UInt16(560 + 1800 * x / w + more)
+        }
         }
         let url = ProcessScratch.temporary.appendingPathComponent("same-\(UUID().uuidString).dng")
         try SyntheticBayerDng.build(width: w, height: h, pixels: px, white: 4095).write(to: url)

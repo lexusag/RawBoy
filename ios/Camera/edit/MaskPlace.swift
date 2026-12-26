@@ -79,7 +79,8 @@ struct MaskPlace {
     /** The middle of something [half] large, moved so that all of it is on the photo. */
     func clamped(_ p: SIMD2<Double>, half: SIMD2<Double>) -> SIMD2<Double> {
         let (a, b) = seen
-        return SIMD2(min(max(p.x, a.x + half.x), max(b.x - half.x, a.x + half.x)), min(max(p.y, a.y + half.y), max(b.y - half.y, a.y + half.y)))
+        let low: SIMD2<Double> = a + half, high: SIMD2<Double> = b - half
+        return SIMD2<Double>(min(max(p.x, low.x), max(high.x, low.x)), min(max(p.y, low.y), max(high.y, low.y)))
     }
 
     /** What a finger can take hold of, on the screen; [unit]: pixels of a point. A handle of an edge beyond the photo waits at the photo's edge. */
@@ -98,7 +99,12 @@ struct MaskPlace {
             // Out from the edge at the lower right of the screen, however the ellipse is turned.
             let edge = [(1.0, 1.0), (-1, 1), (-1, -1), (1, -1)].map { screen(e.at($0.0 * 0.7071, $0.1 * 0.7071)) }
                 .max { ($0.x + $0.y) < ($1.x + $1.y) } ?? c
-            return sides.enumerated().map { (.side($0), small ? off($1, 18) : $1) } + [(.turn, off(edge, 26)), (.all, small ? off(c + c - edge, 26) : c)]
+            let all: SIMD2<Double> = small ? off(c + c - edge, 26) : c
+            var out: [(grip: MaskGrip, at: SIMD2<Double>)] = []
+            for (i, p) in sides.enumerated() { out.append((.side(i), small ? off(p, 18) : p)) }
+            out.append((.turn, off(edge, 26)))
+            out.append((.all, all))
+            return out
         }
         guard let g = math.line(l) else { return [] }
         let mid = (g.start + g.end) / 2, m = screen(mid), v = g.end - g.start, dir = v / max(hypot(v.x, v.y), 1), side = SIMD2(-dir.y, dir.x)
@@ -132,6 +138,8 @@ struct MaskPlace {
         let (a, b, c, d) = (image(a), image(b), image(c), image(d))
         let v = b - a, w = d - c, was = hypot(v.x, v.y), now = hypot(w.x, w.y)
         guard was > 1, now > 1 else { return MaskMove() }
-        return MaskMove(pivot: (a + b) / 2, shift: (c + d - a - b) / 2, scale: now / was, turn: atan2(v.x * w.y - v.y * w.x, (v * w).sum()))
+        let cross: Double = v.x * w.y - v.y * w.x, along: Double = v.x * w.x + v.y * w.y
+        let from: SIMD2<Double> = (a + b) / 2, to: SIMD2<Double> = (c + d) / 2
+        return MaskMove(pivot: from, shift: to - from, scale: now / was, turn: atan2(cross, along))
     }
 }

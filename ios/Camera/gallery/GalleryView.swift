@@ -565,8 +565,7 @@ struct GalleryView: View {
                         .background(Color.accentColor.opacity(0.22), in: RoundedRectangle(cornerRadius: 4))
                         .foregroundColor(.accentColor)
                     if let idx = visibleItems.firstIndex(where: { $0.id == item.id }) {
-                        Text(tr("%s of %s", "\(idx + 1)", "\(visibleItems.count)") + markText(item) + (store.editing.isEdited(item) ? " · " + tr("Edited") : "")
-                             + (item.onlyInRawBoy ? " · " + tr("Only in RawBoy") : ""))
+                        Text(placeText(item, idx))
                             .font(.caption2)
                             .foregroundColor(.white.opacity(0.75))
                             .lineLimit(1)
@@ -576,6 +575,15 @@ struct GalleryView: View {
                 }
             }
         }
+    }
+
+    /** "3 of 12", then what there is to say about the photo. */
+    private func placeText(_ item: GalleryItemGroup, _ index: Int) -> String {
+        var text: String = tr("%s of %s", "\(index + 1)", "\(visibleItems.count)")
+        text += markText(item)
+        if store.editing.isEdited(item) { text += " · " + tr("Edited") }
+        if item.onlyInRawBoy { text += " · " + tr("Only in RawBoy") }
+        return text
     }
 
     private var allPhotosButton: some View {

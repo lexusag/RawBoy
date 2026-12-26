@@ -48,7 +48,10 @@ final class PhotoEditStoreTests: XCTestCase {
         p.masks = (0..<4).map { l in
             MaskLayer(id: "l\(l)", name: "Brush", shape: .brush, adjust: LayerAdjust(exposure: 0.3), strokes: (0..<strokes).map { s in
                 BrushStroke(id: "s\(l)-\(s)", erase: false, auto: false, radius: 0.03, hardness: 40, flow: 80,
-                            points: (0..<(points * 2)).map { ((Float($0 * 7 + s * 13 + l) * 0.6180339).truncatingRemainder(dividingBy: 1) * 1e5).rounded() / 1e5 })
+                            points: (0..<points * 2).map { (i: Int) -> Float in
+                                let v: Float = Float(i * 7 + s * 13 + l) * 0.6180339
+                                return (v.truncatingRemainder(dividingBy: 1) * 1e5).rounded() / 1e5
+                            })
             })
         }
         return p

@@ -132,7 +132,9 @@ final class SeriesMatchTests: XCTestCase {
             let rendered = try await renderer.render(s, preview: image, maxDimension: 96)
             let h = try XCTUnwrap(Histogram(image: rendered))
             func m(_ bins: [Int]) -> Float {
-                Float(bins.enumerated().reduce(0) { $0 + $1.offset * $1.element }) / Float(max(bins.reduce(0, +), 1))
+                var sum = 0, count = 0
+                for (i, n) in bins.enumerated() { sum += i * n; count += n }
+                return Float(sum) / Float(max(count, 1))
             }
             return (m(h.red), m(h.green), m(h.blue))
         }

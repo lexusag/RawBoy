@@ -49,7 +49,10 @@ final class FilmHaloTests: XCTestCase {
         try out.withUnsafeMutableBufferPointer {
             try d.renderPreview(copy.shaderParams(p, lut: nil, film: stock(p)), preview: copy.preview, width: Self.w, height: Self.h, output: $0.baseAddress!)
         }
-        return (0..<(Self.w * Self.h)).map { SIMD3(Float(out[$0 * 4]), Float(out[$0 * 4 + 1]), Float(out[$0 * 4 + 2])) / 257 }
+        return (0..<Self.w * Self.h).map { (i: Int) -> SIMD3<Float> in
+            let c = SIMD3<Float>(Float(out[i * 4]), Float(out[i * 4 + 1]), Float(out[i * 4 + 2]))
+            return c / 257
+        }
     }
 
     private func most(_ d: SIMD3<Float>) -> Float { max(abs(d.x), abs(d.y), abs(d.z)) }
@@ -103,7 +106,13 @@ final class FilmHaloTests: XCTestCase {
                 try out.withUnsafeMutableBufferPointer { try developer.render(shader, input: i.baseAddress!, inRect: tile, out: tile, output: $0.baseAddress!) }
             }
             var worst: Float = 0
-            for y in 4..<252 { for i in 4..<252 { for k in 0..<3 { worst = max(worst, abs(Float(out[(y * 256 + i) * 4 + k]) / 257 - whole[(tile.y + y) * Self.w + x + i][k])) } } }
+            for y in 4..<252 { for i in 4..<252 {
+                let there = whole[(tile.y + y) * Self.w + x + i]
+                for k in 0..<3 {
+                    let here = Float(out[(y * 256 + i) * 4 + k]) / 257
+                    worst = max(worst, abs(here - there[k]))
+                }
+            } }
             XCTAssertLessThan(worst, 0.6)
         }
         let small = try render(Self.scene(half: true), p)

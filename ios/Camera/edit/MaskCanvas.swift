@@ -99,7 +99,9 @@ struct MaskOutlines: View {
             guard let end = line.points.map(place.screen).filter(place.isSeen).min(by: { $0.x < $1.x }) else { continue }
             let text = context.resolve(Text(tr(name)).font(.system(size: 11, weight: .semibold)).foregroundColor(.white))
             let size = text.measure(in: CGSize(width: 200, height: 40)), w = size.width + 16, h: CGFloat = 20
-            let mid = place.clamped(end + out / length * side * 18 * unit + SIMD2((w / 2 + 6) * unit, 0), half: SIMD2((w / 2 + 6) * unit, (h / 2 + 4) * unit))
+            let half = SIMD2<Double>(Double(w / 2 + 6) * unit, Double(h / 2 + 4) * unit)
+            let away: SIMD2<Double> = out * (side * 18 * unit / length)
+            let mid = place.clamped(end + away + SIMD2<Double>(half.x, 0), half: half)
             let at = CGPoint(x: mid.x / unit, y: mid.y / unit)
             context.fill(Path(roundedRect: CGRect(x: at.x - w / 2, y: at.y - h / 2, width: w, height: h), cornerRadius: h / 2), with: .color(.black.opacity(0.8)))
             context.draw(text, at: at)

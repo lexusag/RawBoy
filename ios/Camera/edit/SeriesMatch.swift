@@ -108,7 +108,11 @@ enum SeriesMatch {
     /** Neighbouring tones count as nearly the same: a series is never pixel for pixel. */
     private static func blurred(_ h: [Float]) -> [Float] {
         let k: [Float] = [1, 4, 6, 4, 1].map { $0 / 16 }
-        return h.indices.map { i in (-2...2).reduce(Float(0)) { h.indices.contains(i + $1) ? $0 + h[i + $1] * k[$1 + 2] : $0 } }
+        var out = [Float](repeating: 0, count: h.count)
+        for i in h.indices {
+            for d in -2...2 where h.indices.contains(i + d) { out[i] += h[i + d] * k[d + 2] }
+        }
+        return out
     }
 
     /**

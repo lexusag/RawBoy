@@ -73,7 +73,8 @@ final class FaceMasksTests: XCTestCase {
             let cut = FaceCrop.cut(image, PixelRect(x: 20, y: 10, width: 20, height: 20), width: side, height: side)
             XCTAssertEqual(cut.fullWidth, 40)
             let c = FaceParts.colours(cut)
-            let mid = (c[(side / 2 - 1) * side + side / 2 - 1] + c[(side / 2) * side + side / 2]) / 2
+            let half = side / 2, before = c[(half - 1) * side + half - 1], after = c[half * side + half]
+            let mid = (before + after) / 2
             XCTAssertEqual(mid.x, 29.5 / 64, accuracy: 0.004)
             XCTAssertEqual(mid.y, 19.5 / 64, accuracy: 0.004)
             for v in c { XCTAssertEqual(v.z, 0.5, accuracy: 0.002) }
@@ -146,7 +147,8 @@ final class FaceMasksTests: XCTestCase {
     private let cheeks = MaskPatch(rect: CGRect(x: 0, y: 0, width: 1, height: 1), width: 4, height: 4, data: [UInt8](repeating: 255, count: 16))
 
     private func at(_ p: MaskPatch, _ x: CGFloat, _ y: CGFloat) -> UInt8 {
-        let i = Int((x / 200 - p.rect.minX) / p.rect.width * CGFloat(p.width)), j = Int((y / 200 - p.rect.minY) / p.rect.height * CGFloat(p.height))
+        let u: CGFloat = (x / 200 - p.rect.minX) / p.rect.width, v: CGFloat = (y / 200 - p.rect.minY) / p.rect.height
+        let i = Int(u * CGFloat(p.width)), j = Int(v * CGFloat(p.height))
         guard (0..<p.width).contains(i), (0..<p.height).contains(j) else { return 0 }
         return p.data[j * p.width + i]
     }

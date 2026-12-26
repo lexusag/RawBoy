@@ -47,6 +47,13 @@ struct WhiteLoupe: View {
     private static let size: CGFloat = 112
     private static let patch: CGFloat = 104
 
+    /** From the middle of the drawn piece to the place under the finger, points. */
+    private func shift(_ center: (Float, Float)) -> CGSize {
+        guard let spot else { return .zero }
+        let dx: Float = (center.0 - spot.at.0) * spot.scale, dy: Float = (center.1 - spot.at.1) * spot.scale
+        return CGSize(width: CGFloat(dx) / unit, height: CGFloat(dy) / unit)
+    }
+
     var body: some View {
         GeometryReader { geo in
             let side = Int(Self.patch * unit)
@@ -56,7 +63,7 @@ struct WhiteLoupe: View {
                 DevelopPreview(image: image, params: shader, zoomCenter: center, zoomScale: spot?.scale ?? 0.5, staged: true, backdrop: 0)
                     .frame(width: Self.patch, height: Self.patch)
                     // The drawn piece stops at the photo's edge; the place under the finger stays in the middle all the same.
-                    .offset(x: spot.map { CGFloat((center.0 - $0.at.0) * $0.scale) / unit } ?? 0, y: spot.map { CGFloat((center.1 - $0.at.1) * $0.scale) / unit } ?? 0)
+                    .offset(shift(center))
                     .frame(width: Self.patch, height: Self.patch)
                     .clipShape(Circle())
                 Circle().strokeBorder(.white, lineWidth: 3).padding(1.5)

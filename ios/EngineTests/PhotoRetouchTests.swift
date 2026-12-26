@@ -142,7 +142,8 @@ final class PhotoRetouchTests: XCTestCase {
                 print("FACES eyes \(file.lastPathComponent) \(name): \(Self.ms(t)) ms, map \(r.faces == nil ? "none" : "made")")
                 if let halves = r.faces?.halves {
                     let changed = stride(from: 0, to: halves.count, by: 4).filter { halves[$0 + 1] != 0 || halves[$0 + 2] != 0 || halves[$0 + 3] != 0 }.count
-                    XCTAssertLessThan(Double(changed), faces.reduce(0) { $0 + Double($1.place.box.width * $1.place.box.height) } * Double(halves.count / 4) * 0.35)
+                    let share: Double = faces.reduce(0.0) { $0 + Double($1.place.box.width * $1.place.box.height) }
+                    XCTAssertLessThan(Double(changed), share * Double(halves.count / 4) * 0.35)
                     XCTAssertTrue(halves.allSatisfy(\.isFinite))
                 }
                 shown.append((name, try await r.copy.image(p, lut: nil, film: nil, faces: r.faces, maxDimension: 2048, renderer: renderer)))

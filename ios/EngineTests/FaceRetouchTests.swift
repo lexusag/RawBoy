@@ -100,7 +100,8 @@ final class FaceRetouchTests: XCTestCase {
             let spot: Float = hypot(Float(x) - 110, Float(y) - 150) <= 1 ? 1 : 0
             let light: Float = 1 / (1 + exp((Float(x) - 190) / 2)) * 0.7 + 0.3
             let skin: [Float] = [0.3 * (1 - 0.03 * spot), 0.2 * (1 - 0.22 * spot), 0.15 * (1 - 0.22 * spot)]
-            for c in 0..<3 { px[(y * w + x) * 3 + c] = Float16(skin[c] * light * (1 + 0.008 * sinf(Float(x) * 1.7 + Float(y)))).bitPattern }
+            let texture: Float = 1 + 0.008 * sinf(Float(x) * 1.7 + Float(y))
+            for c in 0..<3 { px[(y * w + x) * 3 + c] = Float16(skin[c] * light * texture).bitPattern }
         } }
         return (PreviewImage(width: w, height: h, pixels: px, fullWidth: w, fullHeight: h),
                 SkinMask(width: w, height: h, data: mask, sigmaPx: 3, hasSkin: true, faceDiameterPx: 220))
