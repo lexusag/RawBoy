@@ -504,7 +504,8 @@ final class AutoViewModel: ObservableObject {
         presetsWatch = NotificationCenter.default.publisher(for: PresetStore.changed).sink { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                let list = LensPresetStore.load()
+                // The file holds no ids: without the ones known here, every photo's picked preset would count as removed.
+                let list = Presets.keepingLensPresetIds(LensPresetStore.load(), from: self.lensPresets)
                 if list != self.lensPresets { self.useLensPresets(list) }
             }
         }
