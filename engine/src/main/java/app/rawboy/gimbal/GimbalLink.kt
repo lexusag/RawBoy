@@ -70,7 +70,7 @@ class GimbalLink(private val context: Context, private val handler: Handler) {
 
     private val retry = Runnable { if (wanted) connectOrSearch(patient = true) }
     private val timeout = Runnable {
-        Log.d(TAG, "no answer from the gimbal")
+        Log.i(TAG, "no answer from the gimbal")
         failed()
     }
 
@@ -181,7 +181,7 @@ class GimbalLink(private val context: Context, private val handler: Handler) {
     private val callback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, state: Int) {
             if (g !== gatt) return
-            Log.d(TAG, "connection state $state, status $status")
+            Log.i(TAG, "connection state $state, status $status")
             if (state == BluetoothProfile.STATE_CONNECTED) {
                 handler.removeCallbacks(timeout)
                 handler.postDelayed(timeout, TIMEOUT_MS)

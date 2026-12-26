@@ -304,6 +304,8 @@ Gradle modules: `:engine` (Android library, namespace `app.rawboy.engine`; Kotli
   `videoMotionData` (derived, no stored switch); Saved files Stabilized only deletes the original only after
   `Stabilizer.render` saved the copy. RAW video takes ISO/shutter by hand (`CameraViewModel.manualExposureRange` caps the
   shutter at a frame; `metered` counts the frame's boost).
+  Exposure there: AE compensation only for darker, brighter = `CameraViewModel.videoDigitalEv` (develop; Flat: `RawVideoTake.Request.flatGainEv`), because in low light the
+  Pixel's AE ignores a brighter compensation; the frames carry the boost, so `appliedCompensationEv` counts all of the compensation in RAW video.
 - **High-ISO video denoise** (Android Camera, 2026-12-14; `docs/high-iso-denoise.md`): `auto/analysis/LiveNoise.kt` gates on each
   frame's `SENSOR_NOISE_PROFILE` (`FrameState.noiseS/noiseO`, `CameraViewModel.videoNoise`, logcat `RawBoyNoise`): ISP video
   → `NOISE_REDUCTION_MODE_HIGH_QUALITY` (`setIspNoiseReductionHq`); graded RAW video → `ShaderParams.liveChroma` × `CameraSettings.videoDenoise` level (Off/Light/Optimal/High: threshold, strength, footprint) (`uLiveChroma`,

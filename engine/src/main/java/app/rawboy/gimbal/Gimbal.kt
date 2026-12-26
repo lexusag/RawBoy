@@ -103,7 +103,10 @@ class Gimbal(context: Context, private val onEvent: (GimbalEvent) -> Unit) {
         when (f.id) {
             Duml.ID_TYPE -> f.payload.firstOrNull()?.let {
                 val t = it.toInt() and 0xFF
-                if (t != type) Log.i(TAG, "gimbal type 0x%02X".format(t))
+                if (t != type) {
+                    Log.i(TAG, "gimbal type 0x%02X".format(t))
+                    prefs.edit().putInt("type", t).apply()
+                }
                 type = t
             }
             // Another model's bits would mean other buttons.
@@ -142,7 +145,8 @@ class Gimbal(context: Context, private val onEvent: (GimbalEvent) -> Unit) {
         link.onReady = { address, name ->
             parser.reset()
             handle.reset()
-            type = -1
+            // The gimbal says what it is in its own time: until then it is what it was, or its buttons would do nothing.
+            type = if (address == prefs.getString("address", null)) prefs.getInt("type", -1) else -1
             moving = false
             if (address != prefs.getString("address", null)) {
                 // Another gimbal may turn the other way.
@@ -150,6 +154,7 @@ class Gimbal(context: Context, private val onEvent: (GimbalEvent) -> Unit) {
                 saved = follow.directions
                 prefs.edit().clear().putString("address", address).putString("name", name).apply()
             }
+            Log.i(TAG, "ready, type 0x%02X".format(type and 0xFF))
             _known.value = name
             _status.value = Status.CONNECTED
             handler.removeCallbacks(tick)
