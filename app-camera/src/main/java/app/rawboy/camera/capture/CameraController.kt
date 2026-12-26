@@ -1836,7 +1836,7 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
                 session?.let { s -> runCatching { s.stopRepeating() } }
                 clearRawRingOnHandler()
             } else {
-                // The main thread may close the session meanwhile (leaving the app from Settings): the next start repeats it.
+                // The main thread may close the session meanwhile (the screen goes off while it rests): the next start repeats it.
                 runCatching { repeatPreview() }.onFailure { Log.w(TAG, "preview not resumed", it) }
             }
         }

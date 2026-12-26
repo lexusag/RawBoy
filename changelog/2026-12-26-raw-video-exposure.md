@@ -6,7 +6,7 @@
 - Its buttons work as soon as it is connected again; until now they waited for the gimbal to say which model it is.
 - Subject tracking (Camera and Video) goes on when a recording starts or ends. It was lost at that moment whenever the picture changed its shape or size.
 - RawBoy Camera, video mode: the viewfinder takes its new shape at once when **Enhanced** stabilization is switched on or off. Until the next start of the camera it kept the old one, and a take was shown smaller, between black sides.
-- RawBoy Camera no longer crashes when it closes the camera at the moment it comes back from Settings, the gallery or its rest.
+- RawBoy Camera could crash as the screen went off while its viewfinder was resting or covered by Settings or the gallery. Fixed.
 - RawBoy Video: the viewfinder no longer shows the picture lying down with its side smeared into stripes after some starts of the app. The develop settings made before the camera's first frame, for a guessed size, could finish last and stay.
 - An old graphics error can no longer stop the subject tracker, which the gimbal turns after, without a word: it is written to the log. So are the gimbal's buttons as they are pressed, and how long each connection lasted.
 - Code: `capture/VideoPolicy.kt` (`VideoExposure`), `CameraViewModel.videoDigitalEv`, `RawVideoTake.Request.flatGainEv`, engine `gimbal/GimbalLink.kt`, `gimbal/Gimbal.kt`, `track/PatternTracker.kt`, `gl/ViewfinderRenderer.kt`, app-video `NewestWins.kt`, engine `rawvideo/RawVideoZoom.kt`, `gl/RawVideoFrameRenderer.kt`, `motion/MotionFormat.kt`, `stab/StabPlan.kt`; Tests: `VideoPolicyTest`, `NewestWinsTest`, `RawVideoZoomTest`, `MotionFormatTest`, `StabPlanTest`, `PatternTrackerTest`.
