@@ -1053,7 +1053,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         _exposureLocked.value = locked
         lockedExposureEv = if (locked) live?.auto?.exposure else null
         controller.setExposureLock(locked)
-        if (_videoMode.value) republish()
+        if (_videoMode.value) {
+            // Released: the camera gets what Exposure asked for meanwhile.
+            controller.setExposureBias(exposureBias(current))
+            easeVideoDigital()
+            republish()
+        }
     }
 
     // ---- Manual ISO, shutter and white balance (the manual panel; port of iOS ManualPanel) ----
@@ -1400,9 +1405,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (_recordingMs.value != null) return
         if (mode != VideoStabilizationMode.OFF) lastStabilization = mode
         change { it.copy(videoStabilizationMode = mode) }
-        // Enhanced records the whole 4:3 frame: the session restarts with the new stream when the settings change.
-        // Changing it restarts the preview (a visible blink and a new crop): not in the middle of a recording.
-        if (_recordingMs.value == null) applyStabilization()
+        applyStabilization()
+        // Enhanced records the whole 4:3 frame: the viewfinder's picture changes with it.
+        syncVideoSession()
     }
 
     /** Watches heat and battery while the torch is on ([TorchRules.mustBeOff]). */
@@ -1830,6 +1835,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             location = fix?.let { it.latitude to it.longitude },
             binnedDemosaic = binned,
             viewfinder = rawFrames,
+            flatGainEv = { activeManual()?.developEv ?: takeDigitalEv },
+            zoom = { _zoom.value },
         )
         stopRequested = false
         rawStarting = true
@@ -2368,6 +2375,28 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     /** True once a camera has opened in this ViewModel instance (distinguishes cold vs warm power launches). */
     private var hasOpenedCamera = false
+
+    private val _photoLaunches = MutableStateFlow(0)
+
+    /** Counts the double presses of the power button: each closes Settings and the gallery, left open from before. */
+    val photoLaunches = _photoLaunches.asStateFlow()
+    private var photoLaunch: Job? = null
+
+    /**
+     * A double press of the power button always opens the camera ready to take a photo: a camera still in memory was in
+     * whatever mode it was left in, so the first press of the shutter recorded a video. A recording or a long exposure
+     * that is still being finished keeps its mode until it is done.
+     */
+    fun openForPhoto() {
+        cancelSelfTimer()
+        _photoLaunches.value++
+        photoLaunch?.cancel()
+        photoLaunch = viewModelScope.launch {
+            combine(_recordingMs, _longExposing) { recording, exposing -> recording == null && !exposing }.first { it }
+            if (_videoMode.value) setVideoMode(false)
+            if (_longMode.value) setLongMode(false)
+        }
+    }
 
     /**
      * Applies [CameraSettings.powerLaunchCamera] when RawBoy Camera is opened via a power-button double press
@@ -3628,9 +3657,16 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 appliedHardwareBiasEv = appliedBias,
             )
             // Graded RAW video is as bright as a photo of the scene: the photo's compensation-free lift (AE's, lifted
-            // where it put the scene dark), held for the whole take, with hardware AE compensation cancelled out so
-            // Exposure drives hardware AE smoothly without digital jumps or double exposure.
-            val baseVideo = gradedRawVideoBaseEv(s)?.let { policy.copy(exposure = it - appliedBias) } ?: policy
+            // where it put the scene dark), held for the whole take. The develop below adds the whole Exposure; what the
+            // camera carries of it comes off here, so that what is left is [videoDigitalEv]. Flat's screen the same.
+            val baseVideo = if (controller.rawVideoSession) {
+                val lift = gradedRawVideoBaseEv(s) ?: 0f
+                val digital = videoDigitalEv(s)
+                logVideoExposure(s.exposureEv, appliedBias, digital, lift)
+                policy.copy(exposure = lift + digital - s.exposureEv)
+            } else {
+                policy
+            }
             // Manual ISO/shutter in RAW video: hold the takeover develop EV so brightness doesn't jump when AE_MODE_OFF
             // drops postRawBoost back to 1.0x or clamps ISO/shutter; EV slider is inactive while manual is on.
             if (manual != null) baseVideo.copy(exposure = manual.developEv) else baseVideo
@@ -3781,7 +3817,52 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             hwMaxEv = hw.endInclusive,
             aeLocked = aeLocked,
             lockedBiasEv = lockedVideoBiasEv,
+            digitalLift = controller.rawVideoSession,
         )
+    }
+
+    /** What a RAW take shows of [videoDigitalEv] now, while it eases there ([easeVideoDigital]). */
+    @Volatile
+    private var takeDigitalEv = 0f
+    private var takeDigitalJob: Job? = null
+
+    /**
+     * RAW video: the part of Exposure that the camera doesn't carry, a gain of our own. In the develop for a look and for
+     * Flat's screen, in the recorder for Flat's file ([RawVideoTake.Request.flatGainEv]). At once in standby, eased in a take.
+     */
+    private fun videoDigitalEv(s: CameraSettings): Float {
+        if (_recordingMs.value == null) takeDigitalEv = s.exposureEv - videoAppliedBiasEv(s)
+        return takeDigitalEv
+    }
+
+    private var videoExposureLogAt = 0L
+
+    /** Who carries RAW video's Exposure, next to what AE did (at most every 2 s; tag [TAG]). */
+    private fun logVideoExposure(ev: Float, cameraEv: Float, ownEv: Float, liftEv: Float) {
+        val now = SystemClock.uptimeMillis()
+        if (now - videoExposureLogAt < VIDEO_EXPOSURE_LOG_MS) return
+        videoExposureLogAt = now
+        val f = controller.frames.value
+        Log.d(TAG, "video Exposure %.2f: camera %.2f, own %.2f, lift %.2f; %.1f ms ISO %.0f boost %.0f, got %s steps".format(
+            Locale.ROOT, ev, cameraEv, ownEv, liftEv, (f?.exposureNs ?: 0L) / 1e6, f?.iso ?: 0f, f?.postRawBoost ?: 0f, f?.compensationSteps))
+    }
+
+    /** During a RAW take: moves [takeDigitalEv] to where Exposure is now, over a few frames. Main thread. */
+    private fun easeVideoDigital() {
+        if (_recordingMs.value == null || !controller.rawVideoSession || takeDigitalJob?.isActive == true) return
+        takeDigitalJob = viewModelScope.launch {
+            var last = SystemClock.uptimeMillis()
+            while (_recordingMs.value != null) {
+                val s = current
+                val to = s.exposureEv - videoAppliedBiasEv(s)
+                if (takeDigitalEv == to) break
+                delay(EASE_TICK_MS)
+                val now = SystemClock.uptimeMillis()
+                takeDigitalEv = VideoExposure.ease(takeDigitalEv, to, (now - last) / 1000f)
+                last = now
+                republish()
+            }
+        }
     }
 
     /**
@@ -3795,10 +3876,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
      * AE compensation the preview runs with.
      * - Photo mode: AE meters every frame at 0; the viewfinder previews Exposure digitally and stills apply manual EV.
      * - Video mode: Exposure drives hardware AE compensation directly (real shutter/ISO, no digital clipping) plus the
-     *   8-bit Flat raise when not on 10-bit HLG10.
+     *   8-bit Flat raise when not on 10-bit HLG10. RAW video asks the camera only for a darker one ([VideoExposure]).
      */
     private fun exposureBias(s: CameraSettings): Float =
-        if (_videoMode.value) flatVideoRaiseEv(s) + s.exposureEv else 0f
+        if (_videoMode.value) {
+            VideoExposure.requestedBiasEv(s.exposureEv, flatVideoRaiseEv(s), _exposureLocked.value, lockedVideoBiasEv, controller.rawVideoSession)
+        } else {
+            0f
+        }
 
     /** Only the newest control values matter: a newer publish replaces one still running. */
     private fun republish() {
@@ -4010,7 +4095,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             tiltFilter.reset()
             _tilt.value = null
         }
-        if (prev.videoMotionData != next.videoMotionData) applyStabilization()
+        if (prev.videoMotionData != next.videoMotionData) {
+            applyStabilization()
+            if (_recordingMs.value == null) syncVideoSession()
+        }
         syncSnapFocus()
         syncRawRing()
     }
@@ -4225,6 +4313,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             delay(SAVE_DELAY_MS)
             CameraSettingsStore.save(app, _settings.value)
         }
+        easeVideoDigital()
         republish()
     }
     private var saveJob: Job? = null
@@ -4765,6 +4854,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         /** A volume key and the gimbal's button closer together than this are one press sent twice. */
         private const val REMOTE_SAME_PRESS_MS = 400L
         private const val GLIDE_TICK_MS = 33L
+        private const val VIDEO_EXPOSURE_LOG_MS = 2000L
+        /** How often a RAW take's own gain moves while it eases ([easeVideoDigital]): about once a frame. */
+        private const val EASE_TICK_MS = 33L
         /** Roughly how old a viewfinder copy is when the tracker has searched it (exposure, preview, readback). */
         private const val TRACK_COPY_AGE_NS = 70_000_000L
         /** How often heat and battery are read while the video torch is on. */

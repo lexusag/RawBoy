@@ -134,12 +134,58 @@ class PatternTrackerTest {
         assertFalse(t.active)
     }
 
+    /** The [cw] x [ch] middle of a frame. */
+    private fun middle(f: ByteArray, cw: Int, ch: Int): ByteArray {
+        val x0 = (w - cw) / 2
+        val y0 = (h - ch) / 2
+        return ByteArray(cw * ch) { f[(it / cw + y0) * w + it % cw + x0] }
+    }
+
+    /** A recording starts: the copies come from its own picture, 16:9 of the same width, and go back when it ends. */
     @Test
-    fun aDifferentFrameSizeIsLost() {
+    fun aSubjectIsKeptWhenTheFramesChangeShape() {
         val t = PatternTracker()
+        val ch = 180
         assertTrue(t.start(w, h, frame(100, 80), 120f / w, 100f / h, 0))
-        assertTrue(assertNotNullResult(t.update(160, 120, ByteArray(160 * 120), 66)).lost)
-        assertFalse(t.active)
+        val cut = assertNotNullResult(t.update(w, ch, middle(frame(104, 82), w, ch), 66))
+        assertTrue(cut.found)
+        assertEquals(124f / w, cut.x, 2f / w)
+        assertEquals((102f - 30) / ch, cut.y, 2f / ch)
+        val back = assertNotNullResult(t.update(w, h, frame(108, 84), 132))
+        assertTrue(back.found)
+        assertEquals(128f / w, back.x, 2f / w)
+        assertEquals(104f / h, back.y, 2f / h)
+    }
+
+    /** Copies of half the size: the subject is half as large in them. */
+    @Test
+    fun aSubjectIsKeptWhenTheFramesChangeSize() {
+        val soft = frame(100, 80)
+        val half = ByteArray(w * h / 4) { i ->
+            val x = i % (w / 2) * 2
+            val y = i / (w / 2) * 2
+            var s = 0
+            for (dy in 0..1) for (dx in 0..1) s += soft[(y + dy) * w + x + dx].toInt() and 0xFF
+            (s / 4).toByte()
+        }
+        val t = PatternTracker()
+        assertTrue(t.start(w, h, soft, 120f / w, 100f / h, 0, scale = 1.5f))
+        val r = assertNotNullResult(t.update(w / 2, h / 2, half, 66))
+        assertTrue(r.found)
+        assertEquals(0.75f, r.scale, 0.1f)
+        assertEquals(120f / w, r.x, 2f / w)
+        assertEquals(100f / h, r.y, 2f / h)
+    }
+
+    /** What the new shape cuts off is held at its edge and lost in the end, never taken for something else. */
+    @Test
+    fun aSubjectCutOffByTheNewShapeIsLost() {
+        val t = PatternTracker(searchForMs = 0)
+        assertTrue(t.start(w, h, frame(100, 0), 120f / w, 20f / h, 0))
+        val held = assertNotNullResult(t.update(w, 160, middle(frame(100, 0), w, 160), 66))
+        assertFalse(held.found)
+        assertEquals(0f, held.y, 1e-6f)
+        assertTrue(assertNotNullResult(t.update(w, 160, middle(frame(100, 0), w, 160), 600)).lost)
     }
 
     @Test

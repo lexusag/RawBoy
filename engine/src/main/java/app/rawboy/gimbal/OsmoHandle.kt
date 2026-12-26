@@ -23,8 +23,9 @@ sealed interface GimbalEvent {
 
 /**
  * The Osmo Mobile 7's handle, read from its reports ([Duml.ID_HANDLE]). Bytes 0-3 are the stick; the buttons are bits:
- * byte 6 0x08 the red button and byte 5 0x20 the switch button, while they are down; byte 4 0x10 the trigger pressed
- * once, 0x60 its other gestures (twice: recentre, hold: lock), which the gimbal carries out itself. The zoom slider has
+ * byte 6 0x08 the red button while it is down; byte 4 0x10 the trigger pressed once, 0x60 its other gestures (twice:
+ * recentre, hold: lock), which the gimbal carries out itself, and 0x02 M. The switch button's presses are counted by the
+ * gimbal, which then says for about 50 ms how many there were: byte 5 0x20 once, 0x40 twice, 0x60 three times. The zoom slider has
  * no "held" bit, only codes for a report or two: in 0x03 in byte 5 = hold began, with byte 4's 0x80 = ended, 0x80 alone
  * = a quick push; out 0x18 = began, 0x1C = ended, 0x04 alone = a quick push.
  *
@@ -42,10 +43,9 @@ class OsmoHandle {
     /** When a single press of the trigger counts, unless another gesture follows; 0 = none waiting. */
     private var triggerAt = 0L
     private var triggerBlockedUntil = 0L
-    private var switchDownAt = 0L
-    private var switchDown = false
-    private var switchPresses = 0
-    private var switchAt = 0L
+    /** What the switch button's bits say, and since when. */
+    private var switchCode = 0
+    private var switchSince = 0L
     private var sliderCode = 0
     private var holding = 0
     private var holdSince = 0L
@@ -58,8 +58,7 @@ class OsmoHandle {
         triggerDown = false
         triggerAt = 0L
         triggerBlockedUntil = 0L
-        switchDown = false
-        switchPresses = 0
+        switchCode = 0
         sliderCode = 0
         holding = 0
     }
@@ -96,14 +95,18 @@ class OsmoHandle {
         if (trigger && !triggerDown && now >= triggerBlockedUntil) triggerAt = now + GAP_MS
         triggerDown = trigger
 
-        val switch = b5 and 0x20 != 0
-        if (switch && !switchDown) switchDownAt = now
-        if (!switch && switchDown) {
+        val switch = b5 and SWITCH_BITS
+        if (switch != switchCode) {
             // A long hold is the gimbal's own (its gallery button).
-            if (now - switchDownAt <= HOLD_MS) switchPresses++ else switchPresses = 0
-            switchAt = now + GAP_MS
+            if (now - switchSince <= HOLD_MS) {
+                when (switchCode) {
+                    SWITCH_ONCE -> out += GimbalEvent.SwitchCamera
+                    SWITCH_THREE_TIMES -> out += GimbalEvent.SwitchMode
+                }
+            }
+            switchCode = switch
+            switchSince = now
         }
-        switchDown = switch
 
         slider(b4, b5, now, out)
         return out + tick(now)
@@ -138,20 +141,12 @@ class OsmoHandle {
         out += GimbalEvent.SliderHold(0)
     }
 
-    /** What time alone decides: presses that turned out to be the last, and a hold whose "let go" got lost. */
+    /** What time alone decides: a trigger's press that turned out to be a single one, and a hold whose "let go" got lost. */
     fun tick(now: Long): List<GimbalEvent> {
         val out = ArrayList<GimbalEvent>(1)
         if (triggerAt != 0L && now >= triggerAt) {
             triggerAt = 0L
             out += GimbalEvent.Track
-        }
-        if (switchPresses > 0 && !switchDown && now >= switchAt) {
-            when (switchPresses) {
-                1 -> out += GimbalEvent.SwitchCamera
-                2 -> Unit
-                else -> out += GimbalEvent.SwitchMode
-            }
-            switchPresses = 0
         }
         val silent = now - lastReport > SILENT_MS
         if (silent) {
@@ -169,7 +164,10 @@ class OsmoHandle {
         const val OSMO_MOBILE_7 = 0x6A
 
         private const val STICK_MAX = 660f
-        /** Presses closer together than this belong together. */
+        private const val SWITCH_BITS = 0x60
+        private const val SWITCH_ONCE = 0x20
+        private const val SWITCH_THREE_TIMES = 0x60
+        /** The trigger's single press waits this long for another gesture. */
         private const val GAP_MS = 400L
         private const val HOLD_MS = 700L
         /** After a double press or a hold of the trigger its single press code is left alone this long. */

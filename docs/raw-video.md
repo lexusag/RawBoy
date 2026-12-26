@@ -468,7 +468,7 @@ for the screen. The recorder's GL context now joins the viewfinder's share group
 - **With a look** (RawBoy Camera) the recorder draws the frame into one of three textures (`PictureRing`), copies it to the encoder
   and publishes it; the viewfinder only turns it onto the screen, mirrored for the selfie camera. It shows the file's own
   picture, at the file's detail level. The subject tracker gets the recorder's small linear copy.
-- **Otherwise** (Flat and Log takes, the focus loupe, digital zoom, a held double exposure) the viewfinder still develops, but from the
+- **Otherwise** (Flat and Log takes, the focus loupe, a held double exposure) the viewfinder still develops, but from the
   recorder's raw texture (`RawPreviewFrames.offerUploaded`), and is drawn at 75% as before.
 - **The recorder never waits for the viewfinder.** Without a free texture it draws straight to the encoder. If the phone refuses
   the share group, or the view is made again during a take, both work apart as in 6l (logcat `RawBoyRawRec`: *the file and the viewfinder

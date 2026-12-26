@@ -659,7 +659,7 @@ class ViewfinderRenderer(
             share.context = viewContext
             share.offerToShow(
                 f.raw && f.rawBoost && p != null && sink == null && pauseAnalysis && loupe == null && heldFrame == null &&
-                    drawnZoom == 1f && onLuma == null,
+                    onLuma == null,
             )
             if (share.wanted) share.pictures?.let { ring -> ring.newest()?.let { takePicture(it, ring, f.generation) } }
             val shown = shownPicture
@@ -1355,6 +1355,7 @@ class ViewfinderRenderer(
 
     /** Starts reading back the ~512 px base copy ([makeCopies] drew it this frame). */
     private fun startBase(sw: Int, sh: Int, frameNs: Long) {
+        forgetOldErrors("the live analysis's copy")
         val f32 = baseRead
         if (f32 != null) {
             // [small], texel for texel, in a format glReadPixels(GL_FLOAT) copies without converting.
@@ -1387,11 +1388,35 @@ class ViewfinderRenderer(
         pending = PendingRead(pixelBuffer, fence, sw, sh, SystemClock.uptimeMillis(), frameNs, heldBlended)
     }
 
+    /** When a GL error from before a readback was last logged (uptime ms). */
+    private var oldErrorLoggedAt = 0L
+
+    /**
+     * A readback is given up when GL reports an error, which stays reported until somebody asks. One left behind by an
+     * earlier pass must not cost [what] every time: the subject tracker, and the gimbal that turns after it, would stand
+     * still without a word, and the live exposure too.
+     */
+    private fun forgetOldErrors(what: String) {
+        var first = GLES30.GL_NO_ERROR
+        // Bounded: a lost context reports errors for ever.
+        for (i in 0 until 8) {
+            val error = GLES30.glGetError()
+            if (error == GLES30.GL_NO_ERROR) break
+            if (first == GLES30.GL_NO_ERROR) first = error
+        }
+        val now = SystemClock.uptimeMillis()
+        if (first != GLES30.GL_NO_ERROR && now - oldErrorLoggedAt >= 5000L) {
+            oldErrorLoggedAt = now
+            Log.w("RawBoyViewfinder", "GL error 0x${first.toString(16)} from before $what")
+        }
+    }
+
     /**
      * Draws a greyscale copy of the [w] x [h] linear frame ([texture]), at most [maxDimension] px on the
      * long side, into [target] and starts [read]ing it back.
      */
     private fun startLuma(w: Int, h: Int, target: Target, read: LumaRead, maxDimension: Int, texture: Int = linear.texture) {
+        forgetOldErrors("a grey copy")
         val scale = min(1f, maxDimension.toFloat() / max(w, h))
         val lw = max(4, (w * scale).roundToInt() / 4 * 4)
         val lh = max(1, (h * scale).roundToInt())

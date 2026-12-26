@@ -395,6 +395,13 @@ fun CameraScreen(
     // Video wants the microphone: asked when the mode is first switched on.
     LaunchedEffect(videoMode) { if (videoMode && !vm.hasAudioPermission()) requestAudio() }
     // The volume keys don't shoot while a sheet or the gallery is open.
+    val photoLaunches by vm.photoLaunches.collectAsState()
+    LaunchedEffect(photoLaunches) {
+        if (photoLaunches > 0) {
+            showSettings = false
+            showGallery = false
+        }
+    }
     LaunchedEffect(showSettings, showGallery) { vm.settingsOpen = showSettings || showGallery }
     // The viewfinder isn't drawn under Settings or the gallery (Viewfinder's `paused`): stop the camera's stream too.
     LaunchedEffect(showSettings, showGallery) { vm.setCovered(showSettings || showGallery) }
