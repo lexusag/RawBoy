@@ -15,6 +15,7 @@ import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
+import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
 import android.provider.MediaStore
@@ -22,6 +23,7 @@ import android.util.Log
 import android.view.Surface
 import app.rawboy.gl.RawPreviewFrame
 import app.rawboy.gl.RawPreviewFrames
+import app.rawboy.gl.RawUploads
 import app.rawboy.gl.RawVideoFrameRenderer
 import app.rawboy.gl.ShaderParams
 import java.io.File
@@ -33,6 +35,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /**
  * Records video straight from the camera's RAW_SENSOR stream: each frame is demosaiced and developed on the GPU in an
@@ -129,6 +132,11 @@ class LiveRawVideoRecorder(
          * demosaic sharpening it, a 2x upscale) and a cheaper first pass, for ~1080p detail. Camera's experimental high-ISO 4K setting (docs/high-iso-denoise.md).
          */
         val binnedDemosaic: Boolean = false,
+        /**
+         * The viewfinder's frames: with them, what it shows while recording is this take's own upload and, for a graded one,
+         * its developed picture ([app.rawboy.gl.ViewfinderShare]). Null keeps the two apart.
+         */
+        val viewfinder: RawPreviewFrames? = null,
     )
 
     data class Result(
@@ -182,6 +190,11 @@ class LiveRawVideoRecorder(
 
     /** Render time totals for the 5 s log line (video thread). */
     private var renderNs = 0L
+    /** Waiting for an uploaded frame while others wait to be uploaded, and everything else around the drawing. */
+    private var waitNs = 0L
+    private var restNs = 0L
+    private var uploadNs = 0L
+    private var swapNs = 0L
     private var renderFrames = 0
     private var renderLogNs = System.nanoTime()
     private val running = AtomicBoolean(false)
@@ -400,6 +413,7 @@ class LiveRawVideoRecorder(
                 shadingRows = shadingRows,
                 timestampNs = timestampNs,
                 postRawBoost = postRawBoost,
+                show = config.viewfinder?.let { uploads?.shows(it) } == true,
             )
         } catch (oom: OutOfMemoryError) {
             Log.e(TAG, "Out of memory for the frame queue", oom)
@@ -414,8 +428,21 @@ class LiveRawVideoRecorder(
         return true
     }
 
+    /**
+     * Shows the frame [submitFrame] has just taken (it returned true) in [viewfinder] too: once it is on the GPU where the two
+     * share that ([Config.viewfinder]), else from this recorder's own copy (a second copy for the viewfinder was 25 MB a
+     * frame at 4080 × 3072). Camera thread.
+     */
+    fun showLast(viewfinder: RawPreviewFrames) {
+        if (!rawQueue.showsLast) viewfinder.offerLent(rawQueue)
+    }
+
     /** Frames waiting for the GPU now (the viewfinder sheds work as this grows). */
-    val queuedFrames: Int get() = rawQueue.queuedCount
+    val queuedFrames: Int get() = rawQueue.queuedCount + (uploads?.waiting ?: 0)
+
+    /** Uploads the queue's frames ahead of the drawing; set and used by the video thread. */
+    @Volatile
+    private var uploads: RawUploads? = null
 
     /** The recorder failed (encoder, GPU, out of memory): stop it; what was written is kept. */
     val failed: Boolean get() = ioError.get()
@@ -423,7 +450,7 @@ class LiveRawVideoRecorder(
     fun stats(): Stats = Stats(
         framesWritten = framesWritten.get(),
         droppedFrames = droppedFrames.get(),
-        queuedFrames = rawQueue.queuedCount,
+        queuedFrames = queuedFrames,
         queueCapacity = config.queueCapacity,
         bytesWritten = bytesWritten.get(),
         throughputMBps = throughputMBps,
@@ -499,21 +526,36 @@ class LiveRawVideoRecorder(
 
     private fun videoEncodeLoop(enc: MediaCodec, surf: Surface, tenBit: Boolean, ready: CountDownLatch) {
         config.threadPriority?.let { runCatching { Process.setThreadPriority(it) } }
-        val bufInfo = MediaCodec.BufferInfo()
         val (cropX, cropY) = RawVideoFormat.cropFractions(config.crop, config.sensorWidth, config.sensorHeight, config.rotation)
         var renderer: RawVideoFrameRenderer? = null
         var lastPtsNs = -1L
-        var windowStartNs = System.nanoTime()
-        var windowBytes = 0L
         val warm = RecorderRules.WarmUp(1_000_000_000L / config.fps.coerceAtLeast(1))
+        // The engine's minSdk is the release that brought currentThermalStatus.
+        val thermal = runCatching { context.getSystemService(PowerManager::class.java).currentThermalStatus }.getOrDefault(0)
+        val startLevel = RecorderRules.startLevel(thermal, graded = config.mode is OutputMode.Graded)
+        // Level 0 demosaics in full where the file has more pixels than the 2x2 bin (Log 4K, 1080p from a selfie sensor);
+        // the levels below bin.
+        val swap = config.rotation % 180 != 0
+        val fullDemosaic = !config.binnedDemosaic && RawVideoFormat.needsFullResDemosaic(
+            outWidth, outHeight,
+            ((if (swap) config.sensorHeight else config.sensorWidth) * cropX).roundToInt(),
+            ((if (swap) config.sensorWidth else config.sensorHeight) * cropY).roundToInt(),
+        )
+        val ladder = RecorderRules.DetailLadder(1_000_000_000L / config.fps.coerceAtLeast(1), config.queueCapacity, start = startLevel,
+            // The full demosaic costs several times the binned one: trying it again on a hot phone filled the queue within
+            // half a second.
+            finestReturn = if (fullDemosaic) 1 else 0)
         var goLive = false
         var frameIndex = 0
         val graded = config.mode as? OutputMode.Graded
         var answered = false
+        /** What handing back the last frame took, part of a frame's cost too. */
+        var lastRestNs = 0L
+        val drain = VideoDrain(enc)
 
         try {
             renderer = try {
-                RawVideoFrameRenderer(surf, outWidth, outHeight, tenBit = tenBit)
+                RawVideoFrameRenderer(surf, outWidth, outHeight, tenBit = tenBit, viewfinder = config.viewfinder)
             } catch (t: Throwable) {
                 rendererError = t
                 answered = true
@@ -524,13 +566,23 @@ class LiveRawVideoRecorder(
             ready.countDown()
             // Shader compiling happens here, before the first frame is taken: the warm-up only starts after it.
             if (graded != null) renderer.prepareGraded() else renderer.prepareLog()
-            while (!stopping.get() || (live && rawQueue.queuedCount > 0)) {
-                val rf = rawQueue.poll(30L)
-                if (rf == null) {
-                    windowBytes += drainEncoder(enc, isVideo = true, bufInfo = bufInfo, waitForEos = false)
-                    continue
+            uploads = renderer.startUploads(rawQueue, config.threadPriority)
+            drain.start()
+            while (!stopping.get() || (live && queuedFrames > 0)) {
+                val pollStart = System.nanoTime()
+                val behind = rawQueue.queuedCount > 0
+                val uploaded = uploads?.poll(30L)
+                if (behind) waitNs += System.nanoTime() - pollStart
+                val rf = if (uploads != null) uploaded?.frame else rawQueue.poll(30L)
+                drain.failure?.let { t ->
+                    if (rf != null) { if (uploaded != null) uploads?.release(uploaded) else rawQueue.recycle(rf) }
+                    throw t
                 }
+                if (rf == null) continue
+                var restStart: Long
                 try {
+                    // The warm-up's frames go nowhere: those that waited are passed over, so the file starts with an empty queue.
+                    if (!warm.done && warm.count > 0 && queuedFrames > 1) continue
                     val ts = rf.timestampNs
                     val params = graded?.params?.invoke()
                     if (graded != null && params == null) continue // no look yet: nothing to draw with
@@ -559,6 +611,7 @@ class LiveRawVideoRecorder(
 
                     val gain = config.gainOf(rf)
                     val renderStart = System.nanoTime()
+                    renderer.developScale = RecorderRules.DEVELOP_SCALES[ladder.level]
                     if (params != null) {
                         renderer.renderFrame(
                             frame = rf,
@@ -569,7 +622,8 @@ class LiveRawVideoRecorder(
                             cropX = cropX,
                             cropY = cropY,
                             exposureGain = gain,
-                            binned = config.binnedDemosaic,
+                            binned = config.binnedDemosaic || ladder.level > 0,
+                            uploaded = uploaded,
                         )
                     } else {
                         renderer.renderLogFrame(
@@ -579,44 +633,115 @@ class LiveRawVideoRecorder(
                             presentationTimeNs = ptsNs,
                             cropX = cropX,
                             cropY = cropY,
-                            binned = config.binnedDemosaic,
+                            binned = config.binnedDemosaic || ladder.level > 0,
+                            uploaded = uploaded,
                         )
                     }
-                    renderNs += System.nanoTime() - renderStart
+                    val renderEnd = System.nanoTime()
+                    renderNs += renderEnd - renderStart
+                    uploadNs += renderer.uploadNs
+                    swapNs += renderer.swapNs
                     renderFrames++
+                    val before = ladder.level
+                    // The upload overlaps the drawing: the slower of the two sets the pace.
+                    val drawn = renderEnd - renderStart + lastRestNs
+                    val took = if (uploaded != null) max(drawn, renderer.uploadNs) else drawn
+                    if (warm.done) ladder.frame(took, queuedFrames, renderEnd) else ladder.warmUp(took)
+                    if (ladder.level != before) {
+                        Log.i(TAG, "detail level $before -> ${ladder.level} (queued $queuedFrames)")
+                    }
                     if (System.nanoTime() - renderLogNs >= 5_000_000_000L) {
                         // CPU time per frame for the GPU passes and the swap (the swap waits while the encoder is behind).
-                        Log.d(TAG, "render %.1f ms/frame over $renderFrames frames, queued ${rawQueue.queuedCount}, dropped ${droppedFrames.get()}".format(renderNs / 1e6 / renderFrames))
+                        Log.d(TAG, "render %.1f ms/frame (upload %.1f, swap %.1f, waited %.1f, rest %.1f) over $renderFrames frames, detail level ${ladder.level}, queued $queuedFrames, dropped ${droppedFrames.get()}".format(
+                            renderNs / 1e6 / renderFrames, uploadNs / 1e6 / renderFrames, swapNs / 1e6 / renderFrames,
+                            waitNs / 1e6 / renderFrames, restNs / 1e6 / renderFrames))
+                        waitNs = 0L
+                        restNs = 0L
+                        uploadNs = 0L
+                        swapNs = 0L
                         renderNs = 0L
                         renderFrames = 0
                         renderLogNs = System.nanoTime()
                     }
-                    if (!warm.done && warm.frame(ts, droppedFrames.get(), rawQueue.queuedCount, System.nanoTime())) goLive = true
+                    if (!warm.done && warm.frame(ts, droppedFrames.get(), queuedFrames, System.nanoTime())) goLive = true
                 } finally {
-                    rawQueue.recycle(rf)
+                    restStart = System.nanoTime()
+                    if (uploaded != null) uploads?.release(uploaded) else rawQueue.recycle(rf)
                 }
 
-                windowBytes += drainEncoder(enc, isVideo = true, bufInfo = bufInfo, waitForEos = false)
-                val nowNs = System.nanoTime()
-                val dtSec = (nowNs - windowStartNs) / 1e9
-                if (dtSec >= 0.4) {
-                    throughputMBps = (windowBytes / (1024.0 * 1024.0)) / dtSec
-                    windowStartNs = nowNs
-                    windowBytes = 0L
-                }
+                lastRestNs = System.nanoTime() - restStart
+                restNs += lastRestNs
             }
             enc.signalEndOfInputStream()
-            drainEncoder(enc, isVideo = true, bufInfo = bufInfo, waitForEos = true)
+            drain.finish()
+            drain.failure?.let { throw it }
         } catch (t: Throwable) {
             Log.e(TAG, "Video encode loop error", t)
             errorMsg = errorMsg ?: (t.message ?: "Video encoder error")
             ioError.set(true)
         } finally {
             if (!answered) ready.countDown()
+            uploads = null
+            drain.finish()
             runCatching { renderer?.close() }
             runCatching { surf.release() }
             runCatching { enc.stop() }
             runCatching { enc.release() }
+        }
+    }
+
+    /**
+     * Takes the encoded video packets to the file on a thread of its own: on the drawing thread this took up to 10 ms a
+     * frame on a hot phone (binder calls and the muxer's lock), time the next frame needed.
+     */
+    private inner class VideoDrain(private val enc: MediaCodec) {
+        /** What went wrong; the drawing thread rethrows it. Packets are thrown away from then on, so the encoder never stalls. */
+        @Volatile
+        var failure: Throwable? = null
+            private set
+
+        @Volatile
+        private var ending = false
+        private var thread: Thread? = null
+
+        fun start() {
+            thread = Thread({ run() }, "RawBoy-video-mux").apply { start() }
+        }
+
+        private fun run() {
+            config.threadPriority?.let { runCatching { Process.setThreadPriority(it) } }
+            val info = MediaCodec.BufferInfo()
+            var windowStartNs = System.nanoTime()
+            var windowBytes = 0L
+            try {
+                while (true) {
+                    val last = ending
+                    windowBytes += drainEncoder(enc, isVideo = true, bufInfo = info, waitForEos = last, idleUs = 10_000L)
+                    if (last) return
+                    val nowNs = System.nanoTime()
+                    val dtSec = (nowNs - windowStartNs) / 1e9
+                    if (dtSec >= 0.4) {
+                        throughputMBps = (windowBytes / (1024.0 * 1024.0)) / dtSec
+                        windowStartNs = nowNs
+                        windowBytes = 0L
+                    }
+                }
+            } catch (t: Throwable) {
+                failure = t
+                runCatching {
+                    while (!ending) {
+                        val i = enc.dequeueOutputBuffer(info, 10_000L)
+                        if (i >= 0) enc.releaseOutputBuffer(i, false)
+                    }
+                }
+            }
+        }
+
+        /** Everything encoded so far is written (up to the end of the stream, when it was signalled) and the thread ends. */
+        fun finish() {
+            ending = true
+            thread?.join(5_000L)
+            thread = null
         }
     }
 
@@ -819,9 +944,10 @@ class LiveRawVideoRecorder(
         isVideo: Boolean,
         bufInfo: MediaCodec.BufferInfo,
         waitForEos: Boolean,
+        idleUs: Long = 0L,
     ): Long {
         var drainedBytes = 0L
-        val timeoutUs = if (waitForEos) 10_000L else 0L
+        val timeoutUs = if (waitForEos) 10_000L else idleUs
         var eosRetries = 0
         while (true) {
             val outIdx = codec.dequeueOutputBuffer(bufInfo, timeoutUs)

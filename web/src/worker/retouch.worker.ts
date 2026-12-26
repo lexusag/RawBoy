@@ -14,6 +14,8 @@ function basisTransfers(b: PortraitBasis): Transferable[] {
     b.scene.buffer,
     b.lin.buffer,
     b.coreKeep.buffer,
+    b.spotMask.buffer,
+    b.spotRank.buffer,
     b.spotL.buffer,
     b.spotA.buffer,
     b.spotB.buffer,

@@ -141,5 +141,8 @@ class VideoCaptureEngineTest {
         assertEquals(15, VideoCaptureEngines.screenFps(1, 30))
         assertEquals(12, VideoCaptureEngines.screenFps(1, 24)) // never under 12
         assertEquals(12, VideoCaptureEngines.screenFps(2, 30))
+        assertEquals(0.75f, VideoCaptureEngines.screenScale(0), 0f)
+        assertEquals(0.5f, VideoCaptureEngines.screenScale(1), 0f)
+        assertEquals(0.5f, VideoCaptureEngines.screenScale(2), 0f)
     }
 }

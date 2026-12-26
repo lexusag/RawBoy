@@ -52,5 +52,12 @@ class ViewfinderGainTest {
         // OnePlus 11 at night: scene key 0.0476 per unit of scale, calibration 0.817, neutral floor 0.48 -> the raw's 0.019.
         assertEquals(0.0187f, ViewfinderGain.longExposureKey(PreviewLevel.STILL_WHITE_BALANCED, 0.0476f, 0.817f, 0.48f), 2e-4f)
     }
-}
 
+    @Test
+    fun `raw video shows its frames as the file has them`() {
+        assertEquals(1f, ViewfinderGain.raw(boosted = true, stillGain = 2f, longGain = null), 0f)
+        assertEquals(1f, ViewfinderGain.raw(boosted = true, stillGain = 2f, longGain = 4f), 0f)
+        assertEquals(2f, ViewfinderGain.raw(boosted = false, stillGain = 2f, longGain = null), 0f)
+        assertEquals(4f, ViewfinderGain.raw(boosted = false, stillGain = 2f, longGain = 4f), 0f)
+    }
+}

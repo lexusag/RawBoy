@@ -3,6 +3,7 @@ package app.rawboy.video.capture
 import android.content.Context
 import android.net.Uri
 import android.os.Environment
+import app.rawboy.gl.RawPreviewFrames
 import app.rawboy.rawvideo.LiveRawVideoRecorder
 import app.rawboy.rawvideo.RawVideoFormat
 import app.rawboy.rawvideo.RecorderRules
@@ -34,6 +35,8 @@ class LiveHwVideoRecorder(
     withAudio: Boolean,
     /** True when the camera's `SENSOR_TIMESTAMP` is `CLOCK_BOOTTIME` (`SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME`). */
     realtimeTimestamps: Boolean = true,
+    /** The monitor's frames: it draws from the recorder's uploads ([LiveRawVideoRecorder.Config.viewfinder]). */
+    viewfinder: RawPreviewFrames? = null,
 ) {
     data class HwEncoderCaps(
         val hevcName: String?,
@@ -120,6 +123,7 @@ class LiveHwVideoRecorder(
                 withAudio = withAudio,
                 realtimeTimestamps = realtimeTimestamps,
                 threadName = "RawBoyVideo-hwenc",
+                viewfinder = viewfinder,
             ),
         )
     }
@@ -148,6 +152,9 @@ class LiveHwVideoRecorder(
         plane, width, height, rowStride, cfa, black, white, neutral, colorRowMajor, extraBlack,
         shading, shadingCols, shadingRows, timestampNs, postRawBoost,
     )
+
+    /** The frame just submitted, shown by the monitor without a copy of its own ([LiveRawVideoRecorder.showLast]). */
+    fun showLast(viewfinder: RawPreviewFrames) = recorder.showLast(viewfinder)
 
     fun stats(): RbrawWriterStats {
         val s = recorder.stats()

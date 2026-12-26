@@ -375,7 +375,8 @@ static void testNewCodecsAndMipiRaw10() {
         }
     }
 
-    auto benchCodec = [&](uint32_t fmt, const char* name, bool bitExact, int maxAllowedErr) {
+    auto benchCodec = [&](uint32_t fmt, const char* name, bool bitExact, int maxAllowedErr,
+                          int64_t frameDurationNs = 0) {
         const std::string path = std::string("/tmp/test_rbraw_") + name + ".rbraw";
         ::unlink(path.c_str());
         int fd = ::open(path.c_str(), O_CREAT | O_TRUNC | O_RDWR, 0644);
@@ -398,6 +399,7 @@ static void testNewCodecsAndMipiRaw10() {
             m.timestampNs = 1000000000LL;
             m.exposureTimeNs = 20833333LL;
             m.iso = 200;
+            m.frameDurationNs = frameDurationNs;
             assert(writer.submitFrame(reinterpret_cast<const uint8_t*>(frame.data()), W, H, W * 2, m));
             WriterStats st = writer.finish(0);
             assert(!st.ioError && st.framesWritten == 1);
@@ -438,6 +440,14 @@ static void testNewCodecsAndMipiRaw10() {
     };
 
     benchCodec(PIXEL_LOSSLESS10_2D, "LOSSLESS10_2D", true, 0);
+    // Out of time: the rows left are coded the quick way (all of them, then some of them), still bit-exact.
+    benchCodec(PIXEL_LOSSLESS10, "LOSSLESS10_LATE", true, 0, 10);
+    benchCodec(PIXEL_LOSSLESS10_2D, "LOSSLESS10_2D_LATE", true, 0, 10);
+    benchCodec(PIXEL_LOSSLESS10_2D, "LOSSLESS10_2D_HALF", true, 0, 3'000'000);
+    benchCodec(PIXEL_COMPAND8, "COMPAND8_LATE", true, 0, 1);
+    benchCodec(PIXEL_COMPAND8, "COMPAND8_HALF", false, 8, 3'000'000);
+    benchCodec(PIXEL_WAVELET10, "WAVELET10_LATE", true, 0, 1);
+    benchCodec(PIXEL_WAVELET10, "WAVELET10_HALF", false, 24, 6'000'000);
     benchCodec(PIXEL_COMPAND8, "COMPAND8", false, 8);
     benchCodec(PIXEL_WAVELET10, "WAVELET10", false, 24);
     std::cout << "[PASS] testNewCodecsAndMipiRaw10\n";

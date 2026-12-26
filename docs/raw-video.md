@@ -80,6 +80,8 @@ Each recorded take is stored in its own folder under **`context.filesDir/takes/V
 - **Optional Lens Shading Map:** `shadingCols × shadingRows × 4` `float32` gains `(R, G_avg, B, 1.0)` written whenever the map changes (0 bytes when identical to previous frame).
 - **RAW Payload:**
   - `PACKED10`: rows of `cropWidth` pixels (multiple of 4). Every 4 consecutive 10-bit pixels `(p0, p1, p2, p3)` are packed into 5 little-endian bytes representing the 40-bit unsigned word `p0 | (p1 << 10) | (p2 << 20) | (p3 << 30)`.
+  - Compressed formats start with a table of `uint32` row descriptors (`WAVELET10`: strip lengths), then the rows. A descriptor's low 30 bits are the row's length, bit 31 marks a row stored uncompressed (packed 10-bit; 8-bit in `COMPAND8`).
+  - **Late rows (2026-12-25):** when the phone runs out of time for a frame, the rows left are coded the cheap way instead of losing the frame. In `LOSSLESS10_2D` and `COMPAND8` bit 30 of the descriptor (`ROW_FLAG_LOSSLESS10`) marks a row coded as `LOSSLESS10`'s; in `WAVELET10` a strip whose first byte is `2` holds a descriptor per row and `LOSSLESS10` rows; late `LOSSLESS10` rows are stored packed. All of these are bit-exact. Readers from before this date refuse such a frame ("Truncated compressed row") rather than show it wrong, so RawBoy Desktop needs an update to open takes that have them.
   - Zero-padded to the next 4096-byte boundary before the following `"RBFM"` header.
 
 ### 3.3 Footer Index (`"RBIX"`)
@@ -390,6 +392,109 @@ remembered (off whenever the camera closes: pause, Clips, player, probe), and `V
 at thermal status SEVERE or at 10% battery unplugged (`TorchRules` in the engine, shared with RawBoy Camera), with a
 toast. It draws about a watt next to the camera module, so long takes with it reach the heat limits sooner. Untested on
 a phone when added.
+
+## 6k. No dropped frames on a hot phone (2026-12-25)
+
+Measured on a Pixel 9 Pro at 44-45 °C (thermal status SEVERE), where takes used to lose 5-40% of their frames. A connected
+gimbal made no difference; the time per frame was simply too close to the frame time once the phone slowed down.
+
+- **Developed and Log takes** (`LiveRawVideoRecorder`, RawBoy Camera's RAW video too): the raw is uploaded on a thread of its
+  own (`gl/RawUploads.kt`), so the upload (~10 ms) and the drawing overlap. `RecorderRules.DetailLadder` keeps the drawing
+  under 80% of the frame time: past that, or when frames start to queue, the develop runs at 0.8, 0.65, 0.5 or 0.4 of the size
+  and is scaled up to the video's (takes that need the full demosaic, 4K Log and
+  1080p from the selfie camera, use the binned one below full detail and keep it to the end of the take: the full one costs
+  several times as much). It goes back up when there is time to spare, waiting longer
+  after each failed try. The warm-up picks the first level; a take
+  that starts at SEVERE or hotter begins at level 2 (graded) or 1 (Log). The encoder is emptied and the file written on a
+  thread of their own (`VideoDrain`, "RawBoy-video-mux"): on the drawing thread that cost 10-17 ms a frame on a hot phone.
+- **`.rbraw` takes** (`raw_video_writer.cpp`): every compressed codec hands its strips to whichever core is free (only W10
+  did). L10+, C8 and W10 have a time limit per frame that steers itself so packing takes about 3/4 of the frame time; the rows
+  left are coded as L10's (§3.2). Open Gate 30p on the hot phone: L10+ 48 → 22 ms, W10 45 → 22 ms, C8 30 → 23 ms, 0 drops.
+  Storing the late rows uncompressed was tried first: the disk then fell behind instead.
+- At thermal status CRITICAL RawBoy Camera still ends the take and keeps the file; nothing here changes that.
+- **RawBoy Camera's standard video** (the camera's own stream, the fallback on the Pixel) lost 11-16 frames in 9 s: the
+  camera delivered them, but the frame-ready signal waited for the busy main thread until the next frame had replaced
+  them. `ViewfinderRenderer` now hears it on a thread of its own (`frameHandler`). The same `DetailLadder` runs there on the
+  drawing time; a look at 4K starts at half size (`RecorderRules.ispStartLevel`).
+- Logcat: `RawBoyRawRec` (`render … ms/frame … detail level N`), `RawBoyPack` (`pack avg … % of rows coded quickly`).
+
+## 6l. Less work per frame (2026-12-25)
+
+The same picture for less GPU and memory traffic, in RawBoy Camera's viewfinder and RawBoy Video's monitor. The numbers
+in the list are sizes and rates worked out from the code, except where they say otherwise; what a phone showed is under it.
+
+- **One copy of a raw frame while recording.** The recorder's queue and the viewfinder each copied every frame (25 MB at
+  4080 × 3072, 0.75 GB/s at 30 fps). The viewfinder now uploads the recorder's copy (`RawPreviewFrames.offerLent`, pinned for
+  the upload). The recorder never waits for it, except up to 20 ms when that copy is the only free one; a copy that has been
+  filled again is passed over.
+- **Frames that won't be drawn aren't copied.** The frame rate cap on a hot phone was applied after the copy
+  (`RawPreviewFrames.admit`).
+- **No mipmaps in the viewfinder.** The full chain was made each frame for one 512 px copy. `gl/BoxDown.kt` averages the pixels directly. Against the exact average of a test picture its median
+  error is 0.010 EV (mipmaps: 0.024).
+- **One develop per camera frame.** New live-develop settings (about three a second) drew the last frame again; they now go
+  with the next one (`requestUpdate`). On phones that stream a preview beside the raw, both used to ask for a draw.
+- **No loading of old pictures** into the GPU's tiles before a pass that draws over all of it (`discardOldPicture`), and the
+  window is cleared right before it is drawn.
+
+Measured on a Pixel 9 Pro (debug builds, before and after, two takes each, on the cable, thermal status 0-1):
+
+- **RawBoy Video, 4K Log at 24 fps:** full detail for the whole take instead of mostly a step below it.
+- **RawBoy Camera's viewfinder, idle, from the raw:** 30 draws a second instead of 33 (one per camera frame), but each took
+  longer on the GPU (develop 7 → 8 ms), so the GPU was as busy as before. The develop itself hadn't changed; a lower GPU clock would
+  explain it, but the clock wasn't recorded. No saving from the missing mipmaps could be shown.
+- **RawBoy Camera, RAW video 1080p30 with a film look:** no difference that shows through the spread between takes, before or
+  after: both spent much of a take at 0.8-0.5 of the size, without a dropped frame. Two takes per version said otherwise at
+  first; compare at least three, started at the same temperature.
+
+**The viewfinder's size decides the file's detail in RawBoy Camera.** Both draw on one GPU, and most of the recorder's time per
+frame is waiting (`swap` 15-17 of ~20 ms), at any detail level. Eight 45 s takes on the Pixel 9 Pro (1080p30, film look, 36 → 37 °C, two each):
+
+| Viewfinder while recording | Full detail, % of the take | At 0.65 or less, % |
+|---|---|---|
+| 30 fps, full size (before) | 20, 4 | 51, 66 |
+| 24 fps, full size | 40, 16 | 0, 7 |
+| 30 fps, 75% | 16, 73 | 0, 0 |
+| 30 fps, 50% | 83, 100 | 0, 0 |
+
+It is drawn at 75% while a RAW take records (`VideoCaptureEngines.screenScale`), 50% when it also sheds frames. No take dropped a
+frame. Not measured: Flat and 4K takes, a phone at SEVERE.
+
+## 6m. One upload and one develop for the file and the viewfinder (2026-12-26)
+
+Until now every raw frame went to the GPU twice while a take recorded, and with a look it was developed twice: for the file and
+for the screen. The recorder's GL context now joins the viewfinder's share group (`gl/ViewfinderShare.kt`,
+`Config.viewfinder`; both apps):
+
+- **With a look** (RawBoy Camera) the recorder draws the frame into one of three textures (`PictureRing`), copies it to the encoder
+  and publishes it; the viewfinder only turns it onto the screen, mirrored for the selfie camera. It shows the file's own
+  picture, at the file's detail level. The subject tracker gets the recorder's small linear copy.
+- **Otherwise** (Flat and Log takes, the focus loupe, digital zoom, a held double exposure) the viewfinder still develops, but from the
+  recorder's raw texture (`RawPreviewFrames.offerUploaded`), and is drawn at 75% as before.
+- **The recorder never waits for the viewfinder.** Without a free texture it draws straight to the encoder. If the phone refuses
+  the share group, or the view is made again during a take, both work apart as in 6l (logcat `RawBoyRawRec`: *the file and the viewfinder
+  share their pictures: true/false*).
+- **Ownership.** Objects in a share group outlive the context that made them, so everything is deleted by hand: by the recorder, or for the
+  one picture on the screen when the take ends, by the viewfinder. A new texture in the recorder needs a `release`.
+- **A frame is marked for the viewfinder before it is queued** (`RawPreviewFrame.show`): the upload thread can preempt the camera
+  thread and be done before a later mark. That cost 4-6 frames a second on the screen.
+
+The RAW viewfinder also no longer adds the still photo's gain in low light (`ViewfinderGain.raw`): it had shown up to a stop
+more than the file, which has the frame's own boost and no more, and the live develop had metered by it.
+
+Pixel 9 Pro, debug builds, 45 s takes from about 36 °C, thermal status 0-1, versions alternating. No take dropped a frame:
+
+| Take | Full detail, % of the take | GPU clock, MHz | Recorder, ms a frame | Viewfinder, fps |
+|---|---|---|---|---|
+| Camera, film look 1080p30, before | 10, 67, 11 | 722, 750, 699 | 19-22 | 28-30 |
+| after | 100, 100, 100, 100 | 585, 600, 586, 598 | 21 | 30 |
+| Camera, Flat 1080p30, before | 100, 100 | 475, 483 | 13.4, 11.8 | 30 |
+| after | 100, 100, 100 | 489, 477, 524 | 10.8, 8.9, 9.9 | 25, 24, then 30 with the mark in time |
+| Video, 4K Log 24p, before | 100, 100 | 742, 742 | 25.0, 24.0 | 24 |
+| after | 100, 100, 100 | 738, 727, 770 | 23.7, 21.3, 22.1 | 23.5, 23.5, then 24 with the mark in time |
+
+The gain is in the film look: the recorder's time per frame is about the same (it still waits for the GPU at the swap), but now at full
+size and at a lower GPU clock. The last take of each "after" row is the final build, one take each. With the focus loupe open during a film take
+the viewfinder develops for itself again, and one 5 s stretch of the file fell to 0.8. Not measured: thermal status SEVERE, other phones.
 
 ## 7. Phased Roadmap
 
