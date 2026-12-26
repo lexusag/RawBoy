@@ -520,7 +520,8 @@ private struct SeriesProgressSheet: View {
                     .background(Color(white: 0.24), in: Capsule())
             }
             .accessibilityIdentifier("series.export.hide")
-            Button { stopping = true } label: {
+            // Not once it has finished: the sheet is still up while it closes.
+            Button { stopping = exporter.job != nil } label: {
                 Text(tr("Stop the export")).font(.subheadline)
                     .foregroundStyle(RawBoyColors.danger)
                     .frame(maxWidth: .infinity, minHeight: 44)
@@ -537,7 +538,7 @@ private struct SeriesProgressSheet: View {
             }
             Button(tr("Go on"), role: .cancel) {}
         } message: {
-            if let job = exporter.job { Text(tr("%s of %s frames are ready. The next export starts over.", job.done, job.total)) }
+            Text(tr("The next export starts over."))
         }
         .foregroundStyle(.white)
         .padding(.horizontal, 20)

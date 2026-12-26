@@ -2566,8 +2566,8 @@ let ukrainian: [String: String] = [
         "Зараз експортується інша серія. Цю запустіть, коли вона закінчиться.",
     "The SSD is not connected. Press again to shoot to the iPhone":
         "SSD не під'єднано. Натисніть ще раз, щоб знімати на iPhone",
-    "%s of %s frames are ready. The next export starts over.":
-        "Готово кадрів: %s із %s. Наступний експорт почнеться спочатку.",
+    "The next export starts over.":
+        "Наступний експорт почнеться спочатку.",
     "The iPhone got too hot. The series has ended, %s kept.":
         "iPhone перегрівся. Серію завершено, збережено %s.",
     "Battery at 5%%. The series has ended, %s kept.":
