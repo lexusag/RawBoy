@@ -41,22 +41,23 @@ class OsmoHandleTest {
     }
 
     @Test
-    fun theSwitchButtonCountsPresses() {
-        fun press(times: Int) {
+    fun theGimbalCountsTheSwitchButtonsPresses() {
+        // As an Osmo Mobile 7 reports them (2026-12-26): one code for ~50 ms, byte 4's 0x01 always on.
+        fun pressed(code: Int): List<GimbalEvent> {
             got.clear()
-            repeat(times) {
-                hold(100, b5 = 0x20)
-                hold(150)
-            }
-            hold(600)
+            hold(50, b4 = 0x01, b5 = code)
+            hold(100, b4 = 0x01)
+            return got.toList()
         }
-        press(1)
-        assertEquals(listOf<GimbalEvent>(GimbalEvent.SwitchCamera), got)
-        press(2)
-        assertEquals(emptyList<GimbalEvent>(), got)
-        press(3)
-        assertEquals(listOf<GimbalEvent>(GimbalEvent.SwitchMode), got)
+        assertEquals(listOf<GimbalEvent>(GimbalEvent.SwitchCamera), pressed(0x20))
+        assertEquals(emptyList<GimbalEvent>(), pressed(0x40))
+        assertEquals(listOf<GimbalEvent>(GimbalEvent.SwitchMode), pressed(0x60))
+        // Three slow presses are three single ones, and M is the gimbal's own.
+        assertEquals(List(3) { GimbalEvent.SwitchCamera }, List(3) { pressed(0x20) }.flatten())
         got.clear()
+        hold(50, b4 = 0x03)
+        hold(600, b4 = 0x01)
+        assertEquals(emptyList<GimbalEvent>(), got)
         hold(1000, b5 = 0x20)
         hold(600)
         assertEquals(emptyList<GimbalEvent>(), got)
