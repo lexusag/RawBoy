@@ -39,7 +39,7 @@ struct MatchSheet: View {
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(Color(red: 0.1, green: 0.07, blue: 0.02))
                     .frame(maxWidth: .infinity, minHeight: 50)
-                    .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 12))
+                    .background(NoticeColors.lock, in: RoundedRectangle(cornerRadius: 12))
             }
             .accessibilityIdentifier("match.done")
         }
@@ -55,7 +55,7 @@ struct MatchSheet: View {
 
     private func toggle(_ name: String, _ on: Binding<Bool>, _ id: String) -> some View {
         Toggle(isOn: on) { Text(tr(name)).font(.system(size: 15)) }
-            .tint(.accentColor)
+            .tint(NoticeColors.lock)
             .padding(.horizontal, 20)
             .frame(minHeight: 52)
             .accessibilityIdentifier(id)

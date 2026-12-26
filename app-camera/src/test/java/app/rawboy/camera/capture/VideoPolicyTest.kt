@@ -236,4 +236,49 @@ class VideoPolicyTest {
         assertEquals("+0.5", VideoExposure.formatEvShort(0.5f))
         assertEquals("−1.2", VideoExposure.formatEvShort(-1.24f))
     }
+
+    /** What the picture gains over the scene as AE meters it: the camera's part and our own. */
+    private fun shown(exposureEv: Float, deliveredByAe: (Float) -> Float, digitalLift: Boolean, locked: Float? = null): Float {
+        val requested = VideoExposure.requestedBiasEv(exposureEv, 0f, locked != null, locked ?: 0f, digitalLift)
+        val applied = VideoExposure.appliedBiasEv(exposureEv, 0f, -4f, 4f, locked != null, locked ?: 0f, digitalLift)
+        return deliveredByAe(requested) + (exposureEv - applied)
+    }
+
+    @Test
+    fun rawVideoExposureWorksWhereTheCameraIgnoresABrighterCompensation() {
+        // The Pixel's AE in low light: all of a darker compensation, nothing of a brighter one.
+        val lowLight = { ev: Float -> minOf(ev, 0f) }
+        for (ev in listOf(-3f, -1.3f, 0f, 0.5f, 2.33f, 3f)) {
+            assertEquals("at $ev EV", ev, shown(ev, lowLight, digitalLift = true), 1e-6f)
+            assertEquals("bright light, $ev EV", ev, shown(ev, { it }, digitalLift = true), 1e-6f)
+        }
+        assertEquals("what it did before", 0f, shown(3f, lowLight, digitalLift = false), 1e-6f)
+        // The ISP's video still leaves a brighter Exposure to the camera.
+        assertEquals(1.4f, VideoExposure.requestedBiasEv(1.4f, 0f, false, 0f, digitalLift = false), 1e-6f)
+        assertEquals(2.4f, VideoExposure.requestedBiasEv(1.4f, 1f, false, 0f, digitalLift = false), 1e-6f)
+    }
+
+    @Test
+    fun lockedExposureMovesOnlyOurOwnGain() {
+        for (digitalLift in listOf(true, false)) for (locked in listOf(-1f, 0f)) for (ev in listOf(-2f, 0f, 1.5f)) {
+            // Whether or not the camera answers a compensation while it is locked, it is asked for the one it had.
+            assertEquals(locked, VideoExposure.requestedBiasEv(ev, 0f, true, locked, digitalLift), 1e-6f)
+            assertEquals(ev, shown(ev, { it }, digitalLift, locked), 1e-6f)
+        }
+    }
+
+    @Test
+    fun aTakesOwnGainEasesToExposure() {
+        var ev = 0f
+        val steps = ArrayList<Float>()
+        while (ev != 2f && steps.size < 100) {
+            val next = VideoExposure.ease(ev, 2f, 0.033f)
+            steps += next - ev
+            ev = next
+        }
+        assertEquals(2f, ev, 0f)
+        assertTrue("never a jump: ${steps.max()}", steps.max() < 0.2f)
+        assertTrue("there within half a second: ${steps.size} steps", steps.size <= 15)
+        assertEquals(-1f, VideoExposure.ease(-1.01f, -1f, 0.1f), 0f)
+    }
 }

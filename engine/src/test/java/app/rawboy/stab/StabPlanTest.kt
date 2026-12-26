@@ -14,7 +14,7 @@ class StabPlanTest {
     private val frameNs = 33_333_333L
 
     /** [frames] frames at 30 fps, every [dropEvery]th one missing from the file; gyro at 400 Hz from [rate] (rad/s per axis, by time). */
-    private fun data(frames: Int, dropEvery: Int = 0, ois: Int = 0, rate: (Double) -> DoubleArray = { doubleArrayOf(0.0, 0.0, 0.0) }): MotionData {
+    private fun data(frames: Int, dropEvery: Int = 0, ois: Int = 0, zoom: Float = 1f, rate: (Double) -> DoubleArray = { doubleArrayOf(0.0, 0.0, 0.0) }): MotionData {
         val t0 = 1_000_000_000L
         val gyroT = LongArray(((frames + 4) * frameNs / 2_500_000L).toInt()) { t0 - 2 * frameNs + it * 2_500_000L }
         val gyro = FloatArray(gyroT.size * 6)
@@ -28,7 +28,7 @@ class StabPlanTest {
         }
         val encoded = list.filterIndexed { i, _ -> dropEvery == 0 || i % dropEvery != dropEvery - 1 }
             .flatMap { listOf(it.t, it.t - t0) }.toLongArray()
-        return MotionData(1, "{}", gyroT, gyro, LongArray(0), FloatArray(0), list, encoded, null)
+        return MotionData(1, "{}", gyroT, gyro, LongArray(0), FloatArray(0), list, encoded, null, longArrayOf(t0), floatArrayOf(zoom))
     }
 
     private fun input(width: Int, height: Int, turns: Int, front: Boolean = false) =
@@ -92,6 +92,21 @@ class StabPlanTest {
         // 0.5 deg at f 1340 px is ~12 px, ~0.6% of the width: the warp follows it.
         assertTrue("spread $spread", spread > 0.008)
         assertTrue(abs(centres.average() - 0.5) < 0.01)
+    }
+
+    @Test
+    fun digitalZoomMagnifiesTheShakeAndItsCorrection() {
+        val still = StabPlan.make(input(1920, 1440, 3), data(60, zoom = 3f), 0.7)!!.warp(30, 3, 3)
+        // A still camera: the same central crop as without zoom.
+        for ((k, e) in listOf(0.15, 0.15, 0.5, 0.15, 0.85, 0.15).withIndex()) assertEquals(e, still[k].toDouble(), 1e-3)
+        val amp = 0.3 * PI / 180 * 2 * PI * 4
+        fun spread(zoom: Float): Double {
+            val d = data(120, zoom = zoom) { t -> doubleArrayOf(amp * kotlin.math.cos(2 * PI * 4 * t), 0.0, 0.0) }
+            val plan = StabPlan.make(input(1920, 1440, 3), d, 0.7)!!
+            val centres = (20 until 100).map { plan.warp(it, 3, 3)[8].toDouble() }
+            return centres.max() - centres.min()
+        }
+        assertEquals(2.0, spread(2f) / spread(1f), 0.1)
     }
 
     @Test

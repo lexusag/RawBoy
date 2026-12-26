@@ -3,6 +3,7 @@ package app.rawboy.gl
 import android.opengl.GLES30
 import android.os.SharedMemory
 import app.rawboy.raw.BurstNative
+import app.rawboy.rawvideo.RawVideoZoom
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
@@ -547,15 +548,15 @@ internal class RawLinearizeProgram {
     /**
      * Draws the last uploaded frame (its levels in [frame]) into the bound target. [cropX]/[cropY]: share of the
      * sensor's width/height shown (the preview's aspect, as the ISP's preview would show it); [scale]: gain to the
-     * shot's raw units.
+     * shot's raw units. [demosaic]: full demosaic instead of the 2x2 bin.
      */
     fun draw(
         quad: FullscreenQuad, frame: RawPreviewFrame, rotation: Int, mirror: Boolean, zoom: Float,
-        cropX: Float, cropY: Float, scale: Float,
+        cropX: Float, cropY: Float, scale: Float, demosaic: Boolean = zoom > RawVideoZoom.DEMOSAIC_FROM,
     ) {
         // When zoomed past 1.15×, demosaic the full sensor crop with 5×5 Malvar-He-Cutler instead of upscaling 2×2
         // binned blocks, preserving full sensor sharpness up to 2× (and cleaner interpolation beyond).
-        if (zoom > FULL_RES_ZOOM_THRESHOLD) {
+        if (demosaic) {
             drawFullRes(quad, frame, rotation, scale, mirror = mirror, zoom = zoom, cropX = cropX, cropY = cropY)
             return
         }
@@ -663,9 +664,6 @@ internal class RawLinearizeProgram {
     }
 
     companion object {
-        /** Digital zoom above which [draw] switches from 2×2 binning to full-sensor 5×5 Malvar-He-Cutler demosaic. */
-        private const val FULL_RES_ZOOM_THRESHOLD = 1.15f
-
         /** Colour (0 R, 1 G, 2 B) at each 2×2 position, row-major, as `RawMeter`. */
         fun colourOf(cfa: Int): IntArray = when (cfa) {
             1 -> intArrayOf(1, 0, 2, 1) // GRBG

@@ -12,6 +12,7 @@ import androidx.core.content.ContextCompat
 import app.rawboy.gimbal.GimbalFollow.Directions
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.Locale
 import kotlin.math.abs
 
 /**
@@ -43,7 +44,14 @@ class Gimbal(context: Context, private val onEvent: (GimbalEvent) -> Unit) {
     private val handle = OsmoHandle()
     private val follow = GimbalFollow(loadDirections())
     private var type = -1
+    /** Whether this connection's reports of the handle are read; null before the first (for the log). */
+    private var handleHeard: Boolean? = null
+    /** The handle's button bytes last logged. */
+    private var buttons = 0
     private var sequence = 0
+    /** When a turn was last logged, and the commands Bluetooth didn't take since. */
+    private var turnLogged = 0L
+    private var refused = 0
     private var moving = false
     private var saved = follow.directions
 
@@ -103,26 +111,62 @@ class Gimbal(context: Context, private val onEvent: (GimbalEvent) -> Unit) {
         when (f.id) {
             Duml.ID_TYPE -> f.payload.firstOrNull()?.let {
                 val t = it.toInt() and 0xFF
-                if (t != type) Log.i(TAG, "gimbal type 0x%02X".format(t))
+                if (t != type) {
+                    Log.i(TAG, "gimbal type 0x%02X".format(t))
+                    prefs.edit().putInt("type", t).apply()
+                }
                 type = t
             }
             // Another model's bits would mean other buttons.
-            Duml.ID_HANDLE -> if (type == OsmoHandle.OSMO_MOBILE_7) {
-                handle.report(f.payload, SystemClock.uptimeMillis()).forEach(onEvent)
+            Duml.ID_HANDLE -> {
+                val ours = type == OsmoHandle.OSMO_MOBILE_7
+                if (ours != handleHeard) {
+                    handleHeard = ours
+                    Log.i(TAG, if (ours) "its buttons are heard" else "its buttons are ignored (type 0x%02X)".format(type and 0xFF))
+                }
+                logButtons(f.payload)
+                if (ours) handle.report(f.payload, SystemClock.uptimeMillis()).forEach(::tell)
             }
         }
+    }
+
+    /** The button bytes as they change, to see how the gimbal reports a gesture ([OsmoHandle]). */
+    private fun logButtons(p: ByteArray) {
+        if (p.size < 7) return
+        val now = p.drop(4).joinToString(" ") { "%02X".format(it) }
+        val bits = (p[4].toInt() and 0xFF shl 16) or (p[5].toInt() and 0xFF shl 8) or (p[6].toInt() and 0xFF)
+        if (bits == buttons) return
+        buttons = bits
+        Log.d(TAG, "handle $now")
+    }
+
+    /** Once a second while it turns: what it is asked for, to tell a gimbal that doesn't obey from one not asked. */
+    private fun logTurn(yaw: Float, pitch: Float, sent: Boolean) {
+        if (!sent) refused++
+        val now = SystemClock.uptimeMillis()
+        if (now - turnLogged < TURN_LOG_MS) return
+        Log.i(TAG, "turning at %.1f, %.1f deg/s; %d commands not sent; %s".format(Locale.ROOT, yaw, pitch, refused, follow.state()))
+        turnLogged = now
+        refused = 0
+    }
+
+    private fun tell(event: GimbalEvent) {
+        Log.i(TAG, "pressed: $event")
+        onEvent(event)
     }
 
     private val tick = object : Runnable {
         override fun run() {
             if (!link.ready) return
             handler.postDelayed(this, TICK_MS)
-            handle.tick(SystemClock.uptimeMillis()).forEach(onEvent)
+            handle.tick(SystemClock.uptimeMillis()).forEach(::tell)
             val (yaw, pitch) = follow.speed(System.nanoTime(), handle.stickX, handle.stickY)
             val still = abs(yaw) < MIN_SPEED && abs(pitch) < MIN_SPEED
             // Nothing is sent while nothing moves, so the stick and the gimbal's own modes work as ever.
             if (!still) {
-                if (send(yaw, pitch)) moving = true
+                val sent = send(yaw, pitch)
+                if (sent) moving = true
+                logTurn(yaw, pitch, sent)
             } else if (moving && send(0f, 0f)) {
                 moving = false
             }
@@ -142,7 +186,9 @@ class Gimbal(context: Context, private val onEvent: (GimbalEvent) -> Unit) {
         link.onReady = { address, name ->
             parser.reset()
             handle.reset()
-            type = -1
+            handleHeard = null
+            // The gimbal says what it is in its own time: until then it is what it was, or its buttons would do nothing.
+            type = if (address == prefs.getString("address", null)) prefs.getInt("type", -1) else -1
             moving = false
             if (address != prefs.getString("address", null)) {
                 // Another gimbal may turn the other way.
@@ -150,6 +196,7 @@ class Gimbal(context: Context, private val onEvent: (GimbalEvent) -> Unit) {
                 saved = follow.directions
                 prefs.edit().clear().putString("address", address).putString("name", name).apply()
             }
+            Log.i(TAG, "ready, type 0x%02X".format(type and 0xFF))
             _known.value = name
             _status.value = Status.CONNECTED
             handler.removeCallbacks(tick)
@@ -195,6 +242,7 @@ class Gimbal(context: Context, private val onEvent: (GimbalEvent) -> Unit) {
         private const val TICK_MS = (GimbalFollow.TICK * 1000f).toLong()
         /** Longer than a few ticks: a lost command doesn't stop a turn, a hung app does. */
         private const val COMMAND_SECONDS = 0.2f
+        private const val TURN_LOG_MS = 1_000L
         private const val MIN_SPEED = 0.05f
         private const val LINGER_MS = 5_000L
 

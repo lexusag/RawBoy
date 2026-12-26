@@ -10,6 +10,7 @@ import android.opengl.GLES30
 import android.util.Log
 import android.view.Surface
 import app.rawboy.rawvideo.RawVideoFormat
+import app.rawboy.rawvideo.RawVideoZoom
 import app.rawboy.rawvideo.VideoDenoise
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -61,6 +62,7 @@ class RawVideoFrameRenderer(
     private var external: ExternalLinearizeProgram? = null
 
     private val linear = RenderTarget()
+    private val settled = RawVideoZoom.Settled()
 
     /**
      * Share of the output's width and height the look is developed at (1 = all of it); below 1 the picture is enlarged
@@ -82,6 +84,7 @@ class RawVideoFrameRenderer(
     private var denoiseAt = 0
     private var denoiseLastFrame = Int.MIN_VALUE
     private var denoiseSize = 0L
+    private var denoiseZoom = 1f
     private var denoiseProgram: VideoDenoiseProgram? = null
     private val small = RenderTarget()
     private val halo = RenderTarget()
@@ -115,7 +118,8 @@ class RawVideoFrameRenderer(
 
     /**
      * Uploads [frame], runs linearize -> base/halo copies -> develop into the encoder surface,
-     * stamps [presentationTimeNs], and swaps the surface buffer to the hardware encoder.
+     * stamps [presentationTimeNs], and swaps the surface buffer to the hardware encoder. [zoom]: digital zoom, the
+     * centre 1 / [zoom] of the frame ([RawVideoZoom]).
      */
     fun renderFrame(
         frame: RawPreviewFrame,
@@ -131,6 +135,7 @@ class RawVideoFrameRenderer(
         iso: Int = 0,
         binned: Boolean = false,
         uploaded: RawUploads.Uploaded? = null,
+        zoom: Float = 1f,
     ) {
         check(!closed) { "RawVideoFrameRenderer already closed" }
 
@@ -143,8 +148,9 @@ class RawVideoFrameRenderer(
         // [binned]: the 2x2 bin even for 4K (high ISO, Camera's experimental setting): no 5x5 demosaic to sharpen the
         // noise, and the 2x upscale softens it (about a third less per pixel), for ~1080p detail and a cheaper pass.
         val fullRes = !binned && RawVideoFormat.needsFullResDemosaic(outputWidth, outputHeight, croppedW, croppedH)
-        val linearW = if (fullRes) fullW else fullW / 2
-        val linearH = if (fullRes) fullH else fullH / 2
+        val pass = RawVideoZoom.pass(fullW, fullH, zoom, fullRes, binned, settled.frame(zoom))
+        val linearW = pass.width
+        val linearH = pass.height
 
         // Pass 1: 16-bit Bayer RAW -> upright scene-linear Rec.2020 (RGBA16F, mipmapped).
         // Uses full-res 5x5 Malvar-He-Cutler demosaic for 4K exports and fast 2x2 binning for 1080p.
@@ -153,27 +159,24 @@ class RawVideoFrameRenderer(
         load(frame, uploaded)
         linear.ensure(linearW, linearH, mipmapped = false)
         linear.bindForDrawing()
-        if (fullRes) {
-            rawLinearize.drawFullRes(quad = quad, frame = frame, rotation = rotation, scale = exposureGain)
-        } else {
-            rawLinearize.draw(
-                quad = quad,
-                frame = frame,
-                rotation = rotation,
-                mirror = false,
-                zoom = 1f,
-                cropX = 1f,
-                cropY = 1f,
-                scale = exposureGain,
-            )
-        }
+        rawLinearize.draw(
+            quad = quad,
+            frame = frame,
+            rotation = rotation,
+            mirror = false,
+            zoom = zoom,
+            cropX = 1f,
+            cropY = 1f,
+            scale = exposureGain,
+            demosaic = pass.demosaic,
+        )
         // Denoise (shaders/video_denoise.frag) in the linearize stage's time: thresholds from the frame's own noise.
         var source = linear
         if (denoise != null) {
             val (s, o) = VideoDenoise.profileOf(noiseProfile, iso).let { it[0] to it[1] }
             val rowMajor = FloatArray(9) { i -> frame.color[(i % 3) * 3 + i / 3] }
-            val model = VideoDenoise.model(s, o, frame.wb, rowMajor, exposureGain, binned = !fullRes)
-            source = denoisePass(linearW, linearH, model, denoise, frameIndex)
+            val model = VideoDenoise.model(s, o, frame.wb, rowMajor, exposureGain, binned = !pass.demosaic)
+            source = denoisePass(linearW, linearH, model, denoise, frameIndex, zoom)
         }
         t.end()
         developLinear(
@@ -183,11 +186,12 @@ class RawVideoFrameRenderer(
 
     /**
      * Runs the denoise over [linear] with the last output as history (only when [frameIndex] follows the last frame
-     * denoised and the size is the same) into the next of [denoised], which it returns.
+     * denoised, and size and zoom are the same) into the next of [denoised], which it returns.
      */
-    private fun denoisePass(w: Int, h: Int, model: VideoDenoise.Model, strength: VideoDenoise.Strength, frameIndex: Int): RenderTarget {
+    private fun denoisePass(w: Int, h: Int, model: VideoDenoise.Model, strength: VideoDenoise.Strength, frameIndex: Int, zoom: Float): RenderTarget {
         val size = (w.toLong() shl 32) or h.toLong()
-        val hasPrev = size == denoiseSize && frameIndex == denoiseLastFrame + 1
+        val hasPrev = size == denoiseSize && frameIndex == denoiseLastFrame + 1 && zoom == denoiseZoom
+        denoiseZoom = zoom
         denoiseSize = size
         denoiseLastFrame = frameIndex
         val out = denoised[denoiseAt]
@@ -464,6 +468,7 @@ class RawVideoFrameRenderer(
         cropY: Float = 1f,
         binned: Boolean = false,
         uploaded: RawUploads.Uploaded? = null,
+        zoom: Float = 1f,
     ) {
         check(!closed) { "RawVideoFrameRenderer already closed" }
 
@@ -473,26 +478,24 @@ class RawVideoFrameRenderer(
         val croppedFullW = (fullW * cropX).roundToInt().coerceAtLeast(1)
         val croppedFullH = (fullH * cropY).roundToInt().coerceAtLeast(1)
         val fullRes = !binned && RawVideoFormat.needsFullResDemosaic(outputWidth, outputHeight, croppedFullW, croppedFullH)
-        val linearW = if (fullRes) fullW else fullW / 2
-        val linearH = if (fullRes) fullH else fullH / 2
+        val pass = RawVideoZoom.pass(fullW, fullH, zoom, fullRes, binned, settled.frame(zoom))
+        val linearW = pass.width
+        val linearH = pass.height
 
         load(frame, uploaded)
         linear.ensure(linearW, linearH, mipmapped = false)
         linear.bindForDrawing()
-        if (fullRes) {
-            rawLinearize.drawFullRes(quad = quad, frame = frame, rotation = rotation, scale = exposureGain)
-        } else {
-            rawLinearize.draw(
-                quad = quad,
-                frame = frame,
-                rotation = rotation,
-                mirror = false,
-                zoom = 1f,
-                cropX = 1f,
-                cropY = 1f,
-                scale = exposureGain,
-            )
-        }
+        rawLinearize.draw(
+            quad = quad,
+            frame = frame,
+            rotation = rotation,
+            mirror = false,
+            zoom = zoom,
+            cropX = 1f,
+            cropY = 1f,
+            scale = exposureGain,
+            demosaic = pass.demosaic,
+        )
 
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
         GLES30.glViewport(0, 0, outputWidth, outputHeight)

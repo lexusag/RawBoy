@@ -608,8 +608,6 @@ final class PhotoEditorTests: XCTestCase {
         // A local edit has its own.
         app.buttons["editor.layers"].tap()
         sleep(1)
-        app.buttons["editor.layers.new"].tap()
-        sleep(1)
         app.buttons["editor.layers.add.whole"].tap()
         sleep(2)
         app.openTone("curve")

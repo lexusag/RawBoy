@@ -2,7 +2,7 @@ import CoreGraphics
 import Foundation
 import RawBoyEngine
 
-/** What a local edit is, as What to change? offers it. */
+/** What a local edit is. */
 enum LayerKind: String, CaseIterable {
     case radial, gradient, brush, whole
 
@@ -21,11 +21,40 @@ enum LayerKind: String, CaseIterable {
      */
     static let everywhere: Float = 3
 
+    /** In the list: a gradient shows the side it works on, as the photo stands on the screen ([place]), however it was turned or flipped. */
+    static func icon(_ l: MaskLayer, _ place: MaskPlace?) -> String {
+        if case let .linear(_, y0, _, y1, _) = l.shape {
+            var down = Double(y1 - y0)
+            if let place, let g = place.math.line(l) { down = place.screen(g.end).y - place.screen(g.start).y }
+            return (down > 0) != l.invert ? LayerWay.sky.icon : LayerWay.ground.icon
+        }
+        return switch LayerKind(l) {
+        case .radial, .gradient: LayerWay.radial.icon
+        case .brush: LayerWay.brush.icon
+        case .whole: LayerWay.whole.icon
+        }
+    }
+}
+
+/** The ways to a new local edit, as What to change? offers them. */
+enum LayerWay: String, CaseIterable {
+    case sky, ground, radial, brush, whole
+
+    var kind: LayerKind {
+        switch self {
+        case .sky, .ground: .gradient
+        case .radial: .radial
+        case .brush: .brush
+        case .whole: .whole
+        }
+    }
+
     /** What it is for. */
     var title: String {
         switch self {
+        case .sky: "Sky"
+        case .ground: "Ground"
         case .radial: "A spot"
-        case .gradient: "Sky or ground"
         case .brush: "Paint it"
         case .whole: "Everything again"
         }
@@ -33,8 +62,9 @@ enum LayerKind: String, CaseIterable {
 
     var hint: String {
         switch self {
+        case .sky: "A soft edge from the top"
+        case .ground: "A soft edge from the bottom"
         case .radial: "Face, eyes, an object: a soft circle"
-        case .gradient: "A soft edge across the photo"
         case .brush: "Any shape, with a finger"
         case .whole: "A second pass over the whole photo"
         }
@@ -43,8 +73,9 @@ enum LayerKind: String, CaseIterable {
     /** What a new one is called in the list. */
     var name: String {
         switch self {
+        case .sky: "Sky"
+        case .ground: "Ground"
         case .radial: "Spot"
-        case .gradient: "Gradient"
         case .brush: "Brush"
         case .whole: "Everything"
         }
@@ -52,8 +83,9 @@ enum LayerKind: String, CaseIterable {
 
     var icon: String {
         switch self {
+        case .sky: "rectangle.tophalf.inset.filled"
+        case .ground: "rectangle.bottomhalf.inset.filled"
         case .radial: "circle.dashed"
-        case .gradient: "square.lefthalf.filled"
         case .brush: "paintbrush.pointed"
         case .whole: "rectangle.inset.filled"
         }

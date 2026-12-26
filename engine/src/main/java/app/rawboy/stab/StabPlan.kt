@@ -110,6 +110,8 @@ class StabPlan private constructor(
     val sourcePtsNs: LongArray,
     /** Their camera (sensor) times, in the same order. */
     private val sourceT: LongArray,
+    /** Their digital zoom, in the same order: the lens's geometry is the unzoomed frame's. */
+    private val sourceZoom: DoubleArray,
     private val typicalExposureNs: Long,
     private val typicalSkewNs: Long,
     /** Share of the output frames where the crop's limit made the virtual camera follow the real one. */
@@ -134,6 +136,9 @@ class StabPlan private constructor(
         val out = outputs[index]
         val src = sources[out.source]
         val ts = sourceT[out.source]
+        val zoom = sourceZoom[out.source]
+        val midX = streamW / 2.0 - 0.5
+        val midY = streamH / 2.0 - 0.5
         // A frame whose capture result never came keeps the typical exposure and skew.
         val e = src?.exposureNs?.takeIf { it > 0 } ?: typicalExposureNs
         val skew = src?.skewNs?.takeIf { it > 0 } ?: typicalSkewNs
@@ -154,6 +159,8 @@ class StabPlan private constructor(
                 inCenterY + (yv - outCenterY) * pixelScale,
                 p,
             )
+            p[0] = midX + (p[0] - midX) / zoom
+            p[1] = midY + (p[1] - midY) / zoom
             // The virtual camera's ray (undistorted when lens distortion coefficients are present).
             var rx = (p[0] - cx) / fx
             var ry = (p[1] - cy) / fy
@@ -186,7 +193,7 @@ class StabPlan private constructor(
                 sy = cy + fy * ny + oisScale * interp(oisT, oisY, t)
                 readout = (sy / (streamH - 1)).coerceIn(0.0, 1.0)
             }
-            streamToVideo(sx, sy, p)
+            streamToVideo(midX + (sx - midX) * zoom, midY + (sy - midY) * zoom, p)
             val o = (j * gx + i) * 2
             result[o] = ((p[0] + 0.5) / input.width).toFloat()
             result[o + 1] = ((p[1] + 0.5) / input.height).toFloat()
@@ -396,17 +403,20 @@ class StabPlan private constructor(
             val cm = Array(camT.size) { orientationAt(data.gyroT, orient, mids[it]) }
             val oisAt = { t: Long -> doubleArrayOf(s * interp(oisT, oisX, t), s * interp(oisT, oisY, t)) }
             val om = Array(camT.size) { oisAt(mids[it]) }
+            val zooms = DoubleArray(camT.size) { data.zoomAt(camT[it]) }
+            val midX = streamW / 2.0 - 0.5
+            val midY = streamH / 2.0 - 0.5
 
             val visW = outStreamW * pixelScale
             val visH = outStreamH * pixelScale
             val border = border(streamW, streamH, visW, visH)
             val tmp = DoubleArray(2)
-            fun fits(c: Quat, v: Quat, o: DoubleArray): Boolean {
+            fun fits(c: Quat, v: Quat, o: DoubleArray, zoom: Double): Boolean {
                 val r = (c.inv() * v).matrix()
                 val slack = 2.0
                 for (b in border) {
-                    var rx = (b[0] - cx) / fx
-                    var ry = (b[1] - cy) / fy
+                    var rx = (midX + (b[0] - midX) / zoom - cx) / fx
+                    var ry = (midY + (b[1] - midY) / zoom - cy) / fy
                     if (hasDistortion) {
                         undistort(rx, ry, k1, k2, k3, p1, p2, tmp)
                         rx = tmp[0]; ry = tmp[1]
@@ -421,26 +431,27 @@ class StabPlan private constructor(
                         distort(nx, ny, k1, k2, k3, p1, p2, tmp)
                         nx = tmp[0]; ny = tmp[1]
                     }
-                    val px = cx + fx * nx + o[0]
-                    val py = cy + fy * ny + o[1]
+                    val px = midX + (cx + fx * nx + o[0] - midX) * zoom
+                    val py = midY + (cy + fy * ny + o[1] - midY) * zoom
                     if (px < slack || px > streamW - 1 - slack || py < slack || py > streamH - 1 - slack) return false
                 }
                 return true
             }
-            fun alphaFor(c: Quat, v: Quat, o: DoubleArray): Double {
-                if (fits(c, v, o)) return 1.0
+            fun alphaFor(c: Quat, v: Quat, o: DoubleArray, zoom: Double): Double {
+                if (fits(c, v, o, zoom)) return 1.0
                 var lo = 0.0
                 var hi = 1.0
                 repeat(12) {
                     val m = (lo + hi) / 2
-                    if (fits(c, Quat.slerp(c, v, m), o)) lo = m else hi = m
+                    if (fits(c, Quat.slerp(c, v, m), o, zoom)) lo = m else hi = m
                 }
                 return lo
             }
 
             // Pan-aware adaptive smoothing: full sigma for still/walking steadiness, blending to a faster path during
             // intentional pans so the virtual camera doesn't lag and rubber-band at pan ends.
-            val sigma = sigmaSeconds(fx, streamW) * fps
+            // Digital zoom magnifies a sway as a longer lens does.
+            val sigma = sigmaSeconds(fx * zooms.sorted()[zooms.size / 2], streamW) * fps
             val slowPath = smooth(cm, sigma)
             val fastPath = smooth(cm, (sigma * 0.45).coerceAtLeast(1.5))
             val panWeight = DoubleArray(cm.size) { i ->
@@ -462,7 +473,7 @@ class StabPlan private constructor(
 
             var easedShare = 0.0
             for (iteration in 0 until 3) {
-                val a = DoubleArray(cm.size) { alphaFor(cm[it], v[it], om[it]) }
+                val a = DoubleArray(cm.size) { alphaFor(cm[it], v[it], om[it], zooms[it]) }
                 if (a.min() >= 1.0) break
                 if (iteration == 0) easedShare = a.count { it < 1.0 }.toDouble() / a.size
                 // A frame that must follow the camera starts following ~0.4 s earlier and lets go slowly.
@@ -474,7 +485,7 @@ class StabPlan private constructor(
                 v = smooth(v, sigma / 3)
             }
             // Last guard: never show the edge (rare small steps).
-            v = Array(cm.size) { Quat.slerp(cm[it], v[it], alphaFor(cm[it], v[it], om[it])) }
+            v = Array(cm.size) { Quat.slerp(cm[it], v[it], alphaFor(cm[it], v[it], om[it], zooms[it])) }
 
             // Each camera frame shows its own encoded frame; one the recorder lost holds the last one shown, with the
             // last virtual camera too, so the held picture stays still. Picking the nearest encoded frame instead let
@@ -490,7 +501,7 @@ class StabPlan private constructor(
             return StabPlan(
                 input, crop, pixelScale, data.gyroT, orient, oisT, oisX, oisY, s,
                 fx, fy, cx, cy, k1, k2, k3, p1, p2, hasDistortion,
-                outputs, sources, encPts, encT, typicalExposure, typicalSkew, easedShare,
+                outputs, sources, encPts, encT, DoubleArray(encT.size) { data.zoomAt(encT[it]) }, typicalExposure, typicalSkew, easedShare,
             )
         }
 

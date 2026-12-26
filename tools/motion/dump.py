@@ -10,7 +10,7 @@ import json
 import struct
 import sys
 
-GYRO, ACCEL, FRAME, ENCODED, END = 1, 2, 3, 4, 255
+GYRO, ACCEL, FRAME, ENCODED, ZOOM, END = 1, 2, 3, 4, 5, 255
 
 
 def read(path):
@@ -45,6 +45,9 @@ def read(path):
                                    physical=pid, crop=crop, intrinsics=intr, ois_samples=samples))
             elif tag == ENCODED:
                 encoded.append(struct.unpack_from('<2q', data, p)); p += 16
+            elif tag == ZOOM:
+                t, z = struct.unpack_from('<qf', data, p); p += 12
+                print(f'digital zoom {z:.2f} from sensor t {t}')
             elif tag == END:
                 end = struct.unpack_from('<3q', data, p); p += 24
             else:

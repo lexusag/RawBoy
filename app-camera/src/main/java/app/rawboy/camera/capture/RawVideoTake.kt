@@ -22,6 +22,7 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.pow
 
 /**
  * One RAW video recording ([VideoCaptureEngine.RAW]): the engine's [LiveRawVideoRecorder] fed by
@@ -86,6 +87,10 @@ class RawVideoTake private constructor(
         val binnedDemosaic: Boolean = false,
         /** The viewfinder's frames ([LiveRawVideoRecorder.Config.viewfinder]). */
         val viewfinder: RawPreviewFrames? = null,
+        /** Flat takes: the EV of gain a frame gets over its own exposure, asked per frame (graded ones have it in the develop; the GL thread asks). */
+        val flatGainEv: () -> Float = { 0f },
+        /** The viewfinder's digital zoom, asked per frame ([LiveRawVideoRecorder.Config.zoomOf]). */
+        val zoom: () -> Float = { 1f },
     )
 
     companion object {
@@ -150,7 +155,10 @@ class RawVideoTake private constructor(
                 queueCapacity = queueFor(app.rawboy.device.DeviceMemory.totalMegabytes),
                 binnedDemosaic = r.binnedDemosaic,
                 viewfinder = r.viewfinder,
-            )
+                zoomOf = r.zoom,
+            ).let { c ->
+                if (r.flat) c.copy(gainOf = { f -> c.gainOf(f) * 2f.pow(r.flatGainEv()) }) else c
+            }
             val recorder = LiveRawVideoRecorder(context, config)
             val take = RawVideoTake(recorder, displayName.substringBeforeLast('.'), outW, outH, r.fps, bitrate, realtime, r.flat)
             recorder.onRecordingLive = { take.liveAtMs = SystemClock.uptimeMillis() }

@@ -23,8 +23,8 @@ import kotlin.math.sqrt
  * (a brief occlusion). Once it has been poor for [lostAfterMs] it searches the whole frame a few times a second (then
  * about once a second) for [searchForMs] longer, against the patch as first tapped and a few later views of it that look
  * unlike each other, and takes the patch up again only for a match that is strong, has no rival elsewhere and still
- * holds in the next frame (following the wrong thing is worse than giving up). Then, or when the frame's size changed,
- * it is lost.
+ * holds in the next frame (following the wrong thing is worse than giving up). Then it is lost. Frames may change their
+ * size on the way ([resize]).
  *
  * A match with a second peak nearly as strong (a repeating pattern, a straight edge) is still followed, but nothing is
  * learned from it.
@@ -129,7 +129,8 @@ class PatternTracker(
     /** Finds the patch in the next frame; null when nothing is being followed. */
     fun update(width: Int, height: Int, grey: ByteArray, now: Long): Result? {
         if (template == null) return null
-        if (width != this.width || height != this.height || grey.size < width * height) {
+        if (width != this.width || height != this.height) resize(width, height)
+        if (width < size * 2 || height < size * 2 || grey.size < width * height) {
             stop()
             return Result(cx / max(1, this.width), cy / max(1, this.height), 0f, lost = true, scale, found = false)
         }
@@ -154,6 +155,23 @@ class PatternTracker(
         val result = Result(cx / width, cy / height, score, lost, scale, found, searching, ambiguous)
         if (lost) stop()
         return result
+    }
+
+    /**
+     * The frames have another size from now on: the viewfinder shows a recording's own picture instead of its own, or a
+     * session with another format. Both are cut from the middle of the same picture and are as long on their longer side,
+     * so the patch is as far from the middle as it was.
+     */
+    private fun resize(width: Int, height: Int) {
+        val k = max(width, height).toFloat() / max(1, max(this.width, this.height))
+        cx = (width / 2f + (cx - this.width / 2f) * k).coerceIn(0f, width.toFloat())
+        cy = (height / 2f + (cy - this.height / 2f) * k).coerceIn(0f, height.toFloat())
+        vx *= k
+        vy *= k
+        scale *= k
+        pending = null
+        this.width = width
+        this.height = height
     }
 
     /**

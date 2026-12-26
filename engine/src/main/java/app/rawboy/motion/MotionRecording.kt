@@ -116,9 +116,16 @@ class MotionRecording private constructor(
             if (it.size > 4) it[4] *= pixelScale
         }
 
-    /** A camera frame (its sensor timestamp) went into the video at [ptsNs]. GL thread. */
-    fun onEncoded(sensorNs: Long, ptsNs: Long) {
+    /** The digital zoom of the frame encoded last. */
+    private var zoom = 1f
+
+    /** A camera frame (its sensor timestamp) went into the video at [ptsNs], showing the centre 1 / [zoom] of it. GL thread. */
+    fun onEncoded(sensorNs: Long, ptsNs: Long, zoom: Float = 1f) {
         if (closed) return
+        if (zoom != this.zoom) {
+            this.zoom = zoom
+            writer.zoom(sensorNs, zoom)
+        }
         writer.encoded(sensorNs, ptsNs)
         encodedFrames++
     }

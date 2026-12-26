@@ -104,6 +104,10 @@ object VideoDevelopPolicy {
  * - Within the lens's hardware AE compensation range (when AE is unlocked), [appliedBiasEv] cancels the full requested
  *   EV in the shader so brightness transitions come solely from the camera's smooth hardware AE ramp with zero digital
  *   jump or sub-step sawtooth. Beyond the hardware range (or while AE is locked), only the residual is applied digitally.
+ * - RAW video (`digitalLift`): only a darker Exposure goes to the camera, which then keeps more of the highlights; a
+ *   brighter one is a gain of our own on the frames. In low light a phone's AE answers a brighter compensation with
+ *   little or nothing (the Pixel 9 Pro: +0.27 EV of +2.33, at a candle-lit table none of +3), so there Exposure did
+ *   nothing while the develop took it for granted.
  */
 object VideoExposure {
     const val MAX_EV = 3f
@@ -127,11 +131,32 @@ object VideoExposure {
         hwMaxEv: Float,
         aeLocked: Boolean,
         lockedBiasEv: Float,
+        digitalLift: Boolean = false,
     ): Float {
         if (aeLocked) return lockedBiasEv
         if (hwMaxEv <= hwMinEv) return 0f
-        return (flatRaiseEv + exposureEv).coerceIn(hwMinEv, hwMaxEv) - flatRaiseEv
+        return (flatRaiseEv + forCamera(exposureEv, digitalLift)).coerceIn(hwMinEv, hwMaxEv) - flatRaiseEv
     }
+
+    /**
+     * The AE compensation to ask the camera for. While AE is locked it stays what it was ([lockedBiasEv]): a camera may
+     * answer a new compensation even then, on top of the develop, which makes up the whole change.
+     */
+    fun requestedBiasEv(exposureEv: Float, flatRaiseEv: Float, aeLocked: Boolean, lockedBiasEv: Float, digitalLift: Boolean): Float =
+        flatRaiseEv + if (aeLocked) lockedBiasEv else forCamera(exposureEv, digitalLift)
+
+    private fun forCamera(exposureEv: Float, digitalLift: Boolean) = if (digitalLift) minOf(exposureEv, 0f) else exposureEv
+
+    /**
+     * [from] a step of [seconds] nearer to [to]: during a take our own gain follows Exposure as quickly as a finger moves
+     * it, but never within one frame (a reset, a push of a gimbal's slider).
+     */
+    fun ease(from: Float, to: Float, seconds: Float): Float {
+        val step = EASE_EV_PER_SECOND * seconds
+        return from + (to - from).coerceIn(-step, step)
+    }
+
+    private const val EASE_EV_PER_SECOND = 5f
 
     /**
      * Compensation-free auto exposure lift for graded RAW video: removes the analysis frame's [captureEv] that

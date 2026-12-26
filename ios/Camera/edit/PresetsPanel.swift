@@ -147,7 +147,7 @@ struct SavePresetSheet: View {
                                 Text(part.name).font(.system(size: 17))
                                 Spacer()
                                 Image(systemName: "checkmark").font(.system(size: 17, weight: .semibold))
-                                    .foregroundStyle(Color.accentColor).opacity(on ? 1 : 0)
+                                    .foregroundStyle(NoticeColors.lock).opacity(on ? 1 : 0)
                             }
                             .padding(.horizontal, 20)
                             .frame(height: 52)
@@ -166,7 +166,7 @@ struct SavePresetSheet: View {
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(Color(red: 0.1, green: 0.07, blue: 0.02))
                     .frame(maxWidth: .infinity, minHeight: 50)
-                    .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 12))
+                    .background(NoticeColors.lock, in: RoundedRectangle(cornerRadius: 12))
             }
             .disabled(parts.isEmpty)
             .opacity(parts.isEmpty ? 0.4 : 1)

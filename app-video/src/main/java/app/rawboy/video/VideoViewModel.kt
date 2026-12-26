@@ -306,6 +306,8 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
     })
 
     private val filmCache = ConcurrentHashMap<String, FilmData>()
+    /** [rebuildShaderParams] runs overlap (the first one loads the film from storage), and an older one must not replace a newer one's. */
+    private val shaderParamsOrder = NewestWins()
     private val _ui = MutableStateFlow(VideoUiState())
     val ui: StateFlow<VideoUiState> = _ui.asStateFlow()
 
@@ -2190,6 +2192,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     private fun rebuildShaderParams() {
+        val ticket = shaderParamsOrder.ticket()
         val state = _ui.value
         // The player's grade (Exposure, Warmth) applies to RAW takes and recorded MP4s alike.
         val grading = state.screen == AppScreen.PLAYER || state.screen == AppScreen.VIDEO
@@ -2198,8 +2201,6 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
             AppScreen.VIDEO -> state.clipFrame
             else -> state.viewfinderFrame
         }
-        val fullW = frame?.fullWidth ?: 3840
-        val fullH = frame?.fullHeight ?: 2160
         val look = state.selectedLook
 
         viewModelScope.launch(Dispatchers.IO) {
@@ -2208,6 +2209,9 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
                     runCatching { FilmStocks.load(app, stock) }.getOrNull()?.also { filmCache[id] = it }
                 }
             }
+            // No picture yet (the app has just started): only the look's film was loaded ahead. Its size comes with the first
+            // frame; a guessed one would show an upright picture lying down, its side smeared.
+            if (frame == null) return@launch
             val boost = when (state.screen) {
                 AppScreen.PLAYER -> state.playerFrameMeta?.postRawBoost ?: 100
                 // A Log clip already holds the boost (the recorder multiplied it in); other video has none.
@@ -2231,7 +2235,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
                 filmGrain = if (filmData != null) 45f else 0f,
                 halation = if (filmData != null) 70f else 0f,
             )
-            val lensTransform = LensTransform(LensInfo.none(fullW, fullH), p)
+            val lensTransform = LensTransform(LensInfo.none(frame.fullWidth, frame.fullHeight), p)
             val shaderParams = ShaderParams.from(
                 p = p,
                 asShot = asShot,
@@ -2244,7 +2248,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
                 grainStrength = 1f,
                 film = filmData,
             )
-            _ui.update { it.copy(shaderParams = shaderParams) }
+            shaderParamsOrder.publish(ticket) { _ui.update { it.copy(shaderParams = shaderParams) } }
         }
     }
 

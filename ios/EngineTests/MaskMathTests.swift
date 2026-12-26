@@ -85,7 +85,32 @@ final class MaskMathTests: XCTestCase {
             XCTAssertLessThan(abs(side.y), abs(side.x) * 0.05)
             let g = try XCTUnwrap(place.math.line(place.new(.gradient, name: "g")))
             XCTAssertGreaterThan(place.screen(g.start).y, place.screen(g.end).y + 50)
+            // Sky has its full effect at the top of the screen, ground at the bottom.
+            let sky = try XCTUnwrap(place.math.line(place.new(.sky, name: "s"))), ground = try XCTUnwrap(place.math.line(place.new(.ground, name: "g")))
+            XCTAssertLessThan(place.screen(sky.start).y, place.screen(sky.end).y - 50)
+            XCTAssertLessThan(place.screen(sky.end).y, place.middle.y + 10)
+            XCTAssertGreaterThan(place.screen(ground.start).y, place.screen(ground.end).y + 50)
+            XCTAssertGreaterThan(place.screen(ground.end).y, place.middle.y - 10)
         }
+    }
+
+    /** The list's icon is the side a gradient works on as the photo is seen, whichever way it was turned or flipped since. */
+    func testTheIconFollowsThePhoto() throws {
+        func place(_ change: (inout DevelopParams) -> Void = { _ in }) throws -> MaskPlace {
+            let (c, p) = copy(change)
+            return try XCTUnwrap(MaskPlace(lens: c.lensFor(p), view: (900, 900), center: nil, scale: 1))
+        }
+        let sky = try place().new(.sky, name: "s"), up = LayerWay.sky.icon, down = LayerWay.ground.icon
+        XCTAssertEqual(LayerKind.icon(sky, try place()), up)
+        XCTAssertEqual(LayerKind.icon(sky, try place { $0.rotation = 2 }), down, "upside down it works on the lower side")
+        for turn in 0..<4 {
+            let turned = try place { $0.rotation = turn }
+            XCTAssertEqual(LayerKind.icon(turned.new(.sky, name: "s"), turned), up)
+            XCTAssertEqual(LayerKind.icon(turned.new(.ground, name: "g"), turned), down)
+        }
+        var inverted = sky
+        inverted.invert = true
+        XCTAssertEqual(LayerKind.icon(inverted, try place()), down)
     }
 
     func testFingersFindTheHandles() throws {

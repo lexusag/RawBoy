@@ -75,7 +75,7 @@ private struct ExportButton: View {
                 .foregroundStyle(primary ? ExportLook.onAccent : .white)
                 .padding(.horizontal, 10)
                 .frame(maxWidth: .infinity, minHeight: 50)
-                .background(primary ? Color.accentColor : ExportLook.button, in: Capsule())
+                .background(primary ? NoticeColors.lock : ExportLook.button, in: Capsule())
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -234,7 +234,7 @@ private struct ExportSheet: View {
                 .foregroundStyle(on ? ExportLook.onAccent : .white)
                 .padding(.horizontal, room)
                 .frame(minHeight: 32)
-                .background(on ? Color.accentColor : ExportLook.button, in: Capsule())
+                .background(on ? NoticeColors.lock : ExportLook.button, in: Capsule())
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
         }
@@ -248,6 +248,7 @@ private struct ExportSheet: View {
             if choice.format.engine.isLossy {
                 Slider(value: Binding(get: { Double(choice.quality) }, set: { form.choice.quality = Int($0.rounded()) }),
                        in: Double(ExportChoice.qualities.lowerBound)...Double(ExportChoice.qualities.upperBound))
+                    .tint(NoticeColors.lock)
                     .accessibilityLabel(tr("Quality"))
                     .accessibilityValue("\(choice.quality)%")
                     .accessibilityIdentifier("export.quality")
@@ -268,7 +269,7 @@ private struct ExportSheet: View {
             HStack(spacing: 6) {
                 Text(title).foregroundStyle(.white)
                 Spacer()
-                Text(value).foregroundStyle(Color.accentColor).lineLimit(1).minimumScaleFactor(0.8)
+                Text(value).foregroundStyle(NoticeColors.lock).lineLimit(1).minimumScaleFactor(0.8)
             }
             .modifier(Row())
             .contentShape(Rectangle())
@@ -292,7 +293,7 @@ private struct ExportSheet: View {
     @ViewBuilder private var place: some View {
         if hasPlace {
             Toggle(tr("Include location"), isOn: $form.choice.location)
-                .tint(.accentColor)
+                .tint(NoticeColors.lock)
                 .modifier(Row())
                 .background(ExportLook.card, in: RoundedRectangle(cornerRadius: 12))
                 .accessibilityIdentifier("export.location")
@@ -381,7 +382,7 @@ private struct ExportProgress: View {
             Text(now?.title ?? tr("Exporting…")).font(.headline).monospacedDigit().accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("export.title")
             Text(now?.detail ?? "").font(.footnote).foregroundStyle(ExportLook.grey)
-            ProgressView(value: exports.running == nil && last != nil ? 1 : now?.done ?? 0).tint(.accentColor).padding(.vertical, 10)
+            ProgressView(value: exports.running == nil && last != nil ? 1 : now?.done ?? 0).tint(NoticeColors.lock).padding(.vertical, 10)
             ExportButton(title: tr("Stop"), action: exports.stop).accessibilityIdentifier("export.stop")
             if now?.keeps == true { Text(tr("Photos already exported stay.")).font(.caption).foregroundStyle(ExportLook.grey).padding(.top, 2) }
         }
@@ -503,7 +504,7 @@ struct ExportOverlay: View {
                     texts(now.title, now.detail)
                     stop
                 }
-                ProgressView(value: now.done).tint(.accentColor).accessibilityHidden(true)
+                ProgressView(value: now.done).tint(NoticeColors.lock).accessibilityHidden(true)
             }
             .modifier(CardLook())
             .transition(.opacity)
@@ -513,7 +514,7 @@ struct ExportOverlay: View {
                 texts(card.title, card.detail)
                 if !exports.lastPhotos.isEmpty {
                     Button { exports.openSheet(exports.lastPhotos) } label: {
-                        Text(tr("Settings")).font(.subheadline.weight(.semibold)).foregroundStyle(Color.accentColor)
+                        Text(tr("Settings")).font(.subheadline.weight(.semibold)).foregroundStyle(NoticeColors.lock)
                             .frame(minHeight: 44).contentShape(Rectangle())
                     }
                     .accessibilityIdentifier("export.settings")
@@ -531,7 +532,7 @@ struct ExportOverlay: View {
 
     private var stop: some View {
         Button(action: exports.stop) {
-            Text(tr("Stop")).font(.subheadline.weight(.semibold)).foregroundStyle(Color.accentColor)
+            Text(tr("Stop")).font(.subheadline.weight(.semibold)).foregroundStyle(NoticeColors.lock)
                 .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
         }
         .accessibilityIdentifier("export.stop")

@@ -95,7 +95,19 @@ final class RetouchTests: XCTestCase {
     func testHealAndNoFaces() throws {
         try open("RB_NO_FACES")
         app.buttons["editor.tab.retouch"].tap()
-        XCTAssertTrue(app.buttons["editor.retouch.select"].waitForExistence(timeout: 30), "no face here")
+        let heal = app.buttons["editor.retouch.heal"]
+        expectation(for: NSPredicate(format: "isSelected == true"), evaluatedWith: heal)
+        waitForExpectations(timeout: 30)
+        shot("no face here: Heal")
+        app.buttons["editor.retouch.skin"].tap()
+        XCTAssertTrue(app.buttons["editor.retouch.select"].waitForExistence(timeout: 5), "a missed face can still be shown")
+        app.openAdjust()
+        app.buttons["editor.tab.retouch"].tap()
+        sleep(1)
+        XCTAssertTrue(heal.isSelected, "Heal each time the tab opens")
+        XCTAssertTrue(app.buttons["editor.heal.clone"].exists)
+        app.buttons["editor.retouch.skin"].tap()
+        sleep(1)
         shot("nobody")
         app.buttons["editor.retouch.select"].tap()
         XCTAssertTrue(app.staticTexts["Tap the face that was missed"].waitForExistence(timeout: 3))
@@ -172,7 +184,6 @@ final class RetouchTests: XCTestCase {
         try open("RB_FACES")
         app.openAdjust()
         app.buttons["editor.layers"].tap()
-        app.buttons["editor.layers.new"].tap()
         let face = app.buttons["editor.layers.add.face"]
         XCTAssertTrue(face.waitForExistence(timeout: 3))
         sleep(1)

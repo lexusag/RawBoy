@@ -1446,7 +1446,7 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         rawViewfinder = on
         handler.post {
             if (!on) streamLevels = null
-            if (session != null) repeatPreview()
+            if (session != null) runCatching { repeatPreview() }
         }
     }
 
@@ -1836,7 +1836,8 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
                 session?.let { s -> runCatching { s.stopRepeating() } }
                 clearRawRingOnHandler()
             } else {
-                repeatPreview()
+                // The main thread may close the session meanwhile (the screen goes off while it rests): the next start repeats it.
+                runCatching { repeatPreview() }.onFailure { Log.w(TAG, "preview not resumed", it) }
             }
         }
     }
@@ -4440,11 +4441,13 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
      * only put a brighter compensation into its post-raw digital boost (see [AppliedCompensation]). This is what the
      * develop takes back out (AutoTone's captureEv); [frame] null: all of it. [ofFrame]: the compensation [frame] was
      * shot with (the viewfinder, which develops that frame, while the AE catches up with a slider move) rather than the
-     * one in force now (a still).
+     * one in force now (a still). RAW video counts the boost in: all of it, always.
      */
     fun appliedCompensationEv(frame: FrameState?, ofFrame: Boolean = false): Float {
         val requested = compensationEv()
         if (frame == null) return requested
+        // RAW video's frames are drawn and recorded with their boost: all of the compensation is in them.
+        if (rawVideoSession) return frame.compensationSteps?.takeIf { ofFrame }?.let { it * (info?.let(::compensationStep) ?: 0f) } ?: requested
         val steps = frame.compensationSteps
         val inf = info
         if (steps != null && inf != null) {

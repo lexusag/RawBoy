@@ -57,6 +57,19 @@ class MotionFormatTest {
     }
 
     @Test
+    fun digitalZoomHoldsFromItsFrameOn() {
+        val d = MotionData.read(write {
+            zoom(1_000L, 2f)
+            zoom(3_000L, 1f)
+        })
+        assertEquals(1.0, d.zoomAt(999L), 0.0)
+        assertEquals(2.0, d.zoomAt(1_000L), 0.0)
+        assertEquals(2.0, d.zoomAt(2_999L), 0.0)
+        assertEquals(1.0, d.zoomAt(5_000L), 0.0)
+        assertEquals(1.0, MotionData.read(write { accel(1L, 0f, 0f, 0f) }).zoomAt(5L), 0.0) // files from before it
+    }
+
+    @Test
     fun fileCutShortReadsWholeRecords() {
         val bytes = write {
             gyro(1L, 0f, 0f, 0f, 0f, 0f, 0f)

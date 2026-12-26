@@ -633,15 +633,15 @@ final class PhotoEditorModel: ObservableObject {
     /** What the top of the screen says is being edited. */
     var title: String { layers.layer?.name ?? tr(tab == .look && film.page != .looks ? "Effects" : "Whole photo") }
 
-    /** A local edit is in Adjust alone; while all of them are moved nothing else is there. */
-    func isOff(_ t: EditTab) -> Bool { t != .adjust && !layers.onPhoto || layers.movingAll }
+    /** While all the local edits are moved nothing else is there. */
+    var tabsOff: Bool { layers.movingAll }
 
     /** Something was changed in the tab. */
     func isEdited(_ t: EditTab) -> Bool {
         guard let base, let shot, photo != nil else { return false }
         switch t {
         case .look: return params.lookPick != shot.lookPick || PhotoEffect.allCases.contains(where: film.isChanged)
-        case .adjust: return mainDials.contains { !isHome($0) } || moreEdited
+        case .adjust: return mainDials.contains { !isHome($0) } || moreEdited || !params.masks.isEmpty
         case .retouch: return RetouchSection.allCases.contains(where: retouch.isEdited)
         case .crop: return !params.sameGeometry(as: shot)
         }
@@ -652,10 +652,8 @@ final class PhotoEditorModel: ObservableObject {
     /** Each tab comes back with the value that was picked in it. */
     func pick(_ t: EditTab) {
         guard !dragging, !layers.movingAll else { return }
-        if isOff(t) {
-            notices.post(Notice(tr("Only for the whole photo"), key: "tab"))
-            return
-        }
+        // A local edit is in Adjust alone: the other tabs are for the whole photo.
+        if t != .adjust, !layers.onPhoto { layers.leave() }
         layers.open(nil)
         // Back to the tab's first row: also with a tap on the tab it is in.
         layers.show(mask: false)

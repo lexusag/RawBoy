@@ -21,7 +21,7 @@ class ViewfinderShare internal constructor() {
 
     /**
      * The viewfinder can show the file's picture now: it has nothing to add that the file hasn't (a loupe, a held double
-     * exposure, digital zoom). Set at every draw ([offerToShow]).
+     * exposure). Digital zoom is in the file's picture. Set at every draw ([offerToShow]).
      */
     @Volatile
     var wanted = false
