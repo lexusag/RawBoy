@@ -2686,6 +2686,8 @@ struct CameraScreen: View {
     private func shutterColumn(height: CGFloat) -> some View {
         let roomy = height >= 400
         let recording = vm.recordingSeconds != nil
+        // Four names have to end above the shutter (80 pt, at the middle): they stand closer where the screen is low.
+        let modeHeight = min(cameraHitSize, ((height / 2 - 40 - (roomy ? 16 : 4)) / 4).rounded(.down))
         return ZStack {
             if let series {
                 VStack(spacing: 10) {
@@ -2696,7 +2698,7 @@ struct CameraScreen: View {
             shutterButton
             VStack(spacing: 0) {
                 // The flip button is in the other column: with it here, three 44 pt modes put VIDEO under the shutter.
-                modeSwitch(vertical: true)
+                modeSwitch(vertical: true, itemHeight: modeHeight)
                     .hidden(when: recording)
                 Spacer(minLength: 0)
                 adjustButton
