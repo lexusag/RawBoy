@@ -102,7 +102,7 @@ struct SeriesEditorView: View {
         model.stop()
         exporter.start(kind, model.manifest, state: state)
         // The progress stands where the sheet was, once that is gone.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { showProgress = exporter.job != nil }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { showProgress = exporter.job?.id == model.manifest.id }
     }
 
     // MARK: - Bar
@@ -118,7 +118,7 @@ struct SeriesEditorView: View {
                 icon("arrow.uturn.forward", tr("Redo"), enabled: model.canRedo, id: "series.redo", action: model.redo)
                 Spacer()
                 icon("square.and.arrow.up", tr("Export"), enabled: model.params != nil, id: "series.export") {
-                    if exporter.job != nil { showProgress = true } else { showExport = true }
+                    if exporter.job?.id == model.manifest.id { showProgress = true } else { showExport = true }
                 }
                 Menu {
                     Button(action: model.resetAll) { Label(tr("Back to how it was shot"), systemImage: "arrow.counterclockwise") }
@@ -435,7 +435,7 @@ private struct SeriesExportSheet: View {
                     line
                     row(tr("Final video"), "4K · " + time(.final), id: "final") { start(.final) }
                     line
-                    row("GIF", tr("%s px · %s fps", SeriesExports.gifWidth, SeriesExports.gifFps), id: "gif") { start(.gif) }
+                    row("GIF", tr("%s px · %s fps", SeriesExports.gifWidth, SeriesExports.gifFps) + " · " + time(.gif), id: "gif") { start(.gif) }
                     line
                     row(tr("Originals to Files"), "\(model.count) \(model.series.format.fileExtension.uppercased()) · ≈ \(FreeSpaceWidget.size(model.manifest.bytes))", id: "files", action: files)
                 }
@@ -456,7 +456,8 @@ private struct SeriesExportSheet: View {
     private func time(_ kind: SeriesExports.Kind) -> String {
         guard let format = model.manifest.series?.format else { return "" }
         if let state = model.exportState, SeriesExports.isMade(kind, model.manifest, state: state, frames: model.count) { return tr("ready") }
-        return IntervalText.time(SeriesPace().seconds(format, kind, frames: model.picked.count))
+        let frames = kind == .gif ? SeriesExports.gifFrames(model.picked.count, fps: model.series.fps) : model.picked.count
+        return IntervalText.time(SeriesPace().seconds(format, kind, frames: frames))
     }
 
     private var line: some View { Rectangle().fill(.white.opacity(0.08)).frame(height: 1).padding(.leading, 14) }
@@ -491,6 +492,7 @@ private struct SeriesProgressSheet: View {
     @ObservedObject var exporter: SeriesExports
     let manifest: TimelapseManifest
     let close: () -> Void
+    @State private var stopping = false
 
     var body: some View {
         VStack(spacing: 14) {
@@ -509,18 +511,31 @@ private struct SeriesProgressSheet: View {
                     .foregroundStyle(.white.opacity(0.7))
             }
             Text(exporter.hot ? tr("The iPhone is too hot. The export goes on by itself when it cools down.")
-                 : tr("You can close this window: it goes on while RawBoy is open. The series' tile shows how far it is."))
+                 : tr("The export goes on while RawBoy is open. The series' tile shows how far it is."))
                 .font(.caption).foregroundStyle(.white.opacity(0.6)).multilineTextAlignment(.center)
             Spacer(minLength: 0)
-            Button {
-                exporter.cancel()
-                close()
-            } label: {
-                Text(tr("Cancel")).font(.subheadline.weight(.semibold))
+            Button(action: close) {
+                Text(tr("Hide")).font(.subheadline.weight(.semibold))
                     .frame(maxWidth: .infinity, minHeight: 48)
                     .background(Color(white: 0.24), in: Capsule())
             }
+            .accessibilityIdentifier("series.export.hide")
+            Button { stopping = true } label: {
+                Text(tr("Stop the export")).font(.subheadline)
+                    .foregroundStyle(RawBoyColors.danger)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
             .accessibilityIdentifier("series.export.cancel")
+        }
+        .alert(tr("Stop the export?"), isPresented: $stopping) {
+            Button(tr("Stop"), role: .destructive) {
+                exporter.cancel()
+                close()
+            }
+            Button(tr("Go on"), role: .cancel) {}
+        } message: {
+            if let job = exporter.job { Text(tr("%s of %s frames are ready. The next export starts over.", job.done, job.total)) }
         }
         .foregroundStyle(.white)
         .padding(.horizontal, 20)

@@ -59,9 +59,9 @@ struct IntervalSwitch: View {
                 .padding(.horizontal, 14)
                 .frame(minWidth: 72, minHeight: 28)
                 .background(Capsule().fill(on ? Color.white : .clear))
-                .padding(.vertical, 6)
+                .padding(.vertical, 8)
                 .contentShape(Rectangle())
-                .padding(.vertical, -6)
+                .padding(.vertical, -8)
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(on ? .isSelected : [])
@@ -80,6 +80,8 @@ struct IntervalSetup: View {
     @Binding var formats: Bool
     @State private var open: Row?
     private enum Row { case step, total }
+    /** No charger: a long series may outlast the battery. */
+    @State private var unplugged = false
 
     var body: some View {
         let s = interval.settings
@@ -96,8 +98,9 @@ struct IntervalSetup: View {
                     HStack(spacing: 8) {
                         pill(tr("every %s", IntervalText.step(s.step)), id: "step") { open = .step }
                         pill(s.endless ? tr("until stopped") : IntervalText.total(s.total), id: "total") { open = .total }
-                        // Orange: this lens doesn't have the format.
-                        pill(IntervalText.name(s.format), id: "format", color: missingFormat ? NoticeColors.warning : .white) { formats.toggle() }
+                        // Orange with a sign: this lens doesn't have the format.
+                        pill(IntervalText.name(s.format), id: "format", color: missingFormat ? NoticeColors.warning : .white,
+                             icon: missingFormat ? "exclamationmark.triangle" : nil) { formats.toggle() }
                             .accessibilityLabel(tr("How each frame is kept"))
                             .accessibilityValue(IntervalText.name(s.format))
                     }
@@ -108,6 +111,7 @@ struct IntervalSetup: View {
                 line(frames, .white)
                 line(space, interval.blocked ? NoticeColors.warning : .white)
                 if let rest { line(rest, interval.blocked ? NoticeColors.warning : .white.opacity(0.72)) }
+                if let warning { line(warning.text, warning.urgent ? NoticeColors.warning : .white.opacity(0.72)) }
             }
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("cam.interval.forecast")
@@ -115,15 +119,26 @@ struct IntervalSetup: View {
         .padding(.horizontal, 12)
         .task(id: s.format) {
             while !Task.isCancelled {
+                unplugged = !vm.charging
                 interval.findDrive()
                 await interval.refreshFree()
                 try? await Task.sleep(for: .seconds(5))
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: UIDevice.batteryStateDidChangeNotification).receive(on: DispatchQueue.main)) { _ in
+            unplugged = !vm.charging
+        }
     }
 
-    private var missingFormat: Bool {
-        vm.status == .ready && !vm.switchingLens && interval.settings.format.isRaw && vm.recording != interval.settings.format.camera
+    private var missingFormat: Bool { vm.seriesFormatMissing }
+
+    /** One warning under the forecast, the most pressing one; too little space says its own in `rest`. */
+    private var warning: (text: String, urgent: Bool)? {
+        let s = interval.settings
+        if interval.blocked { return nil }
+        if missingFormat { return (tr("This lens can't shoot %s", IntervalText.name(s.format)), true) }
+        if unplugged, s.endless || s.total >= 3600 { return (tr("Not charging · locking or leaving ends the series"), true) }
+        return (tr("Locking or leaving RawBoy ends the series"), false)
     }
 
     private func line(_ text: String, _ color: Color) -> some View {
@@ -165,9 +180,10 @@ struct IntervalSetup: View {
         return s.endless ? tr("ends by itself when the space does, in %s", FreeSpaceWidget.span(fit * s.step)) : nil
     }
 
-    private func pill(_ text: String, id: String, color: Color = .white, action: @escaping () -> Void) -> some View {
+    private func pill(_ text: String, id: String, color: Color = .white, icon: String? = nil, action: @escaping () -> Void) -> some View {
         Button { withAnimation(.easeOut(duration: 0.15), action) } label: {
             HStack(spacing: 6) {
+                if let icon { Image(systemName: icon).font(.system(size: 11, weight: .semibold)).accessibilityHidden(true) }
                 Text(text).lineLimit(1).minimumScaleFactor(0.8)
                 Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold))
             }
@@ -240,6 +256,15 @@ struct SmoothExposureSwitch: View {
             .accessibilityValue(on ? tr("On") : tr("Off"))
             .accessibilityHint(can ? "" : tr("ISO or shutter is set by hand"))
             .accessibilityIdentifier("cam.interval.smooth")
+            if !can {
+                Text(tr("ISO or shutter is set by hand"))
+                    .font(.caption2)
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(Color.black.opacity(0.65), in: Capsule())
+                    .accessibilityHidden(true)
+            }
             if interval.smoothHint, on {
                 HStack(alignment: .top, spacing: 0) {
                     Text(tr("When it gets dark, the camera adds light little by little. The brightness doesn't jump."))
@@ -297,7 +322,7 @@ struct SeriesSpaceWidget: View {
     private func detail(_ run: IntervalRecorder.Run) -> String {
         guard let planned = run.planned else { return tr("taken %s", FreeSpaceWidget.size(run.bytes)) }
         let each = run.taken > 0 ? run.bytes / Int64(run.taken) : run.bytesPerFrame
-        return tr("%s more", IntervalText.size(Int64(max(0, planned - run.taken)) * each))
+        return tr("%s more needed", IntervalText.size(Int64(max(0, planned - run.taken)) * each))
     }
 }
 
@@ -336,7 +361,7 @@ struct SeriesFormatMenu: View {
                             HStack(alignment: .top) {
                                 Text(IntervalText.about(f)).fixedSize(horizontal: false, vertical: true)
                                 Spacer(minLength: 8)
-                                Text(tr("export %s", IntervalText.time(SeriesPace().seconds(f, .final, frames: s.frameCount(f))))).monospacedDigit().fixedSize()
+                                Text(tr("4K export %s", IntervalText.time(SeriesPace().seconds(f, .final, frames: s.frameCount(f))))).monospacedDigit().fixedSize()
                             }
                             .font(.caption2).foregroundStyle(.white.opacity(0.6))
                         }
@@ -487,6 +512,8 @@ struct SeriesDarkScreen: View {
                     if let left = run.left(now: IntervalRecorder.now) { Text(tr("%s left", FreeSpaceWidget.span(left))).font(.footnote.monospacedDigit()) }
                     if let done = run.done { SeriesBar(done: done).frame(width: 180, height: 2).padding(.top, 6) }
                     Text(tr("Touch to light the screen")).font(.caption2).padding(.top, 60)
+                    // The side button is what people press to wake a dark phone, and it locks it.
+                    Text(tr("Don't press the side button: it ends the series")).font(.caption2)
                 }
                 .foregroundStyle(.white)
                 .opacity(0.35)
@@ -509,11 +536,14 @@ struct SeriesDarkNote: View {
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { _ in
-            Text(tr("The screen goes dark in %s s. The series goes on.", max(0, Int((at - IntervalRecorder.now).rounded(.up)))))
-                .font(.caption2.monospacedDigit())
-                .foregroundStyle(.white.opacity(0.6))
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
+            VStack(spacing: 3) {
+                Text(tr("The screen goes dark in %s s. The series goes on.", max(0, Int((at - IntervalRecorder.now).rounded(.up)))))
+                Text(tr("Locking or leaving RawBoy ends the series"))
+            }
+            .font(.caption2.monospacedDigit())
+            .foregroundStyle(.white.opacity(0.6))
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
         }
     }
 }

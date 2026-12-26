@@ -2456,8 +2456,8 @@ let ukrainian: [String: String] = [
         "Готуємо GIF",
     "Making the video":
         "Готуємо відео",
-    "You can close this window: it goes on while RawBoy is open. The series' tile shows how far it is.":
-        "Вікно можна закрити: рендер триває, поки RawBoy відкритий. Прогрес видно на плитці в медіатеці.",
+    "The export goes on while RawBoy is open. The series' tile shows how far it is.":
+        "Експорт триває, поки RawBoy відкритий. Прогрес видно на плитці в медіатеці.",
     "Not enough memory for the video":
         "Не вистачає пам'яті для відео",
     "Keep only the video":
@@ -2468,8 +2468,10 @@ let ukrainian: [String: String] = [
         "Лишити тільки відео?",
     "Delete the originals":
         "Видалити оригінали",
-    "%s originals (≈ %s) are gone for good. The last exported video stays in the gallery.":
-        "%s оригіналів (≈ %s) зникнуть назавжди. Останнє експортоване відео лишиться в медіатеці.",
+    "%s originals (≈ %s) are gone for good. The %s video stays in the gallery.":
+        "%s оригіналів (≈ %s) зникнуть назавжди. Відео %s лишиться в медіатеці.",
+    "%s originals (≈ %s) and the videos made of them are gone for good. Copies saved elsewhere stay.":
+        "%s оригіналів (≈ %s) і зроблені з них відео зникнуть назавжди. Копії, збережені деінде, лишаться.",
     "The video could not be kept, so nothing was deleted.":
         "Не вдалося зберегти відео, тому нічого не видалено.",
     "%s originals (≈ %s) are gone for good.":
@@ -2496,10 +2498,10 @@ let ukrainian: [String: String] = [
         "Закрити підказку",
     "taken %s":
         "знято %s",
-    "%s more":
-        "ще %s",
+    "%s more needed":
+        "треба ще %s",
     "an hour":
-        "година",
+        "за годину",
     "clip now %s":
         "зараз кліп %s",
     "Stop the series":
@@ -2542,8 +2544,28 @@ let ukrainian: [String: String] = [
         "Серію знято: %s, кліп %s. Вона в медіатеці RawBoy.",
     "Almost no space left. The series has ended, %s kept.":
         "Місце майже закінчилося. Серію завершено, збережено %s.",
-    "The SSD was disconnected and the series stopped. Connect it to open the series.":
-        "SSD від'єднано, зйомку зупинено. Під'єднайте його, щоб відкрити серію.",
+    "The SSD was disconnected and the series stopped, %s taken. Connect it to open the series.":
+        "SSD від'єднано, серію зупинено: знято %s. Під'єднайте SSD, щоб її відкрити.",
+    "This lens can't shoot %s":
+        "Цей об'єктив не знімає %s",
+    "Locking or leaving RawBoy ends the series":
+        "Блокування чи вихід із RawBoy завершить серію",
+    "Not charging · locking or leaving ends the series":
+        "Без зарядки · блокування чи вихід завершить серію",
+    "Don't press the side button: it ends the series":
+        "Не натискайте бічну кнопку: серія завершиться",
+    "Hide":
+        "Згорнути",
+    "Stop the export":
+        "Зупинити експорт",
+    "Stop the export?":
+        "Зупинити експорт?",
+    "Another series is being exported. Start this one when it ends.":
+        "Зараз експортується інша серія. Цю запустіть, коли вона закінчиться.",
+    "The SSD is not connected. Press again to shoot to the iPhone":
+        "SSD не під'єднано. Натисніть ще раз, щоб знімати на iPhone",
+    "%s of %s frames are ready. The next export starts over.":
+        "Готово кадрів: %s із %s. Наступний експорт почнеться спочатку.",
     "The iPhone got too hot. The series has ended, %s kept.":
         "iPhone перегрівся. Серію завершено, збережено %s.",
     "Battery at 5%%. The series has ended, %s kept.":
@@ -2562,8 +2584,8 @@ let ukrainian: [String: String] = [
         "%s с",
     "%s h":
         "%s год",
-    "TIMELAPSE has two ways: Quick takes a short video, Interval takes a RAW frame every few seconds for hours. For Interval put the phone on a tripod and plug it in.":
-        "Таймлапс має два режими: «Швидкий» знімає коротке відео, «Інтервал» годинами робить кадр RAW кожні кілька секунд. Для інтервалу поставте телефон на штатив і під'єднайте до зарядки.",
+    "TIMELAPSE has two ways: Quick takes a short video, Interval takes a RAW frame every few seconds for hours. For Interval put the phone on a tripod and plug it in. Locking the iPhone or leaving RawBoy ends the series.":
+        "Таймлапс має два режими: «Швидкий» знімає коротке відео, «Інтервал» годинами робить кадр RAW кожні кілька секунд. Для інтервалу поставте телефон на штатив і під'єднайте до зарядки. Блокування iPhone чи вихід із RawBoy завершує серію.",
     "The originals are on an SSD that isn't connected":
         "Оригінали на SSD, який не під'єднано",
     "Remove from the gallery only":
@@ -2585,7 +2607,7 @@ let ukrainian: [String: String] = [
     "How each frame is kept":
         "Як зберігати кожен кадр",
     "the whole series":
-        "уся зйомка",
+        "уся серія",
     "an hour gives %s of video":
         "за годину %s відео",
     "video %s":
@@ -2600,8 +2622,8 @@ let ukrainian: [String: String] = [
         "бракує %s",
     "ends by itself when the space does, in %s":
         "місця на %s, далі зупиниться сама",
-    "export %s":
-        "експорт %s",
+    "4K export %s":
+        "експорт 4K %s",
     "Not enough space for this series: %s missing. Choose a lighter format, a shorter series or an SSD.":
         "Для цієї серії бракує %s. Виберіть легший формат, коротшу серію або SSD.",
     "The series is about to start…":

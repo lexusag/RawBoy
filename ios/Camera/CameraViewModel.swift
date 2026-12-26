@@ -1309,6 +1309,8 @@ final class CameraViewModel: ObservableObject {
             return
         }
         if recorder != nil { stopRecording(failure: tr("Recording stopped: the camera stopped")) }
+        // Nor does a series go on: the restarted camera would meter every frame by itself, and the video would flicker.
+        if seriesRunning { endSeries(Self.tooHotForCamera ? .heat : .interrupted) }
         if Self.tooHotForCamera {
             // Restarting at once would only fail again.
             releaseManualExposure()
@@ -2956,7 +2958,7 @@ final class CameraViewModel: ObservableObject {
     }
 
     /** On the charger (or full on it): a power bank too. */
-    private var charging: Bool {
+    var charging: Bool {
         #if DEBUG
         // "1": as if on the charger; "0": as if not (a phone on a cable).
         if let fake = ProcessInfo.processInfo.environment["RAWBOY_FAKE_CHARGING"] { return fake == "1" }
@@ -3978,6 +3980,11 @@ final class CameraViewModel: ObservableObject {
         if let info { switchTo(info) }
     }
 
+    /** This lens can't keep a series' frames in the chosen format. */
+    var seriesFormatMissing: Bool {
+        status == .ready && !switchingLens && (controller.shootsJpeg || interval.settings.format.isRaw && recording != interval.settings.format.camera)
+    }
+
     /** ISO or shutter by hand: the exposure is the person's, so nothing follows the light. */
     var smoothAvailable: Bool { manualExposure == nil || seriesRunning }
 
@@ -3995,7 +4002,14 @@ final class CameraViewModel: ObservableObject {
         if RecordingGuard.refusal(freeBytes: .max, battery: UIDevice.current.batteryLevel, charging: Self.isCharging) != nil {
             return failRecordingStart(tr("The battery is too low to record"), because: .battery)
         }
+        let wasOnDrive = interval.drive != nil
         interval.checkFree()
+        // Unplugged since the screen showed it: the series doesn't go to the phone without a word.
+        if wasOnDrive, interval.drive == nil {
+            UINotificationFeedbackGenerator().notificationOccurred(.warning)
+            message = tr("The SSD is not connected. Press again to shoot to the iPhone")
+            return
+        }
         if interval.blocked {
             UINotificationFeedbackGenerator().notificationOccurred(.warning)
             return failRecordingStart(tr("Not enough space for this series: %s missing. Choose a lighter format, a shorter series or an SSD.",
@@ -4104,6 +4118,8 @@ final class CameraViewModel: ObservableObject {
             seriesTask.cancel()
             self.seriesTask = nil
             releaseSeries()
+            // Not one frame yet, so no series to report: only that it never began.
+            if end != .stopped { notices.post(Notice(tr("The series did not start: try again"), level: .warning, key: "series")) }
         }
         interval.stop(end)
     }
@@ -4125,7 +4141,7 @@ final class CameraViewModel: ObservableObject {
         case .space:
             notices.post(Notice(tr("Almost no space left. The series has ended, %s kept.", frames), level: .warning, icon: NoticeState.storage.icon, key: "series"))
         case .disk:
-            notices.post(Notice(tr("The SSD was disconnected and the series stopped. Connect it to open the series."), level: .warning, icon: NoticeState.storage.icon, key: "series"))
+            notices.post(Notice(tr("The SSD was disconnected and the series stopped, %s taken. Connect it to open the series.", frames), level: .warning, icon: NoticeState.storage.icon, key: "series"))
         case .heat:
             notices.post(Notice(tr("The iPhone got too hot. The series has ended, %s kept.", frames), level: .warning, icon: NoticeState.thermal.icon, key: "series"))
         case .battery:

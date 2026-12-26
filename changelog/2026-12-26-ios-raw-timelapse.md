@@ -8,5 +8,6 @@
 - One edit for the whole series: look, light and colour, crop, trim, 24, 25 or 30 fps. Export a fast 1080p video, a final 4K video, a GIF or the original frames.
 - The videos are developed on the graphics chip, many times faster than photo by photo. The export sheet and the format menu say about how long it takes.
 - A finished video or GIF opens the iPhone's own menu to save or share it, and stays with the series: opening it again needs no new export.
+- The app says that locking the iPhone or leaving RawBoy ends a series, warns of a missing charger, and shows before the press that a lens lacks the format. An export can be hidden, and stopping it asks first.
 - The manual panel has a **FRAME** column: photo shape, grid and level. The grid follows the shape.
 - Holding a timelapse in the gallery opens its menu again.

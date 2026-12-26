@@ -46,6 +46,12 @@ final class SeriesExports: ObservableObject {
     nonisolated static let gifFps = 12
     nonisolated static let gifSeconds = 30
 
+    /** How many frames of a clip of [count] frames at [fps] a GIF takes. */
+    nonisolated static func gifFrames(_ count: Int, fps: Int) -> Int {
+        let step = max(1, Double(fps) / Double(gifFps))
+        return min(gifSeconds * gifFps, max(1, Int(Double(count) / step)))
+    }
+
     private var task: Task<Void, Never>?
 
     /** The phone is too hot to develop (ThermalPolicy.pauseDevelop): the export stands still, and the screen may lock. */
@@ -74,7 +80,7 @@ final class SeriesExports: ObservableObject {
 
     /** [state]: the develop of every frame. A file that is there already is only put before the share menu. */
     func start(_ kind: Kind, _ manifest: TimelapseManifest, state: String) {
-        guard job == nil, let series = manifest.series else { return }
+        guard let series = manifest.series else { return }
         guard let source = SeriesSource(manifest) else {
             notices.post(Notice(tr("The frames can't be opened. If they are on an SSD, connect it."), level: .critical))
             return
@@ -87,13 +93,17 @@ final class SeriesExports: ObservableObject {
                 return
             }
         }
+        guard job == nil else {
+            notices.post(Notice(tr("Another series is being exported. Start this one when it ends."), level: .warning))
+            return
+        }
         ready = nil
         notices.clear(key: Self.readyKey)
         var picked = series.picked(count: source.count)
         if kind == .gif {
             let step = Double(series.fps) / Double(Self.gifFps)
             let clip = picked
-            let count = min(Self.gifSeconds * Self.gifFps, max(1, Int(Double(clip.count) / max(1, step))))
+            let count = Self.gifFrames(clip.count, fps: series.fps)
             picked = (0..<count).map { clip[min(clip.count - 1, Int(Double($0) * max(1, step)))] }
         }
         Self.waited = 0
@@ -109,14 +119,7 @@ final class SeriesExports: ObservableObject {
                 try Task.checkCancellation()
                 SeriesPace().learn(series.format, kind, frames: picked.count, seconds: Date().timeIntervalSince(start) - Self.waited)
                 keep(manifest.id, kind, file, edits: Self.edits(series, state, frames: source.count))
-                ready = file
-                if !watched {
-                    notices.post(Notice(tr(kind == .gif ? "The GIF is ready" : "The video is ready"), level: .warning, icon: "checkmark.circle.fill",
-                                        key: Self.readyKey, action: NoticeAction(tr("Save or share")) { [weak self] in
-                        self?.notices.clear(key: Self.readyKey)
-                        self?.share()
-                    }))
-                }
+                if watched { ready = file } else { offer(file) }
             } catch {
                 try? FileManager.default.removeItem(at: file)
                 if !(error is CancellationError) {
@@ -131,6 +134,16 @@ final class SeriesExports: ObservableObject {
     }
 
     private static let readyKey = "seriesReady"
+
+    /** Says the file is there; the menu opens from the message only, never over some later sheet. */
+    private func offer(_ file: URL) {
+        notices.post(Notice(tr(file.pathExtension == "gif" ? "The GIF is ready" : "The video is ready"), level: .warning,
+                            icon: "checkmark.circle.fill", key: Self.readyKey, action: NoticeAction(tr("Save or share")) { [weak self] in
+            self?.notices.clear(key: Self.readyKey)
+            self?.ready = file
+            self?.share()
+        }))
+    }
 
     /** The name other apps show: "RawBoy timelapse 2026-12-26 1913.mp4". */
     private static func shareFile(_ manifest: TimelapseManifest, _ kind: Kind) -> URL {
@@ -149,7 +162,8 @@ final class SeriesExports: ObservableObject {
         guard let file = ready else { return }
         ready = nil
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first { $0.activationState == .foregroundActive }
-        guard var top = scene?.keyWindow?.rootViewController else { return }
+        // Not on screen (a call, another app): the menu would be lost.
+        guard var top = scene?.keyWindow?.rootViewController else { return offer(file) }
         while let next = top.presentedViewController, !next.isBeingDismissed { top = next }
         let menu = UIActivityViewController(activityItems: [file], applicationActivities: nil)
         menu.popoverPresentationController?.sourceView = top.view
@@ -166,9 +180,19 @@ final class SeriesExports: ObservableObject {
     /** The file stays with the series: shared again without a render, and the originals can go later and leave the video. */
     private func keep(_ id: String, _ kind: Kind, _ file: URL, edits: String) {
         let kept = TimelapseStore.madeURL(id, kind)
-        try? FileManager.default.removeItem(at: kept)
-        // A clone on the phone's own disk: it takes no room of its own while the shared one is there.
-        do { try FileManager.default.copyItem(at: file, to: kept) } catch {
+        let part = kept.appendingPathExtension("part")
+        try? FileManager.default.removeItem(at: part)
+        // A clone on the phone's own disk: it takes no room of its own while the shared one is there. The last one stays
+        // until this one is whole.
+        do {
+            try FileManager.default.copyItem(at: file, to: part)
+            if FileManager.default.fileExists(atPath: kept.path) {
+                _ = try FileManager.default.replaceItemAt(kept, withItemAt: part)
+            } else {
+                try FileManager.default.moveItem(at: part, to: kept)
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: part)
             Self.log.error("series clip: \(error.localizedDescription, privacy: .public)")
             return
         }
