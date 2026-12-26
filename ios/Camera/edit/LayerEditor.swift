@@ -112,7 +112,8 @@ final class LayerEditor: ObservableObject {
         guard owner?.photo != nil, owner?.dragging != true else { return }
         owner?.closePartsTip()
         if movingAll { doneMoving() }
-        open(panel == nil || panel?.aboveRuler == true ? .list : nil)
+        // With nothing to choose from yet it asks at once what to change.
+        open(panel == nil || panel?.aboveRuler == true ? layers.isEmpty ? .add : .list : nil)
     }
 
     func open(_ panel: Panel?) {
@@ -155,7 +156,8 @@ final class LayerEditor: ObservableObject {
     /** The user's presets, which belong to the whole photo. */
     func openPresets() {
         guard let owner, owner.photo != nil, turn(to: .photo) else { return }
-        owner.pick(.look)
+        // They go on the photo from Adjust too; the other tabs have no ruler for them.
+        if owner.tab == .adjust { owner.tone.show(.basic) } else { owner.pick(.look) }
         open(.presets)
     }
 
@@ -201,10 +203,10 @@ final class LayerEditor: ObservableObject {
         return ([wanted] + (2...99).map { "\(wanted) \($0)" }).first { !taken.contains($0) } ?? wanted
     }
 
-    func add(_ kind: LayerKind) {
+    func add(_ way: LayerWay) {
         guard let owner, let place = owner.maskPlace else { return }
         guard !isFull else { return sayFull() }
-        add(place.new(kind, name: name(tr(kind.name))))
+        add(place.new(way, name: name(tr(way.name))))
     }
 
     private func add(_ new: MaskLayer) {

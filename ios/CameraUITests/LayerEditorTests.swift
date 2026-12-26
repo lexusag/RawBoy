@@ -38,9 +38,12 @@ final class LayerEditorTests: XCTestCase {
         add(a)
     }
 
+    /** A row of a menu: a phone tells its label alone, in the language of the app. */
     private func item(_ id: String, _ label: String) -> XCUIElement {
-        let known = app.buttons[id]
-        return known.waitForExistence(timeout: 2) ? known : app.buttons[label]
+        let known = app.buttons[id], ukrainian = ["Presets…": "Пресети…", "Revert to original": "Повернути оригінал"][label]
+        if known.waitForExistence(timeout: 2) { return known }
+        if let ukrainian, app.buttons[ukrainian].exists { return app.buttons[ukrainian] }
+        return app.buttons[label]
     }
 
     private func open(language: String = "en", skipping: Int = 0, seed: Bool = true) throws {
@@ -63,7 +66,7 @@ final class LayerEditorTests: XCTestCase {
             app.swipeLeft()
             sleep(1)
         }
-        try XCTSkipIf(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'Edited'")).firstMatch.exists, "The photo has edits")
+        try XCTSkipIf(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'Edited' OR label CONTAINS 'Змінено'")).firstMatch.exists, "The photo has edits")
         edit.tap()
         XCTAssertTrue(photo.waitForExistence(timeout: 30))
         sleep(3)
@@ -83,18 +86,18 @@ final class LayerEditorTests: XCTestCase {
     /** Everything a finger does to a gradient, in both halves of the row, and the way back into it. */
     func testGradientByFinger() throws {
         try open()
-        add("gradient")
+        add("ground")
         sleep(2)
         shot("gradient new")
         turn(150)
         shot("gradient darkens")
-        // The ends stand 13% of the photo's height from its middle; they can be taken at once, without the mask's half.
-        finger((0.5, 0.63), (0.5, 0.8))
+        // The ground's ends stand 13% of the photo's height from its middle, which is 15% under the photo's; they can be taken at once, without the mask's half.
+        finger((0.5, 0.78), (0.5, 0.9))
         XCTAssertTrue(app.buttons["Undo"].isEnabled)
         shot("gradient start down")
-        finger((0.5, 0.37), (0.4, 0.2))
+        finger((0.5, 0.52), (0.4, 0.35))
         shot("gradient end up and aside")
-        finger((0.45, 0.5), (0.4, 0.4))
+        finger((0.45, 0.625), (0.4, 0.5))
         shot("gradient moved")
         half("mask")
         app.tapInRow(value("mask.bend"))
@@ -124,6 +127,61 @@ final class LayerEditorTests: XCTestCase {
         revert()
     }
 
+    /** A local edit holds the photo, counts on its button, and is left by a tap on another tab; the switches stand on the photo. */
+    func testFewerTaps() throws {
+        for (language, name) in [("en", "Sky"), ("uk", "Небо")] {
+            try open(language: language)
+            shot("\(language) adjust")
+            let layers = app.buttons["editor.layers"], counter = value("strip").label
+            app.buttons["editor.adjust.more"].tap()
+            sleep(1)
+            shot("\(language) more")
+            app.back()
+            add("sky")
+            XCTAssertEqual(app.edited, name)
+            turn(90)
+            XCTAssertTrue(photo.frame.contains(app.buttons["editor.part.mask"].frame), "on the photo")
+            sleep(2)
+            shot("\(language) sky")
+            // Beside the handles: the photo doesn't go.
+            finger((0.9, 0.9), (0.2, 0.9), speed: 800)
+            shot("\(language) stays")
+            sleep(1)
+            XCTAssertEqual(app.edited, name)
+            XCTAssertEqual(value("strip").label, counter)
+            app.buttons["editor.tab.look"].tap()
+            sleep(2)
+            XCTAssertTrue(app.buttons["editor.tab.look"].isSelected, "opens at once")
+            XCTAssertFalse(app.buttons["editor.part.mask"].exists)
+            shot("\(language) look")
+            app.openAdjust()
+            XCTAssertEqual(layers.value as? String, "1")
+            shot("\(language) one local edit")
+            app.buttons["editor.tab.retouch"].tap()
+            XCTAssertTrue(app.buttons["editor.retouch.heal"].waitForExistence(timeout: 5))
+            sleep(8)
+            shot("\(language) retouch")
+            app.openAdjust()
+            XCUIDevice.shared.orientation = .landscapeLeft
+            sleep(2)
+            shot("\(language) sideways")
+            XCUIDevice.shared.orientation = .portrait
+            sleep(2)
+            app.buttons["editor.more"].tap()
+            item("editor.presets", "Presets…").tap()
+            sleep(1)
+            XCTAssertTrue(app.buttons["editor.tab.adjust"].isSelected, "the presets come over the tab that is open")
+            shot("\(language) presets")
+            app.buttons["presets.close"].tap()
+            app.openEffect("tone")
+            XCTAssertFalse(app.buttons["editor.finish.reset"].exists, "nothing to reset")
+            shot("\(language) effects tone")
+            app.openAdjust()
+            revert()
+            app.buttons["editor.back"].tap()
+        }
+    }
+
     private func add(_ kind: String) {
         app.buttons["editor.layers"].tap()
         if app.buttons["editor.layers.new"].waitForExistence(timeout: 2) { app.buttons["editor.layers.new"].tap() }
@@ -145,10 +203,8 @@ final class LayerEditorTests: XCTestCase {
         let place = photo.frame
         app.buttons["editor.layers"].tap()
         sleep(1)
-        shot("no layers yet")
-        app.buttons["editor.layers.new"].tap()
-        sleep(1)
         shot("add layer")
+        XCTAssertTrue(app.buttons["editor.layers.add.sky"].exists, "with no local edits yet it asks at once")
         XCTAssertEqual(photo.frame, place, "the photo stays where it is")
         app.buttons["editor.layers.close"].tap()
 
@@ -191,7 +247,7 @@ final class LayerEditorTests: XCTestCase {
         shot("layer color")
         XCTAssertEqual(photo.frame, place)
 
-        add("gradient")
+        add("sky")
         app.tapInRow(value("layer.exposure"))
         turn(72)
 
@@ -205,10 +261,12 @@ final class LayerEditorTests: XCTestCase {
         half("mask")
         at(0.5, 0.3).doubleTap()
         sleep(4)
+        XCTAssertFalse(app.buttons["editor.part.mask"].exists, "zoomed in, the photo's corner is free")
         finger((0.3, 0.6), (0.7, 0.6))
         shot("brush at 100 percent")
         at(0.5, 0.3).doubleTap()
         sleep(1)
+        XCTAssertTrue(app.buttons["editor.part.mask"].exists, "and back with the whole photo")
 
         add("whole")
         turn(48)
@@ -380,7 +438,7 @@ final class LayerEditorTests: XCTestCase {
         item("editor.copyEdits", "Copy edits").tap()
         sleep(1)
         app.buttons["editor.back"].tap()
-        let edit = app.buttons["gallery.edit"], edited = app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'Edited'")).firstMatch
+        let edit = app.buttons["gallery.edit"], edited = app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'Edited' OR label CONTAINS 'Змінено'")).firstMatch
         XCTAssertTrue(edit.waitForExistence(timeout: 8))
         sleep(2)
         let w = app.windows.firstMatch.frame.width

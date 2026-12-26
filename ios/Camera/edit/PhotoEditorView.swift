@@ -116,6 +116,7 @@ struct PhotoEditorView: View {
         .opacity(gone ? 0 : 1)
         .allowsHitTesting(settled && !leaving)
         .preferredColorScheme(.dark)
+        .tint(NoticeColors.lock)
         .statusBarHidden()
         // The frame's edges may lie on the screen's.
         .defersSystemGestures(on: model.tab == .crop ? .all : [])
@@ -414,7 +415,7 @@ struct PhotoEditorView: View {
                 // The badges lie on the photo itself, which rarely fills the room it has.
                 Color.clear.frame(width: own.width, height: own.height)
                     // Under the counter and the switch in the corners, where a word may be too long to stand between them.
-                    .overlay(alignment: .top) { pills.padding(.top, own.width < 480 || hintShown || model.tone.active ? 40 : 0) }
+                    .overlay(alignment: .top) { pills.padding(.top, own.width < 480 || hintShown || switched ? 40 : 0) }
                     .modifier(Around(settled: settled))
                     .opacity(slide == 0 ? 1 : 0)
                     .allowsHitTesting(false)
@@ -472,7 +473,8 @@ struct PhotoEditorView: View {
             .overlay {
                 // Over all that takes fingers on the photo.
                 corners(shape, own)
-                    .frame(width: own.width, height: own.height)
+                    // A narrow photo is no reason to cut the switch.
+                    .frame(width: switched ? max(own.width, min(geo.size.width, 352)) : own.width, height: own.height)
                     .modifier(Around(settled: settled))
                     .opacity(slide == 0 ? 1 : 0)
             }
@@ -547,6 +549,11 @@ struct PhotoEditorView: View {
     private func swipe(_ dx: CGFloat, _ velocity: CGFloat?) {
         jump?.cancel()
         if sliding != nil { arrive() }
+        guard model.layers.onPhoto else {
+            // A finger that missed a handle must not take the photo away.
+            if velocity != nil, abs(dx) > 40 { model.notices.post(Notice(tr("The photo stays: a local edit is selected"), key: "stay")) }
+            return
+        }
         guard let velocity else {
             // Nothing there: it gives a little and comes back.
             slide = model.neighbour(dx < 0 ? 1 : -1) == nil ? dx / 4 : dx
@@ -689,10 +696,16 @@ struct PhotoEditorView: View {
                             counter
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        if model.tone.active, model.photo != nil, !model.comparing {
+                        if switched {
                             Group {
-                                if model.tone.section == .curve { CurveSwitch(tone: model.tone, model: model) }
-                                if !model.tone.inFinish { ToneSwitch(tone: model.tone) }
+                                if model.tone.active {
+                                    if model.tone.section == .curve { CurveSwitch(tone: model.tone, model: model) }
+                                    if !model.tone.inFinish { ToneSwitch(tone: model.tone) }
+                                } else if model.retouch.active {
+                                    RetouchSwitch(retouch: model.retouch, model: model)
+                                } else {
+                                    PartSwitch(layers: model.layers)
+                                }
                             }
                             .frame(height: 24)
                         }
@@ -721,6 +734,15 @@ struct PhotoEditorView: View {
             .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
     }
 
+    /** A switch stands on the photo's upper right corner: between curves, the parts of Retouch, or a local edit's values and mask. */
+    private var switched: Bool {
+        guard model.photo != nil, !model.comparing else { return false }
+        if model.tone.active { return true }
+        // Zoomed in to heal or to shape a mask, the photo has its corner back: it would always stay under the switch.
+        if model.zoomCenter != nil, model.retouch.active ? model.retouch.healing : !model.layers.onPhoto { return false }
+        return model.retouch.active || !model.layers.onPhoto && !model.layers.brushing && model.layers.panel == nil
+    }
+
     /** Beside the photo the counter stands low, where nothing else is. */
     private var counterBelow: Bool { [.adjust, .look, .crop].contains(model.tab) && !model.tone.active && !model.layers.busy && !model.pickingWhite }
 
@@ -746,7 +768,7 @@ struct PhotoEditorView: View {
         if count > 1, let i = model.index {
             Button { withAnimation(LayerEditor.rise) { stripUp.toggle() } } label: {
                 HStack(spacing: 6) {
-                    Text(tr("%s of %s", "\(i + 1)", "\(count)")).font(.system(size: 11, weight: .semibold).monospacedDigit())
+                    Text(tr("%s of %s", "\(i + 1)", "\(count)")).font(.system(size: 11, weight: .semibold).monospacedDigit()).fixedSize()
                     Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold)).rotationEffect(.degrees(stripUp ? 180 : 0))
                 }
                 .modifier(CounterLook())
@@ -847,6 +869,7 @@ struct PhotoEditorView: View {
                 .frame(width: 80, height: 36)
                 .overlay { if model.clipping { RoundedRectangle(cornerRadius: 12).strokeBorder(NoticeColors.lock, lineWidth: 2) } }
                 .padding(8)
+                .padding(.top, switched ? 36 : 0)
                 // With the marks on, the frame says how to get rid of them.
                 .opacity(model.dragging && !model.clipping ? 0.25 : 1)
                 .contentShape(Rectangle())
@@ -902,7 +925,7 @@ struct PhotoEditorView: View {
         let line = column ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
         return line {
             ForEach(EditTab.allCases, id: \.self) { tab in
-                let (title, icon) = Self.item(tab), on = tab == model.tab, off = model.isOff(tab), edited = model.isEdited(tab)
+                let (title, icon) = Self.item(tab), on = tab == model.tab, off = model.tabsOff, edited = model.isEdited(tab)
                 Button { model.pick(tab) } label: {
                     VStack(spacing: shape.small ? 3 : 6) {
                         Image(systemName: icon).font(.system(size: 18))

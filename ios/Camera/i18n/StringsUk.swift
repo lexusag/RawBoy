@@ -2040,8 +2040,8 @@ let ukrainian: [String: String] = [
         "Усе",
     "A spot":
         "Пляма",
-    "Sky or ground":
-        "Небо чи земля",
+    "Ground":
+        "Земля",
     "Paint it":
         "Намалювати",
     "Everything again":
@@ -2050,8 +2050,10 @@ let ukrainian: [String: String] = [
         "Обличчя",
     "Face, eyes, an object: a soft circle":
         "Обличчя, очі, предмет: м'яке коло",
-    "A soft edge across the photo":
-        "М'який перехід через усе фото",
+    "A soft edge from the top":
+        "М'який перехід згори",
+    "A soft edge from the bottom":
+        "М'який перехід знизу",
     "Any shape, with a finger":
         "Будь-яка форма, пальцем",
     "A second pass over the whole photo":
@@ -2072,8 +2074,8 @@ let ukrainian: [String: String] = [
         "Торкніться дефекту",
     "Show the skin area":
         "Показати зону шкіри",
-    "Gradient":
-        "Градієнт",
+    "The photo stays: a local edit is selected":
+        "Фото лишається: вибрано локальну правку",
     "Brush":
         "Пензель",
     "Whole photo":

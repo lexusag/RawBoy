@@ -14,6 +14,8 @@ final class RetouchEditor: ObservableObject {
     enum Search { case none, looking, done, failed }
 
     @Published private(set) var section: RetouchSection = .skin
+    /** The part Heal took the place of because the photo has no face. */
+    private var sectionBefore: RetouchSection?
     @Published private var dials: [RetouchSection: RetouchDial] = [:]
     @Published private(set) var search = Search.none
     @Published private(set) var faces: [FaceRecord] = []
@@ -59,6 +61,19 @@ final class RetouchEditor: ObservableObject {
 
     /** The tab is open on this photo: now its faces are looked for. */
     func opened() {
+        look()
+        healIfNobody()
+    }
+
+    /** Without a face the tab has Heal alone to offer. A tap on the other parts still opens them: a face may have been missed. */
+    private func healIfNobody() {
+        guard active, section != .heal, search == .done, faces.isEmpty else { return }
+        sectionBefore = section
+        // Not animated: opened with the tab, an animation of its own draws the tab before this is set, and its new views miss it.
+        section = .heal
+    }
+
+    private func look() {
         guard active, let photo = owner?.photo else { return }
         if !holding {
             holding = true
@@ -128,6 +143,9 @@ final class RetouchEditor: ObservableObject {
         face = nil
         spot = nil
         search = .none
+        // The next photo may have a face.
+        if let was = sectionBefore { section = was }
+        sectionBefore = nil
     }
 
     /** Little memory: what was learned of the faces is learned again when it is needed. */
@@ -160,6 +178,7 @@ final class RetouchEditor: ObservableObject {
             guard let found else { return search = .failed }
             took(found.faces, found.roster)
             withAnimation(.easeOut(duration: 0.2)) { search = .done }
+            healIfNobody()
             if faces.count == 1 { face = faces[0].id }
         }
     }
@@ -270,8 +289,9 @@ final class RetouchEditor: ObservableObject {
     func show(_ s: RetouchSection) {
         guard s != section, owner?.dragging != true else { return }
         section = s
+        sectionBefore = nil
         adding = false
-        opened()
+        look()
     }
 
     func pick(_ d: RetouchDial) { if owner?.dragging != true { dials[section] = d } }

@@ -8,7 +8,6 @@ private enum LayerStyle {
     static let marked = Color(red: 0x33 / 255, green: 0x33 / 255, blue: 0x34 / 255)
     static let button = Color(red: 0x2A / 255, green: 0x2A / 255, blue: 0x2C / 255)
     static let on = Color(red: 0xD1 / 255, green: 0xD1 / 255, blue: 0xD1 / 255)
-    static let action = Color(red: 1, green: 0xB7 / 255, blue: 0x4D / 255)
 }
 
 /** Left of the ruler in every tab: the local edits. Yellow while one of them is being edited. */
@@ -22,6 +21,16 @@ struct LayersButton: View {
                 .foregroundStyle(on ? .black : .white)
                 .frame(width: 36, height: 36)
                 .background(on ? NoticeColors.lock : LayerStyle.button, in: Circle())
+                .overlay(alignment: .topTrailing) {
+                    // How many there are, which nothing else says while the whole photo is edited.
+                    if !on, !layers.layers.isEmpty {
+                        Text("\(layers.layers.count)").font(.system(size: 10, weight: .bold).monospacedDigit()).foregroundStyle(.black)
+                            .padding(.horizontal, 4)
+                            .frame(minWidth: 16, minHeight: 16)
+                            .background(NoticeColors.lock, in: Capsule())
+                            .offset(x: 5, y: -4)
+                    }
+                }
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
@@ -89,7 +98,7 @@ struct AddLayerPanel: View {
     let least: CGFloat
     let most: CGFloat
 
-    private static let count = CGFloat(LayerKind.allCases.count + 1)
+    private static let count = CGFloat(LayerWay.allCases.count + 1)
     private var height: CGFloat { min(max(48 + 58 * Self.count + 8, least), most) }
     /** A phone on its side has room for all the kinds only without their hints. */
     private var row: CGFloat { min(max((height - 52) / Self.count - 1, 40), 57) }
@@ -100,8 +109,8 @@ struct AddLayerPanel: View {
         } content: {
             ScrollView {
                 VStack(spacing: 0) {
-                    ForEach(LayerKind.allCases, id: \.self) { kind in
-                        way(kind.rawValue, kind.icon, kind.title, kind.hint) { layers.add(kind) }
+                    ForEach(LayerWay.allCases, id: \.self) { w in
+                        way(w.rawValue, w.icon, w.title, w.hint) { layers.add(w) }
                         Divider().overlay(.white.opacity(0.12)).padding(.leading, 64)
                     }
                     way("face", "face.dashed", "A face", "A soft circle around the face", action: layers.addFace)
@@ -206,14 +215,14 @@ struct LayersPanel: View {
         return line(on: on) {
             eye(l.enabled, tr("Show"), "editor.layers.eye") { layers.toggle(l.id) }
             pick("editor.layers.row", on: on, { layers.edit(l.id) }) {
-                Image(systemName: LayerKind(l).icon).font(.system(size: 16))
+                Image(systemName: LayerKind.icon(l, model.maskPlace)).font(.system(size: 16))
                     .frame(width: tight ? 24 : 36, height: 36)
                     .background { if !tight { RoundedRectangle(cornerRadius: 8).fill(.black.opacity(0.35)) } }
                 word(l.name, on: on)
                 Spacer(minLength: 4)
                 if layers.unchecked.contains(l.id) {
                     Text(tr("Check")).font(.system(size: 11, weight: .semibold)).foregroundStyle(.black).lineLimit(1)
-                        .padding(.horizontal, 8).frame(height: 20).background(LayerStyle.action, in: Capsule())
+                        .padding(.horizontal, 8).frame(height: 20).background(NoticeColors.lock, in: Capsule())
                 }
                 Text(MaskDial.strength.text(l.opacity)).font(.system(size: 13).monospacedDigit())
             }
@@ -324,14 +333,14 @@ struct PastedCard: View {
         HStack(spacing: 8) {
             Text(tr("Match exposure")).font(.system(size: 13)).lineLimit(1).minimumScaleFactor(0.7).accessibilityHidden(true)
             if wide { Spacer(minLength: 0) }
-            Toggle(tr("Match exposure"), isOn: Binding(get: { on }, set: set)).labelsHidden().tint(.accentColor)
+            Toggle(tr("Match exposure"), isOn: Binding(get: { on }, set: set)).labelsHidden().tint(NoticeColors.lock)
                 .accessibilityIdentifier("editor.match")
         }
     }
 
     private func button(_ title: String, _ id: String, _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Text(title).font(.system(size: 14, weight: .semibold)).foregroundStyle(LayerStyle.action)
+            Text(title).font(.system(size: 14, weight: .semibold)).foregroundStyle(NoticeColors.lock)
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
                 .frame(minWidth: 44, minHeight: 44, alignment: .leading)

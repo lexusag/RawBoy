@@ -64,6 +64,8 @@ Row: `Auto` (pinned left), then Exposure, Contrast, Highlights, Shadows, Warmth,
 
 ## A part of the photo (Local edits)
 
+Page 41 (2026-12-26) changes this: Sky and Ground are two rows, `What to change?` opens at once while there are no local edits, the switches stand on the photo, the other tabs open with one tap and Retouch without a face opens Heal.
+
 - The layers button opens **Local edits** (frame `layers`): the parts, then `Whole photo` at the bottom. Empty state: `No local edits yet` and one line on what `+` does (frame `empty_local`).
 - `+` asks **What to change?** (frame `add`). Same five kinds as today, named by purpose, the technical word in the small line: A spot (radial), Sky or ground (gradient), Paint it (brush), Everything again (full frame), A face.
 - A part's `⋯` menu (frame `x_v_layer_menu`): **`Edit mask`** first (Alex's own ask), then Invert mask, Rename, Duplicate, Copy, Reset adjustments, Delete.

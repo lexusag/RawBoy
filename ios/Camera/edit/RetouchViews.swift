@@ -12,21 +12,10 @@ struct RetouchPanel: View {
         if retouch.noFaces { nobody } else { values }
     }
 
-    private var sections: some View {
-        SegmentBar(items: RetouchSection.allCases.map { .init(value: $0, title: tr($0.title), id: "editor.retouch.\($0.rawValue)", edited: retouch.isEdited($0)) },
-                   picked: retouch.section, onPick: retouch.show)
-            .fixedSize()
-    }
-
     /** The words about it are on the photo (NoFaces). */
     private var nobody: some View {
         VStack(spacing: 0) {
-            HStack { sections; Spacer(minLength: 0) }
-                .padding(.leading, wide ? 0 : 8)
-                .frame(height: wide ? 36 : 48)
-                .padding(.bottom, wide ? 0 : names > 70 ? 14 : 6)
-                .frame(height: wide ? nil : names, alignment: .bottom)
-            if wide { Spacer(minLength: 0) }
+            if wide { Spacer(minLength: 0) } else { Color.clear.frame(height: names) }
             RulerRow(layers: model.layers) { HStack(spacing: 8) { ways }.frame(maxHeight: .infinity) } right: { EmptyView() }
         }
     }
@@ -53,7 +42,7 @@ struct RetouchPanel: View {
 
     private var values: some View {
         let d = retouch.dial, v = retouch.value(d)
-        return ControlPanel(layers: model.layers, parts: parts, halves: AnyView(sections), left: retouch.section == .heal ? nil : auto, enabled: retouch.canTurn) {
+        return ControlPanel(layers: model.layers, parts: parts, left: retouch.section == .heal ? nil : auto, enabled: retouch.canTurn) {
             ValueRuler(title: tr(d.title), spoken: retouch.shown(d) == nil ? tr("Mixed") : d.text(v, turning: false), scale: d, value: v, home: d.home,
                        range: RetouchDial.range, enabled: retouch.canTurn, begin: model.beginDrag, move: retouch.drag(to:), end: model.endDrag,
                        reset: { retouch.set(d, to: d.home) }, nudge: { retouch.nudge(up: $0) })
@@ -68,7 +57,7 @@ struct RetouchPanel: View {
         }
     }
 
-    private var auto: RowAction { RowAction(id: "editor.retouch.auto", title: tr("Auto"), spoken: tr("Auto retouch"), action: retouch.auto) }
+    private var auto: RowAction { RowAction(id: "editor.retouch.auto", title: tr("Auto"), spoken: tr("Auto retouch"), icon: "wand.and.stars", round: true, action: retouch.auto) }
 
     private var parts: [RowPart] {
         retouch.section.dials.map { d in
@@ -76,6 +65,20 @@ struct RetouchPanel: View {
             return .value(ValueItem(id: "editor.retouch.\(d.rawValue)", title: tr(d.title), text: text, selected: d == retouch.dial, home: v == d.home,
                                     pick: { retouch.pick(d) }, reset: { retouch.set(d, to: d.home) }))
         }
+    }
+}
+
+/** On the photo in Retouch: from part to part. */
+struct RetouchSwitch: View {
+    @ObservedObject var retouch: RetouchEditor
+    /** Has the values: the dots follow them. */
+    @ObservedObject var model: PhotoEditorModel
+
+    var body: some View {
+        SegmentBar(items: RetouchSection.allCases.map { .init(value: $0, title: tr($0.title), id: "editor.retouch.\($0.rawValue)", edited: retouch.isEdited($0)) },
+                   picked: retouch.section, background: .black.opacity(0.8), onPick: retouch.show)
+            .environment(\.editorWide, false)
+            .fixedSize()
     }
 }
 

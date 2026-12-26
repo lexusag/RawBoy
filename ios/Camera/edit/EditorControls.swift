@@ -75,8 +75,8 @@ private struct PhotoControls: View {
 
     var body: some View {
         let dial = model.dial, picking = model.pickingWhite, more = model.onMore
-        let auto = RowAction(id: "editor.auto", title: tr("Auto"), spoken: tr("Auto light and color"), action: model.auto)
-        ControlPanel(layers: model.layers, parts: parts, back: model.back, left: picking || more && !wide ? nil : auto, enabled: model.canTurn, pinnedLine: !picking) {
+        let auto = RowAction(id: "editor.auto", title: tr("Auto"), spoken: tr("Auto light and color"), icon: "wand.and.stars", round: true, action: model.auto)
+        ControlPanel(layers: model.layers, parts: parts, back: model.back, left: picking || more && !wide ? nil : auto, enabled: model.canTurn) {
             ValueRuler(title: tr(dial.title), spoken: dial.text(model.value(dial)), scale: dial, value: model.value(dial), home: model.home(dial),
                        range: model.range(dial), enabled: model.canTurn, begin: model.beginDrag, move: model.drag(to:), end: model.endDrag,
                        reset: { model.reset(dial) }, nudge: { model.nudge(dial, up: $0) })
@@ -91,7 +91,7 @@ private struct PhotoControls: View {
             } else if wide || more {
                 CurvePill(tone: model.tone)
             } else {
-                RowPill(item: RowAction(id: "editor.adjust.more", title: tr("More"), spoken: tr("More adjustments"), arrow: .into, edited: model.moreEdited, action: model.showMore))
+                RowPill(item: RowAction(id: "editor.adjust.more", title: tr("More"), spoken: tr("More adjustments"), arrow: .into, round: true, edited: model.moreEdited, action: model.showMore))
             }
         }
     }
@@ -116,14 +116,14 @@ private struct PhotoControls: View {
     }
 }
 
-/** The values of a part of the photo, or its mask, or the brush: the switch at the row's start tells which. */
+/** The values of a part of the photo, or its mask, or the brush: the switch on the photo tells which. */
 private struct LayerControls: View {
     @ObservedObject var layers: LayerEditor
     @ObservedObject var model: PhotoEditorModel
 
     var body: some View {
         let dial = layers.dial, value = layers.value(dial)
-        ControlPanel(layers: layers, parts: parts, back: model.back, halves: layers.brushing ? nil : AnyView(halves), enabled: model.canTurn, pinnedLine: true) {
+        ControlPanel(layers: layers, parts: parts, back: model.back, enabled: model.canTurn) {
             ValueRuler(title: tr(dial.title), spoken: dial.text(value), scale: dial.scale, value: value, home: layers.home(dial), range: layers.range(dial),
                        enabled: model.photo != nil, begin: layers.beginDial, move: layers.drag(to:), end: layers.endDial, reset: { layers.reset(dial) },
                        nudge: { layers.nudge(up: $0) })
@@ -143,12 +143,6 @@ private struct LayerControls: View {
         }
     }
 
-    private var halves: some View {
-        SegmentBar(items: [.init(value: false, title: tr("Adjust"), id: "editor.part.adjust"), .init(value: true, title: tr("Mask"), id: "editor.part.mask")],
-                   picked: layers.onMask, onPick: { layers.show(mask: $0) })
-            .fixedSize()
-    }
-
     private var parts: [RowPart] {
         let values = layers.shownDials.map { d in
             let v = layers.value(d), on = d == layers.dial
@@ -160,6 +154,18 @@ private struct LayerControls: View {
         let auto = layers.tip.auto && !layers.tip.erase
         return values + [.value(ValueItem(id: "editor.mask.auto", title: tr("Auto edge"), text: tr(auto ? "On" : "Off"), selected: false, home: !auto, opens: true,
                                           pick: { if !layers.tip.erase { layers.toggleAuto() } }))]
+    }
+}
+
+/** On the photo while a part of it is edited: its values or its mask. */
+struct PartSwitch: View {
+    @ObservedObject var layers: LayerEditor
+
+    var body: some View {
+        SegmentBar(items: [.init(value: false, title: tr("Adjust"), id: "editor.part.adjust"), .init(value: true, title: tr("Mask"), id: "editor.part.mask")],
+                   picked: layers.onMask, background: .black.opacity(0.8), onPick: { layers.show(mask: $0) })
+            .environment(\.editorWide, false)
+            .fixedSize()
     }
 }
 

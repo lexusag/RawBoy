@@ -128,11 +128,19 @@ struct RowAction: Identifiable {
     /** Instead of the title where the row is too narrow for it. */
     var icon: String?
     var arrow = Arrow.none
+    /** A circle with the icon or the arrow alone, which leaves the row to the values. */
+    var round = false
     var on = false
     /** Something was changed in what it opens. */
     var edited = false
     var enabled = true
     let action: () -> Void
+
+    var rounded: RowAction {
+        var a = self
+        a.round = true
+        return a
+    }
 }
 
 struct RowPill: View {
@@ -141,12 +149,21 @@ struct RowPill: View {
 
     var body: some View {
         Button(action: item.action) {
-            HStack(spacing: 4) {
-                if item.arrow == .back { arrow("chevron.left") }
-                if icons, let icon = item.icon { Image(systemName: icon).font(.system(size: 14, weight: .semibold)) } else { Text(item.title) }
-                if item.arrow == .into { arrow("chevron.right") }
+            Group {
+                if item.round {
+                    Image(systemName: item.icon ?? (item.arrow == .back ? "chevron.left" : "chevron.right")).font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 36, height: 36)
+                        .background(EditorStyle.bar, in: Circle())
+                } else {
+                    HStack(spacing: 4) {
+                        if item.arrow == .back { arrow("chevron.left") }
+                        if icons, let icon = item.icon { Image(systemName: icon).font(.system(size: 14, weight: .semibold)) } else { Text(item.title) }
+                        if item.arrow == .into { arrow("chevron.right") }
+                    }
+                    .modifier(PillLook(on: item.on))
+                }
             }
-            .modifier(PillLook(on: item.on))
             .overlay(alignment: .topTrailing) { Circle().fill(NoticeColors.lock).frame(width: 6, height: 6).opacity(item.edited ? 1 : 0) }
             .opacity(item.enabled ? 1 : 0.35)
             .frame(minWidth: 44, minHeight: 44)
@@ -202,21 +219,17 @@ enum RowPart: Identifiable {
 
 /**
  * The controls of a tab: the row of names and the ruler under the photo, or a list, the ruler and the pills beside it. The layers' button is always
- * there. Only the names scroll: [back], the switch and [left] stay at the row's start, [pinned] at its end. Beside the photo the way back is the
+ * there. Only the names scroll: [back] and [left] stay at the row's start, [pinned] at its end. Beside the photo the way back is the
  * column's title (PhotoEditorView).
  */
 struct ControlPanel<Ruler: View, Right: View, Pinned: View>: View {
     let layers: LayerEditor
     let parts: [RowPart]
     var back: RowAction?
-    /** Between two halves of the tab. */
-    var halves: AnyView?
     /** Done with one tap, before the values. */
     var left: RowAction?
-    /** Nothing works but the layers' button, the way back and the switch. */
+    /** Nothing works but the layers' button and the way back. */
     var enabled = true
-    /** A line before what is pinned: it opens something of its own. */
-    var pinnedLine = false
     @ViewBuilder let ruler: Ruler
     /** Right of the ruler. */
     @ViewBuilder let right: Right
@@ -242,11 +255,8 @@ struct ControlPanel<Ruler: View, Right: View, Pinned: View>: View {
     var body: some View {
         if wide {
             VStack(spacing: 8) {
-                VStack(spacing: 8) {
-                    if let halves { HStack { halves; Spacer(minLength: 0) }.frame(height: 36) }
-                    list.frame(maxHeight: .infinity).opacity(dim).disabled(!enabled)
-                }
-                .modifier(Covered(covered: covered))
+                list.frame(maxHeight: .infinity).opacity(dim).disabled(!enabled)
+                    .modifier(Covered(covered: covered))
                 ruler.frame(height: rulerHeight).opacity(dim).disabled(!enabled)
                 HStack(spacing: 2) {
                     LayersButton(layers: layers)
@@ -297,22 +307,23 @@ struct ControlPanel<Ruler: View, Right: View, Pinned: View>: View {
     private var row: some View {
         HStack(spacing: 0) {
             HStack(spacing: 4) {
-                if let back { RowPill(item: back) }
-                halves
+                if let back { RowPill(item: back.rounded) }
                 if let left { RowPill(item: left).opacity(dim).disabled(!enabled) }
             }
             .fixedSize(horizontal: true, vertical: false)
-            .padding(.leading, back == nil && halves == nil && left == nil ? 0 : 8)
+            .padding(.leading, back == nil && left == nil ? 0 : 8)
             ScrollViewReader { scroll in
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 0) { ForEach(parts) { part($0).id($0.id) } }
-                        .padding(.horizontal, Self.fade / 2)
+                        // Nothing before them: they start under the layers' button.
+                        .padding(.leading, back == nil && left == nil ? 8 : 2)
+                        .padding(.trailing, Self.fade / 2)
                 }
                 .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
                 // The names go out at the edge: there are more.
                 .mask {
                     HStack(spacing: 0) {
-                        LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing).frame(width: Self.fade)
+                        LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing).frame(width: 8)
                         Color.black
                         LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing).frame(width: Self.fade)
                     }
@@ -335,10 +346,7 @@ struct ControlPanel<Ruler: View, Right: View, Pinned: View>: View {
     }
 
     private var end: some View {
-        HStack(spacing: 4) {
-            if pinnedLine { line }
-            pinned
-        }
+        HStack(spacing: 4) { pinned }
     }
 
     private static var fade: CGFloat { 12 }
@@ -368,8 +376,8 @@ struct ControlPanel<Ruler: View, Right: View, Pinned: View>: View {
 }
 
 extension ControlPanel where Pinned == EmptyView {
-    init(layers: LayerEditor, parts: [RowPart], halves: AnyView? = nil, left: RowAction? = nil, enabled: Bool = true, @ViewBuilder ruler: () -> Ruler, @ViewBuilder right: () -> Right) {
-        self.init(layers: layers, parts: parts, halves: halves, left: left, enabled: enabled, ruler: ruler, right: right) { EmptyView() }
+    init(layers: LayerEditor, parts: [RowPart], left: RowAction? = nil, enabled: Bool = true, @ViewBuilder ruler: () -> Ruler, @ViewBuilder right: () -> Right) {
+        self.init(layers: layers, parts: parts, left: left, enabled: enabled, ruler: ruler, right: right) { EmptyView() }
     }
 }
 
@@ -383,17 +391,17 @@ struct Covered: ViewModifier {
 /** A value in the row: its name and its number, always, 0 too. */
 private struct NameCell: View {
     let item: ValueItem
-    @Environment(\.editorNames) private var names
 
     var body: some View {
         VStack(spacing: 3) {
-            Text(item.title).font(.system(size: 11, weight: .semibold)).foregroundStyle(item.nameColor).padding(.horizontal, 2)
+            Text(item.title).font(.system(size: 11, weight: .semibold)).foregroundStyle(item.nameColor)
             Text(item.text).font(.system(size: 15, weight: item.home && !item.selected ? .regular : .semibold).monospacedDigit()).foregroundStyle(item.numberColor)
         }
         .lineLimit(1)
         // A long word gets the room it needs: the row scrolls.
         .fixedSize()
-        .frame(minWidth: names > 70 ? 70 : 84, minHeight: 48)
+        .padding(.horizontal, 6)
+        .frame(minWidth: 44, minHeight: 48)
         .modifier(Pickable(item: item))
     }
 }

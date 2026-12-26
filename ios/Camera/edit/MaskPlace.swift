@@ -50,12 +50,24 @@ struct MaskPlace {
         return [a, SIMD2(b.x, a.y), b, SIMD2(a.x, b.y)].map(image)
     }
 
-    /** A new mask in the middle of what is on screen, upright there. */
-    func new(_ kind: LayerKind, name: String) -> MaskLayer {
+    /** Sky and ground start at their own side of what is on screen, the full effect outwards; the others in the middle. */
+    func new(_ way: LayerWay, name: String) -> MaskLayer {
+        switch way {
+        case .sky: new(way.kind, name: name, at: -Self.side, up: true)
+        case .ground: new(way.kind, name: name, at: Self.side)
+        case .radial, .brush, .whole: new(way.kind, name: name)
+        }
+    }
+
+    /** How far from the middle a gradient's own middle is, in heights of what is on screen. */
+    private static let side = 0.15
+
+    /** A new mask on what is on screen, upright there: [at] heights below its middle, or turned over ([up]). */
+    func new(_ kind: LayerKind, name: String, at: Double = 0, up: Bool = false) -> MaskLayer {
         let (a, b) = seen, x = (a.x + b.x) / 2
         let top = image(SIMD2(x, a.y)), bottom = image(SIMD2(x, b.y)), way = bottom - top
         let length = max(hypot(way.x, way.y), 1)
-        return math.new(kind, name: name, centre: image(middle), height: length, down: way / length)
+        return math.new(kind, name: name, centre: image(middle) + way * at, height: length, down: way / (up ? -length : length))
     }
 
     /** Screen pixels of a brush's radius (long sides of the image) at a place of the image. */
