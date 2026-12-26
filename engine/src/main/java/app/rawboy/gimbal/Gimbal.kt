@@ -12,6 +12,7 @@ import androidx.core.content.ContextCompat
 import app.rawboy.gimbal.GimbalFollow.Directions
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.Locale
 import kotlin.math.abs
 
 /**
@@ -48,6 +49,9 @@ class Gimbal(context: Context, private val onEvent: (GimbalEvent) -> Unit) {
     /** The handle's button bytes last logged. */
     private var buttons = 0
     private var sequence = 0
+    /** When a turn was last logged, and the commands Bluetooth didn't take since. */
+    private var turnLogged = 0L
+    private var refused = 0
     private var moving = false
     private var saved = follow.directions
 
@@ -136,6 +140,16 @@ class Gimbal(context: Context, private val onEvent: (GimbalEvent) -> Unit) {
         Log.d(TAG, "handle $now")
     }
 
+    /** Once a second while it turns: what it is asked for, to tell a gimbal that doesn't obey from one not asked. */
+    private fun logTurn(yaw: Float, pitch: Float, sent: Boolean) {
+        if (!sent) refused++
+        val now = SystemClock.uptimeMillis()
+        if (now - turnLogged < TURN_LOG_MS) return
+        Log.i(TAG, "turning at %.1f, %.1f deg/s; %d commands not sent; %s".format(Locale.ROOT, yaw, pitch, refused, follow.state()))
+        turnLogged = now
+        refused = 0
+    }
+
     private fun tell(event: GimbalEvent) {
         Log.i(TAG, "pressed: $event")
         onEvent(event)
@@ -150,7 +164,9 @@ class Gimbal(context: Context, private val onEvent: (GimbalEvent) -> Unit) {
             val still = abs(yaw) < MIN_SPEED && abs(pitch) < MIN_SPEED
             // Nothing is sent while nothing moves, so the stick and the gimbal's own modes work as ever.
             if (!still) {
-                if (send(yaw, pitch)) moving = true
+                val sent = send(yaw, pitch)
+                if (sent) moving = true
+                logTurn(yaw, pitch, sent)
             } else if (moving && send(0f, 0f)) {
                 moving = false
             }
@@ -226,6 +242,7 @@ class Gimbal(context: Context, private val onEvent: (GimbalEvent) -> Unit) {
         private const val TICK_MS = (GimbalFollow.TICK * 1000f).toLong()
         /** Longer than a few ticks: a lost command doesn't stop a turn, a hung app does. */
         private const val COMMAND_SECONDS = 0.2f
+        private const val TURN_LOG_MS = 1_000L
         private const val MIN_SPEED = 0.05f
         private const val LINGER_MS = 5_000L
 

@@ -1,5 +1,6 @@
 package app.rawboy.gimbal
 
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.atan
 import kotlin.math.max
@@ -321,6 +322,11 @@ class GimbalFollow(var directions: Directions = Directions()) {
             }
         }
     }
+
+    /** Where the subject is in the picture and where it should be, for the log. */
+    fun state(): String = "subject at %.1f, %.1f deg, to be at %.1f, %.1f; %s".format(
+        Locale.ROOT, pan.place - pan.heading, tilt.place - tilt.heading, pan.aim, tilt.aim, directions,
+    )
 
     /** Following ends; the gimbal eases to a stop over the next [speed]s. */
     fun stop() {

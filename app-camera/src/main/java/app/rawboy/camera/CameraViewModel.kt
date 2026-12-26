@@ -2376,6 +2376,28 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     /** True once a camera has opened in this ViewModel instance (distinguishes cold vs warm power launches). */
     private var hasOpenedCamera = false
 
+    private val _photoLaunches = MutableStateFlow(0)
+
+    /** Counts the double presses of the power button: each closes Settings and the gallery, left open from before. */
+    val photoLaunches = _photoLaunches.asStateFlow()
+    private var photoLaunch: Job? = null
+
+    /**
+     * A double press of the power button always opens the camera ready to take a photo: a camera still in memory was in
+     * whatever mode it was left in, so the first press of the shutter recorded a video. A recording or a long exposure
+     * that is still being finished keeps its mode until it is done.
+     */
+    fun openForPhoto() {
+        cancelSelfTimer()
+        _photoLaunches.value++
+        photoLaunch?.cancel()
+        photoLaunch = viewModelScope.launch {
+            combine(_recordingMs, _longExposing) { recording, exposing -> recording == null && !exposing }.first { it }
+            if (_videoMode.value) setVideoMode(false)
+            if (_longMode.value) setLongMode(false)
+        }
+    }
+
     /**
      * Applies [CameraSettings.powerLaunchCamera] when RawBoy Camera is opened via a power-button double press
      * (`STILL_IMAGE_CAMERA` / `STILL_IMAGE_CAMERA_SECURE`): defaults to back `W`, opens the user's selected camera/lens,
