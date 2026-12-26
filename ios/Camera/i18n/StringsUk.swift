@@ -2578,4 +2578,8 @@ let ukrainian: [String: String] = [
         "Під'єднайте його, щоб видалити і їх.",
     "There is room for %s of %s. The series then ends by itself.":
         "Місця вистачить на %s із %s. Далі серія зупиниться сама.",
+    "The iPhone is too hot. The export goes on by itself when it cools down.":
+        "iPhone перегрівся. Експорт продовжиться сам, коли він охолоне.",
+    "The series did not start: try again":
+        "Серія не почалась: спробуйте ще раз",
 ]

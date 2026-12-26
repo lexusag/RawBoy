@@ -237,4 +237,20 @@ final class TimelapsePackageTests: XCTestCase {
         let big = TimelapseGifEstimate.bytes(frames: 100, width: 640, height: 360)
         XCTAssertEqual(big, small * 4, accuracy: 4)
     }
+
+    /** The editor may have been opened before the camera wrote how the series was shot: closing it must not wipe that. */
+    func testEditsLeaveHowItWasShot() {
+        var kept = TimelapseManifest.Series(interval: 5, planned: 10, format: .compressed)
+        kept.shot = "shot"; kept.look = "film:a@100"; kept.context = "context"; kept.ended = .done
+        var editor = TimelapseManifest.Series(interval: 5, planned: 10, format: .compressed)
+        editor.edited = "edited"; editor.fps = 24; editor.every = 2; editor.trimStart = 0.1; editor.trimEnd = 0.9
+        kept.takeEdits(from: editor)
+        XCTAssertEqual(kept.shot, "shot")
+        XCTAssertEqual(kept.look, "film:a@100")
+        XCTAssertEqual(kept.context, "context")
+        XCTAssertEqual(kept.ended, .done)
+        XCTAssertEqual(kept.edited, "edited")
+        XCTAssertEqual([kept.fps, kept.every], [24, 2])
+        XCTAssertEqual([kept.trimStart, kept.trimEnd], [0.1, 0.9])
+    }
 }

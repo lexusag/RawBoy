@@ -45,7 +45,6 @@ struct TimelapseGalleryGrid: View {
                     ForEach(items, id: \.id) { item in
                         TimelapseTile(manifest: item, exported: exporter.job.flatMap { $0.id == item.id ? $0.fraction : nil })
                             .onTapGesture { onOpen(item, false) }
-                            .hapticOnHold()
                             .contextMenu {
                                 let busy = exporter.job?.id == item.id
                                 if item.isSeries {
@@ -63,6 +62,7 @@ struct TimelapseGalleryGrid: View {
                             }
                             .accessibilityElement(children: .combine)
                             .accessibilityAddTraits(.isButton)
+                            .accessibilityIdentifier("gallery.timelapse.\(item.id)")
                             .accessibilityAction(named: tr("Delete")) { deleting = item }
                     }
                 }

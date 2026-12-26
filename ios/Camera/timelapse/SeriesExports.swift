@@ -44,6 +44,12 @@ final class SeriesExports: ObservableObject {
 
     private var task: Task<Void, Never>?
 
+    /** The phone is too hot to develop (ThermalPolicy.pauseDevelop): the export stands still, and the screen may lock. */
+    @Published private(set) var hot = false
+    func setHot(_ on: Bool) { if hot != on { hot = on } }
+    /** At work now, so the screen has to stay on. */
+    var busy: Bool { job != nil && !hot }
+
     func cancel() { task?.cancel() }
 
     /** [state]: the develop of every frame. [save]: the camera's way into Photos (its error, or nil). */
@@ -60,6 +66,7 @@ final class SeriesExports: ObservableObject {
             let count = min(Self.gifSeconds * Self.gifFps, max(1, Int(Double(clip.count) / max(1, step))))
             picked = (0..<count).map { clip[min(clip.count - 1, Int(Double($0) * max(1, step)))] }
         }
+        Self.waited = 0
         job = Job(id: manifest.id, kind: kind, total: picked.count)
         let name = manifest.id + (kind == .gif ? ".gif" : ".mp4")
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(name)
@@ -103,7 +110,7 @@ final class SeriesExports: ObservableObject {
     private func report(_ done: Int, _ seconds: Double) {
         guard var j = job else { return }
         j.done = done
-        j.left = done >= 3 ? Int(seconds / Double(done) * Double(j.total - done)) : nil
+        j.left = done >= 3 ? Int(max(0, seconds - Self.waited) / Double(done) * Double(j.total - done)) : nil
         job = j
     }
 
@@ -111,11 +118,14 @@ final class SeriesExports: ObservableObject {
     private func saveAgain(_ id: String, _ save: @escaping (URL) async -> Error?) {
         notices = []
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(id + ".mp4")
-        try? FileManager.default.removeItem(at: file)
+        let clip = TimelapseStore.clipURL(id)
         Task {
             do {
-                // The saver may take its file away: the package keeps its own.
-                try FileManager.default.copyItem(at: TimelapseStore.clipURL(id), to: file)
+                // The saver may take its file away: the package keeps its own. Without that one the first file is all there is.
+                if FileManager.default.fileExists(atPath: clip.path) {
+                    try? FileManager.default.removeItem(at: file)
+                    try FileManager.default.copyItem(at: clip, to: file)
+                }
                 if let error = await save(file) { throw error }
                 notices.post(Notice(tr("Video saved to Photos › %s", Edition.album)))
             } catch {
@@ -150,9 +160,16 @@ final class SeriesExports: ObservableObject {
     /** Frames in a piece of the video: what is done again at most after the app was away. */
     private nonisolated static let piece = 150
 
-    /** Waits while the app is not on screen: the GPU isn't ours then. */
+    /** Seconds spent waiting in this export: they say nothing about its pace. */
+    private static var waited = 0.0
+
+    /** Waits while the app is not on screen, as the GPU isn't ours then, and while the phone is too hot. */
     private static func onScreen() async throws {
-        while UIApplication.shared.applicationState == .background { try await Task.sleep(for: .milliseconds(500)) }
+        while UIApplication.shared.applicationState == .background || shared.hot {
+            let from = Date()
+            try await Task.sleep(for: .milliseconds(500))
+            waited += Date().timeIntervalSince(from)
+        }
         try Task.checkCancellation()
     }
 
@@ -199,7 +216,16 @@ final class SeriesExports: ObservableObject {
                 log.notice("series video: piece \(pieces.count) again after the background")
             }
         }
-        try await join(pieces, to: file)
+        while true {
+            try await onScreen()
+            let before = await departures
+            do {
+                try await join(pieces, to: file)
+                break
+            } catch {
+                guard !(error is CancellationError), await departures != before else { throw error }
+            }
+        }
         let seconds = Date().timeIntervalSince(start)
         log.notice("series video: \(picked.count) frames \(size.0)x\(size.1) in \(seconds, privacy: .public) s")
         return size
@@ -207,7 +233,7 @@ final class SeriesExports: ObservableObject {
 
     private nonisolated static func join(_ pieces: [URL], to file: URL) async throws {
         try? FileManager.default.removeItem(at: file)
-        if pieces.count == 1 { return try FileManager.default.moveItem(at: pieces[0], to: file) }
+        if pieces.count == 1 { return try FileManager.default.copyItem(at: pieces[0], to: file) }
         let whole = AVMutableComposition()
         guard let track = whole.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else {
             throw TimelapseFrames.Failure(message: tr("Export failed: %s", "MP4"))

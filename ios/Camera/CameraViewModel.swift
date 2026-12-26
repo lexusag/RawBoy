@@ -598,7 +598,9 @@ final class CameraViewModel: ObservableObject {
     /** The series that just ended: the gallery button opens its editor until the next shot. */
     @Published private(set) var lastSeries: TimelapseManifest?
     /** The camera is being held still for a series that is about to start. */
-    private var seriesTask: Task<Void, Never>?
+    @Published private var seriesTask: Task<Void, Never>?
+    /** Between the shutter and the first frame, while focus and exposure come to a stand: nothing else may be touched. */
+    var seriesStarting: Bool { seriesTask != nil }
     /** The look a series is shot with (LookPick.text). */
     private var lookOfSeries: String?
     /** How the phone was held when the series started (currentDeviceDegrees). */
@@ -876,7 +878,8 @@ final class CameraViewModel: ObservableObject {
             interval.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() },
             interval.$dark.dropFirst().sink { [weak self] dark in self?.renderer.idleFps = dark ? 1 : nil },
             // A long export keeps the screen on, in the editor or out of it.
-            SeriesExports.shared.$job.map { $0 != nil }.removeDuplicates().receive(on: DispatchQueue.main).sink { [weak self] _ in self?.updateIdleTimer() },
+            SeriesExports.shared.$job.map { $0 != nil }.combineLatest(SeriesExports.shared.$hot).removeDuplicates { $0 == $1 }
+                .receive(on: DispatchQueue.main).sink { [weak self] _ in self?.updateIdleTimer() },
         ]
         // A package made at the moment a crash hit holds no take yet: its folder is dropped.
         TimelapseStore.removeUnfinished()
@@ -1230,6 +1233,7 @@ final class CameraViewModel: ObservableObject {
         }
         renderer.thermalLimited = actions.throttleFps24
         saver.setThermalHold(actions.pauseDevelop)
+        SeriesExports.shared.setHot(actions.pauseDevelop)
         // A followed subject costs less: fewer tracked frames, no whole-frame search after a loss.
         subject.setHot(thermal.policy.level >= .serious)
         controller.setDepthHot(thermal.policy.level >= .serious)
@@ -2929,7 +2933,7 @@ final class CameraViewModel: ObservableObject {
     func updateIdleTimer() {
         let galleryLeft = galleryOpen && ProcessInfo.processInfo.systemUptime - galleryOpenedAt >= IdlePolicy.steps[2]
         let on = IdlePolicy.keepsScreenOn(
-            recording: recorder != nil || finishingRecordings > 0 || longExposureRunning || isMerging || seriesRunning || SeriesExports.shared.job != nil,
+            recording: recorder != nil || finishingRecordings > 0 || longExposureRunning || isMerging || seriesRunning || SeriesExports.shared.busy,
             // Shots held back by heat don't count: the phone may lock and cool.
             saving: pending > 0 && !thermal.policy.actions.pauseDevelop,
             active: active, viewfinder: !galleryLeft && status != .needsPermission, charging: charging,
@@ -3956,6 +3960,7 @@ final class CameraViewModel: ObservableObject {
 
     private func leaveInterval() {
         interval.smoothHint = false
+        interval.settings.smooth = false
         intervalMode = false
         lastSeries = nil
         change { $0.seriesFormat = nil }
@@ -4019,6 +4024,8 @@ final class CameraViewModel: ObservableObject {
         seriesTask = Task {
             // Focus finishes its move first, then everything stands; the held exposure needs a few frames to arrive.
             for _ in 0..<15 where controller.isSettling { try? await Task.sleep(for: .milliseconds(100)) }
+            // Ended meanwhile: the focus is free again and has to stay so.
+            guard !Task.isCancelled else { return }
             controller.holdFocus(true)
             try? await Task.sleep(for: .milliseconds(400))
             guard !Task.isCancelled else { return }
@@ -4029,7 +4036,12 @@ final class CameraViewModel: ObservableObject {
     }
 
     private func beginSeries(smooth: Bool) {
-        guard let held = manualExposure, status == .ready else { return endSeries(.interrupted) }
+        guard let held = manualExposure, status == .ready else {
+            // Nothing has begun yet, so there is no series to end: only what was held for it.
+            releaseSeries()
+            message = tr("The series did not start: try again")
+            return
+        }
         let range = controller.exposureRanges
         let start = ExposureRamp.Exposure(seconds: Double(held.exposureNs) / 1e9, iso: Double(held.iso))
         let camera = IntervalCamera(
@@ -4052,7 +4064,7 @@ final class CameraViewModel: ObservableObject {
         seriesDegrees = currentDeviceDegrees()
         let s = settings
         let first = SeriesFirst(settings: s, developEv: held.developEv, captureEv: held.capturedEv, meter: meterArea.turned(seriesDegrees),
-                                matchKey: recording == .proRaw ? live.map { $0.stats.key * exp2f(-$0.captureEv) } : nil,
+                                matchKey: live.map { $0.stats.key * exp2f(-$0.captureEv) },
                                 digitalZoom: s.zoomMode == .zoom ? digitalZoom : 1)
         lookOfSeries = LookPick(kind: s.monoMode ? .mono : s.filmMode ? .film : .lut, id: s.look.id, strength: s.strength).text
         interval.onFirstFrame = { [weak self] file, id in self?.describeSeries(id, file, first) }
@@ -4209,7 +4221,7 @@ final class CameraViewModel: ObservableObject {
     // MARK: - Long Exposure (Wave 5 Bayer + Wave 6 30 fps Video)
 
     func setLongExposureMode(_ on: Bool) {
-        guard recorder == nil, !isMerging, longExposureResult == nil, status == .ready, !switchingLens, !doubleBusy else { return }
+        guard recorder == nil, !seriesRunning, !isMerging, longExposureResult == nil, status == .ready, !switchingLens, !doubleBusy else { return }
         if on && doubleExposureMode { leaveDoubleExposure() }
         let format = settings.rawFormat
         if on && intervalOn {
@@ -4247,7 +4259,7 @@ final class CameraViewModel: ObservableObject {
 
     /** DOUBLE on (from PHOTO, LONG or VIDEO) or off (back to PHOTO, letting go of a held first shot). */
     func setDoubleExposureMode(_ on: Bool) {
-        guard recorder == nil, !isMerging, longExposureResult == nil, status == .ready, !switchingLens, !doubleBusy else { return }
+        guard recorder == nil, !seriesRunning, !isMerging, longExposureResult == nil, status == .ready, !switchingLens, !doubleBusy else { return }
         guard on else {
             leaveDoubleExposure()
             return
@@ -5698,7 +5710,10 @@ final class CameraViewModel: ObservableObject {
         let developEv: Float
         let captureEv: Float
         let meter: MeterArea
-        /** The viewfinder's key, for ProRAW (see developShot). */
+        /**
+         * The viewfinder's key: the series has to come out as bright as it was framed. ProRAW as in developShot; Bayer too, as a lens
+         * whose viewfinder isn't calibrated yet (previewScale) was up to 2 EV off.
+         */
         let matchKey: Float?
         let digitalZoom: Float
     }
@@ -5719,7 +5734,7 @@ final class CameraViewModel: ObservableObject {
         var a = AutoAnalysis.analyze(img, label: "series", noiseIsoScale: noiseScale, fallbackIso: img.iso, detectSkin: false,
                                      meter: first.meter, phoneAe: true, captureEv: captureEv, splitLuma: false, skinFeatures: false)
         if let m = first.matchKey, m > 0, a.stats.key > 0 {
-            // ProRAW's raw isn't at the viewfinder's brightness: read as extra compensation, as for a photo.
+            // The raw isn't at the viewfinder's brightness: read as extra compensation, as for a ProRAW photo.
             let offset = min(max(log2f(m * exp2f(captureEv) / a.stats.key), -3), 3)
             if abs(offset) > 0.05 {
                 captureEv -= offset

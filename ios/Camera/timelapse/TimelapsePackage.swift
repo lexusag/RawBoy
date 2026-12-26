@@ -69,6 +69,15 @@ struct TimelapseManifest: Codable, Equatable {
         static let rates = [24, 25, 30]
         static let steps = [1, 2, 4]
 
+        /** What the editor changes, taken over from [other]; how the series was shot stays as it is here. */
+        mutating func takeEdits(from other: Series) {
+            edited = other.edited
+            fps = other.fps
+            every = other.every
+            trimStart = other.trimStart
+            trimEnd = other.trimEnd
+        }
+
         /** Indices into [count] frames that the clip shows, after the trim and the thinning. Never empty while there are frames. */
         func picked(count: Int) -> [Int] {
             guard count > 0 else { return [] }
@@ -293,7 +302,8 @@ enum TimelapseStore {
     /** The DNGs in [folder], in the order they were shot. */
     static func frames(in folder: URL) -> [URL] {
         ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.fileSizeKey])) ?? [])
-            .filter { $0.pathExtension.lowercased() == "dng" }
+            // A Mac leaves "._00001.dng" beside the frames of a drive it has opened.
+            .filter { $0.pathExtension.lowercased() == "dng" && !$0.lastPathComponent.hasPrefix("._") }
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
     }
 

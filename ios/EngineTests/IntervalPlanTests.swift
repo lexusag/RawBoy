@@ -30,7 +30,7 @@ final class IntervalPlanTests: XCTestCase {
         XCTAssertEqual(s.interval, 5)
         XCTAssertEqual(s.total, 3600)
         XCTAssertEqual(s.format, .compressed)
-        XCTAssertTrue(s.smooth)
+        XCTAssertFalse(s.smooth, "never remembered")
         XCTAssertEqual(try JSONDecoder().decode(IntervalSettings.self, from: JSONEncoder().encode(s)), s)
     }
 

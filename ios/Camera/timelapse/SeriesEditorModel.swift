@@ -52,7 +52,7 @@ final class SeriesEditorModel: ObservableObject {
     @Published private(set) var dragging = false
     @Published var notices: [Notice] = []
 
-    let source: SeriesSource?
+    private(set) var source: SeriesSource?
     private var defaults = DevelopParams()
     private(set) var shot: DevelopParams?
     private var undone: [State] = []
@@ -73,7 +73,9 @@ final class SeriesEditorModel: ObservableObject {
     /** Pictures a second while the preview plays. */
     private static let playRate = 12.0
 
-    init(_ manifest: TimelapseManifest) {
+    init(_ given: TimelapseManifest) {
+        // The package may know more by now than the screen that opens it.
+        let manifest = TimelapseStore.load(given.id) ?? given
         self.manifest = manifest
         source = SeriesSource(manifest)
         missing = source == nil
@@ -95,8 +97,10 @@ final class SeriesEditorModel: ObservableObject {
     // MARK: - Opening
 
     func open() {
-        guard let source, loading == nil else { return }
+        guard source != nil, loading == nil else { return }
         loading = Task {
+            await waitForShot()
+            guard !Task.isCancelled, let source else { return }
             do {
                 let (defaults, shot, params) = try await Task.detached(priority: .userInitiated) { [edited = series.edited] in
                     let copy = try source.copy(0)
@@ -113,6 +117,18 @@ final class SeriesEditorModel: ObservableObject {
                 return
             }
             await makeStrip()
+        }
+    }
+
+    /** A series just shot gets its develop as soon as its first frame is through the camera's queue: a second or two. */
+    private func waitForShot() async {
+        for _ in 0..<20 where series.shot == nil && Date().timeIntervalSince(manifest.created) < 60 {
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled, let kept = TimelapseStore.load(manifest.id) else { return }
+            if kept.series?.shot != nil {
+                manifest = kept
+                source = SeriesSource(kept)
+            }
         }
     }
 
@@ -424,8 +440,8 @@ final class SeriesEditorModel: ObservableObject {
         manifest = m
         let write = {
             // The export may have marked the package meanwhile: only what the editor changes is written.
-            guard var kept = TimelapseStore.load(m.id), kept.series != nil else { return }
-            kept.series = m.series
+            guard var kept = TimelapseStore.load(m.id), let edits = m.series else { return }
+            kept.series?.takeEdits(from: edits)
             kept.fps = m.fps
             kept.duration = m.duration
             try? TimelapseStore.save(kept)

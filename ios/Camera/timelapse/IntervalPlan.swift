@@ -39,7 +39,10 @@ struct IntervalSettings: Codable, Equatable, Sendable {
     /** Seconds the series runs, 0 = until stopped. */
     var total = 5 * 3600
     var format = IntervalFormat.compressed
-    /** The camera adds light as it gets dark (`ExposureRamp`). Off: the exposure stays as it was at the start. */
+    /**
+     * The camera adds light as it gets dark (`ExposureRamp`). Off: the exposure stays as it was at the start. Asked for before
+     * each series and never remembered.
+     */
     var smooth = false
     /** What frames of each format weighed in the last series here, by the format's raw value. */
     var frameBytes: [String: Int64] = [:]
@@ -54,7 +57,6 @@ struct IntervalSettings: Codable, Equatable, Sendable {
         let total = (try? c.decodeIfPresent(Int.self, forKey: .total)) ?? nil
         self.total = total.flatMap { Self.totals.contains($0) ? $0 : nil } ?? def.total
         format = ((try? c.decodeIfPresent(IntervalFormat.self, forKey: .format)) ?? nil) ?? def.format
-        smooth = ((try? c.decodeIfPresent(Bool.self, forKey: .smooth)) ?? nil) ?? def.smooth
         frameBytes = ((try? c.decodeIfPresent([String: Int64].self, forKey: .frameBytes)) ?? nil) ?? [:]
     }
 

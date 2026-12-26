@@ -178,6 +178,7 @@ final class IntervalRecorder: ObservableObject {
     /** Ends the series now. A frame still being taken is let go; those on disk stay. */
     func stop(_ end: IntervalEnd) {
         guard let run, var m = manifest else { return }
+        settings.smooth = false
         let written = folder
         task?.cancel()
         task = nil

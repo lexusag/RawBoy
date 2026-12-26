@@ -72,7 +72,11 @@ struct SeriesEditorView: View {
         .buttonStyle(.plain)
         .onAppear {
             model.open()
-            if exporter.job?.id == model.manifest.id { showProgress = true } else if exports { showExport = true }
+            if exporter.job?.id == model.manifest.id { showProgress = true }
+        }
+        // Asked for from the gallery: once the first frame is read, as the export needs the develop and a sheet the screen.
+        .onChange(of: model.params != nil) { _, ready in
+            if ready, exports, exporter.job == nil { showExport = true }
         }
         .onDisappear { model.close() }
         .sheet(isPresented: $showExport) {
@@ -148,6 +152,9 @@ struct SeriesEditorView: View {
             if let picture = model.picture {
                 Image(decorative: picture, scale: 1).resizable().scaledToFit()
                     .overlay { GeometryReader { geo in cropLayer(geo.size) } }
+                    // On the picture itself, whose size follows the crop.
+                    .overlay(alignment: .topLeading) { tag("\(trFrames(model.count)) · RAW").padding(8) }
+                    .overlay(alignment: .topTrailing) { tag(tr(model.comparing ? "as shot" : "preview")).padding(8) }
             } else if model.missing {
                 Text(tr("The frames can't be opened. If they are on an SSD, connect it."))
                     .font(.subheadline).foregroundStyle(.white.opacity(0.72)).multilineTextAlignment(.center).padding(32)
@@ -156,8 +163,6 @@ struct SeriesEditorView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .overlay(alignment: .topLeading) { tag("\(trFrames(model.count)) · RAW").padding(8) }
-        .overlay(alignment: .topTrailing) { tag(tr(model.comparing ? "as shot" : "preview")).padding(8) }
         .overlay(alignment: .bottom) { playButton.padding(.bottom, 4) }
         .contentShape(Rectangle())
         // Held: the series as it was shot, as in the photo editor.
@@ -482,7 +487,8 @@ private struct SeriesProgressSheet: View {
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.white.opacity(0.7))
             }
-            Text(tr("You can close this window: it goes on while RawBoy is open. The series' tile shows how far it is."))
+            Text(exporter.hot ? tr("The iPhone is too hot. The export goes on by itself when it cools down.")
+                 : tr("You can close this window: it goes on while RawBoy is open. The series' tile shows how far it is."))
                 .font(.caption).foregroundStyle(.white.opacity(0.6)).multilineTextAlignment(.center)
             Spacer(minLength: 0)
             Button {

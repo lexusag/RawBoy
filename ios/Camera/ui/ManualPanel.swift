@@ -24,7 +24,7 @@ struct ManualPanel: View {
     private func isOff(_ control: ManualControl) -> Bool {
         switch control {
         case .ev: return vm.manualExposure != nil && !vm.videoMode
-        case .dr: return vm.videoMode || vm.manualExposure != nil || vm.flashFires || vm.isJpegOnly
+        case .dr: return vm.videoMode || vm.intervalOn || vm.manualExposure != nil || vm.flashFires || vm.isJpegOnly
         default: return false
         }
     }

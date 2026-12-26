@@ -494,6 +494,7 @@ struct CameraScreen: View {
             }
         }
         .overlay {
+            if vm.seriesStarting { Color.clear.contentShape(Rectangle()).ignoresSafeArea().accessibilityHidden(true) }
             if vm.interval.dark, let series { SeriesDarkScreen(run: series, wake: vm.interval.keepLight) }
         }
         .fileImporter(isPresented: $drivePicker, allowedContentTypes: [.folder]) { result in
