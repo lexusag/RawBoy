@@ -345,7 +345,7 @@ class ViewfinderRenderer(
     private var boxDown: PassProgram? = null
     private var tailScatter: PassProgram? = null
     private var lumaProgram: LumaProgram? = null
-    private var develop: DevelopProgram? = null
+    private var develop = LivePrograms()
     private var heldBlend: HeldBlendProgram? = null
     /** [heldFrame]'s texture and the [HeldFrame.imageId] it holds (GL thread); 0 = none. */
     private var heldTexture = 0
@@ -396,7 +396,6 @@ class ViewfinderRenderer(
     private fun ensureLumaProgram(): LumaProgram = lumaProgram ?: LumaProgram().also { lumaProgram = it }
     private fun ensureTurn(): TurnProgram = turn ?: TurnProgram().also { turn = it }
     private fun ensureFlatVideo(): FlatProgram = flatVideo ?: FlatProgram().also { flatVideo = it }
-    private fun ensureDevelop(): DevelopProgram = develop ?: DevelopProgram(forExport = false).also { develop = it }
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         val startedMs = SystemClock.uptimeMillis()
@@ -430,7 +429,7 @@ class ViewfinderRenderer(
         lumaProgram = null
         turn = null
         flatVideo = null
-        develop = null
+        develop = LivePrograms()
         heldBlend = null
         heldTexture = 0
         heldTextureId = Int.MIN_VALUE
@@ -776,7 +775,7 @@ class ViewfinderRenderer(
             drops.end()
             return
         }
-        val dev = ensureDevelop()
+        val dev = develop.of(p, haloPre)
         // Turned: drawn upright at the window's size turned back, then turned onto the window.
         val viewWidth = if (k % 2 == 1) this.viewHeight else this.viewWidth
         val viewHeight = if (k % 2 == 1) this.viewWidth else this.viewHeight
@@ -1220,7 +1219,7 @@ class ViewfinderRenderer(
             finishVideo(sink, enc, target.texture, k, pts)
             return
         }
-        val dev = ensureDevelop()
+        val dev = develop.of(p, haloPre)
         bindDevelopTextures(p)
         val geometry = SampleGeometry(
             w, h, PixelRect(0, 0, f.fullWidth, f.fullHeight), PixelRect(0, 0, outW, outH), f.fullWidth, f.fullHeight,
