@@ -57,6 +57,8 @@ class Gimbal(context: Context, private val onEvent: (GimbalEvent) -> Unit) {
     private var turnLogged = 0L
     private var refused = 0
     private var moving = false
+    /** When the last command went out. */
+    private var lastSent = 0L
     /** Every sighting and command in the log: `adb shell setprop log.tag.RawBoyGimbalTrace DEBUG`, then track anew. */
     private var tracing = false
     private var saved = follow.directions
@@ -198,14 +200,14 @@ class Gimbal(context: Context, private val onEvent: (GimbalEvent) -> Unit) {
             handle.tick(SystemClock.uptimeMillis()).forEach(::tell)
             val (yaw, pitch) = follow.speed(System.nanoTime(), handle.stickX, handle.stickY)
             val still = abs(yaw) < MIN_SPEED && abs(pitch) < MIN_SPEED
-            // Nothing is sent while nothing moves, so the stick and the gimbal's own modes work as ever.
+            // Hardly anything is sent while nothing moves, so the stick and the gimbal's own modes work as ever.
             if (!still) {
                 val sent = send(yaw, pitch)
                 if (sent) moving = true
                 if (tracing) Log.d(TRACE, "asked %.1f, %.1f%s".format(Locale.ROOT, yaw, pitch, if (sent) "" else ", not sent"))
                 logTurn(yaw, pitch, sent)
-            } else if (moving && send(0f, 0f)) {
-                moving = false
+            } else if (moving || SystemClock.uptimeMillis() - lastSent > KEEP_AWAKE_MS && handle.stickX == 0f && handle.stickY == 0f) {
+                if (send(0f, 0f)) moving = false
             }
             if (follow.directions != saved) saveDirections()
         }
@@ -258,7 +260,9 @@ class Gimbal(context: Context, private val onEvent: (GimbalEvent) -> Unit) {
 
     private fun send(yaw: Float, pitch: Float): Boolean {
         sequence = (sequence + 1) and 0xFFFF
-        return link.write(Duml.speed(yaw, pitch, COMMAND_SECONDS, sequence))
+        val sent = link.write(Duml.speed(yaw, pitch, COMMAND_SECONDS, sequence))
+        if (sent) lastSent = SystemClock.uptimeMillis()
+        return sent
     }
 
     private fun loadDirections() = Directions(
@@ -282,6 +286,8 @@ class Gimbal(context: Context, private val onEvent: (GimbalEvent) -> Unit) {
         private const val TICK_MS = (GimbalFollow.TICK * 1000f).toLong()
         /** Longer than a few ticks: a lost command doesn't stop a turn, a hung app does. */
         private const val COMMAND_SECONDS = 0.2f
+        /** The gimbal switches itself off after 3 min 10 s without a command, even while it holds a subject that sits still. */
+        private const val KEEP_AWAKE_MS = 60_000L
         private const val TURN_LOG_MS = 1_000L
         private const val MIN_SPEED = 0.05f
         private val DEGREES = Math.toDegrees(1.0).toFloat()

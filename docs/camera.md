@@ -120,6 +120,7 @@ correctly); **Settings › Mirror selfies** (Android; iOS: *Mirror front camera*
   - The first time, the gimbal wiggles about 4° to and fro for a second: that shows which way pan and tilt go, whatever
     the subject does, and is remembered. Then it turns at up to 60° a second. The gimbal stops within 0.4 s of losing the subject,
     and by itself 0.2 s after the last command. It is let go 5 s after leaving the camera.
+    With nothing to do the Osmo Mobile 7 switches itself off after about 3 minutes, so the camera tells it to stand still once a minute.
   - Only turning speeds are ever sent, no settings, calibration or firmware commands. Other Osmo Mobile models may follow
     a subject, but their buttons are ignored (their reports differ).
   - RawBoy Video has it too (`docs/raw-video.md`).
