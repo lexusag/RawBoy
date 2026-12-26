@@ -24,7 +24,6 @@ Pages:
 | 21 B&W toggle | B&W beside the shutter; sideways a chip beside the film name |
 | 22 Timelapse | partly in code: quick timelapse, editor, export, gallery, free space. Not in code: Interval, RAW, SSD, JPEG XL frames. Tile 6b: the line about the iPhone backup. The Interval screens here are the first sketch: see page 43 |
 | 23 Tracking | subject tracking: tap to track, states and settings |
-| 24 Photo editing | earlier proposal, replaced by page 37: Edit in the gallery viewer, Look / Light / Color / Crop, RAW only |
 | 25 Film effects | FX button beside the shutter: light leak and frame panel, dots, Effects section in Settings; landscape chips |
 | 26 Video stabilization | stabilization button: on / off / recording, both orientations |
 | 27 Manual panel | manual panel over the picture, video and photo |
