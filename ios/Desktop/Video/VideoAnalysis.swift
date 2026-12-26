@@ -346,26 +346,94 @@ enum VideoCache {
     }
 }
 
-/** Reading a file's sound, and knowing when somebody speaks in it. */
-enum VideoSound {
-    /** Hands [url]'s sound to [each] in float chunks, interleaved when [channels] is 2. */
-    static func read(_ url: URL, sampleRate: Double, channels: Int, each: ([Float]) throws -> Void) async throws {
-        let asset = AVURLAsset(url: url)
-        guard let track = try await asset.loadTracks(withMediaType: .audio).first else { return }
-        let reader = try AVAssetReader(asset: asset)
-        let out = AVAssetReaderTrackOutput(track: track, outputSettings: [
+/** Lets a few in at once; the others wait their turn without holding a thread. */
+actor VideoGate {
+    private var free: Int
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    init(_ places: Int) { free = places }
+
+    func enter() async {
+        if free > 0 {
+            free -= 1
+        } else {
+            await withCheckedContinuation { waiting.append($0) }
+        }
+    }
+
+    func leave() {
+        if waiting.isEmpty { free += 1 } else { waiting.removeFirst().resume() }
+    }
+}
+
+/**
+ * A file's sound in float chunks. AVFoundation makes the caller wait for each one, and to make it needs one of the few threads
+ * Swift's tasks share: with as many sounds read at once as there are threads, all of them waited and the app stood still. So
+ * the waiting is done on a queue of its own, for two files at a time.
+ */
+final class VideoSoundReader: @unchecked Sendable {
+    private static let queue = DispatchQueue(label: "app.rawboy.desktop.video.sound", qos: .userInitiated, attributes: .concurrent)
+    private static let gate = VideoGate(2)
+    private let reader: AVAssetReader
+    private let out: AVAssetReaderTrackOutput
+
+    /** [url]'s sound between [range] (all of it when nil), handed to [body]; false when it has none. */
+    static func read(_ url: URL, sampleRate: Double, channels: Int, range: CMTimeRange? = nil, _ body: (VideoSoundReader) async throws -> Void) async throws -> Bool {
+        await gate.enter()
+        do {
+            let asset = AVURLAsset(url: url)
+            var found = false
+            if let track = try await asset.loadTracks(withMediaType: .audio).first {
+                try await body(VideoSoundReader(asset, track, sampleRate, channels, range))
+                found = true
+            }
+            await gate.leave()
+            return found
+        } catch {
+            await gate.leave()
+            throw error
+        }
+    }
+
+    private init(_ asset: AVURLAsset, _ track: AVAssetTrack, _ sampleRate: Double, _ channels: Int, _ range: CMTimeRange?) throws {
+        reader = try AVAssetReader(asset: asset)
+        if let range { reader.timeRange = range }
+        out = AVAssetReaderTrackOutput(track: track, outputSettings: [
             AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: sampleRate, AVNumberOfChannelsKey: channels,
             AVLinearPCMBitDepthKey: 32, AVLinearPCMIsFloatKey: true, AVLinearPCMIsBigEndianKey: false,
             AVLinearPCMIsNonInterleaved: false,
         ])
-        guard reader.canAdd(out) else { return }
+        guard reader.canAdd(out) else { throw VideoFrames.Failure(message: "Cannot read the sound") }
         reader.add(out)
         guard reader.startReading() else { throw reader.error ?? VideoFrames.Failure(message: "Cannot read the sound") }
-        while let sample = out.copyNextSampleBuffer() {
-            let samples = VideoExporter.floats(sample)
-            if !samples.isEmpty { try each(samples) }
+    }
+
+    deinit { if reader.status == .reading { reader.cancelReading() } }
+
+    /** The next chunk and when it begins in the file; nil at the end. */
+    func next() async throws -> (samples: [Float], time: Double)? {
+        while true {
+            let sample = await withCheckedContinuation { (c: CheckedContinuation<(samples: [Float], time: Double)?, Never>) in
+                Self.queue.async { [self] in
+                    c.resume(returning: out.copyNextSampleBuffer().map { (VideoExporter.floats($0), CMSampleBufferGetPresentationTimeStamp($0).seconds) })
+                }
+            }
+            guard let sample else {
+                if reader.status == .failed { throw reader.error ?? VideoFrames.Failure(message: "Cannot read the sound") }
+                return nil
+            }
+            if !sample.samples.isEmpty { return sample }
         }
-        if reader.status == .failed { throw reader.error ?? VideoFrames.Failure(message: "Cannot read the sound") }
+    }
+}
+
+/** Reading a file's sound, and knowing when somebody speaks in it. */
+enum VideoSound {
+    /** Hands [url]'s sound to [each] in float chunks, interleaved when [channels] is 2. */
+    static func read(_ url: URL, sampleRate: Double, channels: Int, range: CMTimeRange? = nil, each: ([Float]) throws -> Void) async throws {
+        _ = try await VideoSoundReader.read(url, sampleRate: sampleRate, channels: channels, range: range) { sound in
+            while let chunk = try await sound.next() { try each(chunk.samples) }
+        }
     }
 
     private final class Listener: NSObject, SNResultsObserving {
@@ -516,20 +584,9 @@ extension VideoTape {
             try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: to.path)
             return
         }
-        let asset = AVURLAsset(url: source), rate = Self.rate
-        guard let track = try await asset.loadTracks(withMediaType: .audio).first,
-              let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2)
-        else { throw VideoFrames.Failure(message: "\(source.lastPathComponent) has no sound") }
-        let reader = try AVAssetReader(asset: asset)
+        let rate = Self.rate
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2) else { throw VideoFrames.Failure(message: "No sound format") }
         let start = max(0, from - 0.1)
-        reader.timeRange = CMTimeRange(start: VideoTimeline.time(start), end: VideoTimeline.time(self.to + 0.1))
-        let out = AVAssetReaderTrackOutput(track: track, outputSettings: [
-            AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: rate, AVNumberOfChannelsKey: 2, AVLinearPCMBitDepthKey: 32,
-            AVLinearPCMIsFloatKey: true, AVLinearPCMIsBigEndianKey: false, AVLinearPCMIsNonInterleaved: false,
-        ])
-        guard reader.canAdd(out) else { throw VideoFrames.Failure(message: "Cannot read the sound") }
-        reader.add(out)
-        guard reader.startReading() else { throw reader.error ?? VideoFrames.Failure(message: "Cannot read the sound") }
         let part = to.deletingPathExtension().appendingPathExtension("\(UUID().uuidString.prefix(8)).part.caf")
         defer { try? fm.removeItem(at: part) }
         do {
@@ -559,16 +616,16 @@ extension VideoTape {
                 b.frameLength = AVAudioFrameCount(n)
                 try file.write(from: b)
             }
-            while let sample = out.copyNextSampleBuffer() {
-                try Task.checkCancellation()
-                if tape == nil {
+            let range = CMTimeRange(start: VideoTimeline.time(start), end: VideoTimeline.time(self.to + 0.1))
+            let found = try await VideoSoundReader.read(source, sampleRate: rate, channels: 2, range: range) { sound in
+                while let chunk = try await sound.next() {
+                    try Task.checkCancellation()
                     // A track may begin later than its file does.
-                    let t = CMSampleBufferGetPresentationTimeStamp(sample).seconds
-                    tape = resampler(first: t.isFinite ? t : start)
+                    if tape == nil { tape = resampler(first: chunk.time.isFinite ? chunk.time : start) }
+                    try write(tape?.feed(chunk.samples) ?? [])
                 }
-                try write(tape?.feed(VideoExporter.floats(sample)) ?? [])
             }
-            if reader.status == .failed { throw reader.error ?? VideoFrames.Failure(message: "Cannot read the sound") }
+            guard found else { throw VideoFrames.Failure(message: "\(source.lastPathComponent) has no sound") }
             // Silence, where the sound ends before the picture does.
             var rest = tape ?? resampler(first: start)
             try write(rest.feed([], last: true))
@@ -616,6 +673,34 @@ enum VideoColour {
             }
         }
         return VideoColourStats(linear: pixels)
+    }
+
+    /** Whether a frame taken for normal video is more likely a flat (log) recording: see [isFlat]. */
+    static func looksFlat(_ frame: CVPixelBuffer) -> Bool {
+        guard CVPixelBufferGetPixelFormatType(frame) == kCVPixelFormatType_64RGBAHalf else { return false }
+        CVPixelBufferLockBaseAddress(frame, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(frame, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(frame) else { return false }
+        let w = CVPixelBufferGetWidth(frame), h = CVPixelBufferGetHeight(frame), row = CVPixelBufferGetBytesPerRow(frame)
+        let step = max(1, max(w, h) / 160)
+        var pixels: [SIMD3<Float>] = []
+        for y in stride(from: 0, to: h, by: step) {
+            let line = base.advanced(by: y * row).assumingMemoryBound(to: Float16.self)
+            for x in stride(from: 0, to: w, by: step) { pixels.append(SIMD3(Float(line[x * 4]), Float(line[x * 4 + 1]), Float(line[x * 4 + 2]))) }
+        }
+        return isFlat(pixels)
+    }
+
+    /**
+     * A log curve lifts black to a tenth or more, keeps white well below the top and leaves colours pale. [pixels] are as
+     * recorded, 0 to 1. Fog looks the same, so this is only good for asking.
+     */
+    static func isFlat(_ pixels: [SIMD3<Float>]) -> Bool {
+        guard pixels.count > 100 else { return false }
+        let luma = pixels.map { 0.2126 * $0.x + 0.7152 * $0.y + 0.0722 * $0.z }.sorted()
+        let dark = luma[luma.count / 100], light = luma[luma.count * 99 / 100]
+        let colour = pixels.reduce(Float(0)) { $0 + ($1.max() - $1.min()) / max(0.05, $1.max()) } / Float(pixels.count)
+        return dark >= 0.07 && light <= 0.8 && light - dark > 0.12 && colour < 0.3
     }
 }
 

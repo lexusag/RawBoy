@@ -72,6 +72,7 @@ extension VideoEditorModel {
             dropRecoveryFile()
             use(p, url: url, dirty: false)
             selected = p.clips.first?.id
+            noteRecent(url)
         } catch {
             message = "Cannot open \(url.lastPathComponent): \(error.localizedDescription)"
         }
@@ -99,11 +100,27 @@ extension VideoEditorModel {
             projectURL = url
             dirty = false
             dropRecoveryFile()
+            noteRecent(url)
             return true
         } catch {
             message = "Cannot save \(url.lastPathComponent): \(error.localizedDescription)"
             return false
         }
+    }
+
+    // MARK: Opened before
+
+    private static let recentKey = "desktop.video.recent"
+
+    /** The projects opened or saved last, the newest first; those that are gone are left out. */
+    var recent: [URL] {
+        (store.stringArray(forKey: Self.recentKey) ?? []).filter { FileManager.default.fileExists(atPath: $0) }.map { URL(fileURLWithPath: $0) }
+    }
+
+    func noteRecent(_ url: URL) {
+        let before = store.stringArray(forKey: Self.recentKey) ?? []
+        guard before.first != url.path else { return }
+        store.set(Array(([url.path] + before.filter { $0 != url.path }).prefix(5)), forKey: Self.recentKey)
     }
 
     // MARK: By itself

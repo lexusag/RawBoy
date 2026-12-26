@@ -60,14 +60,30 @@ final class VideoEditorModel: ObservableObject {
             scheduleRebuild()
         }
     }
-    /** The selected clip, title, picture above or sound. */
+    /** The selected clip, title, picture above or sound: the one the side panel shows. */
     @Published var selected: UUID? {
         didSet {
+            if !also.isEmpty { also = [] }
+            if selected != nil, wholeVideo { wholeVideo = false }
             guard selected != oldValue else { return }
             picking = nil
             if typingTitle != nil, typingTitle != selected { typingTitle = nil }
         }
     }
+    /** More of the timeline selected beside [selected] (⇧- or ⌘-click); a change of [selected] ends it. */
+    @Published var also: Set<UUID> = []
+    /** The side panel shows the whole video's settings though something is selected. */
+    @Published var wholeVideo = false
+    /** The part of a clip's settings the side panel shows. */
+    @Published var clipTab = VideoClipTab.look {
+        didSet { store.set(clipTab.rawValue, forKey: "desktop.video.clipTab") }
+    }
+    /** A section of the side panel to go to, by its title. */
+    @Published var panelSection: String?
+    /** The captions' text is open in the side panel. */
+    @Published var captionsListed = false
+    /** The caption (by its start) whose text is to be typed next. */
+    @Published var captionWanted: Double?
     @Published var projectURL: URL?
     @Published var dirty = false
     let clock = VideoClock()
@@ -253,6 +269,7 @@ final class VideoEditorModel: ObservableObject {
         if let data = store.data(forKey: Self.presetsKey), let p = try? JSONDecoder().decode([VideoExportPreset].self, from: data) {
             userPresets = p
         }
+        clipTab = store.string(forKey: "desktop.video.clipTab").flatMap(VideoClipTab.init) ?? .look
         recovery = VideoRecovery.newest(in: folder)
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 30), queue: .main) { [weak self] t in
             MainActor.assumeIsolated {
@@ -419,16 +436,22 @@ final class VideoEditorModel: ObservableObject {
 
     var isDragging: Bool { dragBase != nil }
 
-    /** Changes the selected clip (nothing when none is selected). */
+    /** Changes the selected clip, and with it the others of its kind that are selected (nothing when none is). */
     func editSelected(_ key: String? = nil, _ change: @escaping (inout VideoClip) -> Void) {
-        guard let i = selectedIndex else { return }
-        edit(key.map { "\($0)-\(project.clips[i].id)" }) { change(&$0.clips[i]) }
+        guard let clip = selectedClip else { return }
+        let ids = alike(clip)
+        edit(key.map { "\($0)-\(clip.id)" }) { p in
+            for i in p.clips.indices where ids.contains(p.clips[i].id) { change(&p.clips[i]) }
+        }
     }
 
-    /** Changes how the selected clip is framed in the version on screen. */
+    /** Changes how the selected clips are framed in the version on screen. */
     func frameSelected(_ key: String? = nil, _ change: (inout VideoFraming) -> Void) {
         guard let clip = selectedClip else { return }
-        edit(key.map { "\($0)-\(clip.id)" }) { $0.setFraming(clip.id, in: versionID, change) }
+        let ids = alike(clip)
+        edit(key.map { "\($0)-\(clip.id)" }) { p in
+            for id in ids { p.setFraming(id, in: versionID, change) }
+        }
     }
 
     func undo() {
@@ -451,6 +474,7 @@ final class VideoEditorModel: ObservableObject {
         coalesceKey = nil
         if let id = selected, !p.clips.contains(where: { $0.id == id }), !p.titles.contains(where: { $0.id == id }),
            !p.overlays.contains(where: { $0.id == id }), !p.audio.contains(where: { $0.id == id }) { selected = nil }
+        keepSelection()
         changed()
     }
 
@@ -474,25 +498,39 @@ final class VideoEditorModel: ObservableObject {
 
     func setFps(_ fps: Double) { edit { $0.fps = fps } }
 
-    /** Gives the selected photo a Ken Burns move (a new one each time), or takes it away. */
+    /** Gives the selected photos a Ken Burns move each (a new one each time), or takes it away. */
     func toggleKenBurns() {
-        guard let clip = selectedClip, clip.isPhoto, let size = pictureSize(clip) else { return }
-        if clip.motion != nil {
-            editSelected { $0.motion = nil }
-        } else {
-            let random = MontagePlanner.rng(UInt32.random(in: 1...UInt32.max))
-            let m = MontagePlanner.kenBurns(size.width, size.height, Double(shown.width), Double(shown.height), random)
-            editSelected { $0.motion = m }
+        guard let clip = selectedClip, clip.isPhoto else { return }
+        if clip.motion != nil { return editSelected { $0.motion = nil } }
+        varyKenBurns()
+    }
+
+    /** Another Ken Burns move for each of the selected photos. */
+    func varyKenBurns() {
+        guard let clip = selectedClip, clip.isPhoto else { return }
+        let ids = alike(clip), w = Double(shown.width), h = Double(shown.height)
+        edit { p in
+            for i in p.clips.indices where ids.contains(p.clips[i].id) {
+                guard let size = pictureSize(p.clips[i]) else { continue }
+                let random = MontagePlanner.rng(UInt32.random(in: 1...UInt32.max))
+                p.clips[i].motion = MontagePlanner.kenBurns(size.width, size.height, w, h, random)
+            }
         }
     }
 
-    /** Plays a 50/60 fps clip at the sequence's rate: every frame shown, slowed down; its sound is muted. */
+    /** Plays the selected 50/60 fps clips at the sequence's rate: every frame shown, slowed down; their sound is muted. */
     func conformSelected() {
         guard let clip = selectedClip else { return }
-        let fps = sourceFps(clip)
-        guard fps > project.fps * 1.2 else { return }
-        let speed = VideoRate.exact(project.fps) / fps
-        editSelected { $0.speed = speed; $0.ramp = nil; $0.volume = 0 }
+        let ids = alike(clip)
+        edit { p in
+            for i in p.clips.indices where ids.contains(p.clips[i].id) {
+                let fps = sourceFps(p.clips[i])
+                guard fps > p.fps * 1.2 else { continue }
+                p.clips[i].speed = VideoRate.exact(p.fps) / fps
+                p.clips[i].ramp = nil
+                p.clips[i].volume = 0
+            }
+        }
     }
 
     // MARK: Marks and markers
@@ -769,6 +807,9 @@ final class VideoEditorModel: ObservableObject {
     func use(_ p: VideoProject, url: URL?, dirty: Bool) {
         player.replaceCurrentItem(with: nil)
         clock.time = 0
+        wholeVideo = false
+        captionsListed = false
+        captionWanted = nil
         coalesceKey = nil
         dragBase = nil
         versionID = nil

@@ -118,6 +118,102 @@ final class VideoEditorUITests: XCTestCase {
         XCTAssertEqual(m.project, before)
     }
 
+    func testSeveralClipsAtOnce() async throws {
+        let m = model()
+        try await three(m)
+        let c = canvas(m), ids = m.project.clips.map(\.id)
+        func middle(_ k: Int) throws -> CGPoint {
+            let r = try rect(c, ids[k])
+            return CGPoint(x: r.midX, y: r.midY)
+        }
+        c.press(try middle(0))
+        c.release(try middle(0))
+        c.press(try middle(1), adding: true)
+        c.release(try middle(1))
+        XCTAssertEqual(m.selection, [ids[0], ids[1]])
+
+        // What is set goes to both, as one step.
+        m.editSelected { $0.volume = 0.5 }
+        XCTAssertEqual(m.project.clips.map(\.volume), [0.5, 0.5, 1])
+        m.undo()
+        XCTAssertEqual(m.project.clips.map(\.volume), [1, 1, 1])
+        XCTAssertEqual(m.selection, [ids[0], ids[1]], "an undo keeps the selection")
+
+        // One of them takes the other along.
+        c.reload()
+        drag(c, from: try middle(0), by: try rect(c, ids[2]).maxX - middle(0).x)
+        XCTAssertEqual(m.project.clips.map(\.id), [ids[2], ids[0], ids[1]])
+        XCTAssertEqual(m.selection, [ids[0], ids[1]])
+
+        // A mere click on one of several selects it alone.
+        c.press(try middle(1))
+        c.release(try middle(1))
+        XCTAssertEqual(m.selection, [ids[1]])
+
+        m.copyGrade()
+        m.editSelected { $0.grade.kind = .plain }
+        m.copyGrade()
+        m.selectAllClips()
+        m.pasteGrade()
+        XCTAssertTrue(m.project.clips.allSatisfy { $0.grade.kind == .plain })
+        m.deleteSelected()
+        XCTAssertTrue(m.project.clips.isEmpty)
+        XCTAssertTrue(m.selection.isEmpty)
+        m.undo()
+        XCTAssertEqual(m.project.clips.count, 3)
+    }
+
+    /** Where two clips overlap in a transition, the end of the one that is selected is the one that is dragged. */
+    func testTheSelectedClipsEndIsDraggedAtATransition() async throws {
+        let m = model()
+        try await three(m)
+        let ids = m.project.clips.map(\.id)
+        m.setTransition(.fade, of: [ids[1]])
+        let c = canvas(m)
+        XCTAssertEqual(c.layout.cuts.map(\.clip), [ids[1], ids[2]], "a mark at every cut")
+        for (own, other) in [(0, 1), (1, 0)] {
+            let before = m.project
+            m.selected = ids[own]
+            c.reload()
+            let r = try rect(c, ids[own])
+            let x = own == 0 ? r.maxX - 2 : r.minX + 2
+            drag(c, from: CGPoint(x: x, y: r.midY), by: CGFloat((own == 0 ? -0.4 : 0.4) * c.scale))
+            XCTAssertEqual(m.project.clips[own].duration, 1.6, accuracy: 0.05)
+            XCTAssertEqual(m.project.clips[other].duration, 2, accuracy: 0.02)
+            m.undo()
+            XCTAssertEqual(m.project, before)
+        }
+    }
+
+    func testThePanelKeepsItsPartAndGoesToTheWholeVideo() async throws {
+        let m = model()
+        try await three(m)
+        m.selected = m.project.clips[0].id
+        m.clipTab = .sound
+        m.selected = m.project.clips[1].id
+        XCTAssertEqual(m.tab(for: m.project.clips[1]), .sound)
+        XCTAssertEqual(model().clipTab, .sound, "kept for the next time")
+        var photo = m.project.clips[1]
+        photo.kind = .photo
+        XCTAssertEqual(m.tab(for: photo), .look, "a photo has no sound")
+        m.showWholeVideo("Captions")
+        XCTAssertTrue(m.wholeVideo)
+        XCTAssertNotNil(m.selected, "the selection stays")
+        m.selected = m.project.clips[2].id
+        XCTAssertFalse(m.wholeVideo)
+    }
+
+    func testProjectsOpenedBeforeAreOffered() async throws {
+        let m = model()
+        try await three(m)
+        let urls = (1...6).map { folder.appendingPathComponent("\($0).rbvideo") }
+        for u in urls { XCTAssertTrue(m.write(to: u)) }
+        XCTAssertEqual(m.recent.map(\.lastPathComponent), ["6.rbvideo", "5.rbvideo", "4.rbvideo", "3.rbvideo", "2.rbvideo"])
+        try FileManager.default.removeItem(at: urls[4])
+        m.open(urls[2])
+        XCTAssertEqual(model().recent.map(\.lastPathComponent), ["3.rbvideo", "6.rbvideo", "4.rbvideo", "2.rbvideo"])
+    }
+
     /** How bright [image] is at a place given as fractions of it. */
     private func brightness(_ image: CGImage, _ x: Double) throws -> CGFloat {
         let i = NSBitmapImageRep(cgImage: image)
@@ -724,9 +820,14 @@ final class VideoEditorUITests: XCTestCase {
         defer { VideoColumn.tooWide = nil }
         func check(_ what: String, _ id: UUID?) {
             m.selected = id
-            tooWide = 0
-            XCTAssertLessThanOrEqual(width(of: VideoInspector(model: m), offered: tight), tight + 0.5, what)
-            XCTAssertEqual(tooWide, 0, "\(what): a row is wider than the panel")
+            // Each part of a clip's settings; everything else has them all in one.
+            for tab in m.selectedClip.map(VideoClipTab.of) ?? [.look] {
+                m.clipTab = tab
+                tooWide = 0
+                XCTAssertLessThanOrEqual(width(of: VideoPanelHead(model: m), offered: tight), tight + 0.5, "\(what), the head")
+                XCTAssertLessThanOrEqual(width(of: VideoInspector(model: m), offered: tight), tight + 0.5, "\(what), \(tab)")
+                XCTAssertEqual(tooWide, 0, "\(what), \(tab): a row is wider than the panel")
+            }
         }
         check("the video", nil)
         m.coverFinder = { _, parts in
@@ -780,11 +881,16 @@ final class VideoEditorUITests: XCTestCase {
         check("a clip in a version", clip)
         check("a version", nil)
 
-        // The bar under the picture, in the smallest window (720 points; Interface size doesn't change Video mode).
+        m.selected = clip
+        m.selectAllClips()
+        XCTAssertLessThanOrEqual(width(of: VideoPanelHead(model: m), offered: tight), tight + 0.5, "several clips")
+
+        // The bar under the picture, in the smallest window (720 points).
         let room = 720 - VideoEditorView.sideWidth - 1
         XCTAssertLessThanOrEqual(width(of: VideoEditBar(model: m), offered: room), room + 0.5)
         // The whole mode never asks for more than the window has.
         XCTAssertLessThanOrEqual(width(of: VideoEditorView(model: m).frame(height: 700), offered: 720), 720.5)
+        XCTAssertLessThanOrEqual(width(of: VideoEditorView(model: m).frame(height: 700).environment(\.interfaceScale, 1.5), offered: 720), 720.5)
     }
 
     /** A row that asks for more than the panel has is cut off alone; the sliders beside it once grew with it, past the window's edge. */
@@ -885,16 +991,28 @@ final class VideoEditorUITests: XCTestCase {
         m.safeAreaOf = "reels"
         m.selected = nil
         try await show("4-vertical", CGSize(width: 1280, height: 800), VideoEditorView(model: m))
-        try await show("5-clip-panel", CGSize(width: 310, height: 2200), VideoInspectorOf(m, m.project.clips[0].id))
+        for tab in VideoClipTab.allCases {
+            m.clipTab = tab
+            try await show("5-clip-\(tab)", CGSize(width: 310, height: 1000), VideoInspectorOf(m, m.project.clips[0].id))
+        }
+        m.clipTab = .look
         try await show("6-video-panel", CGSize(width: 310, height: 1700), VideoInspectorOf(m, nil))
         try await show("7-export", CGSize(width: 560, height: 760), VideoExportSheet(model: m))
         m.copiedClip = m.project.clips[0]
         try await show("8-paste", CGSize(width: 420, height: 380), VideoPasteSheet(model: m))
-        try await show("9-looks", CGSize(width: 600, height: 520), VideoLookBrowser(model: m, clip: m.project.clips[0]))
+        m.versionID = nil
+        m.selectAllClips()
+        try await show("9-large", CGSize(width: 1440, height: 900), VideoEditorView(model: m).environment(\.interfaceScale, 1.25))
+        try await show("9-montage", CGSize(width: 500, height: 560), VideoMontageSheet(model: m))
     }
 
     private func VideoInspectorOf(_ m: VideoEditorModel, _ id: UUID?) -> some View {
         m.selected = id
-        return VideoInspector(model: m).padding(14).background(Color(white: 0.11))
+        return VStack(spacing: 6) {
+            VideoPanelHead(model: m)
+            VideoInspector(model: m)
+            Spacer(minLength: 0)
+        }
+        .padding(14).background(Color(white: 0.11))
     }
 }
