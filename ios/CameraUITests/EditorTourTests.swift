@@ -294,7 +294,6 @@ final class EditorTourTests: XCTestCase {
         func pause() { usleep(900_000) }
         tap("tab.adjust"); pause()
         tap("layers"); pause()
-        tap("layers.new"); pause()
         tap("layers.add.radial"); pause()
         turn(-80); pause()
         tap("layers"); pause()
@@ -362,6 +361,9 @@ final class EditorTourTests: XCTestCase {
         }
         try XCTSkipUnless(edit.waitForExistence(timeout: 20), "No photo in the gallery, or no access to Photos")
         sleep(3)
+        // The round ends with Revert: somebody's own edits must not go with it.
+        let edited = NSPredicate(format: "label CONTAINS 'Edited' OR label CONTAINS 'Змінено'")
+        try XCTSkipIf(app.staticTexts.matching(edited).firstMatch.exists, "The photo has edits")
         edit.tap()
         XCTAssertTrue(value("photo").waitForExistence(timeout: 30))
         sleep(3)
@@ -402,14 +404,14 @@ final class EditorTourTests: XCTestCase {
         app.back()
         if app.buttons["editor.strip"].exists { app.openStrip(); shot("16 strip"); tap("strip") }
         app.openAdjust()
-        if first { tap("layers"); shot("17 no local edits"); tap("layers.new") } else { tap("layers"); tap("layers.new") }
+        tap("layers"); if app.buttons["editor.layers.new"].exists { tap("layers.new") }
         shot("18 what to change")
-        tap("layers.add.gradient"); shot("19 gradient tinted"); sleep(2); shot("20 gradient")
+        tap("layers.add.sky"); shot("19 gradient tinted"); sleep(2); shot("20 gradient")
         tap("part.mask"); shot("21 gradient mask")
         tap("layers"); tap("layers.new"); tap("layers.add.radial"); sleep(2); turn(-60); shot("22 spot and a pin")
         tap("part.mask"); shot("23 spot mask")
         tap("mask.brush"); shot("24 brush"); app.back()
-        tap("part.adjust"); tap("tab.retouch"); shot("25 only for the whole photo")
+        tap("part.adjust")
         tap("curve"); shot("26 part curve"); app.back()
         tap("layers"); shot("27 local edits"); tap("layers.close")
         app.leaveLayer()

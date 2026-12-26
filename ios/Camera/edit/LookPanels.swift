@@ -126,7 +126,8 @@ private struct EffectToneControls: View {
         } right: {
             ResetValue(shown: v != 0) { looks.set(d, to: 0) }
         } pinned: {
-            RowPill(item: RowAction(id: "editor.finish.reset", title: tr("Reset"), enabled: !looks.finish.isEmpty, action: looks.resetFinish))
+            // Only when there is something to reset: it takes the place of a value.
+            if !looks.finish.isEmpty { RowPill(item: RowAction(id: "editor.finish.reset", title: tr("Reset"), action: looks.resetFinish)) }
             CurvePill(tone: model.tone)
         }
     }

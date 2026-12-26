@@ -218,14 +218,14 @@ correctly); **Settings › Mirror selfies** (Android; iOS: *Mirror front camera*
 - **Photo editor** (iOS, 2026-12-24): **Edit** in the gallery opens a photo, RAW or JPEG. Under the photo there are always the same three things: a row of
   names, one ruler and four tabs, **Look**, **Adjust**, **Retouch** and **Crop**; a yellow dot marks a tab with edits. It always opens on **Adjust**, whatever tab was used last.
   - **The row**: a plain name is a value: pick it and turn the ruler. The picked one is yellow, one that was changed is white with its number, one that wasn't is
-    grey. Double tap a name, or tap **↺** right of the ruler, to put it back. A dark pill does something with one tap; a pill with **›** opens something of its own, and the
-    row then starts with **‹** and the way back. The values scroll sideways, the pills at both ends stay.
+    grey. Double tap a name, or tap **↺** right of the ruler, to put it back. A dark button does something with one tap; one with **›** opens something of its own, and the
+    row then starts with **‹**, the way back. The values scroll sideways, the buttons at both ends stay.
   - **What is edited** stands at the top of the screen: **Whole photo**, **Effects**, or the name of a local edit on a yellow pill, whose **✕** goes back to the whole photo. The
-    **layers button** left of the ruler is there in every tab, and yellow while a local edit is open.
+    **layers button** left of the ruler is there in every tab, yellow while a local edit is open; else a number on it says how many there are.
   - **Hold the photo** to see it as shot (a card says so the first time), double tap for 100%. **Show histogram** in ⋯ brings the histogram; two fingers on the photo do it too.
-  - **Adjust** starts with **Auto** (RAW: the camera's own light and white balance, nothing else), then Exposure, Contrast, Highlights, Shadows, **Warmth** and **Saturation**. Numbers count from
-    the photo as it was shot, so 0 everywhere is what the camera saved. **More ›** puts the rest into the same row: Whites, Blacks, Local contrast, Tint, White balance (**Pick**),
-    Sharpening, Noise and Color noise, with **Curve ›** (curve and levels) at the right. It starts with the first value that was changed, else Whites; the yellow dot on **More ›** says there is one. **‹ Adjust** goes back.
+  - **Adjust** starts with **Auto**, the wand (RAW: the camera's own light and white balance, nothing else), then Exposure, Contrast, Highlights, Shadows, **Warmth** and **Saturation**. Numbers count from
+    the photo as it was shot, so 0 everywhere is what the camera saved. **›** at the right (More) puts the rest into the same row: Whites, Blacks, Local contrast, Tint, White balance (**Pick**),
+    Sharpening, Noise and Color noise, with **Curve ›** (curve and levels) at the right. It starts with the first value that was changed, else Whites; the yellow dot on **›** says there is one. **‹** goes back.
   - **Curve and Levels** are drawn over the lower part of the photo with the histogram of the channel picked: **RGB**, **R**, **G** or **B**, in Levels also **L**, the lightness. A dot marks a channel
     with edits, **Reset** clears the one on screen. The histogram is of the picture as that channel gets it, after the film or LUT, so it stays still while you turn the value.
   - **Levels**: the triangles under the histogram are **Black**, **Mid** and **White**, those over it **Out black** and **Out white**. Drag one, or touch it and turn
@@ -238,13 +238,14 @@ correctly); **Settings › Mirror selfies** (Android; iOS: *Mirror front camera*
     Grey is locked in the middle of a and b, so stones and shirts stay neutral: tap the lock to move it, double tap it or **Reset** to lock it again. The graph is
     enlarged 2.5× around grey, where the everyday colours are; tap **2.5×** for the whole range. Colours pushed further than a picture can hold are eased back with their
     hue and lightness kept. A version of the app without these curves leaves them out. The curve of the effects' **Tone** has them too.
-  - **Local edits** change a part of the photo, up to 16 of them. The layers button opens the list, the newest on top and **Whole photo** under them all: a tap picks one and closes
-    the list. **+** asks **What to change?**: **A spot** (a soft circle), **Sky or ground** (a gradient), **Paint it** (a brush), **Everything again** (the whole photo once more) or
+  - **Local edits** change a part of the photo, up to 16 of them. While there are none, the layers button asks **What to change?** at once; later it opens the list,
+    the newest on top and **Whole photo** under them all (a tap picks one and closes the list), where **+** asks it. **Sky** and **Ground** are gradients with the full effect at the top and at the bottom,
+    **A spot** is a soft circle, then **Paint it** (a brush), **Everything again** (the whole photo once more) or
     **A face** (a circle around the largest face found). The eye switches one off, holding and dragging moves it in the list; ⋯ has Edit mask, Invert mask, Rename, Duplicate, Copy, Reset adjustments and Delete.
-    - The row of a local edit starts with a switch. **Adjust** has Exposure, Contrast, Highlights, Shadows, Clarity, Warmth, Tint, Saturation and **Curve ›**; **Mask** has Strength with Bend (gradient)
-      or Feather (spot), **Invert** and **Brush**. The other tabs are only for the whole photo: they are dimmed, and say so when tapped.
+    - The switch on the photo has two sides; zoomed in it makes way for the photo, double tap brings it back. **Adjust** has Exposure, Contrast, Highlights, Shadows, Clarity, Warmth, Tint, Saturation and **Curve ›**; **Mask** has Strength with Bend (gradient)
+      or Feather (spot), **Invert** and **Brush**. The other tabs are for the whole photo: a tap on one leaves the local edit and opens it.
     - The **handles** on the photo work in both: arrows for an edge or an end, the cross to move it, the round arrow to turn it. How soft a gradient is, is the distance between its two ends. Beside the
-      handles a finger has the photo as ever. Around something small, a face in a group, they stand outside it. In **Mask**, two fingers size and turn the mask instead of zooming.
+      handles a finger has the photo as ever, but a swipe doesn't go to the next one while a local edit is picked. Around something small, a face in a group, they stand outside it. In **Mask**, two fingers size and turn the mask instead of zooming.
     - The mask is **tinted** for a second when a local edit is picked and while a handle is held or the brush paints: red, or blue where the photo under it is red or orange. The other local edits
       have a small **pin** on the photo; a tap on it picks that one.
     - **Brush** paints and **Erase** takes away, on any kind of mask. **Size** is as seen on the screen, so it gets finer when zoomed in. **Auto edge** paints only over colours
@@ -261,7 +262,7 @@ correctly); **Settings › Mirror selfies** (Android; iOS: *Mirror front camera*
   - **RAW or JPEG**: a photo with a RAW is edited as its RAW, one without as its JPEG or HEIC; the label beside the counter on the photo says which. A pair's JPEG
     stays in Photos as it is. A pair whose JPEG was edited in an earlier version keeps those edits and opens as its JPEG until
     **Revert to original**; if both files were edited, the last edited one shows, the editor says that the other has edits too, and Revert brings those out.
-  - **A series**: swipe the photo (while the whole of it is shown) to go on to the next, or tap the counter on the photo and pick one in the strip that comes down over its edge. Each keeps its own
+  - **A series**: swipe the photo (while the whole of it is shown and no local edit is picked) to go on to the next, or tap the counter on the photo and pick one in the strip that comes down over its edge. Each keeps its own
     undo until the editor is closed. The next photo is opened ahead while the phone is cool and has memory to spare.
   - **Look**: the photo with every film, look and black and white stock of the camera on small cards. Tap one to use it; the ruler sets its strength
     (0-100, double tap = 100, or the strength it was shot with). What you turned by hand stays turned as far, and a white balance set by hand stays. **As shot** gives back
@@ -277,7 +278,7 @@ correctly); **Settings › Mirror selfies** (Android; iOS: *Mirror front camera*
   - **Sharpening, Noise and Color noise** are 0-100 as they are, from what the camera measured. **Local contrast** goes from −100 to 100.
   - **White balance dropper** (More, then **White balance**; Warmth and Tint stand in the row meanwhile, the pipette beside them puts it away): tap something grey or white, and it sets the temperature and tint. Or hold and move the finger: a loupe shows the place under it, the photo
     changes at once, and letting go keeps it as one undo step. Blown out or black places aren't taken, and the dropper stays on. Two fingers zoom meanwhile.
-  - **Retouch** has three parts on a switch at the start of the row, and looks for faces only when it is opened; the picture stays as it is until a value is turned.
+  - **Retouch** has three parts on a switch on the photo (out of the way while you heal zoomed in; double tap brings it back), and looks for faces only when it is opened; the picture stays as it is until a value is turned.
     - **Skin**: Amount, Blemishes, Skin even, Redness, Under-eyes, Lines and Shine. **Eyes & teeth**: Eye whites, Iris light, Iris color, Sharpness and
       Teeth. **Auto** in each sets a light, natural retouch. At 100 a value is plain to see, 50 looks natural; pores, dark moles and the light on the face stay. A beard is left alone: only
       the skin around it is retouched. The faces are made ready as soon as the tab opens (**Getting the face ready…**), so the first value shows at once.
@@ -285,7 +286,7 @@ correctly); **Settings › Mirror selfies** (Android; iOS: *Mirror front camera*
       for everybody. Tap a face in the photo to pick it and tap it again to look closer. A face that was missed: **+**, then tap it.
       The **eye** over the photo's lower right corner tints the skin the retouch works on and outlines the face; the eyes and lips, which are left out, are dashed.
     - **Heal**: tap a spot or paint over it. **Heal** blends in a clean place nearby, **Clone** copies it as it is; drag the source's ring to take it from elsewhere.
-      Size, Feather and Opacity are on the ruler, the bin takes the selected spot away. It works on any photo, with or without faces.
+      Size, Feather and Opacity are on the ruler, the bin takes the selected spot away. It works on any photo; where no face is found, the tab opens it by itself.
     - Holding the photo shows it without the retouch too, and **Revert to original** removes it all. **Copy edits** takes the selected face's values for everybody in the
       other photo; healed spots only when **Healing spots** is ticked in Choose parts.
     - Eye sharpness is worked out on the editor's 2048 px copy, so on a face that is small in the photo it does little.
@@ -300,7 +301,7 @@ correctly); **Settings › Mirror selfies** (Android; iOS: *Mirror front camera*
     balance, if those were copied. The card on the photo says by how much, and its switch **Match exposure** goes back to the plain paste. In the grid, **Matched: On** beside
     **Undo paste** lists what each photo got and has a switch for each of the two. The choice is remembered. A photo of another scene (day and night) is
     left as pasted.
-  - **Presets…** (⋯): **Save new** keeps the edits of a photo, its film too, under a name; you tick what goes in (never the crop). Tap a preset to put it
+  - **Presets…** (⋯) come over the tab that is open. **Save new** keeps the edits of a photo, its film too, under a name; you tick what goes in (never the crop). Tap a preset to put it
     on, hold it to rename or delete it. White balance is kept as a shift from the photo's own, so that a preset suits any light. **Presets** in the grid's
     **Select** puts one on several photos, with one **Undo preset**.
   - **Lost light and shadows**: tap the histogram (**Show histogram** in ⋯). Blown areas turn red, crushed ones blue, until you tap it again. With a film that means the white of its

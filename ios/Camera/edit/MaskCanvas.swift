@@ -41,7 +41,7 @@ struct MaskOutlines: View {
                     for o in place.math.painted(l) { draw(.init(points: o.points.map { move($0) }, faint: true), 0.75) }
                 }
                 if let all = place.math.middle(model.params.masks.map { move.isNone ? $0 : place.math.placed($0, move) }) { dot(point(place.screen(all)), 9) }
-            } else if layers.pasted ?? 0 > 0 {
+            } else if layers.pasted ?? 0 > 0, model.tab != .crop {
                 for l in model.params.masks where l.enabled { outline(l, 0.75) }
             } else if layers.hasHandles, let l = layers.layer {
                 outline(l, 1)
