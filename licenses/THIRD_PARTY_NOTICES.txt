@@ -1712,7 +1712,9 @@ desirable to choose a license that granted us the same protections for new code
 that were granted to the IJG for code derived from their software.
 
 ================================================================================
-MediaPipe Tasks Vision, Selfie Multiclass Segmentation model and Face Landmarker model
+MediaPipe Tasks Vision, Selfie Multiclass Segmentation model, Face Landmarker model, and in
+RawBoy Camera and RawBoy Video for Android the EfficientDet-Lite0 object detection model and
+the Pose Landmarker model
 ================================================================================
 
 Copyright The MediaPipe Authors.

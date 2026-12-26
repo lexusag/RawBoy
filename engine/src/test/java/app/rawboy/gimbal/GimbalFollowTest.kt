@@ -14,7 +14,7 @@ class GimbalFollowTest {
      */
     private inner class Scene(
         val follow: GimbalFollow, val panSign: Float = 1f, val tiltSign: Float = 1f, val front: Boolean = false,
-        val stick: (Float) -> Float = { 0f }, val subject: (Float) -> Pair<Float, Float>,
+        val stick: (Float) -> Float = { 0f }, val changes: List<Float> = emptyList(), val stopsAt: Float = -1f, val subject: (Float) -> Pair<Float, Float>,
     ) {
         var yaw = 0f
         var pitch = 0f
@@ -27,6 +27,7 @@ class GimbalFollowTest {
             val asked = ArrayDeque<Triple<Float, Float, Float>>()
             val frames = ArrayDeque<Triple<Float, Float, Float>>()
             var speed = 0f to 0f
+            val due = ArrayDeque(changes)
             for (i in 0 until (seconds / step).toInt()) {
                 val t = i * step
                 val now = start + (t * 1e9).toLong()
@@ -42,8 +43,13 @@ class GimbalFollowTest {
                 if (i % 3 == 0 && t < seenUntil) frames.addLast(Triple(t, right, up))
                 while (frames.isNotEmpty() && frames.first().first + 0.07f <= t) {
                     val (at, r, u) = frames.removeFirst()
-                    if (abs(r) < 33f && abs(u) < 26f) follow.see(ViewAngles(r, u, 33f, 26f), start + (at * 1e9).toLong(), front, 0)
+                    if (abs(r) < 33f && abs(u) < 26f && (stopsAt < 0f || at !in stopsAt..stopsAt + 0.3f)) {
+                        val changed = due.isNotEmpty() && at >= due.first()
+                        if (changed) due.removeFirst()
+                        follow.see(ViewAngles(r, u, 33f, 26f), start + (at * 1e9).toLong(), front, 0, changed)
+                    }
                 }
+                if (stopsAt >= 0f && i == (stopsAt / step).toInt()) follow.stop()
                 if (i % 4 == 0) {
                     val (y, p) = follow.speed(now, stick(t))
                     commands += y
@@ -138,6 +144,48 @@ class GimbalFollowTest {
         s.run(5f, seenUntil = 3f)
         assertEquals(0f, s.commands.last(), 0f)
         assertTrue(s.commands[70] > 10f)
+    }
+
+    /** The largest change of the commanded speed in a tenth of a second. */
+    private fun Scene.jerk() = commands.windowed(4) { it.max() - it.min() }.max()
+
+    @Test
+    fun anotherSubjectIsGlidedTo() {
+        val s = Scene(GimbalFollow(known), changes = listOf(2f)) { t -> (if (t < 2f) 0f else 25f) to (if (t < 2f) 0f else 10f) }
+        s.run(6f)
+        assertTrue("jerk ${s.jerk()}", s.jerk() < 9f)
+        assertTrue("fastest ${s.commands.max()}", s.commands.max() < 40f)
+        // It comes to where the first one was, without being overshot.
+        assertEquals(0f, s.offCentre.last().first, 2f)
+        assertEquals(0f, s.offCentre.last().second, 2f)
+        assertTrue(s.offCentre.minOf { it.first } > -2f)
+    }
+
+    @Test
+    fun aChangeWhileWalkingAndAnotherOneDuringTheGlideStaySmooth() {
+        val s = Scene(GimbalFollow(known), changes = listOf(3f, 3.5f)) { t ->
+            (if (t < 3f) 12f * t else if (t < 3.5f) 12f * t - 20f else 12f * t - 8f) to 0f
+        }
+        s.run(8f)
+        assertTrue("jerk ${s.jerk()}", s.jerk() < 14f)
+        assertTrue("off by ${s.worstAfter(6.5f)}", s.worstAfter(6.5f) < 5f)
+    }
+
+    @Test
+    fun aDoubleTapOnAnotherSubjectBringsItToTheOldPlace() {
+        val s = Scene(GimbalFollow(known), changes = listOf(2.31f), stopsAt = 2f) { t -> (if (t < 2f) -8f else 18f) to 0f }
+        s.run(6f)
+        assertEquals(-8f, s.offCentre.last().first, 2f)
+        assertTrue("jerk ${s.jerk()}", s.jerk() < 9f)
+    }
+
+    @Test
+    fun aSubjectBackFromOutOfSightIsGlidedTo() {
+        val follow = GimbalFollow(known)
+        val s = Scene(follow, stopsAt = -1f) { t -> (if (t < 2f) 0f else if (t < 4f) 90f else 24f) to 0f }
+        s.run(8f)
+        assertTrue("jerk ${s.jerk()}", s.jerk() < 9f)
+        assertEquals(0f, s.offCentre.last().first, 2f)
     }
 
     @Test

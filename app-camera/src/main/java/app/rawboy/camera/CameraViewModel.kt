@@ -110,7 +110,10 @@ import app.rawboy.lens.LensInfo
 import app.rawboy.lens.LensTransform
 import app.rawboy.lens.ZoomPolicy
 import app.rawboy.retouch.SkinMask
-import app.rawboy.track.PatternTracker
+import app.rawboy.track.Box
+import app.rawboy.track.LumaFrame
+import app.rawboy.track.SubjectFinder
+import app.rawboy.track.SubjectTracker
 import app.rawboy.camera.capture.NoEncoderException
 import app.rawboy.camera.capture.PrefsVideoProbeStore
 import app.rawboy.camera.capture.VideoDebug
@@ -277,6 +280,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     /** Releases buffered ZSL ring frames under Android memory pressure and pauses refilling briefly; next shot falls back to a normal capture. */
     fun onLowMemory() {
         controller.clearRawRing(CameraController.RAW_RING_LOW_MEMORY_COOLDOWN_MS)
+        if (!_trackWanted.value) subjectFinder.close()
     }
 
     /** The depth stream the controller should add to stills: the chosen source while Save depth map is on. */
@@ -556,20 +560,16 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private val _trackWanted = MutableStateFlow(false)
     val trackWanted = _trackWanted.asStateFlow()
 
-    /** The tracked subject is out of sight and the whole picture is searched for it ([PatternTracker.Result.searching]). */
+    /** The tracked subject is out of sight and the whole picture is searched for it ([SubjectTracker.Sight.searching]). */
     private val _trackSearching = MutableStateFlow(false)
     val trackSearching = _trackSearching.asStateFlow()
 
+    /** Finds people and animals in those copies, so that a tap on one follows the face, or the head while no face shows. */
+    private val subjectFinder = SubjectFinder(application)
     /** Follows the tapped subject in the viewfinder's small grey copies; used under its own lock. */
-    private val tracker = PatternTracker()
-    /** The point the next grey copy starts [tracker] at (a tap since the last copy), or null. */
-    private var trackStart: Pair<Float, Float>? = null
-    /** Width of the face at [trackStart] (fraction of the viewfinder's), followed as a whole; 0 = a spot. */
-    private var trackFaceWidth = 0f
-    /** Whether [trackStart] came from a double-tap: a spot too plain to follow then says so. */
+    private val tracker = SubjectTracker(subjectFinder, subjectFinder.looks, SystemClock::uptimeMillis) { Log.i(TRACK_TAG, it) }
+    /** Whether tracking came from a double-tap: a spot too plain to follow then says so. */
     private var trackAsked = false
-    /** When the tracker last got a grey copy: a long gap is a paused viewfinder, not a subject out of sight. */
-    private var lastTrackCopy = 0L
     /** The last tap on the picture (x, y, uptime ms), for [tapFocus]'s double-tap. */
     private var lastTap: Triple<Float, Float, Long>? = null
     /** Bumped by every tap and release, so a copy analysed meanwhile can't move or end the new lock. */
@@ -1384,7 +1384,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch { controller.dualPixelRefused.collect { info?.let { _dualPixelAvailable.value = controller.dualPixelUsable(it) } } }
         // A stabilized copy being rendered waits while a new video records: the recording gets the GPU and encoder.
         viewModelScope.launch { _recordingMs.collect { VideoStabilizer.recording = it != null } }
-        viewModelScope.launch { gimbal.status.collect { if (it == Gimbal.Status.CONNECTED) _message.value = tr("Gimbal connected") } }
+        viewModelScope.launch {
+            gimbal.status.collect {
+                if (it != Gimbal.Status.CONNECTED) return@collect
+                _message.value = tr("Gimbal connected")
+                // The trigger comes next: the models would take a moment to load then.
+                subjectFinder.warmUp()
+            }
+        }
     }
 
     /** The recording's motion data ([MotionRecording]), with the recorder it belongs to. */
@@ -2076,7 +2083,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (before == actions) return
         _heat.value = actions
         // A lost subject isn't searched for over the whole picture on a hot phone: each search costs tens of frames' work.
-        tracker.searchesFrame = actions.level < ThermalLevel.SERIOUS
+        tracker.saving = actions.level >= ThermalLevel.SERIOUS
         _heatWarning.value = when (actions.level) {
             ThermalLevel.SHUTDOWN -> tr("Phone is too hot: the camera may stop")
             ThermalLevel.CRITICAL -> tr("Phone is very hot: photos wait to be developed")
@@ -3017,23 +3024,26 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     /**
      * Focus lock at a point of the viewfinder (upright normalised, as shown). [track]: follow what is there (Track
-     * subject after tap by default); [asked]: a double-tap asked for it, so a spot too plain to follow says so.
+     * subject after tap by default), a person's face wherever on them it was, or an animal; [asked]: a double-tap asked for
+     * it, so a spot too plain to follow says so. [any]: the main person or animal in the picture, else what is at the point. [exact]:
+     * that very spot, whoever it is on.
      */
-    fun focusAt(x: Float, y: Float, track: Boolean = current.trackFocus, asked: Boolean = false) {
+    fun focusAt(
+        x: Float, y: Float, track: Boolean = current.trackFocus, asked: Boolean = false, any: Boolean = false, exact: Boolean = false,
+    ) {
         if (_status.value != CameraStatus.READY) return
         // Easy and Street modes never track (CameraSettings.effective turns the setting off there; a double-tap too).
         val follow = track && trackingAllowed
-        // With a gimbal a face is followed as a whole: a small spot of it is lost sooner when the head turns.
-        val face = if (follow && gimbal.status.value == Gimbal.Status.CONNECTED) shownFaces().firstOrNull { it.contains(x, y) } else null
+        // A face the camera sees already is followed as a whole from the first copy on.
+        val face = if (follow && !exact) shownFaces().firstOrNull { it.holds(x, y) } else null
         synchronized(tracker) {
-            stopTracking()
+            // Following somebody else instead: the gimbal glides over to them rather than stopping first.
+            stopTracking(keepGimbal = follow)
             _focusPoint.value = x to y
             // Focus first scans at the tap as usual; the tracker takes over from the next grey copy.
             if (follow) {
-                trackStart = x to y
+                tracker.start(x, y, face, any, exact)
                 trackAsked = asked
-                trackedFace = face != null
-                trackFaceWidth = face?.width() ?: 0f
             }
             _trackWanted.value = follow
         }
@@ -3074,22 +3084,19 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     /**
      * Stops following the subject; [clearPoint] also ends the lock, under the tracker's lock so that no answer still
-     * being worked out brings the point back.
+     * being worked out brings the point back. [keepGimbal]: another subject is followed next.
      */
-    private fun stopTracking(clearPoint: Boolean = false) {
+    private fun stopTracking(clearPoint: Boolean = false, keepGimbal: Boolean = false) {
         synchronized(tracker) {
             if (clearPoint) {
                 _focusPoint.value = null
                 _trackWanted.value = false
             }
             trackGeneration++
-            trackStart = null
             tracker.stop()
             _tracking.value = false
             _trackSearching.value = false
-            trackedFace = false
-            trackFaceWidth = 0f
-            gimbal.unfollow()
+            if (!keepGimbal) gimbal.unfollow()
         }
     }
 
@@ -3112,51 +3119,45 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     /** [onTrackLuma]'s work, under the tracker's lock. */
     private fun track(width: Int, height: Int, luma: ByteArray) {
         val now = SystemClock.uptimeMillis()
-        // Copies stopped for a while (Settings, the gallery, the screen off): that time isn't the subject out of sight.
-        if (now - lastTrackCopy > TRACK_PAUSE_MS) tracker.rebase(now)
-        lastTrackCopy = now
-        val start = trackStart
-        if (start != null) {
-            trackStart = null
-            val scale = max(1f, trackFaceWidth * width / PatternTracker.TEMPLATE_SIZE)
-            val started = tracker.start(width, height, luma, start.first, start.second, now, scale)
-            Log.i(TRACK_TAG, "start at %.2f, %.2f, patch x%.1f, face $trackedFace: ${if (started) "following" else "too plain"}".format(Locale.ROOT, start.first, start.second, scale))
-            if (started) {
-                _tracking.value = true
-                controller.trackFocus(unzoom(start.first), unzoom(start.second))
-                lastFocusMove = now
-                sentFocus = start
-                subjectHidden = false
-                sentHidden = false
-            } else {
+        val s = tracker.frame(LumaFrame(width, height, luma, deviceDegrees), shownFaces()) ?: return
+        when (s.end) {
+            SubjectTracker.End.TOO_PLAIN -> {
                 // A plain lock stays; no more copies for it.
+                gimbal.unfollow()
                 _trackWanted.value = false
                 _tracking.value = false
+                _trackSearching.value = false
                 if (trackAsked) _message.value = tr("Not enough detail to track")
+                return
             }
-            return
-        }
-        val r = tracker.update(width, height, luma, now) ?: return
-        if (r.lost || r.found == subjectHidden) {
-            val what = if (r.lost) "lost" else if (r.found) "found again" else "hidden"
-            Log.i(TRACK_TAG, "$what at %.2f, %.2f, score %.2f, patch x%.1f".format(Locale.ROOT, r.x, r.y, r.score, r.scale))
-        }
-        if (r.found) followWithGimbal(r.x, r.y) else if (!r.lost) findFaceAgain(r.x, r.y)
-        _trackSearching.value = r.searching && !r.lost
-        if (r.lost) {
-            val generation = trackGeneration
-            viewModelScope.launch {
-                if (synchronized(tracker) { generation != trackGeneration }) return@launch
-                releaseFocus()
-                _message.value = tr("Subject lost: autofocus")
+            SubjectTracker.End.LOST -> {
+                _trackSearching.value = false
+                val generation = trackGeneration
+                viewModelScope.launch {
+                    if (synchronized(tracker) { generation != trackGeneration }) return@launch
+                    releaseFocus()
+                    _message.value = tr("Subject lost: autofocus")
+                }
+                return
             }
-            return
+            null -> Unit
         }
+        if (!_tracking.value) {
+            _tracking.value = true
+            controller.trackFocus(unzoom(s.x), unzoom(s.y))
+            lastFocusMove = now
+            sentFocus = s.markX to s.markY
+            subjectHidden = false
+            sentHidden = false
+        }
+        if (!s.seen != subjectHidden) Log.i(TRACK_TAG, "${if (s.seen) "found again" else "hidden"} at %.2f, %.2f".format(Locale.ROOT, s.x, s.y))
+        if (s.seen) followWithGimbal(s)
+        _trackSearching.value = s.searching
         val point = _focusPoint.value ?: return
-        if (abs(r.x - point.first) >= MIN_FOCUS_MOVE || abs(r.y - point.second) >= MIN_FOCUS_MOVE) {
-            _focusPoint.value = r.x to r.y
+        if (abs(s.markX - point.first) >= MIN_FOCUS_MOVE || abs(s.markY - point.second) >= MIN_FOCUS_MOVE) {
+            _focusPoint.value = s.markX to s.markY
         }
-        subjectHidden = !r.found
+        subjectHidden = !s.seen
         // Each move is a new repeating request: a few a second keep the AF box on the subject, and the last one
         // still goes out once the subject stops. Hiding or reappearing goes out at once (metering follows it).
         val shown = _focusPoint.value ?: return
@@ -3171,9 +3172,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     // ---- Gimbal ----
 
-    /** The gimbal's trigger started tracking on a face: a face seen while the tracker has lost it is taken up again. */
-    @Volatile
-    private var trackedFace = false
     /** The last press of a shutter button that isn't on the screen (uptime ms), and whether the gimbal sent it. */
     private var lastRemoteShutter = 0L
     private var lastRemoteWasGimbal = false
@@ -3223,7 +3221,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    /** Stops tracking, or starts on the largest face in the picture, or without one on what is in the middle. */
+    /** Stops tracking, or starts on the largest face in the picture, else the main person or animal, else what is in the middle. */
     private fun toggleGimbalTracking() {
         if (_trackWanted.value) {
             releaseFocus()
@@ -3233,34 +3231,21 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             _message.value = tr("No tracking in Easy and Street modes")
             return
         }
-        val face = shownFaces().maxByOrNull { it.width() * it.height() }
-        focusAt(face?.centerX() ?: 0.5f, face?.centerY() ?: 0.5f, track = true, asked = true)
+        val face = shownFaces().maxByOrNull { it.area }
+        focusAt(face?.x ?: 0.5f, face?.y ?: 0.5f, track = true, asked = true, any = face == null)
     }
 
     /** The faces the camera sees now whose middle is in the zoomed viewfinder, as it shows them. */
-    private fun shownFaces(): List<android.graphics.RectF> {
+    private fun shownFaces(): List<Box> {
         val z = _zoom.value
         fun shown(v: Float) = 0.5f + (v - 0.5f) * z
         return controller.frames.value?.faces.orEmpty()
-            .map { android.graphics.RectF(shown(it.left), shown(it.top), shown(it.right), shown(it.bottom)) }
-            .filter { it.centerX() in 0f..1f && it.centerY() in 0f..1f }
+            .map { Box(shown(it.left), shown(it.top), shown(it.right), shown(it.bottom)) }
+            .filter { it.x in 0f..1f && it.y in 0f..1f }
     }
 
-    /**
-     * Under the tracker's lock: a turned head no longer looks as it did, but the camera still finds the face: the only one,
-     * or the one where the subject was last seen, at ([x], [y]).
-     */
-    private fun findFaceAgain(x: Float, y: Float) {
-        if (!trackedFace) return
-        val faces = shownFaces()
-        val face = faces.singleOrNull() ?: faces.minByOrNull { hypot(it.centerX() - x, it.centerY() - y) }
-            ?.takeIf { abs(it.centerX() - x) < it.width() && abs(it.centerY() - y) < it.height() } ?: return
-        trackStart = face.centerX() to face.centerY()
-        trackFaceWidth = face.width()
-    }
-
-    /** The gimbal turns to keep the tracked subject, now at ([x], [y]) of the viewfinder, where it was. */
-    private fun followWithGimbal(x: Float, y: Float) {
+    /** The gimbal turns to keep the tracked subject where it was in the viewfinder; to another one it glides. */
+    private fun followWithGimbal(sight: SubjectTracker.Sight) {
         if (gimbal.status.value != Gimbal.Status.CONNECTED) return
         val lens = info ?: return
         // A tracked subject is use of the camera, even if nobody touches it.
@@ -3270,7 +3255,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             lens.calibratedFocal, _zoom.value,
         )
         val degrees = deviceDegrees
-        gimbal.see(ViewAngles.of(x, y, tanWidth, tanHeight, degrees), System.nanoTime() - TRACK_COPY_AGE_NS, lens.isFront, degrees)
+        gimbal.see(
+            ViewAngles.of(sight.x, sight.y, tanWidth, tanHeight, degrees),
+            System.nanoTime() - TRACK_COPY_AGE_NS - sight.ageMs * 1_000_000, lens.isFront, degrees, sight.changed,
+        )
     }
 
     private var exposureGlide: ExposureGlide? = null
@@ -3332,7 +3320,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val (x, y) = _dragPoint.value ?: return
         _dragPoint.value = null
         // A tracked point tracks from where it is left.
-        focusAt(x, y, track = current.trackFocus || _trackWanted.value)
+        focusAt(x, y, track = current.trackFocus || _trackWanted.value, exact = true)
     }
 
     /**
@@ -4846,6 +4834,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         histogramRenderer.close()
         qrExecutor.shutdown()
         trackExecutor.shutdown()
+        subjectFinder.close()
         ShotSaver.detachView()
     }
 
@@ -4896,8 +4885,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         /** A second tap this soon (ms) and this near (share of the picture) is a double-tap: track. */
         private const val DOUBLE_TAP_MS = 300L
         private const val DOUBLE_TAP_REACH = 0.08f
-        /** A gap between grey copies longer than this (ms) is a paused viewfinder ([PatternTracker.rebase]). */
-        private const val TRACK_PAUSE_MS = 1000L
         /** Most the live develop's exposure moves per update (~3 a second), EV. */
         /** After a shot the viewfinder's frames are still the exposure's manual ones for a moment: don't meter the scene from them. */
         /** The most the viewfinder's gain moves per analysed frame (about every 300 ms): 0.25 EV, so a stop takes over a second. */

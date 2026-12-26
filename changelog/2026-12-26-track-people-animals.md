@@ -1,0 +1,8 @@
+**Tracking finds people and animals, and changes subject smoothly (Camera, Video: Android, 2026-12-26)**
+
+- A tap that tracks (a double-tap, or any tap with **Track subject after tap** on) anywhere on a person goes to the face, and to the head of the figure while no face shows: turned away, covered or too dark. It stays there: when the picture loses a turning head, the figure shows where it is, and the ring goes back to it. Works in photo and video mode and in RawBoy Video; until now faces were known in photo mode only.
+- A tap on a cat, a dog, a bird, a horse or another larger animal tracks the animal as a whole. Anything else is tracked as the spot it is, as before. To track another spot on a person, drag the ring there.
+- The Osmo Mobile's trigger starts on the largest face, else on the main person or animal in the picture, else on what is in the middle (in video mode it was always the middle).
+- From one subject to another the gimbal glides, slow at both ends, and brings the new one to the place the old one had in the picture. It swung over at up to 60° a second, or stopped short. The same when a subject comes back into view. The ring slides instead of jumping.
+- Two more models (10 MB) are in the two apps. They run about four times a second only while a person or an animal is tracked, and less often on a hot phone. People smaller than about a third of the picture's height may not be found; they are tracked as a spot.
+- Code: engine `track/SubjectTracker.kt`, `track/SubjectPick.kt`, `track/SubjectFinder.kt`, `gimbal/GimbalFollow.kt`; Camera's `CameraViewModel`, Video's `capture/SubjectFollower.kt`. Tests: `SubjectTrackerTest`, `SubjectPickTest`, `GimbalFollowTest`.

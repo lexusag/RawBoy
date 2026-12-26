@@ -120,8 +120,9 @@ Written on clean stop for O(1) seeking in the on-phone player and frame grabber:
     volume key within 0.4 s of it counts as the same press). Zoom slider: exposure compensation, a push by a third of a stop,
     a hold gradually, in the lens's own steps, which auto exposure eases over; with the shutter set by
     hand it moves the ISO in steps of 2%. A pill at the right edge shows the value. Switch button: the next lens, not
-    during a take. Trigger: track what is in the middle, or stop; with the gimbal connected a double-tap tracks what was
-    tapped. `SubjectFollower` runs the engine's `PatternTracker` on 320 px grey copies of the viewfinder, which are made only
+    during a take. Trigger: track the main person or animal, else what is in the middle, or stop; with the gimbal connected
+    a double-tap tracks what was tapped, a person by the face or the head, and a double-tap on somebody else glides over to them (`docs/camera.md`,
+    Subject tracking). `SubjectFollower` runs the engine's `SubjectTracker` on 320 px grey copies of the viewfinder, which are made only
     while something is tracked. AF stays continuous on the subject, and auto exposure meters there, in at most five requests a
     second; a lock keeps its exposure. Lost for good: back to the whole picture. Logcat `RawBoyTrack`, `RawBoyGimbal`.
   - **OIS:** Toggleable (`LENS_OPTICAL_STABILIZATION_MODE_ON` / `OFF`). ISP EIS does not affect RAW streams.

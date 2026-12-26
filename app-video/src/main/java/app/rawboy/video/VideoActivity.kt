@@ -180,7 +180,7 @@ class VideoActivity : ComponentActivity() {
                                 if (vm.needsSsdFolder()) chooseSsdFolder() else vm.toggleRecordTarget()
                             },
                             followedSpot = vm.follower.spot,
-                            onTrackLuma = vm.follower::onLuma,
+                            onTrackLuma = vm::onTrackLuma,
                             onStopFollowing = vm::stopFollowing,
                             onGimbal = ::toggleGimbal,
                             onForgetGimbal = vm.gimbal::forget,

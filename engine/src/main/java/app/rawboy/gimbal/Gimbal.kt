@@ -95,10 +95,10 @@ class Gimbal(context: Context, private val onEvent: (GimbalEvent) -> Unit) {
         handler.post { thread.quitSafely() }
     }
 
-    /** The tracked subject is at [angles] in a viewfinder frame taken at [at] (System.nanoTime). */
-    fun see(angles: ViewAngles, at: Long, front: Boolean, degrees: Int) {
+    /** The tracked subject is at [angles] in a viewfinder frame taken at [at] (System.nanoTime); [changed]: it is another one. */
+    fun see(angles: ViewAngles, at: Long, front: Boolean, degrees: Int, changed: Boolean = false) {
         if (_status.value != Status.CONNECTED) return
-        handler.post { follow.see(angles, at, front, degrees) }
+        handler.post { follow.see(angles, at, front, degrees, changed) }
     }
 
     /** Nothing is tracked any more: the gimbal eases to a stop. */

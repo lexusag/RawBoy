@@ -22,6 +22,7 @@ import app.rawboy.film.FilmData
 import app.rawboy.film.FilmStocks
 import app.rawboy.rawvideo.TorchRules
 import app.rawboy.rawvideo.VideoDenoise
+import app.rawboy.track.SubjectFinder
 import app.rawboy.gimbal.ExposureGlide
 import app.rawboy.gimbal.Gimbal
 import app.rawboy.gimbal.GimbalEvent
@@ -289,6 +290,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
     private val camera = RawVideoCameraController(app, captureRawFrames)
     private val thermal = ThermalMonitor(app, onStatus = { level ->
         _ui.update { it.copy(thermalLevel = level) }
+        follower.saving = level >= ThermalMonitor.Level.SEVERE
         if (level.isWarning && _ui.value.torchOn) turnTorchOff(TorchRules.Off.HOT)
         if (level.shouldStop && _ui.value.recording) {
             stopRecording(reason = "Stopped: device reached thermal limit")
@@ -342,10 +344,13 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
 
     private val followExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "RawBoy-track") }
 
+    /** Finds people and animals for the [follower]. */
+    private val subjectFinder = SubjectFinder(app)
+
     /** Follows a subject in the viewfinder: focus stays on it, and the gimbal turns after it. */
     val follower = SubjectFollower(
         listener = object : SubjectFollower.Listener {
-            override fun onSeen(x: Float, y: Float) = turnGimbal(x, y)
+            override fun onSeen(x: Float, y: Float, changed: Boolean, ageMs: Long) = turnGimbal(x, y, changed, ageMs)
             override fun onFocus(x: Float, y: Float) = camera.followFocus(x, y)
             override fun onEnded(why: SubjectFollower.End) {
                 gimbal.unfollow()
@@ -356,6 +361,8 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         executor = followExecutor,
         clock = SystemClock::uptimeMillis,
         log = { Log.i(TRACK_TAG, it) },
+        finder = subjectFinder,
+        looks = subjectFinder.looks,
     )
 
     init {
@@ -373,7 +380,11 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             gimbal.status.collect { status ->
                 _ui.update { it.copy(gimbalStatus = status) }
-                if (status == Gimbal.Status.CONNECTED) showToast("Gimbal connected")
+                if (status == Gimbal.Status.CONNECTED) {
+                    showToast("Gimbal connected")
+                    // The trigger comes next: the models would take a moment to load then.
+                    subjectFinder.warmUp()
+                }
             }
         }
         viewModelScope.launch { follower.following.collect { on -> _ui.update { it.copy(following = on) } } }
@@ -780,6 +791,9 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** The viewfinder's small grey copies (GL thread), while a subject is followed. */
+    fun onTrackLuma(width: Int, height: Int, luma: ByteArray) = follower.onLuma(width, height, luma, deviceDegrees)
+
     /** Stops following a subject; focus and exposure go back to the whole picture. */
     fun stopFollowing() {
         if (!follower.following.value) return
@@ -788,8 +802,8 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         camera.clearFocusLock()
     }
 
-    /** The gimbal turns to keep the followed subject, now at ([x], [y]) of the picture, where it was. */
-    private fun turnGimbal(x: Float, y: Float) {
+    /** The gimbal turns to keep the followed subject, now at ([x], [y]) of the picture, where it was; to another one it glides. */
+    private fun turnGimbal(x: Float, y: Float, changed: Boolean, ageMs: Long) {
         val state = _ui.value
         val lens = state.activeLens ?: return
         val frame = state.viewfinderFrame ?: return
@@ -797,7 +811,10 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
             frame.fullWidth, frame.fullHeight, hypot(lens.rawSize.width.toFloat(), lens.rawSize.height.toFloat()), lens.eqFocalMm, 1f,
         )
         val degrees = deviceDegrees
-        gimbal.see(ViewAngles.of(x, y, tanWidth, tanHeight, degrees), System.nanoTime() - TRACK_COPY_AGE_NS, front = false, degrees)
+        gimbal.see(
+            ViewAngles.of(x, y, tanWidth, tanHeight, degrees), System.nanoTime() - TRACK_COPY_AGE_NS - ageMs * 1_000_000,
+            front = false, degrees, changed,
+        )
     }
 
     /** The last press of a record button that isn't on the screen (uptime ms), and whether the gimbal sent it. */
@@ -826,8 +843,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         if (!activityResumed || probeHoldsCamera || state.screen != AppScreen.CAPTURE || state.showDiagnostics) return
         when (event) {
             GimbalEvent.Shutter -> remoteRecord(fromGimbal = true)
-            // No faces in a raw stream: what is in the middle.
-            GimbalEvent.Track -> if (state.following) stopFollowing() else follower.start(0.5f, 0.5f)
+            GimbalEvent.Track -> if (state.following) stopFollowing() else follower.start(0.5f, 0.5f, any = true)
             GimbalEvent.SwitchCamera -> {
                 val next = state.lenses.indexOf(state.activeLens) + 1
                 if (state.lenses.size > 1) selectLens(state.lenses[next % state.lenses.size])
@@ -2274,6 +2290,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         thermal.stop()
         gimbal.close()
         follower.stop()
+        subjectFinder.close()
         followExecutor.shutdown()
         camera.release()
         super.onCleared()

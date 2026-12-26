@@ -3,6 +3,7 @@ package app.rawboy.gimbal
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.atan
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sign
@@ -59,6 +60,9 @@ data class ViewAngles(val right: Float, val up: Float, val halfWidth: Float, val
  * turned into a direction in the room with the turning already commanded by then, and the speed aims at where the
  * subject should be now: its own speed plus a share of what is left to turn. Without that the gimbal swings to and fro
  * around the subject.
+ *
+ * Another subject (or another part of it) isn't swung to: the place followed glides from the old one to the new, slow at
+ * both ends, and the new subject comes to where the old one was in the picture. So does one that was out of sight.
  *
  * Which way an axis turns is found out once ([Directions], remembered) by a small wiggle to and fro: only a movement of
  * its own tells the camera's turning from the subject's. Judged from ordinary following, a subject that walks faster than
@@ -176,6 +180,12 @@ class GimbalFollow(var directions: Directions = Directions()) {
             return FloatArray(v.size) { v[it] - mv - k * (t[it] - mt) }
         }
 
+        /** How far the followed place was from the new subject when the glide to it began. */
+        var off = 0f
+
+        /** Where in the picture the followed place should be by [at], as [place] and the turning have it. */
+        fun expected(at: Long, since: Float): Float = if (placed) place + own * since - headingAt(at - ANSWER_NS) else aim
+
         /** What was thought about where the camera points is wrong: starts afresh, for the same [aim]. */
         fun clear() {
             heading = 0f
@@ -263,15 +273,43 @@ class GimbalFollow(var directions: Directions = Directions()) {
     private var degrees = 0
     private var front = false
     private var scale = 1f
+    /** The glide to another subject under way: when it began and how long it takes, ns (0 = none). */
+    private var glideFrom = 0L
+    private var glideFor = 0L
+    /** When following was last ended by [stop]. */
+    private var stoppedAt = 0L
+
+    /** The share of the way still to go at [at]: smooth at both ends, in speed and in acceleration. */
+    private fun left(at: Long): Float {
+        if (glideFor == 0L) return 0f
+        val t = ((at - glideFrom).toFloat() / glideFor).coerceIn(0f, 1f)
+        return 1f - t * t * t * (t * (t * 6f - 15f) + 10f)
+    }
+
+    /** From where the followed place is now ([fromPan], [fromTilt]) to a subject at [angles]. */
+    private fun glide(fromPan: Float, fromTilt: Float, angles: ViewAngles, at: Long) {
+        pan.off = fromPan - angles.right
+        tilt.off = fromTilt - angles.up
+        val way = hypot(pan.off, tilt.off)
+        glideFrom = at
+        glideFor = if (way < GLIDE_MIN) 0L else (max(GLIDE_SHORTEST, GLIDE_PEAK * way / GLIDE_SPEED).coerceAtMost(GLIDE_LONGEST) * 1e9f).toLong()
+        // Judged by a subject that jumped, the directions would come out wrong.
+        pan.forget()
+        tilt.forget()
+    }
 
     /**
      * The subject is at [angles] in a frame taken at [at]. [front]: the selfie camera, which the gimbal turns the other
-     * way; [degrees]: how the phone is held (a turned phone keeps the subject where it is then).
+     * way; [degrees]: how the phone is held (a turned phone keeps the subject where it is then). [changed]: it is another
+     * subject than at the last sighting, or another part of it. A double tap on somebody else ends following with its first
+     * tap: that is still a change.
      */
-    fun see(angles: ViewAngles, at: Long, front: Boolean, degrees: Int) {
+    fun see(angles: ViewAngles, at: Long, front: Boolean, degrees: Int, changed: Boolean = false) {
         if (started && at <= lastSeen) return
+        val held = front == this.front && degrees == this.degrees
+        val resumed = !started && changed && held && stoppedAt != 0L && at - stoppedAt < RESUME_NS
         val fresh = !started || at - lastSeen > LOST_NS
-        if (!started || front != this.front || degrees != this.degrees) {
+        if (!held || !started && !resumed) {
             this.front = front
             this.degrees = degrees
             pan.aimLimit = angles.halfWidth * EDGE
@@ -280,6 +318,13 @@ class GimbalFollow(var directions: Directions = Directions()) {
             tilt.aim = angles.up.coerceIn(-tilt.aimLimit, tilt.aimLimit)
             pan.forget()
             tilt.forget()
+            glide(pan.aim, tilt.aim, angles, at)
+        } else if (fresh) {
+            // The gimbal has come to rest meanwhile, with the subject due at its place.
+            glide(pan.aim, tilt.aim, angles, at)
+        } else if (changed) {
+            val since = (at - lastSeen) / 1e9f
+            glide(pan.expected(at, since), tilt.expected(at, since), angles, at)
         }
         // Zoomed in, the same angle is more of the picture.
         scale = (max(angles.halfWidth, angles.halfHeight) / WIDE_HALF).coerceIn(0.1f, 1f)
@@ -292,8 +337,9 @@ class GimbalFollow(var directions: Directions = Directions()) {
             tilt.tries = 0
         }
         val dt = if (fresh) null else (at - lastSeen) / 1e9f
-        pan.see(angles.right, at, dt)
-        tilt.see(angles.up, at, dt)
+        val left = left(at)
+        pan.see(angles.right + pan.off * left, at, dt)
+        tilt.see(angles.up + tilt.off * left, at, dt)
         started = true
         lastSeen = at
         val d = directions
@@ -330,6 +376,7 @@ class GimbalFollow(var directions: Directions = Directions()) {
 
     /** Following ends; the gimbal eases to a stop over the next [speed]s. */
     fun stop() {
+        if (started) stoppedAt = lastTick
         started = false
     }
 
@@ -391,6 +438,14 @@ class GimbalFollow(var directions: Directions = Directions()) {
         private const val OWN_SLACK = 1.5f
         private const val OWN_SMOOTH = 0.15f
         private const val JUMP = 6f
+        /** A glide to another subject: its highest speed, that against the average one, and its length in seconds. */
+        private const val GLIDE_SPEED = 28f
+        private const val GLIDE_PEAK = 1.875f
+        private const val GLIDE_SHORTEST = 0.5f
+        private const val GLIDE_LONGEST = 3f
+        /** Closer than this the new subject is as good as the old one, degrees. */
+        private const val GLIDE_MIN = 0.5f
+        private const val RESUME_NS = 1_500_000_000L
         private const val WIDE_HALF = 34f
         private const val STICK_SPEED = 15f
         private const val STICK_DEAD = 0.15f

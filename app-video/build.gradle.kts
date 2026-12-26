@@ -80,6 +80,8 @@ android {
         compose = true
         buildConfig = true
     }
+    // The models that find people and animals for subject tracking (engine track/SubjectFinder): the camera apps' alone.
+    sourceSets["main"].assets.srcDir("../engine/src/camera/assets")
     androidResources {
         // Engine bundles MediaPipe models which must stay uncompressed when packaged.
         noCompress += listOf("tflite", "task")

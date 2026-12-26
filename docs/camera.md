@@ -108,12 +108,11 @@ correctly); **Settings › Mirror selfies** (Android; iOS: *Mirror front camera*
     and running out softly; photos come to rest on thirds, video anywhere), with the ruler at the right edge. Where Exposure
     can't be changed (ISO and shutter by hand, Easy, Street) it does nothing. Switch button once: selfie camera; three times: photo or video. The trigger's double
     press (recentre) and hold (lock), the switch button's double press and M stay the gimbal's own.
-  - Tracking is the camera's own subject tracking (below): the trigger starts it on the largest face, or without one on
-    what is in the middle, and a double-tap on the picture works as well. The gimbal keeps the subject where it was in the
-    picture when tracking began (not nearer the edge than 60% of the way out); its stick moves that place. In video mode the
-    camera reports no faces, so the trigger takes the middle. With the gimbal connected a face is
-    followed as a whole, not as a spot, and when a turned head loses the tracker, the face nearest there is taken up again
-    (photo mode).
+  - Tracking is the camera's own subject tracking (below): the trigger starts it on the largest face, else on the main person or
+    animal in the picture (the largest and most central one), else on what is in the middle, and a double-tap on the picture works as well. The gimbal keeps the subject where it was in the
+    picture when tracking began (not nearer the edge than 60% of the way out); its stick moves that place. Another subject
+    (a double-tap on somebody else, or the head when the face was lost) isn't swung to: the gimbal glides there, slow at both ends and at
+    28° a second at most, and the new subject comes to the old one's place in the picture. So does one that was out of sight.
   - The first time, the gimbal wiggles about 4° to and fro for a second: that shows which way pan and tilt go, whatever
     the subject does, and is remembered. Then it turns at up to 60° a second. The gimbal stops within 0.4 s of losing the subject,
     and by itself 0.2 s after the last command. It is let go 5 s after leaving the camera.
@@ -152,6 +151,14 @@ correctly); **Settings › Mirror selfies** (Android; iOS: *Mirror front camera*
   Bodies, cats and dogs (in video faces too) are found by Vision on the video frames, about four times a second and only
   while something is tracked: the camera's own detector list never changes with tracking, since changing it made
   brightness and white balance jump.
+  On Android (2026-12-26) people and animals are found in the same grey copies by two MediaPipe models (EfficientDet-Lite0 and Pose
+  Landmarker lite, 10 MB, in Camera and Video only), in photo and video alike: once at a tap, then about four times a second
+  while a person or an animal is tracked, less often on a hot phone. A tap anywhere on a person tracks the face; the head's place comes from
+  the pose, so it is followed with the face turned away or covered too, and the ring goes back to it whenever the pattern loses it or slides
+  off. A tap on an animal (cat, dog, bird, horse and the like) tracks it as a whole: the models don't tell its head. The ring slides over instead
+  of jumping. While the pattern still sees the subject, nobody else is taken for it; while it doesn't, only somebody near its place and of a like
+  size, or after 1.5 s the only person in the picture. Dragging the ring tracks exactly that spot. People smaller than about a third of the
+  picture's height may not be found; they are tracked as a spot, as before. Logcat `RawBoySubjects`.
   Tracking doesn't use LiDAR: the back wide lens stays the plain camera, since swapping to the LiDAR camera restarted
   the viewfinder and shifted its colour and brightness.
 - **Selfie flash (Android):** the selfie camera has no flash unit, so the bolt button there turns on a **screen flash**: on the
