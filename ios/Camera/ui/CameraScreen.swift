@@ -105,8 +105,12 @@ struct CameraScreen: View {
     @State private var labelSize = CGSize(width: 88, height: 18)
     private static let doubleTapSeconds = FocusTap.doubleSeconds
     /** Unified zoom factor at the start of a two-finger pinch gesture, nil when not pinching. */
-    /** Where the current touch on the picture went down, and the lock square it left. */
-    @State private var pressAt: CGPoint?
+    /**
+     * Where the current touch on the picture went down (nil again once it ends), a press and hold that fired before that
+     * was known, and the lock square it left.
+     */
+    @GestureState private var pressAt: CGPoint?
+    @State private var pressPending: Date?
     @State private var lockPulse: LockPulse?
     @State private var pinchBaseZoom: Float?
     /** When a pinch last moved or ended: the swipe that two fingers leaving the glass can end must not step the stock. */
@@ -901,6 +905,12 @@ struct CameraScreen: View {
     private func closePanel() {
         guard panelOpen else { return }
         withAnimation(.easeOut(duration: 0.18)) { panelOpen = false }
+    }
+
+    /** A press and hold at [at] of the picture's [size]: focus and exposure lock there. */
+    private func lockAt(_ at: CGPoint, in size: CGSize) {
+        vm.lockFocusAndExposure(at.x / size.width, at.y / size.height)
+        lockPulse = LockPulse(at: at)
     }
 
     /** A tap on the picture puts the manual panel away and focuses there. */
@@ -1712,9 +1722,11 @@ struct CameraScreen: View {
                                                 return
                                             }
                                             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                                            guard let at = pressAt else { return }
-                                            vm.lockFocusAndExposure(at.x / geo.size.width, at.y / geo.size.height)
-                                            lockPulse = LockPulse(at: at)
+                                            if let at = pressAt {
+                                                lockAt(at, in: geo.size)
+                                            } else {
+                                                pressPending = Date()
+                                            }
                                         }
                                         .exclusively(before: SpatialTapGesture().onEnded { tap in
                                             if stockTrayOpen || fxShown || longMenuOpen {
@@ -1736,9 +1748,17 @@ struct CameraScreen: View {
                                             }
                                         })
                                 )
-                                // Where the finger went down: the long press itself reports no location.
+                                // Where the finger went down: the long press itself reports no location. The system may tell
+                                // it only after the long press has fired (a finger held quite still), so either can come first.
                                 .simultaneousGesture(
-                                    DragGesture(minimumDistance: 0).onChanged { pressAt = $0.startLocation }
+                                    DragGesture(minimumDistance: 0)
+                                        .updating($pressAt) { touch, at, _ in at = touch.startLocation }
+                                        .onChanged { touch in
+                                            guard let since = pressPending else { return }
+                                            pressPending = nil
+                                            // Not a press left over from a touch that never told where it was.
+                                            if Date().timeIntervalSince(since) < 1 { lockAt(touch.startLocation, in: geo.size) }
+                                        }
                                 )
                                 // A drag: sideways steps the active mode's stocks/looks, up and down the
                                 // exposure (the shutter while set by hand). Directions are as on the screen.
