@@ -7,7 +7,8 @@ import UniformTypeIdentifiers
 /**
  * The frames of a RAW series and their develop. One state (`Edits.encodeFull`) holds for every frame; what differs from frame
  * to frame is only its own as-shot white (the camera held one) and, with smooth exposure, the little the shutter and ISO missed
- * the ramp's aim by (`IntervalFrame.ev`). Nothing here meters a frame by itself: that is what makes a timelapse flicker.
+ * the ramp's aim by (`IntervalFrame.ev`). Nothing here meters a frame by itself: that is what makes a timelapse flicker. Only a
+ * series of finished photos, which the phone has metered one by one, is evened out (`SeriesLevel`).
  * Thread-safe; decodes block.
  */
 final class SeriesSource: @unchecked Sendable {
@@ -16,6 +17,8 @@ final class SeriesSource: @unchecked Sendable {
     let format: IntervalFormat
     private let folder: SeriesFolder
     private let log: [Int: IntervalFrame]
+    /** Finished photos only: what evens out the phone's own changes from frame to frame. */
+    private let level: [Int: Double]
     private let context: RenderContext
     private let stored: String?
 
@@ -41,6 +44,7 @@ final class SeriesSource: @unchecked Sendable {
         self.files = files
         format = series.format
         log = TimelapseStore.frameLog(manifest.id)
+        level = SeriesLevel.corrections(log)
         stored = series.shot
         context = series.context.flatMap { try? JSONDecoder().decode(RenderContext.self, from: Data($0.utf8)) } ?? {
             var c = RenderContext()
@@ -79,7 +83,7 @@ final class SeriesSource: @unchecked Sendable {
     private func params(_ state: String, _ index: Int, _ defaults: DevelopParams) throws -> DevelopParams {
         var p = try Self.decode(state, defaults)
         let n = Int(files[index].deletingPathExtension().lastPathComponent)
-        p.exposure += Float(n.flatMap { log[$0]?.ev } ?? 0)
+        p.exposure += Float(n.map { (log[$0]?.ev ?? 0) + (level[$0] ?? 0) } ?? 0)
         return p
     }
 

@@ -299,6 +299,36 @@ struct IntervalFrame: Codable, Equatable, Sendable {
     var t: Double
     /** What the develop adds to this frame, EV (`ExposureRamp.correctionEv`); 0 without smooth exposure. */
     var ev: Double
+    /** How light the phone made a finished photo, log2 (`PictureFrame.light`); nil for a raw. */
+    var light: Double? = nil
 
     static func fileName(_ n: Int, _ format: IntervalFormat = .compressed) -> String { String(format: "%05d.", n) + format.fileExtension }
+}
+
+/**
+ * Evens out a series of finished photos: at the same ISO and shutter the phone makes one or another up to 15% lighter, which blinks
+ * in a clip. Each frame is brought to the median of its neighbours, so a sunset stays and so does a lamp switched on: both last.
+ */
+enum SeriesLevel {
+    /** Neighbours on each side: half a second of the clip. */
+    static let reach = 15
+    /** A bigger difference is light that was there, not the phone's doing. */
+    static let limit = 0.4
+
+    /** EV to add to each frame that was measured, by its number, on top of its own `ev`. */
+    static func corrections(_ log: [Int: IntervalFrame]) -> [Int: Double] {
+        let frames = log.values.filter { $0.light?.isFinite == true }.sorted { $0.n < $1.n }
+        // As the develop shows them, the ramp's own correction included.
+        let light = frames.map { $0.light! + $0.ev }
+        var out: [Int: Double] = [:]
+        for i in light.indices {
+            // As many on both sides, so that a slow change isn't pulled to one of them at the ends.
+            let side = min(reach, i, light.count - 1 - i)
+            // The very ends have too few of their own: the nearest full neighbourhood of 5 decides.
+            let around = side >= 2 ? light[(i - side)...(i + side)] : i < 2 ? light.prefix(5) : light.suffix(5)
+            let d = around.sorted()[around.count / 2] - light[i]
+            if abs(d) <= limit { out[frames[i].n] = d }
+        }
+        return out
+    }
 }

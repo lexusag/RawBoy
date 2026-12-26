@@ -63,4 +63,26 @@ final class PictureFrameTests: XCTestCase {
             }
         }
     }
+
+    /** As light as the exposure that made it so: a stop is a stop, in either format. */
+    func testLight() throws {
+        for type in [UTType.jpeg, .heic] {
+            let a = try XCTUnwrap(PictureFrame.light(Data(contentsOf: grey(type, 60)))), b = try XCTUnwrap(PictureFrame.light(Data(contentsOf: grey(type, 120))))
+            let table = try XCTUnwrap(PictureFrame.toScene)
+            func at(_ v: Double) -> Double { Double(table[Int((pow(pow((v / 255 + 0.055) / 1.055, 2.4), 1 / 2.2) * Double(table.count - 1)).rounded())]) }
+            XCTAssertEqual(b - a, at(120) - at(60), accuracy: 0.03)
+        }
+        XCTAssertNil(PictureFrame.light(Data([1, 2, 3])))
+    }
+
+    private func grey(_ type: UTType, _ v: UInt8) throws -> URL {
+        var px = [UInt8](repeating: v, count: 1024 * 768 * 4)
+        let image = try XCTUnwrap(px.withUnsafeMutableBytes { CGContext(data: $0.baseAddress, width: 1024, height: 768, bitsPerComponent: 8, bytesPerRow: 4096,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)?.makeImage() })
+        let url = ProcessScratch.temporary.appendingPathComponent("grey-\(UUID().uuidString).\(type.preferredFilenameExtension ?? "x")")
+        let to = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(to, image, [kCGImageDestinationLossyCompressionQuality: 1] as CFDictionary)
+        guard CGImageDestinationFinalize(to) else { throw XCTSkip("no \(type) encoder here") }
+        return url
+    }
 }

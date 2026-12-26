@@ -8,7 +8,7 @@ import RawBoyNative
  * A phone's finished photo (HEIC, JPEG) for the GPU: its display pixels as they are, taken back to light there (MosaicDevelop) as
  * decoder_display.cpp does on the CPU. For the frames of a video; a photo's HDR gain map is left out, it would make the clip flicker.
  */
-final class PictureFrame {
+public final class PictureFrame {
     /** What Rec.2020 light, in the tone mapper's 2.2 encoding from 0 to 1, was in the scene: log2, evenly spaced. */
     static let toScene: [Float]? = {
         let n = 1024
@@ -54,6 +54,39 @@ final class PictureFrame {
         defaults = PhotoSession.asShotDefaults(one)
         lens = LensInfo(lensName: "", width: width, height: height, sensorWidth: w, sensorHeight: h, orientation: one.lens.orientation,
                         warp: nil, vignette: nil, shading: nil, gainMapsApplied: 0)
+    }
+
+    /**
+     * How light a finished photo is, log2 of the scene's light (where the develop's exposure adds up): the mean of the middle tones and
+     * lights over a coarse grid. Not the darkest 40%, where 8 bits are too few, nor the lightest 10%: a lamp or a car passing by is
+     * no reason to change the frame. Nil when it can't be read.
+     */
+    public static func light(_ data: Data) -> Double? {
+        guard let toScene, let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCache: false, kCGImageSourceSubsampleFactor: 8] as CFDictionary),
+              let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+        let w = min(512, image.width), h = min(512, image.height), cell = 8, columns = w / cell, rows = h / cell
+        var px = [UInt8](repeating: 0, count: w * h * 4)
+        guard columns > 1, rows > 1, px.withUnsafeMutableBytes({ bytes in
+            CGContext(data: bytes.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: space,
+                      bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue).map { $0.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h)) }
+        }) != nil else { return nil }
+        var cells = [Float](repeating: 0, count: columns * rows)
+        for y in 0..<rows * cell {
+            for x in 0..<columns * cell {
+                let o = (y * w + x) * 4
+                cells[y / cell * columns + x / cell] += 0.2126 * Float(px[o]) + 0.7152 * Float(px[o + 1]) + 0.0722 * Float(px[o + 2])
+            }
+        }
+        cells.sort()
+        let used = cells[(cells.count * 4 / 10)..<(cells.count * 9 / 10)]
+        let sum = used.reduce(0.0) { sum, total in
+            let v = total / Float(cell * cell * 255)
+            let light = v <= 0.04045 ? v / 12.92 : powf((v + 0.055) / 1.055, 2.4)
+            let at = powf(light, 1 / 2.2) * Float(toScene.count - 1), i = min(Int(at), toScene.count - 2)
+            return sum + Double(toScene[i] + (toScene[i + 1] - toScene[i]) * (at - Float(i)))
+        }
+        return sum / Double(used.count)
     }
 
     /** The photo's sRGB pixels, 8-bit BGRA rows without gaps, not turned; at half the size when that is enough for [width] pixels across. */

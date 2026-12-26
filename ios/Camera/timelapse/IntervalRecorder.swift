@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import OSLog
+import RawBoyEngine
 import SwiftUI
 import UIKit
 
@@ -290,7 +291,9 @@ final class IntervalRecorder: ObservableObject {
                                           ev: ramp == nil ? 0 : ExposureRamp.correctionEv(targetEv: target, applied: shot.exposure, start: camera.start))
                 let url = folder.appendingPathComponent(IntervalFrame.fileName(n, first.format))
                 do {
-                    try await Task.detached(priority: .userInitiated) {
+                    try await Task.detached(priority: .userInitiated) { [frame] in
+                        var frame = frame
+                        if !first.format.isRaw { frame.light = PictureFrame.light(shot.file) }
                         try shot.file.write(to: url, options: .atomic)
                         try TimelapseStore.log(frame, to: id)
                     }.value

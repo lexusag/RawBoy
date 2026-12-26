@@ -2,6 +2,7 @@
 
 - TIMELAPSE has a new **Interval** mode: a frame every 1 to 60 seconds for hours. Interval, duration and format are side by side, and under them the frames, the video's length, the size and the free space.
 - HEIC, JPEG, RAW or ProRAW frames, on the phone or in a folder on an SSD. A series that doesn't fit can't be started, and the screen says how much space is missing.
+- HEIC and JPEG series are evened out: a frame the iPhone made lighter than its neighbours no longer blinks in the video.
 - **Smooth exposure** (off by default) adds light little by little as it gets dark.
 - The screen goes black after 10 seconds while the series goes on. A series that is cut short keeps every frame.
 - One edit for the whole series: look, light and colour, crop, trim, 24, 25 or 30 fps. Export a fast 1080p video, a final 4K video, a GIF or the original frames.

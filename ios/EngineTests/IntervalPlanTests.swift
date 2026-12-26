@@ -65,6 +65,27 @@ final class IntervalPlanTests: XCTestCase {
         XCTAssertEqual(s.bytesPerFrame(.heic), 3_000_000)
     }
 
+    /** The phone's odd frames go back to their neighbours; a sunset, a lamp and a raw series stay as they are. */
+    func testLevelling() throws {
+        func log(_ light: [Double?]) -> [Int: IntervalFrame] {
+            Dictionary(uniqueKeysWithValues: light.enumerated().map { ($0.offset, IntervalFrame(n: $0.offset, t: 0, ev: 0, light: $0.element)) })
+        }
+        var odd: [Double] = Array(repeating: -4, count: 60)
+        for i in [0, 8, 18, 19, 59] { odd[i] += 0.2 }
+        let c = SeriesLevel.corrections(log(odd))
+        for i in 0..<60 { XCTAssertEqual(odd[i] + (c[i] ?? 0), -4, accuracy: 1e-9, "\(i)") }
+        let sunset = (0..<100).map { -2 - Double($0) * 0.05 }
+        for (_, d) in SeriesLevel.corrections(log(sunset)) { XCTAssertEqual(d, 0, accuracy: 0.11) }
+        XCTAssertEqual(try XCTUnwrap(SeriesLevel.corrections(log(sunset))[50]), 0, accuracy: 1e-9)
+        let lamp = (0..<100).map { $0 < 50 ? -4.0 : -3.8 }
+        for (_, d) in SeriesLevel.corrections(log(lamp)) { XCTAssertEqual(d, 0, accuracy: 1e-9) }
+        var flash = Array(repeating: -4.0, count: 40); flash[20] = -2
+        XCTAssertNil(SeriesLevel.corrections(log(flash))[20])
+        XCTAssertTrue(SeriesLevel.corrections(log(Array(repeating: nil, count: 20))).isEmpty)
+        // A line written before frames were measured.
+        XCTAssertNil(try JSONDecoder().decode(IntervalFrame.self, from: Data(#"{"n":1,"t":5,"ev":0}"#.utf8)).light)
+    }
+
     func testFormats() {
         XCTAssertEqual(IntervalFormat.allCases.map { IntervalFrame.fileName(7, $0) }, ["00007.heic", "00007.jpg", "00007.dng", "00007.dng"])
         let s = IntervalSettings()
