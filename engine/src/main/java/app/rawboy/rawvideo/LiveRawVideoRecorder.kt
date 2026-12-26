@@ -413,6 +413,7 @@ class LiveRawVideoRecorder(
                 shadingRows = shadingRows,
                 timestampNs = timestampNs,
                 postRawBoost = postRawBoost,
+                show = config.viewfinder?.let { uploads?.shows(it) } == true,
             )
         } catch (oom: OutOfMemoryError) {
             Log.e(TAG, "Out of memory for the frame queue", oom)
@@ -433,7 +434,7 @@ class LiveRawVideoRecorder(
      * frame at 4080 × 3072). Camera thread.
      */
     fun showLast(viewfinder: RawPreviewFrames) {
-        if (uploads?.shows(viewfinder) == true) rawQueue.showLastUploaded() else viewfinder.offerLent(rawQueue)
+        if (!rawQueue.showsLast) viewfinder.offerLent(rawQueue)
     }
 
     /** Frames waiting for the GPU now (the viewfinder sheds work as this grows). */

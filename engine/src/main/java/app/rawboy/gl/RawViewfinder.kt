@@ -65,8 +65,7 @@ class RawPreviewFrame internal constructor(
     internal var lent: RawPreviewFrame? = null
     /** With [shared]: the recorder's upload that is drawn, no upload of the viewfinder's own ([RawPreviewFrames.offerUploaded]). */
     internal var uploaded: RawUploads.Uploaded? = null
-    /** The viewfinder is to show this frame of a recorder's queue once it is on the GPU ([RawPreviewFrames.showLastUploaded]). */
-    @Volatile
+    /** The viewfinder is to show this frame of a recorder's queue once it is on the GPU ([RawPreviewFrames.offerUploaded]). */
     internal var show = false
     /** Uploads reading [data] for another pool's viewfinder now; guarded by the owning [RawPreviewFrames]. */
     internal var pins = 0
@@ -167,7 +166,8 @@ class RawPreviewFrames(private val poolSize: Int = 3, private val fifo: Boolean 
     /**
      * Copies one frame. [plane] is the Image's plane 0 (16-bit samples, pixel stride 2); the rest as [RawPreviewFrame].
      * [colorRowMajor]: white-balanced camera RGB → linear sRGB (LibRaw's rgb_cam), row-major. Camera thread.
-     * Returns true if queued, false if paused, passed over ([admit]) or dropped because the pool was full.
+     * [show]: see [RawPreviewFrame.show]. Returns true if queued, false if paused, passed over ([admit]) or dropped because
+     * the pool was full.
      */
     @Synchronized
     fun offer(
@@ -186,6 +186,7 @@ class RawPreviewFrames(private val poolSize: Int = 3, private val fifo: Boolean 
         shadingRows: Int,
         timestampNs: Long,
         postRawBoost: Int = 100,
+        show: Boolean = false,
     ): Boolean {
         if (paused || admit?.invoke() == false) return false
         val bytes = rowStride * height
@@ -199,7 +200,7 @@ class RawPreviewFrames(private val poolSize: Int = 3, private val fifo: Boolean 
         val frame = freeFrame() ?: run { dropped++; return false }
         val src = plane.duplicate()
         src.rewind()
-        frame.show = false
+        frame.show = show // before it is queued: its upload may be over before this thread runs again
         val dst = frame.data
         dst.clear()
         // The last row may be short of rowStride in the Image's buffer.
@@ -273,9 +274,7 @@ class RawPreviewFrames(private val poolSize: Int = 3, private val fifo: Boolean 
     }
 
     /** The frame [offer] filled last is shown in the viewfinder once the recorder has uploaded it. Camera thread. */
-    internal fun showLastUploaded() {
-        lastFilled?.show = true
-    }
+    internal val showsLast: Boolean get() = lastFilled?.show == true
 
     /**
      * As [offerLent] for a frame the recorder has just uploaded ([uploaded], in the viewfinder's share group): the
