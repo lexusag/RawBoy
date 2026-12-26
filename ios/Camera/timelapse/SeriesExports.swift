@@ -1,11 +1,13 @@
 import AVFoundation
 import CoreGraphics
 import CoreVideo
+import CryptoKit
 import Foundation
 import ImageIO
 import OSLog
 import RawBoyEngine
 import UIKit
+import os
 import UniformTypeIdentifiers
 
 /**
@@ -18,7 +20,7 @@ final class SeriesExports: ObservableObject {
     static let shared = SeriesExports()
     nonisolated private static let log = Logger(subsystem: "app.rawboy.camera", category: "SeriesExport")
 
-    enum Kind: Equatable { case photos, share, gif }
+    typealias Kind = SeriesExportKind
 
     struct Job: Equatable {
         let id: String
@@ -31,13 +33,15 @@ final class SeriesExports: ObservableObject {
     }
 
     @Published private(set) var job: Job?
-    /** A finished file for the share sheet, and what went wrong or right, for the screen that is open. */
-    @Published var shared: URL?
+    /** A finished file waiting for the iPhone's share menu (`share`). */
+    private(set) var ready: URL?
+    /** The progress window is up: the menu opens once that is gone, instead of a message. */
+    var watched = false
+    /** What went wrong, or that a file is ready, for whichever screen is open. */
     @Published var notices: [Notice] = []
     /** Counts the packages changed here, so that the gallery's list is read again. */
     @Published private(set) var changes = 0
 
-    nonisolated static let videoSide = 3840
     nonisolated static let gifWidth = 480
     nonisolated static let gifFps = 12
     nonisolated static let gifSeconds = 30
@@ -52,13 +56,39 @@ final class SeriesExports: ObservableObject {
 
     func cancel() { task?.cancel() }
 
-    /** [state]: the develop of every frame. [save]: the camera's way into Photos (its error, or nil). */
-    func start(_ kind: Kind, _ manifest: TimelapseManifest, state: String, save: @escaping (URL) async -> Error?) {
+    private static func limit(_ kind: Kind) -> FrameDeveloper.Limit {
+        kind == .final ? FrameDeveloper.Limit(short: 2160, long: 3840) : FrameDeveloper.Limit(short: 1080, long: 1920)
+    }
+
+    /** What a finished file was made of: with the same again it needn't be made. */
+    private static func edits(_ series: TimelapseManifest.Series, _ state: String, frames: Int) -> String {
+        let text = "1|\(state)|\(series.fps)|\(series.every)|\(series.trimStart)|\(series.trimEnd)|\(frames)"
+        return SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /** The finished file of [kind] with these very edits is there already. */
+    static func isMade(_ kind: Kind, _ manifest: TimelapseManifest, state: String, frames: Int) -> Bool {
+        guard let series = manifest.series, let made = TimelapseStore.load(manifest.id)?.series?.made?[kind.rawValue] else { return false }
+        return made == edits(series, state, frames: frames) && FileManager.default.fileExists(atPath: TimelapseStore.madeURL(manifest.id, kind).path)
+    }
+
+    /** [state]: the develop of every frame. A file that is there already is only put before the share menu. */
+    func start(_ kind: Kind, _ manifest: TimelapseManifest, state: String) {
         guard job == nil, let series = manifest.series else { return }
         guard let source = SeriesSource(manifest) else {
             notices.post(Notice(tr("The frames can't be opened. If they are on an SSD, connect it."), level: .critical))
             return
         }
+        let file = Self.shareFile(manifest, kind)
+        if Self.isMade(kind, manifest, state: state, frames: source.count) {
+            try? FileManager.default.removeItem(at: file)
+            if (try? FileManager.default.copyItem(at: TimelapseStore.madeURL(manifest.id, kind), to: file)) != nil {
+                ready = file
+                return
+            }
+        }
+        ready = nil
+        notices.clear(key: Self.readyKey)
         var picked = series.picked(count: source.count)
         if kind == .gif {
             let step = Double(series.fps) / Double(Self.gifFps)
@@ -68,31 +98,24 @@ final class SeriesExports: ObservableObject {
         }
         Self.waited = 0
         job = Job(id: manifest.id, kind: kind, total: picked.count)
-        let name = manifest.id + (kind == .gif ? ".gif" : ".mp4")
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent(name)
         task = Task {
             do {
-                let size: (Int, Int)
+                let start = Date()
                 if kind == .gif {
-                    size = try await Self.gif(source, picked, state, to: file, report)
+                    try await Self.gif(source, picked, state, to: file, report)
                 } else {
-                    size = try await Self.video(source, picked, state, fps: series.fps, to: file, report)
+                    try await Self.video(source, picked, state, fps: series.fps, limit: Self.limit(kind), to: file, report)
                 }
                 try Task.checkCancellation()
-                if kind != .gif { keepClip(manifest.id, file, frames: picked.count, size: size) }
-                if kind == .photos {
-                    if let error = await save(file) {
-                        notices.post(Notice(tr("Could not save the video: %s. It is kept: tap Retry.", error.localizedDescription), level: .critical,
-                                            action: NoticeAction(tr("Retry")) { self.saveAgain(manifest.id, save) }))
-                    } else {
-                        notices.post(Notice(tr("Video saved to Photos › %s", Edition.album)))
-                    }
-                } else {
-                    shared = file
-                }
-                if var m = TimelapseStore.load(manifest.id) {
-                    m.exported = true
-                    try? TimelapseStore.save(m)
+                SeriesPace().learn(series.format, kind, frames: picked.count, seconds: Date().timeIntervalSince(start) - Self.waited)
+                keep(manifest.id, kind, file, edits: Self.edits(series, state, frames: source.count))
+                ready = file
+                if !watched {
+                    notices.post(Notice(tr(kind == .gif ? "The GIF is ready" : "The video is ready"), level: .warning, icon: "checkmark.circle.fill",
+                                        key: Self.readyKey, action: NoticeAction(tr("Save or share")) { [weak self] in
+                        self?.notices.clear(key: Self.readyKey)
+                        self?.share()
+                    }))
                 }
             } catch {
                 try? FileManager.default.removeItem(at: file)
@@ -107,42 +130,54 @@ final class SeriesExports: ObservableObject {
         }
     }
 
+    private static let readyKey = "seriesReady"
+
+    /** The name other apps show: "RawBoy timelapse 2026-12-26 1913.mp4". */
+    private static func shareFile(_ manifest: TimelapseManifest, _ kind: Kind) -> URL {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd HHmm"
+        let name = "RawBoy timelapse \(f.string(from: manifest.created))" + (kind == .fast ? " 1080p.mp4" : kind == .final ? " 4K.mp4" : ".gif")
+        return FileManager.default.temporaryDirectory.appendingPathComponent(name)
+    }
+
+    /**
+     * The iPhone's own menu over whatever is on screen: Photos, Files, other apps. Shown by UIKit, as the finished file may meet the
+     * editor, the gallery or the camera. Closed without a choice nothing is lost: the file is kept with the series.
+     */
+    func share() {
+        guard let file = ready else { return }
+        ready = nil
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first { $0.activationState == .foregroundActive }
+        guard var top = scene?.keyWindow?.rootViewController else { return }
+        while let next = top.presentedViewController, !next.isBeingDismissed { top = next }
+        let menu = UIActivityViewController(activityItems: [file], applicationActivities: nil)
+        menu.popoverPresentationController?.sourceView = top.view
+        top.present(menu, animated: true)
+    }
+
     private func report(_ done: Int, _ seconds: Double) {
         guard var j = job else { return }
         j.done = done
-        j.left = done >= 3 ? Int(max(0, seconds - Self.waited) / Double(done) * Double(j.total - done)) : nil
+        j.left = done >= 3 && done < j.total ? max(1, Int(max(0, seconds - Self.waited) / Double(done) * Double(j.total - done))) : nil
         job = j
     }
 
-    /** The clip kept in the package, into Photos once more. */
-    private func saveAgain(_ id: String, _ save: @escaping (URL) async -> Error?) {
-        notices = []
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent(id + ".mp4")
-        let clip = TimelapseStore.clipURL(id)
-        Task {
-            do {
-                // The saver may take its file away: the package keeps its own. Without that one the first file is all there is.
-                if FileManager.default.fileExists(atPath: clip.path) {
-                    try? FileManager.default.removeItem(at: file)
-                    try FileManager.default.copyItem(at: clip, to: file)
-                }
-                if let error = await save(file) { throw error }
-                notices.post(Notice(tr("Video saved to Photos › %s", Edition.album)))
-            } catch {
-                notices.post(Notice(tr("Could not save the video: %s. It is kept: tap Retry.", error.localizedDescription), level: .critical,
-                                    action: NoticeAction(tr("Retry")) { self.saveAgain(id, save) }))
-            }
-        }
-    }
-
-    /** The video stays with the series: the originals can go later and leave it (`TimelapseStore.keepOnlyVideo`). */
-    private func keepClip(_ id: String, _ file: URL, frames: Int, size: (Int, Int)) {
-        let clip = TimelapseStore.clipURL(id)
-        try? FileManager.default.removeItem(at: clip)
-        // A clone on the phone's own disk: it takes no room of its own while Photos has the same file.
-        do { try FileManager.default.copyItem(at: file, to: clip) } catch {
+    /** The file stays with the series: shared again without a render, and the originals can go later and leave the video. */
+    private func keep(_ id: String, _ kind: Kind, _ file: URL, edits: String) {
+        let kept = TimelapseStore.madeURL(id, kind)
+        try? FileManager.default.removeItem(at: kept)
+        // A clone on the phone's own disk: it takes no room of its own while the shared one is there.
+        do { try FileManager.default.copyItem(at: file, to: kept) } catch {
             Self.log.error("series clip: \(error.localizedDescription, privacy: .public)")
+            return
         }
+        guard var m = TimelapseStore.load(id) else { return }
+        m.exported = true
+        var made = m.series?.made ?? [:]
+        made[kind.rawValue] = edits
+        m.series?.made = made
+        try? TimelapseStore.save(m)
     }
 
     // MARK: - Making
@@ -177,9 +212,9 @@ final class SeriesExports: ObservableObject {
      * The video, in pieces that are joined without encoding again: an encoder doesn't survive the app leaving the screen, so the
      * piece that was being written then is made anew and the rest stands.
      */
-    private nonisolated static func video(_ source: SeriesSource, _ picked: [Int], _ state: String, fps: Int, to file: URL,
-                                          _ report: Report) async throws -> (Int, Int) {
-        let gpu = ExportGpu()
+    private nonisolated static func video(_ source: SeriesSource, _ picked: [Int], _ state: String, fps: Int, limit: FrameDeveloper.Limit,
+                                          to file: URL, _ report: Report) async throws {
+        let developer = try FrameDeveloper()
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("series-" + UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -191,18 +226,31 @@ final class SeriesExports: ObservableObject {
             try await onScreen()
             let before = await departures
             var writer: FrameWriter?
+            // Frames are decoded a few ahead, each on a thread of its own, while the GPU develops one and the encoder writes another.
+            var ahead: [Task<FrameDeveloper.Frame, Error>] = []
+            var next = first
+            let end = min(first + piece, picked.count)
+            defer { ahead.forEach { $0.cancel() } }
             do {
-                for n in first..<min(first + piece, picked.count) {
+                for n in first..<end {
                     try await onScreen()
-                    let image = try await onQueue { try source.full(picked[n], state, side: videoSide, gpu: gpu) }
+                    let lanes = lanes(source.format)
+                    while next < end, ahead.count < lanes + 1 {
+                        let index = picked[next]
+                        ahead.append(Task { try await decode(lanes) { try source.frame(index, state, limit: limit, on: developer) } })
+                        next += 1
+                    }
+                    let frame = try await ahead.removeFirst().value
                     if writer == nil {
-                        if size.0 == 0 { size = (image.width / 2 * 2, image.height / 2 * 2) }
+                        if size.0 == 0 { size = frame.size }
                         writer = try FrameWriter(url: url, width: size.0, height: size.1, fps: fps, bitsPerPixel: TimelapseFrames.finalBpp,
                                                  format: kCVPixelFormatType_32BGRA)
                     }
-                    guard let writer, let buffer = writer.makeBuffer(), draw(image, into: buffer, size) else {
+                    guard let writer, let buffer = writer.makeBuffer() else {
                         throw TimelapseFrames.Failure(message: tr("Not enough memory for the video"))
                     }
+                    let into = UncheckedBuffer(buffer)
+                    try await onQueue { try developer.render(frame, into: into.value) }
                     try await writer.append(buffer, index: n - first)
                     await report(n + 1, Date().timeIntervalSince(start))
                 }
@@ -228,7 +276,6 @@ final class SeriesExports: ObservableObject {
         }
         let seconds = Date().timeIntervalSince(start)
         log.notice("series video: \(picked.count) frames \(size.0)x\(size.1) in \(seconds, privacy: .public) s")
-        return size
     }
 
     private nonisolated static func join(_ pieces: [URL], to file: URL) async throws {
@@ -263,36 +310,51 @@ final class SeriesExports: ObservableObject {
         }
     }
 
-    private nonisolated static func draw(_ image: CGImage, into buffer: CVPixelBuffer, _ size: (Int, Int)) -> Bool {
-        CVPixelBufferLockBaseAddress(buffer, [])
-        defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
-        guard let to = CGContext(data: CVPixelBufferGetBaseAddress(buffer), width: size.0, height: size.1, bitsPerComponent: 8,
-                                 bytesPerRow: CVPixelBufferGetBytesPerRow(buffer), space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                 bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else { return false }
-        // An odd side loses its last pixel row, nothing is scaled.
-        to.draw(image, in: CGRect(x: 0, y: size.1 - image.height, width: image.width, height: image.height))
-        return true
+    /**
+     * Threads that decode at once. A ProRAW frame is decoded by the processor alone and holds about 25 bytes a pixel (300 MB for
+     * 12 MP). A sensor's frame takes little, and half of its time its thread only waits for the GPU: more of them keep both busy.
+     */
+    private nonisolated static func lanes(_ format: IntervalFormat) -> Int {
+        let cores = ProcessInfo.processInfo.activeProcessorCount, light = format == .compressed
+        let room = Int(os_proc_available_memory() / (light ? 200 << 20 : 500 << 20))
+        return max(1, min(light ? cores + 1 : min(4, cores - 2), room))
+    }
+
+    private nonisolated static let decoders: OperationQueue = {
+        let q = OperationQueue()
+        q.name = "RawBoy-series-decode"
+        q.qualityOfService = .userInitiated
+        return q
+    }()
+
+    private nonisolated static func decode<T: Sendable>(_ lanes: Int, _ work: @escaping @Sendable () throws -> T) async throws -> T {
+        decoders.maxConcurrentOperationCount = lanes
+        return try await withCheckedThrowingContinuation { c in
+            decoders.addOperation { c.resume(with: Result { try autoreleasepool(invoking: work) }) }
+        }
+    }
+
+    /** A buffer handed to the queue that draws it, and used by nobody else meanwhile. */
+    private struct UncheckedBuffer: @unchecked Sendable {
+        let value: CVPixelBuffer
+        init(_ value: CVPixelBuffer) { self.value = value }
     }
 
     private nonisolated static func gif(_ source: SeriesSource, _ picked: [Int], _ state: String, to file: URL,
-                                        _ report: Report) async throws -> (Int, Int) {
+                                        _ report: Report) async throws {
         guard let to = CGImageDestinationCreateWithURL(file as CFURL, UTType.gif.identifier as CFString, picked.count, nil) else {
             throw TimelapseFrames.Failure(message: tr("Export failed: %s", "GIF"))
         }
         CGImageDestinationSetProperties(to, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFLoopCount: 0]] as CFDictionary)
         let each = [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: 1 / Double(gifFps)]] as CFDictionary
-        var size = (0, 0)
+        let developer = try FrameDeveloper()
         let start = Date()
         for (n, index) in picked.enumerated() {
             while true {
                 try await onScreen()
                 let before = await departures
                 do {
-                    let probe = try await source.image(index, state, side: gifWidth * 2)
-                    // The width is what counts for a GIF, whichever way the series was shot.
-                    let side = probe.width >= probe.height ? gifWidth : gifWidth * probe.height / max(1, probe.width)
-                    let image = try await source.image(index, state, side: side)
-                    size = (image.width, image.height)
+                    let image = try await onQueue { try picture(source, index, state, developer) }
                     CGImageDestinationAddImage(to, image, each)
                     break
                 } catch {
@@ -302,6 +364,30 @@ final class SeriesExports: ObservableObject {
             await report(n + 1, Date().timeIntervalSince(start))
         }
         guard CGImageDestinationFinalize(to) else { throw TimelapseFrames.Failure(message: tr("Export failed: %s", "GIF")) }
-        return size
+    }
+
+    /** A frame for a GIF: developed as the 1080p video's and scaled down. The width is what counts, whichever way it was shot. */
+    private nonisolated static func picture(_ source: SeriesSource, _ index: Int, _ state: String, _ developer: FrameDeveloper) throws -> CGImage {
+        let frame = try source.frame(index, state, limit: FrameDeveloper.Limit(short: 1080, long: 1920), on: developer)
+        let (w, h) = frame.size
+        var made: CVPixelBuffer?
+        let options = [kCVPixelBufferMetalCompatibilityKey: true, kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary] as CFDictionary
+        CVPixelBufferCreate(nil, w, h, kCVPixelFormatType_32BGRA, options, &made)
+        guard let buffer = made else { throw TimelapseFrames.Failure(message: tr("Not enough memory for the video")) }
+        try developer.render(frame, into: buffer)
+        CVPixelBufferLockBaseAddress(buffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        let info = CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        let height = max(1, Int((Double(h) * Double(gifWidth) / Double(w)).rounded()))
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let whole = CGContext(data: CVPixelBufferGetBaseAddress(buffer), width: w, height: h, bitsPerComponent: 8,
+                                    bytesPerRow: CVPixelBufferGetBytesPerRow(buffer), space: space, bitmapInfo: info)?.makeImage(),
+              let small = CGContext(data: nil, width: gifWidth, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: space, bitmapInfo: info) else {
+            throw TimelapseFrames.Failure(message: tr("Not enough memory for the video"))
+        }
+        small.interpolationQuality = .high
+        small.draw(whole, in: CGRect(x: 0, y: 0, width: gifWidth, height: height))
+        guard let image = small.makeImage() else { throw TimelapseFrames.Failure(message: tr("Not enough memory for the video")) }
+        return image
     }
 }

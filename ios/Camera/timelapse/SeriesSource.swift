@@ -13,6 +13,7 @@ import UniformTypeIdentifiers
 final class SeriesSource: @unchecked Sendable {
     let id: String
     let files: [URL]
+    let format: IntervalFormat
     private let folder: SeriesFolder
     private let log: [Int: IntervalFrame]
     private let context: RenderContext
@@ -38,6 +39,7 @@ final class SeriesSource: @unchecked Sendable {
         id = manifest.id
         self.folder = folder
         self.files = files
+        format = series.format
         log = TimelapseStore.frameLog(manifest.id)
         stored = series.shot
         context = series.context.flatMap { try? JSONDecoder().decode(RenderContext.self, from: Data($0.utf8)) } ?? {
@@ -68,8 +70,9 @@ final class SeriesSource: @unchecked Sendable {
         return p
     }
 
+    /** The same params always give the same text: a finished export is known by it. */
     static func encode(_ p: DevelopParams) -> String? {
-        (try? JSONSerialization.data(withJSONObject: Edits.encodeFull(p))).map { String(decoding: $0, as: UTF8.self) }
+        (try? JSONSerialization.data(withJSONObject: Edits.encodeFull(p), options: .sortedKeys)).map { String(decoding: $0, as: UTF8.self) }
     }
 
     /** What frame [index] is developed with, over its file's own [defaults]. */
@@ -137,7 +140,16 @@ final class SeriesSource: @unchecked Sendable {
         return made
     }
 
-    /** Frame [index] from its original's full resolution, as a photo is exported. */
+    /** Frame [index] for a video, on the GPU of [developer]. Several at once. */
+    func frame(_ index: Int, _ state: String, limit: FrameDeveloper.Limit, on developer: FrameDeveloper) throws -> FrameDeveloper.Frame {
+        try developer.prepare(files[index], context, limit: limit) { defaults in
+            let p = try params(state, index, defaults)
+            let (lut, film) = try look(p)
+            return FrameDeveloper.Develop(params: p, lut: lut, film: film)
+        }
+    }
+
+    /** Frame [index] from its original's full resolution, as a photo is exported: what `frame`'s picture is measured against. */
     func full(_ index: Int, _ state: String, side: Int, gpu: ExportGpu) throws -> CGImage {
         let image = try context.open(files[index])
         defer { image.close() }

@@ -101,6 +101,50 @@ RBImage* rb_open_draft(const uint8_t* data, size_t size, float extraBlack, char*
     return openWith(data, size, extraBlack, true, {}, error, errorSize);
 }
 
+RBImage* rb_open_mosaic(const uint8_t* data, size_t size, bool exactBlack, float pedestal, RBMosaic* out, char* error,
+                        size_t errorSize) {
+    if (!out) return nullptr;
+    std::memset(out, 0, sizeof(*out));
+    try {
+        rawboy::BlackFix black;
+        black.exact = exactBlack;
+        black.pedestal = pedestal;
+        auto handle = std::make_unique<RBImage>();
+        rawboy::Mosaic m;
+        std::string reason;
+        if (!rawboy::readMosaic(data, size, handle->image, m, reason, black)) {
+            setError(error, errorSize, reason);
+            return nullptr;
+        }
+        out->gains = static_cast<float*>(std::malloc(m.gains.size() * sizeof(float)));
+        if (!out->gains) throw std::bad_alloc();
+        std::memcpy(out->gains, m.gains.data(), m.gains.size() * sizeof(float));
+        out->width = m.width;
+        out->height = m.height;
+        out->left = m.left;
+        out->top = m.top;
+        std::memcpy(out->colour, m.colour, sizeof(m.colour));
+        std::memcpy(out->black, m.black, sizeof(m.black));
+        std::memcpy(out->gain, m.gain, sizeof(m.gain));
+        std::memcpy(out->clip, m.clip, sizeof(m.clip));
+        std::memcpy(out->toRec2020, m.toRec2020, sizeof(m.toRec2020));
+        out->keepBelow = m.keepBelow;
+        out->nearBlack = m.nearBlack;
+        out->pointsV = m.pointsV;
+        out->pointsH = m.pointsH;
+        out->spacingV = m.spacingV;
+        out->spacingH = m.spacingH;
+        out->originV = m.originV;
+        out->originH = m.originH;
+        return handle.release();
+    } catch (const std::bad_alloc&) {
+        setError(error, errorSize, "Not enough memory to open this file");
+    } catch (const std::exception& e) {
+        setError(error, errorSize, e.what());
+    }
+    return nullptr;
+}
+
 RBImage* rb_open_pixels(const uint16_t* rgba, int width, int height, size_t rowBytes, int orientation,
                         const uint8_t* file, size_t fileSize, char* error, size_t errorSize) {
     try {
@@ -439,6 +483,19 @@ int rb_dng_embed_preview(const uint8_t* dng, size_t dngSize, const uint8_t* prev
 
 void rb_dng_free(uint8_t* buffer) { std::free(buffer); }
 
+#if RAWBOY_WITH_DNG_SDK
+static void fillStage1(const rawboy::DngStage1& s1, RBDngStage1& out) {
+    out.width = s1.width;
+    out.height = s1.height;
+    std::memcpy(out.black, s1.black, sizeof(out.black));
+    out.white = s1.white;
+    std::memcpy(out.cfa, s1.cfa, sizeof(out.cfa));
+    std::memcpy(out.asShotNeutral, s1.asShotNeutral, sizeof(out.asShotNeutral));
+    out.noiseScale = s1.noiseScale;
+    out.noiseOffset = s1.noiseOffset;
+}
+#endif
+
 int rb_dng_extract_stage1(const uint8_t* dng, size_t dngSize, RBDngStage1* out, char* error, size_t errorSize) {
     if (out) std::memset(out, 0, sizeof(*out));
 #if RAWBOY_WITH_DNG_SDK
@@ -460,14 +517,7 @@ int rb_dng_extract_stage1(const uint8_t* dng, size_t dngSize, RBDngStage1* out, 
             return -1;
         }
         std::memcpy(buf, s1.pixels.data(), bytes);
-        out->width = s1.width;
-        out->height = s1.height;
-        std::memcpy(out->black, s1.black, sizeof(out->black));
-        out->white = s1.white;
-        std::memcpy(out->cfa, s1.cfa, sizeof(out->cfa));
-        std::memcpy(out->asShotNeutral, s1.asShotNeutral, sizeof(out->asShotNeutral));
-        out->noiseScale = s1.noiseScale;
-        out->noiseOffset = s1.noiseOffset;
+        fillStage1(s1, *out);
         out->pixels = buf;
         return 0;
     } catch (const std::exception& e) {
@@ -477,6 +527,38 @@ int rb_dng_extract_stage1(const uint8_t* dng, size_t dngSize, RBDngStage1* out, 
 #else
     (void)dng;
     (void)dngSize;
+    (void)error;
+    (void)errorSize;
+    return 2;
+#endif
+}
+
+int rb_dng_extract_stage1_into(const uint8_t* dng, size_t dngSize, RBDngStage1* out, uint16_t* (*place)(void* context, int width, int height),
+                               void* context, char* error, size_t errorSize) {
+    if (out) std::memset(out, 0, sizeof(*out));
+#if RAWBOY_WITH_DNG_SDK
+    if (!dng || dngSize == 0 || !out || !place) {
+        setError(error, errorSize, "invalid arguments");
+        return -1;
+    }
+    try {
+        rawboy::DngStage1 s1;
+        std::string err;
+        if (!rawboy::extractDngStage1(dng, dngSize, s1, err, [&](int w, int h) { return place(context, w, h); })) {
+            setError(error, errorSize, err);
+            return -1;
+        }
+        fillStage1(s1, *out);
+        return 0;
+    } catch (const std::exception& e) {
+        setError(error, errorSize, e.what());
+        return -1;
+    }
+#else
+    (void)dng;
+    (void)dngSize;
+    (void)place;
+    (void)context;
     (void)error;
     (void)errorSize;
     return 2;

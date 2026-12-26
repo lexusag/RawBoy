@@ -1500,6 +1500,7 @@ struct CameraScreen: View {
     private func bottomStack(landscape: Bool, bottomInset: CGFloat) -> some View {
         VStack(spacing: 8) {
             Spacer(minLength: 0)
+            SeriesNotices().padding(.horizontal, 16)
             NoticeStack(notices: $vm.notices, maxWidth: Self.noticeMaxWidth, dismissLabel: tr("Dismiss"))
                 .padding(.horizontal, 16)
             // Notices stay bright over the dimmed screen; what follows dims with it.

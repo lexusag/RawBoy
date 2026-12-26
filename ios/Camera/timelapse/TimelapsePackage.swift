@@ -66,6 +66,9 @@ struct TimelapseManifest: Codable, Equatable {
         var trimStart = 0.0
         var trimEnd = 1.0
 
+        /** The finished files kept (`SeriesExportKind`), by kind, and the edits each was made with: asked for again, nothing is rendered. */
+        var made: [String: String]?
+
         static let rates = [24, 25, 30]
         static let steps = [1, 2, 4]
 
@@ -277,7 +280,6 @@ enum TimelapseStore {
     static let coverName = "cover.jpg"
     static let framesName = "frames"
     static let frameLogName = "frames.jsonl"
-    static let clipName = "clip.mov"
 
     /** The series being shot now: no sweep touches it, however long it runs. Main thread only. */
     nonisolated(unsafe) static var live: String?
@@ -295,7 +297,22 @@ enum TimelapseStore {
     static func sourceURL(_ id: String) -> URL { folder(id).appendingPathComponent(sourceName) }
     static func coverURL(_ id: String) -> URL { folder(id).appendingPathComponent(coverName) }
     static func framesURL(_ id: String) -> URL { folder(id).appendingPathComponent(framesName, isDirectory: true) }
-    static func clipURL(_ id: String) -> URL { folder(id).appendingPathComponent(clipName) }
+
+    /** Where the finished file of [kind] is kept. */
+    static func madeURL(_ id: String, _ kind: SeriesExportKind) -> URL { folder(id).appendingPathComponent(kind.fileName) }
+
+    /** The video that stays when the originals go: the 4K one, unless only a 1080p one was made or that one shows newer edits. */
+    static func clipURL(_ id: String) -> URL {
+        let final = madeURL(id, .final), fast = madeURL(id, .fast)
+        func date(_ url: URL) -> Date? {
+            (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
+        }
+        guard let fastDate = date(fast) else { return final }
+        guard let finalDate = date(final) else { return fast }
+        let made = load(id)?.series?.made ?? [:]
+        let same = made[SeriesExportKind.final.rawValue] == made[SeriesExportKind.fast.rawValue]
+        return same || finalDate >= fastDate ? final : fast
+    }
 
     // MARK: - Series
 
@@ -349,6 +366,7 @@ enum TimelapseStore {
         try save(m)
         try? FileManager.default.removeItem(at: framesURL(id))
         try? FileManager.default.removeItem(at: folder(id).appendingPathComponent(frameLogName))
+        for kind in SeriesExportKind.allCases { try? FileManager.default.removeItem(at: madeURL(id, kind)) }
         return m
     }
 

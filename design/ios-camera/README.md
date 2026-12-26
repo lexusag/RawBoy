@@ -42,7 +42,7 @@ Pages:
 | 39 Лише в RawBoy | approved 2026-12-25, in code: "Save to" Photos or only in RawBoy for photos and video, the box mark on the viewfinder thumbnail and in the gallery, To Photos, deleting, storage used, no Photos access. For coding: [39-only-in-rawboy-spec.md](39-only-in-rawboy-spec.md) |
 | 40 Editor simpler, round 2 | choices settled by Alex 2026-12-25, in code; spec: [40-editor-simpler-spec.md](40-editor-simpler-spec.md): the editor of page 38 simplified further. Four tabs (Look, Adjust, Retouch, Crop), six main dials in Adjust and the rest grouped behind More, parts of the photo named by purpose, mask handles live as soon as a part is selected, Effects in Look in place of After film, no `RAW | JPEG` switch (a pair is edited as its RAW; the label beside the counter and in the gallery names the file on screen), a tap count for seven tasks and an assessment of each idea. Page 38 stays as the state to compare with |
 | 42 Grid, level, frame shape | approved 2026-12-26, in code: the FRAME column of the manual panel |
-| 43 RAW timelapse | approved 2026-12-26, in code except reduced RAW, JPEG XL and the ZIP of originals: the Interval mode, its shooting screens, tiles, editor and export |
+| 43 RAW timelapse | approved 2026-12-26, in code except reduced RAW, JPEG XL and the ZIP of originals: the Interval mode, its shooting screens, tiles, editor and export. Section 5 (`43-fast-export.png`): two videos, times, the iPhone's menu |
 
 PNG exports in `screens/` are named after the page numbers.
 

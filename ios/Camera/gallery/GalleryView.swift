@@ -136,7 +136,10 @@ struct GalleryView: View {
             }
 
             // The one notice zone, under the top bar (the pager's and the grid's are about 60 pt tall).
-            NoticeStack(notices: $notices, maxWidth: 328, dismissLabel: tr("Dismiss"))
+            VStack(spacing: 8) {
+                SeriesNotices()
+                NoticeStack(notices: $notices, maxWidth: 328, dismissLabel: tr("Dismiss"))
+            }
                 .padding(.top, 64)
                 .padding(.horizontal, 16)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)

@@ -10,6 +10,11 @@ enum IntervalText {
     }
     static func name(_ f: IntervalFormat) -> String { f == .proRaw ? "ProRAW" : tr("Compressed RAW") }
     static func about(_ f: IntervalFormat) -> String { tr(f == .proRaw ? "The most detail and the most space" : "Nearly all the room for edits") }
+    /** "≈ 3 min": how long an export takes. */
+    static func time(_ seconds: Int) -> String {
+        seconds < 60 ? tr("under 1 min") : seconds >= 3600 ? "≈ " + FreeSpaceWidget.span(seconds) : tr("≈ %s min", max(1, Int((Double(seconds) / 60).rounded(.up))))
+    }
+
     static func size(_ bytes: Int64) -> String { "≈ " + FreeSpaceWidget.size(bytes) }
 }
 
@@ -275,7 +280,12 @@ struct SeriesFormatMenu: View {
                                 Spacer(minLength: 8)
                                 Text(IntervalText.size(s.bytes(f))).font(.footnote.monospacedDigit()).foregroundStyle(.white.opacity(0.7))
                             }
-                            Text(IntervalText.about(f)).font(.caption2).foregroundStyle(.white.opacity(0.6))
+                            HStack(alignment: .top) {
+                                Text(IntervalText.about(f)).fixedSize(horizontal: false, vertical: true)
+                                Spacer(minLength: 8)
+                                Text(tr("4K export %s", IntervalText.time(SeriesPace().seconds(f, .final, frames: s.frameCount(f))))).monospacedDigit().fixedSize()
+                            }
+                            .font(.caption2).foregroundStyle(.white.opacity(0.6))
                         }
                     }
                     .foregroundStyle(.white)
@@ -307,7 +317,7 @@ struct SeriesFormatMenu: View {
             .accessibilityIdentifier("cam.interval.drive")
         }
         .padding(.bottom, 6)
-        .frame(width: 280)
+        .frame(width: 304)
         .background(Color(white: 0.13), in: RoundedRectangle(cornerRadius: 14))
         .shadow(color: .black.opacity(0.5), radius: 12)
         .accessibilityElement(children: .contain)

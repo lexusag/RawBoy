@@ -375,6 +375,8 @@ final class FrameWriter: @unchecked Sendable {
             kCVPixelBufferPixelFormatTypeKey as String: format,
             kCVPixelBufferWidthKey as String: width,
             kCVPixelBufferHeightKey as String: height,
+            kCVPixelBufferMetalCompatibilityKey as String: true,
+            kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
         ])
         writer.add(input)
         guard writer.startWriting() else {

@@ -12,7 +12,7 @@ struct TimelapseEditor: View {
 
     var body: some View {
         if manifest.isSeries {
-            SeriesEditorView(manifest: manifest, saveToPhotos: saveToPhotos, exports: exports, onClose: onClose)
+            SeriesEditorView(manifest: manifest, exports: exports, onClose: onClose)
         } else {
             TimelapseEditorView(manifest: manifest, saveToPhotos: saveToPhotos, onClose: onClose)
         }
@@ -23,16 +23,14 @@ struct TimelapseEditor: View {
 struct SeriesEditorView: View {
     @StateObject private var model: SeriesEditorModel
     @ObservedObject private var exporter = SeriesExports.shared
-    let saveToPhotos: (URL) async -> Error?
     let exports: Bool
     let onClose: () -> Void
     @State private var showExport = false
     @State private var showProgress = false
     @State private var filesOpen = false
 
-    init(manifest: TimelapseManifest, saveToPhotos: @escaping (URL) async -> Error?, exports: Bool, onClose: @escaping () -> Void) {
+    init(manifest: TimelapseManifest, exports: Bool, onClose: @escaping () -> Void) {
         _model = StateObject(wrappedValue: SeriesEditorModel(manifest))
-        self.saveToPhotos = saveToPhotos
         self.exports = exports
         self.onClose = onClose
     }
@@ -79,18 +77,20 @@ struct SeriesEditorView: View {
             if ready, exports, exporter.job == nil { showExport = true }
         }
         .onDisappear { model.close() }
-        .sheet(isPresented: $showExport) {
+        // Made already: the menu, as soon as this sheet is gone.
+        .sheet(isPresented: $showExport, onDismiss: exporter.share) {
             SeriesExportSheet(model: model, start: startExport, files: { showExport = false; filesOpen = true })
                 .presentationDetents([.medium, .large])
         }
-        .sheet(isPresented: $showProgress) {
+        .sheet(isPresented: $showProgress, onDismiss: {
+            exporter.watched = false
+            exporter.share()
+        }) {
             SeriesProgressSheet(exporter: exporter, manifest: model.manifest, close: { showProgress = false })
                 .presentationDetents([.medium])
         }
         .onChange(of: exporter.job == nil) { _, none in if none { showProgress = false } }
-        .sheet(isPresented: Binding(get: { exporter.shared != nil && !showProgress }, set: { if !$0 { exporter.shared = nil } })) {
-            GalleryShareSheet(items: exporter.shared.map { [$0] } ?? [])
-        }
+        .onChange(of: showProgress) { _, up in if up { exporter.watched = true } }
         .sheet(isPresented: $filesOpen) {
             if let folder = SeriesFolder(model.manifest) { FolderExporter(folder: folder).ignoresSafeArea() }
         }
@@ -100,7 +100,7 @@ struct SeriesEditorView: View {
         showExport = false
         guard let state = model.exportState else { return }
         model.stop()
-        exporter.start(kind, model.manifest, state: state, save: saveToPhotos)
+        exporter.start(kind, model.manifest, state: state)
         // The progress stands where the sheet was, once that is gone.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { showProgress = exporter.job != nil }
     }
@@ -426,21 +426,21 @@ private struct SeriesExportSheet: View {
             VStack(alignment: .leading, spacing: 14) {
                 VStack(spacing: 6) {
                     Text(tr("Export")).font(.headline)
-                    Text("\(trFrames(model.picked.count)) · \(tr("clip %s", clip))").font(.caption).foregroundStyle(.white.opacity(0.6))
+                    Text("\(trFrames(model.picked.count)) · \(tr("clip %s", clip)) · \(tr("%s fps", fps))").font(.caption).foregroundStyle(.white.opacity(0.6))
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.top, 22)
                 VStack(spacing: 0) {
-                    row(tr("Video to Photos"), tr("4K · %s fps", fps), id: "photos") { start(.photos) }
+                    row(tr("Fast video"), "1080p · " + time(.fast), id: "fast") { start(.fast) }
+                    line
+                    row(tr("Final video"), "4K · " + time(.final), id: "final") { start(.final) }
                     line
                     row("GIF", tr("%s px · %s fps", SeriesExports.gifWidth, SeriesExports.gifFps), id: "gif") { start(.gif) }
-                    line
-                    row(tr("Share"), tr("the video"), id: "share") { start(.share) }
                     line
                     row(tr("Originals to Files"), "\(model.count) DNG · ≈ \(FreeSpaceWidget.size(model.manifest.bytes))", id: "files", action: files)
                 }
                 .background(Color(white: 0.17), in: RoundedRectangle(cornerRadius: 14))
-                Text(tr("Photos gets only the finished video. The originals stay in RawBoy."))
+                Text(tr("The time is approximate and depends on how warm the iPhone is. When the video or the GIF is ready, the iPhone's menu opens: save it or share it."))
                 if model.clipSeconds > Double(SeriesExports.gifSeconds) { Text(tr("A GIF holds at most 30 seconds: the rest is cut.")) }
             }
             .font(.caption)
@@ -451,6 +451,12 @@ private struct SeriesExportSheet: View {
         .background(Color(white: 0.11).ignoresSafeArea())
         .preferredColorScheme(.dark)
         .buttonStyle(.plain)
+    }
+
+    private func time(_ kind: SeriesExports.Kind) -> String {
+        guard let format = model.manifest.series?.format else { return "" }
+        if let state = model.exportState, SeriesExports.isMade(kind, model.manifest, state: state, frames: model.count) { return tr("ready") }
+        return IntervalText.time(SeriesPace().seconds(format, kind, frames: model.picked.count))
     }
 
     private var line: some View { Rectangle().fill(.white.opacity(0.08)).frame(height: 1).padding(.leading, 14) }
@@ -472,6 +478,15 @@ private struct SeriesExportSheet: View {
     }
 }
 
+/** What a series export has to say while its editor is closed: that the video is ready, or why it isn't. */
+struct SeriesNotices: View {
+    @ObservedObject private var exporter = SeriesExports.shared
+
+    var body: some View {
+        if !exporter.notices.isEmpty { NoticeStack(notices: $exporter.notices, maxWidth: 328, dismissLabel: tr("Dismiss")) }
+    }
+}
+
 private struct SeriesProgressSheet: View {
     @ObservedObject var exporter: SeriesExports
     let manifest: TimelapseManifest
@@ -479,7 +494,13 @@ private struct SeriesProgressSheet: View {
 
     var body: some View {
         VStack(spacing: 14) {
-            Text(tr(exporter.job?.kind == .gif ? "Making the GIF" : "Making the video")).font(.headline).padding(.top, 24)
+            VStack(spacing: 6) {
+                Text(tr(exporter.job?.kind == .gif ? "Making the GIF" : "Making the video")).font(.headline)
+                if let kind = exporter.job?.kind, let series = manifest.series, kind != .gif {
+                    Text("\(kind == .fast ? "1080p" : "4K") · \(tr("%s fps", series.fps))").font(.caption).foregroundStyle(.white.opacity(0.6))
+                }
+            }
+            .padding(.top, 24)
             if let job = exporter.job {
                 Text("\(Int(job.fraction * 100))%").font(.title2.weight(.semibold).monospacedDigit())
                 ProgressView(value: job.fraction).tint(NoticeColors.lock)

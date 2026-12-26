@@ -630,6 +630,51 @@ int removeColumnDefects(LibRaw& raw) {
     return static_cast<int>(kept.size());
 }
 
+/** What BlackFix takes off: LibRaw's integer black and the rest per camera colour. */
+struct ExactBlack {
+    bool found = false;
+    int base = 0;                      // DN, for LibRaw's user_black
+    int pedestal = 0;                  // DN that base is below the lowest site's black
+    double remainder[3] = {0, 0, 0};   // DN per camera colour still to subtract
+};
+
+ExactBlack exactBlack(LibRaw& raw, const BlackFix& blackFix) {
+    ExactBlack out;
+    const auto& C = raw.imgdata.color;
+    const bool sites = C.cblack[4] == 2 && C.cblack[5] == 2 && C.black == 0 && !C.cblack[0] && !C.cblack[1] &&
+                       !C.cblack[2] && !C.cblack[3];
+    // One black for the whole sensor (DNG BlackLevel with a 1x1 repeat, as iPhone's Bayer DNGs): the same, as four sites.
+    const bool uniform = !sites && C.black > 0 && !C.cblack[0] && !C.cblack[1] && !C.cblack[2] && !C.cblack[3] &&
+                         C.cblack[4] <= 1 && C.cblack[5] <= 1;
+    if (!sites && !uniform) return out;
+    double site[4];
+    double lowest = 1e9;
+    for (int i = 0; i < 4; ++i) {
+        const double whole = uniform ? double(C.black) + double(C.cblack[6]) : double(C.cblack[6 + i]);
+        const float exact = sites ? C.dng_levels.dng_fcblack[6 + i] : 0.0f;
+        site[i] = blackFix.exact && exact > 0.0f ? exact : whole;
+        lowest = std::min(lowest, whole);
+    }
+    // pedestal < 0: sized from the file's range (0.25%, 2..64 DN), so any sensor keeps its deepest noise
+    // without a per-model number.
+    const double pedestalDn = blackFix.pedestal < 0.0f
+        ? std::clamp(0.0025 * (double(C.maximum) - lowest), 2.0, 64.0)
+        : double(blackFix.pedestal);
+    out.base = std::max(0, int(lowest) - std::max(0, int(std::lround(pedestalDn))));
+    out.pedestal = int(lowest) - out.base;
+    int count[3] = {0, 0, 0};
+    for (int i = 0; i < 4; ++i) {
+        int c = raw.COLOR(i / 2, i % 2);
+        c = c == 3 ? 1 : std::clamp(c, 0, 2);
+        out.remainder[c] += site[i] - out.base;
+        ++count[c];
+    }
+    for (int c = 0; c < 3; ++c)
+        out.remainder[c] = (count[c] ? out.remainder[c] / count[c] : double(out.pedestal)) + blackFix.offset[c];
+    out.found = true;
+    return out;
+}
+
 }  // namespace
 
 bool decodeWithLibRaw(const uint8_t* data, size_t size, DecodedImage& out, std::string& error, float extraBlack,
@@ -696,45 +741,12 @@ bool decodeWithLibRaw(const uint8_t* data, size_t size, DecodedImage& out, std::
     // below, with the scale put back. Setting user_black clears cblack[4..5] so LibRaw's adjust_bl doesn't move the
     // second green into cblack[3] (which copy_bayer ignores on 3-colour Bayer sensors before pre_interpolate).
     // Only for a 2x2 per-site black (DngCreator's), where LibRaw keeps the sites' integer parts in cblack[6..9].
-    double fixRemainder[3] = {0, 0, 0};  // DN per camera colour still to subtract after LibRaw
-    int fixPedestal = 0;                 // DN LibRaw left above black
-    bool fixed = false;
-    if (rc == LIBRAW_SUCCESS && blackFix.any() && cfa) {
-        const auto& C = raw->imgdata.color;
-        const bool sites = C.cblack[4] == 2 && C.cblack[5] == 2 && C.black == 0 && !C.cblack[0] && !C.cblack[1] &&
-                           !C.cblack[2] && !C.cblack[3];
-        // One black for the whole sensor (DNG BlackLevel with a 1x1 repeat, as iPhone's Bayer DNGs): the same, as four sites.
-        const bool uniform = !sites && C.black > 0 && !C.cblack[0] && !C.cblack[1] && !C.cblack[2] && !C.cblack[3] &&
-                             C.cblack[4] <= 1 && C.cblack[5] <= 1;
-        if (sites || uniform) {
-            double site[4];
-            double lowest = 1e9;
-            for (int i = 0; i < 4; ++i) {
-                const double whole = uniform ? double(C.black) + double(C.cblack[6]) : double(C.cblack[6 + i]);
-                const float exact = sites ? C.dng_levels.dng_fcblack[6 + i] : 0.0f;
-                site[i] = blackFix.exact && exact > 0.0f ? exact : whole;
-                lowest = std::min(lowest, whole);
-            }
-            // pedestal < 0: sized from the file's range (0.25%, 2..64 DN), so any sensor keeps its deepest noise
-            // without a per-model number.
-            const double pedestalDn = blackFix.pedestal < 0.0f
-                ? std::clamp(0.0025 * (double(C.maximum) - lowest), 2.0, 64.0)
-                : double(blackFix.pedestal);
-            const int base = std::max(0, int(lowest) - std::max(0, int(std::lround(pedestalDn))));
-            fixPedestal = int(lowest) - base;
-            int count[3] = {0, 0, 0};
-            for (int i = 0; i < 4; ++i) {
-                int c = raw->COLOR(i / 2, i % 2);
-                c = c == 3 ? 1 : std::clamp(c, 0, 2);
-                fixRemainder[c] += site[i] - base;
-                ++count[c];
-            }
-            for (int c = 0; c < 3; ++c)
-                fixRemainder[c] = (count[c] ? fixRemainder[c] / count[c] : double(fixPedestal)) + blackFix.offset[c];
-            p.user_black = base;
-            fixed = true;
-        }
-    }
+    ExactBlack black;
+    if (rc == LIBRAW_SUCCESS && blackFix.any() && cfa) black = exactBlack(*raw, blackFix);
+    const bool fixed = black.found;
+    const int fixPedestal = black.pedestal;               // DN LibRaw left above black
+    const double(&fixRemainder)[3] = black.remainder;     // DN per camera colour still to subtract after LibRaw
+    if (fixed) p.user_black = black.base;
     const auto t1b = std::chrono::steady_clock::now();
     if (rc == LIBRAW_SUCCESS) rc = raw->dcraw_process();
     const auto t2 = std::chrono::steady_clock::now();
@@ -896,6 +908,115 @@ bool decodeWithLibRaw(const uint8_t* data, size_t size, DecodedImage& out, std::
     estimateAsShotWhite(raw->imgdata.color, out.whiteX, out.whiteY);
     out.decoder = "LibRaw " + std::string(LibRaw::version());
     out.camera = std::string(raw->imgdata.idata.make) + " " + raw->imgdata.idata.model;
+    readLibRawMetadata(raw->imgdata, out.metadata);
+    return true;
+}
+
+bool readMosaic(const uint8_t* data, size_t size, DecodedImage& out, Mosaic& mosaic, std::string& error, const BlackFix& blackFix) {
+    auto raw = std::make_unique<RawBoyLibRaw>();
+    auto& p = raw->imgdata.params;
+    p.use_camera_wb = 1;
+    p.use_camera_matrix = 1;
+    const int rc = raw->openBuffer(data, size);
+    if (rc != LIBRAW_SUCCESS) {
+        error = std::string("LibRaw: ") + libraw_strerror(rc);
+        return false;
+    }
+    const auto& sizes = raw->imgdata.sizes;
+    const auto& color = raw->imgdata.color;
+    const auto& id = raw->imgdata.idata;
+    // A 2x2 pattern of three colours, and nothing about it that only the full decode deals with.
+    bool bayer = id.dng_version && id.filters > 1000 && id.colors == 3;
+    for (int y = 0; y < 8 && bayer; ++y)
+        for (int x = 0; x < 2; ++x) bayer = bayer && raw->COLOR(y, x) == raw->COLOR(y & 1, x);
+    if (!bayer || (sizes.raw_height > sizes.raw_width && std::strcmp(id.make, "Apple") == 0)) {
+        error = "not a plain Bayer DNG";
+        return false;
+    }
+    const ExactBlack black = blackFix.any() ? exactBlack(*raw, blackFix) : ExactBlack();
+    const double range = double(color.maximum) - (black.base + black.pedestal);
+    if (!black.found || !(range > 1) || !(color.cam_mul[0] > 0) || !(color.cam_mul[1] > 0) || !(color.cam_mul[2] > 0)) {
+        error = "no usable levels";
+        return false;
+    }
+    LensOpcodes lens;
+    parseDngOpcodes(data, size, lens);
+    std::vector<MapPlane> channelMaps[3];
+    for (const GainMap& g : lens.gainMaps) {
+        if (g.list == 2) {
+            const int c = raw->COLOR(static_cast<int>(g.top), static_cast<int>(g.left));
+            channelMaps[c == 3 ? 1 : std::clamp(c, 0, 2)].push_back({&g, 0});
+        } else {
+            for (uint32_t p2 = g.plane; p2 < g.plane + g.planes && p2 < 3; ++p2) channelMaps[p2].push_back({&g, p2 - g.plane});
+        }
+    }
+    mosaic.width = sizes.width;
+    mosaic.height = sizes.height;
+    mosaic.left = sizes.left_margin;
+    mosaic.top = sizes.top_margin;
+    for (int i = 0; i < 4; ++i) {
+        const int c = raw->COLOR(i / 2, i % 2);
+        mosaic.colour[i] = c == 3 ? 1 : std::clamp(c, 0, 2);
+    }
+    // As decodeWithLibRaw's constants, with 1 where that has 65535. LibRaw lowers the white level to the brightest pixel it
+    // finds (adjust_maximum); here it stays the file's, so the frames of a series don't differ by it.
+    const float largest = std::max({color.cam_mul[0], color.cam_mul[1], color.cam_mul[2]});
+    const float baseline = color.dng_levels.baseline_exposure;
+    const bool hasBaseline = baseline > -10.0f && baseline < 10.0f;
+    if (hasBaseline) out.baselineExposure = baseline;
+    const float scale = hasBaseline ? std::exp2(baseline) : 1.0f;
+    Mat3 rgbCam{};
+    for (int r = 0; r < 3; ++r)
+        for (int c = 0; c < 3; ++c) rgbCam.m[r][c] = color.rgb_cam[r][c];
+    const Mat3 camToRec2020 = multiply(kSrgbToRec2020, rgbCam);
+    for (int r = 0; r < 3; ++r)
+        for (int c = 0; c < 3; ++c) mosaic.toRec2020[r * 3 + c] = static_cast<float>(camToRec2020.m[r][c]) * scale;
+    for (int c = 0; c < 3; ++c) {
+        mosaic.black[c] = static_cast<float>(black.base + black.remainder[c]);
+        mosaic.gain[c] = static_cast<float>(color.cam_mul[c] / largest / range);
+        mosaic.clip[c] = (static_cast<float>(color.maximum) - mosaic.black[c]) * mosaic.gain[c];
+    }
+    mosaic.keepBelow = static_cast<float>(-black.pedestal / range) * scale;
+    mosaic.nearBlack = static_cast<float>(2.0 * black.pedestal / range);
+    out.clipLevel = (mosaic.clip[0] + mosaic.clip[1] + mosaic.clip[2]) / 3.0f * scale;
+
+    const GainMap* grid = nullptr;
+    for (const auto& maps : channelMaps)
+        if (!grid && !maps.empty()) grid = maps[0].map;
+    if (grid) {
+        mosaic.pointsV = static_cast<int>(grid->pointsV);
+        mosaic.pointsH = static_cast<int>(grid->pointsH);
+        mosaic.spacingV = static_cast<float>(grid->spacingV);
+        mosaic.spacingH = static_cast<float>(grid->spacingH);
+        mosaic.originV = static_cast<float>(grid->originV);
+        mosaic.originH = static_cast<float>(grid->originH);
+        for (int v = 0; v < mosaic.pointsV; ++v)
+            for (int h = 0; h < mosaic.pointsH; ++h)
+                for (const auto& maps : channelMaps) {
+                    float sum = 0;
+                    for (const MapPlane& mp : maps)
+                        sum += mp.map->at(grid->originV + v * grid->spacingV, grid->originH + h * grid->spacingH, mp.mapPlane);
+                    mosaic.gains.push_back(maps.empty() ? 1.0f : sum / maps.size());
+                }
+    } else {
+        mosaic.pointsV = mosaic.pointsH = 1;
+        mosaic.gains.assign(3, 1.0f);
+    }
+
+    const int orientation = flipToTiffOrientation(sizes.flip);
+    const bool swap = orientation >= 5 && orientation <= 8;
+    out.width = swap ? mosaic.height : mosaic.width;
+    out.height = swap ? mosaic.width : mosaic.height;
+    out.sensorWidth = mosaic.width;
+    out.sensorHeight = mosaic.height;
+    out.orientation = orientation;
+    out.shading = averageGrid(channelMaps[1]);
+    out.lens = std::move(lens);
+    out.lensName = raw->imgdata.lens.Lens;
+    out.iso = raw->imgdata.other.iso_speed;
+    estimateAsShotWhite(raw->imgdata.color, out.whiteX, out.whiteY);
+    out.decoder = "mosaic";
+    out.camera = std::string(id.make) + " " + id.model;
     readLibRawMetadata(raw->imgdata, out.metadata);
     return true;
 }

@@ -222,6 +222,25 @@ final class TimelapsePackageTests: XCTestCase {
         XCTAssertEqual(TimelapseStore.load(m.id), kept)
     }
 
+    func testTheVideoKeptIsTheFinalOneUnlessTheFastOneIsNewer() throws {
+        var m = try series(1)
+        let final = TimelapseStore.madeURL(m.id, .final), fast = TimelapseStore.madeURL(m.id, .fast)
+        func write(_ url: URL, _ age: TimeInterval) throws {
+            try Data([1]).write(to: url)
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -age)], ofItemAtPath: url.path)
+        }
+        XCTAssertEqual(TimelapseStore.clipURL(m.id), final)
+        try write(fast, 10)
+        XCTAssertEqual(TimelapseStore.clipURL(m.id), fast, "only that one was made")
+        try write(final, 60)
+        m.series?.made = ["fast": "a", "final": "a"]
+        try TimelapseStore.save(m)
+        XCTAssertEqual(TimelapseStore.clipURL(m.id), final, "the same edits: the better one")
+        m.series?.made = ["fast": "b", "final": "a"]
+        try TimelapseStore.save(m)
+        XCTAssertEqual(TimelapseStore.clipURL(m.id), fast, "edited since the 4K one")
+    }
+
     func testDeleteRemovesTheWholePackage() throws {
         var m = try TimelapseStore.create()
         m.state = .ready

@@ -2426,18 +2426,32 @@ let ukrainian: [String: String] = [
         "Потягніть картинку, щоб вибрати, що лишиться в кадрі.",
     "clip %s":
         "кліп %s",
-    "Video to Photos":
-        "Відео у Фото",
-    "4K · %s fps":
-        "4K · %s к/с",
+    "%s fps":
+        "%s к/с",
+    "Fast video":
+        "Швидке відео",
+    "Final video":
+        "Фінальне відео",
+    "under 1 min":
+        "до 1 хв",
+    "≈ %s min":
+        "≈ %s хв",
+    "4K export %s":
+        "експорт 4K %s",
+    "ready":
+        "готове",
+    "The video is ready":
+        "Відео готове",
+    "The GIF is ready":
+        "GIF готовий",
+    "Save or share":
+        "Зберегти або надіслати",
     "%s px · %s fps":
         "%s px · %s к/с",
-    "the video":
-        "відео",
     "Originals to Files":
         "Оригінали у Файли",
-    "Photos gets only the finished video. The originals stay in RawBoy.":
-        "У Фото потрапляє лише готове відео. Оригінали лишаються в RawBoy.",
+    "The time is approximate and depends on how warm the iPhone is. When the video or the GIF is ready, the iPhone's menu opens: save it or share it.":
+        "Час приблизний і залежить від нагріву iPhone. Коли відео або GIF готові, відкриється меню iPhone: зберегти або поділитися.",
     "Making the GIF":
         "Готуємо GIF",
     "Making the video":

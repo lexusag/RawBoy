@@ -2,6 +2,33 @@ import XCTest
 
 /** The RAW timelapse's arithmetic: frames, room, the frames' timing and the exposure that follows the light. */
 final class IntervalPlanTests: XCTestCase {
+    func testPaceLearnsFromExportsOfItsOwnSort() {
+        let name = "series-pace-test"
+        let store = UserDefaults(suiteName: name)!
+        store.removePersistentDomain(forName: name)
+        defer { store.removePersistentDomain(forName: name) }
+        let pace = SeriesPace(store)
+        let first = pace.perFrame(.compressed, .final), other = pace.perFrame(.compressed, .fast)
+        pace.learn(.compressed, .final, frames: SeriesPace.enough - 1, seconds: 1000)
+        XCTAssertEqual(pace.perFrame(.compressed, .final), first, "too short to say anything")
+        pace.learn(.compressed, .final, frames: 3600, seconds: 360)
+        XCTAssertEqual(pace.perFrame(.compressed, .final), 0.1, accuracy: 1e-9)
+        XCTAssertEqual(pace.seconds(.compressed, .final, frames: 1800), 180)
+        pace.learn(.compressed, .final, frames: 60, seconds: 12)
+        XCTAssertEqual(pace.perFrame(.compressed, .final), 0.11, accuracy: 1e-9, "a short one counts for little")
+        XCTAssertEqual(pace.perFrame(.compressed, .fast), other)
+    }
+
+    func testFrameCountFollowsTheFormat() {
+        var s = IntervalSettings()
+        s.interval = 1
+        s.total = 3600
+        XCTAssertEqual(s.frameCount(.compressed), 3600)
+        XCTAssertEqual(s.frameCount(.proRaw), 1800)
+        s.total = 0
+        XCTAssertEqual(s.frameCount(.compressed), 3600, "an hour of an endless one")
+    }
+
     func testForecast() {
         var s = IntervalSettings()
         XCTAssertEqual(s.frames, 3600)

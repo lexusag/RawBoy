@@ -122,6 +122,9 @@ public final class RawImage: @unchecked Sendable {
         }
     }
 
+    /** For MosaicFrame: an image without pixels. */
+    static func withoutPicture(_ handle: OpaquePointer) -> RawImage { RawImage(handle: handle) }
+
     /** Holds [preview]'s pixels as if they were a whole photo's: something to heal without the raw. */
     static func of(_ preview: PreviewImage, displayReferred: Bool) -> RawImage? {
         preview.pixels.withUnsafeBufferPointer { rb_open_halves($0.baseAddress, Int32(preview.width), Int32(preview.height), displayReferred) }

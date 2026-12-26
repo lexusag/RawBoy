@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <cstring>
 #include <string>
 #include <system_error>
@@ -245,6 +246,26 @@ struct BlackFix {
 bool decodeWithLibRaw(const uint8_t* data, size_t size, DecodedImage& out, std::string& error, float extraBlack = 0.0f,
                       bool draft = false, const BlackFix& black = BlackFix());
 
+/** What it takes to develop a Bayer DNG's own samples on the GPU (RawBoy Camera's series export). */
+struct Mosaic {
+    int width = 0, height = 0;      // the visible area, sensor orientation
+    int left = 0, top = 0;          // its first sample in the file's picture
+    int colour[4] = {0, 1, 1, 2};   // 0 R, 1 G, 2 B, by row and column of the visible area
+    float black[3] = {}, gain[3] = {};  // camera colour, white balanced: (sample - black) * gain
+    float clip[3] = {};             // that at the white level
+    float toRec2020[9] = {};        // rows; with BaselineExposure
+    float keepBelow = 0, nearBlack = 0;  // see decodeWithLibRaw
+    int pointsV = 1, pointsH = 1;   // lens shading, in fractions of the visible area
+    float spacingV = 1, spacingH = 1, originV = 0, originH = 0;
+    std::vector<float> gains;       // pointsV * pointsH * 3
+};
+
+/**
+ * Reads everything decodeWithLibRaw does but the pixels: [out] has the size, lens, white and metadata, and no picture. False for
+ * whatever isn't a plain 2x2 Bayer DNG with one known black: those take the full decode.
+ */
+bool readMosaic(const uint8_t* data, size_t size, DecodedImage& out, Mosaic& mosaic, std::string& error, const BlackFix& black);
+
 /**
  * Decodes a JPEG (decodeJpeg), or a raw with LibRaw, falling back to the Adobe DNG SDK (when built in) for DNGs
  * LibRaw can't read, and to decodeTiff for TIFFs neither takes.
@@ -324,6 +345,10 @@ struct DngStage1 {
 
 /** Extracts 16-bit single-plane Bayer pixels, levels, CFA pattern, neutral WB, and noise profile from a DNG. */
 bool extractDngStage1(const uint8_t* data, size_t size, DngStage1& out, std::string& error);
+
+/** The same into memory of the caller's: [place] gets the size and returns where the samples go (null: give up); out.pixels stays empty. */
+bool extractDngStage1(const uint8_t* data, size_t size, DngStage1& out, std::string& error,
+                      const std::function<uint16_t*(int, int)>& place);
 
 /**
  * Clones [refDng] via the Adobe DNG SDK, replaces its stage-1 image with [pixels] ([width] x [height] 16-bit CFA),

@@ -28,6 +28,62 @@ enum IntervalFormat: String, Codable, CaseIterable, Sendable {
     }
 }
 
+/** What a RAW series is exported as. */
+enum SeriesExportKind: String, CaseIterable, Sendable {
+    /** 1080p, about half the time. */
+    case fast
+    /** 4K. */
+    case final
+    case gif
+
+    /** The finished file's name in the series' package. */
+    var fileName: String {
+        switch self {
+        case .fast: "clip-1080p.mp4"
+        case .final: "clip.mov"
+        case .gif: "clip.gif"
+        }
+    }
+}
+
+/**
+ * How long an export takes: seconds a frame, as the last export of the same sort went on this phone, and before the first one as
+ * an iPhone 15 Pro Max did. Only a guess: a warm phone is slower.
+ */
+struct SeriesPace {
+    /** Frames an export needs to say anything: the first ones wait for the shaders. */
+    static let enough = 60
+    private static let key = "series.pace"
+    let store: UserDefaults
+
+    init(_ store: UserDefaults = .standard) { self.store = store }
+
+    private func name(_ format: IntervalFormat, _ kind: SeriesExportKind) -> String { format.rawValue + "." + kind.rawValue }
+
+    func perFrame(_ format: IntervalFormat, _ kind: SeriesExportKind) -> Double {
+        if let known = store.dictionary(forKey: Self.key)?[name(format, kind)] as? Double, known > 0 { return known }
+        return switch (format, kind) {
+        case (.compressed, .final): 0.08
+        case (.compressed, _): 0.045
+        case (.proRaw, .final): 0.2
+        case (.proRaw, _): 0.19
+        }
+    }
+
+    func seconds(_ format: IntervalFormat, _ kind: SeriesExportKind, frames: Int) -> Int {
+        Int((perFrame(format, kind) * Double(max(0, frames))).rounded(.up))
+    }
+
+    /** An export of [frames] took [seconds], waits left out. A long one counts for more than a short one: it shows the phone warm. */
+    func learn(_ format: IntervalFormat, _ kind: SeriesExportKind, frames: Int, seconds: Double) {
+        guard frames >= Self.enough, seconds > 0 else { return }
+        let now = seconds / Double(frames), weight = min(1, Double(frames) / 600)
+        var all = store.dictionary(forKey: Self.key) ?? [:]
+        all[name(format, kind)] = perFrame(format, kind) * (1 - weight) + now * weight
+        store.set(all, forKey: Self.key)
+    }
+}
+
 /** What the person chose for the next series; remembered apart from the quick timelapse. */
 struct IntervalSettings: Codable, Equatable, Sendable {
     static let intervals = [1, 2, 5, 10, 30, 60]
@@ -70,11 +126,11 @@ struct IntervalSettings: Codable, Equatable, Sendable {
     /** Frames of the whole series; nil when it runs until stopped. */
     var frames: Int? { endless ? nil : max(1, total / step) }
 
-    /** Bytes of the whole series in [format]; for an endless one, of an hour of it. */
-    func bytes(_ format: IntervalFormat) -> Int64 {
-        let step = max(interval, format.minInterval)
-        return Int64(max(1, (endless ? 3600 : total) / step)) * bytesPerFrame(format)
-    }
+    /** Frames of the whole series in [format]; for an endless one, of an hour of it. */
+    func frameCount(_ format: IntervalFormat) -> Int { max(1, (endless ? 3600 : total) / max(interval, format.minInterval)) }
+
+    /** What those frames weigh. */
+    func bytes(_ format: IntervalFormat) -> Int64 { Int64(frameCount(format)) * bytesPerFrame(format) }
 }
 
 /** What a series comes to: frames, clip length and room. */
