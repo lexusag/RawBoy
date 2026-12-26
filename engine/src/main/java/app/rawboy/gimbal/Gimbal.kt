@@ -43,6 +43,8 @@ class Gimbal(context: Context, private val onEvent: (GimbalEvent) -> Unit) {
     private val handle = OsmoHandle()
     private val follow = GimbalFollow(loadDirections())
     private var type = -1
+    /** Whether this connection's reports of the handle are read; null before the first (for the log). */
+    private var handleHeard: Boolean? = null
     private var sequence = 0
     private var moving = false
     private var saved = follow.directions
@@ -110,17 +112,27 @@ class Gimbal(context: Context, private val onEvent: (GimbalEvent) -> Unit) {
                 type = t
             }
             // Another model's bits would mean other buttons.
-            Duml.ID_HANDLE -> if (type == OsmoHandle.OSMO_MOBILE_7) {
-                handle.report(f.payload, SystemClock.uptimeMillis()).forEach(onEvent)
+            Duml.ID_HANDLE -> {
+                val ours = type == OsmoHandle.OSMO_MOBILE_7
+                if (ours != handleHeard) {
+                    handleHeard = ours
+                    Log.i(TAG, if (ours) "its buttons are heard" else "its buttons are ignored (type 0x%02X)".format(type and 0xFF))
+                }
+                if (ours) handle.report(f.payload, SystemClock.uptimeMillis()).forEach(::tell)
             }
         }
+    }
+
+    private fun tell(event: GimbalEvent) {
+        Log.i(TAG, "pressed: $event")
+        onEvent(event)
     }
 
     private val tick = object : Runnable {
         override fun run() {
             if (!link.ready) return
             handler.postDelayed(this, TICK_MS)
-            handle.tick(SystemClock.uptimeMillis()).forEach(onEvent)
+            handle.tick(SystemClock.uptimeMillis()).forEach(::tell)
             val (yaw, pitch) = follow.speed(System.nanoTime(), handle.stickX, handle.stickY)
             val still = abs(yaw) < MIN_SPEED && abs(pitch) < MIN_SPEED
             // Nothing is sent while nothing moves, so the stick and the gimbal's own modes work as ever.
@@ -145,6 +157,7 @@ class Gimbal(context: Context, private val onEvent: (GimbalEvent) -> Unit) {
         link.onReady = { address, name ->
             parser.reset()
             handle.reset()
+            handleHeard = null
             // The gimbal says what it is in its own time: until then it is what it was, or its buttons would do nothing.
             type = if (address == prefs.getString("address", null)) prefs.getInt("type", -1) else -1
             moving = false

@@ -39,6 +39,8 @@ class GimbalLink(private val context: Context, private val handler: Handler) {
     var ready = false
         private set
 
+    private var readySince = 0L
+
     private val manager = context.getSystemService(BluetoothManager::class.java)
     private var wanted = false
     private var address: String? = null
@@ -206,7 +208,8 @@ class GimbalLink(private val context: Context, private val handler: Handler) {
     private val callback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, state: Int) {
             if (g !== gatt) return
-            Log.i(TAG, "connection state $state, status $status")
+            val held = if (ready) ", after ${(SystemClock.uptimeMillis() - readySince) / 1000} s" else ""
+            Log.i(TAG, "connection state $state, status $status$held")
             if (state == BluetoothProfile.STATE_CONNECTED) {
                 handler.removeCallbacks(timeout)
                 handler.postDelayed(timeout, TIMEOUT_MS)
@@ -253,6 +256,7 @@ class GimbalLink(private val context: Context, private val handler: Handler) {
             }
             handler.removeCallbacks(timeout)
             ready = true
+            readySince = SystemClock.uptimeMillis()
             retryMs = FIRST_RETRY_MS
             val device = g.device
             address = device.address

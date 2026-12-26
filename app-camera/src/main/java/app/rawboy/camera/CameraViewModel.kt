@@ -1405,9 +1405,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (_recordingMs.value != null) return
         if (mode != VideoStabilizationMode.OFF) lastStabilization = mode
         change { it.copy(videoStabilizationMode = mode) }
-        // Enhanced records the whole 4:3 frame: the session restarts with the new stream when the settings change.
-        // Changing it restarts the preview (a visible blink and a new crop): not in the middle of a recording.
-        if (_recordingMs.value == null) applyStabilization()
+        applyStabilization()
+        // Enhanced records the whole 4:3 frame: the viewfinder's picture changes with it.
+        syncVideoSession()
     }
 
     /** Watches heat and battery while the torch is on ([TorchRules.mustBeOff]). */
@@ -4073,7 +4073,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             tiltFilter.reset()
             _tilt.value = null
         }
-        if (prev.videoMotionData != next.videoMotionData) applyStabilization()
+        if (prev.videoMotionData != next.videoMotionData) {
+            applyStabilization()
+            if (_recordingMs.value == null) syncVideoSession()
+        }
         syncSnapFocus()
         syncRawRing()
     }

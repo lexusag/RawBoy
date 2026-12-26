@@ -126,7 +126,8 @@ correctly); **Settings › Mirror selfies** (Android; iOS: *Mirror front camera*
   - Code: the engine's `gimbal/` (`Duml` framing, `OsmoHandle` buttons, `GimbalFollow` control, `ExposureGlide`, `GimbalLink` Bluetooth,
     `Gimbal`). DJI doesn't publish the protocol; the frame layout, commands and the OM 7's button codes come from the
     community's work (github.com/lochan28/om7-tracker and the projects it credits); the code is our own. Logcat `RawBoyGimbal`, and
-    `RawBoyTrack` for tracking's starts and losses.
+    `RawBoyTrack` for tracking's starts and losses. Each press the app acts on is logged (`pressed: …`), and how long a connection
+    lasted when it ends.
 - **Subject tracking** (iPhone: Double-tap tracking, on by default): a 320 px greyscale copy of each viewfinder frame
   (Android: drawn on the GPU and read back asynchronously; iPhone: made from the video frame on the CPU, about 15 a
   second, every other frame at 30 fps) is searched for the tapped patch by normalised cross-correlation
@@ -136,7 +137,8 @@ correctly); **Settings › Mirror selfies** (Android; iOS: *Mirror front camera*
   view and up to three later views of the subject that look unlike each other; a match of 0.88 or better with no
   rival within 0.08 elsewhere that still holds in the next frame takes it up again (on the iPhone five times a second
   for about ten seconds; on Android a few times a second, then about once a second, not while the phone is hot). iPhone video autofocus eases between distances (smooth
-  autofocus). Time without viewfinder frames
+  autofocus). On Android a copy of another size or shape (a recording's own picture is shown while it runs) moves the patch to its
+  new place instead of losing it. Time without viewfinder frames
   (Settings, the gallery, sleep) doesn't count as the subject being gone. The camera's focus and exposure points are set
   again only for a move of 2% of the picture or more. The square around the tap (40% of the short side, smaller with
   digital zoom) is cut from the full camera frame and searched first; a mask of the whole picture covering 70% of it

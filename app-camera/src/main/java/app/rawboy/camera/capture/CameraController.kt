@@ -1446,7 +1446,7 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         rawViewfinder = on
         handler.post {
             if (!on) streamLevels = null
-            if (session != null) repeatPreview()
+            if (session != null) runCatching { repeatPreview() }
         }
     }
 
@@ -1836,7 +1836,8 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
                 session?.let { s -> runCatching { s.stopRepeating() } }
                 clearRawRingOnHandler()
             } else {
-                repeatPreview()
+                // The main thread may close the session meanwhile (leaving the app from Settings): the next start repeats it.
+                runCatching { repeatPreview() }.onFailure { Log.w(TAG, "preview not resumed", it) }
             }
         }
     }
