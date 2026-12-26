@@ -45,6 +45,8 @@ class Gimbal(context: Context, private val onEvent: (GimbalEvent) -> Unit) {
     private var type = -1
     /** Whether this connection's reports of the handle are read; null before the first (for the log). */
     private var handleHeard: Boolean? = null
+    /** The handle's button bytes last logged. */
+    private var buttons = 0
     private var sequence = 0
     private var moving = false
     private var saved = follow.directions
@@ -118,9 +120,20 @@ class Gimbal(context: Context, private val onEvent: (GimbalEvent) -> Unit) {
                     handleHeard = ours
                     Log.i(TAG, if (ours) "its buttons are heard" else "its buttons are ignored (type 0x%02X)".format(type and 0xFF))
                 }
+                logButtons(f.payload)
                 if (ours) handle.report(f.payload, SystemClock.uptimeMillis()).forEach(::tell)
             }
         }
+    }
+
+    /** The button bytes as they change, to see how the gimbal reports a gesture ([OsmoHandle]). */
+    private fun logButtons(p: ByteArray) {
+        if (p.size < 7) return
+        val now = p.drop(4).joinToString(" ") { "%02X".format(it) }
+        val bits = (p[4].toInt() and 0xFF shl 16) or (p[5].toInt() and 0xFF shl 8) or (p[6].toInt() and 0xFF)
+        if (bits == buttons) return
+        buttons = bits
+        Log.d(TAG, "handle $now")
     }
 
     private fun tell(event: GimbalEvent) {
