@@ -565,7 +565,7 @@ class LiveRawVideoRecorder(
             answered = true
             ready.countDown()
             // Shader compiling happens here, before the first frame is taken: the warm-up only starts after it.
-            if (graded != null) renderer.prepareGraded() else renderer.prepareLog()
+            if (graded != null) renderer.prepareGraded(graded.params()) else renderer.prepareLog()
             uploads = renderer.startUploads(rawQueue, config.threadPriority)
             drain.start()
             while (!stopping.get() || (live && queuedFrames > 0)) {
@@ -584,7 +584,7 @@ class LiveRawVideoRecorder(
                     // The warm-up's frames go nowhere: those that waited are passed over, so the file starts with an empty queue.
                     if (!warm.done && warm.count > 0 && queuedFrames > 1) continue
                     val ts = rf.timestampNs
-                    val params = graded?.params?.invoke()
+                    val params = graded?.params?.invoke()?.let(renderer::drawable)
                     if (graded != null && params == null) continue // no look yet: nothing to draw with
                     if (encoderZeroTsNs == 0L) encoderZeroTsNs = ts
                     val ptsNs = RecorderRules.videoPtsNs(ts, encoderZeroTsNs, lastPtsNs)
