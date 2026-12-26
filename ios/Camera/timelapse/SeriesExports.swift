@@ -393,7 +393,12 @@ final class SeriesExports: ObservableObject {
 
     private nonisolated static func gif(_ source: SeriesSource, _ picked: [Int], _ state: String, to file: URL,
                                         _ report: Report) async throws -> Int {
-        guard let to = CGImageDestinationCreateWithURL(file as CFURL, UTType.gif.identifier as CFString, picked.count, nil) else {
+        // Made in a folder of its own: a GIF that is stopped would leave ImageIO's unfinished file beside the target.
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("series-" + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let part = folder.appendingPathComponent("clip.gif")
+        guard let to = CGImageDestinationCreateWithURL(part as CFURL, UTType.gif.identifier as CFString, picked.count, nil) else {
             throw TimelapseFrames.Failure(message: tr("Export failed: %s", "GIF"))
         }
         CGImageDestinationSetProperties(to, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFLoopCount: 0]] as CFDictionary)
@@ -423,6 +428,8 @@ final class SeriesExports: ObservableObject {
         }
         try gaps.end()
         guard CGImageDestinationFinalize(to) else { throw TimelapseFrames.Failure(message: tr("Export failed: %s", "GIF")) }
+        try? FileManager.default.removeItem(at: file)
+        try FileManager.default.moveItem(at: part, to: file)
         return gaps.missing
     }
 
