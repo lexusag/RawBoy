@@ -104,8 +104,8 @@ final class VideoExporter: @unchecked Sendable {
         videoOut.supportsRandomAccess = multiPass
         guard reader.canAdd(videoOut) else { throw Failure(message: "Cannot read the timeline's video") }
         reader.add(videoOut)
-        // The sound has a reader of its own: with one for both, setting the pictures back for a second pass while sound was still
-        // being read now and then left the reader waiting for good.
+        // The sound has a reader of its own, as a precaution: a multi-pass export once waited for good in the pictures'
+        // copyNextSampleBuffer while one reader did both. It never came back in 50 runs with either, so the cause isn't known.
         var soundReader: AVAssetReader?
         var audioOut: AVAssetReaderAudioMixOutput?
         if !timeline.audioTracks.isEmpty {

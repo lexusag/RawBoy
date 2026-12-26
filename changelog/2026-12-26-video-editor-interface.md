@@ -8,4 +8,3 @@
 - Interface size now applies to Video mode too.
 - One bar over the picture for versions, view and export, one under it for adding, playing and cutting. Nothing lies on the picture any more; what RawBoy is working on is behind a button in the bar.
 - A start screen with recent projects, New Montage and the shape to begin with. Help has a section on Video.
-- A multi-pass export could now and then stop part of the way and never finish.
