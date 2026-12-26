@@ -1,5 +1,12 @@
 package app.rawboy.gl
 
+import android.opengl.EGL14
+import android.opengl.EGLConfig
+import android.opengl.EGLExt
+import android.opengl.GLES30
+import android.util.Log
+import java.util.concurrent.Executors
+
 /**
  * The develop shader without what a live picture doesn't use (viewfinder, video).
  *
@@ -55,8 +62,8 @@ internal data class LiveShader(
     fun source(): String = withConstants(Shaders.fragment(forExport = false), constants)
 
     companion object {
-        /** The version that draws [p], or null when only the whole shader can. [haloPre]: as [DevelopProgram.setHaloPre]. */
-        fun of(p: ShaderParams, haloPre: Boolean): LiveShader? {
+        /** The version that draws [p], or null when only the whole shader can. */
+        fun of(p: ShaderParams): LiveShader? {
             if (needsWhole(p)) return null
             val film = when {
                 p.film == null || p.filmAmount <= 0f -> Film.OFF
@@ -72,7 +79,7 @@ internal data class LiveShader(
                 colorDenoise = p.colorDenoise > 0f,
                 liveChroma = p.liveChroma > 0f,
                 clarity = p.highpassContrast != 0f,
-                haloSum = film != Film.OFF && p.halation > 0f && !haloPre,
+                haloSum = film != Film.OFF && p.halation > 0f && !HalationPrepass.applies(p),
             )
         }
 
@@ -135,24 +142,120 @@ internal data class LiveShader(
     }
 }
 
-/** The develop programs of one live renderer: the smallest one for each picture, made when it is first asked for. */
-internal class LivePrograms {
+/**
+ * The develop programs of one live renderer (its GL thread): the smallest one for each picture.
+ *
+ * Making one takes from a fraction of a second to seconds, once per app version and driver ([GlProgramCache]). The first
+ * is made at once, for there is nothing to draw without it. After that a picture that needs a new one waits for it: the
+ * look on the screen stays ([drawable]) while [ShaderMaker] makes it on another thread, so the picture never stops.
+ */
+internal class LivePrograms(
+    /** A program that a picture waits for is there (any thread): draw again. */
+    private val onReady: () -> Unit = {},
+) {
     private val programs = HashMap<LiveShader?, DevelopProgram>()
+    private val making = HashMap<LiveShader?, ShaderMaker.Order>()
+    private var drawn: ShaderParams? = null
 
-    fun of(p: ShaderParams, haloPre: Boolean): DevelopProgram {
-        val shader = LiveShader.of(p, haloPre)
-        return programs[shader] ?: make(shader).also { programs[shader] = it }
+    /** What to draw now: [wanted], or the last picture's params while the program for [wanted] is being made. */
+    fun drawable(wanted: ShaderParams): ShaderParams {
+        val last = drawn
+        // Another picture size (a lens change): the last params don't fit it, so that one is made at once.
+        val fits = last != null && last.lens.outputWidth == wanted.lens.outputWidth && last.lens.outputHeight == wanted.lens.outputHeight
+        if (last == null || !fits || last === wanted || isReady(LiveShader.of(wanted))) {
+            drawn = wanted
+            return wanted
+        }
+        return last
     }
 
-    private fun make(shader: LiveShader?): DevelopProgram {
-        val start = System.nanoTime()
-        val program = DevelopProgram(forExport = false, fragment = shader?.source() ?: Shaders.fragment(forExport = false))
-        android.util.Log.i("RawBoyShader", "${shader ?: "whole"}: ${(System.nanoTime() - start) / 1_000_000} ms")
-        return program
+    private fun isReady(shader: LiveShader?): Boolean {
+        if (shader in programs) return true
+        val order = making[shader] ?: run {
+            // Made in an earlier run: loading it takes a few milliseconds.
+            val source = sourceOf(shader)
+            if (!GlUtil.canCache() || GlUtil.isCached(Shaders.VERTEX, source)) return true
+            ShaderMaker.make(Shaders.VERTEX, source, onReady).also { making[shader] = it }
+        }
+        return order.done
     }
+
+    /** The program for [p] (from [drawable]); made here if there is none yet. */
+    fun of(p: ShaderParams): DevelopProgram {
+        val shader = LiveShader.of(p)
+        making.remove(shader)
+        return programs.getOrPut(shader) { DevelopProgram(forExport = false, fragment = sourceOf(shader)) }
+    }
+
+    private fun sourceOf(shader: LiveShader?) = shader?.source() ?: Shaders.fragment(forExport = false)
 
     fun release() {
         programs.values.forEach { it.release() }
         programs.clear()
+        making.clear()
+        drawn = null
     }
+}
+
+/**
+ * Makes programs for [GlProgramCache] on a thread and in a context of its own, which the renderers then load from there.
+ * A program made in one context can't be used in another outside its share group, but its stored binary can.
+ */
+internal object ShaderMaker {
+    /** [done] once the program is in the cache, or can't be made here (then whoever needs it makes it). */
+    class Order {
+        @Volatile
+        var done = false
+            internal set
+    }
+
+    private val thread = Executors.newSingleThreadExecutor { r -> Thread(r, "RawBoy-shaders").apply { isDaemon = true } }
+
+    fun make(vertex: String, fragment: String, onDone: () -> Unit): Order {
+        val order = Order()
+        thread.execute {
+            val start = System.nanoTime()
+            val made = runCatching {
+                inOwnContext {
+                    GLES30.glDeleteProgram(GlUtil.createProgram(vertex, fragment))
+                }
+            }.onFailure { Log.w(TAG, "a live shader is made on the drawing thread", it) }
+            if (made.isSuccess) Log.i(TAG, "live shader made in ${(System.nanoTime() - start) / 1_000_000} ms")
+            // The cache writes its files one after the other on a thread of its own: this one's is there when that gets here.
+            GlProgramCache.writer.execute {
+                order.done = true
+                onDone()
+            }
+        }
+        return order
+    }
+
+    private fun inOwnContext(block: () -> Unit) {
+        val display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+        val version = IntArray(2)
+        check(EGL14.eglInitialize(display, version, 0, version, 1)) { "eglInitialize failed" }
+        val configs = arrayOfNulls<EGLConfig>(1)
+        val count = IntArray(1)
+        val attributes = intArrayOf(
+            EGL14.EGL_RENDERABLE_TYPE, EGLExt.EGL_OPENGL_ES3_BIT_KHR, EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT, EGL14.EGL_NONE,
+        )
+        check(EGL14.eglChooseConfig(display, attributes, 0, configs, 0, 1, count, 0) && count[0] > 0) { "no pbuffer config" }
+        val context = EGL14.eglCreateContext(
+            display, configs[0], EGL14.EGL_NO_CONTEXT, intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE), 0,
+        )
+        check(context != EGL14.EGL_NO_CONTEXT) { "eglCreateContext failed" }
+        val surface = EGL14.eglCreatePbufferSurface(
+            display, configs[0], intArrayOf(EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE), 0,
+        )
+        try {
+            check(EGL14.eglMakeCurrent(display, surface, surface, context)) { "eglMakeCurrent failed" }
+            block()
+        } finally {
+            EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+            if (surface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(display, surface)
+            EGL14.eglDestroyContext(display, context)
+        }
+    }
+
+    private const val TAG = "RawBoyGl"
 }
