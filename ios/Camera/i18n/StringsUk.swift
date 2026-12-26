@@ -2562,6 +2562,8 @@ let ukrainian: [String: String] = [
         "Зупинити експорт?",
     "This camera can't shoot a series":
         "Ця камера не знімає серії",
+    "This camera has no RAW":
+        "Ця камера не знімає RAW",
     "Another series is being exported. Start this one when it ends.":
         "Зараз експортується інша серія. Цю запустіть, коли вона закінчиться.",
     "The SSD is not connected. Press again to shoot to the iPhone":

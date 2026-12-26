@@ -345,6 +345,8 @@ struct SeriesFormatMenu: View {
             .font(.caption2).foregroundStyle(.white.opacity(0.6)).padding(.horizontal, 12).padding(.vertical, 10)
             ForEach(IntervalFormat.allCases, id: \.self) { f in
                 let on = f == s.format
+                // A camera without RAW (a lens shooting the phone's JPEG) has finished photos only.
+                let unavailable = f.isRaw && vm.isJpegOnly
                 Button {
                     vm.setSeriesFormat(f)
                     close()
@@ -359,9 +361,11 @@ struct SeriesFormatMenu: View {
                                 Text(IntervalText.size(s.bytes(f))).font(.footnote.monospacedDigit()).foregroundStyle(.white.opacity(0.7))
                             }
                             HStack(alignment: .top) {
-                                Text(IntervalText.about(f)).fixedSize(horizontal: false, vertical: true)
+                                Text(unavailable ? tr("This camera has no RAW") : IntervalText.about(f)).fixedSize(horizontal: false, vertical: true)
                                 Spacer(minLength: 8)
-                                Text(tr("4K export %s", IntervalText.time(SeriesPace().seconds(f, .final, frames: s.frameCount(f))))).monospacedDigit().fixedSize()
+                                if !unavailable {
+                                    Text(tr("4K export %s", IntervalText.time(SeriesPace().seconds(f, .final, frames: s.frameCount(f))))).monospacedDigit().fixedSize()
+                                }
                             }
                             .font(.caption2).foregroundStyle(.white.opacity(0.6))
                         }
@@ -369,9 +373,11 @@ struct SeriesFormatMenu: View {
                     .foregroundStyle(.white)
                     .padding(.horizontal, 12)
                     .frame(minHeight: 52)
+                    .opacity(unavailable ? 0.4 : 1)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .disabled(unavailable)
                 .accessibilityElement(children: .combine)
                 .accessibilityAddTraits(on ? .isSelected : [])
                 .accessibilityIdentifier("cam.interval.format.\(f.rawValue)")
