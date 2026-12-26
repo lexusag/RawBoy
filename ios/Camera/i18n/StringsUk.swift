@@ -2630,6 +2630,8 @@ let ukrainian: [String: String] = [
         "Для цієї серії бракує %s. Виберіть легший формат, коротшу серію або SSD.",
     "Frames that couldn't be read: %s. A neighbouring frame stands in for each.":
         "Не вдалося прочитати кадрів: %s. Замість кожного стоїть сусідній.",
+    "Cancel the start":
+        "Скасувати старт",
     "The series is about to start. Press again to cancel":
         "Серія зараз почнеться. Щоб скасувати, натисніть ще раз",
 ]

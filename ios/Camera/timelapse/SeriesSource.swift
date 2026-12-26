@@ -61,7 +61,7 @@ final class SeriesSource: @unchecked Sendable {
     /** The camera's develop of the series; worked out from the first frame when the app ended before it was noted. */
     func shot() throws -> String {
         if let have = stored ?? lock.withLock({ madeShot }) { return have }
-        let a = try copy(0).analyze(noiseIsoScale: 4, meter: .centre(0.5))
+        let a = try firstCopy().analyze(noiseIsoScale: 4, meter: .centre(0.5))
         let data = try JSONSerialization.data(withJSONObject: Edits.encodeFull(a.autoBase))
         let made = String(decoding: data, as: UTF8.self)
         lock.withLock { madeShot = made }
@@ -109,6 +109,15 @@ final class SeriesSource: @unchecked Sendable {
             if copies.count > Self.kept { copies.removeFirst() }
         }
         return made
+    }
+
+    /** The first frame that opens: a broken one at the start doesn't shut the whole series (`SeriesGaps`). */
+    func firstCopy() throws -> WorkingCopy {
+        var failure: Error?
+        for index in 0..<min(files.count, SeriesGaps<Int>.inARow + 1) {
+            do { return try copy(index) } catch { failure = error }
+        }
+        throw failure ?? CocoaError(.fileReadCorruptFile)
     }
 
     /** Frame [index] with [state], at most [side] px long. */

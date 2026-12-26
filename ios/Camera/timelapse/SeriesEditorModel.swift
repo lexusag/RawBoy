@@ -103,7 +103,7 @@ final class SeriesEditorModel: ObservableObject {
             guard !Task.isCancelled, let source else { return }
             do {
                 let (defaults, shot, params) = try await Task.detached(priority: .userInitiated) { [edited = series.edited] in
-                    let copy = try source.copy(0)
+                    let copy = try source.firstCopy()
                     let shot = try SeriesSource.decode(source.shot(), copy.defaults)
                     return (copy.defaults, shot, try edited.map { try SeriesSource.decode($0, copy.defaults) } ?? shot)
                 }.value

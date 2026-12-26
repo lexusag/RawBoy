@@ -493,8 +493,17 @@ struct CameraScreen: View {
                     ?? tr("%s taken: a clip of %s. The frames stay.", trFrames(series.taken), clip))
             }
         }
+        // While a series starts nothing answers a touch but the shutter, which calls it off.
+        .overlayPreferenceValue(ShutterPlace.self) { place in
+            if vm.seriesStarting {
+                GeometryReader { area in
+                    Color.clear.contentShape(AllBut(hole: place.map { area[$0] } ?? .zero), eoFill: true)
+                }
+                .ignoresSafeArea()
+                .accessibilityHidden(true)
+            }
+        }
         .overlay {
-            if vm.seriesStarting { Color.clear.contentShape(Rectangle()).ignoresSafeArea().accessibilityHidden(true) }
             if vm.interval.dark, let series { SeriesDarkScreen(run: series, wake: vm.interval.keepLight) }
         }
         .fileImporter(isPresented: $drivePicker, allowedContentTypes: [.folder]) { result in
@@ -2392,7 +2401,7 @@ struct CameraScreen: View {
             if let progress {
                 return progress.canStopEarly ? tr("Stop capture") : tr("Merging frames")
             }
-            if vm.intervalOn { return tr("Start the series") }
+            if vm.intervalOn { return vm.seriesStarting ? tr("Cancel the start") : tr("Start the series") }
             if vm.videoMode {
                 return vm.recordingSeconds != nil ? tr("Stop recording") : tr("Record")
             }
@@ -2480,6 +2489,7 @@ struct CameraScreen: View {
         .accessibilityValue(progress.map { tr("%s of %s frames", $0.captured, $0.total) }
             ?? (ready && vm.takesPhotos ? mergeSpoken : ""))
         .accessibilityIdentifier("cam.shutter")
+        .anchorPreference(key: ShutterPlace.self, value: .bounds) { $0 }
     }
 
     /** A sideways swipe on the shutter area: left goes towards TIMELAPSE (PHOTO, VIDEO, TIMELAPSE), right back to PHOTO. */
@@ -3689,6 +3699,23 @@ private struct LayerSheet: Shape {
         path.addArc(tangent1End: bottom, tangent2End: right, radius: corner)
         path.addArc(tangent1End: right, tangent2End: top, radius: corner)
         path.addLine(to: towards(right, top, stub))
+        return path
+    }
+}
+
+/** Where the shutter button is. */
+private struct ShutterPlace: PreferenceKey {
+    static var defaultValue: Anchor<CGRect>? { nil }
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) { value = nextValue() ?? value }
+}
+
+/** Everything but a round [hole] (even-odd). */
+private struct AllBut: Shape {
+    let hole: CGRect
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path(rect)
+        path.addEllipse(in: hole)
         return path
     }
 }
