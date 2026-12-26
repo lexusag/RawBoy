@@ -459,6 +459,43 @@ frame is waiting (`swap` 15-17 of ~20 ms), at any detail level. Eight 45 s takes
 It is drawn at 75% while a RAW take records (`VideoCaptureEngines.screenScale`), 50% when it also sheds frames. No take dropped a
 frame. Not measured: Flat and 4K takes, a phone at SEVERE.
 
+## 6m. One upload and one develop for the file and the viewfinder (2026-12-26)
+
+Until now every raw frame went to the GPU twice while a take recorded, and with a look it was developed twice: for the file and
+for the screen. The recorder's GL context now joins the viewfinder's share group (`gl/ViewfinderShare.kt`,
+`Config.viewfinder`; both apps):
+
+- **With a look** (RawBoy Camera) the recorder draws the frame into one of three textures (`PictureRing`), copies it to the encoder
+  and publishes it; the viewfinder only turns it onto the screen, mirrored for the selfie camera. It shows the file's own
+  picture, at the file's detail level. The subject tracker gets the recorder's small linear copy.
+- **Otherwise** (Flat and Log takes, the focus loupe, digital zoom, a held double exposure) the viewfinder still develops, but from the
+  recorder's raw texture (`RawPreviewFrames.offerUploaded`), and is drawn at 75% as before.
+- **The recorder never waits for the viewfinder.** Without a free texture it draws straight to the encoder. If the phone refuses
+  the share group, or the view is made again during a take, both work apart as in 6l (logcat `RawBoyRawRec`: *the file and the viewfinder
+  share their pictures: true/false*).
+- **Ownership.** Objects in a share group outlive the context that made them, so everything is deleted by hand: by the recorder, or for the
+  one picture on the screen when the take ends, by the viewfinder. A new texture in the recorder needs a `release`.
+- **A frame is marked for the viewfinder before it is queued** (`RawPreviewFrame.show`): the upload thread can preempt the camera
+  thread and be done before a later mark. That cost 4-6 frames a second on the screen.
+
+The RAW viewfinder also no longer adds the still photo's gain in low light (`ViewfinderGain.raw`): it had shown up to a stop
+more than the file, which has the frame's own boost and no more, and the live develop had metered by it.
+
+Pixel 9 Pro, debug builds, 45 s takes from about 36 °C, thermal status 0-1, versions alternating. No take dropped a frame:
+
+| Take | Full detail, % of the take | GPU clock, MHz | Recorder, ms a frame | Viewfinder, fps |
+|---|---|---|---|---|
+| Camera, film look 1080p30, before | 10, 67, 11 | 722, 750, 699 | 19-22 | 28-30 |
+| after | 100, 100, 100, 100 | 585, 600, 586, 598 | 21 | 30 |
+| Camera, Flat 1080p30, before | 100, 100 | 475, 483 | 13.4, 11.8 | 30 |
+| after | 100, 100, 100 | 489, 477, 524 | 10.8, 8.9, 9.9 | 25, 24, then 30 with the mark in time |
+| Video, 4K Log 24p, before | 100, 100 | 742, 742 | 25.0, 24.0 | 24 |
+| after | 100, 100, 100 | 738, 727, 770 | 23.7, 21.3, 22.1 | 23.5, 23.5, then 24 with the mark in time |
+
+The gain is in the film look: the recorder's time per frame is about the same (it still waits for the GPU at the swap), but now at full
+size and at a lower GPU clock. The last take of each "after" row is the final build, one take each. With the focus loupe open during a film take
+the viewfinder develops for itself again, and one 5 s stretch of the file fell to 0.8. Not measured: thermal status SEVERE, other phones.
+
 ## 7. Phased Roadmap
 
 | Phase | Scope | Status |
