@@ -22,6 +22,9 @@ import kotlin.math.roundToInt
  * copies, and pass-2 ([DevelopProgram]) math as [ViewfinderRenderer], so exported graded MP4 clips
  * match the live viewfinder and playback preview.
  *
+ * With [viewfinder] (a live take's) its context joins the viewfinder's share group where the phone allows it, and the take's
+ * uploads and developed pictures are shown there too ([ViewfinderShare]).
+ *
  * Must be created, rendered on, and [close]d from a single dedicated export thread.
  */
 class RawVideoFrameRenderer(
@@ -29,6 +32,7 @@ class RawVideoFrameRenderer(
     val outputWidth: Int,
     val outputHeight: Int,
     val tenBit: Boolean = false,
+    private val viewfinder: RawPreviewFrames? = null,
 ) : AutoCloseable {
 
     private var display: EGLDisplay = EGL14.EGL_NO_DISPLAY
@@ -36,6 +40,13 @@ class RawVideoFrameRenderer(
     private var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
     private var eglConfig: EGLConfig? = null
     private var closed = false
+
+    /** The viewfinder's context whose share group this one is in: its textures are the viewfinder's too. Null = apart. */
+    private var group: EGLContext? = null
+
+    /** The developed pictures shown in the viewfinder ([ViewfinderShare.pictures]) and what they are drawn into. */
+    private var pictures: PictureRing? = null
+    private val pictureTargets = HashMap<SharedPicture, Pair<RenderTarget, RenderTarget>>()
 
     private val quad: FullscreenQuad
     private val rawLinearize: RawLinearizeProgram
@@ -165,7 +176,9 @@ class RawVideoFrameRenderer(
             source = denoisePass(linearW, linearH, model, denoise, frameIndex)
         }
         t.end()
-        developLinear(source, linearW, linearH, fullW, fullH, params, presentationTimeNs, frameIndex, cropX, cropY, t)
+        developLinear(
+            source, linearW, linearH, fullW, fullH, params, presentationTimeNs, frameIndex, cropX, cropY, t, rotation, frame.timestampNs,
+        )
     }
 
     /**
@@ -207,7 +220,9 @@ class RawVideoFrameRenderer(
      */
     fun startUploads(queue: RawPreviewFrames, threadPriority: Int? = null): RawUploads? {
         check(!closed && uploads == null)
-        uploads = runCatching { RawUploads(display, eglConfig!!, context, queue, threadPriority) }
+        uploads = runCatching {
+            RawUploads(display, eglConfig!!, context, queue, threadPriority, viewfinder.takeIf { group != null }, group)
+        }
             .onFailure { Log.w("RawBoyRawRec", "raw frames are uploaded on the encoding thread", it) }.getOrNull()
         return uploads
     }
@@ -219,6 +234,7 @@ class RawVideoFrameRenderer(
     fun prepareGraded() {
         check(!closed) { "RawVideoFrameRenderer already closed" }
         if (graded == null) graded = Graded()
+        if (group != null && pictures == null) pictures = PictureRing(group).also { viewfinder?.share?.pictures = it }
     }
 
     /**
@@ -266,6 +282,8 @@ class RawVideoFrameRenderer(
         cropX: Float = 1f,
         cropY: Float = 1f,
         t: GpuTimer? = null,
+        rotation: Int = 0,
+        sensorNs: Long = 0L,
     ) {
         val g = graded ?: Graded().also { graded = it }
         val develop = g.develop
@@ -281,6 +299,9 @@ class RawVideoFrameRenderer(
         val scale = BASE_MAX_DIMENSION.toFloat() / max(linearW, linearH)
         val sw = max(1, (linearW * scale).roundToInt())
         val sh = max(1, (linearH * scale).roundToInt())
+        val picture = viewfinder?.share?.takeIf { it.wanted }?.let { pictures?.take() }
+        val targets = picture?.let(::targetsOf)
+        val small = targets?.second ?: this.small
         small.ensure(sw, sh, mipmapped = false)
         small.bindForDrawing()
         copyProgram.draw(quad, source.texture, linearW, linearH, sw, sh)
@@ -300,9 +321,11 @@ class RawVideoFrameRenderer(
         val scaled = developScale < 1f
         val drawW = if (scaled) (outputWidth * developScale).roundToInt() and 1.inv() else outputWidth
         val drawH = if (scaled) (outputHeight * developScale).roundToInt() and 1.inv() else outputHeight
-        if (scaled) {
-            reduced.ensure(drawW, drawH, mipmapped = false)
-            reduced.bindForDrawing()
+        // Shown in the viewfinder too: drawn into a texture at any size, then copied.
+        val offscreen = targets?.first ?: reduced.takeIf { scaled }
+        if (offscreen != null) {
+            offscreen.ensure(drawW, drawH, mipmapped = false)
+            offscreen.bindForDrawing()
         } else {
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
             GLES30.glViewport(0, 0, outputWidth, outputHeight)
@@ -360,10 +383,60 @@ class RawVideoFrameRenderer(
         develop.setGrainFrame((frameIndex % GRAIN_FRAME_PERIOD).toFloat())
         t?.begin(GPU_DEVELOP)
         quad.draw()
-        if (scaled) reduced.enlargeToWindow(outputWidth, outputHeight)
+        offscreen?.enlargeToWindow(outputWidth, outputHeight)
         t?.end()
         t?.endFrame()
+        if (picture != null) {
+            picture.texture = targets!!.first.texture
+            picture.base = small.texture
+            picture.width = drawW
+            picture.height = drawH
+            picture.baseWidth = sw
+            picture.baseHeight = sh
+            picture.cropX = cx
+            picture.cropY = cy
+            picture.rotation = rotation
+            picture.timestampNs = sensorNs
+            picture.ready = GLES30.glFenceSync(GLES30.GL_SYNC_GPU_COMMANDS_COMPLETE, 0)
+            GLES30.glFlush()
+            // Before the swap, which waits for the encoder.
+            pictures?.publish(picture)
+            viewfinder?.onFrame?.invoke()
+        }
         present(presentationTimeNs)
+    }
+
+    /** [picture]'s targets (the developed picture, the linear copy), free to be drawn: nobody reads them any more. */
+    private fun targetsOf(picture: SharedPicture): Pair<RenderTarget, RenderTarget> {
+        if (picture.read != 0L) {
+            GLES30.glWaitSync(picture.read, 0, GLES30.GL_TIMEOUT_IGNORED)
+            GLES30.glDeleteSync(picture.read)
+            picture.read = 0L
+        }
+        if (picture.ready != 0L) GLES30.glDeleteSync(picture.ready)
+        picture.ready = 0L
+        return pictureTargets.getOrPut(picture) {
+            RenderTarget(if (tenBit) GLES30.GL_RGB10_A2 else GLES30.GL_RGBA8) to RenderTarget()
+        }
+    }
+
+    /** The take ends: the picture on the screen stays, for the viewfinder to delete; the rest goes. */
+    private fun closePictures() {
+        val ring = pictures ?: return
+        pictures = null
+        viewfinder?.share?.let { if (it.pictures === ring) it.pictures = null }
+        for (picture in ring.close()) {
+            for (sync in longArrayOf(picture.ready, picture.read)) if (sync != 0L) GLES30.glDeleteSync(sync)
+            pictureTargets.remove(picture)?.let { (developed, base) ->
+                developed.release()
+                base.release()
+            }
+        }
+        for ((developed, base) in pictureTargets.values) {
+            developed.releaseFramebuffer()
+            base.releaseFramebuffer()
+        }
+        pictureTargets.clear()
     }
 
     /** Compiles the Log pass ahead of the first [renderLogFrame], so a recorder can do it before frames arrive. */
@@ -441,6 +514,8 @@ class RawVideoFrameRenderer(
                 EGL14.eglMakeCurrent(display, eglSurface, eglSurface, context)
                 uploads?.close()
                 uploads = null
+                closePictures()
+                rawLinearize.release()
                 timer?.release()
                 timer = null
                 linear.release()
@@ -474,25 +549,34 @@ class RawVideoFrameRenderer(
             ?: error("No compatible GLES3 EGLConfig for encoder surface")
 
         eglConfig = config
-        context = EGL14.eglCreateContext(
-            display,
-            config,
-            EGL14.EGL_NO_CONTEXT,
-            intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE),
-            0,
-        )
-        check(context != EGL14.EGL_NO_CONTEXT) {
-            "eglCreateContext failed: 0x${EGL14.eglGetError().toString(16)}"
-        }
-
         eglSurface = EGL14.eglCreateWindowSurface(display, config, surface, intArrayOf(EGL14.EGL_NONE), 0)
         check(eglSurface != EGL14.EGL_NO_SURFACE) {
             "eglCreateWindowSurface failed: 0x${EGL14.eglGetError().toString(16)}"
         }
 
-        check(EGL14.eglMakeCurrent(display, eglSurface, eglSurface, context)) {
-            "eglMakeCurrent failed: 0x${EGL14.eglGetError().toString(16)}"
+        // In the viewfinder's share group first; a phone that refuses that (or a view that has just gone) gets a context apart.
+        val shown = viewfinder?.share?.context
+        if (shown != null) {
+            if (makeContext(config, shown)) group = shown
+            Log.i("RawBoyRawRec", "the file and the viewfinder share their pictures: ${group != null}")
         }
+        check(group != null || makeContext(config, EGL14.EGL_NO_CONTEXT)) {
+            "no EGL context on the encoder's surface: 0x${EGL14.eglGetError().toString(16)}"
+        }
+    }
+
+    /** Makes a context sharing with [group] current on [eglSurface]; false (and nothing left behind) when it can't. */
+    private fun makeContext(config: EGLConfig, group: EGLContext): Boolean {
+        val made = runCatching {
+            EGL14.eglCreateContext(display, config, group, intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE), 0)
+        }.getOrNull()
+        if (made == null || made == EGL14.EGL_NO_CONTEXT) return false
+        if (!EGL14.eglMakeCurrent(display, eglSurface, eglSurface, made)) {
+            EGL14.eglDestroyContext(display, made)
+            return false
+        }
+        context = made
+        return true
     }
 
     private fun chooseConfig(display: EGLDisplay, attribs: IntArray): EGLConfig? {
@@ -587,11 +671,14 @@ class RawVideoFrameRenderer(
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
         }
 
+        /** The texture stays, somebody else's to delete. */
+        fun releaseFramebuffer() {
+            if (framebuffer != 0) GLES30.glDeleteFramebuffers(1, intArrayOf(framebuffer), 0)
+            framebuffer = 0
+        }
+
         fun release() {
-            if (framebuffer != 0) {
-                GLES30.glDeleteFramebuffers(1, intArrayOf(framebuffer), 0)
-                framebuffer = 0
-            }
+            releaseFramebuffer()
             if (texture != 0) {
                 GLES30.glDeleteTextures(1, intArrayOf(texture), 0)
                 texture = 0

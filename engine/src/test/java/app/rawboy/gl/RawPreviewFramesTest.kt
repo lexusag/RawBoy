@@ -16,7 +16,7 @@ class RawPreviewFramesTest {
     private val black = floatArrayOf(64f, 64f, 64f, 64f)
     private val neutral = floatArrayOf(1f, 1f, 1f)
 
-    private fun offerFrame(frames: RawPreviewFrames, timestampNs: Long, sample: Int = 0, boost: Int = 100): Boolean {
+    private fun offerFrame(frames: RawPreviewFrames, timestampNs: Long, sample: Int = 0, boost: Int = 100, show: Boolean = false): Boolean {
         val plane = ByteBuffer.allocateDirect(4 * 4 * 2).order(ByteOrder.nativeOrder())
         plane.putShort(0, sample.toShort())
         return frames.offer(
@@ -35,7 +35,25 @@ class RawPreviewFramesTest {
             shadingRows = 0,
             timestampNs = timestampNs,
             postRawBoost = boost,
+            show = show,
         )
+    }
+
+    /** The upload thread may take a frame and finish with it before the camera thread runs on: marked later, it was missed. */
+    @Test
+    fun aFrameToShowIsMarkedOnceItIsQueued() {
+        val recorder = RawPreviewFrames(poolSize = 1, fifo = true)
+        val seen = mutableListOf<Boolean>()
+        recorder.onFrame = {
+            val frame = recorder.take()!!
+            seen += frame.show
+            recorder.recycle(frame)
+        }
+        assertTrue(offerFrame(recorder, 100L, show = true))
+        assertTrue(recorder.showsLast)
+        assertTrue(offerFrame(recorder, 200L))
+        assertFalse(recorder.showsLast)
+        assertEquals(listOf(true, false), seen)
     }
 
     @Test

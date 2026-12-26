@@ -17,7 +17,8 @@ import java.util.concurrent.TimeUnit
  * and ~20 ms of GPU a frame on the Pixel 9 Pro, 30 of the 33 ms there are at 30 fps.
  *
  * Made by [RawVideoFrameRenderer.startUploads], whose thread [poll]s the uploaded frames in order, draws them and gives
- * them back with [release].
+ * them back with [release]. With a [viewfinder] in the same share group its frames ([RawPreviewFrame.show]) are drawn from
+ * these textures too.
  */
 class RawUploads internal constructor(
     private val display: EGLDisplay,
@@ -25,19 +26,62 @@ class RawUploads internal constructor(
     share: EGLContext,
     private val queue: RawPreviewFrames,
     threadPriority: Int?,
+    private val viewfinder: RawPreviewFrames? = null,
+    /** The viewfinder's context this one shares with: a view made again since is outside the group. */
+    private val group: EGLContext? = null,
 ) {
     /** One uploaded frame: its levels and shading in [frame], its samples in [texture] once [ready] has passed. */
-    class Uploaded internal constructor() {
+    class Uploaded internal constructor(private val onFree: (Uploaded) -> Unit) {
         lateinit var frame: RawPreviewFrame
             internal set
         internal val upload = RawTexture()
         internal var ready = 0L
         /** Passed once the GPU has finished reading [upload], so it can be written again; 0 = never drawn. */
         internal var read = 0L
+        /** As [ready] and [read], for the viewfinder; the upload thread deletes both. */
+        internal var shownReady = 0L
+        internal var shownRead = 0L
+        private var holders = 0
+
+        /** The recorder or the viewfinder reads it from now on, until it has [letGo]. */
+        @Synchronized
+        internal fun hold() {
+            holders++
+        }
+
+        internal fun letGo() {
+            val last = synchronized(this) { --holders == 0 }
+            if (last) onFree(this)
+        }
+
+        /** The viewfinder draws from it no more; on its GL thread, before [letGo]. */
+        internal fun fenceShown() {
+            shownRead = GLES30.glFenceSync(GLES30.GL_SYNC_GPU_COMMANDS_COMPLETE, 0)
+            GLES30.glFlush()
+        }
     }
 
-    private val free = ArrayBlockingQueue<Uploaded>(SLOTS).apply { repeat(SLOTS) { add(Uploaded()) } }
-    private val done = ArrayBlockingQueue<Uploaded>(SLOTS)
+    /** With a viewfinder one more: it keeps the frame on the screen while the recorder goes on. */
+    private val slots = if (viewfinder != null) SLOTS + 1 else SLOTS
+    private val free = ArrayBlockingQueue<Uploaded>(slots).apply { repeat(slots) { add(Uploaded(::onFree)) } }
+    private val done = ArrayBlockingQueue<Uploaded>(slots)
+
+    /** A texture nobody reads any more: used again, or once the take is over ([close]) for its last reader to delete. */
+    private fun onFree(u: Uploaded) {
+        synchronized(free) {
+            if (!closed) {
+                free.put(u)
+                return
+            }
+        }
+        // Only from the viewfinder's GL thread, which fenced it: in any other context the texture's number may be another's.
+        // A viewfinder that has gone took its context along, and the group goes with the last one.
+        if (u.shownRead == 0L) return
+        for (sync in longArrayOf(u.ready, u.read, u.shownReady, u.shownRead)) if (sync != 0L) GLES30.glDeleteSync(sync)
+        u.upload.release()
+    }
+
+    private var closed = false
     private val context: EGLContext
 
     @Volatile
@@ -50,6 +94,9 @@ class RawUploads internal constructor(
     @Volatile
     var lastUploadNs = 0L
         private set
+
+    /** [frames]' viewfinder draws from these textures: a frame for it only has to be marked ([RawPreviewFrame.show]). */
+    fun shows(frames: RawPreviewFrames): Boolean = frames === viewfinder && !stopping && error == null && frames.share.context === group
 
     /** Uploaded frames that wait to be drawn. */
     val waiting: Int get() = done.size
@@ -77,29 +124,41 @@ class RawUploads internal constructor(
     }
 
     private fun run() {
+        var filling: Uploaded? = null
         try {
             while (!stopping) {
                 val slot = free.poll(WAIT_MS, TimeUnit.MILLISECONDS) ?: continue
+                filling = slot
                 var frame: RawPreviewFrame? = null
                 while (!stopping && frame == null) frame = queue.poll(WAIT_MS)
                 if (frame == null) break
-                if (slot.read != 0L) {
-                    GLES30.glWaitSync(slot.read, 0, GLES30.GL_TIMEOUT_IGNORED)
-                    GLES30.glDeleteSync(slot.read)
-                    slot.read = 0L
+                for (read in longArrayOf(slot.read, slot.shownRead)) if (read != 0L) {
+                    GLES30.glWaitSync(read, 0, GLES30.GL_TIMEOUT_IGNORED)
+                    GLES30.glDeleteSync(read)
                 }
+                slot.read = 0L
+                slot.shownRead = 0L
+                if (slot.shownReady != 0L) GLES30.glDeleteSync(slot.shownReady)
+                slot.shownReady = 0L
                 val start = System.nanoTime()
                 slot.frame = frame
                 slot.upload.upload(frame.width, frame.height, frame.data, frame.rowStride)
                 slot.ready = GLES30.glFenceSync(GLES30.GL_SYNC_GPU_COMMANDS_COMPLETE, 0)
+                val shown = viewfinder?.takeIf { frame.show && shows(it) && !it.share.showsPictures }
+                if (shown != null) slot.shownReady = GLES30.glFenceSync(GLES30.GL_SYNC_GPU_COMMANDS_COMPLETE, 0)
                 GLES30.glFlush()
                 lastUploadNs = System.nanoTime() - start
+                slot.hold()
+                shown?.offerUploaded(slot) // before the recorder can let go of the frame, whose levels it copies
                 done.put(slot)
+                filling = null
             }
         } catch (t: Throwable) {
             Log.e("RawBoyRawRec", "raw upload failed", t)
             error = t
         } finally {
+            // For [close] to delete: in a share group with the viewfinder a texture outlives this context.
+            filling?.let(free::offer)
             EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
         }
     }
@@ -119,16 +178,25 @@ class RawUploads internal constructor(
         u.read = GLES30.glFenceSync(GLES30.GL_SYNC_GPU_COMMANDS_COMPLETE, 0)
         GLES30.glFlush()
         queue.recycle(u.frame)
-        free.put(u)
+        u.letGo()
     }
 
     /** Ends the thread and frees the textures; on the renderer's thread, its context current. */
     internal fun close() {
         stopping = true
         thread.join(2_000L)
-        for (slot in done + free) {
-            if (slot in done) queue.recycle(slot.frame)
-            for (sync in longArrayOf(slot.ready, slot.read)) if (sync != 0L) GLES30.glDeleteSync(sync)
+        viewfinder?.dropUploaded()
+        for (slot in done.toList()) {
+            queue.recycle(slot.frame)
+            slot.letGo()
+        }
+        // The one on the screen stays, for the viewfinder to delete once it shows something else.
+        val left = synchronized(free) {
+            closed = true
+            free.toList()
+        }
+        for (slot in left) {
+            for (sync in longArrayOf(slot.ready, slot.read, slot.shownReady, slot.shownRead)) if (sync != 0L) GLES30.glDeleteSync(sync)
             slot.upload.release()
         }
         EGL14.eglDestroyContext(display, context)

@@ -1829,6 +1829,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             horizonLock = s.videoHorizonLock,
             location = fix?.let { it.latitude to it.longitude },
             binnedDemosaic = binned,
+            viewfinder = rawFrames,
         )
         stopRequested = false
         rawStarting = true
@@ -3388,11 +3389,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 settings.longExposureSpec(longModeOn(), sceneKey(), platform.preview.level, neutralFloor(state), _tripod.value)?.let { controller.longExposureGainOverPreview(it) }
             } else null
             // Raw viewfinder: the frames are the sensor's own data, so only what the still (or Long exposure) gains over the
-            // preview frame's exposure remains; no learned calibration, no boost.
+            // preview frame's exposure remains; no learned calibration, no boost (RAW video: the frame's boost, as the file).
             // ISO and shutter by hand: a long time streams shortened, and what the ISO can't make up is digital here.
             val manualGain = if (activeManual() != null) controller.manualPreviewShortfall else 1f
             val target = manualGain * (
-                if (f.raw) longGain ?: stillGain
+                if (f.raw) ViewfinderGain.raw(f.rawBoost, stillGain, longGain)
                 else ViewfinderGain.target(platform.preview.level, settings.previewScale(info?.hiRes == true), boost, stillGain, longGain, neutralFloor(state))
             )
             // The gain eases to its target (a fade) instead of jumping: a long exposure starts and ends with the viewfinder

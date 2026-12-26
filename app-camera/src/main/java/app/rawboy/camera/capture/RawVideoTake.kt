@@ -10,6 +10,7 @@ import android.util.Log
 import android.util.Size
 import app.rawboy.camera.Edition
 import app.rawboy.camera.VideoQuality
+import app.rawboy.gl.RawPreviewFrames
 import app.rawboy.gl.ShaderParams
 import app.rawboy.motion.MotionLens
 import app.rawboy.motion.MotionRecording
@@ -83,6 +84,8 @@ class RawVideoTake private constructor(
         val location: Pair<Double, Double>? = null,
         /** 4K demosaiced by the 2x2 bin ([LiveRawVideoRecorder.Config.binnedDemosaic]). */
         val binnedDemosaic: Boolean = false,
+        /** The viewfinder's frames ([LiveRawVideoRecorder.Config.viewfinder]). */
+        val viewfinder: RawPreviewFrames? = null,
     )
 
     companion object {
@@ -146,6 +149,7 @@ class RawVideoTake private constructor(
                 threadPriority = Process.THREAD_PRIORITY_DISPLAY,
                 queueCapacity = queueFor(app.rawboy.device.DeviceMemory.totalMegabytes),
                 binnedDemosaic = r.binnedDemosaic,
+                viewfinder = r.viewfinder,
             )
             val recorder = LiveRawVideoRecorder(context, config)
             val take = RawVideoTake(recorder, displayName.substringBeforeLast('.'), outW, outH, r.fps, bitrate, realtime, r.flat)

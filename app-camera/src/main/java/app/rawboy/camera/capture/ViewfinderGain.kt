@@ -23,6 +23,14 @@ object ViewfinderGain {
         }
 
     /**
+     * The same for a viewfinder drawn from the raw. A photo's gets what the still ([stillGain]) or Long exposure ([longGain])
+     * gains over the frame. RAW video ([boosted], `ViewfinderRenderer.Frame.rawBoost`) gets nothing more: its frames have
+     * their whole boost already, as in the file. With the still's gain on top, low light showed up to a stop brighter than
+     * it was recorded, and was metered so.
+     */
+    fun raw(boosted: Boolean, stillGain: Float, longGain: Float?): Float = if (boosted) 1f else longGain ?: stillGain
+
+    /**
      * A viewfinder copy's scene [key] for calibrating from [stored] (estimate = stored x raw key / this); the copy was
      * drawn at [drawnScale]. [PreviewLevel.BOOSTED]: the key as measured, as the Pixel was tuned.
      * [PreviewLevel.STILL_WHITE_BALANCED]: as if drawn at stored x [neutralFloor]: the gain in use eases there after a
