@@ -111,15 +111,17 @@ final class SeriesExports: ObservableObject {
         task = Task {
             do {
                 let start = Date()
-                if kind == .gif {
-                    try await Self.gif(source, picked, state, to: file, report)
-                } else {
-                    try await Self.video(source, picked, state, fps: series.fps, limit: Self.limit(kind), to: file, report)
-                }
+                let missing = kind == .gif
+                    ? try await Self.gif(source, picked, state, to: file, report)
+                    : try await Self.video(source, picked, state, fps: series.fps, limit: Self.limit(kind), to: file, report)
                 try Task.checkCancellation()
                 SeriesPace().learn(series.format, kind, frames: picked.count, seconds: Date().timeIntervalSince(start) - Self.waited)
                 keep(manifest.id, kind, file, edits: Self.edits(series, state, frames: source.count))
                 if watched { ready = file } else { offer(file) }
+                if missing > 0 {
+                    notices.post(Notice(tr("Frames that couldn't be read: %s. A neighbouring frame stands in for each.", missing),
+                                        level: .warning, key: "seriesGaps", held: true))
+                }
             } catch {
                 try? FileManager.default.removeItem(at: file)
                 if !(error is CancellationError) {
@@ -237,12 +239,13 @@ final class SeriesExports: ObservableObject {
      * piece that was being written then is made anew and the rest stands.
      */
     private nonisolated static func video(_ source: SeriesSource, _ picked: [Int], _ state: String, fps: Int, limit: FrameDeveloper.Limit,
-                                          to file: URL, _ report: Report) async throws {
+                                          to file: URL, _ report: Report) async throws -> Int {
         let developer = try FrameDeveloper()
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("series-" + UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         var size = (0, 0), pieces: [URL] = []
+        var gaps = SeriesGaps<CVPixelBuffer>(frames: picked.count)
         let start = Date()
         while pieces.count * piece < picked.count {
             let first = pieces.count * piece
@@ -250,10 +253,16 @@ final class SeriesExports: ObservableObject {
             try await onScreen()
             let before = await departures
             var writer: FrameWriter?
+            func opened() throws -> FrameWriter {
+                try FrameWriter(url: url, width: size.0, height: size.1, fps: fps, bitsPerPixel: TimelapseFrames.finalBpp,
+                                format: kCVPixelFormatType_32BGRA, srgb: true)
+            }
             // Frames are decoded a few ahead, each on a thread of its own, while the GPU develops one and the encoder writes another.
             var ahead: [Task<FrameDeveloper.Frame, Error>] = []
             var next = first
             let end = min(first + piece, picked.count)
+            let gapsBefore = gaps
+            var written = 0
             defer { ahead.forEach { $0.cancel() } }
             do {
                 for n in first..<end {
@@ -261,21 +270,31 @@ final class SeriesExports: ObservableObject {
                     let lanes = lanes(source.format)
                     while next < end, ahead.count < lanes + 1 {
                         let index = picked[next]
-                        ahead.append(Task { try await decode(lanes) { try source.frame(index, state, limit: limit, on: developer) } })
+                        ahead.append(Task { try await decode(lanes) { try twice { try source.frame(index, state, limit: limit, on: developer) } } })
                         next += 1
                     }
-                    let frame = try await ahead.removeFirst().value
-                    if writer == nil {
+                    let picture: Result<CVPixelBuffer, Error>
+                    switch await ahead.removeFirst().result {
+                    case let .success(frame):
                         if size.0 == 0 { size = frame.size }
-                        writer = try FrameWriter(url: url, width: size.0, height: size.1, fps: fps, bitsPerPixel: TimelapseFrames.finalBpp,
-                                                 format: kCVPixelFormatType_32BGRA)
+                        if writer == nil { writer = try opened() }
+                        guard let buffer = writer?.makeBuffer() else {
+                            throw TimelapseFrames.Failure(message: tr("Not enough memory for the video"))
+                        }
+                        let into = UncheckedBuffer(buffer)
+                        try await onQueue { try developer.render(frame, into: into.value) }
+                        picture = .success(buffer)
+                    case let .failure(error):
+                        // The frames are gone (a drive pulled out), or iOS took the GPU: not this frame's fault.
+                        if !FileManager.default.fileExists(atPath: source.files[picked[n]].path) { throw error }
+                        if await departures != before { throw error }
+                        picture = .failure(error)
                     }
-                    guard let writer, let buffer = writer.makeBuffer() else {
-                        throw TimelapseFrames.Failure(message: tr("Not enough memory for the video"))
+                    for buffer in try gaps.next(picture) {
+                        if writer == nil { writer = try opened() }
+                        try await writer?.append(buffer, index: written)
+                        written += 1
                     }
-                    let into = UncheckedBuffer(buffer)
-                    try await onQueue { try developer.render(frame, into: into.value) }
-                    try await writer.append(buffer, index: n - first)
                     await report(n + 1, Date().timeIntervalSince(start))
                 }
                 try await writer?.finish()
@@ -285,9 +304,11 @@ final class SeriesExports: ObservableObject {
                 try? FileManager.default.removeItem(at: url)
                 // Away meanwhile: that is why. Else it is a real failure.
                 guard !(error is CancellationError), await departures != before else { throw error }
+                gaps = gapsBefore
                 log.notice("series video: piece \(pieces.count) again after the background")
             }
         }
+        try gaps.end()
         while true {
             try await onScreen()
             let before = await departures
@@ -299,7 +320,13 @@ final class SeriesExports: ObservableObject {
             }
         }
         let seconds = Date().timeIntervalSince(start)
-        log.notice("series video: \(picked.count) frames \(size.0)x\(size.1) in \(seconds, privacy: .public) s")
+        log.notice("series video: \(picked.count) frames, \(gaps.missing) unreadable, \(size.0)x\(size.1) in \(seconds, privacy: .public) s")
+        return gaps.missing
+    }
+
+    /** A frame that didn't open is tried once more: memory may have been short for a moment. */
+    private nonisolated static func twice<T>(_ work: () throws -> T) throws -> T {
+        do { return try work() } catch { return try work() }
     }
 
     private nonisolated static func join(_ pieces: [URL], to file: URL) async throws {
@@ -365,7 +392,7 @@ final class SeriesExports: ObservableObject {
     }
 
     private nonisolated static func gif(_ source: SeriesSource, _ picked: [Int], _ state: String, to file: URL,
-                                        _ report: Report) async throws {
+                                        _ report: Report) async throws -> Int {
         guard let to = CGImageDestinationCreateWithURL(file as CFURL, UTType.gif.identifier as CFString, picked.count, nil) else {
             throw TimelapseFrames.Failure(message: tr("Export failed: %s", "GIF"))
         }
@@ -373,21 +400,30 @@ final class SeriesExports: ObservableObject {
         let each = [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: 1 / Double(gifFps)]] as CFDictionary
         let developer = try FrameDeveloper()
         let start = Date()
+        var gaps = SeriesGaps<CGImage>(frames: picked.count)
         for (n, index) in picked.enumerated() {
+            let made: Result<CGImage, Error>
             while true {
                 try await onScreen()
                 let before = await departures
                 do {
-                    let image = try await onQueue { try picture(source, index, state, developer) }
-                    CGImageDestinationAddImage(to, image, each)
+                    made = .success(try await onQueue { try twice { try picture(source, index, state, developer) } })
                     break
                 } catch {
-                    guard !(error is CancellationError), await departures != before else { throw error }
+                    if error is CancellationError { throw error }
+                    // Away meanwhile: again.
+                    if await departures != before { continue }
+                    if !FileManager.default.fileExists(atPath: source.files[index].path) { throw error }
+                    made = .failure(error)
+                    break
                 }
             }
+            for image in try gaps.next(made) { CGImageDestinationAddImage(to, image, each) }
             await report(n + 1, Date().timeIntervalSince(start))
         }
+        try gaps.end()
         guard CGImageDestinationFinalize(to) else { throw TimelapseFrames.Failure(message: tr("Export failed: %s", "GIF")) }
+        return gaps.missing
     }
 
     /** A frame for a GIF: developed as the 1080p video's and scaled down. The width is what counts, whichever way it was shot. */

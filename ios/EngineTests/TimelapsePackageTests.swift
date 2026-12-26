@@ -178,6 +178,18 @@ final class TimelapsePackageTests: XCTestCase {
         XCTAssertEqual(TimelapseStore.frames(in: TimelapseStore.framesURL(m.id)).map(\.lastPathComponent), ["00000.dng", "00001.dng", "00002.dng"])
     }
 
+    /** On a drive that isn't there after the crash: the log has the count and the size. */
+    func testACrashKeepsTheSizeOfASeriesOnADrive() throws {
+        var m = try series(0)
+        m.series?.drive = Data([1])
+        try TimelapseStore.save(m)
+        for n in 0..<3 { try TimelapseStore.log(IntervalFrame(n: n, t: Double(n) * 5, ev: 0, bytes: 1000), to: m.id) }
+        TimelapseStore.removeUnfinished(now: Date().addingTimeInterval(1_000_000))
+        let kept = try XCTUnwrap(TimelapseStore.list().first)
+        XCTAssertEqual(kept.frameCount, 3)
+        XCTAssertEqual(kept.bytes, 3000)
+    }
+
     func testTheRunningSeriesIsNotTouched() throws {
         let m = try series(3)
         TimelapseStore.live = m.id

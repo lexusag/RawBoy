@@ -301,6 +301,8 @@ struct IntervalFrame: Codable, Equatable, Sendable {
     var ev: Double
     /** How light the phone made a finished photo, log2 (`PictureFrame.light`); nil for a raw. */
     var light: Double? = nil
+    /** The file's size: a series on a drive that isn't connected is weighed by these. */
+    var bytes: Int64? = nil
 
     static func fileName(_ n: Int, _ format: IntervalFormat = .compressed) -> String { String(format: "%05d.", n) + format.fileExtension }
 }
@@ -330,5 +332,47 @@ enum SeriesLevel {
             if abs(d) <= limit { out[frames[i].n] = d }
         }
         return out
+    }
+}
+
+/**
+ * A frame of a series that can't be read doesn't fail its export: the picture before it stands in, so the clip keeps its
+ * length. Frames lost before the first readable one are owed to that one. Several in a row, or more than a small share,
+ * mean something else is wrong (the drive, the look): the export fails with what that frame said.
+ */
+struct SeriesGaps<Picture> {
+    static var inARow: Int { 5 }
+    private let limit: Int
+    private(set) var missing = 0
+    private var run = 0
+    private var owed = 0
+    private var last: Picture?
+    private var failure: Error?
+
+    init(frames: Int) { limit = max(5, frames / 20) }
+
+    /** What to write for the next frame, given its [picture] or why there is none: nothing while none has been read yet. */
+    mutating func next(_ picture: Result<Picture, Error>) throws -> [Picture] {
+        switch picture {
+        case let .success(made):
+            defer { owed = 0 }
+            run = 0
+            last = made
+            return Array(repeating: made, count: owed + 1)
+        case let .failure(error):
+            if error is CancellationError { throw error }
+            failure = error
+            missing += 1
+            run += 1
+            if run > Self.inARow || missing > limit { throw error }
+            if let last { return [last] }
+            owed += 1
+            return []
+        }
+    }
+
+    /** Throws when not one frame could be read. */
+    func end() throws {
+        if last == nil, let failure { throw failure }
     }
 }

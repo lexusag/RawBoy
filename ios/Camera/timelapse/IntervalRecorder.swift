@@ -293,6 +293,7 @@ final class IntervalRecorder: ObservableObject {
                 do {
                     try await Task.detached(priority: .userInitiated) { [frame] in
                         var frame = frame
+                        frame.bytes = Int64(shot.file.count)
                         if !first.format.isRaw { frame.light = PictureFrame.light(shot.file) }
                         try shot.file.write(to: url, options: .atomic)
                         try TimelapseStore.log(frame, to: id)

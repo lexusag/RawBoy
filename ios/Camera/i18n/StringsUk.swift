@@ -2586,8 +2586,8 @@ let ukrainian: [String: String] = [
         "%s с",
     "%s h":
         "%s год",
-    "TIMELAPSE has two ways: Quick takes a short video, Interval takes a RAW frame every few seconds for hours. For Interval put the phone on a tripod and plug it in. Locking the iPhone or leaving RawBoy ends the series.":
-        "Таймлапс має два режими: «Швидкий» знімає коротке відео, «Інтервал» годинами робить кадр RAW кожні кілька секунд. Для інтервалу поставте телефон на штатив і під'єднайте до зарядки. Блокування iPhone чи вихід із RawBoy завершує серію.",
+    "TIMELAPSE has two ways: Quick takes a short video, Interval takes a frame every few seconds for hours. For Interval put the phone on a tripod and plug it in. Locking the iPhone or leaving RawBoy ends the series.":
+        "Таймлапс має два режими: «Швидкий» знімає коротке відео, «Інтервал» годинами робить по кадру кожні кілька секунд. Для інтервалу поставте телефон на штатив і під'єднайте до зарядки. Блокування iPhone чи вихід із RawBoy завершує серію.",
     "The originals are on an SSD that isn't connected":
         "Оригінали на SSD, який не під'єднано",
     "Remove from the gallery only":
@@ -2628,6 +2628,8 @@ let ukrainian: [String: String] = [
         "експорт 4K %s",
     "Not enough space for this series: %s missing. Choose a lighter format, a shorter series or an SSD.":
         "Для цієї серії бракує %s. Виберіть легший формат, коротшу серію або SSD.",
-    "The series is about to start…":
-        "Зйомка от-от почнеться…",
+    "Frames that couldn't be read: %s. A neighbouring frame stands in for each.":
+        "Не вдалося прочитати кадрів: %s. Замість кожного стоїть сусідній.",
+    "The series is about to start. Press again to cancel":
+        "Серія зараз почнеться. Щоб скасувати, натисніть ще раз",
 ]

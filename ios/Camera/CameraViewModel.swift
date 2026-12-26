@@ -605,8 +605,11 @@ final class CameraViewModel: ObservableObject {
     private var lookOfSeries: String?
     /** How the phone was held when the series started (currentDeviceDegrees). */
     private var seriesDegrees = 0
-    /** What the series took over and gives back at its end: the Exposure setting, and whether white balance was free. */
-    private var seriesHeld: (exposureEv: Float?, white: Bool)?
+    /**
+     * What the series took over and gives back at its end: the Exposure setting, whether white balance was free, ISO and
+     * shutter parked by a lens that couldn't take them, and the two locks.
+     */
+    private var seriesHeld: (exposureEv: Float?, white: Bool, parked: ManualExposure?, aeLock: AeLock?, focus: Bool)?
     /** TIMELAPSE's Interval is on screen. */
     var intervalOn: Bool { timelapseMode && intervalMode }
     /** A series is being shot, or about to be. */
@@ -2735,8 +2738,10 @@ final class CameraViewModel: ObservableObject {
      * Exposure setting goes to 0 (photo) and AE LOCK ends; from then on nothing meters, except video's auto ISO
      * (`autoIso`: a video takeover by the shutter).
      */
-    private func setByHand(autoIso: Bool = false, _ edit: (inout ManualExposure) -> Void) {
-        guard canSetExposure else { return }
+    private func setByHand(autoIso: Bool = false, series: Bool = false, _ edit: (inout ManualExposure) -> Void) {
+        // A series holds the exposure on a lens without RAW too: its frames are the phone's photos at exactly that. It
+        // never fires the flash.
+        guard canSetExposure || (series && status == .ready && !switchingLens && controller.canSetExposure && live != nil) else { return }
         if var m = manualExposure {
             edit(&m)
             if m != manualExposure { hold(m) }
@@ -3983,10 +3988,9 @@ final class CameraViewModel: ObservableObject {
     /** Why this lens can't keep a series' frames in the chosen format; nil: it can. */
     var seriesFormatRefusal: String? {
         guard status == .ready, !switchingLens else { return nil }
-        // A camera without RAW takes no series at all, whatever the format.
-        if controller.shootsJpeg { return tr("This camera can't shoot a series") }
         let format = interval.settings.format
-        guard format.isRaw, recording != format.camera else { return nil }
+        // A camera without RAW still takes HEIC and JPEG series.
+        guard format.isRaw, controller.shootsJpeg || recording != format.camera else { return nil }
         return tr("This lens can't shoot %s", IntervalText.name(format))
     }
 
@@ -4000,7 +4004,13 @@ final class CameraViewModel: ObservableObject {
             interval.asksToStop = true
             return
         }
-        guard seriesTask == nil, status == .ready, !switchingLens, recorder == nil else { return }
+        // A second press while the series is getting ready calls it off.
+        if seriesTask != nil {
+            endSeries(.stopped)
+            message = nil
+            return
+        }
+        guard status == .ready, !switchingLens, recorder == nil else { return }
         if thermal.policy.actions.blocksRecording {
             return failRecordingStart(tr("The phone is too hot to record"), because: .thermal)
         }
@@ -4020,11 +4030,12 @@ final class CameraViewModel: ObservableObject {
             return failRecordingStart(tr("Not enough space for this series: %s missing. Choose a lighter format, a shorter series or an SSD.",
                                          FreeSpaceWidget.size(interval.missing)), because: .storage)
         }
-        if controller.shootsJpeg {
+        // The exposure is held for the whole series: without that there is none.
+        guard controller.canSetExposure else {
             message = tr("This camera can't shoot a series")
             return
         }
-        guard !interval.settings.format.isRaw || recording == interval.settings.format.camera else {
+        guard !interval.settings.format.isRaw || (!controller.shootsJpeg && recording == interval.settings.format.camera) else {
             message = tr("This lens can't shoot this format: pick another one")
             return
         }
@@ -4036,17 +4047,21 @@ final class CameraViewModel: ObservableObject {
         clearRecordingRefusals()
         notices.removeAll { $0.key == "series" }
         if tracking { releaseFocus() }
+        // Locks made before the series are there again after it (releaseSeries).
+        let lock = aeLock.isOn || aeLock.isWaiting ? aeLock : nil
+        let focusWasLocked = focusPoint != nil
+        let parked = parkedExposure
         // The exposure the readout shows, held as ISO and shutter by hand are: the picture doesn't change.
         let byHand = manualExposure != nil
         let exposureEv = settings.exposureEv
-        if !byHand { setByHand { _ in } }
+        if !byHand { setByHand(series: true) { _ in } }
         guard manualExposure != nil else {
             message = tr("The camera is still measuring the light: try again")
             return
         }
         let freeWhite = !whiteBalanceLocked
         if freeWhite { setWhiteBalanceLock(true) }
-        seriesHeld = (byHand ? nil : exposureEv, freeWhite)
+        seriesHeld = (byHand ? nil : exposureEv, freeWhite, parked, lock, focusWasLocked)
         interval.smoothHint = false
         lastSeries = nil
         // Smooth exposure is for a camera that metered; by hand it stays where it was put.
@@ -4061,9 +4076,9 @@ final class CameraViewModel: ObservableObject {
             guard !Task.isCancelled else { return }
             controller.holdFocus(true)
             try? await Task.sleep(for: .milliseconds(400))
-            if let photo = interval.settings.format.photo {
+            if let photo = interval.settings.format.photo, !Task.isCancelled {
                 // The phone's processing settles over its first photos: they came out up to 15% brighter than the rest.
-                message = tr("The series is about to start…")
+                message = tr("The series is about to start. Press again to cancel")
                 for _ in 0..<3 where !Task.isCancelled {
                     _ = try? await controller.captureHeld(deviceDegrees: 0, photo: photo)
                     try? await Task.sleep(for: .milliseconds(700))
@@ -4171,16 +4186,26 @@ final class CameraViewModel: ObservableObject {
     /** The camera meters, focuses and balances white by itself again, as it did before the series. */
     private func releaseSeries() {
         thermal.recording = false
-        controller.holdFocus(false)
+        // A focus lock made before the series stays: the lens never moved off it.
+        let keepFocus = seriesHeld?.focus == true && focusPoint != nil && status == .ready
+        if !keepFocus { controller.holdFocus(false) }
         if let held = seriesHeld {
             if let ev = held.exposureEv {
                 releaseManualExposure()
+                parkedExposure = held.parked
                 setExposure(ev)
             }
             if held.white { setWhiteBalanceLock(false) }
+            // AE LOCK meters again and locks, as after a lens switch: the light may have changed over the series.
+            if var lock = held.aeLock {
+                lock.cameraRestarts()
+                if status == .ready { lock.cameraStarted(now: ProcessInfo.processInfo.systemUptime) }
+                aeLock = lock
+                syncLocks()
+            }
         }
         seriesHeld = nil
-        focusPoint = nil
+        if !keepFocus { focusPoint = nil }
         updateIdleTimer()
     }
 

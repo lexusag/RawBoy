@@ -376,15 +376,16 @@ enum TimelapseStore {
     private static func recovered(_ manifest: TimelapseManifest) -> TimelapseManifest? {
         guard var series = manifest.series else { return nil }
         let files = frames(in: framesURL(manifest.id))
-        // On a drive that may not be connected now: the log says how many there are.
-        let count = series.drive == nil ? files.count : frameLog(manifest.id).count
+        // On a drive that may not be connected now: the log says how many there are, and their size.
+        let log = series.drive == nil ? [:] : frameLog(manifest.id)
+        let count = series.drive == nil ? files.count : log.count
         guard count > 0 else { return nil }
         var kept = manifest
         series.ended = .interrupted
         kept.series = series
         kept.frameCount = count
         kept.duration = Double(count) / Double(max(1, series.fps))
-        if series.drive == nil { kept.bytes = bytes(of: manifest.id) }
+        kept.bytes = series.drive == nil ? bytes(of: manifest.id) : log.values.reduce(0) { $0 + ($1.bytes ?? 0) }
         kept.state = .ready
         return kept
     }

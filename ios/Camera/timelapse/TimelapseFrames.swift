@@ -346,8 +346,14 @@ final class FrameWriter: @unchecked Sendable {
     private let adaptor: AVAssetWriterInputPixelBufferAdaptor
     private let fps: Int
 
-    init(url: URL, width: Int, height: Int, fps: Int, bitsPerPixel: Double, format: OSType) throws {
+    /**
+     * [srgb]: the pictures are developed photos in sRGB and the file says so (iOS 18), so players show them as the
+     * editor does. Said to be BT.709, as camera video is, they came out about 10 levels lighter in the middle tones.
+     */
+    init(url: URL, width: Int, height: Int, fps: Int, bitsPerPixel: Double, format: OSType, srgb: Bool = false) throws {
         self.fps = fps
+        var transfer = AVVideoTransferFunction_ITU_R_709_2
+        if srgb, #available(iOS 18.0, *) { transfer = AVVideoTransferFunction_IEC_sRGB }
         try? FileManager.default.removeItem(at: url)
         writer = try AVAssetWriter(outputURL: url, fileType: url.pathExtension.lowercased() == "mov" ? .mov : .mp4)
         let bitrate = max(2_000_000, Int(Double(width * height * fps) * bitsPerPixel))
@@ -357,7 +363,7 @@ final class FrameWriter: @unchecked Sendable {
             AVVideoHeightKey: height,
             AVVideoColorPropertiesKey: [
                 AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
-                AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
+                AVVideoTransferFunctionKey: transfer,
                 AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2,
             ],
             AVVideoCompressionPropertiesKey: [

@@ -327,8 +327,9 @@ final class CameraController: NSObject, @unchecked Sendable {
     private func applyJpegBias() {
         guard stateLock.withLock({ jpegOnly }), let device = input?.device else { return }
         let target = min(max(jpegExposureEv, device.minExposureTargetBias), device.maxExposureTargetBias)
+        // ISO and shutter held (a series): the bias does nothing to the frames, and their compensation is the hand's.
         if device.exposureTargetBias == target {
-            stateLock.withLock { state.compensationEv = target }
+            if hand == nil { stateLock.withLock { state.compensationEv = target } }
             return
         }
         do {
@@ -336,7 +337,7 @@ final class CameraController: NSObject, @unchecked Sendable {
             device.setExposureTargetBias(target) { [weak self] _ in
                 guard let self else { return }
                 self.queue.async {
-                    guard self.stateLock.withLock({ self.jpegOnly }) else { return }
+                    guard self.stateLock.withLock({ self.jpegOnly }), self.hand == nil else { return }
                     self.stateLock.withLock { self.state.compensationEv = target }
                 }
             }

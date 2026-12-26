@@ -154,4 +154,29 @@ final class IntervalPlanTests: XCTestCase {
         XCTAssertEqual(ExposureRamp.correctionEv(targetEv: 1, applied: applied, start: start), 1 - log2(1.94), accuracy: 1e-9)
         XCTAssertEqual(ExposureRamp.correctionEv(targetEv: 1, applied: .init(seconds: 0.02, iso: 100), start: start), 0, accuracy: 1e-9)
     }
+
+    /** A frame that can't be read: the one before stands in, those before the first are owed to it. */
+    func testUnreadableFramesAreStoodInFor() throws {
+        struct Bad: Error {}
+        var gaps = SeriesGaps<Int>(frames: 100)
+        XCTAssertEqual(try gaps.next(.failure(Bad())), [])
+        XCTAssertEqual(try gaps.next(.success(1)), [1, 1])
+        XCTAssertEqual(try gaps.next(.failure(Bad())), [1])
+        XCTAssertEqual(try gaps.next(.success(3)), [3])
+        XCTAssertEqual(gaps.missing, 2)
+        XCTAssertNoThrow(try gaps.end())
+    }
+
+    /** A drive or a look that is broken is not a few bad frames. */
+    func testTooManyUnreadableFramesFailTheExport() throws {
+        struct Bad: Error {}
+        var inARow = SeriesGaps<Int>(frames: 1000)
+        _ = try inARow.next(.success(0))
+        for _ in 0..<5 { _ = try inARow.next(.failure(Bad())) }
+        XCTAssertThrowsError(try inARow.next(.failure(Bad())))
+
+        var nothing = SeriesGaps<Int>(frames: 3)
+        for _ in 0..<3 { _ = try nothing.next(.failure(Bad())) }
+        XCTAssertThrowsError(try nothing.end())
+    }
 }

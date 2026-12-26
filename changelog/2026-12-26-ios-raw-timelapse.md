@@ -11,4 +11,9 @@
 - The app says that locking the iPhone or leaving RawBoy ends a series, warns of a missing charger, and shows before the press that a lens lacks the format. An export can be hidden, and stopping it asks first.
 - The manual panel has a **FRAME** column: photo shape, grid and level. The grid follows the shape.
 - Holding a timelapse in the gallery opens its menu again.
+- A second press calls a HEIC or JPEG series off before its first frame. AE LOCK and a focus lock come back after a series.
+- Lenses without RAW shoot HEIC and JPEG series.
+- One unreadable frame no longer fails the whole export: a neighbouring one stands in, and a message says so.
+- From iOS 18 series videos show the same brightness in players as in the editor; they were a little lighter.
+- A series on an SSD that was cut short by a crash shows its size.
 - In landscape, the mode names end above the shutter button, which used to cover part of TIMELAPSE.
