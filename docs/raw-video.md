@@ -529,7 +529,13 @@ less to do, so the last column multiplies the time by it (sampled every 1.5 s, n
 
 The film takes kept full detail and dropped no frame on either side; the recorder's whole time a frame went from 20.7 to 14.8 ms. In Flat
 takes the file isn't developed; only the screen's develop got shorter (2.4-2.9 to 1.5 ms). The pictures of the two shaders
-differ no more than two shots of the same one. Not measured: battery, temperature over a long take, other phones.
+differ no more than two shots of the same one.
+
+With an empty program cache (the first start after an install or update) the whole shader took 4.1-5.4 s to make, a film look's
+version 0.03-0.4 s. Another look's version took 0.34-1.0 s on its own thread: the last look stayed for 0.6-1.6 s, then the new one appeared, every
+time (photo, lenses, B&W, video mode, fast switching, RawBoy Video's paused player). The longest gap between frames was
+mostly 50-67 ms (33-50 is normal there), but some of these first switches still hitched: 142-150 ms from a film to a LUT look in
+2 of 3 tries, 217 ms once from a LUT look to B&W, 100 ms once in video mode. Not measured: battery, temperature over a long take, other phones.
 
 ## 7. Phased Roadmap
 
