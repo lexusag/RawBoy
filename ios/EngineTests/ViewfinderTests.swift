@@ -287,7 +287,7 @@ final class ViewfinderTests: XCTestCase {
         for y in 0..<h {
             for x in 0..<w {
                 let isLight = abs(x - 200) < 4 && abs(y - 80) < 4
-                let code = isLight ? 1 : 0.2 + 0.4 * Double(x) / Double(w)
+                let code: Double = isLight ? 1 : 0.2 + 0.4 * Double(x) / Double(w)
                 luma[y * lumaStride + x] = UInt16((64 + 876 * code).rounded()) << 6
             }
         }

@@ -9,8 +9,11 @@ import XCTest
  * `testTimings` prints the GPU times of both.
  */
 final class LiveShaderTests: XCTestCase {
-    private let cube = LutData(id: "look", size: 2, data: (0..<8).flatMap { i in
-        [Float(i & 1) * 0.9, Float(i >> 1 & 1) * 0.8 + 0.1, Float(i >> 2 & 1) * 0.7 + 0.2]
+    private let cube = LutData(id: "look", size: 2, data: (0..<8).flatMap { (i: Int) -> [Float] in
+        let r = Float(i & 1)
+        let g = Float((i >> 1) & 1)
+        let b = Float((i >> 2) & 1)
+        return [r * 0.9, g * 0.8 + 0.1, b * 0.7 + 0.2]
     })
     private static let film = Result { try FilmStocks.load(FilmStocks.all().max { $0.formation.halation[0] < $1.formation.halation[0] }!) }
 
@@ -256,11 +259,13 @@ private final class Scene {
         /** x, y, radius, power. */
         let lights: [SIMD4<Float>] = [SIMD4(0.3, 0.3, 0.004, 12), SIMD4(0.62, 0.22, 0.01, 6), SIMD4(0.7, 0.5, 0.003, 30)]
         func light(_ u: Float, _ v: Float) -> SIMD3<Float> {
-            var c = SIMD3<Float>(0.02 + 0.3 * u, 0.03 + 0.2 * v, 0.02 + 0.2 * (1 - u))
+            let (r, g, b): (Float, Float, Float) = (0.02 + 0.3 * u, 0.03 + 0.2 * v, 0.02 + 0.2 * (1 - u))
+            var c = SIMD3<Float>(r, g, b)
             if v > 0.7 { c = fields[min(2, Int(u * 3))] }
             for l in lights {
-                let (dx, dy) = (u - l.x, (v - l.y) * 4 / 3)
-                if dx * dx + dy * dy < l.z * l.z { c = SIMD3(1, 0.8, 0.6) * l.w }
+                let dx: Float = u - l.x
+                let dy: Float = (v - l.y) * 4 / 3
+                if dx * dx + dy * dy < l.z * l.z { c = SIMD3<Float>(1, 0.8, 0.6) * l.w }
             }
             return c
         }
@@ -268,7 +273,8 @@ private final class Scene {
             var px = [Float16](repeating: 1, count: w * h * 4)
             for y in 0..<h {
                 for x in 0..<w {
-                    let v = Float(y * bands % h) / Float(h) + 0.5 * Float(bands) / Float(h)
+                    let row = Float(y * bands % h) + 0.5 * Float(bands)
+                    let v = row / Float(h)
                     let c = colour((Float(x) + 0.5) / Float(w), v, y * w + x)
                     for k in 0..<3 { px[(y * w + x) * 4 + k] = Float16(c[k]) }
                 }
@@ -283,8 +289,10 @@ private final class Scene {
             return c * (1 + 6 * t * t)
         }
         image = try texture(1440, 1920) { u, v, i in
-            let n = Float((UInt32(truncatingIfNeeded: i) &* 2_654_435_761) >> 20) / 4096 - 0.5
-            return light(u, v) * (1 + 0.1 * SIMD3(n, -n, n * n))
+            let hash = UInt32(truncatingIfNeeded: i) &* 2_654_435_761
+            let n = Float(hash >> 20) / 4096 - 0.5
+            let noise = SIMD3<Float>(1 + 0.1 * n, 1 - 0.1 * n, 1 + 0.1 * n * n)
+            return light(u, v) * noise
         }
         base = try texture(384, 512) { u, v, _ in light(u, v) }
         halo = try texture(384, 512) { u, v, _ in boosted(light(u, v)) }
