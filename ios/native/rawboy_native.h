@@ -80,6 +80,11 @@ RB_API RBImage* rb_open_black(const uint8_t* data, size_t size, float extraBlack
  */
 RB_API RBImage* rb_open_pixels(const uint16_t* rgba, int width, int height, size_t rowBytes, int orientation,
                                const uint8_t* file, size_t fileSize, char* error, size_t errorSize);
+/**
+ * An image of finished pixels: linear Rec.2020 half floats, three per pixel, as rb_downsample gives them. For healing a
+ * preview without its raw. [displayReferred]: as rb_display_referred. nullptr when there is no memory for it.
+ */
+RB_API RBImage* rb_open_halves(const uint16_t* rgb, int width, int height, bool displayReferred);
 RB_API void rb_close(RBImage* image);
 /** A JPEG/HEIC (taken back to scene light by the decoder), not a raw. */
 RB_API bool rb_display_referred(const RBImage* image);

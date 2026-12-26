@@ -30,6 +30,8 @@ public enum NoticeColors {
     public static let warning = Color(red: 1, green: 0x95 / 255, blue: 0)
     /** The critical bar's red (also a recording's). */
     public static let critical = Color(red: 0xE5 / 255, green: 0x39 / 255, blue: 0x35 / 255)
+    /** A count badge's red: darker than critical, so white digits on it reach 4.5:1. */
+    public static let badge = Color(red: 0xD3 / 255, green: 0x2F / 255, blue: 0x2F / 255)
     /** A lock chip's yellow (AF, AE, WB LOCK), the only yellow. */
     public static let lock = Color(red: 1, green: 0.84, blue: 0.31)
     /** A lock button's idle (unlocked) fill. */

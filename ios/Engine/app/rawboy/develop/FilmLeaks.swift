@@ -132,6 +132,8 @@ public struct FilmLeak: Equatable, Identifiable, Sendable {
     public var fade: Float
     public var contrast: Float
     public var hide: Bool
+    /** 0..100: how much of the whole leak there is, its shift of the photo's colours included; 100 = as it was drawn (RawBoy Camera's photo editor). */
+    public var strength: Float
     /** Made for the GPU, never saved: a streak laid along a Censor stripe (Censor's `bandLeak`). */
     var band = false
 
@@ -157,7 +159,8 @@ public struct FilmLeak: Equatable, Identifiable, Sendable {
         tint: Float = 0,
         fade: Float = 0,
         contrast: Float = 0,
-        hide: Bool = false
+        hide: Bool = false,
+        strength: Float = 100
     ) {
         self.id = id
         self.enabled = enabled
@@ -181,6 +184,7 @@ public struct FilmLeak: Equatable, Identifiable, Sendable {
         self.fade = fade
         self.contrast = contrast
         self.hide = hide
+        self.strength = strength
     }
 }
 
@@ -208,7 +212,7 @@ public enum FilmLeaks {
     public static let maxLeaks = 4
 
     public static func isIdentity(_ l: FilmLeak) -> Bool {
-        !l.enabled || (l.intensity <= 0 && l.warmth == 0 && l.tint == 0 && l.fade == 0 && l.contrast == 0)
+        !l.enabled || l.strength <= 0 || (l.intensity <= 0 && l.warmth == 0 && l.tint == 0 && l.fade == 0 && l.contrast == 0)
     }
 
     public static func newSeed() -> Double {
@@ -515,6 +519,7 @@ public enum FilmLeaks {
             let o = i * 4
             let a = l.palette.a
             let b = l.palette.b
+            let much = l.strength / 100
             box[o] = l.cx * w
             box[o + 1] = l.cy * h
             box[o + 2] = 2.0 / max(l.w * w, 1)
@@ -526,7 +531,7 @@ public enum FilmLeaks {
             tint[o] = a.0
             tint[o + 1] = a.1
             tint[o + 2] = a.2
-            tint[o + 3] = l.intensity / 100
+            tint[o + 3] = l.intensity / 100 * much
             tint2[o] = b.0
             tint2[o + 1] = b.1
             tint2[o + 2] = b.2
@@ -535,10 +540,10 @@ public enum FilmLeaks {
             look[o + 1] = l.texture / 100
             look[o + 2] = l.amount / 100
             look[o + 3] = l.angle * .pi / 180
-            grade[o] = l.warmth / 100
-            grade[o + 1] = l.tint / 100
-            grade[o + 2] = l.fade / 100
-            grade[o + 3] = l.contrast / 100
+            grade[o] = l.warmth / 100 * much
+            grade[o + 1] = l.tint / 100 * much
+            grade[o + 2] = l.fade / 100 * much
+            grade[o + 3] = l.contrast / 100 * much
         }
 
         return FilmLeakUniforms(count: on.count, box: box, form: form, tint: tint, tint2: tint2, look: look, grade: grade)
@@ -622,7 +627,8 @@ public enum FilmLeaks {
             tint: num(s["tint"], -100, 100) ?? 0,
             fade: num(s["fade"], 0, 100) ?? 0,
             contrast: num(s["contrast"], -100, 100) ?? 0,
-            hide: (s["hide"] as? Bool) ?? false
+            hide: (s["hide"] as? Bool) ?? false,
+            strength: num(s["strength"], 0, 100) ?? 100
         )
     }
 
@@ -633,7 +639,7 @@ public enum FilmLeaks {
 
     public static func toJson(_ leaks: [FilmLeak]) -> [[String: Any]] {
         leaks.map { l in
-            [
+            var o: [String: Any] = [
                 "enabled": l.enabled,
                 "type": l.type.rawValue,
                 "seed": l.seed,
@@ -656,6 +662,8 @@ public enum FilmLeaks {
                 "contrast": l.contrast,
                 "hide": l.hide,
             ]
+            if l.strength != 100 { o["strength"] = l.strength }
+            return o
         }
     }
 }

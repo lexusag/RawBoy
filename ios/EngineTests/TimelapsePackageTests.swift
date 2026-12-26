@@ -119,6 +119,39 @@ final class TimelapsePackageTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: TimelapseStore.folder(unfinished.id).path))
     }
 
+    /** A take whose last manifest never got written (no space, the app killed) has its video: it is listed, not hidden. */
+    func testAnUnfinishedTakeWithItsVideoIsListed() throws {
+        let stranded = try TimelapseStore.create(now: Date(timeIntervalSince1970: 1_000_000))
+        try Data([1, 2, 3]).write(to: TimelapseStore.sourceURL(stranded.id))
+        XCTAssertTrue(TimelapseStore.list().isEmpty)
+        TimelapseStore.removeUnfinished()
+        XCTAssertEqual(TimelapseStore.list().map(\.id), [stranded.id])
+        XCTAssertEqual(TimelapseStore.load(stranded.id)?.bytes, 3)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: TimelapseStore.sourceURL(stranded.id).path))
+    }
+
+    /** One being kept right now is left as it is. */
+    func testAYoungUnfinishedTakeIsLeftAlone() throws {
+        let young = try TimelapseStore.create()
+        try Data([1, 2, 3]).write(to: TimelapseStore.sourceURL(young.id))
+        TimelapseStore.removeUnfinished()
+        XCTAssertEqual(TimelapseStore.load(young.id)?.state, .recording)
+    }
+
+    func testARecordingACrashLeftBecomesAPackage() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let take = dir.appendingPathComponent(TimelapseStore.recordingPrefix + "20261225_120000-camera.mov")
+        try Data([1, 2, 3, 4]).write(to: take)
+        XCTAssertTrue(TimelapseStore.isRecording(take))
+        XCTAssertFalse(TimelapseStore.isRecording(dir.appendingPathComponent("VID_20261225_120000-camera.mov")))
+        let manifest = try TimelapseStore.adopt(take)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: take.path))
+        XCTAssertEqual(TimelapseStore.list().map(\.id), [manifest.id])
+        XCTAssertEqual(TimelapseStore.load(manifest.id)?.bytes, 4)
+    }
+
     func testDeleteRemovesTheWholePackage() throws {
         var m = try TimelapseStore.create()
         m.state = .ready

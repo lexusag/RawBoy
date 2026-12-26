@@ -141,6 +141,11 @@ struct CameraSettings: Equatable {
     var jpegQuality = 95
     /** Save photos as HEIC instead of JPEG (Apple's HEVC encoder, about half the size); jpegQuality sets its quality. */
     var saveHeic = false
+    /**
+     * New shots and videos stay in RawBoy's own gallery and don't go into Photos (InAppLibrary). Taken from the settings at the
+     * shutter; from there on the shot's folder says it (UnsavedStore.staysInApp).
+     */
+    var onlyInRawBoy = false
     /** Save the raw as DNG in Photos › RawBoy Camera RAW (RAW only by default unless rawWithJpeg is on). */
     var keepDng = false
     /** When keepDng is on, also save a standalone developed JPEG alongside the DNG. */
@@ -368,12 +373,6 @@ struct CameraSettings: Equatable {
     /** The developed photo's format: HEIC or JPEG (saveHeic). */
     var photoFormat: ExportFormat { saveHeic ? .heic : .jpeg }
 
-    /** Save a standalone developed JPEG (always on when RAW is off; optional when RAW is on). */
-    var saveJpeg: Bool { !keepDng || rawWithJpeg }
-
-    /** Embed a processed JPEG preview inside the saved DNG. */
-    var embedDngPreview: Bool { keepDng && rawPreview != .none }
-
     /** Pure RAW: save only the DNG with no embedded processed preview, bypassing develop entirely. */
     var pureRaw: Bool { keepDng && !rawWithJpeg && rawPreview == .none }
 
@@ -382,6 +381,8 @@ struct CameraSettings: Equatable {
         var s = CameraSettings()
         s.previewScales = previewScales
         s.language = language
+        // Where the photos go is not a matter of taste: a reset must not send the next one to Photos unasked.
+        s.onlyInRawBoy = onlyInRawBoy
         return s
     }
 
@@ -413,11 +414,56 @@ enum CameraSettingsStore {
     /** Set once W's preview scales learned with the LiDAR camera have been looked at (LidarChoice.scalesWithoutLidarLearning). */
     private static let lidarScalesResetKey = "camera.previewScalesLidarReset"
 
+    /** What Only in RawBoy means was confirmed: not asked again. */
+    static var onlyInRawBoyExplained: Bool {
+        get { d.bool(forKey: "camera.onlyInRawBoyExplained") }
+        set { d.set(newValue, forKey: "camera.onlyInRawBoyExplained") }
+    }
+
     static func load() -> CameraSettings {
+        #if DEBUG
+        if let test = testSettings { return test }
+        #endif
+        return stored()
+    }
+
+    #if DEBUG
+    /**
+     * Phone tests: RAWBOY_TEST_SETTINGS (JSON) sets these over the stored settings for this run, and nothing is saved, so the
+     * copy's own settings are as they were afterwards.
+     */
+    private static let testSettings: CameraSettings? = {
+        guard let json = ProcessInfo.processInfo.environment["RAWBOY_TEST_SETTINGS"],
+              let o = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] else { return nil }
+        var s = stored()
+        s.front = false
+        s.flash = .off
+        s.exposureEv = 0
+        s.randomLightLeak = o["leak"] as? Bool ?? false
+        s.randomLightLeakRate = CameraSettings.lightLeakSequenceSize
+        s.photoFrame = (o["frame"] as? String).flatMap(PhotoFrame.init(rawValue:)) ?? .none
+        s.burstMode = .off
+        s.keepDng = o["raw"] as? Bool ?? true
+        s.rawPreview = o["pure"] as? Bool == true ? .none : .p3000
+        s.rawWithJpeg = o["jpeg"] as? Bool ?? false
+        s.onlyInRawBoy = o["inApp"] as? Bool ?? false
+        s.highlightProtection = HighlightProtection(rawValue: o["dr"] as? Int ?? 0) ?? .off
+        s.strength = (o["strength"] as? NSNumber)?.floatValue ?? 100
+        s.film = o["film"] != nil
+        s.mono = o["mono"] != nil
+        if let id = o["film"] as? String { s.filmLookId = id }
+        if let id = o["mono"] as? String { s.monoLookId = id }
+        if let id = o["look"] as? String { s.lookId = id }
+        return s
+    }()
+    #endif
+
+    private static func stored() -> CameraSettings {
         let def = CameraSettings()
         var s = CameraSettings()
         s.jpegQuality = min(max(d.object(forKey: "camera.jpegQuality") as? Int ?? def.jpegQuality, CameraSettings.minQuality), 100)
         s.saveHeic = d.object(forKey: "camera.saveHeic") as? Bool ?? def.saveHeic
+        s.onlyInRawBoy = d.object(forKey: "camera.onlyInRawBoy") as? Bool ?? def.onlyInRawBoy
         s.keepDng = d.object(forKey: "camera.keepDng") as? Bool ?? def.keepDng
         s.rawWithJpeg = d.object(forKey: "camera.rawWithJpeg") as? Bool ?? def.rawWithJpeg
         #if DEBUG
@@ -561,6 +607,9 @@ enum CameraSettingsStore {
 
     /** Saves everything, so switching rememberLast on later starts from the current state. */
     static func save(_ s: CameraSettings) {
+        #if DEBUG
+        if testSettings != nil { return }
+        #endif
         d.set(s.lookId, forKey: "camera.look")
         d.set(s.strength, forKey: "camera.strength")
         d.set(s.exposureEv, forKey: "camera.exposureEv")
@@ -576,6 +625,7 @@ enum CameraSettingsStore {
         d.set(s.jpegQuality, forKey: "camera.jpegQuality")
         d.set(s.saveHeic, forKey: "camera.saveHeic")
         d.set(s.language.rawValue, forKey: "camera.language")
+        d.set(s.onlyInRawBoy, forKey: "camera.onlyInRawBoy")
         d.set(s.keepDng, forKey: "camera.keepDng")
         d.set(s.rawWithJpeg, forKey: "camera.rawWithJpeg")
         d.set(s.rawPreview.rawValue, forKey: "camera.rawPreview")

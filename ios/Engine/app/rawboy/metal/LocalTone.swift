@@ -156,6 +156,8 @@ final class LocalTonePass {
     private var gainTexture: MTLTexture?
     private var gainKey: LocalToneMap?
     private var out: MTLTexture?
+    /** What [out] was made from, when the caller said (see [encode]'s stamp). */
+    private var made: (stamp: [AnyHashable], src: MTLTexture, map: LocalToneMap)?
 
     init() {
         let d = MTLRenderPipelineDescriptor()
@@ -165,10 +167,15 @@ final class LocalTonePass {
         pipeline = try? ctx.device.makeRenderPipelineState(descriptor: d)
     }
 
-    /** Encodes `src` x gain on [commands]; [origin]: the texture's first pixel in image pixels. Returns the result. */
+    /**
+     * Encodes `src` x gain on [commands]; [origin]: the texture's first pixel in image pixels. Returns the result.
+     * [stamp] identifies `src`'s contents: with the same one, texture and map the last result is returned; nil: always encoded.
+     */
     func encode(_ commands: MTLCommandBuffer, src: MTLTexture, map: LocalToneMap, origin: (x: Int, y: Int),
-                imageWidth: Int, imageHeight: Int) -> MTLTexture {
+                imageWidth: Int, imageHeight: Int, stamp: [AnyHashable]? = nil) -> MTLTexture {
         guard let pipeline else { return src }
+        if let made, let stamp, made.stamp == stamp, made.src === src, made.map == map, let out { return out }
+        made = nil
         if gainKey != map || gainTexture == nil {
             guard let t = ctx.makeTexture(.r16Float, map.width, map.height) else { return src }
             let halves = map.multipliers.map { Float16($0).bitPattern }
@@ -195,6 +202,7 @@ final class LocalTonePass {
         e.setFragmentBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 0)
         e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         e.endEncoding()
+        if let stamp { made = (stamp, src, map) }
         return out
     }
 }

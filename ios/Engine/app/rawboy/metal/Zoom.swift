@@ -60,6 +60,31 @@ public enum ZoomMath {
     private static let tileSlack = 512
 
     /**
+     * Where a pinch by [factor] around the view point ([viewX], [viewY]) takes a view at [center] (nil = the fit view) and
+     * [scale]: the photo point under the fingers stays put. nil: nothing changes; center nil: back to the fit view.
+     * [frame] is the fit view's frame, [zoomFrame] the zoomed view's. Passing 100% or the fit view stops there once.
+     */
+    public static func pinched(_ center: (Float, Float)?, scale: Float, viewX: Float, viewY: Float, factor: Float, viewW: Int,
+                               viewH: Int, imgW: Int, imgH: Int, frame: Int = 0,
+                               zoomFrame: Int = 0) -> (center: (Float, Float)?, scale: Float)? {
+        let fit = fitScale(viewW: viewW, viewH: viewH, imgW: imgW, imgH: imgH, frame: frame)
+        let from = center != nil ? scale : fit
+        let r = center.map {
+            zoomedRect(cx: $0.0, cy: $0.1, viewW: viewW, viewH: viewH, imgW: imgW, imgH: imgH, scale: from, frame: zoomFrame)
+        } ?? fitRect(viewW: viewW, viewH: viewH, imgW: imgW, imgH: imgH, frame: frame)
+        let x = (viewX - r[0]) / r[2] * Float(imgW)
+        let y = (viewY - r[1]) / r[3] * Float(imgH)
+        var to = min(maxScale, max(fit * minOut, from * factor))
+        if (from < 1 && to > 1) || (from > 1 && to < 1) { to = 1 }
+        // Passing the fit view stops there once (like 100%); below it the photo is smaller than the view, so masks,
+        // leaks and effects can be placed and reached beyond its edges.
+        if (from > fit * 1.001 && to < fit) || (from < fit * 0.999 && to > fit) { to = fit }
+        if abs(to / fit - 1) < 0.001 { return (nil, 1) }
+        if center != nil && to == from { return nil }
+        return ((x - (viewX - Float(viewW) / 2) / to, y - (viewY - Float(viewH) / 2) / to), to)
+    }
+
+    /**
      * Keeps the visible region inside the image. [frame]: the band the zoomed view keeps around the photo on every
      * side, pixels, so the photo shows inside the view minus the frame.
      */

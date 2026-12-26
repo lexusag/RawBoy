@@ -58,7 +58,9 @@ vec3 applyFilm(vec3 c, vec2 fullPx, float contrast);
 
 // Mask layers (see develop/Masks.kt): analytic gradients in image pixels, each with its own adjustments.
 // Every uniform is "off" at 0, so programs that don't bind them render as before.
-#define MAX_LAYERS 4
+#ifndef MAX_LAYERS
+#define MAX_LAYERS 4 // more on Metal (ios/shaders/gen.sh)
+#endif
 uniform int uLayerCount;
 uniform vec4 uMaskGeom[MAX_LAYERS];   // linear: p0.xy, (p1 - p0) / |p1 - p0|^2; radial: centre.xy, 1/rx, 1/ry
 uniform vec4 uMaskShape[MAX_LAYERS];  // linear: 0, curvature (1/px^2, over the length); radial: 1, cos(angle), sin(angle), feather 0..1; brush only: 2; stripe: 3, as radial (geom: 1/half length, 1/half width)
@@ -67,7 +69,7 @@ uniform vec4 uLayerTone[MAX_LAYERS];  // exposure EV, log2 contrast slope, highl
 uniform vec4 uLayerColor[MAX_LAYERS]; // saturation factor, clarity, opacity, invert
 uniform mat3 uLayerWb[MAX_LAYERS];    // global target white -> layer white
 uniform int uMaskView;                // 0 = off, else layer index + 1 shown as a red overlay
-uniform sampler2D uBrushMask;         // painted masks, RG (paint, erase), a 2x2 atlas: one slot per layer
+uniform sampler2D uBrushMask;         // painted masks, RG (paint, erase), an atlas of slots
 uniform vec4 uBrushSlot[MAX_LAYERS];  // slot origin.xy and size.zw in atlas uv; size 0 = nothing painted
 uniform vec2 uBrushTexel;             // 1 / atlas size
 uniform float uLayerRetouch[MAX_LAYERS]; // Portrait retouch of each layer at full mask, as a multiple of the gains map (strength / the map's; web only so far, 0 = none)
@@ -645,7 +647,7 @@ float sharpenGain(vec2 uv) {
 // 6 px. Neighbours more than about an EV away from the centre count little, so strong edges
 // keep no halo; large ratios are compressed, so the boost goes to fine texture, not edges.
 // Very dark and very bright tones are left alone (shadow noise, clipped highlights).
-float localContrastGain(vec2 uv, float amount) {
+vec2 localContrastEv(vec2 uv, float amount) {
     vec2 px = uTexel * uPixelScale * 3.0;    // taps 3 full-resolution pixels apart
     float y0 = log2(max(lum(texture(uImage, uv).rgb), 1e-6));
     float sum = 0.0, wsum = 0.0;
@@ -662,14 +664,12 @@ float localContrastGain(vec2 uv, float amount) {
     float threshold = 0.006 + uDenoise * 0.03;
     d = sign(d) * max(abs(d) - threshold, 0.0);
     d /= 1.0 + 2.0 * abs(d);
-    float ev = y0 + log2(uExposure) - MIDDLE_GREY_EV;
-    float w = exp(-ev * ev / 40.0);
     // Negative amounts smooth the texture, at most flattening it (no inverted detail).
-    return exp2((amount > 0.0 ? 1.6 : 1.0) * amount * d * w);
+    return vec2((amount > 0.0 ? 1.6 : 1.0) * amount * d, y0);
 }
 
 // High-pass contrast: luminance relative to a wide blur from the small base image.
-float clarityGain(float y, vec2 imagePx, float amount) {
+vec2 clarityEv(float y, vec2 imagePx, float amount) {
     vec2 uv = imagePx / uImageSize;
     float sum = 0.0, wsum = 0.0;
     for (int j = -2; j <= 2; ++j) {
@@ -681,10 +681,7 @@ float clarityGain(float y, vec2 imagePx, float amount) {
     }
     float b = max(sum / wsum, 1e-6);
     float d = clamp(log2(max(y, 1e-6) / b), -2.0, 2.0);
-    // Mostly midtones: fade out for very dark and very bright surroundings.
-    float ev = log2(b * uExposure) - MIDDLE_GREY_EV;
-    float w = exp(-ev * ev / 18.0);
-    return exp2(amount * 0.7 * d * w);
+    return vec2(amount * 0.7 * d, log2(b));
 }
 
 // Skin retouch: edge-aware smoothing of blotches and redness at about 1% of the
@@ -1130,6 +1127,14 @@ vec3 balanceWhite(mat3 wb, vec3 c, float clipped) {
     return max(b, 0.0);
 }
 
+#ifdef RB_WIDE
+uniform float uWide;
+vec3 wideDisplay(vec3 c, vec3 narrow);
+vec3 wideFilm(vec3 film);
+uniform float uSatLab;
+vec3 saturateLab(vec3 c, float s);
+#endif
+
 vec3 develop(vec3 c, vec2 fullPx, float lm[MAX_LAYERS]) {
     // All channels near the clip level: a blown highlight (with one channel clipped the lowest is about half of it).
     float clipped = uClipLevel > 0.0 ? smoothstep(0.5, 1.0, min(min(c.r, c.g), c.b) / uClipLevel) : 0.0;
@@ -1158,6 +1163,10 @@ vec3 develop(vec3 c, vec2 fullPx, float lm[MAX_LAYERS]) {
     float highlights = clamp(uHighlights + layerHighlights, -1.0, 1.0);
     c *= exp2(2.0 * (shadows * shadowWeight + highlights * highlightWeight));
 
+#ifdef RB_WIDE
+    if (uSatLab > 0.0) c = saturateLab(c, uSaturation * layerSat);
+    else
+#endif
     c = saturateByPurity(c, uSaturation * layerSat);
 
     // Luma contrast: a slope in log exposure around middle grey on luminance alone, so channel ratios (colour
@@ -1168,6 +1177,9 @@ vec3 develop(vec3 c, vec2 fullPx, float lm[MAX_LAYERS]) {
     vec3 film = vec3(0.0);
     if (uFilmAmount > 0.0) {
         film = applyLevels(applyFilm(c, fullPx, uContrast * exp2(layerContrast)));
+#ifdef RB_WIDE
+        if (uWide > 0.0) film = wideFilm(film);
+#endif
         if (uFilmAmount >= 1.0) return film;
     }
 
@@ -1206,9 +1218,15 @@ vec3 develop(vec3 c, vec2 fullPx, float lm[MAX_LAYERS]) {
 
     c = applyLevels(c);
     c = pow(max(c, 0.0), vec3(2.2));                 // tone mapper's display encoding -> linear
+#ifdef RB_WIDE
+    vec3 wide = c;
+#endif
     c = REC2020_TO_REC709 * c;
     c = clamp(uDisplaySource > 0.5 ? c : compressGamut(c), 0.0, 1.0);
     c = srgbEncode(c);
+#ifdef RB_WIDE
+    if (uWide > 0.0) c = wideDisplay(wide, c);
+#endif
     if (uFilmAmount > 0.0) c = mix(c, film, uFilmAmount);
     return c;
 }

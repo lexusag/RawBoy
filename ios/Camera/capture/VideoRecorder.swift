@@ -50,8 +50,6 @@ final class VideoRecorder: @unchecked Sendable {
     private var stopped = false
     private var failureValue: String?
 
-    var hasAudio: Bool { audioInput != nil }
-
     /** Set once the writer failed (disk full, encoder error): the recording should be stopped and what exists kept. */
     var failure: String? { lock.withLock { failureValue } }
 
@@ -104,16 +102,16 @@ final class VideoRecorder: @unchecked Sendable {
     }()
 
     /**
-     * [degrees] is the phone's rotation (clockwise from portrait) when recording starts: frames are rotated upright on
+     * [inApp]: the video stays in RawBoy (UnsavedStore.staysInApp). [degrees] is the phone's rotation (clockwise from portrait) when recording starts: frames are rotated upright on
      * the GPU into portrait 1080 x 1920 or landscape 1920 x 1080 so the file carries upright pixels with an identity
      * transform. [bitrate] in bit/s (VideoQuality). [fps]: 24 or 30. [preferTenBit]: tries HEVC Main10 (`x420`) first.
      * [audioSettings]: the microphone output's recommended writer settings, or nil for a silent video.
      * [mirror]: flips each frame left to right in the file (the selfie camera's true image; the viewfinder stays mirrored).
      */
-    init(name: String, bitrate: Int, fps: Int = 30, degrees: Int, preferTenBit: Bool = true,
+    init(name: String, inApp: Bool, bitrate: Int, fps: Int = 30, degrees: Int, preferTenBit: Bool = true,
          audioSettings: [String: Any]?, mirror: Bool = false) throws {
         // Not the temporary folder: the system may empty it, and a recording cut off by a crash is recovered from here.
-        let folder = UnsavedStore.recording
+        let folder = inApp ? UnsavedStore.recordingInApp : UnsavedStore.recording
         url = folder.appendingPathComponent(name + ".mp4")
         try? FileManager.default.removeItem(at: url)
         self.name = name

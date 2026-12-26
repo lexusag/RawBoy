@@ -33,7 +33,7 @@ struct ExportDialog: View {
         NavigationStack {
             Form {
                 Picker("Format", selection: $settings.format) {
-                    ForEach(ExportFormat.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    ForEach(ExportFormat.standard, id: \.self) { Text($0.rawValue).tag($0) }
                 }
                 .pickerStyle(.segmented)
                 .neutralSegments()
@@ -55,6 +55,8 @@ struct ExportDialog: View {
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }
+                case .png:
+                    EmptyView()  // not offered here (ExportFormat.standard)
                 case .tiff:
                     Picker("Bit depth", selection: $settings.tiffBits) {
                         Text("8-bit").tag(8)

@@ -76,12 +76,24 @@ public struct RetouchMap: @unchecked Sendable {
     public let data: [Float]
     /** Effective reference strength (100 for composed modular maps; >0 for legacy `skinFix` scaling). */
     public let strength: Float
+    /** The same four values as they go to the GPU, for a map made of single faces (FaceRetouchMap); [data] is empty then. */
+    public let halves: [Float16]?
 
     public init(width: Int, height: Int, data: [Float], strength: Float) {
         self.width = width
         self.height = height
         self.data = data
         self.strength = strength
+        halves = nil
+    }
+
+    /** A map used as it is, whatever the portrait sliders and mask layers say. */
+    public init(width: Int, height: Int, halves: [Float16]) {
+        self.width = width
+        self.height = height
+        self.halves = halves
+        data = []
+        strength = 0
     }
 }
 
@@ -175,6 +187,7 @@ public enum PortraitRetouch {
      * only, the map is made at max(master, strongest mask layer) (its `strength`) and the master scales it, as before.
      */
     public static func skinFix(params p: DevelopParams, map: RetouchMap?) -> Float {
+        if map?.halves != nil { return 1 }
         guard let map, map.strength > 0 else { return 0 }
         guard PortraitWeights.of(p).isActive else { return 0 }
         if hasModular(p) { return 1.0 }
@@ -462,50 +475,70 @@ public enum PortraitRetouch {
         var out = [Float](repeating: 0, count: mapW * mapH * 4)
         for i in 0..<(mapW * mapH) { out[i * 4] = basis.fullMask[i] }
 
-        let wb = min(1.5, max(0, weights.blemishes / 100))
-        let we = min(1.5, max(0, weights.skinEven / 100))
-        let wr = min(1.5, max(0, weights.redness / 100))
-        let wu = min(1.5, max(0, weights.underEye / 100))
-        let wl = min(1.5, max(0, weights.lines / 100))
-        let ws = min(1.5, max(0, weights.shine / 100))
-        if wb == 0 && we == 0 && wr == 0 && wu == 0 && wl == 0 && ws == 0 {
-            return RetouchMap(width: mapW, height: mapH, data: out, strength: 100)
-        }
-
-        let maxEv: Float = 0.85
-        let n = basis.w * basis.h
-        let k = basis.k
-        for i in 0..<n {
-            let c = basis.coreKeep[i]
-            if c <= keepMin { continue }
-            let sp = spotWeight(wb, basis.spotMask[i], basis.spotRank[i])
-            let rest: Float = 1 - sp // a healed spot has no unevenness of its own left
-            let calmL: Float = we * basis.evenL[i] + wl * basis.linesL[i]
-            let calmA: Float = rest * wr * basis.redA[i]
-            let calmB: Float = rest * wr * basis.redB[i]
-            let dL: Float = sp * basis.spotL[i] + rest * calmL + wu * basis.underEyeL[i] + ws * basis.shineL[i]
-            let dA: Float = sp * basis.spotA[i] + calmA + wu * basis.underEyeA[i] + ws * basis.shineA[i]
-            let dB: Float = sp * basis.spotB[i] + calmB + wu * basis.underEyeB[i] + ws * basis.shineB[i]
-            let el = min(maxEv, max(-maxEv, dL * c))
-            let ea = min(18, max(-18, dA * c))
-            let eb = min(18, max(-18, dB * c))
-            if abs(el) < 1e-4 && abs(ea) < 1e-3 && abs(eb) < 1e-3 { continue }
-
-            let gain = exp2(el)
-            let r0 = basis.lin[i * 3], g0 = basis.lin[i * 3 + 1], b0 = basis.lin[i * 3 + 2]
-            let lab = toLab(r0 * gain, g0 * gain, b0 * gain)
-            let (r1, g1, b1) = fromLab(lab.0, lab.1 + ea, lab.2 + eb)
-            let dr = r1 - r0, dg = g1 - g0, db = b1 - b0
-            let R = basis.scene[i * 3], G = basis.scene[i * 3 + 1], Bc = basis.scene[i * 3 + 2]
-            let nr = R + (0.6274 * dr + 0.3293 * dg + 0.0433 * db) / k
-            let ng = G + (0.0691 * dr + 0.9195 * dg + 0.0114 * db) / k
-            let nb = Bc + (0.0164 * dr + 0.088 * dg + 0.8956 * db) / k
+        let t = Shares(weights)
+        if t.isZero { return RetouchMap(width: mapW, height: mapH, data: out, strength: 100) }
+        for i in 0..<(basis.w * basis.h) {
+            guard let g = gain(basis, i, t) else { continue }
             let o = ((basis.y0 + i / basis.w) * mapW + basis.x0 + (i % basis.w)) * 4
-            out[o + 1] = logRatio(nr, R)
-            out[o + 2] = logRatio(ng, G)
-            out[o + 3] = logRatio(nb, Bc)
+            out[o + 1] = g.x
+            out[o + 2] = g.y
+            out[o + 3] = g.z
         }
         return RetouchMap(width: mapW, height: mapH, data: out, strength: 100)
+    }
+
+    private struct Shares {
+        let b, e, r, u, l, s: Float
+
+        init(_ w: PortraitWeights) {
+            func share(_ v: Float) -> Float { min(1.5, max(0, v / 100)) }
+            b = share(w.blemishes)
+            e = share(w.skinEven)
+            r = share(w.redness)
+            u = share(w.underEye)
+            l = share(w.lines)
+            s = share(w.shine)
+        }
+
+        var isZero: Bool { b == 0 && e == 0 && r == 0 && u == 0 && l == 0 && s == 0 }
+    }
+
+    /** log2 gain of linear Rec.2020 for pixel [i] of the skin's area; nil where nothing changes. */
+    @inline(__always)
+    private static func gain(_ basis: PortraitBasis, _ i: Int, _ t: Shares) -> SIMD3<Float>? {
+        let maxEv: Float = 0.85
+        let c = basis.coreKeep[i], k = basis.k
+        if c <= keepMin { return nil }
+        let sp = spotWeight(t.b, basis.spotMask[i], basis.spotRank[i])
+        let rest: Float = 1 - sp // a healed spot has no unevenness of its own left
+        let calmL: Float = t.e * basis.evenL[i] + t.l * basis.linesL[i]
+        let calmA: Float = rest * t.r * basis.redA[i]
+        let calmB: Float = rest * t.r * basis.redB[i]
+        let dL: Float = sp * basis.spotL[i] + rest * calmL + t.u * basis.underEyeL[i] + t.s * basis.shineL[i]
+        let dA: Float = sp * basis.spotA[i] + calmA + t.u * basis.underEyeA[i] + t.s * basis.shineA[i]
+        let dB: Float = sp * basis.spotB[i] + calmB + t.u * basis.underEyeB[i] + t.s * basis.shineB[i]
+        let el = min(maxEv, max(-maxEv, dL * c))
+        let ea = min(18, max(-18, dA * c))
+        let eb = min(18, max(-18, dB * c))
+        if abs(el) < 1e-4 && abs(ea) < 1e-3 && abs(eb) < 1e-3 { return nil }
+
+        return gains(lin: (basis.lin[i * 3], basis.lin[i * 3 + 1], basis.lin[i * 3 + 2]),
+                     scene: (basis.scene[i * 3], basis.scene[i * 3 + 1], basis.scene[i * 3 + 2]), k, el, ea, eb)
+    }
+
+    /** What a pixel's light [el] (EV) and colour [ea], [eb] (Lab) moved by that much are in log2 gains of its [scene] value. */
+    @inline(__always)
+    static func gains(lin: (Float, Float, Float), scene: (Float, Float, Float), _ k: Float, _ el: Float, _ ea: Float, _ eb: Float) -> SIMD3<Float> {
+        let gain = exp2(el)
+        let (r0, g0, b0) = lin
+        let lab = toLab(r0 * gain, g0 * gain, b0 * gain)
+        let (r1, g1, b1) = fromLab(lab.0, lab.1 + ea, lab.2 + eb)
+        let dr = r1 - r0, dg = g1 - g0, db = b1 - b0
+        let (R, G, Bc) = scene
+        let nr = R + (0.6274 * dr + 0.3293 * dg + 0.0433 * db) / k
+        let ng = G + (0.0691 * dr + 0.9195 * dg + 0.0114 * db) / k
+        let nb = Bc + (0.0164 * dr + 0.088 * dg + 0.8956 * db) / k
+        return SIMD3(logRatio(nr, R), logRatio(ng, G), logRatio(nb, Bc))
     }
 
     /** Convenience one-shot builder for modular [weights]. */
@@ -523,7 +556,7 @@ public enum PortraitRetouch {
     }
 
     /** How far a spot of [rank] is healed at Blemishes [wb] (0..1): the obvious ones from the start, faint ones last, all at 1. */
-    private static func spotWeight(_ wb: Float, _ mask: Float, _ rank: Float) -> Float {
+    static func spotWeight(_ wb: Float, _ mask: Float, _ rank: Float) -> Float {
         if wb <= 0 || mask <= 0 { return 0 }
         let reach: Float = 1.35 * wb - (1 - rank)
         return min(1, mask * wb * smoothstep(0, 0.35, reach))
@@ -712,14 +745,14 @@ public enum PortraitRetouch {
     }
 
     /** log2(to / from), limited to ±1 EV; 0 where the pixel is (near) black. */
-    private static func logRatio(_ to: Float, _ from: Float) -> Float {
+    static func logRatio(_ to: Float, _ from: Float) -> Float {
         guard from > 1e-6 else { return 0 }
         return min(1, max(-1, log2(max(to, from / 2) / from)))
     }
 
     // MARK: - Head-roll-aware face coordinate frames & anatomical regions (work pixels)
 
-    private struct FaceFrame {
+    struct FaceFrame {
         var rx: Float
         var ry: Float
         var dx: Float
@@ -727,7 +760,7 @@ public enum PortraitRetouch {
         var fw: Float
     }
 
-    private static func faceExtentPx(_ f: FaceShape, _ w: Float, _ h: Float) -> Float {
+    static func faceExtentPx(_ f: FaceShape, _ w: Float, _ h: Float) -> Float {
         var span = f.width * w
         if let rOut = f.lowerLidRight.first, let lOut = f.lowerLidLeft.first {
             let eyeSpan = hypot((lOut.x - rOut.x) * w, (lOut.y - rOut.y) * h)
@@ -830,7 +863,7 @@ public enum PortraitRetouch {
     private static let leftLowerLid = [263, 249, 390, 373, 374, 380, 381, 382, 362]
 
     /** Face width in pixels of a [w] x [h] image: cheekbone to cheekbone, the mesh's width, or 3/4 of its height. */
-    private static func meshExtentPx(_ f: [Float], _ w: Float, _ h: Float) -> Float {
+    static func meshExtentPx(_ f: [Float], _ w: Float, _ h: Float) -> Float {
         let dCheek = hypot((f[454 * 2] - f[234 * 2]) * w, (f[454 * 2 + 1] - f[234 * 2 + 1]) * h)
         var minX = Float.infinity, maxX = -Float.infinity
         var minY = Float.infinity, maxY = -Float.infinity
@@ -845,7 +878,7 @@ public enum PortraitRetouch {
         return max(dCheek, max(maxX - minX, (maxY - minY) * 0.75))
     }
 
-    private static func meshFrame(_ pt: (Int) -> (Float, Float), _ fw: Float) -> FaceFrame {
+    static func meshFrame(_ pt: (Int) -> (Float, Float), _ fw: Float) -> FaceFrame {
         let rOuter = pt(33)
         let lOuter = pt(263)
         let ex = lOuter.0 - rOuter.0
@@ -864,7 +897,7 @@ public enum PortraitRetouch {
         return FaceFrame(rx: rx, ry: ry, dx: dx, dy: dy, fw: fw)
     }
 
-    private static func meshBelowEyesMask(_ pt: (Int) -> (Float, Float), _ frame: FaceFrame,
+    static func meshBelowEyesMask(_ pt: (Int) -> (Float, Float), _ frame: FaceFrame,
                                           _ from: Float, _ to: Float, _ w: Int, _ h: Int) -> [Float] {
         var m = [Float](repeating: 0, count: w * h)
         let fw = frame.fw
@@ -882,7 +915,7 @@ public enum PortraitRetouch {
         return gauss(m, w, h, 0.02 * fw)
     }
 
-    private static func meshLinesMask(_ pt: (Int) -> (Float, Float), _ frame: FaceFrame, _ w: Int, _ h: Int) -> [Float] {
+    static func meshLinesMask(_ pt: (Int) -> (Float, Float), _ frame: FaceFrame, _ w: Int, _ h: Int) -> [Float] {
         var m = [Float](repeating: 0, count: w * h)
         let rx = frame.rx, ry = frame.ry, dx = frame.dx, dy = frame.dy, fw = frame.fw
         func mid(_ a: Int, _ b: Int) -> (Float, Float) {
@@ -924,7 +957,7 @@ public enum PortraitRetouch {
         return gauss(m, w, h, 0.026 * fw)
     }
 
-    private static func fillCapsule(_ m: inout [Float], _ w: Int, _ h: Int,
+    static func fillCapsule(_ m: inout [Float], _ w: Int, _ h: Int,
                                     _ a: (Float, Float), _ b: (Float, Float), _ r: Float) {
         guard h > 0, w > 0 else { return }
         let vx = b.0 - a.0, vy = b.1 - a.1
@@ -981,11 +1014,11 @@ public enum PortraitRetouch {
         }
     }
 
-    private static func maxInto(_ a: inout [Float], _ b: [Float]) {
+    static func maxInto(_ a: inout [Float], _ b: [Float]) {
         for i in a.indices where b[i] > a[i] { a[i] = b[i] }
     }
 
-    private static func sub(_ a: [Float], _ b: [Float]) -> [Float] {
+    static func sub(_ a: [Float], _ b: [Float]) -> [Float] {
         var out = a
         for i in out.indices { out[i] -= b[i] }
         return out
@@ -1048,7 +1081,11 @@ public enum PortraitRetouch {
     }
 
     /** The (x0, y0, w, h) part of [src] (sw x sh) resized bilinearly to [fullW] x [fullH]. */
-    private static func resizeRegion(_ src: [Float], _ sw: Int, _ sh: Int, _ fullW: Float, _ fullH: Float, _ x0: Int, _ y0: Int,
+    static func resized(_ src: [Float], _ sw: Int, _ sh: Int, _ w: Int, _ h: Int) -> [Float] {
+        resizeRegion(src, sw, sh, Float(w), Float(h), 0, 0, w, h)
+    }
+
+    static func resizeRegion(_ src: [Float], _ sw: Int, _ sh: Int, _ fullW: Float, _ fullH: Float, _ x0: Int, _ y0: Int,
                                      _ w: Int, _ h: Int) -> [Float] {
         var out = [Float](repeating: 0, count: w * h)
         let W = Float(Int(fullW)), H = Float(Int(fullH))

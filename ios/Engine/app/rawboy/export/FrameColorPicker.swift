@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 /**
@@ -5,6 +6,8 @@ import Foundation
  * spectrum, as the LED's linear RGB. Port of `FrameColorPicker.kt` (keep in step).
  */
 public enum FrameColorPicker {
+    /** Long side of the developed copy it looks at. */
+    public static let side = 128
     private static let bins = 36
     private static let minL: Float = 0.12
     private static let maxL: Float = 0.95
@@ -15,6 +18,20 @@ public enum FrameColorPicker {
     private static let ledL: Float = 0.75
     private static let ledLBlue: Float = 0.80
     private static let ledC: Float = 0.17
+
+    /** The same from an 8-bit RGBA picture (ThumbnailRenderer's). */
+    public static func pick(_ image: CGImage, match: Bool) -> [Float]? {
+        guard image.bitsPerPixel == 32, let data = image.dataProvider?.data as Data? else { return nil }
+        let w = image.width, h = image.height
+        guard data.count >= image.bytesPerRow * h else { return nil }
+        var rgb = [Float](repeating: 0, count: w * h * 3)
+        for y in 0..<h {
+            for x in 0..<w {
+                for c in 0..<3 { rgb[(y * w + x) * 3 + c] = Float(data[y * image.bytesPerRow + x * 4 + c]) / 255 }
+            }
+        }
+        return pick(rgb: rgb, width: w, height: h, match: match)
+    }
 
     /**
      * `rgb`: interleaved display-encoded sRGB, 0...1, `width` x `height` (a small developed copy of the photo).

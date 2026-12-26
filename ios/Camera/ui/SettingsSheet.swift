@@ -2,7 +2,7 @@ import RawBoyEngine
 import SwiftUI
 
 /** The pages under the Settings root list. */
-enum SettingsPage: Hashable { case photo, video, viewfinder, saving, general, howTo, about }
+enum SettingsPage: Hashable { case photo, video, viewfinder, saving, inApp, general, howTo, about }
 
 /**
  * Settings: a short root list (Photo, Video, Viewfinder, Saving, General; How to use, About) with one page each (design page
@@ -10,6 +10,8 @@ enum SettingsPage: Hashable { case photo, video, viewfinder, saving, general, ho
  */
 struct SettingsSheet: View {
     @ObservedObject var vm: CameraViewModel
+    /** The gallery with the shots that are only in RawBoy, in place of the settings. */
+    var onShowInApp: () -> Void = {}
     @Environment(\.dismiss) private var dismiss
     @State private var path: [SettingsPage] = []
 
@@ -40,6 +42,7 @@ struct SettingsSheet: View {
                 case .video: VideoSettingsPage(vm: vm)
                 case .viewfinder: ViewfinderSettingsPage(vm: vm)
                 case .saving: SavingSettingsPage(vm: vm)
+                case .inApp: InAppSettingsPage(gallery: vm.gallery, onShow: onShowInApp)
                 case .general: GeneralSettingsPage(vm: vm)
                 case .howTo: HowToUsePage()
                 case .about: AboutSettingsPage(vm: vm)
@@ -245,9 +248,34 @@ private struct ViewfinderSettingsPage: View {
 
 private struct SavingSettingsPage: View {
     @ObservedObject var vm: CameraViewModel
+    /** Only in RawBoy asks once before it turns on: what is lost with the app. */
+    @State private var confirmInApp = false
+    @State private var use = GalleryStore.InAppUse()
 
     var body: some View {
         Form {
+            Section {
+                place("In Photos", "Album RawBoy Camera, and in iCloud Photos", on: !vm.settings.onlyInRawBoy, id: "photos") { vm.setOnlyInRawBoy(false) }
+                place("Only in RawBoy", "Only in the gallery inside the app", on: vm.settings.onlyInRawBoy, id: "inApp") {
+                    if vm.settings.onlyInRawBoy { return }
+                    if CameraSettingsStore.onlyInRawBoyExplained { vm.setOnlyInRawBoy(true) } else { confirmInApp = true }
+                }
+                if !use.isEmpty {
+                    NavigationLink(value: SettingsPage.inApp) {
+                        HStack {
+                            Text(tr("In RawBoy now"))
+                            Spacer()
+                            Text(PhotoExporter.text(bytes: Int(use.photos.bytes + use.videos.bytes))).foregroundStyle(.secondary)
+                        }
+                        .frame(minHeight: 44)
+                    }
+                    .accessibilityIdentifier("settings.inAppNow")
+                }
+            } header: {
+                Text(tr("Save to"))
+            } footer: {
+                Text(tr("For new photos and videos. What is saved already stays where it is."))
+            }
             Section(tr("Photo")) {
                 row("Save as HEIC", vm.settings.saveHeic ? "About half a JPEG's size, 8-bit" : "Saves JPEG: larger than HEIC, opens everywhere",
                     Binding(get: { vm.settings.saveHeic }, set: vm.setSaveHeic))
@@ -262,7 +290,8 @@ private struct SavingSettingsPage: View {
             }
             Section(tr("RAW")) {
                 row("Keep raw (DNG)",
-                    vm.settings.rawWithJpeg
+                    vm.settings.onlyInRawBoy ? (vm.settings.rawWithJpeg ? "Kept in RawBoy with the JPEG" : "RAW only, kept in RawBoy")
+                        : vm.settings.rawWithJpeg
                         ? "Saved to Photos › RawBoy Camera RAW (with JPEG)"
                         : "RAW only, saved to Photos › RawBoy Camera RAW",
                     Binding(get: { vm.settings.keepDng }, set: vm.setKeepDng))
@@ -347,6 +376,32 @@ private struct SavingSettingsPage: View {
             #endif
         }
         .settingsPage(tr("Saving"))
+        .task { use = await vm.gallery.inAppUse() }
+        .alert(tr("Save only in RawBoy?"), isPresented: $confirmInApp) {
+            Button(tr("Turn on")) { vm.setOnlyInRawBoy(true) }
+            Button(tr("Cancel"), role: .cancel) {}
+        } message: {
+            Text(tr("New photos and videos will be only in RawBoy's gallery. They won't be in Photos or iCloud Photos. If you delete RawBoy, they go with it."))
+        }
+    }
+
+    /** One of the two places, with a check mark when it is the one. */
+    private func place(_ title: String, _ hint: String, on: Bool, id: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(tr(title)).foregroundStyle(Color.primary)
+                    Text(tr(hint)).font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                if on { Image(systemName: "checkmark").fontWeight(.semibold).foregroundStyle(Color.cameraAccent) }
+            }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(on ? .isSelected : [])
+        .accessibilityIdentifier("settings.saveTo.\(id)")
     }
 
     private func burstModeSubtitle(_ mode: BurstMode) -> String {
@@ -358,6 +413,63 @@ private struct SavingSettingsPage: View {
         case .on:
             return tr("Always merges Bayer RAW frames for cleaner shadows (flash off)")
         }
+    }
+}
+
+/** What the app keeps for itself, how much space it takes, and the way of all of it into Photos. */
+private struct InAppSettingsPage: View {
+    @ObservedObject var gallery: GalleryStore
+    let onShow: () -> Void
+    @State private var use = GalleryStore.InAppUse()
+    @State private var notices: [Notice] = []
+
+    var body: some View {
+        Form {
+            Section {
+                part("Photos", use.photos)
+                part("Videos", use.videos)
+                if use.timelapses.count > 0 { part("Timelapses", use.timelapses) }
+            }
+            if use.withoutCopy > 0 {
+                Section {
+                    Button(action: onShow) { Text(tr("Show in the gallery")).frame(minHeight: 44) }
+                        .accessibilityIdentifier("settings.inApp.show")
+                    if let batch = gallery.toPhotos {
+                        HStack {
+                            ProgressView()
+                            Text(tr("Saving to Photos: %s of %s", "\(min(batch.done + 1, batch.total))", "\(batch.total)")).monospacedDigit()
+                            Spacer()
+                            Button(tr("Stop")) { gallery.toPhotosTask?.cancel() }.buttonStyle(.borderless)
+                        }
+                        .frame(minHeight: 44)
+                    } else {
+                        Button {
+                            Task {
+                                let report = await gallery.saveToPhotos(gallery.items)
+                                if let notice = report.notice() { notices.post(notice) }
+                            }
+                        } label: { Text(tr("Save photos and videos to Photos")).frame(minHeight: 44) }
+                            .accessibilityIdentifier("settings.inApp.toPhotos")
+                    }
+                }
+            }
+            Section {} footer: {
+                Text(tr("The files are in Files › On My iPhone › RawBoy Camera, and in the phone's backup. Timelapses are not in the backup."))
+            }
+        }
+        .settingsPage(tr("In RawBoy now"))
+        .overlay(alignment: .top) { NoticeStack(notices: $notices, maxWidth: 328, dismissLabel: tr("Dismiss")).padding(.top, 8).padding(.horizontal, 16) }
+        .onAppear { gallery.refresh() }
+        .task(id: gallery.items) { use = await gallery.inAppUse() }
+    }
+
+    private func part(_ title: String, _ part: GalleryStore.InAppUse.Part) -> some View {
+        HStack {
+            Text(tr(title))
+            Spacer()
+            Text(part.count == 0 ? "0" : "\(part.count) · " + PhotoExporter.text(bytes: Int(part.bytes))).foregroundStyle(.secondary).monospacedDigit()
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 

@@ -169,9 +169,7 @@ final class BokehTexture {
             e.setRenderPipelineState(prepPipeline)
             e.setVertexBuffer(ctx.quad, offset: 0, index: MetalContext.quadBufferIndex)
             v.bytes.withUnsafeBytes { e.setVertexBytes($0.baseAddress!, length: $0.count, index: DevelopLayout.vertexBufferIndex) }
-            f.bytes.withUnsafeBytes {
-                e.setFragmentBytes($0.baseAddress!, length: $0.count, index: DevelopLayout.bokehBufferIndex)
-            }
+            e.setFragmentBlock(f, index: DevelopLayout.bokehBufferIndex)
             let textures: [String: MTLTexture] = ["uBrushMask": brush, "uBokehSrc": source, "uDepthMap": depth,
                                                    "uBase": base]
             for (name, index) in DevelopLayout.bokehTextures {

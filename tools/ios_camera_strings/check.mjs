@@ -2,6 +2,7 @@
 // Checks RawBoy Camera for iPhone's Ukrainian table against the code (run from anywhere):
 //   node tools/ios_camera_strings/check.mjs
 // - every static `tr("…")` key in ios/Camera has a Ukrainian line,
+// - no key is there twice (the app would end at its first word),
 // - every line keeps its `%s` placeholders, and no line is empty,
 // - the keys the Android table shares with iOS read the same in both.
 import { readFileSync, readdirSync, statSync } from 'node:fs'
@@ -59,6 +60,11 @@ const fail = (msg) => {
   bad++
 }
 
+const seen = new Set()
+for (const m of readFileSync(join(root, 'ios/Camera/i18n/StringsUk.swift'), 'utf8').matchAll(new RegExp(`^    ${lit}:$`, 'gm'))) {
+  if (seen.has(m[1])) fail(`twice in the table: ${JSON.stringify(m[1].slice(0, 80))}`)
+  seen.add(m[1])
+}
 for (const k of keysOfSources()) if (!ios.has(k)) fail(`missing Ukrainian line: ${JSON.stringify(k.slice(0, 80))}`)
 for (const [k, v] of ios) {
   if (!v.trim()) fail(`empty line: ${JSON.stringify(k.slice(0, 80))}`)

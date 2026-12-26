@@ -351,7 +351,6 @@ final class CameraViewModel: ObservableObject {
     @Published private(set) var stabilityAvailable = false
     /** The shutter ring shows the merge: the next shot merges frames (amber ring), or frames are being captured. */
     var mergeArmed: Bool { stackProgress != nil || plannedBurstFrames != nil }
-    var stabilityAdvice: StabilityAdvice { StabilityAdvisor.advice(for: stabilityState) }
     /** Frames the next shot will merge, nil when it is a single photo: the merge button's note, the shutter's ring and "Hold still". */
     var plannedBurstFrames: Int? {
         #if DEBUG
@@ -745,7 +744,7 @@ final class CameraViewModel: ObservableObject {
      * and focus point; a longer visit stops it. Stopping drops AE/WB LOCK, a long-press AE LOCK and the focus point, and
      * the camera takes a moment to come back.
      */
-    private static let gallerySuspendDelayNs: UInt64 = 20_000_000_000
+    fileprivate static let gallerySuspendDelayNs: UInt64 = 20_000_000_000
     private var recorder: VideoRecorder?
     private var recordingTask: Task<Void, Never>?
     /** The record button's start waiting for the camera's full frame rate (see shutter). */
@@ -850,6 +849,7 @@ final class CameraViewModel: ObservableObject {
     init() {
         Perf.once("launch.vm")
         saver = PhotoSaver(gallery: gallery)
+        gallery.editing.decodeQueue = developQueue
         observeMemoryWarnings()
         // A package made at the moment a crash hit holds no take yet: its folder is dropped.
         TimelapseStore.removeUnfinished()
@@ -859,6 +859,17 @@ final class CameraViewModel: ObservableObject {
             Task { [weak self] in
                 guard let self, let manifest = await self.keepTimelapse(URL(fileURLWithPath: path), moving: false) else { return }
                 self.timelapseToEdit = manifest
+            }
+        }
+        #endif
+        #if DEBUG
+        // Debug, for the simulator: RAWBOY_DEMO_QR=<a code's text> shows its bar, RAWBOY_DEMO_LONG=1 an unsaved long exposure's sheet.
+        qrCode = ProcessInfo.processInfo.environment["RAWBOY_DEMO_QR"].map(QrPayload.parse)
+        if ProcessInfo.processInfo.environment["RAWBOY_DEMO_LONG"] != nil {
+            Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                self?.longExposureResult = LongExposureResultState(
+                    preset: LongExposurePreset.allCases[0], frameCount: 150, elapsedSeconds: 5, tier: .sdr, selectedLook: .smooth)
             }
         }
         #endif
@@ -890,6 +901,7 @@ final class CameraViewModel: ObservableObject {
         saver.onUnsavedFailure = { [weak self] text in
             self?.fail(text, about: .unsaved, action: NoticeAction(tr("Retry")) { self?.retryUnsaved() })
         }
+        saver.onNoAccess = { [weak self] in self?.failNoAccess() }
         saver.onUnsavedChanged = { [weak self] count in
             self?.unsaved = count
             if count == 0 { self?.clearNotice(.unsaved) }
@@ -959,6 +971,16 @@ final class CameraViewModel: ObservableObject {
 
     /** The status line's Retry: saves again the files Photos refused. */
     func retryUnsaved() { saver.retryUnsaved() }
+
+    /** Photos may not be used: the shot waits here, and with one tap it, and those after it, stay in RawBoy. */
+    private func failNoAccess() {
+        fail(tr("No access to Photos. The shot is in RawBoy for now."), about: .unsaved, action: NoticeAction(tr("Keep here")) { [weak self] in
+            guard let self else { return }
+            setOnlyInRawBoy(true)
+            saver.keepWaitingInApp()
+            clearNotice(.unsaved)
+        })
+    }
 
     /** When a save last set `lastShot` (seconds since 1970, as the gallery's dates), 0 = never in this run. */
     private var lastShotSavedAt: Double = 0
@@ -1039,7 +1061,18 @@ final class CameraViewModel: ObservableObject {
         // Back in front: develops wait for the GPU, which is ours again, and files Photos refused are offered once more.
         saver.setForeground(true)
         thermal.start()
-        startOrientationTracking()
+        // Active again without having been in the background (Control Center, a system alert) while the gallery keeps
+        // the camera stopped: it stays stopped, with motion, until the gallery closes (galleryClosed starts both).
+        // Back from the background with the photo editor up: nobody is about to take a photo, so the camera is not
+        // started for the 20 s the gallery would give it (galleryClosed starts it). Only a camera that is off: one that is
+        // running or starting (the editor came back at launch) still has to be stopped.
+        let editing = galleryOpen && gallery.editing.editorOpen
+        if editing, !hasOpenedCamera, startTask == nil { suspendedForGallery = true }
+        #if DEBUG
+        if editing { logCameraUnderEditor() }
+        #endif
+        let resting = galleryOpen && suspendedForGallery
+        if !resting { startOrientationTracking() }
         // Location access taken away in the Settings app: geotagging can't work, so it shows as off.
         if settings.geotag && !location.authorized && !location.undetermined {
             change { $0.geotag = false }
@@ -1047,6 +1080,7 @@ final class CameraViewModel: ObservableObject {
         }
         updateLocation()
         sessionRestarts = 0
+        if resting { return }
         switch AVCaptureDevice.authorizationStatus(for: .video) {
         case .authorized:
             startIfReady()
@@ -1059,7 +1093,7 @@ final class CameraViewModel: ObservableObject {
             status = .needsPermission
         }
         // Back to the app with the gallery still up: the camera starts as usual and is stopped again under it.
-        if galleryOpen { scheduleGallerySuspend() }
+        if galleryOpen { scheduleGallerySuspend(after: editing ? 0 : Self.gallerySuspendDelayNs) }
     }
 
     deinit {
@@ -1839,9 +1873,6 @@ final class CameraViewModel: ObservableObject {
         return (1e6 / (m0 + (m1 - m0) * k), last.1 + (target.1 - last.1) * k)
     }
 
-    /** Video eases much slower: a 0.3 EV step every 300 ms would pump visibly in a recording (Android's VIDEO_EV_STEP). */
-    private static let videoEvStep: Float = 0.05
-
     /// The viewfinder's live exposure: only the metering eases ([step] EV per update); a still's manual exposure
     /// ([captureEv], while the frames carry it) is taken out at once. Easing the whole exposure overshot a compensation
     /// change by over a stop and sank back over ~2 s. Port of Android's `LiveExposure.ease`.
@@ -1957,7 +1988,8 @@ final class CameraViewModel: ObservableObject {
      * bigger-sensor-first and low-light low-aperture rules). While recording video, stays on the active lens.
      */
     func setZoom(_ target: Float, commitLensSwitch: Bool) {
-        guard settings.zoomMode == .zoom, status == .ready, let current = info else { return }
+        // Not while frames are being stacked: they would be of different framings, and a focus point would be let go.
+        guard settings.zoomMode == .zoom, status == .ready, !isMerging, let current = info else { return }
         let policyLenses = Self.zoomLenses(from: lenses, rawFormat: recording)
         let range = ZoomPolicy.zoomRange(for: policyLenses)
         let clamped = min(max(target, range.lowerBound), range.upperBound)
@@ -2367,7 +2399,8 @@ final class CameraViewModel: ObservableObject {
             p.bloom = 0
             p.halation = 0
         }
-        let params = p
+        // As the photo will be (developShot). Not in CameraSettings.develop: video goes through it too and stays sRGB.
+        let params = p.marked(wide: true)
         let lutId = p.lut
         let filmId = p.film
         publishTask?.cancel()
@@ -2424,6 +2457,20 @@ final class CameraViewModel: ObservableObject {
             guard settings.showHistogram else { return }
             if let image, let h = Histogram(image: image) { histogramState.histogram = h }
         }
+    }
+
+    /** How the camera's raws are decoded and rendered besides their params (developShot does just this). */
+    nonisolated static func renderContext(proRaw: Bool, settings s: CameraSettings) -> RenderContext {
+        var c = RenderContext()
+        c.exactBlack = true
+        c.blackPedestal = -1
+        if !proRaw {
+            c.shadowGreyLow = 0.5
+            c.shadowGreyHigh = 8
+        }
+        c.grainSizeScale = grainSizeScale(s)
+        c.grainStrength = grainStrength(s)
+        return c
     }
 
     /**
@@ -2608,7 +2655,15 @@ final class CameraViewModel: ObservableObject {
     // MARK: - ISO and shutter by hand
 
     /** The flash is set to fire on this lens. */
-    var flashFires: Bool { info?.hasFlash == true && settings.flash != .off }
+    var flashFires: Bool {
+        // LONG and DOUBLE never fire it: there it blocks nothing (ISO and shutter by hand, DR).
+        info?.hasFlash == true && settings.flash != .off && !longExposureMode && !doubleExposureMode
+    }
+
+    /** Back in PHOTO from LONG or DOUBLE with the flash on: it has its own exposure, as when it is switched on. */
+    private func flashTakesOver() {
+        if !videoMode, flashFires { releaseManualExposure() }
+    }
 
     var videoFps: Int { settings.videoFrameRate.rawValue }
 
@@ -2748,6 +2803,12 @@ final class CameraViewModel: ObservableObject {
     func setWarmth(_ v: Float) { change { $0.warmth = v } }
     func setJpegQuality(_ q: Int) { change { $0.jpegQuality = min(max(q, CameraSettings.minQuality), 100) } }
     func setSaveHeic(_ on: Bool) { change { $0.saveHeic = on } }
+    /** New shots and videos stay in RawBoy's own gallery, or go into Photos. */
+    func setOnlyInRawBoy(_ on: Bool) {
+        change { $0.onlyInRawBoy = on }
+        if on { CameraSettingsStore.onlyInRawBoyExplained = true }
+    }
+
     func setKeepDng(_ keep: Bool) { change { $0.keepDng = keep } }
     func setRawWithJpeg(_ on: Bool) { change { $0.rawWithJpeg = on } }
     func setRawPreview(_ preview: RawPreview) { change { $0.rawPreview = preview } }
@@ -2783,7 +2844,7 @@ final class CameraViewModel: ObservableObject {
      * (Settings warns before turning it on). The lenses are listed again and the camera restarts.
      */
     func setNonRawLenses(_ on: Bool) {
-        guard recorder == nil, on != settings.nonRawLenses else { return }
+        guard recorder == nil, !isMerging, on != settings.nonRawLenses else { return }
         change { $0.nonRawLenses = on }
         relistLenses()
     }
@@ -3325,18 +3386,6 @@ final class CameraViewModel: ObservableObject {
             if frame == .dateStamp && $0.dateStampFormat == .mmmYy { $0.dateStampFormat = .dmy }
         }
     }
-    /** Toggles frames off or back on using the last enabled frame (Pentax 645 by default). */
-    func togglePhotoFrame() {
-        change {
-            if $0.photoFrame == .none {
-                $0.photoFrame = $0.lastPhotoFrame != .none ? $0.lastPhotoFrame : .pentax645
-                if $0.photoFrame == .dateStamp && $0.dateStampFormat == .mmmYy { $0.dateStampFormat = .dmy }
-            } else {
-                $0.lastPhotoFrame = $0.photoFrame
-                $0.photoFrame = .none
-            }
-        }
-    }
     func setDateStampFormat(_ format: DateStampFormat) { change { $0.dateStampFormat = format } }
     func setDateStampStyle(_ style: DateStampStyle) { change { $0.dateStampStyle = style } }
     func setTimeStampFormat(_ format: TimeStampFormat) { change { $0.timeStampFormat = format } }
@@ -3408,10 +3457,29 @@ final class CameraViewModel: ObservableObject {
         if let info { switchTo(info) } else { startIfReady() }
     }
 
-    private func scheduleGallerySuspend() {
+    /** The photo editor went up over the gallery: nobody is coming straight back, so the camera stops now. */
+    func photoEditorOpened() {
+        guard galleryOpen else { return }
+        scheduleGallerySuspend(after: 0)
+        #if DEBUG
+        logCameraUnderEditor()
+        #endif
+    }
+
+    #if DEBUG
+    /** For a test on a phone: whether the camera was off within 5 s. */
+    private func logCameraUnderEditor() {
+        Task {
+            for _ in 0..<20 where controller.session.isRunning { try? await Task.sleep(nanoseconds: 250_000_000) }
+            DebugSnapshots.log("editor: camera \(controller.session.isRunning ? "still running after 5 s" : "stopped")")
+        }
+    }
+    #endif
+
+    private func scheduleGallerySuspend(after delay: UInt64 = CameraViewModel.gallerySuspendDelayNs) {
         gallerySuspendTask?.cancel()
         gallerySuspendTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: Self.gallerySuspendDelayNs)
+            try? await Task.sleep(nanoseconds: delay)
             // Not while the camera is still opening, a lens is switching or a video is recording: look again every second
             // until it stops (or the gallery closes): giving up after a few tries left the camera running under the
             // gallery for good when it wasn't ready in time.
@@ -3743,6 +3811,7 @@ final class CameraViewModel: ObservableObject {
         if !on && longExposureMode {
             let wasVideo = usesVideoPipeline
             longExposureMode = false
+            flashTakesOver()
             updateIdleTimer()
             idleTick()
             if wasVideo && !videoMode {
@@ -3876,12 +3945,18 @@ final class CameraViewModel: ObservableObject {
         let wasVideoMode = videoMode
         if on && videoMode {
             cancelPendingVideoStart()
+            // As setVideoMode does: video's ISO and shutter stay video's, and photo's own come back (never video's,
+            // which have no photo develop exposure).
+            modeExposure.updateValue(manualExposure ?? parkedExposure, forKey: true)
+            parkManualExposure()
+            parkedExposure = modeExposure[false] ?? nil
             videoMode = false
             timelapseMode = false
             renderer.animateGrain = false
         }
         guard on != longExposureMode || wasVideoMode else { return }
         longExposureMode = on
+        flashTakesOver()
         updateIdleTimer()
         idleTick()
         let nowVideo = usesVideoPipeline
@@ -3909,6 +3984,7 @@ final class CameraViewModel: ObservableObject {
 
     private func leaveDoubleExposure() {
         doubleExposureMode = false
+        flashTakesOver()
         discardDoubleExposure()
     }
 
@@ -4010,8 +4086,12 @@ final class CameraViewModel: ObservableObject {
         Perf.mark("shot.press")
         pending += 1
         saver.reserve()
+        let grace = BackgroundGrace("RawBoy double exposure")
         Task {
-            defer { doubleBusy = false }
+            defer {
+                doubleBusy = false
+                grace.end()
+            }
             do {
                 let second = try await controller.captureBayerFrame(
                     shutterSound: s.shutterSound, deviceDegrees: degrees, gps: gps, exposureEv: s.exposureEv,
@@ -4020,7 +4100,7 @@ final class CameraViewModel: ObservableObject {
                 let secondDng = second.dng
                 let file = try await Task.detached(priority: .userInitiated) {
                     let merged = try DoubleExposure.merge(first: firstDng, second: secondDng, blend: blend)
-                    return try UnsavedStore.store(merged, name: name)
+                    return try UnsavedStore.store(merged, name: name, inApp: s.onlyInRawBoy)
                 }.value
                 discardDoubleExposure()
                 saver.release()
@@ -4040,7 +4120,7 @@ final class CameraViewModel: ObservableObject {
                     effectiveFrames: blend.effectiveFrames, burstExtraBaselineEv: 0
                 ))
             } catch {
-                discardDoubleExposure()
+                // The first shot stays: it was a good one, and the second can be taken again.
                 saver.release()
                 Self.log.error("double exposure: \(error.localizedDescription, privacy: .public)")
                 fail(tr("Capture failed: %s", error.localizedDescription))
@@ -4249,13 +4329,14 @@ final class CameraViewModel: ObservableObject {
         // As photos do: how the phone is held, so a phone held sideways records a landscape file.
         let degrees = currentDeviceDegrees()
         // Unique as the photos' names are: timestamps are to the second, and the writer deletes a file of its name.
-        let name = UnsavedStore.uniqueName("VID_" + Self.timestamp() + "-" + Edition.jpegSuffix)
+        // A timelapse's take has a name of its own: one a crash leaves is kept as a timelapse, not saved as a video.
+        let name = UnsavedStore.uniqueName((timelapseMode ? TimelapseStore.recordingPrefix : "VID_") + Self.timestamp() + "-" + Edition.jpegSuffix)
         // A timelapse has no sound, whatever the microphone does.
         let audio = microphoneIn && !timelapseMode ? controller.audioSettings() : nil
         let fps = controller.activeVideoFps
         do {
             renderer.resetVideoStats()
-            let r = try VideoRecorder(name: name, bitrate: s.videoQuality.bitrate, fps: fps,
+            let r = try VideoRecorder(name: name, inApp: s.onlyInRawBoy, bitrate: s.videoQuality.bitrate, fps: fps,
                                       degrees: degrees, preferTenBit: true, audioSettings: audio,
                                       mirror: (info?.isFront ?? false) && s.mirrorFront == false)
             controller.onAudio = { [weak r] sample in r?.appendAudio(sample) }
@@ -4360,6 +4441,7 @@ final class CameraViewModel: ObservableObject {
         Task {
             var saved = false
             var refused = false
+            var inApp = false
             let finished = await r.stop(gpuDropped: gpuDropped, meanGpuMs: meanGpuMs)
             finishingRecordings -= 1
             if let url = finished, timelapse {
@@ -4369,18 +4451,26 @@ final class CameraViewModel: ObservableObject {
                     timelapseToEdit = manifest
                 } else {
                     refused = true
-                    fail(tr("Could not keep the timelapse. The recording is kept: it is saved to Photos at the next start."),
+                    fail(UnsavedStore.staysInApp(url) ? tr("Could not keep the timelapse. The recording is kept: it is in the gallery at the next start.")
+                             : tr("Could not keep the timelapse. The recording is kept: it is saved to Photos at the next start."),
                          about: .unsaved)
                 }
             } else if let url = finished {
                 let videoName = url.lastPathComponent
+                inApp = UnsavedStore.staysInApp(url)
                 let thumb = await Self.videoThumbnail(for: url)
                 // A file Photos refuses stays on the phone (Retry) instead of being deleted with the temporary folder.
                 if let error = await saver.saveVideo(url, thumbnail: thumb) {
                     Self.log.error("video save \(videoName, privacy: .public): \(error.localizedDescription)")
                     refused = true
-                    fail(tr("Could not save the video: %s. It is kept: tap Retry.", error.localizedDescription), about: .unsaved,
-                         action: NoticeAction(tr("Retry")) { [weak self] in self?.retryUnsaved() })
+                    if inApp {
+                        fail(tr("Could not keep %s: %s", videoName, error.localizedDescription))
+                    } else if error is PhotoLibraryOutput.Failure {
+                        failNoAccess()
+                    } else {
+                        fail(tr("Could not save the video: %s. It is kept: tap Retry.", error.localizedDescription), about: .unsaved,
+                             action: NoticeAction(tr("Retry")) { [weak self] in self?.retryUnsaved() })
+                    }
                 } else {
                     saved = true
                     if let thumb { setLastShotFromSave(thumb) }
@@ -4395,9 +4485,10 @@ final class CameraViewModel: ObservableObject {
                 if let failure { failRecordingStopped(tr("%s. Timelapse kept in the gallery", failure), about: state) }
             } else if saved {
                 if let failure {
-                    failRecordingStopped(tr("%s. Video saved to Photos › %s", failure, Edition.album), about: state)
+                    failRecordingStopped(inApp ? tr("%s. Video saved in RawBoy", failure)
+                                             : tr("%s. Video saved to Photos › %s", failure, Edition.album), about: state)
                 } else {
-                    message = tr("Video saved to Photos › %s", Edition.album)
+                    message = inApp ? tr("Video saved in RawBoy") : tr("Video saved to Photos › %s", Edition.album)
                 }
             } else if !refused {
                 if let failure { failRecordingStopped(failure, about: state) } else { message = tr("Nothing was recorded") }
@@ -4768,7 +4859,10 @@ final class CameraViewModel: ObservableObject {
             UIAccessibility.post(notification: .announcement, argument: tr("Starting %s long exposure", tr(preset.titleKey)))
             let vfBase = live?.base
             let vfExp = live?.auto.exposure ?? 0
+            // The frames taken so far are merged and written if the phone locks or the app is left meanwhile.
+            let grace = BackgroundGrace("RawBoy long exposure")
             Task {
+                defer { grace.end() }
                 do {
                     let result = try await controller.captureBayerLongExposure(
                         preset: preset,
@@ -4809,7 +4903,7 @@ final class CameraViewModel: ObservableObject {
                     )
                     Self.log.notice("\(logMsg, privacy: .public)")
                     let data = result.dng
-                    let file = try await Task.detached(priority: .userInitiated) { try UnsavedStore.store(data, name: name) }.value
+                    let file = try await Task.detached(priority: .userInitiated) { try UnsavedStore.store(data, name: name, inApp: s.onlyInRawBoy) }.value
                     let stoppedByThermal = burstStoppedByThermal
                     finishBurstUI()
                     saver.release()
@@ -4956,7 +5050,7 @@ final class CameraViewModel: ObservableObject {
                     DebugSnapshots.log("\(name) burst night=\(nightOn) frames=\(result.framesCaptured)/\(result.requestedFrames) eff=\(String(format: "%.2f", result.effectiveFrames)) iso=\(result.iso) exposure=\(result.exposureSeconds)s time=\(totalMs)ms cancelled=\(result.wasCancelledEarly) fallback=\(result.wasFallbackSingleShot) front=\(s.front) mirrorFront=\(s.mirrorFront)")
                     #endif
                     let data = result.dng
-                    let file = try await Task.detached(priority: .userInitiated) { try UnsavedStore.store(data, name: name) }.value
+                    let file = try await Task.detached(priority: .userInitiated) { try UnsavedStore.store(data, name: name, inApp: s.onlyInRawBoy) }.value
                     let stoppedByThermal = burstStoppedByThermal
                     finishBurstUI()
                     saver.release()
@@ -5000,7 +5094,10 @@ final class CameraViewModel: ObservableObject {
             return
         }
 
+        // The shot is written to disk if the phone locks or the app is left right after the shutter.
+        let grace = BackgroundGrace("RawBoy shot")
         Task {
+            defer { grace.end() }
             do {
                 let result = try await controller.captureDng(flash: flash, shutterSound: s.shutterSound,
                                                              deviceDegrees: degrees, gps: gps,
@@ -5014,7 +5111,7 @@ final class CameraViewModel: ObservableObject {
                 DebugSnapshots.log("\(name) single iso=\(result.iso) exposure=\(result.exposureSeconds)s front=\(s.front) mirrorFront=\(s.mirrorFront) raw=\(rawFormat.rawValue)")
                 #endif
                 let data = result.dng
-                let file = try await Task.detached(priority: .userInitiated) { try UnsavedStore.store(data, name: name) }.value
+                let file = try await Task.detached(priority: .userInitiated) { try UnsavedStore.store(data, name: name, inApp: s.onlyInRawBoy) }.value
                 saver.release()
                 Perf.mark("shot.captured")
                 let effectiveMatchKey = result.usedSpeedPrioritization ? matchKey : nil
@@ -5207,13 +5304,14 @@ final class CameraViewModel: ObservableObject {
         let elapsed = resultState.elapsedSeconds
         let frames = resultState.frameCount
         let deviceModel = DeviceReport.modelIdentifier
+        // The file is written a moment after the app was left or the phone locked.
+        let grace = BackgroundGrace("RawBoy long exposure")
 
         Task { [weak self] in
+            defer { grace.end() }
             do {
                 let dng: Data = try await Task.detached(priority: .userInitiated) {
                     let linear16 = try pendingItem.accumulator.readbackLinear16(look: chosenLook, subject: moment)
-                    // Immediately free GPU textures (~54 MB at 1080p) before DNG encoding and develop.
-                    pendingItem.accumulator.release()
 
                     var meta = LinearDngWriter.Metadata()
                     meta.make = "Apple"
@@ -5247,9 +5345,11 @@ final class CameraViewModel: ObservableObject {
                 }.value
 
                 let file = try await Task.detached(priority: .userInitiated) {
-                    try UnsavedStore.store(dng, name: pendingItem.name)
+                    try UnsavedStore.store(dng, name: pendingItem.name, inApp: pendingItem.settings.onlyInRawBoy)
                 }.value
 
+                // Only now: until the file is on disk the frames added up are the only copy of the exposure.
+                pendingItem.accumulator.release()
                 guard let self else { return }
                 self.pendingVideoLongExposure = nil
                 self.longExposureResult = nil
@@ -5271,19 +5371,16 @@ final class CameraViewModel: ObservableObject {
                     meter: pendingItem.meter, date: pendingItem.date, frameNumber: pendingItem.frameNumber,
                     spotMetered: pendingItem.spotMetered, lockedExposureEv: nil,
                     rawFormat: .proRaw, tuning: nil, tuningNote: "",
-                    digitalZoom: pendingItem.digitalZoom, setKelvin: nil, byHand: false, matchKey: nil,
+                    // The frames were zoomed as they were added up (ViewfinderRenderer's pass 1): not once more in the develop.
+                    digitalZoom: 1, setKelvin: nil, byHand: false, matchKey: nil,
                     effectiveFrames: Float(max(1, frames)), burstExtraBaselineEv: 0
                 ))
             } catch {
-                pendingItem.accumulator.release()
-                guard let self else { return }
-                self.pendingVideoLongExposure = nil
-                self.longExposureResult = nil
-                self.dropSubject()
-                self.saver.release()
-                self.pending -= 1
-                Self.log.error("longExpVideo save: \(error.localizedDescription)")
-                self.fail(tr("Capture failed: %s", error.localizedDescription))
+                guard let self else { return pendingItem.accumulator.release() }
+                // The exposure is still there (no space, most often): Save can be tried again, or it is discarded by hand.
+                self.longExposureResult?.isSaving = false
+                Self.log.error("longExpVideo save: \(error.localizedDescription, privacy: .public)")
+                self.fail(tr("Could not keep %s: %s", pendingItem.name, error.localizedDescription))
             }
         }
     }
@@ -5336,6 +5433,7 @@ final class CameraViewModel: ObservableObject {
             armGpuIdleRelease()
         }
         let gpu = exportGpu
+        let editing = gallery.editing
         let outcome = try await withCheckedThrowingContinuation { (c: CheckedContinuation<(jpeg: URL?, preview: Data?, dng: URL?, rawKey: Float, orientation: Int), Error>) in
             developQueue.async {
                 do {
@@ -5468,18 +5566,22 @@ final class CameraViewModel: ObservableObject {
                     }
                     // Random light leak: one generated leak on saved JPEGs/previews, as on Android (the DNG raw stays clean).
                     if s.randomLightLeak, CameraSettingsStore.nextLightLeak(rate: s.randomLightLeakRate) {
-                        let aspect = Float(a.base.width) / Float(max(a.base.height, 1))
-                            * (crop.right - crop.left) / max(crop.bottom - crop.top, 1e-3)
-                        let leak = FilmLeaks.randomForCamera(aspect: aspect, seed: FilmLeaks.newSeed(),
-                                                             shortSideSprockets: s.shortSideSprockets)
-                        // Drawn for the cropped picture's shape, then laid into the crop, so edge leaks stay on its edges.
-                        params.filmLeaks = [FilmLeaks.fitToCrop(leak, left: crop.left, top: crop.top, right: crop.right, bottom: crop.bottom)]
+                        params.filmLeaks = [FilmLeaks.shot(seed: FilmLeaks.newSeed(), width: img.width, height: img.height, crop: params.crop,
+                                                           shortSideSprockets: s.shortSideSprockets)]
                     }
+                    // The film frame or date stamp: kept with the photo, so the editor can take it off or change it.
+                    let info = img.shotInfo
+                    var facts = ImprintFacts(date: shot.date, exposureTime: info.exposureTime, fNumber: info.fNumber,
+                                             focalLength: info.focalLength35mm.isFinite && info.focalLength35mm > 0 ? info.focalLength35mm : info.focalLength,
+                                             iso: info.iso.isFinite && info.iso > 0 ? info.iso : Double(shot.iso))
+                    facts.add(shot)
+                    params = params.marked(wide: true)
                     let shader = ShaderParams.from(params, asShot: a.defaults, lut: lut,
                                                    lens: LensTransform(info: img.lens, params: params), base: a.base,
                                                    bloomSources: a.bloom, skinMask: a.skin,
                                                    grainSizeScale: Self.grainSizeScale(s), grainStrength: Self.grainStrength(s),
                                                    film: film)
+                    var context = Self.renderContext(proRaw: proRaw, settings: s)
                     // Local tone (experimental): only on a DR shot of a wide scene, and not on a hot or tight phone.
                     let toneEv = max(shot.drEv, shot.drCurveEv)
                     if s.localTone, !displaySource, toneEv > 0,
@@ -5487,42 +5589,20 @@ final class CameraViewModel: ObservableObject {
                                             availableMB: CameraController.procAvailableMemoryMB()) {
                         let strength = LocalToneMap.strength(drEv: toneEv, rangeEv: a.stats.dynamicRange, spot: LocalToneMap.spotFactor(a.stats))
                         shader.localTone = LocalToneMap.build(base: a.base, strength: strength)
+                        context.localTone = strength
                         Self.log.notice("\(shot.name, privacy: .public) local tone: strength \(strength, privacy: .public) map \(shader.localTone == nil ? "none" : "on", privacy: .public)")
                         #if DEBUG
                         DebugSnapshots.log("\(shot.name) local tone: strength \(strength) range \(a.stats.dynamicRange) map \(shader.localTone == nil ? "none" : "on") drEv \(shot.drEv) curveEv \(shot.drCurveEv)")
                         #endif
                     }
-                    let pentax645: Pentax645Info? = (s.photoFrame == .pentax645 || s.photoFrame == .contax645) ? {
-                        let info = img.shotInfo
-                        let fields = s.pentax645Fields
-                        let focalMm = info.focalLength35mm.isFinite && info.focalLength35mm > 0 ? info.focalLength35mm : info.focalLength
-                        let isoVal = info.iso.isFinite && info.iso > 0 ? info.iso : Double(shot.iso)
-                        let mode = s.monoMode ? "BW" : s.filmMode ? "FILM" : "LOOK"
-                        return Pentax645Info(
-                            frameNumber: fields.contains(.frameNumber) ? shot.frameNumber : nil,
-                            mode: fields.contains(.mode) ? mode : nil,
-                            exposureTime: fields.contains(.shutter) ? info.exposureTime : nil,
-                            fNumber: fields.contains(.aperture) ? info.fNumber : nil,
-                            compensationEv: fields.contains(.exposureComp) ? s.exposureEv : nil,
-                            spotMetered: fields.contains(.metering) ? shot.spotMetered : nil,
-                            focalLengthMm: fields.contains(.focalLength) ? focalMm : nil,
-                            iso: fields.contains(.iso) ? isoVal : nil,
-                            date: fields.contains(.date) ? Pentax645Frame.formatDate(shot.date, format: s.dateStampFormat) : nil,
-                            time: fields.contains(.time) ? Pentax645Frame.formatTime(shot.date, format: s.timeStampFormat) : nil,
-                            flipped: s.pentax645Flip,
-                            fieldOrder: s.pentax645Order.map(\.rawValue),
-                            color: s.frameColor,
-                            autoColor: s.frameColorAuto,
-                            matchColor: s.frameColorMatch,
-                            style: s.photoFrame == .contax645 ? .contax645 : .pentax645)
-                    }() : nil
-                    let export = ExportSettings(format: s.photoFormat, jpegQuality: s.jpegQuality, jpegEncoder: .jpegli,
+                    if let imprint = s.imprintStyle.imprint(s.photoFrame, facts) {
+                        params.imprint = Exporter().settled(imprint, img, shader, gpu: gpu)
+                        shader.imprint = params.imprint
+                    }
+                    var export = ExportSettings(format: s.photoFormat, jpegQuality: s.jpegQuality, jpegEncoder: .jpegli,
                                                 maxLongSide: s.maxLongSide,
-                                                downscaleSharpen: CameraSettings.smallSharpen,
-                                                dateStamp: s.photoFrame == .dateStamp ? DateStamp.format(shot.date, format: s.dateStampFormat) : "",
-                                                dateStampStyle: s.dateStampStyle,
-                                                pentax645: pentax645,
-                                                monochromeImprint: s.monoMode)
+                                                downscaleSharpen: CameraSettings.smallSharpen)
+                    export.comment = BakedEffect.comment(BakedEffect.of(params))
                     // One shader and one set of photo settings for every RAW / JPEG choice: a RAW+JPEG pair's photo is
                     // the JPEG-only photo, look included (ShotFiles).
                     let files = ShotFiles.plan(export: export, keepDng: s.keepDng, rawWithJpeg: s.rawWithJpeg,
@@ -5567,6 +5647,17 @@ final class CameraViewModel: ObservableObject {
                         ].joined(separator: "\n") + "\n")
                     }
 
+                    // The DNG kept: the editor opens the photo from this copy, without decoding it again. Not on a hot
+                    // phone or in Low Power Mode, where the editor decodes it when it is opened.
+                    if s.keepDng, !displaySource {
+                        context.addedBaselineEv = shot.drEv
+                        if ProcessInfo.processInfo.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue,
+                           !ProcessInfo.processInfo.isLowPowerModeEnabled {
+                            editing.keep(WorkingCopy(img, base: a.base, bloom: a.bloom, noise: noise, context: context, skin: a.skin),
+                                         id: PhotoEditStore.copyId(rawFile: shot.name + ".dng"))
+                        }
+                    }
+
                     // The full frame (~73 MB at 12 MP) isn't needed past here: freed before the DNG is assembled.
                     img.close()
 
@@ -5593,6 +5684,18 @@ final class CameraViewModel: ObservableObject {
                         } catch {
                             Self.log.error("\(shot.name, privacy: .public): DNG rewrite failed: \(error.localizedDescription, privacy: .public)")
                         }
+                    }
+                    if s.keepDng, !displaySource {
+                        // How the photo was shot, for "as shot" in the editor: before Photos has the DNG, under its name.
+                        if dngFile == nil { context.addedBaselineEv = 0 }
+                        let recipe = CaptureRecipe(date: shot.date, pick: s.capturePick, context: context,
+                                                   exposure: .init(captureEv: captureEv, drEv: max(shot.drEv, shot.drCurveEv),
+                                                                    lockedEv: shot.lockedExposureEv, byHand: shot.byHand),
+                                                   state: Edits.encodeFull(params.withoutRetouchMap), facts: facts)
+                        do { try editing.store.saveRecipe(recipe, rawFile: shot.name + ".dng") } catch {
+                            Self.log.error("\(shot.name, privacy: .public): capture record: \(error.localizedDescription, privacy: .public)")
+                        }
+                        recipe.put(into: dngFile ?? shot.file)
                     }
                     #if DEBUG
                     if let jpegURL { DebugSnapshots.save(shot.name, jpeg: jpegURL, viewfinder: shot.viewfinder, dng: (try? Data(contentsOf: dngFile ?? shot.file, options: .mappedIfSafe)) ?? raw) }
@@ -5632,11 +5735,12 @@ final class CameraViewModel: ObservableObject {
         }
         guard var cgImage = decoded else { return nil }
         let inv = PreviewOrientation.inverse(dngOrientation)
-        if inv != 1 {
+        // A DNG's preview is declared sRGB: a Display P3 photo is converted.
+        if inv != 1 || cgImage.colorSpace?.name == CGColorSpace.displayP3 {
             let oriented = CIImage(cgImage: cgImage).oriented(forExifOrientation: Int32(inv))
-            if let rendered = CIContext(options: [.useSoftwareRenderer: false]).createCGImage(oriented, from: oriented.extent) {
-                cgImage = rendered
-            }
+            guard let rendered = CIContext(options: [.useSoftwareRenderer: false])
+                .createCGImage(oriented, from: oriented.extent, format: .RGBA8, colorSpace: ColorProfiles.srgb) else { return nil }
+            cgImage = rendered
         }
         let out = NSMutableData()
         guard let dest = CGImageDestinationCreateWithData(out as CFMutableData, "public.jpeg" as CFString, 1, nil) else { return nil }
@@ -5754,7 +5858,7 @@ final class CameraViewModel: ObservableObject {
         if let f = films[id] { return f }
         let load = filmLoads[id] ?? Task.detached(priority: .userInitiated) {
             guard let stock = try FilmStocks.byId(id) else { throw LutError(message: "Unknown film stock \(id)") }
-            return try FilmStocks.load(stock)
+            return try FilmStocks.load(stock).withPrintP3()
         }
         filmLoads[id] = load
         defer { filmLoads[id] = nil }
@@ -5799,7 +5903,7 @@ final class CameraViewModel: ObservableObject {
      * measured. See ShotSaver.measuredColorDenoise (Android): the ISO table gave low-ISO night shots no colour denoise.
      * Luma stays on the ISO table. The shader scales this towards the corners by the lens shading gain.
      */
-    private nonisolated static func measuredColorDenoise(_ noise: NoiseLevel, exposure: Float, denoise: Float) -> Float? {
+    nonisolated static func measuredColorDenoise(_ noise: NoiseLevel, exposure: Float, denoise: Float) -> Float? {
         guard noise.measured else { return nil }
         return max(AutoTone.measuredNoiseSettings(noise, exposure: exposure).1, denoise)
     }
@@ -5811,7 +5915,7 @@ final class CameraViewModel: ObservableObject {
      * [fullKey] and eases off with merged frames, whose noise is already lower. Develop-level only: per-channel strength
      * would need a shader change.
      */
-    private nonisolated static func highIsoDenoise(_ equivalentIso: Float) -> Float {
+    nonisolated static func highIsoDenoise(_ equivalentIso: Float) -> Float {
         if equivalentIso <= 3200 { return 0 }
         let stops = log2f(equivalentIso / 3200)
         let v: Float = stops <= 1 ? 60 * stops : stops <= 2 ? 60 + 20 * (stops - 1) : stops <= 3 ? 80 + 20 * (stops - 2) : 100

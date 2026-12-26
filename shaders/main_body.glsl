@@ -71,6 +71,13 @@ vec3 liveChroma(vec2 imagePx, vec3 rgb) {
     return o * o;
 }
 
+// Gain of local contrast (xy) and clarity (zw), each its strength in EV (localContrastEv, clarityEv) and how bright the place
+// is before the exposure (log2): mostly midtones, both fade out for very dark and very bright surroundings.
+float midtoneGain(vec4 m) {
+    vec2 ev = m.yw + log2(uExposure) - MIDDLE_GREY_EV;
+    return exp2(dot(m.xz, exp(-ev * ev / vec2(40.0, 18.0))));
+}
+
 void main() {
     vec2 outPx = uOutOrigin + vUv * uOutSpan;
     vec3 imgH = uOutToImage * vec3(outPx, 1.0); // projective with a perspective correction, else z = 1
@@ -80,6 +87,9 @@ void main() {
     vec2 srcG = fromSensor(sG);
     vec2 uvG = (srcG - uInOrigin) / uInSpan;
     vec3 base = texture(uImage, uvG).rgb;
+    //@detail-begin: ios/shaders/gen.sh also builds the lines from here to //@detail-end as a pass of their own (Metal's
+    // staged preview, StagedDevelop.swift): nothing in between may read white balance, the
+    // exposure or any later uniform. What the rest needs of it: x, mids and lm (shaders/light_head.glsl).
     vec3 x = base;
     if (uDenoise > 0.0 || uColorDenoise > 0.0) x = denoise(uvG, srcG, x, colorNoiseScale(sG));
     if (uLiveChroma.x > 0.0) x = liveChroma(srcG, x);
@@ -99,8 +109,8 @@ void main() {
     float lm[MAX_LAYERS];
     float clarity = uClarity;
     float skinFix = uSkinFix;
-    for (int i = 0; i < MAX_LAYERS; ++i) {
-        lm[i] = i < uLayerCount ? layerMask(i, srcG) : 0.0;
+    for (int i = 0; i < uLayerCount; ++i) {
+        lm[i] = layerMask(i, srcG);
         clarity += lm[i] * uLayerColor[i].y;
         skinFix += lm[i] * uLayerRetouch[i];
     }
@@ -110,10 +120,13 @@ void main() {
     if (uRetouch > 0.0) x = retouchSkin(uvG, srcG, x);
     float g = 1.0;
     if (uSharpen > 0.0) g *= sharpenGain(uvG);
-    if (uLocalContrast != 0.0) g *= localContrastGain(uvG, uLocalContrast);
+    vec4 mids = vec4(0.0);
+    if (uLocalContrast != 0.0) mids.xy = localContrastEv(uvG, uLocalContrast);
     clarity = clamp(clarity, -1.0, 1.0);
-    if (clarity != 0.0) g *= clarityGain(lum(x), srcG, clarity);
+    if (clarity != 0.0) mids.zw = clarityEv(lum(x), srcG, clarity);
     x *= g;
+    //@detail-end
+    if (mids.x != 0.0 || mids.z != 0.0) x *= midtoneGain(mids);
     if (uBokehScale > 0.0) {
         // Lens blur: the disc-blurred image (no sharpening or clarity) where the masks or depth map ask for it.
         float t = bokehFade(bokehRadius(lm, srcG, base) * uBokehScale);
@@ -125,7 +138,12 @@ void main() {
     if (uBloom > 0.0) x = bloom(x, uvG, srcG);
     if (uAnamorphic > 0.0) x = anamorphicFlare(x, srcG);
     if (uFilmAmount > 0.0) x = filmOptics(x, uvG, srcG);
+#ifdef RB_WIDE // shaders/film_halo.glsl
+    if (uFilmHalo.r > 0.0) x = filmHalo(x, srcG);
+#endif
     x *= lensGain(sG, srcG);
     vec3 c = develop(max(x, 0.0), outPx, lm);
+#ifndef RB_WIDE // there over the finished picture (ios/shaders/gen.sh): a black and white look would turn it grey
     if (uMaskView > 0) c = mix(c, vec3(1.0, 0.0, 0.0), 0.5 * lm[max(uMaskView, 1) - 1]);
-    else if (uMaskView < 0) c = retouchCheckView(c, uvG, srcG, uMaskView);
+#endif
+    if (uMaskView < 0) c = retouchCheckView(c, uvG, srcG, uMaskView);

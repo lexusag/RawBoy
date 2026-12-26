@@ -46,6 +46,9 @@ public struct BrushStroke: Equatable, Sendable {
     /** Flat x, y pairs. */
     public var points: [Float]
 
+    /** [points] as a photo's edits keep them. */
+    public var keptPoints: [Float] { points.map { ($0 * 1e5).rounded() / 1e5 } }
+
     public init(id: String, erase: Bool, auto: Bool, radius: Float, hardness: Float, flow: Float, points: [Float]) {
         self.id = id
         self.erase = erase
@@ -69,10 +72,13 @@ public struct LayerAdjust: Equatable, Sendable {
     /** Web's lens blur and portrait retouch inside the mask: kept so a photo edited on the web round-trips; not drawn here. */
     public var lensBlur: Float = 0
     public var retouch: Float = 0
+    /** Levels and curves inside the mask, after the photo's own (RawBoy Camera's editor). */
+    public var tone = Tone.none
 
     public init(exposure: Float = 0, contrast: Float = 0, highlights: Float = 0, shadows: Float = 0,
                 temperature: Float = 0, tint: Float = 0, saturation: Float = 0, clarity: Float = 0,
-                lensBlur: Float = 0, retouch: Float = 0) {
+                lensBlur: Float = 0, retouch: Float = 0, tone: Tone = .none) {
+        self.tone = tone
         self.lensBlur = lensBlur
         self.retouch = retouch
         self.exposure = exposure
@@ -119,8 +125,8 @@ public struct MaskLayer: Equatable, Sendable {
 }
 
 public enum Masks {
-    /** Uniform arrays in the shader are this long. */
-    public static let maxLayers = 4
+    /** Uniform arrays in the shader are this long (MAX_LAYERS, ios/shaders/gen.sh). Android, the web and Windows have 4. */
+    public static let maxLayers = 16
 
     /** The strongest Portrait retouch any layer asks for (0 = none): the gains map has to be made at least that strong. */
     public static func maxLayerRetouch(_ layers: [MaskLayer]) -> Float {
@@ -188,6 +194,31 @@ public enum Masks {
         (strokes ? layers : forPreset(layers)).map { layerJson($0, strokes: strokes) }
     }
 
+    /** As [toJson] with strokes, and with the ids: a layer stays the same one when the photo is opened again (`Edits.encodeFull`). */
+    public static func toFullJson(_ layers: [MaskLayer]) -> [[String: Any]] {
+        layers.map { l in
+            var json = layerJson(l, strokes: true)
+            json["id"] = l.id
+            // Read back, a layer equals the one that was saved.
+            if let strokes = json["strokes"] as? [[String: Any]] {
+                json["strokes"] = zip(strokes, l.strokes).map { $0.merging(["id": $1.id]) { $1 } }
+            }
+            return json
+        }
+    }
+
+    /** Layers from [toFullJson]. An id that is missing or taken gives way to a new one. */
+    public static func parseFull(_ v: Any?) -> [MaskLayer] {
+        guard let a = v as? [Any] else { return [] }
+        var taken: Set<String> = []
+        return Array(a.compactMap { o -> MaskLayer? in
+            guard var l = parseLayer(o, strokes: true) else { return nil }
+            if let id = (o as? [String: Any])?["id"] as? String, !id.isEmpty, id.count <= 64, !taken.contains(id) { l.id = id }
+            taken.insert(l.id)
+            return l
+        }.prefix(maxLayers))
+    }
+
     private static func layerJson(_ l: MaskLayer, strokes: Bool) -> [String: Any] {
         let shape: [String: Any]
         switch l.shape {
@@ -203,19 +234,21 @@ public enum Masks {
             shape = ["kind": "brush"]
         }
         let a = l.adjust
+        var adjust: [String: Any] = [
+            "exposure": num(a.exposure), "contrast": num(a.contrast), "highlights": num(a.highlights),
+            "shadows": num(a.shadows), "temperature": num(a.temperature), "tint": num(a.tint),
+            "saturation": num(a.saturation), "clarity": num(a.clarity), "lensBlur": num(a.lensBlur),
+            "retouch": num(a.retouch),
+        ]
+        if !a.tone.isIdentity { adjust["tone"] = a.tone.toJson() }
         var json: [String: Any] = [
             "name": l.name, "enabled": l.enabled, "opacity": num(l.opacity), "invert": l.invert,
             "shape": shape,
-            "adjust": [
-                "exposure": num(a.exposure), "contrast": num(a.contrast), "highlights": num(a.highlights),
-                "shadows": num(a.shadows), "temperature": num(a.temperature), "tint": num(a.tint),
-                "saturation": num(a.saturation), "clarity": num(a.clarity), "lensBlur": num(a.lensBlur),
-                "retouch": num(a.retouch),
-            ],
+            "adjust": adjust,
             "strokes": strokes ? l.strokes.map { st -> [String: Any] in
                 // 1/100000 of the image: far below a pixel, and a much smaller file (as web's Edits.ts).
                 ["erase": st.erase, "auto": st.auto, "radius": num(st.radius), "hardness": num(st.hardness),
-                 "flow": num(st.flow), "points": st.points.map { ($0 * 1e5).rounded() / 1e5 }.map { Double("\($0)") ?? Double($0) }]
+                 "flow": num(st.flow), "points": st.keptPoints.map(num)]
             } : [[String: Any]](),
         ]
         if !strokes { json["id"] = l.id }  // a photo's edits carry no layer ids (web's Edits.ts strips them)
@@ -223,7 +256,14 @@ public enum Masks {
     }
 
     /** Floats via their shortest decimal, so 0.1 is written as 0.1. */
-    static func num(_ f: Float) -> Double { Double("\(f)") ?? Double(f) }
+    static func num(_ f: Float) -> Double {
+        // Up to five decimals, as a stroke's thousands of points have: the same number without going through its text.
+        if abs(f) < 64 {
+            let short = (Double(f) * 1e5).rounded() / 1e5
+            if Float(short) == f { return short }
+        }
+        return Double("\(f)") ?? Double(f)
+    }
 
     /**
      * Layers from untrusted JSON, each with a fresh id: invalid ones are dropped, ranges clamped. Preset files hold
@@ -242,7 +282,8 @@ public enum Masks {
             points.append(n.floatValue.clamped(-1, 2))
         }
         guard let radius = num(o, "radius", minBrushRadius, maxBrushRadius), points.count >= 2, points.count % 2 == 0 else { return nil }
-        return BrushStroke(id: newId(), erase: o["erase"] as? Bool == true, auto: o["auto"] as? Bool == true, radius: radius,
+        let id = (o["id"] as? String).flatMap { $0.isEmpty || $0.count > 64 ? nil : $0 } ?? newId()
+        return BrushStroke(id: id, erase: o["erase"] as? Bool == true, auto: o["auto"] as? Bool == true, radius: radius,
                            hardness: num(o, "hardness", 0, 100) ?? 50, flow: num(o, "flow", 1, 100) ?? 100, points: points)
     }
 
@@ -262,7 +303,8 @@ public enum Masks {
                 exposure: adj("exposure", 5), contrast: adj("contrast", 100), highlights: adj("highlights", 100),
                 shadows: adj("shadows", 100), temperature: adj("temperature", 100), tint: adj("tint", 100),
                 saturation: adj("saturation", 100), clarity: adj("clarity", 100),
-                lensBlur: num(a, "lensBlur", 0, 100) ?? 0, retouch: num(a, "retouch", 0, 100) ?? 0),
+                lensBlur: num(a, "lensBlur", 0, 100) ?? 0, retouch: num(a, "retouch", 0, 100) ?? 0,
+                tone: Tone.parse(a["tone"])),
             strokes: strokes ? ((o["strokes"] as? [Any]) ?? []).compactMap(parseStroke) : [])  // never from presets
     }
 

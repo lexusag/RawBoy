@@ -1,9 +1,34 @@
+import CoreGraphics
 import Foundation
 
 /** Uniform values derived from DevelopParams; immutable so it can cross threads. */
 public final class ShaderParams: @unchecked Sendable {
     /** Local tone's gain map (iOS Camera shots, see LocalTone.swift); set once after `from`, before it crosses threads. */
     public var localTone: LocalToneMap?
+    /**
+     * `uWide`: 1 = the develop gives Display P3 (DevelopParams.wideColor), 0 = sRGB as always. Black and white is 0 in either
+     * case: greys are the same numbers in both.
+     */
+    public private(set) var wide: Float = 0
+    /** `uSatLab`: 1 = saturation in OKLab (DevelopParams.labSaturation). Black and white stays as it is. */
+    public private(set) var labSaturation: Float = 0
+    /** `uFilmHalo` (FilmHalo.strength); drawn only with [haloSource], which the photo's session or working copy adds. */
+    public private(set) var filmHalo: [Float] = [0, 0, 0, 0]
+    /** FilmHalo.source of the photo's preview. */
+    var haloSource: PreviewImage?
+    /** The film frame or date stamp to draw over the developed picture, when it is on; the shaders know nothing of it. Set as [localTone]. */
+    public var imprint: Imprint?
+    /** Black and white: the imprint has no colour either. */
+    var isMonochrome: Bool { saturation <= 0 || monoFx > 0 }
+    var imprintKey: ImprintOverlay.Key? {
+        imprint.map { ImprintOverlay.Key(imprint: $0, monochrome: isMonochrome, width: lens.outputWidth, height: lens.outputHeight) }
+    }
+    /** `uToneTable` and `uToneParts`: the editor's levels and curves (DevelopParams.tone), nil when they change nothing. */
+    public private(set) var tone: ToneTable?
+    /** `uFinishTable` and `uFinishParts`: the editor's last step (DevelopParams.finish), nil when it changes nothing. */
+    public private(set) var finish: FinishTable?
+    /** The film's print table for Display P3, or nil: the sRGB one (its result is then converted). */
+    public private(set) var printLut: LutData?
     public let whiteBalance: [Float]  // column-major 3x3
     public let exposure: Float
     public let contrast: Float
@@ -49,7 +74,7 @@ public final class ShaderParams: @unchecked Sendable {
     /** `uDisplaySource`: 1 for a JPEG/HEIC (DevelopParams.displaySource of the as-shot defaults), else 0. */
     public let displaySource: Float
     /** Mask layers packed for the shader (see packLayers). */
-    public let layers: LayerUniforms
+    public var layers: LayerUniforms
     /** Light leaks over the finished picture (shaders/light_leak.glsl). */
     public let leaks: LeakUniforms
     /** Generated film leaks over the finished picture (shaders/film_leak.glsl). */
@@ -243,7 +268,7 @@ public final class ShaderParams: @unchecked Sendable {
         // The Censor's light first: when all places are taken, a cover never goes without.
         let coveringLeaks = Censor.leaks(p.censor, Float(w), Float(h))
         let coveringFlares = Censor.flares(p.censor, Float(w), Float(h))
-        return ShaderParams(
+        let made = ShaderParams(
             whiteBalance: whiteBalance,
             exposure: exposure,
             contrast: contrast,
@@ -303,7 +328,20 @@ public final class ShaderParams: @unchecked Sendable {
             depthBlurPx: p.depthBlur / 100 * Masks.maxLensBlur * Float(max(lens.width, lens.height)),
             depthFocus: (p.depthFocus / 100).clamped(0, 1), depthFalloff: (p.depthFalloff / 100).clamped(0, 1),
             depthEdge: (p.depthEdge / 100).clamped(0, 1))
+        made.tone = ToneTable.of(p.tone)
+        made.finish = FinishTable(p.finish)
+        if let i = p.imprint, i.on { made.imprint = i }
+        if p.filmHalo > 0 { made.filmHalo = FilmHalo.strength(p.filmHalo, mono: p.saturation <= -100 || isMono(p)) }
+        if p.labSaturation && !isMono(p) { made.labSaturation = 1 }
+        if p.wideColor && !isMono(p) {
+            made.wide = 1
+            if p.wideFilm { made.printLut = filmUsed?.printP3 }
+        }
+        return made
     }
+
+    /** The colour space of the finished picture's values. */
+    public var outputSpace: CGColorSpace { ColorProfiles.space(p3: wide > 0) }
 
     /// The picture is black and white: Camera's B&W mode (DevelopParams.monoFx) or a bundled mono LUT at full strength.
     public static func isMono(_ p: DevelopParams) -> Bool {
@@ -343,6 +381,7 @@ public final class ShaderParams: @unchecked Sendable {
         var brush = [BrushRaster?](repeating: nil, count: n)
         var blur = [Float](repeating: 0, count: n)
         var retouch = [Float](repeating: 0, count: n)
+        var tones = [ToneTable?](repeating: nil, count: n)
         var view = 0
         let target = WhiteBalance.xyFromTempTint(Double(kelvin), Double(tint))
         let w = Float(imageWidth)
@@ -393,12 +432,13 @@ public final class ShaderParams: @unchecked Sendable {
             blur[i] = a.lensBlur / 100 * Masks.maxLensBlur * long
             // Without a map (none made yet, no face) there is nothing to scale.
             retouch[i] = retouchMapStrength > 0 ? min(2.5, a.retouch / retouchMapStrength) : 0
+            tones[i] = ToneTable.of(a.tone)
             if l.id == viewId { view = i + 1 }
             if !l.strokes.isEmpty { brush[i] = brushFor(l) }
         }
         if view == 0 && checkView < 0 { view = checkView }
         return LayerUniforms(count: used.count, geom: geom, shape: shape, tone: tone, color: color, whiteBalance: wbs,
-                             view: view, brush: brush, form: form, blur: blur, retouch: retouch)
+                             view: view, brush: brush, form: form, blur: blur, retouch: retouch, tones: tones)
     }
 }
 
@@ -424,17 +464,61 @@ public struct LayerUniforms: @unchecked Sendable {
     public let whiteBalance: [Float]
     /** 0 = off, >0 = shown layer's packed index + 1, <0 = retouch check view mode. */
     public var view: Int
-    /** Painted mask of each packed layer (nil = no strokes); slot i of the brush atlas. */
-    public let brush: [BrushRaster?]
+    /** Painted mask of each packed layer (nil = no strokes). */
+    public var brush: [BrushRaster?]
     /** Stripe only: bend curvature (1/px), taper -1..1, end feather (in half lengths), 0 (`uMaskForm`). */
-    public var form: [Float] = [Float](repeating: 0, count: 16)
+    public var form = [Float](repeating: 0, count: 4 * Masks.maxLayers)
     /** Lens blur radius of each layer at full mask, full-resolution pixels (`uLayerBlur`); 0 = none. */
-    public var blur: [Float] = [Float](repeating: 0, count: 4)
+    public var blur = [Float](repeating: 0, count: Masks.maxLayers)
     /** Portrait retouch of each layer at full mask, as a multiple of the gains map (`uLayerRetouch`). */
-    public var retouch: [Float] = [Float](repeating: 0, count: 4)
+    public var retouch = [Float](repeating: 0, count: Masks.maxLayers)
+    /** Each layer's own levels and curves (`uLayerToneParts` and its rows of `uToneTable`). */
+    public var tones = [ToneTable?](repeating: nil, count: Masks.maxLayers)
 
     public static let none = LayerUniforms(
-        count: 0, geom: [Float](repeating: 0, count: 16), shape: [Float](repeating: 0, count: 16),
-        tone: [Float](repeating: 0, count: 16), color: [Float](repeating: 0, count: 16),
-        whiteBalance: [Float](repeating: 0, count: 36), view: 0, brush: [nil, nil, nil, nil])
+        count: 0, geom: [Float](repeating: 0, count: 4 * Masks.maxLayers), shape: [Float](repeating: 0, count: 4 * Masks.maxLayers),
+        tone: [Float](repeating: 0, count: 4 * Masks.maxLayers), color: [Float](repeating: 0, count: 4 * Masks.maxLayers),
+        whiteBalance: [Float](repeating: 0, count: 9 * Masks.maxLayers), view: 0, brush: [BrushRaster?](repeating: nil, count: Masks.maxLayers))
+
+    /** Where in the atlas (uBrushMask) the painted masks lie: only they take room, in the layers' order. */
+    struct Atlas {
+        /** By slot, row after row. */
+        let rasters: [BrushRaster]
+        let columns: Int
+        let rows: Int
+
+        init(_ brush: [BrushRaster?]) {
+            rasters = brush.compactMap { $0 }
+            columns = max(Int(Double(rasters.count).squareRoot().rounded(.up)), 1)
+            rows = max((rasters.count + columns - 1) / columns, 1)
+        }
+
+        func slot(_ r: BrushRaster) -> Int? { rasters.firstIndex { $0 === r } }
+        /** Pixels of one slot. */
+        var width: Int { rasters.first?.width ?? 1 }
+        var height: Int { rasters.first?.height ?? 1 }
+    }
+
+    var atlas: Atlas { Atlas(brush) }
+
+    /**
+     * What the staged preview's detail pass has to know of the layers: only those with clarity or retouch, and of them only what
+     * those two and the mask are made of. Everything else a layer does comes after that pass.
+     */
+    var forDetail: LayerUniforms {
+        let used = (0..<count).filter { color[$0 * 4 + 1] != 0 || retouch[$0] != 0 }
+        var out = LayerUniforms.none
+        guard !used.isEmpty else { return out }
+        func pick(_ a: [Float], _ n: Int = 4) -> [Float] {
+            var b = [Float](repeating: 0, count: a.count)
+            for (to, from) in used.enumerated() { for k in 0..<n { b[to * n + k] = a[from * n + k] } }
+            return b
+        }
+        var masks = pick(color)
+        for i in used.indices { masks[i * 4] = 0 }
+        out = LayerUniforms(count: used.count, geom: pick(geom), shape: pick(shape), tone: out.tone, color: masks, whiteBalance: out.whiteBalance,
+                            view: 0, brush: out.brush, form: pick(form), blur: out.blur, retouch: pick(retouch, 1))
+        for (to, from) in used.enumerated() { out.brush[to] = brush[from] }
+        return out
+    }
 }

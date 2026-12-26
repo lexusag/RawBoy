@@ -2,7 +2,7 @@ import Foundation
 import Metal
 
 /**
- * Film halation for the viewfinder and the video, gathered once per frame on the ~512 px boosted copy instead of per output
+ * Film halation for the viewfinder, the video and the photo editor's staged preview, gathered once per frame on the ~512 px boosted copy instead of per output
  * pixel. Port of Android's HalationPrepass.
  *
  * `filmOptics` (shaders/film_form.glsl) sums a 9 x 9 window of the copy for every output pixel. Here the very same sum is
@@ -24,6 +24,17 @@ final class HalationPrepass {
     private let lock = NSLock()
     /** The copy's highlights alone (haloKneeFragment), at its size, and the gathered halation at twice that. */
     private var textures: (knee: MTLTexture, halation: MTLTexture)?
+    /** What the halation at hand was made from (`reuse`). The copy is held so that its identity can't be reused meanwhile. */
+    private struct Made: Equatable {
+        let boosted: MTLTexture
+        let exposure: Float
+        let s2: Float
+
+        static func == (a: Made, b: Made) -> Bool { a.boosted === b.boosted && a.exposure == b.exposure && a.s2 == b.s2 }
+    }
+    private var made: Made?
+    /** How many times the gather ran (tests). */
+    private(set) var runs = 0
 
     init() throws {
         func pipeline(_ fragment: String) throws -> MTLRenderPipelineState {
@@ -46,17 +57,25 @@ final class HalationPrepass {
     /**
      * Encodes the halation of [boosted] (the highlight-boosted copy) for [p]'s film stock and exposure, on an [imageWidth] x
      * [imageHeight] image, and returns the texture to bind as `uBloomHalo` with `uHaloPre` 1; nil when [p] has none this way.
+     * [reuse]: hand out the last halation again while the copy, the exposure and the film stay as they are. Only for a copy
+     * that is never rewritten in place: the photo editor's, not the viewfinder's.
      */
-    func encode(_ commands: MTLCommandBuffer, boosted: MTLTexture, imageWidth: Int, imageHeight: Int, params p: ShaderParams) -> MTLTexture? {
-        guard Self.applies(p), let film = p.film, let (kneed, halation) = targets(boosted.width, boosted.height) else { return nil }
-        var exposure = p.exposure
-        draw(commands, knee, into: kneed, from: boosted) { e in
-            e.setFragmentBytes(&exposure, length: MemoryLayout<Float>.stride, index: 0)
-        }
+    func encode(_ commands: MTLCommandBuffer, boosted: MTLTexture, imageWidth: Int, imageHeight: Int, params p: ShaderParams,
+                reuse: Bool = false) -> MTLTexture? {
+        // One texel: no copy yet (DevelopTextures' stand-in).
+        guard Self.applies(p), boosted.width > 1, let film = p.film, let (kneed, halation) = targets(boosted.width, boosted.height) else { return nil }
         // As filmOptics: sigma in copy texels, + 1/6 for what bilinear taps used to blur.
         let umPerPx = FilmStock.frameWidthUm / Float(max(imageWidth, imageHeight))
         let sigma = 0.5 * film.stock.formation.haloRadiusUm / umPerPx * (Float(boosted.width) / Float(imageWidth))
         let s2 = sigma * sigma + 1 / 6
+        let wanted = Made(boosted: boosted, exposure: p.exposure, s2: s2)
+        if reuse && made == wanted { return halation }
+        made = reuse ? wanted : nil
+        runs += 1
+        var exposure = p.exposure
+        draw(commands, knee, into: kneed, from: boosted) { e in
+            e.setFragmentBytes(&exposure, length: MemoryLayout<Float>.stride, index: 0)
+        }
         let taps = Self.taps(s2: s2, rim2: min(6.25 * s2, 12.25))
         var grid = SIMD4<Float>(1 / Float(boosted.width), 1 / Float(boosted.height), Float(taps.count), 0)
         draw(commands, gather, into: halation, from: kneed) { e in

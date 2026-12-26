@@ -59,6 +59,13 @@ public final class Exporter {
     private var gpu: ExportGpu?
     /** The export in progress is a film scan (see ExportSettings.filmScan). */
     private var scanExport = false
+    /** The export in progress gives sRGB even from a photo developed in Display P3 (ExportSettings.color). */
+    private var srgbExport = false
+    /** Asked between the tiles: true ends the export with a CancellationError, and its unfinished file is removed. */
+    public var stopped: () -> Bool = { false }
+
+    /** Takes finished rows, top to bottom: (first row, row count, RGB samples as unsigned 16-bit). */
+    typealias RowSink = (Int, Int, UnsafeMutablePointer<UInt16>) throws -> Void
 
     public init() {}
 
@@ -70,6 +77,8 @@ public final class Exporter {
                        naming: OutputNaming = OutputNaming(), directory: URL = ProcessScratch.temporary,
                        gpu: ExportGpu? = nil, onProgress: (Float) -> Void = { _ in }) throws -> URL {
         self.gpu = gpu
+        srgbExport = settings.color == .srgb
+        let p3 = params.wide > 0 && !srgbExport
         let name = naming.fileName(OutputNaming.baseNameOf(sourceName), settings.format.fileExtension)
         let url = directory.appendingPathComponent(name)
         try? FileManager.default.removeItem(at: url)
@@ -79,27 +88,15 @@ public final class Exporter {
         let size = scan
             ? ScanScale.size(params.lens.outputWidth, params.lens.outputHeight)
             : BandDownscaler.outputSize(params.lens.outputWidth, params.lens.outputHeight, maxLongSide: settings.maxLongSide)
-        let isMono = params.saturation <= -100 || (params.lutAmount >= 100 && Looks.isMonochromeLut(params.lut?.id))
-        let resolved = settings.resolveFrame(image: image, exifDate: settings.captureDate ?? image.metadata.dateTimeOriginal, monochrome: isMono)
-        // The frame covers the photo's edges: the file has the photo's size.
-        let outSize = size
-        let dateStamp = resolved.pentax645 == nil ? resolved.dateStamp : ""
-        let dateStampStyle = resolved.dateStampStyle
-        let mono = resolved.monochromeImprint
+        let resolved = settings.resolveFrame(image: image, exifDate: settings.captureDate ?? image.metadata.dateTimeOriginal,
+                                             monochrome: params.isMonochrome)
+        let metadata = (settings.includeLocation ? image.metadata : image.metadata.withoutGps).commented(settings.comment)
+        func render(_ consume: @escaping RowSink) throws {
+            try renderOutput(image, params, size, resolved.downscaleSharpen, resolved, onProgress, consume)
+        }
         do {
-            switch resolved.format {
-            case .jpeg:
-                if resolved.jpegEncoder == .jpegli {
-                    try writeJpegli(image, url, params, size, outSize, resolved.jpegQuality, resolved.downscaleSharpen, dateStamp, dateStampStyle, resolved.pentax645, mono, onProgress)
-                } else {
-                    try writeSystemJpeg(image, url, params, size, outSize, resolved.jpegQuality, resolved.downscaleSharpen, dateStamp, dateStampStyle, resolved.pentax645, mono, onProgress)
-                }
-                ExifWriter.addExif(to: url, metadata: image.metadata)
-            case .heic:
-                try writeHeic(image, url, params, size, outSize, resolved.jpegQuality, resolved.downscaleSharpen, dateStamp, dateStampStyle, resolved.pentax645, mono, onProgress)
-            case .tiff:
-                try writeTiff(image, url, params, size, outSize, resolved.tiffBits, resolved.downscaleSharpen, dateStamp, dateStampStyle, resolved.pentax645, mono, onProgress)
-            }
+            // A film frame covers the photo's edges: the file has the photo's size.
+            try Self.encode(to: url, size, resolved, metadata: metadata, p3: p3, render)
             return url
         } catch {
             try? FileManager.default.removeItem(at: url)
@@ -119,27 +116,27 @@ public final class Exporter {
                                gpu: ExportGpu? = nil, dngOrientation: Int = 1,
                                onProgress: (Float) -> Void = { _ in }) throws -> Data {
         self.gpu = gpu
+        srgbExport = true  // DNG previews are sRGB
         let scan = settings.filmScan && ScanScale.applies(params)
         scanExport = scan
         let size = scan
             ? ScanScale.size(params.lens.outputWidth, params.lens.outputHeight)
             : BandDownscaler.outputSize(params.lens.outputWidth, params.lens.outputHeight, maxLongSide: settings.maxLongSide)
-        let isMono = params.saturation <= -100 || (params.lutAmount >= 100 && Looks.isMonochromeLut(params.lut?.id))
-        let resolved = settings.resolveFrame(image: image, exifDate: settings.captureDate ?? image.metadata.dateTimeOriginal, monochrome: isMono)
-        let dateStamp = resolved.pentax645 == nil ? resolved.dateStamp : ""
+        let resolved = settings.resolveFrame(image: image, exifDate: settings.captureDate ?? image.metadata.dateTimeOriginal,
+                                             monochrome: params.isMonochrome)
         let inv = PreviewOrientation.inverse(dngOrientation)
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("rb-preview-\(UUID().uuidString).jpg")
         defer { try? FileManager.default.removeItem(at: tmp) }
         if inv == 1 {
-            try writeJpegli(image, tmp, params, size, size, resolved.jpegQuality, resolved.downscaleSharpen,
-                            dateStamp, resolved.dateStampStyle, resolved.pentax645, resolved.monochromeImprint, onProgress)
+            try Self.writeJpegli(tmp, size, resolved.jpegQuality) { consume in
+                try renderOutput(image, params, size, resolved.downscaleSharpen, resolved, onProgress, consume)
+            }
         } else {
             let (outW, outH) = PreviewOrientation.outputSize(width: size.0, height: size.1, orientation: inv)
             var rgb8 = [UInt8](repeating: 0, count: outW * outH * 3)
             try rgb8.withUnsafeMutableBufferPointer { dst in
                 guard let base = dst.baseAddress else { return }
-                try renderOutput(image, params, size, resolved.downscaleSharpen, dateStamp, resolved.dateStampStyle,
-                                 resolved.pentax645, resolved.monochromeImprint, onProgress) { y, rows, band in
+                try renderOutput(image, params, size, resolved.downscaleSharpen, resolved, onProgress) { y, rows, band in
                     PreviewOrientation.scatterBandToRgb8(band: band, y: y, rows: rows, srcWidth: size.0, srcHeight: size.1,
                                                          orientation: inv, dst: base)
                 }
@@ -174,91 +171,100 @@ public final class Exporter {
     }
 
     /**
-     * [image] developed with [params] as an 8-bit sRGB image whose long side is at most [maxLongSide] (nil: full size): the
+     * [image] developed with [params] as an 8-bit image whose long side is at most [maxLongSide] (nil: full size): the
      * pixels the system JPEG export writes (full-resolution bands, area-downscaled as they stream), without the file. For
      * viewers that show the develop at screen size (RawBoy Desktop's Browse real preview). Blocking: call from a background
      * queue; [gpu] reuses a developer across calls.
      */
     public func renderCGImage(_ image: RawImage, params: ShaderParams, maxLongSide: Int?, gpu: ExportGpu? = nil) throws -> CGImage {
         self.gpu = gpu
+        srgbExport = false
         scanExport = false
         let size = BandDownscaler.outputSize(params.lens.outputWidth, params.lens.outputHeight, maxLongSide: maxLongSide)
-        let (w, h) = size
-        // Rendered straight into the CGImage's buffer: no second full-size copy.
-        return try ThumbnailRenderer.cgImage(w, h) { dst in
-            try self.renderOutput(image, params, size, 0, "", .classic, nil, false, { _ in }) { y, rows, band in
-                for i in 0..<(w * rows) {
-                    let o = (y * w + i) * 4
-                    dst[o] = Self.to8(band[i * 3])
-                    dst[o + 1] = Self.to8(band[i * 3 + 1])
-                    dst[o + 2] = Self.to8(band[i * 3 + 2])
-                }
-            }
+        return try Self.cgImage(size, p3: params.wide > 0) { consume in
+            try renderOutput(image, params, size, 0, nil, { _ in }, consume)
         }
-    }
-
-    /** ImageIO's JPEG: 8-bit input, so the whole image is held as 8-bit RGBA. */
-    private func writeSystemJpeg(_ image: RawImage, _ url: URL, _ params: ShaderParams, _ size: (Int, Int), _ outSize: (Int, Int),
-                                 _ quality: Int, _ sharpen: Float, _ dateStamp: String, _ dateStampStyle: DateStampStyle,
-                                 _ pentax645: Pentax645Info?, _ monochrome: Bool, _ onProgress: (Float) -> Void) throws {
-        let (w, h) = outSize
-        // Rendered straight into the CGImage's buffer: no second full-size copy.
-        let cg = try ThumbnailRenderer.cgImage(w, h) { dst in
-            try self.renderOutput(image, params, size, sharpen, dateStamp, dateStampStyle, pentax645, monochrome,
-                                  onProgress) { y, rows, band in
-                for i in 0..<(w * rows) {
-                    let o = (y * w + i) * 4
-                    dst[o] = Self.to8(band[i * 3])
-                    dst[o + 1] = Self.to8(band[i * 3 + 1])
-                    dst[o + 2] = Self.to8(band[i * 3 + 2])
-                }
-            }
-        }
-        guard let dest = CGImageDestinationCreateWithURL(url as CFURL, "public.jpeg" as CFString, 1, nil) else {
-            throw MetalError(message: "Cannot write \(url.lastPathComponent)")
-        }
-        CGImageDestinationAddImage(dest, cg, [kCGImageDestinationLossyCompressionQuality: Double(quality) / 100] as CFDictionary)
-        if !CGImageDestinationFinalize(dest) { throw MetalError(message: "JPEG encoding failed") }
     }
 
     /**
-     * HEIC through ImageIO (Apple's HEVC encoder, in hardware on iPhones and Apple silicon): 8-bit input, so the whole
-     * image is held as 8-bit RGBA, as for the system JPEG. EXIF: the same tags as a JPEG's (ExifWriter.imageIOProperties).
+     * Part of the picture [export] would write with [settings] (its size and colour; format and quality may change later): whole
+     * for a small one, else evenly spread tiles of it, [budget] pixels or a little less. ExportSample.bytes weighs the file from it.
      */
-    private func writeHeic(_ image: RawImage, _ url: URL, _ params: ShaderParams, _ size: (Int, Int), _ outSize: (Int, Int),
-                           _ quality: Int, _ sharpen: Float, _ dateStamp: String, _ dateStampStyle: DateStampStyle,
-                           _ pentax645: Pentax645Info?, _ monochrome: Bool, _ onProgress: (Float) -> Void) throws {
-        let (w, h) = outSize
-        // Rendered straight into the CGImage's buffer: no second full-size copy.
-        let cg = try ThumbnailRenderer.cgImage(w, h) { dst in
-            try self.renderOutput(image, params, size, sharpen, dateStamp, dateStampStyle, pentax645, monochrome,
-                                  onProgress) { y, rows, band in
+    public func sample(_ image: RawImage, params: ShaderParams, settings: ExportSettings, budget: Int = 4_000_000,
+                       gpu: ExportGpu? = nil) throws -> ExportSample {
+        self.gpu = gpu
+        srgbExport = settings.color == .srgb
+        scanExport = false
+        let size = BandDownscaler.outputSize(params.lens.outputWidth, params.lens.outputHeight, maxLongSide: settings.maxLongSide)
+        // A smaller picture is made of all of the photo's rows; of one at its own size only the tiles that are looked at are developed.
+        let own = size.0 == params.lens.outputWidth && size.1 == params.lens.outputHeight
+        let sampler = ExportSampler(width: size.0, height: size.1, budget: budget, tile: own ? (Self.tileWidth, Self.tileHeight) : nil)
+        try renderOutput(image, params, size, settings.downscaleSharpen, nil, { _ in }, only: sampler.reads) { y, rows, band in
+            sampler.take(y, rows, band)
+        }
+        return sampler.sample(p3: params.wide > 0 && !srgbExport, metadata: image.metadata)
+    }
+
+    /** Writes the rows [render] makes into [url] as [settings]' format, with [metadata]; [p3]: they are Display P3, else sRGB. */
+    static func encode(to url: URL, _ size: (Int, Int), _ settings: ExportSettings, metadata: PhotoMetadata, p3: Bool,
+                       _ render: (@escaping RowSink) throws -> Void) throws {
+        let exifColor = ColorProfiles.exifColorSpace(p3: p3)
+        switch settings.format {
+        case .jpeg:
+            let jpegli = settings.jpegEncoder == .jpegli
+            if jpegli {
+                try writeJpegli(url, size, settings.jpegQuality, render)
+            } else {
+                try writeImageIO(url, size, .jpeg, p3: p3, [kCGImageDestinationLossyCompressionQuality: Double(settings.jpegQuality) / 100], render)
+            }
+            // ImageIO writes the profile itself.
+            try ExifWriter.addExif(to: url, metadata: metadata, p3: p3, icc: p3 && jpegli ? ColorProfiles.displayP3Icc : [])
+        case .heic:
+            // Apple's HEVC encoder, in hardware on iPhones and Apple silicon. EXIF: the same tags as a JPEG's.
+            var options = ExifWriter.imageIOProperties(metadata, colorSpace: exifColor)
+            options[kCGImageDestinationLossyCompressionQuality] = Double(settings.jpegQuality) / 100
+            try writeImageIO(url, size, .heic, p3: p3, options, render)
+        case .png:
+            try writeImageIO(url, size, .png, p3: p3, [:], render)
+            try ExifWriter.addPngExif(to: url, metadata: metadata, colorSpace: exifColor)
+        case .tiff:
+            try writeTiff(url, size, settings.tiffBits, metadata, p3: p3, render)
+        }
+    }
+
+    /** The rows as an 8-bit image, rendered straight into its buffer: no second full-size copy. */
+    private static func cgImage(_ size: (Int, Int), p3: Bool, _ render: (@escaping RowSink) throws -> Void) throws -> CGImage {
+        let (w, h) = size
+        return try ThumbnailRenderer.cgImage(w, h, space: ColorProfiles.space(p3: p3)) { dst in
+            try render { y, rows, band in
                 for i in 0..<(w * rows) {
                     let o = (y * w + i) * 4
-                    dst[o] = Self.to8(band[i * 3])
-                    dst[o + 1] = Self.to8(band[i * 3 + 1])
-                    dst[o + 2] = Self.to8(band[i * 3 + 2])
+                    dst[o] = to8(band[i * 3])
+                    dst[o + 1] = to8(band[i * 3 + 1])
+                    dst[o + 2] = to8(band[i * 3 + 2])
                 }
             }
         }
-        guard let dest = CGImageDestinationCreateWithURL(url as CFURL, "public.heic" as CFString, 1, nil) else {
-            throw MetalError(message: "HEIC isn't supported here")
+    }
+
+    /** Through ImageIO: 8-bit input, so the whole image is held as 8-bit RGBA. */
+    private static func writeImageIO(_ url: URL, _ size: (Int, Int), _ format: ExportFormat, p3: Bool, _ options: [CFString: Any],
+                                     _ render: (@escaping RowSink) throws -> Void) throws {
+        let image = try cgImage(size, p3: p3, render)
+        guard let dest = CGImageDestinationCreateWithURL(url as CFURL, format.uti as CFString, 1, nil) else {
+            throw MetalError(message: "Cannot write \(url.lastPathComponent)")
         }
-        var options = ExifWriter.imageIOProperties(image.metadata)
-        options[kCGImageDestinationLossyCompressionQuality] = Double(quality) / 100
-        CGImageDestinationAddImage(dest, cg, options as CFDictionary)
-        if !CGImageDestinationFinalize(dest) { throw MetalError(message: "HEIC encoding failed") }
+        CGImageDestinationAddImage(dest, image, options as CFDictionary)
+        if !CGImageDestinationFinalize(dest) { throw MetalError(message: "\(format.rawValue) encoding failed") }
     }
 
     /** jpegli streams each band as it is developed, at full 16-bit precision, so no full-size image is held. */
-    private func writeJpegli(_ image: RawImage, _ url: URL, _ params: ShaderParams, _ size: (Int, Int), _ outSize: (Int, Int),
-                             _ quality: Int, _ sharpen: Float, _ dateStamp: String, _ dateStampStyle: DateStampStyle,
-                             _ pentax645: Pentax645Info?, _ monochrome: Bool, _ onProgress: (Float) -> Void) throws {
+    private static func writeJpegli(_ url: URL, _ size: (Int, Int), _ quality: Int, _ render: (@escaping RowSink) throws -> Void) throws {
         var error = [CChar](repeating: 0, count: 256)
-        guard let encoder = rb_jpeg_begin(url.path, Int32(outSize.0), Int32(outSize.1), Int32(quality), &error, error.count)
+        guard let encoder = rb_jpeg_begin(url.path, Int32(size.0), Int32(size.1), Int32(quality), &error, error.count)
         else { throw MetalError(message: String(cString: error)) }
         do {
-            try renderOutput(image, params, size, sharpen, dateStamp, dateStampStyle, pentax645, monochrome, onProgress) { _, rows, band in
+            try render { _, rows, band in
                 if !rb_jpeg_write_rows(encoder, band, Int32(rows), &error, error.count) {
                     throw MetalError(message: String(cString: error))
                 }
@@ -270,50 +276,35 @@ public final class Exporter {
         if !rb_jpeg_finish(encoder, &error, error.count) { throw MetalError(message: String(cString: error)) }
     }
 
-    private func writeTiff(_ image: RawImage, _ url: URL, _ params: ShaderParams, _ size: (Int, Int), _ outSize: (Int, Int),
-                           _ bits: Int, _ sharpen: Float, _ dateStamp: String, _ dateStampStyle: DateStampStyle,
-                           _ pentax645: Pentax645Info?, _ monochrome: Bool, _ onProgress: (Float) -> Void) throws {
+    private static func writeTiff(_ url: URL, _ size: (Int, Int), _ bits: Int, _ metadata: PhotoMetadata, p3: Bool,
+                                  _ render: (@escaping RowSink) throws -> Void) throws {
         FileManager.default.createFile(atPath: url.path, contents: nil)
         let handle = try FileHandle(forWritingTo: url)
         defer { try? handle.close() }
-        let writer = try TiffWriter(handle, width: outSize.0, height: outSize.1, bitsPerSample: bits,
-                                   metadata: image.metadata)
-        try renderOutput(image, params, size, sharpen, dateStamp, dateStampStyle, pentax645, monochrome, onProgress) { _, rows, band in try writer.writeRows(band, rows: rows) }
+        let writer = try TiffWriter(handle, width: size.0, height: size.1, bitsPerSample: bits, metadata: metadata, p3: p3)
+        try render { _, rows, band in try writer.writeRows(band, rows: rows) }
         try writer.finish()
     }
 
     /**
      * Renders the image at [size] (the full output size, or smaller: then the full-resolution bands are
      * area-downscaled as they stream, then sharpened by [sharpen], and the grain is sized to the smaller output).
-     * Same callback as renderBands.
+     * Same callback as renderBands. The photo's own frame or date stamp ([params]) is drawn over it, else the one [settings] ask for.
      */
     private func renderOutput(_ image: RawImage, _ params: ShaderParams, _ size: (Int, Int), _ sharpen: Float,
-                              _ dateStamp: String = "", _ dateStampStyle: DateStampStyle = .classic,
-                              _ pentax645Requested: Pentax645Info? = nil, _ monochrome: Bool = false,
-                              _ onProgress: (Float) -> Void,
+                              _ settings: ExportSettings?,
+                              _ onProgress: (Float) -> Void, only: ((Int, Int) -> Bool)? = nil,
                               _ consume: @escaping (Int, Int, UnsafeMutablePointer<UInt16>) throws -> Void) throws {
-        var pentax645 = pentax645Requested
-        if let info = pentax645Requested, info.autoColor, info.ledOverride == nil, !monochrome {
-            pentax645 = info.with(led: autoLed(image, params, match: info.matchColor))
-        }
+        let monochrome = settings?.monochromeImprint ?? params.isMonochrome
+        var imprint = params.imprint ?? settings?.imprint
+        if let asked = imprint, !monochrome { imprint = settled(asked, image, params, gpu: gpu) }
         let w = params.lens.outputWidth
         let h = params.lens.outputHeight
-        let layout = pentax645.map { Pentax645Frame.layout(photoWidth: size.0, photoHeight: size.1, style: $0.style) }
-        var framedBand: [UInt16] = []
+        var scratch: [UInt16] = []
         let stamped: (Int, Int, UnsafeMutablePointer<UInt16>) throws -> Void
-        if let layout, let pentax645 {
+        if let imprint {
             stamped = { y, rows, band in
-                let need = layout.outWidth * rows * 3
-                if framedBand.count < need { framedBand = [UInt16](repeating: 0, count: need) }
-                try framedBand.withUnsafeMutableBufferPointer { dst in
-                    guard let base = dst.baseAddress else { return }
-                    Pentax645Frame.coverBand(src: band, dst: base, layout: layout, y: y, rows: rows, monochrome: monochrome, info: pentax645)
-                    try consume(y, rows, base)
-                }
-            }
-        } else if !dateStamp.isEmpty {
-            stamped = { y, rows, band in
-                DateStamp.imprint(band: band, width: size.0, height: size.1, bandY: y, bandRows: rows, text: dateStamp, monochrome: monochrome, style: dateStampStyle)
+                imprint.draw(band, width: size.0, height: size.1, y: y, rows: rows, monochrome: monochrome, scratch: &scratch)
                 try consume(y, rows, band)
             }
         } else {
@@ -324,7 +315,8 @@ public final class Exporter {
             return
         }
         if size.0 == w && size.1 == h {
-            try renderBands(image, params, 1, onProgress, stamped)
+            try renderBands(image, params, 1, onProgress, stamped, only: only)
+            if stopped() { throw CancellationError() }
             return
         }
         let scaler = BandDownscaler(inWidth: w, inHeight: h, outWidth: size.0, outHeight: size.1,
@@ -333,15 +325,21 @@ public final class Exporter {
         let minGrain = Float(max(w, h)) / Float(max(size.0, size.1))
         try renderBands(image, params, minGrain, onProgress) { _, rows, band in try scaler.push(rows, band) }
         try scaler.finish()
+        if stopped() { throw CancellationError() }
     }
 
-    static let frameColorDimension = 128
+    /** [imprint] with its automatic colour picked from the photo as [params] develop it, if it has one to pick. */
+    public func settled(_ imprint: Imprint, _ image: RawImage, _ params: ShaderParams, gpu: ExportGpu?) -> Imprint {
+        guard case let .frame(info) = imprint.content, info.autoColor, info.ledOverride == nil else { return imprint }
+        self.gpu = gpu
+        return Imprint(.frame(info.settled(led: autoLed(image, params, match: info.matchColor))), on: imprint.on)
+    }
 
     /// Auto frame colour: develops a 128 px copy with `params` and lets `FrameColorPicker` choose (nil: no clear colour).
     private func autoLed(_ image: RawImage, _ params: ShaderParams, match: Bool) -> [Float]? {
         let outW = params.lens.outputWidth
         let outH = params.lens.outputHeight
-        let scale = Double(Self.frameColorDimension) / Double(max(outW, outH))
+        let scale = Double(FrameColorPicker.side) / Double(max(outW, outH))
         let w = max(1, Int((Double(outW) * scale).rounded()))
         let h = max(1, Int((Double(outH) * scale).rounded()))
         let preview = image.createPreview(maxDimension: 512)
@@ -366,12 +364,13 @@ public final class Exporter {
     /**
      * Renders the image top to bottom in bands of tileHeight rows. [minGrainPx]: smallest grain cell
      * in full-resolution pixels (see renderOutput).
-     * [consume] receives (firstRow, rowCount, RGB samples as unsigned 16-bit).
+     * [consume] receives (firstRow, rowCount, RGB samples as unsigned 16-bit). [only]: the tiles (column, row) that are wanted;
+     * where the others are, a band holds whatever was there before.
      */
     private func renderBands(_ image: RawImage, _ params: ShaderParams, _ minGrainPx: Float,
                              _ onProgress: (Float) -> Void,
                              _ consume: (Int, Int, UnsafeMutablePointer<UInt16>) throws -> Void,
-                             scale: Float = 1) throws {
+                             scale: Float = 1, only: ((Int, Int) -> Bool)? = nil) throws {
         // Output size: rotation by 90 degrees swaps width and height. [scale] > 1 (film scan): the tiles are in output
         // pixels, [scale] times the photo's; each one's source region is upscaled first.
         let (w, h) = scale > 1 ? ScanScale.size(params.lens.outputWidth, params.lens.outputHeight)
@@ -388,12 +387,14 @@ public final class Exporter {
         let developer = gpu?.developer(image.width, image.height)
             ?? OffscreenDeveloper(imageWidth: image.width, imageHeight: image.height)
         developer.minGrainPx = minGrainPx
+        developer.srgbOutput = srgbExport
         let start = Date()
         var renderTime = 0.0
         for ty in 0..<tilesY {
             let y = ty * Self.tileHeight
             let rows = min(Self.tileHeight, h - y)
-            for tx in 0..<tilesX {
+            for tx in 0..<tilesX where only?(tx, ty) ?? true {
+                if stopped() { throw CancellationError() }
                 let x = tx * Self.tileWidth
                 let cols = min(Self.tileWidth, w - x)
                 // Source pixels this tile needs: lens geometry plus the spatial effects' neighbourhood.

@@ -2433,7 +2433,8 @@ spektrafilm film and print LUTs (Film looks: negative and print)
 The LUTs only: the film grain, halation and scatter in the develop shader are
 RawBoy's own (shaders/film_form.glsl), not spektrafilm's code.
 
-Film and print LUTs (assets/luts/spektrafilm):
+Film and print LUTs (assets/luts/spektrafilm; RawBoy Camera on iOS also
+luts/spektrafilm_p3, the print LUTs baked for Display P3):
     Derived from spektrafilm by Andrea Volpato
     https://github.com/andreavolpato/spektrafilm
     Licensed CC BY-SA 4.0
