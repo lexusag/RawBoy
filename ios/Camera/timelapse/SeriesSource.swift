@@ -224,5 +224,12 @@ final class SeriesFolder: @unchecked Sendable {
         scoped = picked
     }
 
+    /** Deletes the frames of a series that are on a drive; false when it isn't connected. Those in the package go with it. */
+    static func deleteOriginals(_ manifest: TimelapseManifest) -> Bool {
+        guard manifest.series?.drive != nil else { return true }
+        guard let folder = SeriesFolder(manifest) else { return false }
+        return (try? FileManager.default.removeItem(at: folder.url)) != nil
+    }
+
     deinit { scoped?.stopAccessingSecurityScopedResource() }
 }

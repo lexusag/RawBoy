@@ -875,6 +875,8 @@ final class CameraViewModel: ObservableObject {
         intervalChanges = [
             interval.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() },
             interval.$dark.dropFirst().sink { [weak self] dark in self?.renderer.idleFps = dark ? 1 : nil },
+            // A long export keeps the screen on, in the editor or out of it.
+            SeriesExports.shared.$job.map { $0 != nil }.removeDuplicates().receive(on: DispatchQueue.main).sink { [weak self] _ in self?.updateIdleTimer() },
         ]
         // A package made at the moment a crash hit holds no take yet: its folder is dropped.
         TimelapseStore.removeUnfinished()
@@ -2927,7 +2929,7 @@ final class CameraViewModel: ObservableObject {
     func updateIdleTimer() {
         let galleryLeft = galleryOpen && ProcessInfo.processInfo.systemUptime - galleryOpenedAt >= IdlePolicy.steps[2]
         let on = IdlePolicy.keepsScreenOn(
-            recording: recorder != nil || finishingRecordings > 0 || longExposureRunning || isMerging || seriesRunning,
+            recording: recorder != nil || finishingRecordings > 0 || longExposureRunning || isMerging || seriesRunning || SeriesExports.shared.job != nil,
             // Shots held back by heat don't count: the phone may lock and cool.
             saving: pending > 0 && !thermal.policy.actions.pauseDevelop,
             active: active, viewfinder: !galleryLeft && status != .needsPermission, charging: charging,
@@ -3939,13 +3941,15 @@ final class CameraViewModel: ObservableObject {
         if doubleExposureMode { leaveDoubleExposure() }
         if longExposureMode { setLongExposureMode(false) }
         let format = settings.rawFormat
-        let restarts = videoMode || switchingLens
-        intervalMode = true
+        // Still outside Interval, or setVideoMode would take this for leaving it. Its restart reads the format set here.
+        timelapseMode = false
         change { $0.seriesFormat = interval.settings.format.camera }
         if videoMode { setVideoMode(false) }
+        guard !videoMode else { return change { $0.seriesFormat = nil } }
+        intervalMode = true
         timelapseMode = true
         flashTakesOver()
-        if !restarts, settings.rawFormat != format, let info { switchTo(info) }
+        if !switchingLens, settings.rawFormat != format, let info { switchTo(info) }
         publish()
         Task { await interval.refreshFree() }
     }
@@ -4207,6 +4211,7 @@ final class CameraViewModel: ObservableObject {
     func setLongExposureMode(_ on: Bool) {
         guard recorder == nil, !isMerging, longExposureResult == nil, status == .ready, !switchingLens, !doubleBusy else { return }
         if on && doubleExposureMode { leaveDoubleExposure() }
+        let format = settings.rawFormat
         if on && intervalOn {
             leaveInterval()
             timelapseMode = false
@@ -4232,6 +4237,9 @@ final class CameraViewModel: ObservableObject {
         let nowVideo = usesVideoPipeline
         if wasVideo != nowVideo || wasVideoMode {
             reconfigureLongExposurePipeline(video: nowVideo)
+        } else if settings.rawFormat != format, let info {
+            // From Interval: the camera is still in the series' format.
+            switchTo(info)
         }
     }
 

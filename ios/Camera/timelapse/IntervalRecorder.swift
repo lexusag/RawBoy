@@ -133,7 +133,10 @@ final class IntervalRecorder: ObservableObject {
 
     /** Free bytes on the disk that has [folder]; the phone's own without one. */
     nonisolated static func freeBytes(_ folder: URL?) -> Int64 {
-        guard let folder, let v = try? folder.resourceValues(forKeys: [.volumeIsInternalKey, .volumeAvailableCapacityKey]),
+        guard var folder else { return UnsavedStore.freeBytes() }
+        // The URL keeps the first answer it got otherwise.
+        folder.removeAllCachedResourceValues()
+        guard let v = try? folder.resourceValues(forKeys: [.volumeIsInternalKey, .volumeAvailableCapacityKey]),
               v.volumeIsInternal == false, let bytes = v.volumeAvailableCapacity else { return UnsavedStore.freeBytes() }
         return Int64(bytes)
     }
@@ -175,6 +178,7 @@ final class IntervalRecorder: ObservableObject {
     /** Ends the series now. A frame still being taken is let go; those on disk stay. */
     func stop(_ end: IntervalEnd) {
         guard let run, var m = manifest else { return }
+        let written = folder
         task?.cancel()
         task = nil
         darkTask?.cancel()
@@ -187,6 +191,7 @@ final class IntervalRecorder: ObservableObject {
         TimelapseStore.live = nil
         Self.log.notice("series \(run.id, privacy: .public) ended: \(end.rawValue, privacy: .public), \(run.taken) frames, \(run.bytes) bytes")
         guard run.taken > 0 else {
+            if let written { try? FileManager.default.removeItem(at: written) }
             TimelapseStore.delete(run.id)
             return onEnd(nil, end)
         }

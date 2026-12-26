@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreGraphics
 import CoreVideo
 import Foundation
@@ -60,7 +61,6 @@ final class SeriesExports: ObservableObject {
             picked = (0..<count).map { clip[min(clip.count - 1, Int(Double($0) * max(1, step)))] }
         }
         job = Job(id: manifest.id, kind: kind, total: picked.count)
-        UIApplication.shared.isIdleTimerDisabled = true
         let name = manifest.id + (kind == .gif ? ".gif" : ".mp4")
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(name)
         task = Task {
@@ -75,7 +75,8 @@ final class SeriesExports: ObservableObject {
                 if kind != .gif { keepClip(manifest.id, file, frames: picked.count, size: size) }
                 if kind == .photos {
                     if let error = await save(file) {
-                        notices.post(Notice(tr("Could not save the video: %s. It is kept: tap Retry.", error.localizedDescription), level: .critical))
+                        notices.post(Notice(tr("Could not save the video: %s. It is kept: tap Retry.", error.localizedDescription), level: .critical,
+                                            action: NoticeAction(tr("Retry")) { self.saveAgain(manifest.id, save) }))
                     } else {
                         notices.post(Notice(tr("Video saved to Photos › %s", Edition.album)))
                     }
@@ -96,7 +97,6 @@ final class SeriesExports: ObservableObject {
             job = nil
             task = nil
             changes += 1
-            UIApplication.shared.isIdleTimerDisabled = false
         }
     }
 
@@ -105,6 +105,24 @@ final class SeriesExports: ObservableObject {
         j.done = done
         j.left = done >= 3 ? Int(seconds / Double(done) * Double(j.total - done)) : nil
         job = j
+    }
+
+    /** The clip kept in the package, into Photos once more. */
+    private func saveAgain(_ id: String, _ save: @escaping (URL) async -> Error?) {
+        notices = []
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(id + ".mp4")
+        try? FileManager.default.removeItem(at: file)
+        Task {
+            do {
+                // The saver may take its file away: the package keeps its own.
+                try FileManager.default.copyItem(at: TimelapseStore.clipURL(id), to: file)
+                if let error = await save(file) { throw error }
+                notices.post(Notice(tr("Video saved to Photos › %s", Edition.album)))
+            } catch {
+                notices.post(Notice(tr("Could not save the video: %s. It is kept: tap Retry.", error.localizedDescription), level: .critical,
+                                    action: NoticeAction(tr("Retry")) { self.saveAgain(id, save) }))
+            }
+        }
     }
 
     /** The video stays with the series: the originals can go later and leave it (`TimelapseStore.keepOnlyVideo`). */
@@ -121,41 +139,94 @@ final class SeriesExports: ObservableObject {
 
     private typealias Report = @MainActor (Int, Double) -> Void
 
+    /** Times the app has left the screen since launch: iOS stops the GPU and the encoder then, whatever they are in the middle of. */
+    private static var departures = 0
+    private init() {
+        NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { Self.departures += 1 }
+        }
+    }
+
+    /** Frames in a piece of the video: what is done again at most after the app was away. */
+    private nonisolated static let piece = 150
+
     /** Waits while the app is not on screen: the GPU isn't ours then. */
     private static func onScreen() async throws {
         while UIApplication.shared.applicationState == .background { try await Task.sleep(for: .milliseconds(500)) }
         try Task.checkCancellation()
     }
 
+    /**
+     * The video, in pieces that are joined without encoding again: an encoder doesn't survive the app leaving the screen, so the
+     * piece that was being written then is made anew and the rest stands.
+     */
     private nonisolated static func video(_ source: SeriesSource, _ picked: [Int], _ state: String, fps: Int, to file: URL,
                                           _ report: Report) async throws -> (Int, Int) {
         let gpu = ExportGpu()
-        var writer: FrameWriter?
-        var size = (0, 0)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("series-" + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var size = (0, 0), pieces: [URL] = []
         let start = Date()
-        do {
-            for (n, index) in picked.enumerated() {
-                try await onScreen()
-                let image = try await onQueue { try source.full(index, state, side: videoSide, gpu: gpu) }
-                if writer == nil {
-                    size = (image.width / 2 * 2, image.height / 2 * 2)
-                    writer = try FrameWriter(url: file, width: size.0, height: size.1, fps: fps, bitsPerPixel: TimelapseFrames.finalBpp,
-                                             format: kCVPixelFormatType_32BGRA)
+        while pieces.count * piece < picked.count {
+            let first = pieces.count * piece
+            let url = folder.appendingPathComponent("\(pieces.count).mp4")
+            try await onScreen()
+            let before = await departures
+            var writer: FrameWriter?
+            do {
+                for n in first..<min(first + piece, picked.count) {
+                    try await onScreen()
+                    let image = try await onQueue { try source.full(picked[n], state, side: videoSide, gpu: gpu) }
+                    if writer == nil {
+                        if size.0 == 0 { size = (image.width / 2 * 2, image.height / 2 * 2) }
+                        writer = try FrameWriter(url: url, width: size.0, height: size.1, fps: fps, bitsPerPixel: TimelapseFrames.finalBpp,
+                                                 format: kCVPixelFormatType_32BGRA)
+                    }
+                    guard let writer, let buffer = writer.makeBuffer(), draw(image, into: buffer, size) else {
+                        throw TimelapseFrames.Failure(message: tr("Not enough memory for the video"))
+                    }
+                    try await writer.append(buffer, index: n - first)
+                    await report(n + 1, Date().timeIntervalSince(start))
                 }
-                guard let writer, let buffer = writer.makeBuffer(), draw(image, into: buffer, size) else {
-                    throw TimelapseFrames.Failure(message: tr("Not enough memory for the video"))
-                }
-                try await writer.append(buffer, index: n)
-                await report(n + 1, Date().timeIntervalSince(start))
+                try await writer?.finish()
+                pieces.append(url)
+            } catch {
+                writer?.cancel()
+                try? FileManager.default.removeItem(at: url)
+                // Away meanwhile: that is why. Else it is a real failure.
+                guard !(error is CancellationError), await departures != before else { throw error }
+                log.notice("series video: piece \(pieces.count) again after the background")
             }
-            try await writer?.finish()
-        } catch {
-            writer?.cancel()
-            throw error
         }
+        try await join(pieces, to: file)
         let seconds = Date().timeIntervalSince(start)
         log.notice("series video: \(picked.count) frames \(size.0)x\(size.1) in \(seconds, privacy: .public) s")
         return size
+    }
+
+    private nonisolated static func join(_ pieces: [URL], to file: URL) async throws {
+        try? FileManager.default.removeItem(at: file)
+        if pieces.count == 1 { return try FileManager.default.moveItem(at: pieces[0], to: file) }
+        let whole = AVMutableComposition()
+        guard let track = whole.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else {
+            throw TimelapseFrames.Failure(message: tr("Export failed: %s", "MP4"))
+        }
+        var at = CMTime.zero
+        for url in pieces {
+            let asset = AVURLAsset(url: url)
+            guard let from = try await asset.loadTracks(withMediaType: .video).first else { continue }
+            let range = try await from.load(.timeRange)
+            try track.insertTimeRange(range, of: from, at: at)
+            at = at + range.duration
+        }
+        guard let export = AVAssetExportSession(asset: whole, presetName: AVAssetExportPresetPassthrough) else {
+            throw TimelapseFrames.Failure(message: tr("Export failed: %s", "MP4"))
+        }
+        export.outputURL = file
+        export.outputFileType = .mp4
+        await export.export()
+        if export.status != .completed { throw export.error ?? TimelapseFrames.Failure(message: tr("Export failed: %s", "MP4")) }
     }
 
     /** Decodes and develops off the cooperative threads, which must not be blocked for a second at a time. */
@@ -187,13 +258,21 @@ final class SeriesExports: ObservableObject {
         var size = (0, 0)
         let start = Date()
         for (n, index) in picked.enumerated() {
-            try await onScreen()
-            let probe = try await source.image(index, state, side: gifWidth * 2)
-            // The width is what counts for a GIF, whichever way the series was shot.
-            let side = probe.width >= probe.height ? gifWidth : gifWidth * probe.height / max(1, probe.width)
-            let image = try await source.image(index, state, side: side)
-            size = (image.width, image.height)
-            CGImageDestinationAddImage(to, image, each)
+            while true {
+                try await onScreen()
+                let before = await departures
+                do {
+                    let probe = try await source.image(index, state, side: gifWidth * 2)
+                    // The width is what counts for a GIF, whichever way the series was shot.
+                    let side = probe.width >= probe.height ? gifWidth : gifWidth * probe.height / max(1, probe.width)
+                    let image = try await source.image(index, state, side: side)
+                    size = (image.width, image.height)
+                    CGImageDestinationAddImage(to, image, each)
+                    break
+                } catch {
+                    guard !(error is CancellationError), await departures != before else { throw error }
+                }
+            }
             await report(n + 1, Date().timeIntervalSince(start))
         }
         guard CGImageDestinationFinalize(to) else { throw TimelapseFrames.Failure(message: tr("Export failed: %s", "GIF")) }

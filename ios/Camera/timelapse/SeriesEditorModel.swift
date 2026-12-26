@@ -351,8 +351,10 @@ final class SeriesEditorModel: ObservableObject {
         shape = a
         apply { p in
             if a == .full { return p = p.withCrop(shot.crop) }
-            let c = FrameAspect.cropRect(a, width: manifest.width, height: manifest.height)
-            p = p.withCrop(CropRect(c.left, c.top, c.right, c.bottom))
+            // Inside what was in the frame when it was shot, digital zoom included.
+            let s = shot.crop, w = s.right - s.left, h = s.bottom - s.top
+            let c = FrameAspect.cropRect(a, width: Int(Float(manifest.width) * w), height: Int(Float(manifest.height) * h))
+            p = p.withCrop(CropRect(s.left + c.left * w, s.top + c.top * h, s.left + c.right * w, s.top + c.bottom * h))
         }
     }
 

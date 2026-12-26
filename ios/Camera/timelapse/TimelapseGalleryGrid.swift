@@ -18,6 +18,7 @@ struct TimelapseGalleryGrid: View {
     @State private var deleting: TimelapseManifest?
     @State private var thinning: TimelapseManifest?
     @State private var failed = false
+    @State private var unplugged: TimelapseManifest?
     @ObservedObject private var exporter = SeriesExports.shared
 
     var body: some View {
@@ -77,9 +78,19 @@ struct TimelapseGalleryGrid: View {
                 Text(tr("%s originals (≈ %s) are gone for good. The last exported video stays in the gallery.", item.frameCount, FreeSpaceWidget.size(item.bytes)))
             }
             .alert(tr("The video could not be kept, so nothing was deleted."), isPresented: $failed) { Button("OK", role: .cancel) {} }
+            .alert(tr("The originals are on an SSD that isn't connected"), isPresented: Binding(get: { unplugged != nil }, set: { if !$0 { unplugged = nil } }),
+                   presenting: unplugged) { item in
+                Button(tr("Remove from the gallery only"), role: .destructive) { onDelete(item) }
+                Button(tr("Cancel"), role: .cancel) {}
+            } message: { _ in
+                Text(tr("Connect it to delete them too."))
+            }
             .alert(tr("Delete this timelapse?"), isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
                    presenting: deleting) { item in
-                Button(tr("Delete"), role: .destructive) { onDelete(item) }
+                Button(tr("Delete"), role: .destructive) {
+                    // The frames on a drive go too, so it has to be there.
+                    if SeriesFolder.deleteOriginals(item) { onDelete(item) } else { unplugged = item }
+                }
                 Button(tr("Cancel"), role: .cancel) {}
             } message: { item in
                 Text(item.isSeries ? tr("%s originals (≈ %s) are gone for good.", item.frameCount, FreeSpaceWidget.size(item.bytes))
@@ -98,11 +109,14 @@ private extension TimelapseGalleryGrid {
         let asset = AVURLAsset(url: TimelapseStore.clipURL(item.id))
         guard let track = try? await asset.loadTracks(withMediaType: .video).first, let duration = try? await asset.load(.duration).seconds,
               let size = try? await track.load(.naturalSize), let fps = try? await track.load(.nominalFrameRate), duration > 0, fps > 0,
+              SeriesFolder(item) != nil,
               (try? TimelapseStore.keepOnlyVideo(item.id, duration: duration, fps: Double(fps), frames: Int((duration * Double(fps)).rounded()),
                                                  width: Int(size.width), height: Int(size.height))) != nil else {
             failed = true
             return
         }
+        // The video is in place: now the frames on a drive may go as well.
+        _ = SeriesFolder.deleteOriginals(item)
         onChange()
     }
 }

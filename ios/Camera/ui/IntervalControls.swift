@@ -79,6 +79,13 @@ struct IntervalSetup: View {
                 .accessibilityIdentifier("cam.interval.forecast")
         }
         .padding(.horizontal, 12)
+        .onChange(of: interval.short, initial: true) { _, short in
+            vm.notices.removeAll { $0.key == "seriesSpace" }
+            guard let short, let frames = interval.settings.frames else { return }
+            vm.notices.post(Notice(tr("There is room for %s of %s. The series then ends by itself.", FreeSpaceWidget.span(short * interval.settings.step),
+                                      FreeSpaceWidget.span(frames * interval.settings.step)), level: .warning, icon: NoticeState.storage.icon, key: "seriesSpace"))
+        }
+        .onDisappear { vm.notices.removeAll { $0.key == "seriesSpace" } }
         .task(id: interval.settings.format) {
             while !Task.isCancelled {
                 interval.findDrive()

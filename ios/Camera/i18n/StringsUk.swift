@@ -2570,4 +2570,12 @@ let ukrainian: [String: String] = [
         "%s год",
     "TIMELAPSE has two ways: Quick takes a short video, Interval takes a RAW frame every few seconds for hours. For Interval put the phone on a tripod and plug it in.":
         "Таймлапс має два режими: «Швидкий» знімає коротке відео, «Інтервал» годинами робить кадр RAW кожні кілька секунд. Для інтервалу поставте телефон на штатив і під'єднайте до зарядки.",
+    "The originals are on an SSD that isn't connected":
+        "Оригінали на SSD, який не під'єднано",
+    "Remove from the gallery only":
+        "Прибрати лише з медіатеки",
+    "Connect it to delete them too.":
+        "Під'єднайте його, щоб видалити і їх.",
+    "There is room for %s of %s. The series then ends by itself.":
+        "Місця вистачить на %s із %s. Далі серія зупиниться сама.",
 ]
