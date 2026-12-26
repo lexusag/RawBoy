@@ -26,6 +26,11 @@ internal class OffscreenDeveloper(
     private val context: EGLContext
     private val surface: EGLSurface
     private val program: DevelopProgram
+
+    /** The photo editor's version of the shader, made by the first picture that needs it. */
+    private var editorProgram: DevelopProgram? = null
+    private val toneTexture = ToneTexture()
+    private val filmHalo: FilmHalo
     private val quad: FullscreenQuad
     private val lutTexture: LutTexture
     private val filmTextures: FilmTextures
@@ -84,6 +89,7 @@ internal class OffscreenDeveloper(
 
         program = DevelopProgram(forExport = true)
         quad = FullscreenQuad()
+        filmHalo = FilmHalo(quad)
         lutTexture = LutTexture()
         filmTextures = FilmTextures()
         shadingTexture = ShadingTexture()
@@ -228,8 +234,20 @@ internal class OffscreenDeveloper(
 
         GLES30.glViewport(0, 0, width, height)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, input)
+        val program = if (params.editor) {
+            editorProgram ?: DevelopProgram(forExport = true, Shaders.fragment(forExport = true, editor = true)).also { editorProgram = it }
+        } else {
+            program
+        }
         program.bind(params, geometry, 1f, 1f, flipY = false) // framebuffer row 0 = output row 0
         program.setDenoisePre(denoisedInput)
+        if (params.editor) {
+            // Their units are the denoise passes' too, so they go on right before the draw.
+            val halo = filmHalo.bind(params, framebuffer)
+            toneTexture.bind(params)
+            program.use()
+            if (halo) program.setFilmHalo(params)
+        }
         quad.draw()
 
         if (shortSamples == null) shortSamples = readsShorts()
@@ -261,6 +279,9 @@ internal class OffscreenDeveloper(
         bokehTexture.release()
         fxTexture.release()
         program.release()
+        editorProgram?.release()
+        toneTexture.release()
+        filmHalo.release()
         EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
         EGL14.eglDestroySurface(display, surface)
         EGL14.eglDestroyContext(display, context)

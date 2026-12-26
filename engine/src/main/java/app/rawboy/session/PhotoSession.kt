@@ -25,6 +25,7 @@ import app.rawboy.gl.BloomSources
 import app.rawboy.gl.BloomTail
 import app.rawboy.gl.BokehTexture
 import app.rawboy.gl.DetailTile
+import app.rawboy.gl.FilmHalo
 import app.rawboy.gl.FlareSource
 import app.rawboy.gl.PixelRect
 import app.rawboy.gl.PreviewImage
@@ -147,6 +148,11 @@ class PhotoSession(
     val flareSource = _flareSource.asStateFlow()
     private var flareJob: Job? = null
 
+    /** What the Halation effect takes its light from ([FilmHalo.source] of the preview); made the first time it is on. */
+    private val _haloSource = MutableStateFlow<PreviewImage?>(null)
+    val haloSource = _haloSource.asStateFlow()
+    private var haloJob: Job? = null
+
     /** Centre of the zoomed view in full-resolution pixels; null = fit to view. */
     private val _zoomCenter = MutableStateFlow<Pair<Float, Float>?>(null)
     val zoomCenter = _zoomCenter.asStateFlow()
@@ -252,6 +258,8 @@ class PhotoSession(
         _bokehSource.value = null
         flareJob?.cancel()
         _flareSource.value = null
+        haloJob?.cancel()
+        _haloSource.value = null
         skinJob?.cancel()
         _skin.value = SkinState.NotComputed
         blemishJob?.cancel()
@@ -276,6 +284,7 @@ class PhotoSession(
         if (params.blemishRemoval > 0f || params.bumpRemoval > 0f || params.healSpots.isNotEmpty()) scheduleBlemishes()
         ensureBokehSource()
         ensureFlareSource()
+        ensureHaloSource()
         // Camera and exposure (ISO, shutter, aperture, focal length); the decoder's summary if none of it is known.
         return Opened(loaded.image.shotInfo.line().ifEmpty { loaded.image.description }, defaults, params)
     }
@@ -304,6 +313,7 @@ class PhotoSession(
         }
         ensureBokehSource()
         ensureFlareSource()
+        ensureHaloSource()
         // A 90 degree turn or a new crop changes the output shape, and a flip moves the content, so the zoom position
         // no longer applies.
         val flipChanged = newParams.flipHorizontal != before.flipHorizontal || newParams.flipVertical != before.flipVertical
@@ -323,7 +333,7 @@ class PhotoSession(
             p, defaults, lut, lensFor(p), _base.value, _bloomSources.value, (_skin.value as? SkinState.Ready)?.mask,
             grainSizeScale = render.grainSize, grainStrength = render.grainStrength,
             maskView = maskView, brushFor = ::brushRaster, film = film, bokehSource = _bokehSource.value,
-            flareSource = _flareSource.value,
+            flareSource = _flareSource.value, haloSource = _haloSource.value,
             retouchMap = _retouchMap.value, checkView = checkView,
             depthMap = depthMap, depthBlurPx = depthBlurPx(p), depthFocus = (p.depthFocus / 100f).coerceIn(0f, 1f),
             depthFalloff = (p.depthFalloff / 100f).coerceIn(0f, 1f), depthEdge = (p.depthEdge / 100f).coerceIn(0f, 1f),
@@ -372,6 +382,23 @@ class PhotoSession(
                 throw e
             } catch (e: Exception) {
                 onMessage("Anamorphic flare failed: ${e.message}")
+            }
+        }
+    }
+
+    /** Starts making what the Halation effect sends back once it is on (see [FilmHalo]). */
+    private fun ensureHaloSource(p: DevelopParams = params) {
+        val img = image ?: return
+        val from = _preview.value ?: return
+        if (_haloSource.value != null || haloJob?.isActive == true || p.filmHalo <= 0f) return
+        haloJob = scope.launch {
+            try {
+                val source = withContext(Dispatchers.Default) { FilmHalo.source(from, p.clipLevel, p.displaySource) }
+                if (image === img) _haloSource.value = source
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                onMessage("Halation failed: ${e.message}")
             }
         }
     }
@@ -739,8 +766,11 @@ class PhotoSession(
             _bokehSource.value = null
             flareJob?.cancel()
             _flareSource.value = null
+            haloJob?.cancel()
+            _haloSource.value = null
             ensureBokehSource()
             ensureFlareSource()
+            ensureHaloSource()
             _detail.value = rebuilt.detail
             scheduleRetouch(waitMs = 0L) // the healed preview changes what's left to retouch
             recheckZoomTile()
@@ -1027,13 +1057,15 @@ class PhotoSession(
         val retouch = retouchMapFor(p)
         ensureBokehSource(p)
         ensureFlareSource(p)
+        ensureHaloSource(p)
         bokehJob?.join()
         flareJob?.join()
+        haloJob?.join()
         val exportParams = ShaderParams.from(
             p, defaults, lut, lensFor(p), _base.value, _bloomSources.value, (_skin.value as? SkinState.Ready)?.mask,
             grainSizeScale = render.grainSize, grainStrength = render.grainStrength,
             brushFor = ::brushRaster, film = film, bokehSource = _bokehSource.value, flareSource = _flareSource.value,
-            retouchMap = retouch,
+            haloSource = _haloSource.value, retouchMap = retouch,
             depthMap = depthMap, depthBlurPx = depthBlurPx(p), depthFocus = (p.depthFocus / 100f).coerceIn(0f, 1f),
             depthFalloff = (p.depthFalloff / 100f).coerceIn(0f, 1f), depthEdge = (p.depthEdge / 100f).coerceIn(0f, 1f),
         )

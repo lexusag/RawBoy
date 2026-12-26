@@ -116,7 +116,16 @@ data class DevelopParams(
     val filmAmount: Float = 100f,
     val filmGrain: Float = 75f,
     val halation: Float = 100f,
+    /**
+     * 0..100 halation as an effect of its own, with a film stock or without ([app.rawboy.gl.FilmHalo]), over the stock's own small
+     * one. This and the next two are RawBoy Camera's photo editor's: not in presets, and only its version of the shader draws them.
+     */
+    val filmHalo: Float = 0f,
     val curves: ToneCurves = ToneCurves.NONE,
+    /** Levels and curves (see [Tone]): after [curves]. */
+    val tone: Tone = Tone.NONE,
+    /** The last step, over everything else (see [Finish]). */
+    val finish: Finish = Finish.NONE,
     val lensProfile: Boolean = true,
     val lensDistortion: Float = 0f,
     val lensAnamorphic: Float = 0f,

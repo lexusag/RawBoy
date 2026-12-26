@@ -8,6 +8,7 @@ import app.rawboy.develop.BrushRaster
 import app.rawboy.develop.DevelopParams
 import app.rawboy.develop.FilmLeakUniforms
 import app.rawboy.develop.FilmLeaks
+import app.rawboy.develop.FinishTable
 import app.rawboy.develop.FxUniforms
 import app.rawboy.develop.LeakUniforms
 import app.rawboy.develop.LightEffects
@@ -15,6 +16,7 @@ import app.rawboy.develop.LightLeaks
 import app.rawboy.develop.MaskLayer
 import app.rawboy.develop.MaskShape
 import app.rawboy.develop.Masks
+import app.rawboy.develop.ToneTable
 import app.rawboy.export.DepthMap
 import app.rawboy.film.FilmData
 import app.rawboy.lens.LensTransform
@@ -129,7 +131,19 @@ class ShaderParams(
     val liveChroma: Float = 0f,
     /** `uLiveChroma.y`: about how many full-resolution pixels around the pixel [liveChroma] reads. */
     val liveChromaFootprint: Float = LIVE_CHROMA_FOOTPRINT,
+    /** Levels and curves of RawBoy Camera's photo editor (`uToneTable`, `uToneParts`), or null: none. */
+    val tone: ToneTable? = null,
+    /** The editor's last step (`uFinishParts`), or null: none. */
+    val finish: FinishTable? = null,
+    /** `uFilmHalo` ([FilmHalo.strength]); drawn only with [haloSource]. */
+    val filmHalo: FloatArray = FloatArray(4),
+    /** What the Halation effect takes its light from ([FilmHalo.source]). */
+    val haloSource: PreviewImage? = null,
 ) {
+    /** Something is on that only the editor's version of the shader draws ([Shaders.fragment]). */
+    val editor: Boolean
+        get() = tone != null || finish != null || layers.tones.any { it != null } || (haloSource != null && filmHalo[0] > 0f)
+
     /**
      * Extra source pixels needed around an output region for the spatial effects
      * (denoise, sharpening, skin smoothing), so tiles join seamlessly.
@@ -214,6 +228,8 @@ class ShaderParams(
             liveChroma: Float = 0f,
             /** See [ShaderParams.liveChromaFootprint]. */
             liveChromaFootprint: Float = LIVE_CHROMA_FOOTPRINT,
+            /** See [ShaderParams.haloSource]; the Halation effect stays off without it. */
+            haloSource: PreviewImage? = null,
         ): ShaderParams {
             val filmUsed = film?.takeIf { it.stock.id == p.film }
             val sourceWhite = WhiteBalance.xyFromTempTint(asShot.temperature.toDouble(), asShot.tint.toDouble())
@@ -288,6 +304,10 @@ class ShaderParams(
                 depthEdge = depthEdge,
                 liveChroma = liveChroma.coerceIn(0f, LIVE_CHROMA_MAX),
                 liveChromaFootprint = liveChromaFootprint.coerceAtLeast(1f),
+                tone = ToneTable.of(p.tone),
+                finish = FinishTable.of(p.finish),
+                filmHalo = if (p.filmHalo > 0f) FilmHalo.strength(p.filmHalo, mono = p.saturation <= -100f || isMono(p)) else FloatArray(4),
+                haloSource = haloSource,
             )
         }
 
@@ -323,6 +343,7 @@ class ShaderParams(
             val blur = FloatArray(n)
             val retouch = FloatArray(n)
             val brush = arrayOfNulls<BrushRaster>(n)
+            val tones = arrayOfNulls<ToneTable>(n)
             var view = 0
             val target = WhiteBalance.xyFromTempTint(kelvin.toDouble(), tint.toDouble())
             val w = imageWidth.toFloat()
@@ -372,10 +393,11 @@ class ShaderParams(
                 // Lens blur: the disc radius at full mask, in full-resolution pixels.
                 blur[i] = a.lensBlur / 100f * Masks.MAX_LENS_BLUR * long
                 retouch[i] = if (retouchStrength > 0f && a.retouch > 0f) min(2.5f, a.retouch / retouchStrength) else 0f
+                tones[i] = ToneTable.of(a.tone)
                 if (l.id == viewId) view = i + 1
                 if (l.strokes.isNotEmpty()) brush[i] = brushFor(l)
             }
-            return LayerUniforms(used.size, geom, shape, tone, color, wbs, view, brush.toList(), blur, form, retouch)
+            return LayerUniforms(used.size, geom, shape, tone, color, wbs, view, brush.toList(), blur, form, retouch, tones.toList())
         }
     }
 }
@@ -402,6 +424,8 @@ class LayerUniforms(
     val form: FloatArray = FloatArray(16),
     /** Portrait retouch of each packed layer at full mask, as a multiple of the gains map (`uLayerRetouch`); 0 = none. */
     val retouch: FloatArray = FloatArray(4),
+    /** Levels and curves of each packed layer (`uLayerToneParts`; the photo editor), null = none. */
+    val tones: List<ToneTable?> = emptyList(),
 ) {
     companion object {
         val NONE = LayerUniforms(

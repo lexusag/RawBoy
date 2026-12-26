@@ -1,0 +1,89 @@
+package app.rawboy.gl
+
+import app.rawboy.develop.DevelopParams
+import app.rawboy.develop.Finish
+import app.rawboy.develop.LayerAdjust
+import app.rawboy.develop.LevelsSetting
+import app.rawboy.develop.MaskLayer
+import app.rawboy.develop.MaskShape
+import app.rawboy.develop.Tone
+import app.rawboy.develop.ToneChannel
+import app.rawboy.lens.LensInfo
+import app.rawboy.lens.LensTransform
+import app.rawboy.retouch.PortraitRetouch
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+
+/** RawBoy Camera's photo editor: its version of the shader, when it is used, and what the Halation effect starts from. */
+class EditorShaderTest {
+    @Test
+    fun theOtherAppsShaderHasNoneOfIt() {
+        for (export in listOf(false, true)) {
+            val plain = Shaders.fragment(export)
+            for (name in listOf("uToneTable", "uFinishParts", "uHaloMap", "RB_WIDE 1", "lookClipWarning")) assertFalse(name, plain.contains(name))
+            val editor = Shaders.fragment(export, editor = true)
+            for (name in listOf("uniform highp sampler2D uToneTable;", "uniform highp sampler2D uHaloMap;", "#define RB_WIDE 1", "applyFinish(c);", "applyLayerTones(c, lm);")) {
+                assertTrue(name, editor.contains(name))
+            }
+            // What GLSL ES 3.00 doesn't know, and a declaration that would take a unit of its own.
+            assertFalse(editor.contains("texture2D"))
+            assertFalse(editor.contains("uniform highp sampler2D uFinishTable"))
+            assertEquals(!export, editor.contains("c = lookClipWarning(c)"))
+        }
+        assertTrue(Shaders.FINISH_ROW == 15)
+    }
+
+    private fun params(p: DevelopParams, halo: PreviewImage? = null) = ShaderParams.from(
+        p, p, null, LensTransform(LensInfo.none(64, 48), p), base = null, bloomSources = null, skinMask = null, haloSource = halo,
+    )
+
+    @Test
+    fun onlyWhatNeedsItUsesIt() {
+        assertFalse(params(DevelopParams(contrast = 20f)).editor)
+        assertFalse("nothing to take its light from", params(DevelopParams(filmHalo = 50f)).editor)
+        assertTrue(params(DevelopParams(finish = Finish(warmth = 10f))).editor)
+        val tone = Tone.NONE.with(ToneChannel.RGB, LevelsSetting(black = 10f))
+        assertTrue(params(DevelopParams(tone = tone)).editor)
+        val layer = params(DevelopParams(masks = listOf(MaskLayer("a", "a", shape = MaskShape.Radial(0.5f, 0.5f, 0.2f, 0.2f, 0f, 50f), adjust = LayerAdjust(tone = tone)))))
+        assertTrue("a layer that has only a tone is packed", layer.editor)
+        assertNotNull(layer.layers.tones[0])
+        assertEquals("a live renderer draws with the whole shader", null, LiveShader.of(params(DevelopParams(tone = tone))))
+    }
+
+    private fun image(w: Int, h: Int, at: (Int, Int) -> List<Float>): PreviewImage {
+        val b = ByteBuffer.allocateDirect(w * h * 6).order(ByteOrder.nativeOrder())
+        for (y in 0 until h) for (x in 0 until w) at(x, y).forEach { b.putShort(PortraitRetouch.floatToHalf(it)) }
+        return PreviewImage(w, h, b, w, h)
+    }
+
+    @Test
+    fun aLampIsRaisedAndASkyIsNot() {
+        val scene = image(300, 200) { x, y -> if (x > 200 || (x in 60..63 && y in 60..63)) listOf(1f, 1f, 1f) else listOf(0.1f, 0.1f, 0.1f) }
+        val s = FilmHalo.source(scene, 1f, display = false)
+        fun at(x: Int, y: Int) = PortraitRetouch.halfToFloat(s.pixels.duplicate().order(ByteOrder.nativeOrder()).asShortBuffer().get((y * s.width + x) * 3))
+        assertEquals(0.1f, at(20, 20), 1e-3f)
+        val lamp = at(61, 61)
+        val sky = at(270, 100)
+        assertTrue("$lamp $sky", lamp > 3f && sky < lamp / 2)
+    }
+
+    @Test
+    fun theSpreadLosesNoLight() {
+        assertEquals(1f, FilmHalo.SPREAD.sumOf { it.share.toDouble() }.toFloat(), 1e-5f)
+        val k = FilmHalo.kernel(36000f / 1024f)
+        assertTrue(k.size / 3 <= 32)
+        for (g in 0 until 3) {
+            var sum = -k[g]
+            for (i in 0 until k.size / 3) sum += 2 * k[i * 3 + g]
+            assertEquals(1f, sum, 1e-4f)
+        }
+        val colour = FilmHalo.strength(100f, mono = false)
+        assertTrue(colour[0] > 4 * colour[1] && colour[1] > 10 * colour[2])
+        assertEquals(0f, FilmHalo.strength(0f, mono = true)[0], 0f)
+    }
+}

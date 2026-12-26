@@ -47,6 +47,9 @@ object Edits {
         values["filmLeaks"] = FilmLeaks.toJson(p.filmLeaks)
         values["fx"] = LightEffects.toJson(p.fx)
         values["healSpots"] = HealSpots.toJson(p.healSpots)
+        values["tone"] = p.tone.toJson()
+        values["finish"] = p.finish.toJson()
+        values["filmHalo"] = num(p.filmHalo)
         return values
     }
 
@@ -72,6 +75,7 @@ object Edits {
         for ((k, v) in values(params)) all.put(k, v)
         all.put("depthFocus", num(params.depthFocus))
         all.put("monoFx", params.monoFx)
+        all.put("masks", Masks.toFullJson(params.masks))
         all.put("bwFilter", params.bwFilter.key)
         return JSONObject().put("format", FORMAT).put("version", VERSION).put("full", true).put("values", all)
     }
@@ -85,6 +89,7 @@ object Edits {
             depthFocus = (v.opt("depthFocus") as? Number)?.toFloat()?.takeIf { it.isFinite() }?.coerceIn(0f, 100f) ?: p.depthFocus,
             monoFx = v.opt("monoFx") as? Boolean ?: false,
             bwFilter = BwFilter.entries.firstOrNull { it.key == v.opt("bwFilter") } ?: BwFilter.NONE,
+            masks = Masks.parseFull(v.opt("masks")),
             // The same state read twice is the same edit: ids aren't kept, and new ones would tell the two apart.
             filmLeaks = p.filmLeaks.mapIndexed { i, l -> l.copy(id = "leak-$i") },
         )
@@ -133,6 +138,9 @@ object Edits {
             filmLeaks = if (v.has("filmLeaks")) FilmLeaks.parseLeaks(v.opt("filmLeaks")) else p.filmLeaks,
             fx = if (v.has("fx")) LightEffects.parseEffects(v.opt("fx")) else p.fx,
             healSpots = if (v.has("healSpots")) HealSpots.parse(v.opt("healSpots")) else p.healSpots,
+            tone = if (v.has("tone")) Tone.parse(v.opt("tone")) else p.tone,
+            finish = if (v.has("finish")) Finish.parse(v.opt("finish")) else p.finish,
+            filmHalo = f("filmHalo", 0f, 100f) ?: p.filmHalo,
         )
     }
 

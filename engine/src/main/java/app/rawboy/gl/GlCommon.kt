@@ -2,7 +2,9 @@ package app.rawboy.gl
 
 import android.opengl.GLES30
 import app.rawboy.develop.BrushRaster
+import app.rawboy.develop.ClipLevels
 import app.rawboy.develop.FilmLeakUniforms
+import app.rawboy.develop.FinishTable
 import app.rawboy.develop.FxData
 import app.rawboy.develop.FxUniforms
 import app.rawboy.develop.LeakUniforms
@@ -10,6 +12,7 @@ import app.rawboy.develop.LightEffects
 import app.rawboy.develop.LightLeaks
 import app.rawboy.develop.Masks
 import app.rawboy.develop.ToneCurves
+import app.rawboy.develop.ToneTable
 import app.rawboy.export.DepthMap
 import app.rawboy.film.FilmData
 import app.rawboy.color.Mat3
@@ -413,6 +416,16 @@ internal class DevelopProgram(forExport: Boolean, fragment: String = Shaders.fra
     private val uFormScatterUm = GLES30.glGetUniformLocation(id, "uFormScatterUm")
     private val uHaloPre = GLES30.glGetUniformLocation(id, "uHaloPre")
 
+    // The photo editor's version only (Shaders.fragment(editor = true)); -1, which GL ignores, in the others.
+    private val uToneTable = GLES30.glGetUniformLocation(id, "uToneTable")
+    private val uToneParts = GLES30.glGetUniformLocation(id, "uToneParts")
+    private val uLayerToneParts = GLES30.glGetUniformLocation(id, "uLayerToneParts")
+    private val uFinishParts = GLES30.glGetUniformLocation(id, "uFinishParts")
+    private val uHaloMap = GLES30.glGetUniformLocation(id, "uHaloMap")
+    private val uFilmHalo = GLES30.glGetUniformLocation(id, "uFilmHalo")
+    private val uClipWhite = GLES30.glGetUniformLocation(id, "uClipWhite")
+    private val uClipBlack = GLES30.glGetUniformLocation(id, "uClipBlack")
+
     fun bind(
         p: ShaderParams,
         g: SampleGeometry,
@@ -503,6 +516,29 @@ internal class DevelopProgram(forExport: Boolean, fragment: String = Shaders.fra
         GLES30.glUniform1i(uDepthMap, DepthTexture.UNIT)
         GLES30.glUniform4f(uDepthBlur, p.depthBlurPx, p.depthFocus, p.depthFalloff, p.depthEdge)
         bindFilm(p, g)
+        bindEditor(p)
+    }
+
+    /** Levels, curves, Finish and the Halation effect: their textures go on their units right before the draw ([ToneTexture], [FilmHalo], [setFilmHalo]). */
+    private fun bindEditor(p: ShaderParams) {
+        if (uToneTable < 0) return
+        GLES30.glUniform1i(uToneTable, ToneTexture.UNIT)
+        GLES30.glUniform1i(uHaloMap, FilmHalo.UNIT)
+        GLES30.glUniform4fv(uToneParts, 1, p.tone?.parts ?: NO_PARTS, 0)
+        val layers = FloatArray(Masks.MAX_LAYERS * 4)
+        p.layers.tones.forEachIndexed { i, t -> t?.parts?.copyInto(layers, i * 4) }
+        GLES30.glUniform4fv(uLayerToneParts, Masks.MAX_LAYERS, layers, 0)
+        GLES30.glUniform4fv(uFinishParts, 1, p.finish?.parts ?: NO_PARTS, 0)
+        GLES30.glUniform4fv(uFilmHalo, 1, NO_PARTS, 0)
+    }
+
+    /** After [bind], with the program in use: [FilmHalo] has the map of [p] on its unit. */
+    fun setFilmHalo(p: ShaderParams) = GLES30.glUniform4fv(uFilmHalo, 1, p.filmHalo, 0)
+
+    /** The editor's clipping warning goes by the look's own white and black. After [bind], with the program in use. */
+    fun setClipLevels(l: ClipLevels) {
+        GLES30.glUniform3f(uClipWhite, l.white[0], l.white[1], l.white[2])
+        GLES30.glUniform3f(uClipBlack, l.black[0], l.black[1], l.black[2])
     }
 
     /**
@@ -735,10 +771,14 @@ internal class DevelopProgram(forExport: Boolean, fragment: String = Shaders.fra
         GLES30.glUniform1f(uManualVigMid, l.manualVignetteMidpoint.toFloat())
     }
 
+    /** Makes this the program in use again, after passes of another one. */
+    fun use() = GLES30.glUseProgram(id)
+
     fun release() = GLES30.glDeleteProgram(id)
 
     private companion object {
         val FULL_UV_RECT = floatArrayOf(0f, 0f, 1f, 1f)
+        val NO_PARTS = FloatArray(4)
     }
 }
 
@@ -974,6 +1014,52 @@ internal class FxTexture {
 
     companion object {
         const val UNIT = 15
+    }
+}
+
+/**
+ * The editor's levels, curves and Finish (RGBA32F, [ToneTable.SIZE] wide, read with texelFetch) on their own unit: the photo's
+ * tone, each packed layer's, then Finish's rows ([Shaders.FINISH_ROW]). Uploads only the tables that changed. The unit is one of
+ * the wavelet denoise's, so bind it after those passes, right before the draw.
+ */
+internal class ToneTexture {
+    private var id = 0
+    private val uploaded = arrayOfNulls<Any>(Masks.MAX_LAYERS + 2)
+
+    fun bind(p: ShaderParams) {
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + UNIT)
+        if (id == 0) {
+            id = GlUtil.createTexture(GLES30.GL_NEAREST)
+            GLES30.glTexImage2D(
+                GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA32F, ToneTable.SIZE, Shaders.FINISH_ROW + FinishTable.ROWS, 0,
+                GLES30.GL_RGBA, GLES30.GL_FLOAT, null as java.nio.Buffer?,
+            )
+        }
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, id)
+        GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 4)
+        upload(0, 0, p.tone, p.tone?.data)
+        p.layers.tones.forEachIndexed { i, t -> upload(1 + i, ToneTable.ROWS * (1 + i), t, t?.data) }
+        upload(Masks.MAX_LAYERS + 1, Shaders.FINISH_ROW, p.finish, p.finish?.data)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+    }
+
+    private fun upload(slot: Int, row: Int, table: Any?, data: FloatArray?) {
+        if (table == null || data == null || table === uploaded[slot]) return
+        val buf = ByteBuffer.allocateDirect(data.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+        buf.put(data).position(0)
+        GLES30.glTexSubImage2D(
+            GLES30.GL_TEXTURE_2D, 0, 0, row, ToneTable.SIZE, data.size / (ToneTable.SIZE * 4), GLES30.GL_RGBA, GLES30.GL_FLOAT, buf,
+        )
+        uploaded[slot] = table
+    }
+
+    fun release() {
+        if (id != 0) GLES30.glDeleteTextures(1, intArrayOf(id), 0)
+        id = 0
+    }
+
+    companion object {
+        const val UNIT = 10
     }
 }
 

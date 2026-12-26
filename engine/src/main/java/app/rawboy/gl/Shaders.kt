@@ -1,5 +1,8 @@
 package app.rawboy.gl
 
+import app.rawboy.develop.Masks
+import app.rawboy.develop.ToneTable
+
 /**
  * The develop pipeline, shared by the on-screen preview and the full-resolution export.
  *
@@ -11,6 +14,9 @@ package app.rawboy.gl
  *        -> soft gamut compression -> Rec.709 / sRGB encoding -> optional 3D LUT (display-referred, like the film LUTs expect)
  *        -> point curves (Pro's Curves: RGB, then per channel) -> light leaks (Pro, shaders/light_leak.glsl)
  *        -> light effects (Pro, shaders/light_fx.glsl) -> B&W grey of it all (uMonoFx, Camera's B&W mode).
+ * RawBoy Camera's photo editor draws with a version of its own ([fragment]'s `editor`), the one Metal builds have (ios/shaders/gen.sh):
+ *        the Halation effect (film_halo.glsl) before the lens gains, levels and curves (tone.glsl) after the LUT and the point curves,
+ *        and Finish (finish.glsl) last. The apps without it keep the shader they have, and its cost.
  * Film looks: scatter + halation before the lens gains, and the film, grain and print in place of the tone mapper,
  *        blended with the AgX render by Strength: shaders/film_form.glsl (RawBoy's own formation) in every app.
  *
@@ -30,38 +36,66 @@ internal object Shaders {
     private const val FILM_LEAK = ShaderSources.FILM_LEAK
     private const val LIGHT_FX = ShaderSources.LIGHT_FX
 
-    private fun header(out: String): String = buildString {
+    /** Rows of [ToneTexture] before Finish's: the photo's own tone, then each mask layer's. */
+    const val FINISH_ROW = ToneTable.ROWS * (1 + Masks.MAX_LAYERS)
+
+    /**
+     * What the editor's version has besides. wide_color.glsl gives the colour sums the others use; uWide itself stays 0 here (sRGB).
+     * Metal reads its tables from textures without a sampler, which GLSL ES 3.00 doesn't have, and Finish's rows lie below the tone's
+     * in the same texture: every unit but two is taken.
+     */
+    private val EDITOR: String by lazy {
+        val tables = Regex("""layout\(binding = \d+\) uniform highp texture2D (\w+);""")
+        val sources = ShaderSources.WIDE_COLOR + ShaderSources.TONE + "#define uFinishTable uToneTable\n#define FINISH_ROW $FINISH_ROW\n" +
+            ShaderSources.FINISH.replace(tables, "") + ShaderSources.CLIP_LOOK
+        sources.replace(tables, "uniform highp sampler2D $1;")
+    }
+    private val HALO: String by lazy {
+        ShaderSources.FILM_HALO.replace(Regex("""layout\(binding = \d+\) uniform highp texture2D (\w+);"""), "uniform highp sampler2D $1;")
+    }
+
+    private fun header(out: String, editor: Boolean = false): String = buildString {
         // highp int: fragment shaders default ints to mediump (16-bit on some GPUs),
         // which breaks the 32-bit grain hash.
         append("#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\nprecision highp sampler3D;\n")
         append(out)
+        if (editor) append("#define RB_WIDE 1\n")
         append(DEVELOP)
+        if (editor) append(EDITOR)
         append(FILM_FORM)
+        if (editor) append(HALO)
         append(LENS_BLUR)
     }
 
     /** develop.glsl with its own [main] in place of main_body.glsl (the lens blur's mask pass, BokehTexture). */
     fun fragmentWithMain(main: String): String = header("out vec4 fragColor;\n") + main
 
-    fun fragment(forExport: Boolean): String = buildString {
-        append(header(if (forExport) "out uvec4 fragColor;\n" else "out vec4 fragColor;\n"))
+    /** [editor]: with the stages of RawBoy Camera's photo editor ([ShaderParams.editor]). */
+    fun fragment(forExport: Boolean, editor: Boolean = false): String = buildString {
+        append(header(if (forExport) "out uvec4 fragColor;\n" else "out vec4 fragColor;\n", editor))
         append(LIGHT_LEAK)
         append(FILM_LEAK)
         append(LIGHT_FX)
         append(MAIN_BODY)
         append("    if (uLutAmount > 0.0) c = clamp(applyLut(c), 0.0, 1.0);\n")
         append("    if (uCurveOn > 0.0) c = applyCurves(c);\n")
+        if (editor) {
+            append("    if (dot(uToneParts, vec4(1.0)) > 0.0) c = applyTone(c, uToneParts, 0);\n")
+            append("    if (uLayerCount > 0) c = applyLayerTones(c, lm);\n")
+        }
         append("    if (uLeakCount > 0) c = applyLeaks(c, srcG, outPx);\n")
         append("    if (uFlCount > 0) c = applyFilmLeaks(c, srcG, outPx);\n")
         append("    if (uFxCount > 0) c = applyLightFx(c, srcG, outPx);\n")
         append("    if (uMonoFx > 0.0) c = monoFx(c);\n")
+        if (editor) append("    if (dot(abs(uFinishParts), vec4(1.0)) > 0.0) c = applyFinish(c);\n")
         if (forExport) {
             // 16-bit unsigned integer target: exact, core in GLES 3.0, no float-buffer extension needed.
             append("    if (uClipFrame > 0.5) c *= frameMask(srcG);\n")
             append("    fragColor = uvec4(uvec3(c * 65535.0 + 0.5), 65535u);\n")
         } else {
             append("    float fm = uClipFrame > 0.5 ? frameMask(srcG) : 1.0;\n")
-            append("    if (uClipWarn > 0.0 && fm >= 1.0) c = clipWarning(c);\n")
+            if (editor) append("    if (uMaskView > 0) c = mix(c, vec3(1.0, 0.0, 0.0), 0.5 * lm[max(uMaskView, 1) - 1]);\n")
+            append("    if (uClipWarn > 0.0 && fm >= 1.0) c = ${if (editor) "lookClipWarning" else "clipWarning"}(c);\n")
             append("    fragColor = vec4(c * fm, 1.0);\n")
         }
         append("}\n")

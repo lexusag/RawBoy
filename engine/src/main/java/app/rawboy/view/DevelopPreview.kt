@@ -18,6 +18,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import app.rawboy.develop.ClipLevels
 import app.rawboy.gl.DetailTile
 import app.rawboy.gl.DevelopRenderer
 import app.rawboy.gl.FrameColor
@@ -48,8 +49,12 @@ fun DevelopPreview(
     placeholder: (@Composable () -> Unit)? = null,
     /** Another surface lies in the window beneath this one (RawBoy Camera's viewfinder under its editor): draw above it. */
     overOtherSurface: Boolean = false,
+    /** RawBoy Camera's photo editor: its version of the shader from the first frame on ([DevelopRenderer.editor]). */
+    editor: Boolean = false,
+    /** Where [clipWarning] begins in the photo editor: the look's own white and black. */
+    clipLevels: ClipLevels = ClipLevels.FILE,
 ) {
-    val renderer = remember { DevelopRenderer() }
+    val renderer = remember { DevelopRenderer().also { it.editor = editor } }
     var view by remember { mutableStateOf<GLSurfaceView?>(null) }
     var drawn by remember { mutableStateOf(false) }
     val main = remember { Handler(Looper.getMainLooper()) }
@@ -120,8 +125,9 @@ fun DevelopPreview(
         renderer.margin = margin
         view?.requestRender()
     }
-    LaunchedEffect(clipWarning, view) {
+    LaunchedEffect(clipWarning, clipLevels, view) {
         renderer.clipWarning = clipWarning
+        renderer.clipLevels = clipLevels
         view?.requestRender()
     }
     LaunchedEffect(zoomCenter, zoomScale, view) {
