@@ -43,7 +43,9 @@ class PatternTracker(
     /**
      * One frame's answer: where the patch is, how well it matched (-1..1), its size against the tap's ([scale]),
      * whether it was [found] in this frame (else its last position is held), whether it is lost for good, whether the
-     * whole frame is being [searching] for it, and whether something else nearby matched about as well ([ambiguous]).
+     * whole frame is being [searching] for it, and whether something else nearby matched about as well ([ambiguous]):
+     * beside it ([looseX]), above or below it ([looseY]). Along an upright edge every place looks the same, so there the
+     * answer's y says nothing, but its x does.
      */
     data class Result(
         val x: Float,
@@ -53,8 +55,11 @@ class PatternTracker(
         val scale: Float = 1f,
         val found: Boolean = !lost,
         val searching: Boolean = false,
-        val ambiguous: Boolean = false,
-    )
+        val looseX: Boolean = false,
+        val looseY: Boolean = false,
+    ) {
+        val ambiguous get() = looseX || looseY
+    }
 
     private var width = 0
     private var height = 0
@@ -136,7 +141,8 @@ class PatternTracker(
         }
         var score = 0f
         var found = false
-        var ambiguous = false
+        var looseX = false
+        var looseY = false
         if (searching) {
             val m = searchAgain(grey, width, height, now)
             if (m != null) {
@@ -147,12 +153,13 @@ class PatternTracker(
             val f = follow(grey, width, height, now)
             score = f.score
             found = f.found
-            ambiguous = f.ambiguous
+            looseX = f.looseX
+            looseY = f.looseY
         }
         val unseen = now - lastGood
         val lost = unseen > lostAfterMs + searchForMs
         searching = !lost && unseen > lostAfterMs
-        val result = Result(cx / width, cy / height, score, lost, scale, found, searching, ambiguous)
+        val result = Result(cx / width, cy / height, score, lost, scale, found, searching, looseX, looseY)
         if (lost) stop()
         return result
     }
@@ -203,29 +210,29 @@ class PatternTracker(
     /** For tests: the stored views. */
     internal val viewCount get() = views.size
 
-    private class Followed(val score: Float, val found: Boolean, val ambiguous: Boolean)
-    private class Candidate(val x: Float, val y: Float, val scale: Float, val score: Float, val rank: Float, val ambiguous: Boolean)
-    private class Match(val x: Float, val y: Float, val score: Float, val ambiguous: Boolean)
+    private class Followed(val score: Float, val found: Boolean, val looseX: Boolean = false, val looseY: Boolean = false)
+    private class Candidate(val x: Float, val y: Float, val scale: Float, val score: Float, val rank: Float, val looseX: Boolean, val looseY: Boolean)
+    private class Match(val x: Float, val y: Float, val score: Float, val looseX: Boolean, val looseY: Boolean)
     /** A place found by a search: centre (frame px), scale, correlation and the template that matched. */
     private class Found(val x: Float, val y: Float, val scale: Float, val score: Float, val view: FloatArray)
 
     /** The patch looked for where it should be by now, and learned from a good, unambiguous match. */
     private fun follow(grey: ByteArray, width: Int, height: Int, now: Long): Followed {
-        val t = template ?: return Followed(0f, false, false)
+        val t = template ?: return Followed(0f, false)
         // Where the patch's centre should be now.
         val px = cx + vx
         val py = cy + vy
         val half = size * scale / 2f
         val inside = px - half >= -EDGE && py - half >= -EDGE && px + half <= width + EDGE && py + half <= height + EDGE
-        if (!inside) return Followed(0f, false, false)
+        if (!inside) return Followed(0f, false)
         var best: Candidate? = null
         for (k in SCALE_STEPS) {
             val s = (scale * k).coerceIn(MIN_SCALE, maxScale(width, height))
             val m = search(grey, width, height, t, px, py, s)
             val rank = m.score - if (k == 1f) 0f else SCALE_PENALTY
-            if (best == null || rank > best.rank) best = Candidate(m.x, m.y, s, m.score, rank, m.ambiguous)
+            if (best == null || rank > best.rank) best = Candidate(m.x, m.y, s, m.score, rank, m.looseX, m.looseY)
         }
-        val fd = best ?: return Followed(0f, false, false)
+        val fd = best ?: return Followed(0f, false)
         // Still the tapped subject, not something the template has learned its way onto?
         val patch = FloatArray(size * size)
         sample(grey, width, height, fd.x, fd.y, fd.scale, size, size, patch)
@@ -235,7 +242,7 @@ class PatternTracker(
             // Not found where it should be: look around where it was. Expected past the edge, it keeps going out.
             vx = 0f
             vy = 0f
-            return Followed(score, false, fd.ambiguous)
+            return Followed(score, false, fd.looseX, fd.looseY)
         }
         vx = (fd.x - cx) * VELOCITY_KEEP
         vy = (fd.y - cy) * VELOCITY_KEEP
@@ -243,12 +250,12 @@ class PatternTracker(
         cy = fd.y
         scale = fd.scale
         lastGood = now
-        if (score >= UPDATE_SCORE && !fd.ambiguous) {
+        if (score >= UPDATE_SCORE && !fd.looseX && !fd.looseY) {
             val view = zeroMean(patch)
             keep(view, patch, now)
             blend(t, view)
         }
-        return Followed(score, true, fd.ambiguous)
+        return Followed(score, true, fd.looseX, fd.looseY)
     }
 
     /** The patch's best correlation with what is known to be the subject: the tap's view and the later ones. */
@@ -434,14 +441,17 @@ class PatternTracker(
                 }
             }
         }
-        // The strongest peak elsewhere.
-        var second = -2f
+        // As strong a peak elsewhere: beside, above or below.
+        val rival = peaks[hy * (reach + 1) + hx] - AMBIGUOUS_MARGIN
+        var looseX = false
+        var looseY = false
         for (y in 0..reach) {
             for (x in 0..reach) {
-                if (abs(x - hx) > PEAK_RADIUS || abs(y - hy) > PEAK_RADIUS) second = max(second, peaks[y * (reach + 1) + x])
+                if (peaks[y * (reach + 1) + x] < rival) continue
+                if (abs(x - hx) > PEAK_RADIUS) looseX = true
+                if (abs(y - hy) > PEAK_RADIUS) looseY = true
             }
         }
-        val ambiguous = second >= peaks[hy * (reach + 1) + hx] - AMBIGUOUS_MARGIN
         // Full resolution: a pixel or two around it.
         val tNorm = norm(t)
         var bestX = 2 * hx
@@ -472,7 +482,7 @@ class PatternTracker(
         if (bestY > 0 && bestY < 2 * reach) {
             subY = peak(nccAt(region, rs, bestX, bestY - 1, t, tNorm), bestScore, nccAt(region, rs, bestX, bestY + 1, t, tNorm))
         }
-        return Match(ex + (bestX - reach + subX) * s, ey + (bestY - reach + subY) * s, bestScore, ambiguous)
+        return Match(ex + (bestX - reach + subX) * s, ey + (bestY - reach + subY) * s, bestScore, looseX, looseY)
     }
 
     companion object {

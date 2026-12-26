@@ -3185,7 +3185,7 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
             }
             SettingSwitch(
                 title = "Track subject after tap",
-                subtitle = "Focus follows what you tapped",
+                subtitle = "Focus follows what you tapped: a face, a person, an animal or a thing",
                 checked = settings.trackFocus,
                 onChange = vm::setTrackFocus,
             )

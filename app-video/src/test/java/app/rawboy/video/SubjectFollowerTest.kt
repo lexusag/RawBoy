@@ -1,6 +1,7 @@
 package app.rawboy.video
 
 import app.rawboy.video.capture.SubjectFollower
+import app.rawboy.track.SubjectTracker
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -15,7 +16,7 @@ class SubjectFollowerTest {
     private var now = 10_000L
     private val follower = SubjectFollower(
         listener = object : SubjectFollower.Listener {
-            override fun onSeen(x: Float, y: Float) { seen += x to y }
+            override fun onSeen(sight: SubjectTracker.Sight) { seen += sight.x to sight.y }
             override fun onFocus(x: Float, y: Float) { focused += x to y }
             override fun onEnded(why: SubjectFollower.End) { ended += why }
         },
@@ -57,7 +58,7 @@ class SubjectFollowerTest {
         follower.start(0.5f, 0.5f)
         repeat(48) { frame(W / 2) }
         assertEquals(1, focused.size)
-        assertEquals(47, seen.size)
+        assertEquals("the gimbal is told from the first copy on", 48, seen.size)
     }
 
     @Test

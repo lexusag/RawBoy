@@ -3,6 +3,10 @@ package app.rawboy.gimbal
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
@@ -53,6 +57,10 @@ class Gimbal(context: Context, private val onEvent: (GimbalEvent) -> Unit) {
     private var turnLogged = 0L
     private var refused = 0
     private var moving = false
+    /** When the last command went out. */
+    private var lastSent = 0L
+    /** Every sighting and command in the log: `adb shell setprop log.tag.RawBoyGimbalTrace DEBUG`, then track anew. */
+    private var tracing = false
     private var saved = follow.directions
 
     fun hasPermission(): Boolean =
@@ -95,15 +103,45 @@ class Gimbal(context: Context, private val onEvent: (GimbalEvent) -> Unit) {
         handler.post { thread.quitSafely() }
     }
 
-    /** The tracked subject is at [angles] in a viewfinder frame taken at [at] (System.nanoTime). */
-    fun see(angles: ViewAngles, at: Long, front: Boolean, degrees: Int) {
+    /** The tracked subject is at [angles] in a viewfinder frame taken at [at] (System.nanoTime); [changed]: it is another one. */
+    fun see(angles: ViewAngles, at: Long, front: Boolean, degrees: Int, changed: Boolean = false) {
         if (_status.value != Status.CONNECTED) return
-        handler.post { follow.see(angles, at, front, degrees) }
+        handler.post {
+            if (!feeling) tracing = Log.isLoggable(TRACE, Log.DEBUG)
+            feel(true)
+            follow.see(angles, at, front, degrees, changed)
+            if (tracing) Log.d(TRACE, "seen at %.1f, %.1f deg%s, %d ms ago".format(
+                Locale.ROOT, angles.right, angles.up, if (changed) ", changed" else "", (System.nanoTime() - at) / 1_000_000L,
+            ))
+        }
     }
 
     /** Nothing is tracked any more: the gimbal eases to a stop. */
     fun unfollow() {
-        if (_status.value == Status.CONNECTED) handler.post { follow.stop() }
+        if (_status.value == Status.CONNECTED) handler.post {
+            follow.stop()
+            feel(false)
+        }
+    }
+
+    private val sensors = app.getSystemService(Context.SENSOR_SERVICE) as SensorManager
+    private var feeling = false
+    private val gyroscope = object : SensorEventListener {
+        override fun onSensorChanged(e: SensorEvent) =
+            follow.felt(e.values[0] * DEGREES, e.values[1] * DEGREES, e.values[2] * DEGREES, System.nanoTime())
+
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+    }
+
+    /** The phone's gyroscope is read only while something is followed. */
+    private fun feel(on: Boolean) {
+        if (on == feeling) return
+        feeling = on
+        if (on) {
+            sensors.getDefaultSensor(Sensor.TYPE_GYROSCOPE)?.let { sensors.registerListener(gyroscope, it, SensorManager.SENSOR_DELAY_GAME, handler) }
+        } else {
+            sensors.unregisterListener(gyroscope)
+        }
     }
 
     private fun received(f: Duml.Frame) {
@@ -162,13 +200,14 @@ class Gimbal(context: Context, private val onEvent: (GimbalEvent) -> Unit) {
             handle.tick(SystemClock.uptimeMillis()).forEach(::tell)
             val (yaw, pitch) = follow.speed(System.nanoTime(), handle.stickX, handle.stickY)
             val still = abs(yaw) < MIN_SPEED && abs(pitch) < MIN_SPEED
-            // Nothing is sent while nothing moves, so the stick and the gimbal's own modes work as ever.
+            // Hardly anything is sent while nothing moves, so the stick and the gimbal's own modes work as ever.
             if (!still) {
                 val sent = send(yaw, pitch)
                 if (sent) moving = true
+                if (tracing) Log.d(TRACE, "asked %.1f, %.1f%s".format(Locale.ROOT, yaw, pitch, if (sent) "" else ", not sent"))
                 logTurn(yaw, pitch, sent)
-            } else if (moving && send(0f, 0f)) {
-                moving = false
+            } else if (moving || SystemClock.uptimeMillis() - lastSent > KEEP_AWAKE_MS && handle.stickX == 0f && handle.stickY == 0f) {
+                if (send(0f, 0f)) moving = false
             }
             if (follow.directions != saved) saveDirections()
         }
@@ -206,6 +245,7 @@ class Gimbal(context: Context, private val onEvent: (GimbalEvent) -> Unit) {
             handler.removeCallbacks(tick)
             handle.letGo().forEach(onEvent)
             follow.stop()
+            feel(false)
             _status.value = Status.SEARCHING
         }
         link.onData = { data -> parser.feed(data).forEach(::received) }
@@ -213,13 +253,16 @@ class Gimbal(context: Context, private val onEvent: (GimbalEvent) -> Unit) {
 
     private fun halt() {
         follow.stop()
+        feel(false)
         if (link.ready) send(0f, 0f)
         moving = false
     }
 
     private fun send(yaw: Float, pitch: Float): Boolean {
         sequence = (sequence + 1) and 0xFFFF
-        return link.write(Duml.speed(yaw, pitch, COMMAND_SECONDS, sequence))
+        val sent = link.write(Duml.speed(yaw, pitch, COMMAND_SECONDS, sequence))
+        if (sent) lastSent = SystemClock.uptimeMillis()
+        return sent
     }
 
     private fun loadDirections() = Directions(
@@ -239,11 +282,15 @@ class Gimbal(context: Context, private val onEvent: (GimbalEvent) -> Unit) {
 
     companion object {
         private const val TAG = "RawBoyGimbal"
+        private const val TRACE = "RawBoyGimbalTrace"
         private const val TICK_MS = (GimbalFollow.TICK * 1000f).toLong()
         /** Longer than a few ticks: a lost command doesn't stop a turn, a hung app does. */
         private const val COMMAND_SECONDS = 0.2f
+        /** The gimbal switches itself off after 3 min 10 s without a command, even while it holds a subject that sits still. */
+        private const val KEEP_AWAKE_MS = 60_000L
         private const val TURN_LOG_MS = 1_000L
         private const val MIN_SPEED = 0.05f
+        private val DEGREES = Math.toDegrees(1.0).toFloat()
         private const val LINGER_MS = 5_000L
 
         /** Before Android 12, finding a Bluetooth device takes location access. */
