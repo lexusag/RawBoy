@@ -187,7 +187,7 @@ actor FaceFinder {
             return UInt8(min(t <= 0.0031308 ? t * 12.92 : 1.055 * powf(t, 1 / 2.4) - 0.055, 1) * 255 + 0.5)
         }
         var bytes = Data(count: n * 4)
-        bytes.withUnsafeMutableBytes { out in
+        bytes.withUnsafeMutableBytes { (out: UnsafeMutableRawBufferPointer) in
             for i in 0..<n {
                 let v = simd_max(rgb[i] * k, .zero)
                 let t = v / (1 + v) * 4096

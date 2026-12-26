@@ -135,7 +135,11 @@ final class FaceRetouchTests: XCTestCase {
         XCTAssertGreaterThan(all(110, 150), 0.25)
         let plain = (0..<12).map { all(80 + $0, 185) }.reduce(0, +) / 12
         for a in stride(from: Float(0), to: 6.28, by: 0.5) {
-            let ring = (6...11).map { all(110 + Int((cosf(a) * Float($0)).rounded()), 150 + Int((sinf(a) * Float($0)).rounded())) }.reduce(0, +) / 6
+            var ring: Float = 0
+            for r in 6...11 {
+                let dx = (cosf(a) * Float(r)).rounded(), dy = (sinf(a) * Float(r)).rounded()
+                ring += all(110 + Int(dx), 150 + Int(dy)) / 6
+            }
             XCTAssertEqual(ring, plain, accuracy: 0.05)
         }
         for y in stride(from: 100, through: 200, by: 10) { for x in 178...202 { XCTAssertLessThan(abs(all(x, y)), 0.12, "the edge of the shadow at \(x) \(y)") } }

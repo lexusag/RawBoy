@@ -16,7 +16,8 @@ final class WorkingCopyTests: XCTestCase {
                 var c = 20 + 1500 * u * v
                 if (x + y) % 2 == 0 { c *= x % 2 == 0 ? 0.5 : 0.8 }
                 if hypot(u - 0.7, v - 0.3) < 0.05 { c = 3600 }
-                px[y * w + x] = UInt16(min(max(512 + c + (Float(seed >> 40) / Float(1 << 24) - 0.5) * 30, 0), 4095))
+                let noise = (Float(seed >> 40) / 16_777_216 - 0.5) * 30
+                px[y * w + x] = UInt16(min(max(512 + c + noise, 0), 4095))
             }
         }
         return SyntheticBayerDng.build(width: w, height: h, pixels: px, white: 4095)

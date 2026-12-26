@@ -90,14 +90,19 @@ final class DngAppDataTests: XCTestCase {
         XCTAssertEqual(try pixels(file(big)), try pixels(file(synthetic())), "the test's own swap")
         try check(big, "big endian")
         try check(synthetic() + Data([0]), "odd length")
-        try check(SyntheticBayerDng.build(width: 64, height: 48, pixels: (0..<(64 * 48)).map { UInt16(600 + $0 % 900) }, white: 4095), "Bayer")
+        try check(Self.ramp(64, 48), "Bayer")
+    }
+
+    private static func ramp(_ w: Int, _ h: Int) -> Data {
+        let pixels: [UInt16] = (0..<w * h).map { UInt16(600 + $0 % 900) }
+        return SyntheticBayerDng.build(width: w, height: h, pixels: pixels, white: 4095)
     }
 
     /** A file as the camera saves it, with its developed picture inside: other apps still get that picture and what the file says. */
     func testWithAPreview() throws {
         try XCTSkipUnless(RawImage.hasDngSdk, "built without Adobe DNG SDK")
         for bayer in [false, true] {
-            let raw = bayer ? SyntheticBayerDng.build(width: 640, height: 480, pixels: (0..<(640 * 480)).map { UInt16(600 + $0 % 900) }, white: 4095)
+            let raw = bayer ? Self.ramp(640, 480)
                 : SyntheticLinearDng.build(width: 640, height: 480, pixels: [UInt16](repeating: 9000, count: 640 * 480 * 3))
             let image = try RawImage.open(data: raw)
             defer { image.close() }
