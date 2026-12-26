@@ -368,7 +368,7 @@ struct CameraScreen: View {
     }
     #endif
 
-    var body: some View {
+    private var screen: some View {
         // Portrait: the bar, the full-width viewfinder (video's 9:16 runs on under the buttons), the stock name and the
         // two button rows. Landscape (the phone turned sideways): the picture over the screen's whole height between two
         // narrow columns, the shutter's away from the Dynamic Island. One layout, so the Metal view stays on a turn.
@@ -450,104 +450,114 @@ struct CameraScreen: View {
         #endif
         .background(Color.black)
         .foregroundStyle(.white)
-        // Messages (heat, errors, saving) show in the viewfinder's bottom stack, above the lenses, never over the controls.
-        .sheet(isPresented: $showSettings, onDismiss: settingsClosed) {
-            SettingsSheet(vm: vm, onShowInApp: {
-                showInApp = true
-                showSettings = false
-            })
-        }
-        .sheet(
-            isPresented: Binding(
-                get: { vm.longExposureResult != nil },
-                set: { if !$0 { vm.discardLongExposureResult() } }
-            )
-        ) {
-            LongExposureResultSheet(vm: vm)
-                .presentationDetents([.large])
-                .presentationBackground(.black)
-        }
-        .onChange(of: showSettings) { _, open in vm.setSettingsOpen(open) }
-        .onChange(of: panelShown, initial: true) { _, shown in vm.setPanelOpen(shown) }
-        .background(TouchWatcher(onTouch: vm.touch).allowsHitTesting(false))
-        // Dimmed or asleep, the first touch only wakes: nothing under it hears of it.
-        .overlay {
-            if vm.idleStage >= .dimmed {
-                Color.clear.contentShape(Rectangle()).ignoresSafeArea()
-                    .gesture(DragGesture(minimumDistance: 0).onEnded { _ in vm.userActivity() })
+    }
+
+    /** The screen with its sheets and full-screen covers. */
+    private var presented: some View {
+        screen
+            // Messages (heat, errors, saving) show in the viewfinder's bottom stack, above the lenses, never over the controls.
+            .sheet(isPresented: $showSettings, onDismiss: settingsClosed) {
+                SettingsSheet(vm: vm, onShowInApp: {
+                    showInApp = true
+                    showSettings = false
+                })
             }
-        }
-        .fullScreenCover(isPresented: $showGallery, onDismiss: galleryDismissed) {
-            GalleryView(store: vm.gallery, onDismiss: { showGallery = false },
-                        saveTimelapse: { await vm.saveTimelapseVideo($0) }, restore: restoreEdit, onEditor: vm.photoEditorOpened,
-                        savesInApp: vm.settings.onlyInRawBoy, openFilter: galleryFilter)
-        }
-        // A timelapse take that just ended opens its editor; the camera behind it is stopped like behind the gallery.
-        .fullScreenCover(item: $vm.timelapseToEdit) { manifest in
-            TimelapseEditor(manifest: manifest, saveToPhotos: { await vm.saveTimelapseVideo($0) },
-                            onClose: { vm.timelapseToEdit = nil })
-        }
-        .alert(tr("End the series?"), isPresented: Binding(get: { vm.interval.asksToStop }, set: { vm.interval.asksToStop = $0 })) {
-            Button(tr("End"), role: .destructive) { vm.endSeries(.stopped) }
-            Button(tr("Go on"), role: .cancel) { vm.interval.keepLight() }
-        } message: {
-            if let series {
-                let clip = IntervalForecast.clock(series.clipSeconds)
-                Text(series.planned.map { tr("%s of %s frames taken: a clip of %s. The frames stay.", series.taken, $0, clip) }
-                    ?? tr("%s taken: a clip of %s. The frames stay.", trFrames(series.taken), clip))
+            .sheet(
+                isPresented: Binding(
+                    get: { vm.longExposureResult != nil },
+                    set: { if !$0 { vm.discardLongExposureResult() } }
+                )
+            ) {
+                LongExposureResultSheet(vm: vm)
+                    .presentationDetents([.large])
+                    .presentationBackground(.black)
             }
-        }
-        // While a series starts nothing answers a touch but the shutter, which calls it off.
-        .overlayPreferenceValue(ShutterPlace.self) { place in
-            if vm.seriesStarting {
-                GeometryReader { area in
-                    Color.clear.contentShape(AllBut(hole: place.map { area[$0] } ?? .zero), eoFill: true)
+            .onChange(of: showSettings) { _, open in vm.setSettingsOpen(open) }
+            .onChange(of: panelShown, initial: true) { _, shown in vm.setPanelOpen(shown) }
+            .background(TouchWatcher(onTouch: vm.touch).allowsHitTesting(false))
+            // Dimmed or asleep, the first touch only wakes: nothing under it hears of it.
+            .overlay {
+                if vm.idleStage >= .dimmed {
+                    Color.clear.contentShape(Rectangle()).ignoresSafeArea()
+                        .gesture(DragGesture(minimumDistance: 0).onEnded { _ in vm.userActivity() })
                 }
-                .ignoresSafeArea()
-                .accessibilityHidden(true)
             }
-        }
-        .overlay {
-            if vm.interval.dark, let series { SeriesDarkScreen(run: series, wake: vm.interval.keepLight) }
-        }
-        .fileImporter(isPresented: $drivePicker, allowedContentTypes: [.folder]) { result in
-            guard case .success(let folder) = result else { return }
-            if vm.interval.setDrive(folder) {
-                vm.notices.post(Notice(tr("The series is written to the SSD. Don't disconnect it while shooting."), key: "series"))
-            } else {
-                vm.notices.post(Notice(tr("This folder can't be used: pick another one."), level: .warning, key: "series"))
+            .fullScreenCover(isPresented: $showGallery, onDismiss: galleryDismissed) {
+                GalleryView(store: vm.gallery, onDismiss: { showGallery = false },
+                            saveTimelapse: { await vm.saveTimelapseVideo($0) }, restore: restoreEdit, onEditor: vm.photoEditorOpened,
+                            savesInApp: vm.settings.onlyInRawBoy, openFilter: galleryFilter)
             }
-        }
-        .statusBarHidden(vm.interval.dark)
-        .persistentSystemOverlays(vm.interval.dark ? .hidden : .automatic)
-        .onChange(of: vm.intervalOn) { _, _ in formatMenu = false }
-        .onChange(of: series != nil) { _, running in
-            guard running else { return }
-            formatMenu = false
-            stockTrayOpen = false
-            fxOpen = false
-            panelOpen = false
-        }
-        .onChange(of: vm.timelapseToEdit == nil) { _, closed in
-            if closed { if !showGallery { vm.galleryClosed() } } else { vm.galleryOpened() }
-        }
-        .onChange(of: vm.recordingSeconds != nil) { _, recording in
-            if recording { stockTrayOpen = false }
-        }
-        // The camera behind a gallery that stays open is stopped (battery) and started again when it closes.
-        .onChange(of: showGallery) { _, open in
-            if open { vm.galleryOpened() } else { vm.galleryClosed() }
-        }
-        // The system ended the app while a photo was being edited, moments ago: back to it. Later the camera comes first.
-        .onAppear(perform: restoreEditor)
+            // A timelapse take that just ended opens its editor; the camera behind it is stopped like behind the gallery.
+            .fullScreenCover(item: $vm.timelapseToEdit) { manifest in
+                TimelapseEditor(manifest: manifest, saveToPhotos: { await vm.saveTimelapseVideo($0) },
+                                onClose: { vm.timelapseToEdit = nil })
+            }
+    }
+
+    // The body is split in three: as one chain of modifiers, CI's Xcode 26 gives up type-checking it.
+    var body: some View {
+        presented
+            .alert(tr("End the series?"), isPresented: Binding(get: { vm.interval.asksToStop }, set: { vm.interval.asksToStop = $0 })) {
+                Button(tr("End"), role: .destructive) { vm.endSeries(.stopped) }
+                Button(tr("Go on"), role: .cancel) { vm.interval.keepLight() }
+            } message: {
+                if let series {
+                    let clip = IntervalForecast.clock(series.clipSeconds)
+                    Text(series.planned.map { tr("%s of %s frames taken: a clip of %s. The frames stay.", series.taken, $0, clip) }
+                        ?? tr("%s taken: a clip of %s. The frames stay.", trFrames(series.taken), clip))
+                }
+            }
+            // While a series starts nothing answers a touch but the shutter, which calls it off.
+            .overlayPreferenceValue(ShutterPlace.self) { place in
+                if vm.seriesStarting {
+                    GeometryReader { area in
+                        Color.clear.contentShape(AllBut(hole: place.map { area[$0] } ?? .zero), eoFill: true)
+                    }
+                    .ignoresSafeArea()
+                    .accessibilityHidden(true)
+                }
+            }
+            .overlay {
+                if vm.interval.dark, let series { SeriesDarkScreen(run: series, wake: vm.interval.keepLight) }
+            }
+            .fileImporter(isPresented: $drivePicker, allowedContentTypes: [.folder]) { result in
+                guard case .success(let folder) = result else { return }
+                if vm.interval.setDrive(folder) {
+                    vm.notices.post(Notice(tr("The series is written to the SSD. Don't disconnect it while shooting."), key: "series"))
+                } else {
+                    vm.notices.post(Notice(tr("This folder can't be used: pick another one."), level: .warning, key: "series"))
+                }
+            }
+            .statusBarHidden(vm.interval.dark)
+            .persistentSystemOverlays(vm.interval.dark ? .hidden : .automatic)
+            .onChange(of: vm.intervalOn) { _, _ in formatMenu = false }
+            .onChange(of: series != nil) { _, running in
+                guard running else { return }
+                formatMenu = false
+                stockTrayOpen = false
+                fxOpen = false
+                panelOpen = false
+            }
+            .onChange(of: vm.timelapseToEdit == nil) { _, closed in
+                if closed { if !showGallery { vm.galleryClosed() } } else { vm.galleryOpened() }
+            }
+            .onChange(of: vm.recordingSeconds != nil) { _, recording in
+                if recording { stockTrayOpen = false }
+            }
+            // The camera behind a gallery that stays open is stopped (battery) and started again when it closes.
+            .onChange(of: showGallery) { _, open in
+                if open { vm.galleryOpened() } else { vm.galleryClosed() }
+            }
+            // The system ended the app while a photo was being edited, moments ago: back to it. Later the camera comes first.
+            .onAppear(perform: restoreEditor)
         #if DEBUG
-        // Debug: RAWBOY_OPEN_GALLERY=1 opens the gallery at launch (the simulator has no shots to tap).
-        .onAppear { if ProcessInfo.processInfo.environment["RAWBOY_OPEN_GALLERY"] != nil { showGallery = true } }
-        // Debug: RAWBOY_SEED_GALLERY=a.RAF:b.jpg copies these files of the Mac into the gallery's albums (JPEGs into the
-        // photos', the rest into the raws').
-        .task { await seedGallery() }
+            // Debug: RAWBOY_OPEN_GALLERY=1 opens the gallery at launch (the simulator has no shots to tap).
+            .onAppear { if ProcessInfo.processInfo.environment["RAWBOY_OPEN_GALLERY"] != nil { showGallery = true } }
+            // Debug: RAWBOY_SEED_GALLERY=a.RAF:b.jpg copies these files of the Mac into the gallery's albums (JPEGs into the
+            // photos', the rest into the raws').
+            .task { await seedGallery() }
         #endif
-        .onChange(of: vm.shutterCount) { _, _ in shutterFeedback() }
+            .onChange(of: vm.shutterCount) { _, _ in shutterFeedback() }
     }
 
     /** The viewfinder blinks dark, the shutter button dips, and a haptic tick. */
