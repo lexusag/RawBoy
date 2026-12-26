@@ -412,6 +412,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         gallery.restrictTo(emptySet())
     }
 
+    /** The gallery's editor saved a photo: it is shown too when the camera is open over the lock screen. */
+    fun onEditSaved(uri: Uri) {
+        _sessionGalleryUris.update { it + uri }
+        viewModelScope.launch { gallery.refresh(if (_sessionOnlyGallery.value) _sessionGalleryUris.value else null) }
+    }
+
     /** Refreshes the shutter thumbnail after closing the internal gallery (e.g. after deleting the latest shot). */
     fun syncLastShotFromGallery() {
         viewModelScope.launch {

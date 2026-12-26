@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.SurfaceTexture
 import android.media.MediaPlayer
 import android.net.Uri
+import android.util.Log
 import android.view.Surface
 import android.view.TextureView
 import androidx.activity.compose.BackHandler
@@ -106,12 +107,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.rawboy.camera.CameraSettings
 import app.rawboy.camera.Edition
+import app.rawboy.camera.edit.OpenPhoto
+import app.rawboy.camera.edit.PhotoEditorScreen
 import app.rawboy.camera.i18n.tr
 import app.rawboy.camera.ui.CameraAccent
 import java.text.DateFormat
 import java.util.Date
 import kotlin.math.abs
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -121,17 +127,19 @@ private val GalleryRaised = Color(0xFF26262A)
 private val GalleryAccent = CameraAccent
 private val GalleryAccentInk = Color(0xFF1A1206)
 private val GalleryDanger = Color(0xFFFF6B6B)
+private const val PREVIEW_WAIT_MS = 2500L
 
 /**
  * Full-screen in-app gallery for Android RawBoy Camera: opens directly on the newest shot with
  * pinch-to-zoom, horizontal paging, inline video playback, EXIF info, RAW/JPEG sharing,
- * Edit in RawBoy Pro, Open in Photos, deletion, lock-screen session isolation, and a 3-column grid
+ * the photo editor ([PhotoEditorScreen]), Open in Photos, deletion, lock-screen session isolation, and a 3-column grid
  * with filters and multi-select.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun GalleryScreen(
     store: GalleryStore,
+    settings: CameraSettings,
     sessionOnly: Boolean,
     sessionUris: Set<Uri>?,
     onDismiss: () -> Unit,
@@ -139,6 +147,7 @@ fun GalleryScreen(
     onShare: (List<Uri>, String) -> Unit,
     onEditInRawBoy: (Uri, String) -> Unit,
     onStabilize: (GalleryItemGroup, java.io.File) -> Unit = { _, _ -> },
+    onSaved: (Uri) -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -155,6 +164,38 @@ fun GalleryScreen(
     var exifItem by remember { mutableStateOf<GalleryItemGroup?>(null) }
     var confirmDelete by remember { mutableStateOf<List<GalleryItemGroup>?>(null) }
     var wifiShare by remember { mutableStateOf<List<GalleryItemGroup>?>(null) }
+    var editing by remember { mutableStateOf<GalleryItemGroup?>(null) }
+    var preparing by remember { mutableStateOf<Job?>(null) }
+    var shareFailed by remember { mutableStateOf(false) }
+    val edited by store.edits.edited.collectAsStateWithLifecycle()
+
+    /** Shares photos as they look here: an edited one as a copy with its edit, which is made first if need be. */
+    fun shareAsShown(chosen: List<GalleryItemGroup>, mime: String) {
+        if (preparing?.isActive == true) return
+        if (chosen.none { store.isEdited(it, edited) }) {
+            onShare(chosen.map { Uri.parse(it.primary.id) }, mime)
+            return
+        }
+        preparing = scope.launch {
+            try {
+                val uris = chosen.map { item ->
+                    if (store.isEdited(item, edited)) {
+                        OpenPhoto.sharedCopy(context.applicationContext, scope, item, settings, onSaved)
+                    } else {
+                        Uri.parse(item.primary.id)
+                    }
+                }
+                onShare(uris, if (chosen.size == 1) context.contentResolver.getType(uris[0]) ?: mime else mime)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Log.w("RawBoyCamera", "could not make a copy to share", e)
+                shareFailed = true
+            } finally {
+                preparing = null
+            }
+        }
+    }
 
     LaunchedEffect(sessionOnly, sessionUris) {
         if (sessionOnly) store.restrictTo(sessionUris.orEmpty())
@@ -184,8 +225,9 @@ fun GalleryScreen(
         }
     }
 
-    BackHandler(enabled = wifiShare == null) {
+    BackHandler(enabled = wifiShare == null && editing == null) {
         when {
+            preparing != null -> preparing?.cancel()
             selecting -> {
                 selecting = false
                 selectedIds = emptySet()
@@ -200,7 +242,9 @@ fun GalleryScreen(
             .fillMaxSize()
             .background(GalleryBg),
     ) {
-        if (showGrid) {
+        if (editing != null) {
+            // Under the editor nothing is shown: every change there would load the photo here again.
+        } else if (showGrid) {
             GalleryGridView(
                 store = store,
                 items = visibleItems,
@@ -231,11 +275,10 @@ fun GalleryScreen(
                 onBatchShare = {
                     val chosen = visibleItems.filter { it.id in selectedIds }
                     if (chosen.isNotEmpty()) {
-                        val uris = chosen.map { Uri.parse(it.primary.id) }
                         val mime = if (chosen.all { it.primary.isVideo }) "video/*"
                         else if (chosen.none { it.primary.isVideo }) "image/*"
                         else "*/*"
-                        onShare(uris, mime)
+                        shareAsShown(chosen, mime)
                     }
                 },
                 onBatchWifi = {
@@ -255,18 +298,17 @@ fun GalleryScreen(
                 loading = loading,
                 selectedId = selectedId,
                 showChrome = showChrome,
-                proInstalled = proInstalled,
                 onSelectedIdChange = { selectedId = it },
                 onToggleChrome = { showChrome = !showChrome },
                 onOpenGrid = { showGrid = true },
                 onShare = { item, preferRaw ->
-                    val entry = if (preferRaw && item.raw != null) item.raw else item.primary
-                    onShare(listOf(Uri.parse(entry.id)), GalleryStore.mimeTypeOf(item, preferRaw))
+                    if (preferRaw && item.raw != null) {
+                        onShare(listOf(Uri.parse(item.raw.id)), GalleryStore.mimeTypeOf(item, preferRaw = true))
+                    } else {
+                        shareAsShown(listOf(item), GalleryStore.mimeTypeOf(item))
+                    }
                 },
-                onEditInRawBoy = { item ->
-                    val entry = item.raw ?: item.primary
-                    onEditInRawBoy(Uri.parse(entry.id), GalleryStore.mimeTypeOf(item, preferRaw = item.raw != null))
-                },
+                onEdit = { editing = it },
                 onOpenExternal = { item ->
                     onOpenExternal(Uri.parse(item.primary.id), GalleryStore.mimeTypeOf(item, preferRaw = false))
                 },
@@ -278,6 +320,30 @@ fun GalleryScreen(
             )
         }
         wifiShare?.let { chosen -> WifiShareScreen(items = chosen, onClose = { wifiShare = null }) }
+        editing?.let { item ->
+            PhotoEditorScreen(
+                item, settings, onSaved,
+                onEditInRawBoy = if (!proInstalled) null else {
+                    {
+                        val entry = item.raw ?: item.primary
+                        onEditInRawBoy(Uri.parse(entry.id), GalleryStore.mimeTypeOf(item, preferRaw = item.raw != null))
+                    }
+                },
+                onClose = { editing = null },
+            )
+        }
+        if (preparing != null) {
+            Column(
+                Modifier.fillMaxSize().background(Color(0x99000000)).pointerInput(Unit) { detectTapGestures {} },
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                CircularProgressIndicator(color = GalleryAccent)
+                Spacer(Modifier.height(10.dp))
+                Text(tr("Saving a copy with the edit…"), color = Color.White, fontSize = 14.sp)
+                TextButton(onClick = { preparing?.cancel() }) { Text(tr("Cancel"), color = Color.White) }
+            }
+        }
     }
 
     exifItem?.let { item ->
@@ -288,6 +354,16 @@ fun GalleryScreen(
         ) {
             GalleryExifSheetContent(store = store, item = item)
         }
+    }
+
+    if (shareFailed) {
+        AlertDialog(
+            onDismissRequest = { shareFailed = false },
+            containerColor = GallerySurface,
+            textContentColor = Color.White,
+            text = { Text(tr("Could not make a copy with the edit")) },
+            confirmButton = { TextButton(onClick = { shareFailed = false }) { Text(tr("Close"), color = Color.White) } },
+        )
     }
 
     confirmDelete?.let { targets ->
@@ -336,12 +412,11 @@ private fun GalleryPagerView(
     loading: Boolean,
     selectedId: String?,
     showChrome: Boolean,
-    proInstalled: Boolean,
     onSelectedIdChange: (String) -> Unit,
     onToggleChrome: () -> Unit,
     onOpenGrid: () -> Unit,
     onShare: (GalleryItemGroup, Boolean) -> Unit,
-    onEditInRawBoy: (GalleryItemGroup) -> Unit,
+    onEdit: (GalleryItemGroup) -> Unit,
     onOpenExternal: (GalleryItemGroup) -> Unit,
     onInfo: (GalleryItemGroup) -> Unit,
     onStabilize: (GalleryItemGroup) -> Unit,
@@ -484,6 +559,10 @@ private fun GalleryPagerView(
                                 color = Color.White.copy(alpha = 0.75f),
                                 fontSize = 11.sp,
                             )
+                            val edited by store.edits.edited.collectAsStateWithLifecycle()
+                            if (store.isEdited(currentItem, edited)) {
+                                Text(tr("Edited"), color = Color.White.copy(alpha = 0.75f), fontSize = 11.sp)
+                            }
                         }
                     }
                 } else {
@@ -525,11 +604,11 @@ private fun GalleryPagerView(
                             onClick = { onShare(currentItem, true) },
                         )
                     }
-                    if (proInstalled && !currentItem.primary.isVideo) {
+                    if (!currentItem.primary.isVideo) {
                         GalleryActionButton(
                             icon = Icons.Filled.Edit,
                             label = tr("Edit"),
-                            onClick = { onEditInRawBoy(currentItem) },
+                            onClick = { onEdit(currentItem) },
                         )
                     }
                     if (remember(currentItem.id) { canStabilize(currentItem) }) {
@@ -607,7 +686,10 @@ private fun GalleryPhotoPage(
     onSwipeUp: () -> Unit,
 ) {
     var bitmap by remember(item.id) { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(item.id) {
+    val edited by store.edits.edited.collectAsStateWithLifecycle()
+    LaunchedEffect(item.id, store.editStamp(item, edited)) {
+        // The editor's picture of the edit is made as it closes: a moment's wait instead of showing the photo without it.
+        if (store.awaitsPreview(item, edited)) delay(PREVIEW_WAIT_MS)
         bitmap = store.loadFullImage(item)
     }
 
@@ -1276,7 +1358,8 @@ private fun GalleryGridTile(
     onLongClick: () -> Unit,
 ) {
     var thumb by remember(item.id) { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(item.id) {
+    val edited by store.edits.edited.collectAsStateWithLifecycle()
+    LaunchedEffect(item.id, store.editStamp(item, edited)) {
         thumb = store.loadThumbnail(item)
     }
 
@@ -1323,6 +1406,20 @@ private fun GalleryGridTile(
                     )
                 }
             }
+        }
+
+        if (store.isEdited(item, edited)) {
+            Icon(
+                Icons.Filled.Edit,
+                contentDescription = tr("Edited"),
+                tint = Color.White,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(4.dp)
+                    .background(Color(0x99000000), RoundedCornerShape(4.dp))
+                    .padding(3.dp)
+                    .size(12.dp),
+            )
         }
 
         if (selecting) {

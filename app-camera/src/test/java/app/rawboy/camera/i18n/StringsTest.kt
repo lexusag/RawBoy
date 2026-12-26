@@ -67,4 +67,11 @@ class StringsTest {
             assertEquals(false, tr(key) == key)
         }
     }
+
+    @Test
+    fun theEditorsDialsAreTranslated() {
+        for (title in app.rawboy.camera.edit.EditDial.entries.map { it.title } + app.rawboy.camera.edit.CropDial.entries.map { it.title }) {
+            assertEquals(title, true, title in UKRAINIAN)
+        }
+    }
 }

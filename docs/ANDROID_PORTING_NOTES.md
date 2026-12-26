@@ -229,6 +229,9 @@ day, **M** two to five days, **L** one to three weeks.
 
 - Priority: high. Effort: L, best done in the stages below. Needs phone check: yes.
 - Added 2026-12-25. As above, nothing here was built or run on Android.
+- Done 2026-12-26: Look with Grain, Bloom and Halation, Adjust, Crop, saving as you go, Revert and a copy with the edit
+  (`app-camera/.../edit/`, unchecked on a phone). Next: levels and curves with the last step, then local edits, retouch, and presets with
+  copy and paste.
 - What it is: **Edit** in the iOS gallery, with Look, Adjust, Retouch and Crop. User side: `docs/camera.md`; feature rows:
   `docs/features-camera.md`; screens and rules: `design/ios-camera/40-editor-simpler-spec.md`.
 - iOS source: `ios/Camera/edit/` (screens, store, export, presets), `ios/Camera/gallery/`, engine `session/WorkingCopy.swift`

@@ -209,7 +209,7 @@ correctly); **Settings › Mirror selfies** (Android; iOS: *Mirror front camera*
   one-asset RAW+JPEG pair (below) is one entry, shown (grid, pager, shutter thumbnail) from its own JPEG, never Photos'
   render of the DNG, and Share RAW hands out its DNG. On
   **Android**, MediaStore Scoped Storage reads the app's own shots with no `READ_MEDIA_IMAGES` permission, supports
-  session-only review over the lock screen, and includes one-tap **Edit** (into RawBoy Pro when installed) and
+  session-only review over the lock screen, and includes one-tap **Edit** (the photo editor, below) and
   **Photos** (external viewer) actions.
 - **Only in RawBoy** (iOS, 2026-12-25): **Settings › Saving › Save to** chooses where new photos and videos go: **Photos** (as always), or **Only in RawBoy**, the
   gallery inside the app. It holds for JPEG, RAW, the two together, bursts, long exposures and videos; a timelapse is in the app until you save it. The choice is taken at the shutter:
@@ -228,6 +228,19 @@ correctly); **Settings › Mirror selfies** (Android; iOS: *Mirror front camera*
   deletes those after one question (iOS's own for photos in Photos, the app's for those only in RawBoy). The counts follow the filter in use. Nothing is deleted by a mark alone.
 - **All Photos** (iOS, 2026-12-26): the button at the top of the viewer opens the grid; a swipe down still does. Held sideways the viewer has its buttons in a
   column at the right of the photo, and the grid has five photos in a row with its bars at the top and bottom.
+- **Photo editor on Android** (2026-12-26, the first part of the iPhone's, which is described after it): **Edit** in the gallery opens a photo, RAW, JPEG or HEIC, one at a time.
+  Three tabs, a row of names and one ruler, held upright or sideways; it opens on **Adjust**, and a yellow dot marks a tab with edits.
+  - **Adjust**: **Auto** (RAW: the camera's own light and white balance), Exposure, Contrast, Highlights, Shadows, Warmth and Saturation; **More ›** has Whites, Blacks, Local contrast, Tint,
+    **White balance** (Pick, then tap something grey), Sharpening, Noise and Color noise. Numbers count from the photo as it was shot. **↺** beside the ruler puts a value back.
+  - **Look**: every film, look and black and white stock of the camera on small cards, with its strength; what was turned by hand stays turned as far. **Effects ›** has Grain, Bloom and, with a film,
+    Halation. What a JPEG has in its pixels already says **In photo** and can't be added twice.
+  - **Crop**: the frame, shapes (a second tap turns one from lying to standing), Rotate, Flip, Straighten, Vertical and Horizontal.
+  - Hold the photo to see it as shot, double tap for 100%, pinch to zoom. Undo and redo are at the top; ⋯ has the histogram, **Revert to original** and, with RawBoy installed, **Open the original in RawBoy**.
+  - **Saved as you go** in the app's own storage; the files in the phone's gallery are never changed. The camera records how each photo is shot from this version on. An older RAW opens with the
+    look its EXIF names, or the camera's present one, and its develop is worked out again, so it can differ a little from its JPEG.
+  - The gallery shows the edited picture and marks it **Edited**. **Export** saves a new photo (`…-edit.jpg` or `.heic`) with the size, quality and format of Settings. **Share** shares such a copy, and
+    makes it first if need be; **Share RAW** and **Wi-Fi** send the original files. Deleting a photo deletes its edit.
+  - A copy has no date stamp, film frame or random light leak that the camera put on the JPEG; the original JPEG keeps its own.
 - **Photo editor** (iOS, 2026-12-24): **Edit** in the gallery opens a photo, RAW or JPEG. Under the photo there are always the same three things: a row of
   names, one ruler and four tabs, **Look**, **Adjust**, **Retouch** and **Crop**; a yellow dot marks a tab with edits. It always opens on **Adjust**, whatever tab was used last.
   - **The row**: a plain name is a value: pick it and turn the ruler. The picked one is yellow, one that was changed is white with its number, one that wasn't is

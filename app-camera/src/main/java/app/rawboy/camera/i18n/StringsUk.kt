@@ -1312,4 +1312,106 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "Скануйте код камерою іншого пристрою або відкрийте цю адресу в його браузері (та сама Wi-Fi чи точка доступу телефону):",
     "The screen stays awake while this screen is open. Sharing stops when you leave it, or after 10 minutes without use. Files are sent from where they are: nothing is copied, moved or deleted. Anyone on the same network who has the address can download them, so use a network you trust." to
         "Екран не гасне, поки цей екран відкрито. Надсилання зупиняється, коли ви його залишаєте, або після 10 хвилин без використання. Файли надсилаються звідти, де вони є: нічого не копіюється, не переміщується й не видаляється. Кожен у цій мережі, хто має адресу, може їх завантажити, тож користуйтеся довіреною мережею.",
+    "AUTO works with RAW photos" to
+        "АВТО працює з RAW-фото",
+    "Adjust" to
+        "Корекція",
+    "Already in this JPEG" to
+        "Уже є в цьому JPEG",
+    "As shot" to
+        "Як знято",
+    "Blacks" to
+        "Чорне",
+    "Bloom" to
+        "Світіння",
+    "Color noise" to
+        "Кольоровий шум",
+    "Contrast" to
+        "Контраст",
+    "Could not make a copy with the edit" to
+        "Не вдалося зробити копію з правками",
+    "Could not save the edit" to
+        "Не вдалося зберегти правки",
+    "Crop" to
+        "Кадрування",
+    "Edited" to
+        "Змінено",
+    "Export" to
+        "Експорт",
+    "Export failed: %s" to
+        "Не вдалося експортувати: %s",
+    "Exporting…" to
+        "Експорт…",
+    "Flip" to
+        "Віддзеркалити",
+    "Free" to
+        "Вільно",
+    "Halation" to
+        "Галація",
+    "Hide histogram" to
+        "Сховати гістограму",
+    "Highlights" to
+        "Світла",
+    "Horizontal" to
+        "Горизонталь",
+    "In photo" to
+        "У фото",
+    "Light and color are already automatic" to
+        "Світло й колір уже автоматичні",
+    "Local contrast" to
+        "Локальний контраст",
+    "Looks" to
+        "Стилі",
+    "More" to
+        "Ще",
+    "No white balance makes that spot grey" to
+        "Жоден баланс білого не зробить це місце сірим",
+    "Noise" to
+        "Шум",
+    "Open the original in RawBoy" to
+        "Відкрити оригінал у RawBoy",
+    "Original" to
+        "Оригінал",
+    "Photo. Double tap for full size, hold for the photo as shot" to
+        "Фото. Двічі торкніться для повного розміру, утримуйте, щоб побачити, як знято",
+    "Pick" to
+        "Вибрати",
+    "Redo" to
+        "Повторити",
+    "Reset %s" to
+        "Скинути: %s",
+    "Revert to original" to
+        "Повернути оригінал",
+    "Rotate" to
+        "Повернути",
+    "Saturation" to
+        "Насиченість",
+    "Saved as a new photo" to
+        "Збережено як нове фото",
+    "Saving a copy with the edit…" to
+        "Збереження копії з правками…",
+    "Shadows" to
+        "Тіні",
+    "Sharpening" to
+        "Різкість",
+    "Show histogram" to
+        "Показати гістограму",
+    "Straighten" to
+        "Вирівняти",
+    "Strength" to
+        "Сила",
+    "Tap something that should be white or grey" to
+        "Торкніться того, що має бути білим або сірим",
+    "That spot is blown out: tap a grey that isn't" to
+        "Це місце засвічене: торкніться незасвіченого сірого",
+    "This photo can't be opened" to
+        "Це фото не вдається відкрити",
+    "Tint" to
+        "Відтінок",
+    "Undo" to
+        "Скасувати",
+    "Vertical" to
+        "Вертикаль",
+    "Whites" to
+        "Біле",
 )

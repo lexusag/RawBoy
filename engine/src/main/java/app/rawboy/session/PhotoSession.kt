@@ -179,6 +179,7 @@ class PhotoSession(
 
     private var image: RawImage? = null
     private var params = DevelopParams()
+    private var render = RenderContext.DEFAULT
     private var viewWidth = 0
     private var viewHeight = 0
 
@@ -227,10 +228,12 @@ class PhotoSession(
     /**
      * Decodes [uri] and swaps it in. [initialParams] maps the file's as-shot defaults
      * to the params to start with (e.g. carrying edits over from the previous photo).
-     * Throws on failure; the previous photo stays open then.
+     * Throws on failure; the previous photo stays open then. [render]: how the file is decoded and grained besides its
+     * params, where another app developed it first (RawBoy Camera's own shots).
      */
-    suspend fun open(uri: Uri, initialParams: (defaults: DevelopParams) -> DevelopParams): Opened {
-        val loaded = withContext(Dispatchers.Default) { load(context, uri) }
+    suspend fun open(uri: Uri, render: RenderContext = RenderContext.DEFAULT, initialParams: (defaults: DevelopParams) -> DevelopParams): Opened {
+        val loaded = withContext(Dispatchers.Default) { load(context, uri, render) }
+        this.render = render
         exitZoom()
         image?.close()
         image = loaded.image
@@ -277,6 +280,11 @@ class PhotoSession(
         return Opened(loaded.image.shotInfo.line().ifEmpty { loaded.image.description }, defaults, params)
     }
 
+    /** The grain's size and strength factors from here on (RawBoy Camera: they go with the look). Call [shaderParams] again. */
+    fun setGrain(size: Float, strength: Float) {
+        render = render.copy(grainSize = size, grainStrength = strength)
+    }
+
     /** Applies new slider values: starts skin detection / healing / live portrait retouch and keeps the zoom tile valid. */
     fun setParams(newParams: DevelopParams) {
         val before = params
@@ -313,6 +321,7 @@ class PhotoSession(
     ): ShaderParams =
         ShaderParams.from(
             p, defaults, lut, lensFor(p), _base.value, _bloomSources.value, (_skin.value as? SkinState.Ready)?.mask,
+            grainSizeScale = render.grainSize, grainStrength = render.grainStrength,
             maskView = maskView, brushFor = ::brushRaster, film = film, bokehSource = _bokehSource.value,
             flareSource = _flareSource.value,
             retouchMap = _retouchMap.value, checkView = checkView,
@@ -997,7 +1006,18 @@ class PhotoSession(
         settings: ExportSettings,
         naming: OutputNaming = OutputNaming(),
         onProgress: (Float) -> Unit,
-    ): String {
+    ): String = exportFile(p, defaults, sourceUri, sourceName, settings, naming, onProgress).name
+
+    /** As [export], also returning the file's MediaStore item. */
+    suspend fun exportFile(
+        p: DevelopParams,
+        defaults: DevelopParams,
+        sourceUri: Uri?,
+        sourceName: String,
+        settings: ExportSettings,
+        naming: OutputNaming = OutputNaming(),
+        onProgress: (Float) -> Unit,
+    ): Exporter.Exported {
         val img = image ?: throw IllegalStateException("No photo open")
         healNow()
         if (bloomStale && (p.bloom > 0f || p.film != null)) refreshBloom()
@@ -1011,13 +1031,14 @@ class PhotoSession(
         flareJob?.join()
         val exportParams = ShaderParams.from(
             p, defaults, lut, lensFor(p), _base.value, _bloomSources.value, (_skin.value as? SkinState.Ready)?.mask,
+            grainSizeScale = render.grainSize, grainStrength = render.grainStrength,
             brushFor = ::brushRaster, film = film, bokehSource = _bokehSource.value, flareSource = _flareSource.value,
             retouchMap = retouch,
             depthMap = depthMap, depthBlurPx = depthBlurPx(p), depthFocus = (p.depthFocus / 100f).coerceIn(0f, 1f),
             depthFalloff = (p.depthFalloff / 100f).coerceIn(0f, 1f), depthEdge = (p.depthEdge / 100f).coerceIn(0f, 1f),
         )
         return withContext(Dispatchers.Default) {
-            Exporter(context).export(
+            Exporter(context).exportFile(
                 image = img,
                 source = sourceUri,
                 sourceName = sourceName,
@@ -1100,8 +1121,8 @@ class PhotoSession(
             return base to BloomSources(halo = halo, tail = BloomTail.scatter(tail))
         }
 
-        private fun load(context: Context, uri: Uri): Loaded {
-            val img = RawImage.open(context, uri)
+        private fun load(context: Context, uri: Uri, render: RenderContext): Loaded {
+            val img = RawImage.open(context, uri, render.extraBlack, render.black)
             try {
                 val (base, bloom) = copiesOf(img)
                 img.lens.fisheyeCircle = FisheyeCircle.detect(base)

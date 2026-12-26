@@ -106,4 +106,5 @@ dependencies {
     debugImplementation(libs.androidx.compose.ui.tooling)
     // JVM unit tests (./gradlew :app-camera:testDebugUnitTest).
     testImplementation(libs.junit)
+    testImplementation(libs.org.json)
 }

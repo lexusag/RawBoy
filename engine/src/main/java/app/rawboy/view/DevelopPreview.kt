@@ -46,6 +46,8 @@ fun DevelopPreview(
      * (Auto's pager makes a new view for each photo swiped to).
      */
     placeholder: (@Composable () -> Unit)? = null,
+    /** Another surface lies in the window beneath this one (RawBoy Camera's viewfinder under its editor): draw above it. */
+    overOtherSurface: Boolean = false,
 ) {
     val renderer = remember { DevelopRenderer() }
     var view by remember { mutableStateOf<GLSurfaceView?>(null) }
@@ -63,6 +65,7 @@ fun DevelopPreview(
             modifier = Modifier.fillMaxSize(),
             factory = { context ->
                 GLSurfaceView(context).apply {
+                    if (overOtherSurface) setZOrderMediaOverlay(true)
                     setEGLContextClientVersion(3)
                     preserveEGLContextOnPause = true
                     setRenderer(renderer)

@@ -1598,6 +1598,7 @@ fun CameraScreen(
     if (showGallery) {
         app.rawboy.camera.gallery.GalleryScreen(
             store = vm.gallery,
+            settings = settings,
             sessionOnly = sessionOnlyGallery,
             sessionUris = sessionGalleryUris,
             onDismiss = {
@@ -1608,6 +1609,7 @@ fun CameraScreen(
             onShare = shareMedia,
             onEditInRawBoy = editInRawBoy,
             onStabilize = { item, motion -> vm.stabilizeAgain(item.primary.displayName, Uri.parse(item.primary.id), motion) },
+            onSaved = vm::onEditSaved,
         )
     }
 }

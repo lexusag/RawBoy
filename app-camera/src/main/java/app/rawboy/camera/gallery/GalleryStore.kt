@@ -16,6 +16,7 @@ import android.util.Size
 import androidx.exifinterface.media.ExifInterface
 import app.rawboy.camera.Edition
 import app.rawboy.camera.LastShot
+import app.rawboy.camera.edit.PhotoEditStore
 import java.util.Locale
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -59,6 +60,22 @@ class GalleryStore(private val app: Context) {
         return file.takeIf { it.isFile && it.length() > 0 }
     }
 
+    /** The photos' edits; the first use lists a folder. */
+    internal val edits by lazy { PhotoEditStore.get(app) }
+
+    /** Changes with every edit of [item]; null without one. [edited] is [PhotoEditStore.edited]'s value. */
+    internal fun editStamp(item: GalleryItemGroup, edited: Map<String, Long>): Long? =
+        if (item.primary.isVideo) null else edited[PhotoEditStore.key(item)]
+
+    internal fun isEdited(item: GalleryItemGroup, edited: Map<String, Long>): Boolean = editStamp(item, edited) != null
+
+    /** [item] is edited, and the picture of it isn't made (yet). */
+    internal suspend fun awaitsPreview(item: GalleryItemGroup, edited: Map<String, Long>): Boolean =
+        isEdited(item, edited) && withContext(Dispatchers.IO) { editPreview(item) == null }
+
+    private fun editPreview(item: GalleryItemGroup): java.io.File? =
+        if (item.primary.isVideo) null else edits.previewFile(PhotoEditStore.key(item))
+
     private val _items = MutableStateFlow<List<GalleryItemGroup>>(emptyList())
     val items = _items.asStateFlow()
 
@@ -101,10 +118,12 @@ class GalleryStore(private val app: Context) {
 
     /** Loads a grid thumbnail (LRU-cached in memory). */
     suspend fun loadThumbnail(item: GalleryItemGroup, sizePx: Int = 320): Bitmap? {
-        thumbCache.get(item.id)?.let { return it }
+        val key = item.id + (editStamp(item, edits.edited.value)?.let { "@$it" } ?: "")
+        thumbCache.get(key)?.let { return it }
         return withContext(Dispatchers.IO) {
             val uri = Uri.parse(item.primary.id)
-            loadThumbnailBitmap(uri, item.primary.isVideo, sizePx)?.also { thumbCache.put(item.id, it) }
+            val bitmap = editPreview(item)?.let { decodeSampledBitmap(Uri.fromFile(it), sizePx * 2) } ?: loadThumbnailBitmap(uri, item.primary.isVideo, sizePx)
+            bitmap?.also { thumbCache.put(key, it) }
         }
     }
 
@@ -112,7 +131,7 @@ class GalleryStore(private val app: Context) {
     suspend fun loadFullImage(item: GalleryItemGroup, maxLongSide: Int = 2560): Bitmap? = withContext(Dispatchers.IO) {
         val uri = Uri.parse(item.primary.id)
         if (item.primary.isVideo) return@withContext loadThumbnailBitmap(uri, isVideo = true, sizePx = 1280)
-        decodeSampledBitmap(uri, maxLongSide) ?: loadThumbnailBitmap(uri, isVideo = false, sizePx = 1600)
+        editPreview(item)?.let { decodeSampledBitmap(Uri.fromFile(it), maxLongSide) } ?: decodeSampledBitmap(uri, maxLongSide) ?: loadThumbnailBitmap(uri, isVideo = false, sizePx = 1600)
     }
 
     /** Deletes one or more gallery items (both JPEG/HEIC and DNG when paired) from MediaStore. */
@@ -120,10 +139,12 @@ class GalleryStore(private val app: Context) {
         var deleted = 0
         for (item in targets) {
             thumbCache.remove(item.id)
+            var gone = true
             for (id in item.allIds) {
                 val rows = runCatching { app.contentResolver.delete(Uri.parse(id), null, null) }.getOrDefault(0)
-                if (rows > 0) deleted++
+                if (rows > 0) deleted++ else gone = false
             }
+            if (gone && !item.primary.isVideo) edits.forget(PhotoEditStore.key(item))
         }
         val grouped = queryPaired(sessionOnlyUris)
         _items.value = grouped
