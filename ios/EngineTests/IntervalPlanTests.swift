@@ -1,0 +1,88 @@
+import XCTest
+
+/** The RAW timelapse's arithmetic: frames, room, the frames' timing and the exposure that follows the light. */
+final class IntervalPlanTests: XCTestCase {
+    func testForecast() {
+        var s = IntervalSettings()
+        XCTAssertEqual(s.frames, 3600)
+        XCTAssertEqual(IntervalForecast.clock(IntervalForecast.clipSeconds(frames: 3600)), "2:00")
+        XCTAssertEqual(IntervalForecast.clock(IntervalForecast.clipSeconds(frames: 960)), "0:32")
+        XCTAssertFalse(s.smooth, "smooth exposure is off until it is asked for")
+        s.total = 0
+        XCTAssertNil(s.frames)
+        s.total = 1800
+        s.interval = 1
+        s.format = .proRaw
+        XCTAssertEqual(s.frames, 900, "ProRAW isn't promised at 1 s")
+    }
+
+    func testRoom() {
+        XCTAssertEqual(IntervalForecast.framesThatFit(freeBytes: 9_000_000_000, bytesPerFrame: 8_000_000), 1000)
+        XCTAssertEqual(IntervalForecast.framesThatFit(freeBytes: 500_000_000, bytesPerFrame: 8_000_000), 0)
+        var s = IntervalSettings()
+        s.frameBytes[IntervalFormat.compressed.rawValue] = 10_000_000
+        XCTAssertEqual(s.bytes(.compressed), 36_000_000_000)
+    }
+
+    func testStoredSettingsSurviveUnknownValues() throws {
+        let json = Data(#"{"interval": 7, "total": 3600, "format": "tiff", "smooth": true}"#.utf8)
+        let s = try JSONDecoder().decode(IntervalSettings.self, from: json)
+        XCTAssertEqual(s.interval, 5)
+        XCTAssertEqual(s.total, 3600)
+        XCTAssertEqual(s.format, .compressed)
+        XCTAssertTrue(s.smooth)
+        XCTAssertEqual(try JSONDecoder().decode(IntervalSettings.self, from: JSONEncoder().encode(s)), s)
+    }
+
+    func testSlotsDoNotDrift() {
+        let clock = IntervalClock(interval: 5, slots: 4)
+        XCTAssertEqual(clock.next(after: -1, elapsed: 0), 0)
+        // The frame took 1.2 s: the next is still due at 5 s, not at 6.2 s.
+        XCTAssertEqual(clock.next(after: 0, elapsed: 1.2), 1)
+        XCTAssertEqual(clock.time(of: 1), 5)
+        // A capture that hung past slot 2 gives it up.
+        XCTAssertEqual(clock.next(after: 1, elapsed: 12.5), 3)
+        XCTAssertNil(clock.next(after: 3, elapsed: 16))
+        XCTAssertEqual(IntervalClock(interval: 5, slots: nil).next(after: 9_999, elapsed: 50_000), 10_000)
+    }
+
+    /** A sunset of 8 EV over 2 hours: the picture's brightness never jumps and follows the light in the end. */
+    func testSunset() {
+        let start = ExposureRamp.Exposure(seconds: 1.0 / 500, iso: 50)
+        var ramp = ExposureRamp(start: start, isoRange: 50...6400, secondsRange: 1.0 / 8000...1, interval: 5)
+        var last = 0.0, worst = 0.0, lag = 0.0
+        for i in 0..<1440 {
+            let light = -8 * Double(i) / 1440
+            // A cloud's flicker on the metering.
+            let flicker = i % 7 == 0 ? 0.2 : 0
+            let e = ramp.advance(offset: light + ramp.targetEv + flicker)
+            worst = max(worst, abs(ramp.targetEv - last))
+            last = ramp.targetEv
+            lag = max(lag, abs(light + ramp.targetEv))
+            XCTAssertEqual(log2(e.gain / start.gain), ramp.targetEv, accuracy: 1e-6)
+            XCTAssertLessThanOrEqual(e.seconds, 0.5 + 1e-9)
+        }
+        XCTAssertLessThanOrEqual(worst, ramp.maxStep + 1e-9)
+        XCTAssertLessThan(lag, 0.35)
+        XCTAssertGreaterThan(ramp.targetEv, 7.6)
+    }
+
+    func testSunriseLowersIsoFirst() {
+        let start = ExposureRamp.Exposure(seconds: 0.4, iso: 800)
+        var ramp = ExposureRamp(start: start, isoRange: 50...6400, secondsRange: 1.0 / 8000...1, interval: 10)
+        for _ in 0..<20 { _ = ramp.advance(offset: 2 + ramp.targetEv) }
+        XCTAssertEqual(ramp.targetEv, 0, accuracy: 0.05, "the offset at the start is the exposure that was asked for")
+        for _ in 0..<100 { _ = ramp.advance(offset: 4 + ramp.targetEv) }
+        XCTAssertEqual(ramp.targetEv, -2, accuracy: 0.05)
+        XCTAssertEqual(ramp.exposure.seconds, 0.4, accuracy: 1e-6)
+        XCTAssertEqual(ramp.exposure.iso, 200, accuracy: 8)
+    }
+
+    /** Only what the phone missed is taken out of the frame, never the light the ramp added. */
+    func testCorrectionIsTheRestOnly() {
+        let start = ExposureRamp.Exposure(seconds: 0.01, iso: 100)
+        let applied = ExposureRamp.Exposure(seconds: 0.02, iso: 97)
+        XCTAssertEqual(ExposureRamp.correctionEv(targetEv: 1, applied: applied, start: start), 1 - log2(1.94), accuracy: 1e-9)
+        XCTAssertEqual(ExposureRamp.correctionEv(targetEv: 1, applied: .init(seconds: 0.02, iso: 100), start: start), 0, accuracy: 1e-9)
+    }
+}

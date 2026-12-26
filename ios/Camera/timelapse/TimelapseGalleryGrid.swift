@@ -1,3 +1,4 @@
+import AVFoundation
 import RawBoyEngine
 import SwiftUI
 import UIKit
@@ -8,10 +9,16 @@ import UIKit
  */
 struct TimelapseGalleryGrid: View {
     let items: [TimelapseManifest]
-    let onOpen: (TimelapseManifest) -> Void
+    /** The take, and whether its export is wanted at once. */
+    let onOpen: (TimelapseManifest, Bool) -> Void
+    /** A package was changed from here. */
+    let onChange: () -> Void
     let onDelete: (TimelapseManifest) -> Void
 
     @State private var deleting: TimelapseManifest?
+    @State private var thinning: TimelapseManifest?
+    @State private var failed = false
+    @ObservedObject private var exporter = SeriesExports.shared
 
     var body: some View {
         if items.isEmpty {
@@ -35,13 +42,23 @@ struct TimelapseGalleryGrid: View {
                     .accessibilityIdentifier("gallery.timelapse.backup")
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: 2), spacing: 18) {
                     ForEach(items, id: \.id) { item in
-                        TimelapseTile(manifest: item)
-                            .onTapGesture { onOpen(item) }
+                        TimelapseTile(manifest: item, exported: exporter.job.flatMap { $0.id == item.id ? $0.fraction : nil })
+                            .onTapGesture { onOpen(item, false) }
                             .hapticOnHold()
                             .contextMenu {
-                                Button(role: .destructive) { deleting = item } label: {
-                                    Label(tr("Delete"), systemImage: "trash")
+                                let busy = exporter.job?.id == item.id
+                                if item.isSeries {
+                                    Button { onOpen(item, false) } label: { Label(tr("Open"), systemImage: "square.stack") }
+                                    Button { onOpen(item, true) } label: { Label(tr("Export"), systemImage: "square.and.arrow.up") }
+                                    // Only once there is a video to keep.
+                                    if hasClip(item) {
+                                        Button { thinning = item } label: { Label(tr("Keep only the video"), systemImage: "film") }.disabled(busy)
+                                    }
                                 }
+                                Button(role: .destructive) { deleting = item } label: {
+                                    Label(tr(item.isSeries ? "Delete the series" : "Delete"), systemImage: "trash")
+                                }
+                                .disabled(busy)
                             }
                             .accessibilityElement(children: .combine)
                             .accessibilityAddTraits(.isButton)
@@ -52,20 +69,60 @@ struct TimelapseGalleryGrid: View {
                 .padding(.top, 12)
                 .padding(.bottom, 24)
             }
+            .alert(tr("Keep only the video?"), isPresented: Binding(get: { thinning != nil }, set: { if !$0 { thinning = nil } }),
+                   presenting: thinning) { item in
+                Button(tr("Delete the originals"), role: .destructive) { Task { await thin(item) } }
+                Button(tr("Cancel"), role: .cancel) {}
+            } message: { item in
+                Text(tr("%s originals (≈ %s) are gone for good. The last exported video stays in the gallery.", item.frameCount, FreeSpaceWidget.size(item.bytes)))
+            }
+            .alert(tr("The video could not be kept, so nothing was deleted."), isPresented: $failed) { Button("OK", role: .cancel) {} }
             .alert(tr("Delete this timelapse?"), isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
                    presenting: deleting) { item in
                 Button(tr("Delete"), role: .destructive) { onDelete(item) }
                 Button(tr("Cancel"), role: .cancel) {}
             } message: { item in
-                Text(item.exported ? tr("The original recording is deleted with it.")
+                Text(item.isSeries ? tr("%s originals (≈ %s) are gone for good.", item.frameCount, FreeSpaceWidget.size(item.bytes))
+                     : item.exported ? tr("The original recording is deleted with it.")
                      : tr("It was never exported: the original recording is lost."))
             }
         }
     }
 }
 
+private extension TimelapseGalleryGrid {
+    func hasClip(_ item: TimelapseManifest) -> Bool { FileManager.default.fileExists(atPath: TimelapseStore.clipURL(item.id).path) }
+
+    /** The originals go only when the video is known to play. */
+    func thin(_ item: TimelapseManifest) async {
+        let asset = AVURLAsset(url: TimelapseStore.clipURL(item.id))
+        guard let track = try? await asset.loadTracks(withMediaType: .video).first, let duration = try? await asset.load(.duration).seconds,
+              let size = try? await track.load(.naturalSize), let fps = try? await track.load(.nominalFrameRate), duration > 0, fps > 0,
+              (try? TimelapseStore.keepOnlyVideo(item.id, duration: duration, fps: Double(fps), frames: Int((duration * Double(fps)).rounded()),
+                                                 width: Int(size.width), height: Int(size.height))) != nil else {
+            failed = true
+            return
+        }
+        onChange()
+    }
+}
+
+private struct SeriesBarOnTile: View {
+    let done: Double
+    let color: Color
+
+    var body: some View {
+        GeometryReader { geo in
+            Capsule().fill(.white.opacity(0.3)).overlay(alignment: .leading) { Capsule().fill(color).frame(width: geo.size.width * min(1, max(0, done))) }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
 private struct TimelapseTile: View {
     let manifest: TimelapseManifest
+    /** How far its export is, 0...1. */
+    let exported: Double?
     @State private var cover: UIImage?
 
     var body: some View {
@@ -88,8 +145,11 @@ private struct TimelapseTile: View {
                     }
                     .clipped()
                 .clipShape(RoundedRectangle(cornerRadius: 10))
+                if let bar {
+                    SeriesBarOnTile(done: bar.done, color: bar.color).frame(height: 3).padding(.horizontal, 8).padding(.bottom, 38)
+                }
                 HStack(spacing: 5) {
-                    Image(systemName: "square.stack.fill").font(.system(size: 11))
+                    Image(systemName: manifest.isSeries ? "film" : "square.stack.fill").font(.system(size: 11))
                     Text(badge).font(.caption2.weight(.semibold).monospacedDigit())
                 }
                 .foregroundColor(.white)
@@ -97,6 +157,14 @@ private struct TimelapseTile: View {
                 .padding(.vertical, 4)
                 .background(Color.black.opacity(0.55), in: Capsule())
                 .padding(8)
+            }
+            .overlay(alignment: .topTrailing) {
+                if manifest.isSeries {
+                    Text("RAW").font(.caption2.weight(.bold)).foregroundColor(.white)
+                        .padding(.horizontal, 7).padding(.vertical, 4)
+                        .background(Color.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 6))
+                        .padding(8)
+                }
             }
             .padding(.top, 10)
             Text(Self.dateText(manifest.created))
@@ -107,15 +175,36 @@ private struct TimelapseTile: View {
                 .foregroundColor(.white.opacity(0.55))
         }
         .contentShape(Rectangle())
-        .task { cover = await Self.loadCover(manifest.id) }
+        .task(id: manifest) { cover = await Self.loadCover(manifest.id) }
+    }
+
+    /** Ended before its planned end, not by hand. */
+    private var cutShort: Bool {
+        guard let s = manifest.series, let ended = s.ended else { return false }
+        return ended != .done && ended != .stopped
+    }
+
+    private var bar: (done: Double, color: Color)? {
+        if let exported { return (exported, NoticeColors.lock) }
+        guard cutShort, let planned = manifest.series?.planned, planned > 0 else { return nil }
+        return (Double(manifest.frameCount) / Double(planned), NoticeColors.critical)
     }
 
     private var badge: String {
-        TimelapseEditorView.clock(manifest.edits.outputSeconds(sourceDuration: manifest.duration))
+        if let exported { return tr("Export %s%%", Int(exported * 100)) }
+        if let s = manifest.series {
+            if cutShort, s.planned > 0 { return "\(manifest.frameCount) / \(s.planned)" }
+            return TimelapseEditorView.clock(manifest.duration) + (s.drive == nil ? "" : " · SSD")
+        }
+        return TimelapseEditorView.clock(manifest.edits.outputSeconds(sourceDuration: manifest.duration))
     }
 
     private var meta: String {
-        tr("%s frames · %s", manifest.frameCount,
+        if manifest.isSeries {
+            let size = ByteCountFormatter.string(fromByteCount: manifest.bytes, countStyle: .file)
+            return (cutShort ? tr("interrupted") : trFrames(manifest.frameCount)) + " · " + size
+        }
+        return tr("%s frames · %s", manifest.frameCount,
            TimelapseEditorView.clock(manifest.duration)) + " · " + ByteCountFormatter.string(fromByteCount: manifest.bytes, countStyle: .file)
     }
 

@@ -2,12 +2,14 @@ import Foundation
 
 /**
  * What a timelapse is on disk: one folder `<id>.rbtl` in Application Support (not the cache, kept out of the backup),
- * one item in the gallery, whatever is inside. Frames of a RAW timelapse (later) never go to Photos: only a finished
- * export does. Version 1 holds the quick kind: `source.mov`, a cover and the manifest.
+ * one item in the gallery, whatever is inside. Frames of a RAW timelapse never go to Photos: only a finished export does.
  *
  *     <id>.rbtl/
  *         manifest.json   version, kind, size, fps, edits, state
- *         source.mov      quick: the recording (no sound); later `frames/` of DNG or JPEG XL
+ *         source.mov      quick: the recording (no sound)
+ *         frames/         RAW series: 00000.dng, 00001.dng... (on a drive of its own when the manifest has a `drive`)
+ *         frames.jsonl    RAW series: a line per frame (IntervalFrame), added after its file
+ *         clip.mov        RAW series: the last video exported, for "Keep only the video"
  *         cover.jpg       first frame for the gallery tile
  *         motion.bin      (later) the phone's motion for stabilization
  *
@@ -34,6 +36,51 @@ struct TimelapseManifest: Codable, Equatable {
     /** Whether an export (video to Photos, GIF, a share) ever finished: only a hint, the original stays either way. */
     var exported = false
     var edits = TimelapseEdits()
+    /** A RAW series: how it was shot and how it is edited. Nil for the quick kind (and in packages written before it). */
+    var series: Series?
+
+    struct Series: Codable, Equatable {
+        /** Seconds between frames. */
+        var interval: Int
+        /** Frames that were planned, 0 = until stopped. */
+        var planned: Int
+        var format: IntervalFormat
+        var smooth = false
+        /** Why it ended; nil while it runs (or a crash: `removeUnfinished` puts `interrupted`). */
+        var ended: IntervalEnd?
+        /** The folder of the frames on an external drive, as a bookmark, and the drive's name; nil = in the package. */
+        var drive: Data?
+        var driveName: String?
+        /** The camera's settings the frames are developed with, as the photo editor stores them (Edits.encodeFull). */
+        var shot: String?
+        /** The look they were shot with (LookPick.text). */
+        var look: String?
+        /** How the frames are decoded and rendered besides (RenderContext as JSON). */
+        var context: String?
+        /** The same as `shot` after the person's edits; nil = as shot. */
+        var edited: String?
+        /** Frames a second of the clip, and which frames it takes: every one, every 2nd, every 4th. */
+        var fps = IntervalForecast.clipFps
+        var every = 1
+        /** Trim as fractions of the frames: 0...1. */
+        var trimStart = 0.0
+        var trimEnd = 1.0
+
+        static let rates = [24, 25, 30]
+        static let steps = [1, 2, 4]
+
+        /** Indices into [count] frames that the clip shows, after the trim and the thinning. Never empty while there are frames. */
+        func picked(count: Int) -> [Int] {
+            guard count > 0 else { return [] }
+            let first = min(max(Int((trimStart * Double(count)).rounded(.down)), 0), count - 1)
+            let last = min(max(Int((trimEnd * Double(count)).rounded(.up)) - 1, first), count - 1)
+            return Array(stride(from: first, through: last, by: max(1, every)))
+        }
+
+        func clipSeconds(count: Int) -> Double { Double(picked(count: count).count) / Double(max(1, fps)) }
+    }
+
+    var isSeries: Bool { kind == .rawFrames && series != nil }
 }
 
 extension TimelapseManifest: Identifiable {}
@@ -219,6 +266,12 @@ enum TimelapseStore {
     static let manifestName = "manifest.json"
     static let sourceName = "source.mov"
     static let coverName = "cover.jpg"
+    static let framesName = "frames"
+    static let frameLogName = "frames.jsonl"
+    static let clipName = "clip.mov"
+
+    /** The series being shot now: no sweep touches it, however long it runs. Main thread only. */
+    nonisolated(unsafe) static var live: String?
 
     private static func ensureRoot() {
         guard !FileManager.default.fileExists(atPath: root.path) else { return }
@@ -232,6 +285,79 @@ enum TimelapseStore {
     static func folder(_ id: String) -> URL { root.appendingPathComponent(id + ".rbtl", isDirectory: true) }
     static func sourceURL(_ id: String) -> URL { folder(id).appendingPathComponent(sourceName) }
     static func coverURL(_ id: String) -> URL { folder(id).appendingPathComponent(coverName) }
+    static func framesURL(_ id: String) -> URL { folder(id).appendingPathComponent(framesName, isDirectory: true) }
+    static func clipURL(_ id: String) -> URL { folder(id).appendingPathComponent(clipName) }
+
+    // MARK: - Series
+
+    /** The DNGs in [folder], in the order they were shot. */
+    static func frames(in folder: URL) -> [URL] {
+        ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.fileSizeKey])) ?? [])
+            .filter { $0.pathExtension.lowercased() == "dng" }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+    }
+
+    /** What was noted about each frame, by its number; a line cut short by a crash is left out. */
+    static func frameLog(_ id: String) -> [Int: IntervalFrame] {
+        guard let data = try? Data(contentsOf: folder(id).appendingPathComponent(frameLogName)) else { return [:] }
+        let decoder = JSONDecoder()
+        return data.split(separator: UInt8(ascii: "\n")).reduce(into: [:]) { log, line in
+            if let f = try? decoder.decode(IntervalFrame.self, from: Data(line)) { log[f.n] = f }
+        }
+    }
+
+    /** Adds a frame's line; the log is never rewritten, so a crash costs one line at most. */
+    static func log(_ frame: IntervalFrame, to id: String) throws {
+        var line = try JSONEncoder().encode(frame)
+        line.append(UInt8(ascii: "\n"))
+        let url = folder(id).appendingPathComponent(frameLogName)
+        guard let handle = try? FileHandle(forWritingTo: url) else { return try line.write(to: url) }
+        defer { try? handle.close() }
+        try handle.seekToEnd()
+        try handle.write(contentsOf: line)
+    }
+
+    /**
+     * A finished series with only its last exported video left: the frames go, and it is a quick timelapse of that video from
+     * then on. Nothing is deleted before the video and the new manifest are in place.
+     */
+    static func keepOnlyVideo(_ id: String, duration: Double, fps: Double, frames: Int, width: Int, height: Int) throws -> TimelapseManifest {
+        guard var m = load(id), FileManager.default.fileExists(atPath: clipURL(id).path) else { throw CocoaError(.fileNoSuchFile) }
+        try? FileManager.default.removeItem(at: sourceURL(id))
+        try FileManager.default.moveItem(at: clipURL(id), to: sourceURL(id))
+        m.kind = .quick
+        m.series = nil
+        m.edits = TimelapseEdits()
+        // The clip is at its speed already.
+        m.edits.speed = 1
+        m.duration = duration
+        m.fps = fps
+        m.frameCount = frames
+        m.width = width
+        m.height = height
+        m.bytes = Int64((try? sourceURL(id).resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+        try save(m)
+        try? FileManager.default.removeItem(at: framesURL(id))
+        try? FileManager.default.removeItem(at: folder(id).appendingPathComponent(frameLogName))
+        return m
+    }
+
+    /** What a crash or a closed app left of a series becomes one that was interrupted: its frames are all there. */
+    private static func recovered(_ manifest: TimelapseManifest) -> TimelapseManifest? {
+        guard var series = manifest.series else { return nil }
+        let files = frames(in: framesURL(manifest.id))
+        // On a drive that may not be connected now: the log says how many there are.
+        let count = series.drive == nil ? files.count : frameLog(manifest.id).count
+        guard count > 0 else { return nil }
+        var kept = manifest
+        series.ended = .interrupted
+        kept.series = series
+        kept.frameCount = count
+        kept.duration = Double(count) / Double(max(1, series.fps))
+        if series.drive == nil { kept.bytes = bytes(of: manifest.id) }
+        kept.state = .ready
+        return kept
+    }
 
     /** A new package folder with its first manifest (state `recording`). */
     @discardableResult
@@ -311,7 +437,12 @@ enum TimelapseStore {
         for folder in folders where folder.pathExtension == "rbtl" {
             let id = folder.deletingPathExtension().lastPathComponent
             // Only a manifest that says `recording` is a crash leftover; an unreadable one is kept.
-            guard let manifest = load(id), manifest.state == .recording else { continue }
+            guard id != live, let manifest = load(id), manifest.state == .recording else { continue }
+            // A RAW series is its frames: kept from the first one on, however young (the app may be opened right after a crash).
+            if manifest.kind == .rawFrames, let kept = recovered(manifest) {
+                try? save(kept)
+                continue
+            }
             if now.timeIntervalSince(manifest.created) < youngSeconds { continue }
             if FileManager.default.fileExists(atPath: sourceURL(id).path) {
                 // Its video is there, only the last manifest never got written (no space, the app was killed): listed
@@ -332,8 +463,14 @@ enum TimelapseStore {
 
     /** Bytes the package takes on disk. */
     static func bytes(of id: String) -> Int64 {
-        let urls = (try? FileManager.default.contentsOfDirectory(at: folder(id), includingPropertiesForKeys: [.fileSizeKey])) ?? []
-        return urls.reduce(0) { $0 + Int64((try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
+        // With the frames of a series, a folder further down.
+        guard let files = FileManager.default.enumerator(at: folder(id), includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey]) else { return 0 }
+        var sum: Int64 = 0
+        for case let url as URL in files {
+            guard let v = try? url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]), v.isRegularFile == true else { continue }
+            sum += Int64(v.fileSize ?? 0)
+        }
+        return sum
     }
 
     private static func stamp(_ date: Date) -> String {

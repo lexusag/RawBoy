@@ -555,7 +555,8 @@ what falls outside (as video's 16:9 shade), so what you frame is what you get an
 square or tall post. Frames and the date stamp sit on the cropped picture; a random light leak is drawn for the cropped
 shape. The DNG keeps the whole sensor. Android: chips in the **FX** panel, and
 **Settings › Photo › Photo shape**; Easy mode, which has no FX, has a button beside RAW that opens the list. iOS:
-**Settings › Photo shape** (no top-bar button yet). Not in video. On a selfie camera whose raw is wider than its preview
+the manual panel's **FRAME** column (page of shapes with the grid and level switches; the shade and the grid follow the shape) and
+**Settings › Photo shape**. Not in video. On a selfie camera whose raw is wider than its preview
 (Pixel 9 Pro, 1.40:1 raw, 4:3 preview) a wide shape keeps a little more width than the shade shows.
 
 ## Settings and Help (Android, 2026-12-13)
@@ -714,7 +715,21 @@ printed). Colour negatives are printed on colour paper. **Natural** is the AgX d
 - **Editor** (opens when a take ends, and from a tile): the picture as it will be exported, a trim bar (44 pt handles), speed 2×, 4×, 8×, 15×, 30× (8× by default), **Loop** (the clip three times in a video; a GIF carries its own endless loop flag), **Crop** (whole frame, 9:16, 1:1, 4:5), and **Export**: save the MP4 to Photos (HEVC where available), a **GIF** (width 320 / 480 / 640, 10 / 12 / 15 fps, a size estimate, at most 30 s), Share, or the original to Files. The original is never changed; the edits are saved with the package. A note on opening says the original stays in RawBoy until exported and goes with the app if it is deleted.
 - **Stability.** Export holds the screen awake and a background task, shows progress with Cancel and removes its temporary files; the player runs only while the editor is on screen and no sheet covers it.
 - **Effects (part 2, made after the take, on the finished clip):** **Boomerang** (forward, then the pictures backwards, the loop comes after it; the editor previews the ping-pong), **Film** (a film look of Film mode developed over every picture, the strength slider; the editor shows one developed sample picture, not the clip), **Stabilize** (Light / Strong: Vision measures the shift between pictures, the camera path is smoothed, each picture is moved back and zoomed 6% / 12% to hide the border; it is not gyro based, so it works on any clip, and shows only after the export), **Motion blur** (blends the source pictures between two shown ones, only from 4×; shows after the export). They render picture by picture into an MP4 (`TimelapseFrames`), a film look at 1920 px at most; the export row says "about N min to render" when it is slow. GIF is made from that video. Boomerang keeps one generation of video compression.
-- **Not built yet:** the long RAW (interval) timelapse, and recording the phone's motion for stabilization. Parked on purpose; design on FigCraft page 22.
+- **Not built yet:** recording the phone's motion for stabilization. Parked on purpose; design on FigCraft page 22.
+
+## RAW timelapse (iOS)
+
+**TIMELAPSE** has a switch over the shutter: **Quick** (above) or **Interval**: a RAW frame every few seconds for hours, from a tripod. Each remembers its own settings.
+
+- **Before the start.** Two pills under the lenses: how often (1, 2, 5, 10, 30, 60 s) and how long in all (30 min, 1, 2, 5 h, ∞ = until stopped); a tap puts the choices in their place. Under them the forecast: frames and the length of the clip at 30 fps. The widget at the top right says how much space is free and how much the series takes; when it doesn't fit, the forecast turns orange and says how many frames there is room for (the series then ends by itself).
+- **Format** (the RAW button): **Compressed RAW** (the sensor's Bayer data, from 1 s) or **ProRAW** (from 2 s), with the size of the whole series; the estimate learns from the last series. **Save to an SSD…** in the same menu picks a folder on a drive.
+- **Exposure, white balance and focus** are held at what they were when the series began. **Smooth exposure** (off by default, only before the start, not with ISO or shutter by hand): as the light goes, the camera adds light a little at a time, time first and then ISO, never by a jump; switching it on shows a note about what it does, closed with ✕.
+- **While shooting** only what matters is on screen: the time since the start, frames taken, time left, the clip so far, and a ring to the next frame with the stop button, which asks first. After 10 s the screen goes black (the series goes on); a touch lights it.
+- **It ends by itself** at the planned length, at 1 GB of free space, at a 5% battery, on critical heat, when the SSD is unplugged, or when the app is closed or a call takes the camera. Every frame is on disk before the next one, so all of them are kept, also after a crash.
+- **In the gallery** (Timelapse page) a series is one tile: RAW badge, clip length, frames and size; a series that was cut short says how far it got. Hold it for Open, Export, **Keep only the video** (after an export; deletes the originals) and Delete. Series are never in Photos nor in the iPhone backup.
+- **Editor.** One edit for every frame: **Look**, **Adjust** (the photo editor's dials), **Clip** (24, 25 or 30 fps; every frame, every 2nd or every 4th) and **Crop**, with trim on the strip and Undo. It works on light copies; hold the picture to see it as shot.
+- **Export** develops the RAW originals one by one: a 4K video to Photos or to share, a GIF (480 px, 12 fps, 30 s at most), or the folder of DNGs to Files. It takes long for a long series, goes on with the editor closed, and waits while RawBoy is in the background.
+- **Not built yet:** reduced RAW and JPEG XL frames, a ZIP of the originals, keyframes, deflicker.
 
 ## Video (Android and iOS)
 

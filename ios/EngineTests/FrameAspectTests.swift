@@ -43,6 +43,21 @@ final class FrameAspectTests: XCTestCase {
         XCTAssertEqual(FrameAspect.shown(.full, frameAspect: 0.75), 0.75, accuracy: 1e-6)
     }
 
+    /** The viewfinder's shade and grid show the very rectangle the photo is cut to, upright and turned. */
+    func testShownRectIsTheCrop() {
+        for shape in FrameAspect.allCases {
+            for (w, h) in [(3000, 4000), (4000, 3000)] {
+                let r = FrameAspect.shownRect(shape, width: Double(w), height: Double(h))
+                let c = FrameAspect.cropRect(shape, width: w, height: h)
+                XCTAssertEqual(r.x / Double(w), Double(c.left), accuracy: 1e-4, shape.rawValue)
+                XCTAssertEqual(r.y / Double(h), Double(c.top), accuracy: 1e-4, shape.rawValue)
+                XCTAssertEqual((r.x + r.width) / Double(w), Double(c.right), accuracy: 1e-4, shape.rawValue)
+                XCTAssertEqual((r.y + r.height) / Double(h), Double(c.bottom), accuracy: 1e-4, shape.rawValue)
+            }
+        }
+        XCTAssertEqual(Set(FrameAspect.panelOrder), Set(FrameAspect.allCases))
+    }
+
     func testIdsMatchAndroid() {
         XCTAssertEqual(FrameAspect.allCases.map(\.rawValue), ["full", "1:1", "4:5", "3:2", "16:9", "2.39:1", "65:24"])
     }

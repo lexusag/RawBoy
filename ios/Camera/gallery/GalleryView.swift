@@ -46,6 +46,8 @@ struct GalleryView: View {
     @State private var timelapses: [TimelapseManifest] = []
     @State private var showTimelapses = false
     @State private var editingTimelapse: TimelapseManifest?
+    /// The tile's menu asked for its export: the series opens with that sheet.
+    @State private var exportTimelapse = false
     @State private var editingPhoto: GalleryItemGroup?
     @State private var restoring: EditSession?
     @State private var restoreDone = false
@@ -196,8 +198,9 @@ struct GalleryView: View {
             let validIds = Set(newItems.map(\.id))
             selectedIds = selectedIds.intersection(validIds)
         }
+        .onReceive(SeriesExports.shared.$changes) { _ in if !timelapses.isEmpty { timelapses = TimelapseStore.list() } }
         .fullScreenCover(item: $editingTimelapse, onDismiss: { timelapses = TimelapseStore.list() }) { manifest in
-            TimelapseEditorView(manifest: manifest, saveToPhotos: saveTimelapse, onClose: { editingTimelapse = nil })
+            TimelapseEditor(manifest: manifest, saveToPhotos: saveTimelapse, onClose: { editingTimelapse = nil }, exports: exportTimelapse)
         }
         // Back after a while, or after the phone was put away: it was picked up to take a photo. The edits are saved.
         .onChange(of: phase) { _, p in
@@ -750,7 +753,10 @@ struct GalleryView: View {
             }
 
             if showTimelapses && !timelapses.isEmpty {
-                TimelapseGalleryGrid(items: timelapses, onOpen: { editingTimelapse = $0 }, onDelete: { item in
+                TimelapseGalleryGrid(items: timelapses, onOpen: { item, export in
+                    exportTimelapse = export
+                    editingTimelapse = item
+                }, onChange: { timelapses = TimelapseStore.list() }, onDelete: { item in
                     TimelapseStore.delete(item.id)
                     timelapses = TimelapseStore.list()
                     if timelapses.isEmpty { showTimelapses = false }

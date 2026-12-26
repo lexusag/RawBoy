@@ -1,0 +1,449 @@
+import RawBoyEngine
+import SwiftUI
+
+/** The words of a series' numbers. */
+enum IntervalText {
+    /** "5 s", "1 min" stays "60 s" as on the design. */
+    static func step(_ seconds: Int) -> String { tr("%s s", seconds) }
+    static func total(_ seconds: Int) -> String {
+        seconds == 0 ? "∞" : seconds < 3600 ? tr("%s min", seconds / 60) : tr("%s h", seconds / 3600)
+    }
+    static func name(_ f: IntervalFormat) -> String { f == .proRaw ? "ProRAW" : tr("Compressed RAW") }
+    static func about(_ f: IntervalFormat) -> String { tr(f == .proRaw ? "The most detail and the most space" : "Nearly all the room for edits") }
+    static func size(_ bytes: Int64) -> String { "≈ " + FreeSpaceWidget.size(bytes) }
+}
+
+/** Quick | Interval, over the shutter. */
+struct IntervalSwitch: View {
+    @ObservedObject var vm: CameraViewModel
+
+    var body: some View {
+        HStack(spacing: 0) {
+            part(tr("Quick"), on: !vm.intervalMode, id: "quick") { vm.setIntervalMode(false) }
+            part(tr("Interval"), on: vm.intervalMode, id: "interval") { vm.setIntervalMode(true) }
+        }
+        .padding(2)
+        .background(Color(white: 0.16), in: Capsule())
+        .disabled(vm.switchingLens || vm.status != .ready)
+    }
+
+    private func part(_ title: String, on: Bool, id: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title).font(.caption.weight(.semibold))
+                .foregroundStyle(on ? Color.black : .white)
+                .padding(.horizontal, 14)
+                .frame(minWidth: 72, minHeight: 28)
+                .background(Capsule().fill(on ? Color.white : .clear))
+                .padding(.vertical, 6)
+                .contentShape(Rectangle())
+                .padding(.vertical, -6)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(on ? .isSelected : [])
+        .accessibilityIdentifier("cam.timelapse.\(id)")
+    }
+}
+
+/** Under the lenses: how often, how long, and what comes of it. A tap on a pill puts its choices in the pills' place. */
+struct IntervalSetup: View {
+    @ObservedObject var vm: CameraViewModel
+    @ObservedObject var interval: IntervalRecorder
+    @State private var open: Row?
+    private enum Row { case step, total }
+
+    var body: some View {
+        let s = interval.settings
+        VStack(spacing: 8) {
+            Group {
+                switch open {
+                case .step:
+                    choices(IntervalSettings.intervals.filter { $0 >= s.format.minInterval }, picked: s.step, text: IntervalText.step, id: "step") {
+                        interval.settings.interval = $0
+                    }
+                case .total:
+                    choices(IntervalSettings.totals, picked: s.total, text: IntervalText.total, id: "total") { interval.settings.total = $0 }
+                case nil:
+                    HStack(spacing: 8) {
+                        pill(tr("every %s", IntervalText.step(s.step)), id: "step") { open = .step }
+                        pill(s.total == 0 ? tr("until stopped") : tr("%s in all", IntervalText.total(s.total)), id: "total") { open = .total }
+                    }
+                }
+            }
+            .frame(height: 32)
+            Text(forecast)
+                .font(.footnote.weight(.semibold).monospacedDigit())
+                .foregroundStyle(interval.short == nil ? .white : NoticeColors.warning)
+                .shadow(color: .black.opacity(0.5), radius: 2)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .accessibilityIdentifier("cam.interval.forecast")
+        }
+        .padding(.horizontal, 12)
+        .task(id: interval.settings.format) {
+            while !Task.isCancelled {
+                interval.findDrive()
+                await interval.refreshFree()
+                try? await Task.sleep(for: .seconds(5))
+            }
+        }
+    }
+
+    private var forecast: String {
+        func clip(_ frames: Int) -> String { tr("clip %s", IntervalForecast.clock(IntervalForecast.clipSeconds(frames: frames))) }
+        if let short = interval.short { return tr("Room for %s", trFrames(short)) + " · " + clip(short) }
+        guard let frames = interval.settings.frames else {
+            return tr("%s of clip in an hour", IntervalForecast.clock(IntervalForecast.clipSeconds(frames: 3600 / interval.settings.step)))
+        }
+        return trFrames(frames) + " · " + clip(frames)
+    }
+
+    private func pill(_ text: String, id: String, action: @escaping () -> Void) -> some View {
+        Button { withAnimation(.easeOut(duration: 0.15), action) } label: {
+            HStack(spacing: 6) {
+                Text(text).lineLimit(1).minimumScaleFactor(0.8)
+                Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold))
+            }
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 14)
+            .frame(height: 32)
+            .background(Color(white: 0.12).opacity(0.9), in: Capsule())
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
+            .padding(.vertical, -6)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("cam.interval.\(id)")
+    }
+
+    private func choices(_ values: [Int], picked: Int, text: @escaping (Int) -> String, id: String, set: @escaping (Int) -> Void) -> some View {
+        HStack(spacing: 4) {
+            ForEach(values, id: \.self) { v in
+                let on = v == picked
+                Button {
+                    set(v)
+                    UISelectionFeedbackGenerator().selectionChanged()
+                    withAnimation(.easeOut(duration: 0.15)) { open = nil }
+                } label: {
+                    Text(text(v)).font(.caption.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.7)
+                        .foregroundStyle(on ? Color.black : .white)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 32)
+                        .background(Capsule().fill(on ? Color.white : Color(white: 0.12).opacity(0.9)))
+                        .padding(.vertical, 6)
+                        .contentShape(Rectangle())
+                        .padding(.vertical, -6)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(v == 0 ? tr("until stopped") : text(v))
+                .accessibilityAddTraits(on ? .isSelected : [])
+                .accessibilityIdentifier("cam.interval.\(id).\(v)")
+            }
+        }
+        .frame(maxWidth: 420)
+    }
+}
+
+/** Smooth exposure: off unless asked for. Switching it on says what it will do, until ✕, off, or the series' start. */
+struct SmoothExposureSwitch: View {
+    @ObservedObject var vm: CameraViewModel
+    @ObservedObject var interval: IntervalRecorder
+
+    var body: some View {
+        let can = vm.smoothAvailable, on = interval.settings.smooth && can
+        VStack(alignment: .leading, spacing: 8) {
+            Button(action: interval.toggleSmooth) {
+                HStack(spacing: 6) {
+                    SmoothCurve().stroke(style: StrokeStyle(lineWidth: 1.6, lineCap: .round)).frame(width: 13, height: 9)
+                    Text(tr("Smooth exposure")).lineLimit(1)
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(on ? Color.black : .white)
+                .padding(.horizontal, 10)
+                .frame(height: 24)
+                .background(Capsule().fill(on ? Color.white : Color.black.opacity(0.65)))
+                .opacity(can ? 1 : 0.4)
+                .padding(.vertical, 10)
+                .contentShape(Rectangle())
+                .padding(.vertical, -10)
+            }
+            .buttonStyle(.plain)
+            .disabled(!can)
+            .accessibilityValue(on ? tr("On") : tr("Off"))
+            .accessibilityHint(can ? "" : tr("ISO or shutter is set by hand"))
+            .accessibilityIdentifier("cam.interval.smooth")
+            if interval.smoothHint, on {
+                HStack(alignment: .top, spacing: 0) {
+                    Text(tr("When it gets dark, the camera adds light little by little. The brightness doesn't jump."))
+                        .font(.caption)
+                        .foregroundStyle(.white)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.leading, 12)
+                        .padding(.vertical, 10)
+                    Button { withAnimation(.easeOut(duration: 0.16)) { interval.smoothHint = false } } label: {
+                        Image(systemName: "xmark").font(.system(size: 12, weight: .bold)).foregroundStyle(.white.opacity(0.85))
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(tr("Close the hint"))
+                    .accessibilityIdentifier("cam.interval.smooth.close")
+                }
+                .frame(maxWidth: 270)
+                .background(Color(white: 0.08).opacity(0.94), in: RoundedRectangle(cornerRadius: 12))
+                .transition(.opacity)
+                .accessibilityElement(children: .contain)
+            }
+        }
+    }
+}
+
+private struct SmoothCurve: Shape {
+    func path(in r: CGRect) -> Path {
+        var p = Path()
+        p.move(to: CGPoint(x: r.minX, y: r.maxY))
+        p.addCurve(to: CGPoint(x: r.maxX, y: r.minY), control1: CGPoint(x: r.midX, y: r.maxY), control2: CGPoint(x: r.midX, y: r.minY))
+        return p
+    }
+}
+
+/** Free space and what the series takes of it, or during a series what the rest of it takes. */
+struct SeriesSpaceWidget: View {
+    @ObservedObject var interval: IntervalRecorder
+
+    var body: some View {
+        if let free = interval.free {
+            let s = interval.settings
+            VStack(alignment: .trailing, spacing: 1) {
+                Text(interval.drive == nil ? tr("%s free", FreeSpaceWidget.size(free)) : "SSD · " + FreeSpaceWidget.size(free))
+                    .font(.caption2.weight(.semibold).monospacedDigit()).foregroundStyle(.white)
+                Text(detail(s)).font(.caption2.monospacedDigit())
+                    .foregroundStyle(interval.short == nil || interval.run != nil ? .white.opacity(0.7) : NoticeColors.warning)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(Color.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 10))
+            .allowsHitTesting(false)
+            .accessibilityElement(children: .combine)
+        }
+    }
+
+    private func detail(_ s: IntervalSettings) -> String {
+        if let run = interval.run {
+            guard let planned = run.planned else { return tr("taken %s", FreeSpaceWidget.size(run.bytes)) }
+            let each = run.taken > 0 ? run.bytes / Int64(run.taken) : run.bytesPerFrame
+            return tr("%s more", IntervalText.size(Int64(max(0, planned - run.taken)) * each))
+        }
+        let size = IntervalText.size(s.bytes(s.format))
+        if s.endless { return tr("an hour %s", size) }
+        return interval.short == nil ? tr("series %s", size) : tr("needs %s", size)
+    }
+}
+
+/** What the RAW button opens in Interval: the formats, each with the size of the series planned. */
+struct SeriesFormatMenu: View {
+    @ObservedObject var vm: CameraViewModel
+    @ObservedObject var interval: IntervalRecorder
+    let close: () -> Void
+    /** Opens the picker of a folder on a drive. */
+    let pickDrive: () -> Void
+
+    var body: some View {
+        let s = interval.settings
+        VStack(alignment: .leading, spacing: 0) {
+            Text(tr("Series format") + (s.frames.map { " · " + trFrames($0) } ?? " · " + tr("an hour")))
+                .font(.caption2).foregroundStyle(.white.opacity(0.6)).padding(.horizontal, 14).padding(.vertical, 10)
+            ForEach(IntervalFormat.allCases, id: \.self) { f in
+                let on = f == s.format
+                Button {
+                    vm.setSeriesFormat(f)
+                    close()
+                } label: {
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: "checkmark").font(.system(size: 12, weight: .bold)).foregroundStyle(NoticeColors.lock).opacity(on ? 1 : 0)
+                            .padding(.top, 3)
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack {
+                                Text(IntervalText.name(f)).font(.subheadline.weight(.semibold))
+                                Spacer(minLength: 8)
+                                Text(IntervalText.size(s.bytes(f))).font(.footnote.monospacedDigit()).foregroundStyle(.white.opacity(0.7))
+                            }
+                            Text(IntervalText.about(f)).font(.caption2).foregroundStyle(.white.opacity(0.6))
+                        }
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 52)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(on ? .isSelected : [])
+                .accessibilityIdentifier("cam.interval.format.\(f.rawValue)")
+            }
+            Rectangle().fill(.white.opacity(0.1)).frame(height: 1).padding(.horizontal, 12)
+            Button {
+                close()
+                if interval.drive == nil { pickDrive() } else { interval.setDrive(nil) }
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "externaldrive").font(.system(size: 13, weight: .semibold))
+                    Text(interval.drive.map { tr("On %s: back to the phone", $0.name) } ?? tr("Save to an SSD…")).font(.footnote.weight(.semibold))
+                    Spacer(minLength: 0)
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 12)
+                .frame(minHeight: 46)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("cam.interval.drive")
+        }
+        .padding(.bottom, 6)
+        .frame(width: 280)
+        .background(Color(white: 0.13), in: RoundedRectangle(cornerRadius: 14))
+        .shadow(color: .black.opacity(0.5), radius: 12)
+        .accessibilityElement(children: .contain)
+        .accessibilityAction(.escape, close)
+    }
+}
+
+/** Over the picture's foot while a series runs: frames, what is left, what the clip would be now. No animations: they heat the phone. */
+struct SeriesProgress: View {
+    let run: IntervalRecorder.Run
+    let free: Int64?
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { _ in
+            VStack(spacing: 5) {
+                Text(SeriesProgress.count(run)).font(.headline.monospacedDigit())
+                Text(detail).font(.footnote.monospacedDigit()).foregroundStyle(.white.opacity(0.85))
+                if let done = run.done { SeriesBar(done: done).frame(width: 210, height: 3).padding(.top, 5) }
+            }
+            .foregroundStyle(.white)
+            .shadow(color: .black.opacity(0.6), radius: 3)
+            .multilineTextAlignment(.center)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("cam.series.progress")
+        }
+    }
+
+    static func count(_ run: IntervalRecorder.Run) -> String {
+        run.planned.map { tr("%s of %s frames", run.taken, $0) } ?? trFrames(run.taken)
+    }
+
+    private var detail: String {
+        let clip = tr("clip now %s", IntervalForecast.clock(run.clipSeconds))
+        if let left = run.left(now: IntervalRecorder.now) { return tr("%s left", FreeSpaceWidget.span(left)) + " · " + clip }
+        return (free.map { tr("%s free", FreeSpaceWidget.size($0)) + " · " } ?? "") + clip
+    }
+}
+
+struct SeriesBar: View {
+    let done: Double
+    var body: some View {
+        GeometryReader { geo in
+            Capsule().fill(.white.opacity(0.25)).overlay(alignment: .leading) { Capsule().fill(.white).frame(width: geo.size.width * done) }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+/** ● and the time since the series began. */
+struct SeriesTimer: View {
+    let run: IntervalRecorder.Run
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { _ in
+            let s = max(0, Int(IntervalRecorder.now - run.start))
+            Text("● " + (s >= 3600 ? String(format: "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60) : String(format: "%d:%02d", s / 60, s % 60)))
+                .font(.caption.monospacedDigit().weight(.semibold))
+                .foregroundStyle(RawBoyColors.danger)
+                .lineLimit(1)
+                .fixedSize()
+        }
+    }
+}
+
+/** The shutter while a series runs: a ring that fills up to the next frame around the stop square. */
+struct SeriesStopButton: View {
+    @ObservedObject var vm: CameraViewModel
+    let run: IntervalRecorder.Run
+    let size: CGFloat
+    /** Sideways the column is narrow: "frame in 3 s". */
+    let narrow: Bool
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 0.5)) { _ in
+            let left = max(0, run.nextAt - IntervalRecorder.now)
+            VStack(spacing: 6) {
+                Button(action: vm.shutter) {
+                    ZStack {
+                        Circle().stroke(.white.opacity(0.25), lineWidth: 4)
+                        Circle().trim(from: 0, to: min(1, max(0, 1 - left / Double(max(1, run.step)))))
+                            .stroke(.white, style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                        RoundedRectangle(cornerRadius: 6).fill(NoticeColors.critical).frame(width: size * 0.36, height: size * 0.36)
+                    }
+                    .padding(2)
+                    .frame(width: size, height: size)
+                    .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(tr("Stop the series"))
+                .accessibilityIdentifier("cam.shutter")
+                Text(tr(narrow ? "frame in %s s" : "next frame in %s s", Int(left.rounded(.up))))
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.7))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+            }
+        }
+    }
+}
+
+/** The black screen of a long series: a few dim numbers that move about, so that they don't burn in. A touch lights the screen. */
+struct SeriesDarkScreen: View {
+    let run: IntervalRecorder.Run
+    let wake: () -> Void
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 10)) { time in
+            let turn = Int(time.date.timeIntervalSinceReferenceDate / 60)
+            ZStack {
+                Color.black
+                VStack(spacing: 8) {
+                    Text(run.planned.map { "\(run.taken) / \($0)" } ?? "\(run.taken)").font(.title3.monospacedDigit())
+                    if let left = run.left(now: IntervalRecorder.now) { Text(tr("%s left", FreeSpaceWidget.span(left))).font(.footnote.monospacedDigit()) }
+                    if let done = run.done { SeriesBar(done: done).frame(width: 180, height: 2).padding(.top, 6) }
+                    Text(tr("Touch to light the screen")).font(.caption2).padding(.top, 60)
+                }
+                .foregroundStyle(.white)
+                .opacity(0.35)
+                .offset(x: CGFloat(turn % 5 - 2) * 9, y: CGFloat(turn % 7 - 3) * 14)
+            }
+        }
+        .ignoresSafeArea()
+        .contentShape(Rectangle())
+        .onTapGesture(perform: wake)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction(.default, wake)
+        .accessibilityIdentifier("cam.series.dark")
+    }
+}
+
+/** "The screen goes dark in 10 s", counted down. */
+struct SeriesDarkNote: View {
+    let at: TimeInterval
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { _ in
+            Text(tr("The screen goes dark in %s s. The series goes on.", max(0, Int((at - IntervalRecorder.now).rounded(.up)))))
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.white.opacity(0.6))
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+        }
+    }
+}

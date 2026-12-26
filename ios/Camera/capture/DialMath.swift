@@ -58,12 +58,14 @@ enum DialMath {
 /** The values of the manual panel, in the order they stand in it. */
 enum ManualControl: CaseIterable {
     case iso, shutter, wb, ev, dr
+    /** The photo's shape, with the grid and the level at its ends. Not an exposure value: it never counts as set by hand. */
+    case frame
 
-    /** Controls shown in the panel: `dr` is photo mode only. */
+    /** Controls shown in the panel: `dr` is photo mode only; a video's `frame` has the grid and the level, no shapes. */
     static func available(videoMode: Bool) -> [ManualControl] {
-        videoMode ? [.iso, .shutter, .wb, .ev] : allCases
+        videoMode ? [.iso, .shutter, .wb, .ev, .frame] : allCases
     }
 
-    /** A tap on a name: on the highlighted one it goes back to auto (EV to 0, DR to Off); on another it only selects. */
+    /** A tap on a name: on the highlighted one it goes back to auto (EV to 0, DR to Off, the shape to the whole frame); on another it only selects. */
     static func tapReturnsToAuto(_ tapped: ManualControl, selected: ManualControl) -> Bool { tapped == selected }
 }

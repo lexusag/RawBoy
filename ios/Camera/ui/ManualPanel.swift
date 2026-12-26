@@ -6,7 +6,8 @@ import SwiftUI
  * under them the selected one's dial, and at the dial's ends its lock and AUTO, one stack at the
  * viewfinder's bottom, upright or sideways. The selected value's name and number are yellow;
  * the others are white while held by hand or locked, and gray with a small "A" while automatic. A tap on a name selects
- * it; a tap on the selected one's name puts it back to auto.
+ * it; a tap on the selected one's name puts it back to auto. The last one, FRAME (design page 42), has no dial: the photo's
+ * shapes, with the grid's switch on the left and the level's on the right.
  *
  * The dial's pointer stands still and the ticks move under it with the finger. Every dial is dragged; white balance also
  * locks where it is (LOCK), and so does the exposure (the lock under EV). Dragging ISO or shutter speed takes both over
@@ -69,6 +70,8 @@ struct ManualPanel: View {
                     .padding(.top, DialScale.line - 22)
             }
             .padding(.horizontal, 4)
+        } else if current == .frame {
+            FramePicker(vm: vm, side: Self.side)
         } else {
             drPicker
         }
@@ -117,6 +120,7 @@ struct ManualPanel: View {
         case .wb: return tr("WB")
         case .ev: return "EV"
         case .dr: return "DR"
+        case .frame: return tr("FRAME")
         }
     }
 
@@ -127,6 +131,7 @@ struct ManualPanel: View {
         case .wb: return tr("White balance")
         case .ev: return tr("Exposure")
         case .dr: return tr("Highlight protection")
+        case .frame: return tr("Photo shape")
         }
     }
 
@@ -141,6 +146,7 @@ struct ManualPanel: View {
         case .wb: return readout.kelvin.map(InfoReadout.kelvinText) ?? Self.none
         case .ev: return CameraScreen.formatExposure(vm.settings.exposureEv)
         case .dr: return vm.settings.highlightProtection.shortLabel
+        case .frame: return vm.videoMode ? FrameAspect.sixteenNine.panelLabel : vm.settings.frameAspect.panelLabel
         }
     }
 
@@ -158,6 +164,7 @@ struct ManualPanel: View {
         case .wb: return vm.whiteBalanceShownLocked
         case .ev: return vm.settings.exposureEv != 0 || vm.aeLock.isOn
         case .dr: return vm.settings.highlightProtection.isHeld
+        case .frame: return !vm.videoMode && vm.settings.frameAspect != .full
         }
     }
 
@@ -177,6 +184,7 @@ struct ManualPanel: View {
             case .ev1, .ev2: return tr("On")
             }
         }
+        if control == .frame { return "" }
         if !isManual(control) { return tr("Auto") }
         let byHand: Bool
         switch control {
@@ -184,6 +192,7 @@ struct ManualPanel: View {
         case .wb: byHand = vm.manualWhite != nil
         case .ev: byHand = vm.settings.exposureEv != 0
         case .dr: byHand = vm.settings.highlightProtection.isHeld
+        case .frame: byHand = true
         }
         return byHand ? tr("Set by hand") : tr("Locked")
     }
@@ -195,6 +204,8 @@ struct ManualPanel: View {
         let text = text(control, readout)
         // Nothing to show yet: gray, whatever holds it.
         let known = text != Self.none
+        // The panel's six values need a smaller type to fit an iPhone SE.
+        let size: CGFloat = controls.count > 5 ? 15 : 17
         return Button {
             UISelectionFeedbackGenerator().selectionChanged()
             if ManualControl.tapReturnsToAuto(control, selected: selected) {
@@ -208,8 +219,8 @@ struct ManualPanel: View {
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(isSelected ? NoticeColors.lock : Self.autoGray)
                 HStack(alignment: .top, spacing: 1) {
-                    Text(text).font(.body.weight(isSelected ? .semibold : .regular).monospacedDigit())
-                    if !manual && !off && control != .dr {
+                    Text(text).font(.system(size: size, weight: isSelected ? .semibold : .regular).monospacedDigit())
+                    if !manual && !off && control != .dr && control != .frame {
                         Text(verbatim: "A").font(.system(size: 9, weight: .semibold))
                     }
                 }
@@ -228,12 +239,12 @@ struct ManualPanel: View {
         .opacity(off ? 0.35 : 1)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(spokenName(control))
-        .accessibilityValue("\(control == .dr ? vm.settings.highlightProtection.spokenLabel(resolvedEv: vm.drAutoEv) : text), \(state(control))")
+        .accessibilityValue(spokenValue(control, text))
         .accessibilityIdentifier("cam.value.\(control)")
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
-        .accessibilityHint(isSelected ? (control == .dr ? tr("Turns it off") : tr("Goes back to auto")) : tr("Selects it"))
+        .accessibilityHint(isSelected ? leaveHint(control) : tr("Selects it"))
         .accessibilityActions {
-            if !off {
+            if !off && control != .frame {
                 let actionLabel = control == .dr
                     ? tr("Turn off %s", spokenName(control))
                     : tr("Automatic %s", spokenName(control))
@@ -242,7 +253,24 @@ struct ManualPanel: View {
         }
     }
 
-    /** `control` back to auto (or Off for DR): the AUTO button and a second tap on its name. ISO and shutter go together, with EV. */
+    private func spokenValue(_ control: ManualControl, _ text: String) -> String {
+        switch control {
+        case .dr: return "\(vm.settings.highlightProtection.spokenLabel(resolvedEv: vm.drAutoEv)), \(state(control))"
+        case .frame: return text
+        default: return "\(text), \(state(control))"
+        }
+    }
+
+    /** What a tap on the selected value does. */
+    private func leaveHint(_ control: ManualControl) -> String {
+        switch control {
+        case .dr: return tr("Turns it off")
+        case .frame: return vm.videoMode ? "" : tr("Goes back to the whole frame")
+        default: return tr("Goes back to auto")
+        }
+    }
+
+    /** `control` back to auto (or Off for DR, the whole frame for the shape): the AUTO button and a second tap on its name. ISO and shutter go together, with EV. */
     private func returnToAuto(_ control: ManualControl) {
         switch control {
         // In video ISO alone goes back to auto, under the held shutter.
@@ -257,6 +285,8 @@ struct ManualPanel: View {
             vm.releaseExposure()
         case .dr:
             vm.setHighlightProtection(.off)
+        case .frame:
+            if !vm.videoMode { vm.setFrameAspect(.full) }
         }
     }
 
@@ -329,7 +359,7 @@ struct ManualPanel: View {
                          label: label,
                          set: isOff(.ev) ? nil : { setExposure(Float($0) / Float(thirds)) },
                          reset: { setExposure(0) })
-        case .dr:
+        case .dr, .frame:
             return nil
         }
     }
@@ -429,6 +459,118 @@ struct ManualPanel: View {
         .buttonStyle(.plain)
         .accessibilityLabel(label)
         .accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
+
+/**
+ * The panel's FRAME (design page 42): the photo's shapes, scrolling between the grid's and the level's switches. The same
+ * settings as Settings › Grid, Level and Photo shape. Video has no shapes: two wide switches.
+ */
+private struct FramePicker: View {
+    @ObservedObject var vm: CameraViewModel
+    let side: CGFloat
+
+    var body: some View {
+        Group {
+            if vm.videoMode {
+                HStack(spacing: 8) {
+                    wide(tr("Grid"), icon: "squareshape.split.3x3", on: vm.settings.showGrid, id: "cam.frame.grid", set: vm.setShowGrid)
+                    wide(tr("Level"), icon: "level", on: vm.settings.showLevel, id: "cam.frame.level", set: vm.setShowLevel)
+                }
+            } else {
+                HStack(spacing: 0) {
+                    round(tr("Grid"), icon: "squareshape.split.3x3", on: vm.settings.showGrid, id: "cam.frame.grid", set: vm.setShowGrid)
+                        .frame(width: side)
+                    shapes
+                    round(tr("Level"), icon: "level", on: vm.settings.showLevel, id: "cam.frame.level", set: vm.setShowLevel)
+                        .frame(width: side)
+                }
+                .padding(.horizontal, 4)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: DialScale.height)
+    }
+
+    private var shapes: some View {
+        ScrollViewReader { scroll in
+            ScrollView(.horizontal) {
+                HStack(spacing: 6) {
+                    ForEach(FrameAspect.panelOrder, id: \.self) { shape in
+                        chip(shape).id(shape)
+                    }
+                }
+                .padding(.horizontal, 6)
+            }
+            .scrollIndicators(.hidden)
+            // Chips fade under the switches: a cut one says the row goes on.
+            .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.03),
+                                         .init(color: .black, location: 0.97), .init(color: .clear, location: 1)],
+                                 startPoint: .leading, endPoint: .trailing))
+            .onAppear { scroll.scrollTo(vm.settings.frameAspect, anchor: .center) }
+            .onChange(of: vm.settings.frameAspect) { _, shape in
+                withAnimation(.easeOut(duration: 0.2)) { scroll.scrollTo(shape, anchor: .center) }
+            }
+        }
+    }
+
+    private func chip(_ shape: FrameAspect) -> some View {
+        let on = vm.settings.frameAspect == shape
+        return Button {
+            UISelectionFeedbackGenerator().selectionChanged()
+            vm.setFrameAspect(shape)
+        } label: {
+            Text(shape.panelLabel)
+                .font(.subheadline.weight(.semibold).monospacedDigit())
+                .foregroundStyle(on ? Color.black : Color.white)
+                .padding(.horizontal, 13)
+                .padding(.vertical, 7)
+                .background(Capsule().fill(on ? NoticeColors.lock : Color.white.opacity(0.16)))
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(tr("Photo shape")), \(shape.panelLabel)")
+        .accessibilityIdentifier("cam.shape.\(shape.rawValue)")
+        .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
+    }
+
+    /** White with a black sign while on, as the stabilization button. */
+    private func round(_ name: String, icon: String, on: Bool, id: String, set: @escaping (Bool) -> Void) -> some View {
+        toggle(name, on: on, id: id, set: set) {
+            Image(systemName: icon)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(on ? Color.black : .white)
+                .frame(width: 32, height: 32)
+                .background(Circle().fill(on ? Color.white : Color.white.opacity(0.14)))
+                .frame(width: 44, height: 44)
+        }
+    }
+
+    private func wide(_ name: String, icon: String, on: Bool, id: String, set: @escaping (Bool) -> Void) -> some View {
+        toggle(name, on: on, id: id, set: set) {
+            Label(name, systemImage: icon)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(on ? Color.black : .white)
+                .padding(.horizontal, 16)
+                .frame(minWidth: 104, minHeight: 34)
+                .background(Capsule().fill(on ? Color.white : Color.white.opacity(0.16)))
+                .frame(minHeight: 44)
+        }
+    }
+
+    private func toggle(_ name: String, on: Bool, id: String, set: @escaping (Bool) -> Void,
+                        @ViewBuilder label: () -> some View) -> some View {
+        Button {
+            UISelectionFeedbackGenerator().selectionChanged()
+            set(!on)
+        } label: {
+            label().contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(name)
+        .accessibilityValue(on ? tr("Turned on") : tr("Turned off"))
+        .accessibilityIdentifier(id)
     }
 }
 

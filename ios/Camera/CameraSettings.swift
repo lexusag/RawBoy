@@ -261,7 +261,15 @@ struct CameraSettings: Equatable {
     /** Lens label within the current side: UW, W, T. */
     var lens = "W"
     var flash = FlashMode.off
-    var rawFormat = RawFormat.proRaw
+    /** The RAW format the camera runs with: photo's own choice, or the timelapse series' while its mode is on. */
+    var rawFormat: RawFormat {
+        get { seriesFormat ?? photoRawFormat }
+        set { photoRawFormat = newValue }
+    }
+    /** Photo's choice, the one that is stored. */
+    private(set) var photoRawFormat = RawFormat.proRaw
+    /** TIMELAPSE › Interval has a format of its own (`IntervalSettings`); nil outside it. Never stored with these settings. */
+    var seriesFormat: RawFormat?
     /**
      * Multi-frame Bayer RAW burst merge mode (`Off` / `Auto` / `On`):
      * - `.off`: single-shot in the chosen base `rawFormat` (`ProRAW` or `Bayer RAW`).
@@ -674,7 +682,7 @@ enum CameraSettingsStore {
         d.set(s.front, forKey: "camera.front")
         d.set(s.lens, forKey: "camera.lens")
         d.set(s.flash.rawValue, forKey: "camera.flash")
-        d.set(s.rawFormat.rawValue, forKey: "camera.rawFormat")
+        d.set(s.photoRawFormat.rawValue, forKey: "camera.rawFormat")
         d.set(s.burstMode.rawValue, forKey: "camera.burstMode")
         d.removeObject(forKey: "camera.mergeBurst")
         d.set(s.burstFrameCount, forKey: "camera.burstFrameCount")

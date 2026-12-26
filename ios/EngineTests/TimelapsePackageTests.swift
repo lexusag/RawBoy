@@ -152,6 +152,76 @@ final class TimelapsePackageTests: XCTestCase {
         XCTAssertEqual(TimelapseStore.load(manifest.id)?.bytes, 4)
     }
 
+    // MARK: - RAW series
+
+    private func series(_ frames: Int, planned: Int = 3600) throws -> TimelapseManifest {
+        var m = try TimelapseStore.create(kind: .rawFrames)
+        m.series = .init(interval: 5, planned: planned, format: .compressed)
+        try TimelapseStore.save(m)
+        try FileManager.default.createDirectory(at: TimelapseStore.framesURL(m.id), withIntermediateDirectories: true)
+        for n in 0..<frames {
+            try Data(repeating: 1, count: 10).write(to: TimelapseStore.framesURL(m.id).appendingPathComponent(IntervalFrame.fileName(n)))
+            try TimelapseStore.log(IntervalFrame(n: n, t: Double(n) * 5, ev: 0.01), to: m.id)
+        }
+        return m
+    }
+
+    /** The app died in a series: its frames are listed at once, as an interrupted one, never swept away. */
+    func testACrashKeepsTheSeriesFrames() throws {
+        let m = try series(3)
+        TimelapseStore.removeUnfinished(now: Date().addingTimeInterval(1_000_000))
+        let kept = try XCTUnwrap(TimelapseStore.list().first)
+        XCTAssertEqual(kept.id, m.id)
+        XCTAssertEqual(kept.series?.ended, .interrupted)
+        XCTAssertEqual(kept.frameCount, 3)
+        XCTAssertGreaterThan(kept.bytes, 30, "the frames' folder is counted")
+        XCTAssertEqual(TimelapseStore.frames(in: TimelapseStore.framesURL(m.id)).map(\.lastPathComponent), ["00000.dng", "00001.dng", "00002.dng"])
+    }
+
+    func testTheRunningSeriesIsNotTouched() throws {
+        let m = try series(3)
+        TimelapseStore.live = m.id
+        defer { TimelapseStore.live = nil }
+        TimelapseStore.removeUnfinished(now: Date().addingTimeInterval(1_000_000))
+        XCTAssertEqual(TimelapseStore.load(m.id)?.state, .recording)
+    }
+
+    func testFrameLogSkipsALineCutShort() throws {
+        let m = try series(2)
+        let url = TimelapseStore.folder(m.id).appendingPathComponent(TimelapseStore.frameLogName)
+        var data = try Data(contentsOf: url)
+        data.append(Data(#"{"n":2,"t":1"#.utf8))
+        try data.write(to: url)
+        XCTAssertEqual(TimelapseStore.frameLog(m.id).keys.sorted(), [0, 1])
+    }
+
+    func testPickedFrames() {
+        var s = TimelapseManifest.Series(interval: 5, planned: 3600, format: .compressed)
+        XCTAssertEqual(s.picked(count: 5), [0, 1, 2, 3, 4])
+        s.every = 2
+        XCTAssertEqual(s.picked(count: 5), [0, 2, 4])
+        s.trimStart = 0.5
+        XCTAssertEqual(s.picked(count: 8), [4, 6])
+        s.trimStart = 1
+        XCTAssertEqual(s.picked(count: 8), [7])
+        XCTAssertEqual(s.picked(count: 0), [])
+        XCTAssertEqual(TimelapseManifest.Series(interval: 5, planned: 0, format: .proRaw).clipSeconds(count: 3600), 120)
+    }
+
+    func testKeepOnlyVideo() throws {
+        var m = try series(3)
+        m.state = .ready
+        try TimelapseStore.save(m)
+        XCTAssertThrowsError(try TimelapseStore.keepOnlyVideo(m.id, duration: 1, fps: 30, frames: 3, width: 4, height: 3))
+        XCTAssertEqual(TimelapseStore.frames(in: TimelapseStore.framesURL(m.id)).count, 3, "no video, nothing deleted")
+        try Data([1, 2, 3, 4]).write(to: TimelapseStore.clipURL(m.id))
+        let kept = try TimelapseStore.keepOnlyVideo(m.id, duration: 1, fps: 30, frames: 3, width: 4, height: 3)
+        XCTAssertEqual(kept.kind, .quick)
+        XCTAssertEqual(kept.bytes, 4)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: TimelapseStore.framesURL(m.id).path))
+        XCTAssertEqual(TimelapseStore.load(m.id), kept)
+    }
+
     func testDeleteRemovesTheWholePackage() throws {
         var m = try TimelapseStore.create()
         m.state = .ready
