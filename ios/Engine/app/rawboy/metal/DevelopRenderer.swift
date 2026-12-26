@@ -51,7 +51,7 @@ public final class DevelopRenderer: NSObject, MTKViewDelegate {
     private var tileVersion = 0
     private lazy var tone = LocalTonePass()
     private let stages = StagedDevelop()
-    private let halation = HalationPrepass()
+    private let halation = try! HalationPrepass()
     private let imprint = ImprintPass()
     /**
      * The photo editor's way of drawing (RawBoy Camera; off by default): light and colour changes reuse the rest of the
@@ -287,7 +287,7 @@ public final class DevelopRenderer: NSObject, MTKViewDelegate {
             if staged, let input = source {
                 // Censored, the copy is rewritten in place: nothing would notice.
                 if p.censor == nil {
-                    halo = halation.encode(commands, boosted: textures.bloomHalo, params: p, imageWidth: img.fullWidth, imageHeight: img.fullHeight)
+                    halo = halation.encode(commands, boosted: textures.bloomHalo, imageWidth: img.fullWidth, imageHeight: img.fullHeight, params: p, reuse: true)
                 }
                 detailTexture = stages.detail(commands, params: p, geometry: placed.geometry, image: input,
                                               stamp: stamp + [p.localTone?.gainEv],

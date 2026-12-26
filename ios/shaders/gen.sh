@@ -44,8 +44,74 @@ body() {  # develop.glsl, wide_color.glsl, tone.glsl, finish.glsl, clip_look.gls
 
 { header "out vec4 fragColor;"; body
   printf '    if (uLutAmount > 0.0) c = uWide > 0.0 ? wideLut() : clamp(applyLut(c), 0.0, 1.0);\n    if (uCurveOn > 0.0) c = applyCurves(c);\n    if (dot(uToneParts, vec4(1.0)) > 0.0) c = applyTone(c, uToneParts, 0);\n    if (uLayerCount > 0) c = applyLayerTones(c, lm);\n    if (uLeakCount > 0) c = applyLeaks(c, srcG, outPx);\n    if (uFlCount > 0) c = applyFilmLeaks(c, srcG, outPx);\n    if (uLfCount > 0) c = applyFlares(c, srcG, outPx);\n    if (uFxCount > 0) c = applyLightFx(c, srcG, outPx);\n    if (uMonoFx > 0.0) c = monoFx(c);\n    if (dot(abs(uFinishParts), vec4(1.0)) > 0.0) c = applyFinish(c);\n    if (uWide > 1.5) c = narrowed(c);\n'
-  printf '    float fm = uClipFrame > 0.5 ? frameMask(srcG) : 1.0;\n    if (uMaskView > 0) c = mix(c, uMaskView > MAX_LAYERS ? vec3(0.16, 0.42, 1.0) : vec3(1.0, 0.0, 0.0), 0.5 * lm[(uMaskView - 1) %% MAX_LAYERS]);\n    if (uClipWarn > 0.0 && fm >= 1.0) c = lookClipWarning(c);\n    fragColor = vec4(c * fm, 1.0);\n}\n'
-} > "$TMP/develop_frag.frag"
+  printf '    float fm = uClipFrame > 0.5 ? frameMask(srcG) : 1.0;\n    if (uMaskView > 0) c = mix(c, uMaskView > MAX_LAYERS ? vec3(0.16, 0.42, 1.0) : vec3(1.0, 0.0, 0.0), 0.5 * lm[(max(uMaskView, 1) - 1) %% MAX_LAYERS]);\n    if (uClipWarn > 0.0 && fm >= 1.0) c = lookClipWarning(c);\n    fragColor = vec4(c * fm, 1.0);\n}\n'
+} > "$TMP/develop_whole.frag"
+
+# The preview shader's switches for the viewfinder and the video (LiveShader.swift): Metal function constants that turn the
+# uniforms of an effect into constants, so that the compiler leaves the effect out. Each line: uniform, the switch that keeps
+# it, its value without. Left alone every switch is on, and the shader is the whole one (Pro, Auto, a photo's preview). The
+# export has none. A new effect stays in every version until it has a line here and its reason in LiveShader.needsWhole (or a
+# switch of its own): with the line alone the viewfinder would silently drop it.
+cat > "$TMP/live.txt" << 'EOF'
+uToneMapper        kWhole         0
+uDenoise           kWhole         0.0
+uDenoiseWide       kWhole         0.0
+uDenoisePre        kWhole         0.0
+uLiveChroma        kWhole         vec2(0.0)
+uSharpen           kWhole         0.0
+uLocalContrast     kWhole         0.0
+uRetouch           kWhole         0.0
+uSkinFix           kWhole         0.0
+uAnamorphic        kWhole         0.0
+uCurveOn           kWhole         0.0
+uClipWarn          kWhole         0.0
+uToneParts         kWhole         vec4(0.0)
+uFinishParts       kWhole         vec4(0.0)
+uFilmHalo          kWhole         vec4(0.0)
+uLayerCount        kWhole         0
+uMaskView          kWhole         0
+uBokehScale        kWhole         0.0
+uDepthBlur         kWhole         vec4(0.0)
+uLeakCount         kWhole         0
+uFlCount           kWhole         0
+uLfCount           kWhole         0
+uFxCount           kWhole         0
+uFisheyeT          kWhole         0.0
+uClipFrame         kWhole         0.0
+uFillOutside       kWhole         0.0
+uWarpOn            kWhole         0.0
+uWarpPlanes        kWhole         1.0
+uCaShift           kWhole         vec2(0.0)
+uVigOn             kWhole         0.0
+uShadingUndo       kWhole         0.0
+uDisplaySource     kDisplaySource 0.0
+uFilmAmount        kFilm          0.0
+uFilmAmount        kToneMapper    1.0
+uLutAmount         kLut           0.0
+uBloom             kBloom         0.0
+uGrain             kGrain         0.0
+uColorDenoise      kColorDenoise  0.0
+uColorDenoiseWide  kColorDenoise  0.0
+uClarity           kClarity       0.0
+uHaloPre           kHaloSum       1.0
+EOF
+python3 -I - "$TMP/live.txt" "$TMP/develop_whole.frag" "$TMP/develop_frag.frag" << 'EOF'
+import re, sys
+table, source, out = sys.argv[1:]
+code = open(source, encoding="utf-8").read()
+switches, values = [], {}
+for uniform, switch, without in (line.split() for line in open(table)):
+    if switch not in switches: switches.append(switch)
+    values.setdefault(uniform, []).append((switch, without))
+for uniform, cases in values.items():
+    value = uniform  # a macro isn't expanded inside itself: this is the uniform
+    for switch, without in reversed(cases): value = f"({switch} ? {value} : {without})"
+    code, n = re.subn(rf"(?m)^(uniform\s+(?:highp\s+)?\w+\s+{uniform}\s*;.*)$", rf"\1\n#define {uniform} {value}", code)
+    if n != 1: sys.exit(f"gen.sh: {uniform} is declared {n} times in the develop shader")
+head, body = code.split("\nout vec4 fragColor;\n", 1)
+declared = "".join(f"layout(constant_id = {i}) const bool {s} = true;\n" for i, s in enumerate(switches))
+open(out, "w", encoding="utf-8").write(f"{head}\nout vec4 fragColor;\n{declared}{body}")
+EOF
 
 # The same shader in two passes, for a preview that keeps the first one's result while only light and colour change
 # (StagedDevelop.swift): detail = main() up to //@detail-end, light = main() with those lines read from the detail texture.
@@ -55,7 +121,7 @@ body() {  # develop.glsl, wide_color.glsl, tone.glsl, finish.glsl, clip_look.gls
 
 { header "out vec4 fragColor;"; printf 'uniform sampler2D uDetail;\nlayout(binding = 27) uniform highp texture2D uDetailMid;\nuniform float uDetailMids;\n'; body | sed '/^    \/\/@detail-begin/,$d'
   cat "$SRC/light_head.glsl"
-  sed '1,/^    \/\/@detail-end/d' "$TMP/develop_frag.frag"
+  sed '1,/^    \/\/@detail-end/d' "$TMP/develop_whole.frag"
 } > "$TMP/develop_light.frag"
 
 { header "out uvec4 fragColor;"; body
@@ -117,6 +183,8 @@ def layout(name):
     # SPIRV-Cross pads the MSL struct to 16 bytes; Metal validation rejects a buffer shorter than the struct.
     return (ubo["block_size"] + 15) // 16 * 16, ubo["binding"], uniforms, textures
 
+switches = [m.groups() for m in re.finditer(r"constant_id = (\d+)\) const bool (\w+)", open(f"{tmp}/develop_frag.frag", encoding="utf-8").read())]
+
 vsize, vbuf, vuni, _ = layout("develop_vert")
 fsize, fbuf, funi, ftex = layout("develop_frag")
 esize, ebuf, euni, etex = layout("develop_export")
@@ -164,6 +232,11 @@ enum DevelopLayout {{
     /** Texture (and sampler) index of each sampler uniform. */
     static let textures: [String: Int] = [
 {chr(10).join(f'        "{n}": {b},' for n, b in sorted(ftex.items(), key=lambda kv: kv[1]))}
+    ]
+
+    /** Function constant index of each switch of the preview shader (LiveShader). */
+    static let switches: [String: Int] = [
+{chr(10).join(f'        "{n}": {i},' for i, n in switches)}
     ]
 
     /** The staged preview's first pass (main() up to //@detail-end). */

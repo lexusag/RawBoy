@@ -664,6 +664,10 @@ Gradle modules: `:engine` (Android library, namespace `app.rawboy.engine`; Kotli
   gen.sh rounds up, or Metal API validation (on when run from Xcode, off in xctest) aborts every draw with
   "has space for 1384 bytes, but argument has a length(1392)". Test with `SIMCTL_CHILD_MTL_DEBUG_LAYER=1`.
   Metal render targets have row 0 at the top: export draws with `flipY` on (Android: off); on-screen both on.
+  The viewfinder and video draw with smaller versions of `developFragment` (`metal/LiveShader.swift`, Android's `LiveShader.kt`): function constants
+  that gen.sh's table puts in, all on by default (= the whole shader). A new effect stays in every version until it has a line in that table **and** a
+  reason in `LiveShader.needsWhole` (or a switch of its own); a line alone silently drops it. `LivePipelines` makes them off the drawing threads and draws the whole
+  shader meanwhile. `metal/HalationPrepass.swift` ports `HalationPrepass.kt`; the bloom tail is made only for bloom. `LiveShaderTests` (runs on the Mac) compares the pictures.
 - **Film on iOS** (Camera's Film mode, Auto's Film mode): Film textures are reflected by name (`uFilmLut`/`uPrintLut` in `DevelopTextures`),
   uniforms by `bindFilm` (`UniformBlock.vec3`). Film formation tests: `EngineTests/FilmFormationTests`.
   Build for a named simulator (`platform=iOS Simulator,name=…`): `generic/platform=iOS Simulator` also links x86_64,

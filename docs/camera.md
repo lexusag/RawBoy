@@ -477,6 +477,10 @@ correctly); **Settings › Mirror selfies** (Android; iOS: *Mirror front camera*
   that are off (`gl/LiveShader.kt`; numbers in `docs/raw-video.md` 6n). A look that needs a version not made yet
   appears when it is ready, once per version and app update; until then the last look stays on the screen. Photos use the
   whole shader; the picture is the same.
+  The iPhone does the same with Metal function constants (`metal/LiveShader.swift`, switches in `ios/shaders/gen.sh`); while a
+  version is being made the whole shader draws, so a look appears at once. Its film halation is gathered once per frame too
+  (`metal/HalationPrepass.swift`). Not measured on an iPhone yet. To compare, launch with `RAWBOY_WHOLE_SHADER=1` or
+  `RAWBOY_HALATION_PER_PIXEL=1` and read the GPU time in the log (category `RawBoyViewfinder`).
 - **Older phones** (Android and iOS): the viewfinder measures each frame's GPU time (`GL_EXT_disjoint_timer_query` on
   Android, Metal GPU timestamps on iOS); when it can't keep 30 fps it first leaves out its colour denoise (as video
   already does), then draws the develop at 75%, then 50% of the screen's resolution, and steps back up when there is

@@ -78,7 +78,6 @@ final class StagedDevelop {
     /** Compiles the two passes ahead of the first frame that needs them. Call off the main thread. */
     static func warm() {
         _ = pipelines
-        HalationPrepass.warm()
         FilmHalo.warm()
     }
 
