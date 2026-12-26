@@ -11,3 +11,4 @@
 - The app says that locking the iPhone or leaving RawBoy ends a series, warns of a missing charger, and shows before the press that a lens lacks the format. An export can be hidden, and stopping it asks first.
 - The manual panel has a **FRAME** column: photo shape, grid and level. The grid follows the shape.
 - Holding a timelapse in the gallery opens its menu again.
+- In landscape, the mode names end above the shutter button, which used to cover part of TIMELAPSE.
