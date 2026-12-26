@@ -3250,10 +3250,29 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
                 checked = settings.mirrorSelfie,
                 onChange = vm::setMirrorSelfie,
             )
+            LaunchedEffect(Unit) { vm.countPrivate() }
+            val (privateFiles, privateBytes) = vm.privateSpace.collectAsStateWithLifecycle().value
+            SettingSwitch(
+                title = "Only in RawBoy",
+                subtitle = if (settings.onlyInApp) {
+                    "New photos stay in this app's gallery. Uninstalling RawBoy Camera deletes them, and the phone's backup leaves them out"
+                } else {
+                    "New photos go to the phone's gallery. On: only this app shows them. Videos always go to the phone's gallery"
+                },
+                checked = settings.onlyInApp,
+                onChange = vm::setOnlyInApp,
+            )
+            if (privateFiles > 0) {
+                TextButton(vm::movePrivateToPhotos) {
+                    Text(tr("Move all to Photos (%s)", android.text.format.Formatter.formatShortFileSize(LocalContext.current, privateBytes)))
+                }
+            }
             SettingsSection("RAW")
             SettingSwitch(
                 title = "Keep raw (DNG)",
-                subtitle = if (settings.stacked) {
+                subtitle = if (settings.onlyInApp) {
+                    tr("Kept only in RawBoy")
+                } else if (settings.stacked) {
                     tr("Saved to Pictures/%s, stacked with the JPEG", Edition.FOLDER)
                 } else if (settings.rawWithJpeg) {
                     tr("Saved to Pictures/%s/RAW (with JPEG)", Edition.FOLDER)

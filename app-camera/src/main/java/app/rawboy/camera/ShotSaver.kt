@@ -38,6 +38,7 @@ import app.rawboy.camera.platform.CameraPlatform
 import app.rawboy.camera.platform.PreviewLevel
 import app.rawboy.auto.analysis.MeterArea
 import app.rawboy.auto.analysis.SceneLight
+import app.rawboy.camera.gallery.PrivatePhotos
 import app.rawboy.develop.FilmLeaks
 import app.rawboy.develop.ImprintFacts
 import app.rawboy.develop.Masks
@@ -812,7 +813,7 @@ internal object ShotSaver {
                 // Stacked: the cover takes the DNG's own stem (with its counter), so the pair always matches.
                 val stackStem = if (s.stacked && shot.temporary == null) StackedNames.stemOf(shot.name) else null
                 val sourceName = if (stackStem != null) "$stackStem.dng" else shot.name
-                val naming = if (stackStem != null) StackedNames.COVER_NAMING else CameraViewModel.JPEG_NAMING
+                val naming = PrivatePhotos.naming(app, if (stackStem != null) StackedNames.COVER_NAMING else CameraViewModel.JPEG_NAMING, s.onlyInApp)
                 Exporter(app).exportFile(p.image, shot.dng, sourceName, p.shader, p.export, naming, exportGpu(shot)) {}
                     .also {
                         val took = ms(exportStart)

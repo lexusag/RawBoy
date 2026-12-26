@@ -4,7 +4,6 @@ import android.graphics.Bitmap
 import android.graphics.SurfaceTexture
 import android.media.MediaPlayer
 import android.net.Uri
-import android.util.Log
 import android.view.Surface
 import android.view.TextureView
 import androidx.activity.compose.BackHandler
@@ -116,7 +115,8 @@ import app.rawboy.camera.CameraSettings
 import app.rawboy.camera.Edition
 import app.rawboy.camera.edit.CopiedEdits
 import app.rawboy.camera.edit.EditClipboard
-import app.rawboy.camera.edit.OpenPhoto
+import app.rawboy.camera.edit.ExportSheet
+import app.rawboy.camera.edit.PhotoExport
 import app.rawboy.camera.edit.PastePartsSheet
 import app.rawboy.camera.edit.PhotoEditorScreen
 import app.rawboy.camera.edit.PresetPickerSheet
@@ -126,8 +126,6 @@ import app.rawboy.camera.ui.CameraAccent
 import java.text.DateFormat
 import java.util.Date
 import kotlin.math.abs
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -176,36 +174,23 @@ fun GalleryScreen(
     var confirmDelete by remember { mutableStateOf<List<GalleryItemGroup>?>(null) }
     var wifiShare by remember { mutableStateOf<List<GalleryItemGroup>?>(null) }
     var editing by remember { mutableStateOf<GalleryItemGroup?>(null) }
-    var preparing by remember { mutableStateOf<Job?>(null) }
-    var shareFailed by remember { mutableStateOf(false) }
-    val edited by store.edits.edited.collectAsStateWithLifecycle()
+    var exporting by remember { mutableStateOf<PhotoExport?>(null) }
 
-    /** Shares photos as they look here: an edited one as a copy with its edit, which is made first if need be. */
-    fun shareAsShown(chosen: List<GalleryItemGroup>, mime: String) {
-        if (preparing?.isActive == true) return
-        if (chosen.none { store.isEdited(it, edited) }) {
-            onShare(chosen.map { Uri.parse(it.primary.id) }, mime)
-            return
+    /** The Export sheet for [chosen]; videos alone have nothing to set and are shared at once. */
+    fun export(chosen: List<GalleryItemGroup>) {
+        if (chosen.isEmpty() || exporting != null) return
+        if (chosen.all { it.primary.isVideo }) {
+            onShare(chosen.map { Uri.parse(it.primary.id) }, "video/*")
+        } else {
+            exporting = PhotoExport(context.applicationContext, scope, chosen, settings, null, { null }, onSaved, onShare)
         }
-        preparing = scope.launch {
-            try {
-                val uris = chosen.map { item ->
-                    if (store.isEdited(item, edited)) {
-                        OpenPhoto.sharedCopy(context.applicationContext, scope, item, settings, onSaved)
-                    } else {
-                        Uri.parse(item.primary.id)
-                    }
-                }
-                onShare(uris, if (chosen.size == 1) context.contentResolver.getType(uris[0]) ?: mime else mime)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                Log.w("RawBoyCamera", "could not make a copy to share", e)
-                shareFailed = true
-            } finally {
-                preparing = null
-            }
-        }
+    }
+
+    fun toPhotos(chosen: List<GalleryItemGroup>) {
+        selecting = false
+        selectedIds = emptySet()
+        // Over the lock screen only this session's shots are listed, by their addresses, which a move changes.
+        if (!sessionOnly) scope.launch { store.moveToPhotos(chosen) }
     }
 
     LaunchedEffect(sessionOnly, sessionUris) {
@@ -227,7 +212,15 @@ fun GalleryScreen(
         val kinds = scopedItems.mapTo(HashSet()) { it.kind }
         val mixed = kinds.size > 1 || GalleryMediaKind.RAW_PLUS_PHOTO in kinds
         val kept = filter == GalleryFilter.KEPT || marks.of(PhotoMark.KEEP, scopedItems).isNotEmpty()
-        GalleryFilter.entries.filter { it == GalleryFilter.ALL || if (it == GalleryFilter.KEPT) kept else mixed }
+        val private = filter == GalleryFilter.PRIVATE || scopedItems.any(PrivatePhotos::isPrivate)
+        GalleryFilter.entries.filter {
+            when (it) {
+                GalleryFilter.ALL -> true
+                GalleryFilter.KEPT -> kept
+                GalleryFilter.PRIVATE -> private
+                else -> mixed
+            }
+        }
     }
     val series = remember { SeriesPaste(context.applicationContext, scope) { currentSettings } }
     var pasting by remember { mutableStateOf<CopiedEdits?>(null) }
@@ -244,7 +237,6 @@ fun GalleryScreen(
 
     BackHandler(enabled = wifiShare == null && editing == null) {
         when {
-            preparing != null -> preparing?.cancel()
             series.progress != null -> series.stop()
             selecting -> {
                 selecting = false
@@ -291,15 +283,7 @@ fun GalleryScreen(
                     if (!selecting) selecting = true
                     selectedIds = selectedIds + item.id
                 },
-                onBatchShare = {
-                    val chosen = visibleItems.filter { it.id in selectedIds }
-                    if (chosen.isNotEmpty()) {
-                        val mime = if (chosen.all { it.primary.isVideo }) "video/*"
-                        else if (chosen.none { it.primary.isVideo }) "image/*"
-                        else "*/*"
-                        shareAsShown(chosen, mime)
-                    }
-                },
+                onBatchShare = { export(visibleItems.filter { it.id in selectedIds }) },
                 onBatchWifi = {
                     val chosen = visibleItems.filter { it.id in selectedIds }
                     if (chosen.isNotEmpty()) wifiShare = chosen
@@ -315,6 +299,7 @@ fun GalleryScreen(
                 onDeleteRejected = { confirmDelete = it },
                 onPaste = { pasting = EditClipboard.edits },
                 onPresets = { pickingPreset = true },
+                onToPhotos = { toPhotos(visibleItems.filter { it.id in selectedIds }) },
                 onDismiss = onDismiss,
             )
         } else {
@@ -331,7 +316,7 @@ fun GalleryScreen(
                     if (preferRaw && item.raw != null) {
                         onShare(listOf(Uri.parse(item.raw.id)), GalleryStore.mimeTypeOf(item, preferRaw = true))
                     } else {
-                        shareAsShown(listOf(item), GalleryStore.mimeTypeOf(item))
+                        export(listOf(item))
                     }
                 },
                 onEdit = { editing = it },
@@ -343,6 +328,7 @@ fun GalleryScreen(
                 canStabilize = { store.motionFileOf(it) != null },
                 onDelete = { confirmDelete = listOf(it) },
                 marks = marks,
+                onToPhotos = { toPhotos(listOf(it)) },
                 onMark = { item, mark ->
                     val off = marks[item] == mark
                     val at = visibleItems.indexOfFirst { it.id == item.id }
@@ -361,7 +347,7 @@ fun GalleryScreen(
                     editing = it
                     selectedId = it.id
                 },
-                store, settings, onSaved,
+                store, settings, onSaved, onShare,
                 onEditInRawBoy = if (!proInstalled) null else {
                     {
                         val entry = item.raw ?: item.primary
@@ -403,18 +389,7 @@ fun GalleryScreen(
                 IconButton(series::close) { Icon(Icons.Filled.Close, contentDescription = tr("Close"), tint = Color.White) }
             }
         }
-        if (preparing != null) {
-            Column(
-                Modifier.fillMaxSize().background(Color(0x99000000)).pointerInput(Unit) { detectTapGestures {} },
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-            ) {
-                CircularProgressIndicator(color = GalleryAccent)
-                Spacer(Modifier.height(10.dp))
-                Text(tr("Saving a copy with the edit…"), color = Color.White, fontSize = 14.sp)
-                TextButton(onClick = { preparing?.cancel() }) { Text(tr("Cancel"), color = Color.White) }
-            }
-        }
+        exporting?.let { ExportSheet(it) { exporting = null } }
     }
 
     fun selected() = visibleItems.filter { it.id in selectedIds && !it.primary.isVideo }
@@ -444,16 +419,6 @@ fun GalleryScreen(
         ) {
             GalleryExifSheetContent(store = store, item = item)
         }
-    }
-
-    if (shareFailed) {
-        AlertDialog(
-            onDismissRequest = { shareFailed = false },
-            containerColor = GallerySurface,
-            textContentColor = Color.White,
-            text = { Text(tr("Could not make a copy with the edit")) },
-            confirmButton = { TextButton(onClick = { shareFailed = false }) { Text(tr("Close"), color = Color.White) } },
-        )
     }
 
     confirmDelete?.let { targets ->
@@ -518,6 +483,7 @@ private fun GalleryPagerView(
     onDelete: (GalleryItemGroup) -> Unit,
     marks: PhotoMarks,
     onMark: (GalleryItemGroup, PhotoMark) -> Unit,
+    onToPhotos: (GalleryItemGroup) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val initialIndex = remember(items, selectedId) {
@@ -642,7 +608,7 @@ private fun GalleryPagerView(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Text(
-                                text = GalleryPairing.badge(currentItem),
+                                text = GalleryPairing.badge(currentItem) + if (PrivatePhotos.isPrivate(currentItem)) " · " + tr("Only in RawBoy") else "",
                                 color = GalleryAccent,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -698,7 +664,7 @@ private fun GalleryPagerView(
                 ) {
                     GalleryActionButton(
                         icon = Icons.Filled.Share,
-                        label = tr("Share"),
+                        label = tr(if (currentItem.primary.isVideo) "Share" else "Export"),
                         onClick = { onShare(currentItem, false) },
                     )
                     if (currentItem.kind == GalleryMediaKind.RAW_PLUS_PHOTO) {
@@ -726,10 +692,17 @@ private fun GalleryPagerView(
                         label = tr("Info"),
                         onClick = { onInfo(currentItem) },
                     )
-                    GalleryTextActionButton(
-                        label = tr("Photos"),
-                        onClick = { onOpenExternal(currentItem) },
-                    )
+                    if (PrivatePhotos.isPrivate(currentItem)) {
+                        GalleryTextActionButton(
+                            label = tr("To Photos"),
+                            onClick = { onToPhotos(currentItem) },
+                        )
+                    } else {
+                        GalleryTextActionButton(
+                            label = tr("Photos"),
+                            onClick = { onOpenExternal(currentItem) },
+                        )
+                    }
                     GalleryActionButton(
                         icon = Icons.Filled.Delete,
                         label = tr("Delete"),
@@ -1242,6 +1215,7 @@ private fun GalleryGridView(
     onDeleteRejected: (List<GalleryItemGroup>) -> Unit,
     onPaste: () -> Unit,
     onPresets: () -> Unit,
+    onToPhotos: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val density = LocalDensity.current
@@ -1382,6 +1356,7 @@ private fun GalleryGridView(
                         GalleryFilter.RAW -> "RAW"
                         GalleryFilter.VIDEO -> tr("Video")
                         GalleryFilter.KEPT -> tr("Kept")
+                        GalleryFilter.PRIVATE -> tr("Only in RawBoy")
                     }
                     Box(
                         modifier = Modifier
@@ -1462,6 +1437,9 @@ private fun GalleryGridView(
             Row(Modifier.fillMaxWidth().background(GallerySurface).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (EditClipboard.edits != null) TextButton(onPaste) { Text(tr("Paste edits"), color = Color.White, fontWeight = FontWeight.SemiBold) }
                 TextButton(onPresets) { Text(tr("Presets"), color = Color.White, fontWeight = FontWeight.SemiBold) }
+                if (items.any { it.id in selectedIds && PrivatePhotos.isPrivate(it) }) {
+                    TextButton(onToPhotos) { Text(tr("To Photos"), color = Color.White, fontWeight = FontWeight.SemiBold) }
+                }
             }
         }
 
@@ -1476,7 +1454,7 @@ private fun GalleryGridView(
             ) {
                 TextButton(onClick = onBatchShare, enabled = selectedIds.isNotEmpty()) {
                     Text(
-                        tr("Share"),
+                        tr("Export"),
                         color = if (selectedIds.isNotEmpty()) Color.White else Color.Gray,
                         fontWeight = FontWeight.SemiBold,
                     )
@@ -1555,7 +1533,7 @@ private fun GalleryGridTile(
             )
         }
 
-        if (item.kind != GalleryMediaKind.PHOTO) {
+        if (item.kind != GalleryMediaKind.PHOTO || PrivatePhotos.isPrivate(item)) {
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
@@ -1575,7 +1553,7 @@ private fun GalleryGridTile(
                     )
                 } else {
                     Text(
-                        GalleryPairing.badge(item),
+                        GalleryPairing.badge(item) + if (PrivatePhotos.isPrivate(item)) " ▣" else "",
                         color = Color.White,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.SemiBold,

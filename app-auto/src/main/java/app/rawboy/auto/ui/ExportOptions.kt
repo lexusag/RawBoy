@@ -128,6 +128,7 @@ fun ExportOptions(
                 valueWidth = 44.dp,
                 format = { it.roundToInt().toString() },
             ) { if (enabled) onChange(settings.copy(jpegQuality = it.roundToInt().coerceIn(1, 100))) }
+            ExportFormat.PNG -> Unit // Not offered here.
             ExportFormat.TIFF -> SingleChoiceSegmentedButtonRow(
                 Modifier
                     .fillMaxWidth()

@@ -14,6 +14,9 @@ enum class GalleryFilter {
 
     /** Marked with Keep ([PhotoMarks]). */
     KEPT,
+
+    /** Not in the phone's gallery ([PrivatePhotos]). */
+    PRIVATE,
 }
 
 /** Media shape of a gallery entry after pairing RAW + JPEG/HEIC captures. */
@@ -158,6 +161,7 @@ object GalleryPairing {
         GalleryFilter.PHOTOS -> items.filter { it.kind == GalleryMediaKind.PHOTO || it.kind == GalleryMediaKind.RAW_PLUS_PHOTO }
         GalleryFilter.RAW -> items.filter { it.kind == GalleryMediaKind.RAW || it.kind == GalleryMediaKind.RAW_PLUS_PHOTO }
         GalleryFilter.VIDEO -> items.filter { it.kind == GalleryMediaKind.VIDEO }
+        GalleryFilter.PRIVATE -> items.filter { it.primary.id.startsWith("file:") }
     }
 
     /** Short uppercase format badge for an item. */

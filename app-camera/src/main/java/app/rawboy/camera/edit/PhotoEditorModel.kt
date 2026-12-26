@@ -101,8 +101,7 @@ internal class PhotoEditorModel(
     var canRedo by mutableStateOf(false)
         private set
 
-    /** 0..1 while a copy is made. */
-    var exporting by mutableStateOf<Float?>(null)
+    var export by mutableStateOf<PhotoExport?>(null)
         private set
     var aspect by mutableStateOf(CropAspect.FREE)
         private set
@@ -129,7 +128,6 @@ internal class PhotoEditorModel(
     private val saveLock = Mutex()
     private var saveJob: Job? = null
     private val cardLock = Mutex()
-    private var exportJob: Job? = null
     private var closing = false
 
     private val opening = scope.launch { open() }
@@ -167,7 +165,7 @@ internal class PhotoEditorModel(
     /** [force]: a step of its own; else quick changes in a row are one. */
     fun change(to: EditState, force: Boolean = true) {
         val from = state ?: return
-        if (to == from || exporting != null) return
+        if (to == from || export != null) return
         history.record(from, force)
         show(to)
     }
@@ -206,7 +204,7 @@ internal class PhotoEditorModel(
 
     private fun turn(to: EditState) {
         val from = state ?: return
-        if (to == from || exporting != null) return
+        if (to == from || export != null) return
         val start = turnedFrom
         if (start == null || start == from) history.record(start ?: from, force = true)
         show(to)
@@ -271,7 +269,7 @@ internal class PhotoEditorModel(
     }
 
     fun pickWhite(x: Float, y: Float) {
-        if (state == null || exporting != null) return
+        if (state == null || export != null) return
         scope.launch {
             val pick = try {
                 session.pickWhite(x, y, 0, defaults)
@@ -378,7 +376,7 @@ internal class PhotoEditorModel(
     }
 
     /** Another photo can take this one's place: nothing is held, and no copy is being made. */
-    val canLeave: Boolean get() = !turning && exporting == null && !layers.movingAll
+    val canLeave: Boolean get() = !turning && export == null && !layers.movingAll
 
     /** A finger drawn across the photo goes to the next one, not somewhere on this one. */
     val swipes: Boolean
@@ -468,7 +466,7 @@ internal class PhotoEditorModel(
     }
 
     private fun paste(copied: CopiedEdits, over: EditState, preset: Boolean = false) {
-        if (turning || exporting != null) return
+        if (turning || export != null) return
         scope.launch {
             val result = photo.pasted(copied, over)
             if (result.layersFull) {
@@ -626,7 +624,7 @@ internal class PhotoEditorModel(
     }
 
     fun rotate() {
-        if (exporting != null) return
+        if (export != null) return
         portrait = portrait?.not()
         params { it.turned(1) }
     }
@@ -652,7 +650,7 @@ internal class PhotoEditorModel(
     fun redo() = step { history.redo(it) }
 
     private fun step(to: (EditState) -> EditState?) {
-        if (exporting != null) return
+        if (export != null) return
         val next = to(state ?: return) ?: return
         show(next)
         followCrop(next.params)
@@ -740,7 +738,7 @@ internal class PhotoEditorModel(
 
     /** The app goes to the background, from where it may not come back. */
     fun saveNow() {
-        if (closing || exporting != null) return
+        if (closing || export != null) return
         scope.launch {
             try {
                 save()
@@ -753,25 +751,16 @@ internal class PhotoEditorModel(
         }
     }
 
-    fun export() {
-        val s = state ?: return
-        if (exporting != null) return
-        exporting = 0f
-        exportJob = scope.launch {
-            try {
-                save()
-                val uri = photo.export(s) { f -> scope.launch { if (exporting != null) exporting = f } }
-                onExported(uri)
-                message = tr("Saved as a new photo")
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                Log.w(TAG, "export of an edit failed", e)
-                message = tr("Export failed: %s", e.message ?: e.javaClass.simpleName)
-            } finally {
-                exporting = null
-            }
-        }
+    /** The Export sheet, while it is open; the photo stays as it is until it is gone. */
+    fun openExport(onShare: (List<Uri>, String) -> Unit) {
+        if (state == null || export != null || turning) return
+        export = PhotoExport(app, scope, listOf(item), settings, photo, { state }, onExported, onShare)
+    }
+
+    fun closeExport() {
+        export = null
+        // The strip an estimate was made of isn't what the screen shows.
+        state?.let { photo.apply(it) }
     }
 
     /** The screen is gone: saves what is left and the gallery's picture of the edit, then lets the photo go. */
@@ -783,7 +772,6 @@ internal class PhotoEditorModel(
                 // A decode can't be broken off, and its photo has to be let go.
                 opening.cancel()
                 opening.join()
-                exportJob?.join()
                 saveJob?.cancel()
                 save()
                 keepPreview()

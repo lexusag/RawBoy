@@ -2,4 +2,9 @@
 <!-- The device report (Settings › Share device report, CameraViewModel.writeDeviceReport). -->
 <paths>
     <cache-path name="reports" path="reports/" />
+    <!-- Copies handed to another app from the Export sheet (PhotoExport). -->
+    <cache-path name="exports" path="exports/" />
+    <!-- Photos kept only in RawBoy, handed out when the user shares one (PrivatePhotos). -->
+    <external-files-path name="photos" path="Photos/" />
+    <files-path name="photos_internal" path="Photos/" />
 </paths>

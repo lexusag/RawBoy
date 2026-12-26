@@ -9,14 +9,16 @@ enum class ExportFormat(val extension: String, val mimeType: String) {
     /** HEIF with HEVC, 8-bit sRGB (HeifWriter); offered only where [HeicSupport] finds a hardware encoder. */
     HEIC("heic", "image/heic"),
     TIFF("tif", "image/tiff"),
+    /** 8-bit sRGB, lossless; RawBoy Camera's Export sheet only. */
+    PNG("png", "image/png"),
     ;
 
     /** Whether jpegQuality applies (the quality slider). */
-    val isLossy: Boolean get() = this != TIFF
+    val isLossy: Boolean get() = this == JPEG || this == HEIC
 
     companion object {
-        /** The formats this device can write: HEIC only with a hardware encoder ([HeicSupport]). */
-        fun available(): List<ExportFormat> = entries.filter { it != HEIC || HeicSupport.available }
+        /** The formats this device can write: HEIC only with a hardware encoder ([HeicSupport]); [withPng]: PNG too. */
+        fun available(withPng: Boolean = false): List<ExportFormat> = entries.filter { (it != HEIC || HeicSupport.available) && (it != PNG || withPng) }
     }
 }
 
@@ -77,6 +79,8 @@ data class ExportSettings(
     val pentax645: Pentax645Info? = null,
     /** When true (B&W mode), both [dateStamp] and [pentax645] render in neutral black-and-white. */
     val monochromeImprint: Boolean = false,
+    /** Off: the file says nothing of where the photo was taken. */
+    val keepLocation: Boolean = true,
 ) {
     companion object {
         /** Custom long side limits in pixels (the same on every platform). */

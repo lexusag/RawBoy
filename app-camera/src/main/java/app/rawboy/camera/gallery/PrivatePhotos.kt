@@ -1,0 +1,113 @@
+package app.rawboy.camera.gallery
+
+import android.content.Context
+import android.net.Uri
+import android.util.Log
+import androidx.core.content.FileProvider
+import app.rawboy.camera.CameraViewModel
+import app.rawboy.camera.StackedNames
+import app.rawboy.camera.edit.PhotoEditStore
+import app.rawboy.export.MediaStoreOutput
+import app.rawboy.export.OutputNaming
+import java.io.File
+import java.io.IOException
+import java.util.Calendar
+import java.util.Locale
+
+/**
+ * Photos that are only in RawBoy (Settings › Saving › Only in RawBoy): files in the app's own folder that no other app and no
+ * gallery sees. Their ids are `file:` addresses, which the resolver opens as it does MediaStore's. Uninstalling the app deletes
+ * them; the phone's backup leaves them out. Counterpart of iOS "Only in RawBoy". IO thread, except [isPrivate] and [shared].
+ */
+internal object PrivatePhotos {
+    private const val TAG = "RawBoyCamera"
+    private const val DIR = "Photos"
+    private val DATED = Regex("""IMG_(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})""")
+
+    fun dir(context: Context): File = context.getExternalFilesDir(DIR) ?: File(context.filesDir, DIR).apply { mkdirs() }
+
+    /** [naming] with the app's own folder in the place of Pictures while [on]. */
+    fun naming(context: Context, naming: OutputNaming, on: Boolean): OutputNaming = if (on) naming.copy(privateDir = dir(context)) else naming
+
+    fun isPrivate(uri: Uri): Boolean = uri.scheme == "file"
+
+    fun isPrivate(item: GalleryItemGroup): Boolean = item.primary.id.startsWith("file:")
+
+    /** The address another app can open. */
+    fun shared(context: Context, uri: Uri): Uri =
+        if (isPrivate(uri)) FileProvider.getUriForFile(context, "${context.packageName}.reports", File(requireNotNull(uri.path))) else uri
+
+    private fun files(context: Context): List<File> = dir(context).listFiles()?.filter { it.isFile && !MediaStoreOutput.isBeingWritten(it) }.orEmpty()
+
+    /** How many files there are, and their size in bytes. */
+    fun space(context: Context): Pair<Int, Long> = files(context).let { all -> all.size to all.sumOf { it.length() } }
+
+    fun entries(context: Context): List<GalleryRawEntry> = files(context).map { f ->
+        val ext = f.extension.lowercase(Locale.ROOT)
+        GalleryRawEntry(
+            id = Uri.fromFile(f).toString(), displayName = f.name, dateAddedSeconds = takenAt(f.name) ?: (f.lastModified() / 1000),
+            isRaw = ext == "dng", isVideo = false, extension = ext,
+        )
+    }
+
+    /** When a shot was taken, by its name, in seconds: a copy or a later rewrite doesn't change it. */
+    fun takenAt(name: String): Long? {
+        val v = DATED.find(name)?.groupValues?.drop(1)?.map { it.toInt() } ?: return null
+        return Calendar.getInstance().apply {
+            clear()
+            set(v[0], v[1] - 1, v[2], v[3], v[4], v[5])
+        }.timeInMillis / 1000
+    }
+
+    fun delete(uri: Uri): Boolean = File(uri.path ?: return false).delete()
+
+    /** A copy in the phone's gallery, named and placed as if it had been saved there; its address and name. */
+    fun copyToPhotos(context: Context, entry: GalleryRawEntry): Pair<Uri, String> {
+        val resolver = context.contentResolver
+        val stacked = StackedNames.stemOf(entry.displayName) != null
+        val naming = if (entry.isRaw && !stacked) CameraViewModel.RAW_NAMING else CameraViewModel.JPEG_NAMING.copy(suffix = "")
+        val mime = when (entry.extension) {
+            "dng" -> "image/x-adobe-dng"
+            "heic" -> "image/heic"
+            "png" -> "image/png"
+            "tif", "tiff" -> "image/tiff"
+            else -> "image/jpeg"
+        }
+        val (to, name) = MediaStoreOutput.create(resolver, MediaStoreOutput.baseNameOf(entry.displayName), entry.extension, mime, naming)
+        try {
+            val out = resolver.openOutputStream(to, "w") ?: throw IOException("Cannot write $name")
+            out.use { o -> File(requireNotNull(Uri.parse(entry.id).path)).inputStream().use { it.copyTo(o, 1 shl 20) } }
+            MediaStoreOutput.publish(resolver, to)
+            return to to name
+        } catch (t: Throwable) {
+            runCatching { resolver.delete(to, null, null) }
+            throw t
+        }
+    }
+
+    /**
+     * Moves [items] to the phone's gallery with their edits. A file is deleted here only when its copy is complete, and a pair only
+     * when both are. Returns how many photos were moved.
+     */
+    fun moveToPhotos(context: Context, items: List<GalleryItemGroup>): Int {
+        val edits = PhotoEditStore.get(context)
+        var moved = 0
+        for (item in items.filter(::isPrivate)) {
+            val parts = listOfNotNull(item.primary, item.raw?.takeIf { it.id != item.primary.id })
+            val made = ArrayList<Pair<GalleryRawEntry, Pair<Uri, String>>>()
+            try {
+                for (part in parts) made += part to copyToPhotos(context, part)
+            } catch (t: Throwable) {
+                Log.w(TAG, "could not move ${item.primary.displayName} to Photos", t)
+                for ((_, copy) in made) runCatching { context.contentResolver.delete(copy.first, null, null) }
+                continue
+            }
+            for ((part, copy) in made) {
+                edits.rename(PhotoEditStore.key(part.displayName), PhotoEditStore.key(copy.second))
+                delete(Uri.parse(part.id))
+            }
+            moved++
+        }
+        return moved
+    }
+}

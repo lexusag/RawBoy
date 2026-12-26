@@ -13,16 +13,16 @@ import app.rawboy.camera.ShotSaver
 import app.rawboy.camera.StackedNames
 import app.rawboy.camera.gallery.GalleryItemGroup
 import app.rawboy.camera.platform.ActivePlatform
+import app.rawboy.color.BwFilter
 import app.rawboy.develop.ClipLevels
 import app.rawboy.develop.DevelopParams
 import app.rawboy.develop.Edits
 import app.rawboy.develop.Imprint
 import app.rawboy.develop.ImprintFacts
-import app.rawboy.export.ExportFormat
+import app.rawboy.develop.crop
+import app.rawboy.develop.withCrop
 import app.rawboy.export.ExportSettings
 import app.rawboy.export.FrameColorPicker
-import app.rawboy.export.HeicSupport
-import app.rawboy.export.JpegEncoder
 import app.rawboy.export.MediaStoreOutput
 import app.rawboy.export.OutputNaming
 import app.rawboy.film.FilmData
@@ -33,17 +33,20 @@ import app.rawboy.lut.LutData
 import app.rawboy.session.PhotoSession
 import app.rawboy.session.RenderContext
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.util.Locale
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 
 /**
  * A gallery photo opened for its edit: decoded as the camera decoded it, with the record of how it was shot and the edit it
- * has. Both the editor and the gallery's Share of an edited photo work on one of these. Main thread, as [PhotoSession].
+ * has. The editor, an export and a paste on several photos work on one of these. Main thread, as [PhotoSession].
  */
 internal class OpenPhoto(
     private val app: Context,
@@ -229,33 +232,76 @@ internal class OpenPhoto(
         }
     }
 
-    /**
-     * Saves [state] as a new photo beside the original, with the size, quality and format of the camera's Settings. The copy's own
-     * record says which effects are in its pixels, so that it can be edited in turn without doubling them.
-     */
-    suspend fun export(state: EditState, onProgress: (Float) -> Unit): Uri {
+    /** The size of [state] in pixels, cropped and turned. */
+    fun sizeOf(state: EditState): Pair<Int, Int> = session.lensFor(state.params).let { it.outputWidth to it.outputHeight }
+
+    private suspend fun ready(state: EditState) {
         apply(state)
         session.retouchNow()
         if (state.params.skinRetouch > 0f) session.skinMask()
+    }
+
+    /**
+     * Saves [state] as a new photo beside the original. The copy's own record says which effects are in its pixels, so that it can
+     * be edited in turn without doubling them.
+     */
+    suspend fun export(state: EditState, to: ExportSettings, onProgress: (Float) -> Unit): Uri {
+        ready(state)
         val done = session.exportFile(
-            state.params, defaults, uri, copyName(source.displayName),
-            ExportSettings(
-                format = if (settings.saveHeic && HeicSupport.available) ExportFormat.HEIC else ExportFormat.JPEG,
-                jpegQuality = settings.jpegQuality,
-                jpegEncoder = JpegEncoder.JPEGLI,
-                maxLongSide = settings.maxLongSide,
-                downscaleSharpen = CameraSettings.SMALL_SHARPEN,
-                hdrGainMap = settings.hdrGainMap,
-            ).with(state.params.imprint),
-            OutputNaming(folder = Edition.FOLDER, suffix = COPY_SUFFIX),
-            onProgress,
+            state.params, defaults, uri, copyName(source.displayName), to.with(state.params.imprint),
+            OutputNaming(folder = Edition.FOLDER, suffix = COPY_SUFFIX), onProgress,
         )
         withContext(Dispatchers.IO) {
             val pick = bases.look(state.look)?.let { recipe.pick.copy(look = it) } ?: recipe.pick
             store.putRecipe(PhotoEditStore.key(done.name), CaptureRecipe(pick, baked = bases.baked + BakedEffect.of(state.params), facts = recipe.facts))
-            store.setExported(key, done.uri.toString())
         }
         return done.uri
+    }
+
+    /** As [export], into [target], which only another app gets. */
+    suspend fun exportTo(target: File, state: EditState, to: ExportSettings, onProgress: (Float) -> Unit) {
+        ready(state)
+        session.exportTo(target, state.params, defaults, uri, to.with(state.params.imprint), onProgress)
+    }
+
+    /** What a copy of [state] that isn't saved to the phone's gallery is called. */
+    fun copyFileName(state: EditState, extension: String): String =
+        copyName(source.displayName).substringBeforeLast('.') + (if (state == EditState(bases.shot)) "" else "-$COPY_SUFFIX") + "." + extension
+
+    /**
+     * How many bytes a copy would have: a strip from top to bottom, sky and ground alike, is made with the same encoder and
+     * counted for the whole. [active] false breaks it off.
+     */
+    suspend fun estimate(state: EditState, to: ExportSettings, active: () -> Boolean): Long {
+        ready(state)
+        val (w, h) = sizeOf(state)
+        val crop = state.params.crop
+        val left = crop.left + crop.width * STRIP_LEFT
+        val strip = state.params.copy(imprint = null).withCrop(crop.copy(left = left, right = left + crop.width * STRIP_WIDTH))
+        val (sw, sh) = session.lensFor(strip).let { it.outputWidth to it.outputHeight }
+        val scale = to.maxLongSide?.let { minOf(1.0, it.toDouble() / maxOf(w, h)) } ?: 1.0
+        val file = File.createTempFile("estimate", ".tmp", app.cacheDir)
+        try {
+            session.exportTo(
+                file, strip, defaults, null,
+                to.copy(maxLongSide = if (scale < 1) maxOf(1, (maxOf(sw, sh) * scale).toInt()) else null),
+            ) { if (!active()) throw CancellationException("not needed any more") }
+            return (withContext(Dispatchers.IO) { file.length() } * (w.toDouble() * h) / (sw.toDouble() * sh)).toLong()
+        } finally {
+            withContext(NonCancellable + Dispatchers.IO) { file.delete() }
+        }
+    }
+
+    /** [state] as the XMP file beside the RAW, for RawBoy on a computer; null when there is nothing to tell. */
+    fun sidecar(state: EditState): String? {
+        val p = state.params
+        val extras = JSONObject()
+        if (p.monoFx) extras.put("monoFx", true)
+        if (p.bwFilter != BwFilter.NONE) extras.put("bwFilter", p.bwFilter.key)
+        val json = JSONObject(Edits.encode(p, defaults, keepEmpty = extras.length() > 0) ?: return null)
+        val values = json.getJSONObject("values")
+        for (key in extras.keys()) if (!values.has(key)) values.put(key, extras[key])
+        return DevelopSidecar.text(json.toString())
     }
 
     override fun close() {
@@ -279,6 +325,8 @@ internal class OpenPhoto(
         private const val PREVIEW_SIZE = 1600
         private const val PREVIEW_QUALITY = 90
         private const val FRAME_COLOR_SIZE = 128
+        private const val STRIP_LEFT = 0.35f
+        private const val STRIP_WIDTH = 0.12f
         private const val COPY_SUFFIX = "edit"
         private val COPY_END = Regex("-$COPY_SUFFIX(-\\d{3})?$", RegexOption.IGNORE_CASE)
 
@@ -301,23 +349,6 @@ internal class OpenPhoto(
         fun copyName(displayName: String): String {
             val stem = StackedNames.stemOf(displayName) ?: MediaStoreOutput.baseNameOf(displayName)
             return stem.replace(COPY_END, "") + "." + displayName.substringAfterLast('.', "jpg").lowercase(Locale.ROOT)
-        }
-
-        /**
-         * The edited [item] as a file to share: the copy it was last saved to if that is still there, else a new one
-         * ([onSaved] tells of it).
-         */
-        suspend fun sharedCopy(app: Context, scope: CoroutineScope, item: GalleryItemGroup, settings: CameraSettings, onSaved: (Uri) -> Unit): Uri {
-            val store = PhotoEditStore.get(app)
-            val kept = withContext(Dispatchers.IO) {
-                store.exported(PhotoEditStore.key(item))?.let(Uri::parse)?.takeIf { u ->
-                    runCatching { app.contentResolver.openFileDescriptor(u, "r")?.use { true } }.getOrNull() == true
-                }
-            }
-            if (kept != null) return kept
-            return OpenPhoto(app, scope, item, settings).use { photo ->
-                photo.export(photo.open()) {}.also(onSaved)
-            }
         }
     }
 }

@@ -15,10 +15,13 @@ import org.json.JSONObject
 /**
  * The gallery's edits, in the app's own files (`files/photo-edits/`): the photos themselves are never written to. Three files a
  * photo at most, named after it (after its DNG for a RAW + JPEG pair): `<name>.shot.json`, how it was shot ([CaptureRecipe]);
- * `<name>.edit.json`, its edit; `<name>.jpg`, the edited photo at screen size, which the gallery shows. An edit that is the
+ * `<name>.edit.json`, its edit; `previews/<name>.jpg`, the edited photo at screen size, which the gallery shows. An edit that is the
  * shot again is removed. Counterpart of iOS `PhotoEditStore.swift`. Any thread; every write is whole or not at all.
  */
 internal class PhotoEditStore(private val dir: File) {
+    /** In a folder of their own, which the phone's backup leaves out. */
+    private val previews = File(dir, "previews")
+
     /** The edited photos by [key], with a number that changes with each edit and preview (for thumbnails to load again). */
     private val _edited = MutableStateFlow<Map<String, Long>>(emptyMap())
     val edited = _edited.asStateFlow()
@@ -52,16 +55,14 @@ internal class PhotoEditStore(private val dir: File) {
 
     fun hasEdit(key: String): Boolean = File(dir, key + EDIT).isFile
 
-    /** Keeps [state], or nothing when it is [shot] again. The preview and the exported copy are of the edit before: both are forgotten. */
+    /** Keeps [state], or nothing when it is [shot] again. The preview is of the edit before and is forgotten. */
     @Synchronized
     fun putEdit(key: String, state: EditState, shot: DevelopParams): Boolean {
         if (state == EditState(shot)) {
             removeEdit(key)
             return true
         }
-        val o = JSONObject().put("state", Edits.encodeFull(state.params))
-        state.look?.let { o.put("look", it) }
-        if (!write(File(dir, key + EDIT), o.toString().toByteArray())) return false
+        if (!write(File(dir, key + EDIT), text(state).toByteArray())) return false
         preview(key).delete()
         touch(key, true)
         return true
@@ -91,16 +92,10 @@ internal class PhotoEditStore(private val dir: File) {
         touch(key, false)
     }
 
-    /** The gallery item this edit was last saved to; sharing twice makes one copy. */
-    fun exported(key: String): String? = json(key)?.optString("exported")?.ifEmpty { null }
+    /** The edit as it is kept: the same text is the same edit. */
+    fun editText(key: String): String? = read(File(dir, key + EDIT))
 
-    @Synchronized
-    fun setExported(key: String, uri: String) {
-        val o = json(key) ?: return
-        write(File(dir, key + EDIT), o.put("exported", uri).toString().toByteArray())
-    }
-
-    private fun preview(key: String) = File(dir, key + PREVIEW)
+    private fun preview(key: String) = File(previews, key + PREVIEW)
 
     /** The edited photo at screen size, once it is made. */
     fun previewFile(key: String): File? = preview(key).takeIf { it.isFile && hasEdit(key) }
@@ -108,6 +103,19 @@ internal class PhotoEditStore(private val dir: File) {
     @Synchronized
     fun putPreview(key: String, jpeg: ByteArray) {
         if (hasEdit(key) && write(preview(key), jpeg)) touch(key, true)
+    }
+
+    /** The photo has another name now. */
+    @Synchronized
+    fun rename(from: String, to: String) {
+        if (from == to) return
+        File(dir, from + SHOT).takeIf { it.isFile }?.renameTo(File(dir, to + SHOT))
+        if (!hasEdit(from)) return
+        previewFile(from)?.renameTo(preview(to))
+        if (File(dir, from + EDIT).renameTo(File(dir, to + EDIT))) {
+            touch(from, false)
+            touch(to, true)
+        }
     }
 
     /** The photo is deleted: everything about it goes too. */
@@ -130,9 +138,9 @@ internal class PhotoEditStore(private val dir: File) {
     }
 
     private fun write(f: File, bytes: ByteArray): Boolean {
-        val tmp = File(dir, f.name + ".tmp")
+        val tmp = File(f.parentFile, f.name + ".tmp")
         return try {
-            dir.mkdirs()
+            f.parentFile?.mkdirs()
             tmp.outputStream().use {
                 it.write(bytes)
                 it.fd.sync()
@@ -153,6 +161,10 @@ internal class PhotoEditStore(private val dir: File) {
 
         /** What a gallery item's record and edit are kept under: a pair is edited as its RAW. */
         fun key(item: GalleryItemGroup): String = key((item.raw ?: item.primary).displayName)
+
+        /** What an edit's file holds. */
+        fun text(state: EditState): String =
+            JSONObject().put("state", Edits.encodeFull(state.params)).apply { state.look?.let { put("look", it) } }.toString()
 
         fun key(displayName: String): String = displayName.substringAfterLast('/')
 

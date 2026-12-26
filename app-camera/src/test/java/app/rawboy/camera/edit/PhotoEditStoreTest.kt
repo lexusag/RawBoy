@@ -47,11 +47,11 @@ class PhotoEditStoreTest {
         assertTrue(s.edited.value.isEmpty())
         assertNotNull("how it was shot stays", s.recipe(key))
         s.forget(key)
-        assertEquals(0, dir.list()!!.size)
+        assertEquals("nothing is left", 0, dir.walk().count { it.isFile })
     }
 
     @Test
-    fun aNewEditForgetsThePreviewAndTheCopyOfTheOldOne() {
+    fun aNewEditForgetsThePreviewOfTheOldOne() {
         val s = PhotoEditStore(dir)
         s.putPreview(key, byteArrayOf(1))
         assertNull("no preview without an edit", s.previewFile(key))
@@ -59,12 +59,35 @@ class PhotoEditStoreTest {
         val first = s.edited.value.getValue(key)
         s.putPreview(key, byteArrayOf(1))
         assertTrue(s.edited.value.getValue(key) > first)
-        s.setExported(key, "content://media/7")
-        assertEquals("content://media/7", s.exported(key))
-        assertEquals("the edit is untouched by it", edit, s.edit(key, DevelopParams()))
         s.putEdit(key, edit.copy(params = edit.params.copy(contrast = 5f)), shot)
-        assertNull(s.exported(key))
         assertNull(s.previewFile(key))
+    }
+
+    @Test
+    fun aKeptEditComesBackWithItsPreview() {
+        val s = PhotoEditStore(dir)
+        s.putEdit(key, edit, shot)
+        s.putPreview(key, byteArrayOf(7))
+        val kept = s.kept(key)
+        val none = s.kept("other.dng")
+        s.putEdit(key, edit.copy(params = edit.params.copy(contrast = 5f)), shot)
+        s.restore(key, kept)
+        assertEquals(edit, s.edit(key, DevelopParams()))
+        assertEquals(7, s.previewFile(key)!!.readBytes().single().toInt())
+        s.putEdit("other.dng", edit, shot)
+        s.restore("other.dng", none)
+        assertFalse("undone to no edit at all", s.hasEdit("other.dng"))
+    }
+
+    @Test
+    fun aRenamedPhotoKeepsItsEdit() {
+        val s = PhotoEditStore(dir)
+        s.putEdit(key, edit, shot)
+        s.putPreview(key, byteArrayOf(7))
+        s.rename(key, "IMG_9.dng")
+        assertFalse(s.hasEdit(key))
+        assertEquals(edit, s.edit("IMG_9.dng", DevelopParams()))
+        assertNotNull(s.previewFile("IMG_9.dng"))
     }
 
     @Test
@@ -73,7 +96,6 @@ class PhotoEditStoreTest {
         File(dir, "$key.edit.json").writeText("{\"state\":")
         val s = PhotoEditStore(dir)
         assertNull(s.edit(key, DevelopParams()))
-        assertNull(s.exported(key))
     }
 
     @Test

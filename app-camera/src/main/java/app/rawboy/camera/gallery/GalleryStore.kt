@@ -16,13 +16,16 @@ import android.util.Size
 import androidx.exifinterface.media.ExifInterface
 import app.rawboy.camera.Edition
 import app.rawboy.camera.LastShot
+import app.rawboy.camera.ShotSaver
 import app.rawboy.camera.edit.PhotoEditStore
+import app.rawboy.export.MediaStoreOutput
 import java.util.Locale
 import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 
 /** Structured EXIF and file details shown in the gallery's info sheet. */
@@ -137,6 +140,13 @@ class GalleryStore(private val app: Context) {
         editPreview(item)?.let { decodeSampledBitmap(Uri.fromFile(it), maxLongSide) } ?: decodeSampledBitmap(uri, maxLongSide) ?: loadThumbnailBitmap(uri, isVideo = false, sizePx = 1600)
     }
 
+    /** Moves photos that are only in RawBoy to the phone's gallery; how many made it. */
+    suspend fun moveToPhotos(items: List<GalleryItemGroup>, sessionOnlyUris: Set<Uri>? = null): Int {
+        // A DNG is written again after its shot is developed: not while it is copied.
+        ShotSaver.pending.first { it == 0 }
+        return withContext(Dispatchers.IO) { PrivatePhotos.moveToPhotos(app, items).also { _items.value = queryPaired(sessionOnlyUris) } }
+    }
+
     /** Deletes one or more gallery items (both JPEG/HEIC and DNG when paired) from MediaStore. */
     suspend fun delete(targets: List<GalleryItemGroup>, sessionOnlyUris: Set<Uri>? = null): Int = withContext(Dispatchers.IO) {
         var deleted = 0
@@ -144,8 +154,7 @@ class GalleryStore(private val app: Context) {
             thumbCache.remove(item.id)
             var gone = true
             for (id in item.allIds) {
-                val rows = runCatching { app.contentResolver.delete(Uri.parse(id), null, null) }.getOrDefault(0)
-                if (rows > 0) deleted++ else gone = false
+                if (runCatching { MediaStoreOutput.delete(app.contentResolver, Uri.parse(id)) }.getOrDefault(false)) deleted++ else gone = false
             }
             if (gone) marks.set(null, item)
             if (gone && !item.primary.isVideo) edits.forget(PhotoEditStore.key(item))
@@ -265,6 +274,7 @@ class GalleryStore(private val app: Context) {
         queryImages(photoPath, assumeRaw = false, allowed = allowed, out = entries)
         queryImages(rawPath, assumeRaw = true, allowed = allowed, out = entries)
         queryVideos(videoPath, allowed = allowed, out = entries)
+        PrivatePhotos.entries(app).filterTo(entries) { allowed == null || it.id in allowed }
 
         return GalleryPairing.pair(entries, jpegSuffix = Edition.JPEG_SUFFIX)
     }
@@ -418,6 +428,7 @@ class GalleryStore(private val app: Context) {
 
     private fun formatFileSize(primary: Uri, raw: Uri?): String? {
         fun bytes(uri: Uri): Long? = runCatching {
+            if (PrivatePhotos.isPrivate(uri)) return@runCatching java.io.File(uri.path.orEmpty()).length()
             app.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
                 if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else null
             }

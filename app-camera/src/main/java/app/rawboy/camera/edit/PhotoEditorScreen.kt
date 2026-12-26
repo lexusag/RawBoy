@@ -96,6 +96,7 @@ internal fun PhotoEditorScreen(
     store: GalleryStore,
     settings: CameraSettings,
     onExported: (android.net.Uri) -> Unit,
+    onShare: (List<android.net.Uri>, String) -> Unit,
     onEditInRawBoy: (() -> Unit)?,
     onClose: () -> Unit,
 ) {
@@ -111,10 +112,8 @@ internal fun PhotoEditorScreen(
     DisposableEffect(model) { onDispose { model.close() } }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { model.saveNow() }
 
-    // Leaving in the middle of a copy would leave half a file.
     BackHandler {
         when {
-            model.exporting != null -> Unit
             !model.back() -> onClose()
         }
     }
@@ -139,8 +138,8 @@ internal fun PhotoEditorScreen(
                 store, items, item, Modifier.align(Alignment.BottomStart).padding(bottom = if (wide) 0.dp else PANEL, end = if (wide) SIDE_PANEL else 0.dp).height(STRIP),
             ) { if (model.canLeave) onItem(it) }
             EditorBar(
-                model, onEditInRawBoy,
-                { if (model.exporting == null) onClose() }, Modifier.align(Alignment.TopCenter),
+                model, onShare, onEditInRawBoy,
+                onClose, Modifier.align(Alignment.TopCenter),
             )
             val panel = if (wide) {
                 Modifier.align(Alignment.BottomEnd).padding(top = BAR).width(SIDE_PANEL)
@@ -169,15 +168,7 @@ internal fun PhotoEditorScreen(
                 null -> Unit
             }
         }
-        model.exporting?.let { done ->
-            // Nothing is changed while a copy is made of it.
-            Box(Modifier.fillMaxSize().background(Color(0x80000000)).pointerInput(Unit) { detectTapGestures {} }, contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    CircularProgressIndicator(progress = { done }, color = CameraAccent)
-                    Text(tr("Exporting…"), color = Color.White, fontSize = 14.sp)
-                }
-            }
-        }
+        model.export?.let { ExportSheet(it, model::closeExport) }
     }
 }
 
@@ -186,6 +177,7 @@ internal fun PhotoEditorScreen(
 @Composable
 private fun EditorBar(
     model: PhotoEditorModel,
+    onShare: (List<android.net.Uri>, String) -> Unit,
     onEditInRawBoy: (() -> Unit)?,
     onClose: () -> Unit,
     modifier: Modifier,
@@ -241,7 +233,7 @@ private fun EditorBar(
                 .alpha(if (ready) 1f else 0.35f)
                 .clip(CircleShape)
                 .background(SelectedFill)
-                .clickable(enabled = ready && model.exporting == null, role = Role.Button) { model.export() }
+                .clickable(enabled = ready, role = Role.Button) { model.openExport(onShare) }
                 .heightIn(min = 36.dp)
                 .padding(horizontal = 16.dp),
             contentAlignment = Alignment.Center,

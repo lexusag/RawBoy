@@ -129,6 +129,8 @@ import app.rawboy.camera.capture.RawVideoFailure
 import app.rawboy.camera.capture.RawVideoTake
 import app.rawboy.camera.capture.VideoCaptureEngines
 import app.rawboy.camera.capture.VideoEngineChoice
+import app.rawboy.camera.gallery.GalleryPairing
+import app.rawboy.camera.gallery.PrivatePhotos
 import app.rawboy.rawvideo.TorchRules
 import app.rawboy.rawvideo.LiveRawVideoRecorder
 import app.rawboy.rawvideo.RawVideoFormat
@@ -3936,6 +3938,26 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     fun setWarmth(v: Float) = change { it.copy(warmth = v) }
     fun setJpegQuality(q: Int) = change { it.copy(jpegQuality = q.coerceIn(CameraSettings.MIN_QUALITY, 100)) }
     fun setSaveHeic(on: Boolean) = change { it.copy(saveHeic = on) }
+    fun setOnlyInApp(on: Boolean) = change { it.copy(onlyInApp = on) }
+
+    /** How many files are only in RawBoy, and their size; counted again when Settings asks. */
+    private val _privateSpace = MutableStateFlow(0 to 0L)
+    val privateSpace = _privateSpace.asStateFlow()
+
+    fun countPrivate() {
+        viewModelScope.launch { _privateSpace.value = withContext(Dispatchers.IO) { PrivatePhotos.space(app) } }
+    }
+
+    /** Moves everything that is only in RawBoy to the phone's gallery. */
+    fun movePrivateToPhotos() {
+        viewModelScope.launch {
+            val all = withContext(Dispatchers.IO) { GalleryPairing.pair(PrivatePhotos.entries(app), Edition.JPEG_SUFFIX) }
+            val moved = gallery.moveToPhotos(all, if (_sessionOnlyGallery.value) _sessionGalleryUris.value else null)
+            _message.value = if (moved == all.size) tr("Moved to Photos: %s", moved) else tr("Moved to Photos: %s of %s", moved, all.size)
+            countPrivate()
+        }
+    }
+
     fun setKeepDng(keep: Boolean) = change { it.copy(keepDng = keep) }
     fun setRawWithJpeg(on: Boolean) = change { it.copy(rawWithJpeg = on) }
     fun setStackRawJpeg(on: Boolean) = change { it.copy(stackRawJpeg = on) }
@@ -4666,7 +4688,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 Shot(shotId, Uri.fromFile(file), "$baseName.jpg", file, settings.copy(keepDng = false), platform = platform, viewfinderKey = null, iso = isoOf(result.result), exposureNs = exposureNs, postRawBoost = postRawBoost, meter = meter, compensationEv = result.compensationEv, description = result.description, frameNumber = frameNumber, cameraId = cameraId, digitalZoom = shotZoom)
             } else if (settings.keepDng) {
                 val (uri, name) = withContext(Dispatchers.IO) {
-                    MediaStoreOutput.create(resolver, baseName, "dng", DNG_MIME, if (settings.stacked) StackedNames.ORIGINAL_NAMING else RAW_NAMING)
+                    val naming = if (settings.stacked) StackedNames.ORIGINAL_NAMING else RAW_NAMING
+                    MediaStoreOutput.create(resolver, baseName, "dng", DNG_MIME, PrivatePhotos.naming(app, naming, settings.onlyInApp))
                 }
                 val dngStart = System.nanoTime()
                 val dngPending = settings.embedDngPreview
@@ -4687,7 +4710,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         result
                     }
                 } catch (t: Throwable) {
-                    withContext(Dispatchers.IO + NonCancellable) { resolver.delete(uri, null, null) }
+                    withContext(Dispatchers.IO + NonCancellable) { MediaStoreOutput.delete(resolver, uri) }
                     throw t
                 }
                 Log.d(TAG, "$name: capture + DNG write ${(System.nanoTime() - dngStart) / 1_000_000} ms")

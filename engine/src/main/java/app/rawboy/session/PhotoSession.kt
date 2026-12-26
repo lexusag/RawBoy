@@ -65,6 +65,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
@@ -1116,7 +1117,30 @@ class PhotoSession(
         naming: OutputNaming = OutputNaming(),
         onProgress: (Float) -> Unit,
     ): Exporter.Exported {
+        val exportParams = exportParams(p, defaults)
         val img = image ?: throw IllegalStateException("No photo open")
+        return withContext(Dispatchers.Default) {
+            Exporter(context).exportFile(
+                image = img,
+                source = sourceUri,
+                sourceName = sourceName,
+                params = exportParams,
+                settings = settings,
+                naming = naming,
+                onProgress = onProgress,
+            )
+        }
+    }
+
+    /** As [exportFile], into [target] instead of the phone's gallery. */
+    suspend fun exportTo(target: File, p: DevelopParams, defaults: DevelopParams, sourceUri: Uri?, settings: ExportSettings, onProgress: (Float) -> Unit) {
+        val exportParams = exportParams(p, defaults)
+        val img = image ?: throw IllegalStateException("No photo open")
+        withContext(Dispatchers.Default) { Exporter(context).exportTo(target, img, sourceUri, exportParams, settings, onProgress = onProgress) }
+    }
+
+    /** What an export draws with, once everything it is made from is there. */
+    private suspend fun exportParams(p: DevelopParams, defaults: DevelopParams): ShaderParams {
         healNow()
         if (bloomStale && (p.bloom > 0f || p.film != null)) refreshBloom()
         bloomRefreshJob?.join()
@@ -1129,7 +1153,7 @@ class PhotoSession(
         bokehJob?.join()
         flareJob?.join()
         haloJob?.join()
-        val exportParams = ShaderParams.from(
+        return ShaderParams.from(
             p, defaults, lut, lensFor(p), _base.value, _bloomSources.value, (_skin.value as? SkinState.Ready)?.mask,
             grainSizeScale = render.grainSize, grainStrength = render.grainStrength,
             brushFor = ::brushRaster, film = film, bokehSource = _bokehSource.value, flareSource = _flareSource.value,
@@ -1137,17 +1161,6 @@ class PhotoSession(
             depthMap = depthMap, depthBlurPx = depthBlurPx(p), depthFocus = (p.depthFocus / 100f).coerceIn(0f, 1f),
             depthFalloff = (p.depthFalloff / 100f).coerceIn(0f, 1f), depthEdge = (p.depthEdge / 100f).coerceIn(0f, 1f),
         )
-        return withContext(Dispatchers.Default) {
-            Exporter(context).exportFile(
-                image = img,
-                source = sourceUri,
-                sourceName = sourceName,
-                params = exportParams,
-                settings = settings,
-                naming = naming,
-                onProgress = onProgress,
-            )
-        }
     }
 
     override fun close() {

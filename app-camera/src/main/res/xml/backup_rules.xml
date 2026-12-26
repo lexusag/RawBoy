@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- As data_extraction_rules.xml, for Android 11 and older. -->
+<full-backup-content>
+    <exclude domain="external" path="Photos/" />
+    <exclude domain="file" path="Photos/" />
+    <exclude domain="file" path="photo-edits/previews/" />
+</full-backup-content>
