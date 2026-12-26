@@ -106,11 +106,12 @@ final class MetalContext: @unchecked Sendable {
         self.quad = quad
     }
 
-    static func pipeline(_ device: MTLDevice, _ library: MTLLibrary, fragment: String,
-                                 format: MTLPixelFormat) throws -> MTLRenderPipelineState {
+    /** [constants]: the develop shader's switches (LiveShader); without any it is the whole shader. */
+    static func pipeline(_ device: MTLDevice, _ library: MTLLibrary, fragment: String, format: MTLPixelFormat,
+                         constants: MTLFunctionConstantValues = MTLFunctionConstantValues()) throws -> MTLRenderPipelineState {
         let d = MTLRenderPipelineDescriptor()
         d.vertexFunction = library.makeFunction(name: "developVertex")
-        d.fragmentFunction = library.makeFunction(name: fragment)
+        d.fragmentFunction = try library.makeFunction(name: fragment, constantValues: constants)
         d.colorAttachments[0].pixelFormat = format
         let v = MTLVertexDescriptor()
         v.attributes[0].format = .float2
@@ -453,16 +454,17 @@ struct DevelopProgram {
     /**
      * The viewfinder's whole-image copies: textures it renders from the current frame and binds to the base and
      * bloom slots itself, instead of ShaderParams.base / bloomHalo / bloomTail (copies made from a readback lag the
-     * live image; bloom then trails behind moving lights).
+     * live image; bloom then trails behind moving lights). [halationReady]: the halo slot holds HalationPrepass's result.
      */
     static func liveCopies(_ u: inout UniformBlock, _ p: ShaderParams, baseWidth: Int, baseHeight: Int,
-                           tailWidth: Int, tailHeight: Int) {
+                           tailWidth: Int, tailHeight: Int, halationReady: Bool = false) {
         u.float("uClarity", p.highpassContrast)
         u.float("uBloom", p.bloom)
         // No anamorphic flare in the viewfinder (no flare source; Pro only): uAnamorphic stays as the develop set it.
         u.vec2("uBaseTexel", 1 / Float(baseWidth), 1 / Float(baseHeight))
         u.vec2("uBloomHaloTexel", 1 / Float(baseWidth), 1 / Float(baseHeight))
         u.vec2("uBloomTailTexel", 1 / Float(tailWidth), 1 / Float(tailHeight))
+        u.float("uHaloPre", halationReady ? 1 : 0)
     }
 
     private static func bindLens(_ u: inout UniformBlock, _ l: LensTransform) {

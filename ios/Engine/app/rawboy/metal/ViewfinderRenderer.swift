@@ -131,6 +131,11 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
     private let encodeYuv10LumaPipeline: MTLRenderPipelineState
     private let encodeYuv10ChromaPipeline: MTLRenderPipelineState
     private let blitFitPipeline: MTLRenderPipelineState
+    /** The develop shader with only what each picture uses, for the photo's screen pass and for the video. */
+    private let screenPipelines = LivePipelines(MetalContext.previewPixelFormat, whole: MetalContext.shared.previewPipeline)
+    let videoPipelines = LivePipelines(.rgba16Float, whole: MetalContext.shared.develop16Pipeline)
+    /** Film halation gathered once per drawn frame. */
+    private let halation = try! HalationPrepass()
     /** DOUBLE mode's held first shot over the linear frame: Mix, Lighten, Screen, or Darken. */
     private let heldMixPipeline: MTLRenderPipelineState
     private let heldLightenPipeline: MTLRenderPipelineState
@@ -173,10 +178,10 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
     private let screenUniforms = FragmentUniformCache()
     private let videoUniforms = FragmentUniformCache()
     /**
-     * `halo` and `tail` hold this frame's bloom copies (guarded by `lock`). False after a camera frame skipped them
-     * because the params needed neither bloom nor halation: the screen pass makes them first if params changed since.
+     * Which of `halo` and `tail` hold this frame's copies (guarded by `lock`). A camera frame makes only those its params
+     * read: the screen pass makes the others first if params changed since.
      */
-    private var bloomCopiesFresh = false
+    private var bloomCopiesMade = BloomCopies.none
     /**
      * The screen pass runs only when something changed (a new camera frame, new params, loupe, zoom, view size, ...),
      * not on every display tick: a camera that delivers 15 fps in the dark, or video at 24/30 fps on a 60 Hz view,
@@ -749,7 +754,7 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
         guard input.isYuv10 == expectsYuv10 else { return }
         guard let commands = ctx.queue.makeCommandBuffer() else { return }
 
-        linearizeFrame(commands, input, f, time: time, allowReadback: true, bloomCopies: Self.needsBloomCopies(p))
+        linearizeFrame(commands, input, f, time: time, allowReadback: true, bloomCopies: Self.neededCopies(p))
 
         var encodedFrame: (sink: VideoSink, buffer: CVPixelBuffer, keepA: CVMetalTexture, keepB: CVMetalTexture?)?
         var developedFrame: MTLTexture?
@@ -773,6 +778,7 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
                 output: PixelRect(x: 0, y: 0, width: outW, height: outH),
                 imageWidth: f.fullWidth, imageHeight: f.fullHeight)
             let grainFrame: Float = (animate || sink != nil) ? Float(idx & 0xFFFF) : 0
+            let gathered = halation.encode(commands, boosted: halo, imageWidth: f.fullWidth, imageHeight: f.fullHeight, params: p)
 
             let pass = MTLRenderPassDescriptor()
             pass.colorAttachments[0].texture = developed
@@ -785,13 +791,15 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
                     // The block is built once per params and frame size (video params change rarely); only the grain's
                     // frame counter is written per frame.
                     DevelopProgram.draw(
-                        e, pipeline: ctx.develop16Pipeline, params: p, geometry: geometry, image: linear,
+                        e, pipeline: videoPipelines.pipeline(for: p), params: p, geometry: geometry, image: linear,
                         inputs: textures, flipY: true, uvRect: uv,
-                        overrides: ["uBase": small, "uBloomHalo": halo, "uBloomTail": tail],
-                        cache: videoUniforms, cacheKey: [small.width, small.height, tail.width, tail.height],
+                        overrides: ["uBase": small, "uBloomHalo": gathered ?? halo, "uBloomTail": tail],
+                        cache: videoUniforms,
+                        cacheKey: [small.width, small.height, tail.width, tail.height, gathered == nil ? 0 : 1],
                         configure: { u in
                             DevelopProgram.liveCopies(&u, p, baseWidth: small.width, baseHeight: small.height,
-                                                      tailWidth: tail.width, tailHeight: tail.height)
+                                                      tailWidth: tail.width, tailHeight: tail.height,
+                                                      halationReady: gathered != nil)
                         },
                         perFrame: { u in u.float("uGrainFrame", grainFrame) })
                 }
@@ -912,7 +920,7 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
            input.isYuv10 == (latestFrame.transfer == .appleLog || latestFrame.transfer == .hlg),
            let frameCommands = ctx.queue.makeCommandBuffer() {
             linearizeFrame(frameCommands, input, latestFrame, time: bufferTime, allowReadback: true,
-                           bloomCopies: Self.needsBloomCopies(latestParams))
+                           bloomCopies: Self.neededCopies(latestParams))
             drawnFrame = latestFrame
             frameCommands.addCompletedHandler { [weak self] cb in
                 withExtendedLifetime((buffer, input)) {}
@@ -937,13 +945,15 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
             return
         }
         let (linear, small, halo, tail) = set
-        // The camera frame's pass skipped the bloom copies while the params had no bloom or halation; params that
-        // turned them on since (a look, a slider) get them from `small` here, before the screen encoder opens.
-        if Self.needsBloomCopies(p) && !lock.withLock({ bloomCopiesFresh }) {
-            encodeBloomCopies(commands, from: small, halo: halo, tail: tail,
+        // The camera frame's pass skipped the copies its params didn't read; params that turned bloom or halation on
+        // since (a look, a slider) get them from `small` here, before the screen encoder opens.
+        let copies = Self.neededCopies(p)
+        if copies > lock.withLock({ bloomCopiesMade }) {
+            encodeBloomCopies(commands, copies, from: small, halo: halo, tail: tail,
                               scatterUnit: f.transfer == .displayInverse ? 2.5 : 1.0)
-            lock.withLock { bloomCopiesFresh = true }
+            lock.withLock { bloomCopiesMade = copies }
         }
+        let gathered = halation.encode(commands, boosted: halo, imageWidth: f.fullWidth, imageHeight: f.fullHeight, params: p)
         let encoder = commands.makeRenderCommandEncoder(descriptor: pass)!
         // Pass 2: develop to the screen, aspect-fit. Keep drawing with [drawnFrame] while waiting for a new lens's
         // first frame so the held image stays matched to the texture that built it.
@@ -964,13 +974,14 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
             // frame counter is written per draw (the loupe below shares it).
             let liveCopies: (inout UniformBlock) -> Void = { u in
                 DevelopProgram.liveCopies(&u, p, baseWidth: small.width, baseHeight: small.height,
-                                          tailWidth: tail.width, tailHeight: tail.height)
+                                          tailWidth: tail.width, tailHeight: tail.height, halationReady: gathered != nil)
             }
             let perFrame: (inout UniformBlock) -> Void = { u in u.float("uGrainFrame", grainFrame) }
-            let cacheKey = [small.width, small.height, tail.width, tail.height]
-            let overrides = ["uBase": small, "uBloomHalo": halo, "uBloomTail": tail]
+            let cacheKey = [small.width, small.height, tail.width, tail.height, gathered == nil ? 0 : 1]
+            let overrides = ["uBase": small, "uBloomHalo": gathered ?? halo, "uBloomTail": tail]
+            let pipeline = screenPipelines.pipeline(for: p)
             DevelopProgram.draw(
-                encoder, pipeline: ctx.previewPipeline, params: p, geometry: geometry, image: linear, inputs: textures,
+                encoder, pipeline: pipeline, params: p, geometry: geometry, image: linear, inputs: textures,
                 scaleX: r[2] / Float(viewW), scaleY: r[3] / Float(viewH), flipY: true, overrides: overrides,
                 cache: screenUniforms, cacheKey: cacheKey, configure: liveCopies, perFrame: perFrame)
             if let l = loupe {
@@ -983,7 +994,7 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
                 encoder.setViewport(MTLViewport(originX: Double(x0), originY: Double(y0), width: Double(side),
                                                 height: Double(side), znear: 0, zfar: 1))
                 DevelopProgram.draw(
-                    encoder, pipeline: ctx.previewPipeline, params: p, geometry: geometry, image: linear, inputs: textures,
+                    encoder, pipeline: pipeline, params: p, geometry: geometry, image: linear, inputs: textures,
                     flipY: true, uvRect: uv, overrides: overrides, cache: screenUniforms, cacheKey: cacheKey,
                     configure: liveCopies, perFrame: perFrame)
             }
@@ -1112,24 +1123,32 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
 
     // MARK: - Pass 1 (linearise) & whole-image copies
 
-    /**
-     * Whether the develop reads the highlight-boosted halo and tail copies: only bloom (`uBloom`) and film halation
-     * (`uFormHalation`) do. Without params the copies are made, as before. Everything else, including the auto
-     * exposure's readback, works from `small`.
-     */
-    private static func needsBloomCopies(_ p: ShaderParams?) -> Bool {
-        guard let p else { return true }
-        if p.bloom > 0 { return true }
-        return p.film != nil && p.filmAmount != 0 && p.halation != 0
+    /** The highlight-boosted copies of a camera frame, each case with those before it. */
+    private enum BloomCopies: Int, Comparable {
+        case none, halo, haloAndTail
+
+        static func < (a: BloomCopies, b: BloomCopies) -> Bool { a.rawValue < b.rawValue }
     }
 
-    /** The bloom halo and its scattered tail from [small]; the passes the develop's bloom and halation read. */
-    private func encodeBloomCopies(_ commands: MTLCommandBuffer, from small: MTLTexture, halo: MTLTexture,
-                                   tail: MTLTexture, scatterUnit: Float) {
+    /**
+     * The copies the develop reads: film halation (`uFormHalation`) the halo, bloom (`uBloom`) the halo and the tail.
+     * Without params all are made, as before. Everything else, including the auto exposure's readback, works from `small`.
+     */
+    private static func neededCopies(_ p: ShaderParams?) -> BloomCopies {
+        guard let p else { return .haloAndTail }
+        if p.bloom > 0 { return .haloAndTail }
+        return p.film != nil && p.filmAmount != 0 && p.halation != 0 ? .halo : .none
+    }
+
+    /** The bloom halo and, for bloom, its scattered tail from [small]; the passes the develop's bloom and halation read. */
+    private func encodeBloomCopies(_ commands: MTLCommandBuffer, _ copies: BloomCopies, from small: MTLTexture,
+                                   halo: MTLTexture, tail: MTLTexture, scatterUnit: Float) {
+        guard copies >= .halo else { return }
         var scatterUnit = scatterUnit
         draw(commands, boostPipeline, into: halo, from: small) { e in
             e.setFragmentBytes(&scatterUnit, length: MemoryLayout<Float>.stride, index: 0)
         }
+        guard copies == .haloAndTail else { return }
         let tw = tail.width
         let th = tail.height / BloomTail.bands
         let tailRaw = target(&self.tailRaw, tw, th, mipmapped: false, shared: false)
@@ -1145,12 +1164,12 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
 
     /**
      * Pass 1 and the small copies, from [input]; starts a base readback when one is due and [onBase] is set.
-     * [bloomCopies] false skips the halo and tail passes (the textures stay allocated for `textureSet`): the caller
-     * knows its params read neither (`needsBloomCopies`).
+     * [bloomCopies]: which of the halo and tail passes to run (the textures stay allocated for `textureSet`): the caller
+     * knows what its params read (`neededCopies`).
      */
     private func linearizeFrame(_ commands: MTLCommandBuffer, _ input: CameraInput, _ f: Frame, time: CMTime,
                                 allowReadback: Bool,
-                                bloomCopies: Bool) {
+                                bloomCopies: BloomCopies) {
         let scale = min(1, Double(Self.linearMaxDimension) / Double(max(input.width, input.height)))
         // Turn only landscape buffers: the back lenses' frames come in the sensor's landscape orientation, the selfie
         // camera's already upright (measured on the iPhone 17 Pro Max against the saved photos).
@@ -1230,11 +1249,9 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
         draw(commands, copyPipeline, into: small, from: linear)
         let halo = target(&self.halo, sw, sh, mipmapped: false, shared: false)
         let tail = target(&self.tail, tw, th * BloomTail.bands, mipmapped: false, shared: false)
-        if bloomCopies {
-            encodeBloomCopies(commands, from: small, halo: halo, tail: tail,
-                              scatterUnit: f.transfer == .displayInverse ? 2.5 : 1.0)
-        }
-        lock.withLock { bloomCopiesFresh = bloomCopies }
+        encodeBloomCopies(commands, bloomCopies, from: small, halo: halo, tail: tail,
+                          scatterUnit: f.transfer == .displayInverse ? 2.5 : 1.0)
+        lock.withLock { bloomCopiesMade = bloomCopies }
 
         // Every so often the 512 px copy is read back when a consumer (`onBase`) wants it.
         if let onBase = baseCallback {
