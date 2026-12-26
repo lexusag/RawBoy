@@ -405,13 +405,18 @@ final class VideoReviewShots: XCTestCase {
             c.grade.choice = m.looks.first?.id
             VideoEditorModel.setRamp(&c, .slowMiddle, 0.3)
         }
-        try await show("c1-clip-panel", 312, 2700, nil, VideoInspector(model: m).frame(width: 282).padding(14))
+        for tab in VideoClipTab.allCases {
+            m.clipTab = tab
+            try await show("c1-\(tab)", 312, 900, nil, VStack(spacing: 6) { VideoPanelHead(model: m); VideoInspector(model: m); Spacer(minLength: 0) }.frame(width: 282).padding(14))
+        }
+        m.clipTab = .covers
+        try await show("c1-clip-panel", 312, 900, nil, VStack(spacing: 6) { VideoPanelHead(model: m); VideoInspector(model: m); Spacer(minLength: 0) }.frame(width: 282).padding(14))
         m.selected = ids[1]
-        try await show("c2-cover-panel", 312, 3000, nil, VideoInspector(model: m).frame(width: 282).padding(14))
+        try await show("c2-cover-panel", 312, 3000, nil, VStack(spacing: 6) { VideoPanelHead(model: m); VideoInspector(model: m); Spacer(minLength: 0) }.frame(width: 282).padding(14))
         m.selected = nil
-        try await show("c3-video-panel", 312, 2000, nil, VideoInspector(model: m).frame(width: 282).padding(14))
+        try await show("c3-video-panel", 312, 2000, nil, VStack(spacing: 6) { VideoPanelHead(model: m); VideoInspector(model: m); Spacer(minLength: 0) }.frame(width: 282).padding(14))
         m.selected = m.project.audio[0].id
-        try await show("c4-sound-panel", 312, 700, nil, VideoInspector(model: m).frame(width: 282).padding(14))
+        try await show("c4-sound-panel", 312, 700, nil, VStack(spacing: 6) { VideoPanelHead(model: m); VideoInspector(model: m); Spacer(minLength: 0) }.frame(width: 282).padding(14))
 
         m.siteChoice.sites = ["youtube", "shorts", "reels"]
         try await show("d1-export-sites", 560, 980, nil, VideoExportSheet(model: m))
@@ -428,7 +433,9 @@ final class VideoReviewShots: XCTestCase {
         m.jobs = []
         try await show("d3-montage", 500, 480, nil, VideoMontageSheet(model: m))
         m.seek(to: 9.5)
-        try await show("d4-looks", 624, 544, nil, VideoLookBrowser(model: m, clip: m.project.clips[1]))
+        m.selected = ids[4]
+        m.clipTab = .look
+        try await show("d4-large", 1440, 848, m, VideoEditorView(model: m).environment(\.interfaceScale, 1.25))
         XCTAssertNil(m.message)
     }
 }

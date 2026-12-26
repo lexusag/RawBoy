@@ -59,8 +59,8 @@ final class VideoFullScreen {
 
 /**
  * The picture and what can be done on it: dragging and pinching frame the clip, titles, pictures, captions and covers are
- * moved where they are, and over it come the picture of an edge being trimmed, the choice of whom to follow or cover, and
- * notes on what is running or missing.
+ * moved where they are, and over it come the picture of an edge being trimmed and the choice of whom to follow or cover.
+ * Nothing else lies on it: what runs and what is missing is told in the bar and the line above.
  */
 struct VideoPreview: View {
     @ObservedObject var model: VideoEditorModel
@@ -87,8 +87,6 @@ struct VideoPreview: View {
                         .offset(x: r.minX, y: r.minY)
                 }
                 if model.picking != nil { VideoPickView(model: model) }
-                if model.project.clips.isEmpty { VideoStartView(model: model) }
-                VideoNotes(model: model)
             }
         }
         .clipped()
@@ -103,92 +101,6 @@ struct VideoPreview: View {
         let w = Double(max(1, p.width)), h = Double(max(1, p.height))
         let k = min(size.width / w, size.height / h)
         return CGRect(x: (size.width - w * k) / 2, y: (size.height - h * k) / 2, width: max(1, w * k), height: max(1, h * k))
-    }
-}
-
-/** An empty project: how to begin. */
-private struct VideoStartView: View {
-    @ObservedObject var model: VideoEditorModel
-
-    var body: some View {
-        VStack(spacing: 12) {
-            Text("Drop clips, photos or RAW takes here").font(.title3)
-            HStack {
-                Button("Add Clips…") { model.addClipsPanel() }
-                Button("Open Project…") { model.openPanel() }
-                Button("New Montage…") { model.showingMontage = true }
-            }
-            Text("MOV and MP4 (H.264, HEVC, ProRes), flat log and HLG clips, RawBoy Video takes (take.rbraw), photos; MKV, WebM, MPG and others through ffmpeg.")
-                .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 420)
-        }
-        .padding()
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-}
-
-/** What is running, what was left by a crash, which files are missing. */
-private struct VideoNotes: View {
-    @ObservedObject var model: VideoEditorModel
-
-    var body: some View {
-        VStack(alignment: .trailing, spacing: 6) {
-            if let r = model.recovery {
-                row {
-                    Text("RawBoy ended before “\(r.name)” was saved.")
-                    Button("Open It") { model.openRecovery() }
-                    Button("Forget It") { model.forgetRecovery() }
-                }
-            }
-            if !model.missing.isEmpty {
-                row {
-                    Text(model.missing.count == 1 ? "\((model.missing[0] as NSString).lastPathComponent) isn't where it was."
-                        : "\(model.missing.count) files aren't where they were.")
-                    Button("Locate…") { model.locatePanel() }
-                }
-            }
-            if let busy = model.busy {
-                row {
-                    ProgressView().controlSize(.small)
-                    Text(busy)
-                    Button("Cancel") { model.cancelImport() }
-                }
-            }
-            ForEach(model.works) { w in
-                row {
-                    ProgressView(value: w.progress).frame(width: 60)
-                    Text(w.name).lineLimit(1)
-                    Button("Cancel") { w.work.cancel() }
-                }
-            }
-            if model.recordingFrom != nil { VideoRecordingNote(model: model) }
-        }
-        .controlSize(.small)
-        .font(.caption)
-        .padding(10)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-    }
-
-    private func row<C: View>(@ViewBuilder _ content: () -> C) -> some View {
-        HStack(spacing: 8, content: content).padding(.horizontal, 10).padding(.vertical, 6)
-            .background(Color.black.opacity(0.78), in: RoundedRectangle(cornerRadius: 6))
-    }
-}
-
-/** The microphone's level while a voice-over is recorded. */
-private struct VideoRecordingNote: View {
-    @ObservedObject var model: VideoEditorModel
-
-    var body: some View {
-        TimelineView(.periodic(from: .now, by: 0.1)) { _ in
-            HStack(spacing: 8) {
-                Image(systemName: "mic.fill")
-                Text("Recording")
-                ProgressView(value: min(1, model.recorder.level)).frame(width: 90)
-                Button("Stop") { model.toggleVoiceOver() }
-            }
-            .padding(.horizontal, 10).padding(.vertical, 6)
-            .background(Color.black.opacity(0.78), in: RoundedRectangle(cornerRadius: 6))
-        }
     }
 }
 

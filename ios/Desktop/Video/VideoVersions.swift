@@ -141,6 +141,50 @@ extension VideoProject {
         if let i = overlays.firstIndex(where: { $0.id == id }) { overlays[i].hidden = hidden }
     }
 
+    /** Whether the frame is as an upright app shows it, with its buttons over the lower part. */
+    var isUpright: Bool { Double(height) > Double(width) * 1.4 }
+
+    /**
+     * The words that lie under what an app draws over [safe]'s edges at the top and bottom, in this frame: whether the captions
+     * do, and which titles. A title's height is reckoned from its lines and its size.
+     */
+    func wordsCovered(by safe: VideoSafeArea) -> (captions: Bool, titles: [UUID]) {
+        let short = Double(min(width, height)) / Double(max(1, height))
+        func covered(_ y: Double, _ lines: Int, _ size: Double) -> Bool {
+            let half = 0.6 * size * Double(max(1, lines)) * short
+            // A hair over the line is nothing to speak of.
+            return y + half > 1 - safe.bottom + 0.015 || y - half < safe.top - 0.015
+        }
+        let captioned = captions.burnIn && !transcripts.isEmpty
+        return (captioned && covered(captions.y, 2, captions.style.size * captions.scale), titles.filter { t in
+            !t.hidden && covered(t.place.y, t.text.split(separator: "\n", omittingEmptySubsequences: false).count, t.style.size * t.scale)
+        }.map(\.id))
+    }
+
+    /** Moves the captions and titles of [version] that [safe] would cover just out of it, or title [only] alone. */
+    mutating func freeWords(in version: UUID?, from safe: VideoSafeArea, only: UUID? = nil) {
+        let p = applied(version), covered = p.wordsCovered(by: safe)
+        let short = Double(min(p.width, p.height)) / Double(max(1, p.height))
+        /** Half the height of so many lines of letters [size] of the short side high. */
+        func half(_ lines: Int, _ size: Double) -> Double { 0.6 * size * Double(lines) * short }
+        func free(_ y: Double, _ h: Double) -> Double { max(safe.top + h, min(1 - safe.bottom - h, y)) }
+        let spoken = half(2, p.captions.style.size * p.captions.scale)
+        var captionY = p.captions.y
+        if covered.captions, only == nil {
+            captionY = free(captionY, spoken)
+            setCaptionY(captionY, in: version)
+        }
+        let captioned = p.captions.burnIn && !p.transcripts.isEmpty
+        for t in p.titles where covered.titles.contains(t.id) && (only == nil || only == t.id) {
+            let h = half(t.text.split(separator: "\n", omittingEmptySubsequences: false).count, t.style.size * t.scale)
+            var place = t.place
+            place.y = free(place.y, h)
+            // Both would end at the same edge: the title goes above the captions.
+            if captioned, abs(place.y - captionY) < h + spoken, captionY - spoken - h > safe.top { place.y = max(safe.top + h, captionY - spoken - h - 0.01) }
+            setPlace(t.id, in: version, place)
+        }
+    }
+
     /** Moves the captions to height [y] in [version], or in the project itself without one. */
     mutating func setCaptionY(_ y: Double, in version: UUID?) {
         if let v = versions.firstIndex(where: { $0.id == version }) { versions[v].captionY = y } else { captions.y = y }
@@ -167,6 +211,13 @@ struct VideoSafeArea: Equatable, Sendable {
     var bottom: Double
     var left: Double
     var right: Double
+
+    /** What none of the upright apps draws over. */
+    static let upright: VideoSafeArea = {
+        let all = VideoDestination.all.compactMap(\.safe)
+        return VideoSafeArea(top: all.map(\.top).max() ?? 0, bottom: all.map(\.bottom).max() ?? 0,
+                             left: all.map(\.left).max() ?? 0, right: all.map(\.right).max() ?? 0)
+    }()
 }
 
 /**
@@ -269,6 +320,16 @@ struct VideoDestination: Equatable, Identifiable, Sendable {
             if bytes > max { out.append(String(format: "The file would be about %.0f GB; %@ takes %.0f GB.", bytes / 1e9, name, max / 1e9)) }
         }
         return out
+    }
+
+    /** What of [project]'s words this app would draw over, as a sentence; nil when they are free. */
+    func coveredWords(_ project: VideoProject) -> String? {
+        guard let safe, project.isUpright else { return nil }
+        let c = project.wordsCovered(by: safe)
+        let titles = c.titles.count == 1 ? "a title" : "\(c.titles.count) titles"
+        let what = [c.captions ? "the captions" : nil, c.titles.isEmpty ? nil : titles].compactMap { $0 }.joined(separator: " and ")
+        guard !what.isEmpty else { return nil }
+        return "\(name) draws its buttons and text over \(what)."
     }
 
     static func length(_ s: Double) -> String {

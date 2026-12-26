@@ -6,6 +6,11 @@ page; the web Video page stays for grading flat clips quickly on a phone.
 
 ## Using it
 
+An empty project shows how to begin: drop files, **Add Clips…**, **Open Project…**, **New Montage…**, the shape, and the projects
+used last. Then the window has the bar with the versions, what the picture shows and Export; the picture; the bar for adding, playing
+and cutting; the timeline; and at the right the side panel. **Interface size** (Browse's Settings) sizes the bars, the panel, the
+timeline and the sheets; the picture stays sharp.
+
 - **Add media:** the toolbar's **Add Clips**, Video › Add Clips, Photos and RAW Takes…, or drop files on the window.
   - Clips: anything AVFoundation opens (MOV, MP4, M4V, phone and camera clips).
   - Other formats (MKV, WebM, AVI, MPG, VOB, TS/M2TS/MTS, MXF, OGV, FLV, WMV, 3GP…): converted once into a ProRes 422
@@ -13,14 +18,18 @@ page; the web Video page stays for grading flat clips quickly on a phone.
     **ffmpeg installed separately** (`brew install ffmpeg`; RawBoy looks in /opt/homebrew/bin, /usr/local/bin and
     /opt/local/bin). RawBoy doesn't ship or link ffmpeg; it runs it as its own program. A proxy newer than its source is
     reused.
-  - Photos (JPEG, HEIC, PNG, TIFF…): shown for 4 s with a Ken Burns move; **Shown for** sets the length, **Another Move**
-    rolls a new one, the switch turns the move off (the photo then follows Frame's zoom and position).
+  - Photos (JPEG, HEIC, PNG, TIFF…): shown for 4 s with a Ken Burns move; **Shown for** (Speed) sets the length, **Another One** (Frame)
+    rolls a new move, the switch turns it off (the photo then follows Frame's zoom and position).
   - RawBoy Video takes (`take.rbraw`, or its `VID_…` folder): developed once on the Mac into an Apple Log ProRes 422 HQ
     file next to the take (`VID_…-flat.mov`, with `take.wav` at its offset), which then grades like any flat clip.
   - Sound files become sound tracks.
   The first clips set the sequence's size and frame rate.
 - **Timeline:** one row of clips that closes its own gaps, with thumbnails and waveforms; titles, pictures and lights in rows
-  above it, captions between, a row for each sound below. Click to select, double-click a title to type in it.
+  above it, captions between, a row for each sound below. The rows are named at the left. Click to select, double-click a title or a
+  caption to type in it.
+  - **Several at once:** ⌘-click or ⇧-click takes more in, ⌘A every clip. Moving, deleting, leaving out and pasting then go to all
+    of them, and so do the side panel's settings (to the clips of the same kind: clips, photos or held frames).
+  - The mark at every cut chooses the **transition** there. Where two clips overlap, the end of the selected one is the one you drag.
   - Drag an **edge to trim**, the **middle to move**; hold ⌥ and drag to **slip** (another part of the same clip, same place
     and length), or an end to change the clip's **speed**. Edges stick to cuts, markers, beats and the playhead; **N** turns that off, ⌃ held while dragging too.
     The playhead goes along with the edge you drag, and the preview shows the frame there as the video will show it, with its
@@ -28,10 +37,11 @@ page; the web Video page stays for grading flat clips quickly on a phone.
   - Drop files between clips to insert them, above the clips to lay them over, with ⌥ onto a clip to replace it (its look,
     framing and length stay).
   - Drag on the ruler to scrub. Pinch, ⌘ and the wheel, `=` and `-` zoom; `0` shows the whole video.
-  - Right-click for the rest: replace, duplicate, hide, freeze frame, lift above the clips, markers' names…
+  - Right-click for the rest: replace, duplicate, leave out, freeze frame, lift above the clips, markers' names…
 - **Preview:** drag the picture of the selected clip to frame it, pinch to zoom it. Titles, pictures above, captions and
   covers are dragged and resized where they are; a title is typed in the picture. **B** puts a before / after divider across
-  it, **F** fills the screen, and the bar above shows the histogram and clipping, and each site's **safe area**.
+  it, **F** fills the screen, and **View** in the bar above shows the histogram and clipping, and each site's **safe area**. Nothing
+  else lies on the picture: what RawBoy is working on is behind the progress button in the bar, notes stand in a line under it.
 
 | Key | Does |
 |---|---|
@@ -44,7 +54,7 @@ page; the web Video page stays for grading flat clips quickly on a phone.
 | S | Split the clip under the playhead |
 | Q / W | Trim the clip's start / end to the playhead |
 | T | Add a title |
-| H | Hide or show what is selected |
+| H | Leave out what is selected, or show it again |
 | N | Snapping on / off |
 | B | Before / after divider |
 | F | Full screen |
@@ -53,6 +63,7 @@ page; the web Video page stays for grading flat clips quickly on a phone.
 | ⌫ | Delete what is selected |
 | Esc | Stop a drag, picking or the full screen, then deselect |
 | ⌘D | Duplicate |
+| ⌘A | Select all clips |
 | ⌘C / ⌘V | Copy a clip / paste its look (the clip keeps its own source format); ⌥⌘V asks what to paste: look, framing, speed, sound |
 | ⌘Z / ⇧⌘Z | Undo / redo (a drag is one step) |
 | ⌘S / ⇧⌘S | Save the project / save as |
@@ -60,9 +71,13 @@ page; the web Video page stays for grading flat clips quickly on a phone.
 
 ### A clip
 
-- **Look:** Original, Look (RawBoy's looks and your LUTs) or Film (film stocks) with a strength; **Choose on This Picture…**
-  shows them all on the clip's own frame.
-- **Light and colour:** exposure, contrast, highlights, shadows, warmth, tint, saturation, grain. **Match to…** brings the
+The switch at the top of the side panel goes between what is selected and the **whole video**. A clip's settings are in six parts:
+**Look, Light, Frame, Covers, Speed** and **Sound**; a dot marks a part with changes, and each can be reset by itself. The **…** beside the
+clip's name has what concerns its file: **Recorded As**, **Patch Dropped Frames**, **Use the Whole File**, **Replace…**, **Leave Out**.
+
+- **Look:** every look (RawBoy's and your LUTs) or film stock on the clip's own picture, with its light and colour; click one, and
+  set its strength. **Onto All Clips** gives it to every clip.
+- **Light:** exposure, contrast, highlights, shadows, warmth, tint, saturation, grain. **Match to…** brings the
   exposure and white balance to another clip's.
 - **Skin retouch:** one slider, **Smooth skin**, off until you move it. RawBoy finds the faces in the clip (Apple's Vision, on
   this Mac) and evens out their skin; pores, eyes, brows, lips and hair stay as recorded. **In All Clips** gives every clip the
@@ -71,14 +86,15 @@ page; the web Video page stays for grading flat clips quickly on a phone.
   - Only faces, not necks or hands. Faces turned well to the side may not be found. Photos are retouched in Pro.
   - An export waits until the faces are found. The divider shows the clip without it on the left.
 - **Recorded as:** Rec.709, Apple Log, HLG, Sony S-Log3 (S-Gamut3 and S-Gamut3.Cine), Fujifilm F-Log and F-Log2, Nikon
-  N-Log. Automatic reads what the file says; camera logs often don't say, so choose them by hand.
+  N-Log. Automatic reads what the file says; camera logs often don't say. When a clip taken for normal video looks
+  flat, Look asks what it was recorded as.
 - **Frame:** fill the frame, or show the whole picture over a blurred copy or a plain colour; quarter turns, mirror. **Follow
   the subject** keeps a person (or whatever you choose) in the frame; drag the picture where it goes wrong and the path is
   corrected around that moment. **Steady the picture** takes out hand shake, found from the picture itself (it moves the
   frame, it doesn't turn or bend it).
 - **Covers:** a face, a body part, a sign or anything else hidden under one of the looks of Pro's Censor, which follows it:
   - **Lens blur** (strength, iris), **light leak** (five types, palettes, rotation, brightness, softness, texture) or **lens
-    flare** (six types, direction, colour), each with its size and edge softness, **Random** and **New Variation**. Under every
+    flare** (six types, direction, colour), each with its size and edge softness, **Random** (any type) and **Another One** (the same type, drawn anew). Under every
     look the picture is averaged first over a good part of the cover's size, so a light never lets the original through.
   - **Cover Something…** covers what you click or draw a box around; **Find** looks through the whole clip for faces, private
     parts or both. A clip can have any number of covers, and up to 16 of them on the picture at once. With more at once
@@ -126,7 +142,7 @@ page; the web Video page stays for grading flat clips quickly on a phone.
     frame can't be told from a recorded one, and doesn't show either.
   - It works with slow motion, ramps and the steady picture. An export waits until the frames are made.
 - **Sound:** volume, fades, and **Clean up the voice** (Apple's voice isolation, with an amount).
-- **Transition in:** cut, crossfade, dip to black or white, push, wipe, zoom, light leak, lens flare. A transition is at
+- **Transition in** (Speed, or the mark on the timeline): cut, crossfade, dip to black or white, push, wipe, zoom, light leak, lens flare. A transition is at
   most half of either clip.
 
 ### Titles, pictures, lights and captions
@@ -146,8 +162,9 @@ microphone while the video plays. **Markers on the Beats** marks a song's beats.
 
 ### Versions
 
-The tabs over the preview are the shapes the video goes out in: 16:9, 9:16, 4:5, 1:1 or your own. Each has its own
-framing and places for titles, and may leave clips out; everything else is one edit.
+The menu over the preview has the shapes the video goes out in: **Main**, and 16:9, 9:16, 4:5, 1:1 or your own. Each has its own
+framing and places for titles, and may leave clips out; everything else is one edit. In an upright shape, captions and new titles
+start clear of what Reels, Shorts and TikTok draw over the picture.
 
 ### Projects
 
@@ -175,7 +192,8 @@ smart edit aren't ported.
 
 **For sites:** tick YouTube, YouTube Shorts, Instagram Reels, TikTok and Patreon and export them together. Each gets the
 version whose shape fits, at the size, frame rate and bitrate the site asks for, under its own file name; what is over a
-site's limits (length, file size) is said before you export. Extras: a cover picture, YouTube chapters from the named
+site's limits (length, file size) is said before you export. Where a site would draw its buttons over captions or titles, **Move
+Them** puts them just out of the way in that version. Extras: a cover picture, YouTube chapters from the named
 markers, a version without music, captions as SRT and VTT, and a short preview for a Patreon post. The sites' numbers are plain
 data with a date (`VideoDestination`).
 
@@ -233,6 +251,8 @@ the timeline's mouse methods and the screens in `VideoEditorUITests.swift`; `RAW
   says which pieces of a clip the timeline takes from the file `VideoRetime.patch` made.
   `VideoFaces.swift` (pure) follows the faces `VideoFaceFinder` finds, 15 times a second, in the stored frame's own
   coordinates; `vgRetouch` in the renderer's shader smooths them before covers and grade.
+  A file's sound is read only through `VideoSoundReader`: AVFoundation makes its caller wait, and with as many waiting tasks as Swift
+  has threads the app stood still, so the waiting is done on a queue of its own, two files at a time.
   The interpolation takes half-float RGB alone (an M4 on macOS 27 lists no other format).
   `Desktop/Speech/VideoCaptioner.swift`: Whisper through WhisperKit, the only code that needs it.
 - `VideoConverter.swift`: ffmpeg discovery and proxy conversion (`Process`).
@@ -241,8 +261,9 @@ the timeline's mouse methods and the screens in `VideoEditorUITests.swift`; `RAW
   demosaic, lens shading, white balance, clipped highlights to neutral, camera → Rec.2020, the app's base exposure) into
   Apple Log, ProRes 422 HQ.
 - `VideoEditorModel.swift` (state, undo, the player) with `VideoEditing` (timeline edits), `VideoStudio` (analyses,
-  captions, voice), `VideoAutoCovering` (Auto Cover's work in the background and before an export), `VideoSaving`, `VideoExporting`; the screens are `VideoEditorView`, `VideoPreview`,
-  `VideoTimelineView` (one AppKit canvas), `VideoInspector` + `VideoInspectorParts` + `VideoCoverPanel`, `VideoExportSheet`,
+  captions, voice), `VideoAutoCovering` (Auto Cover's work in the background and before an export), `VideoSaving`, `VideoExporting`; what is selected and the panel's parts are in `VideoSelection`; the screens are
+  `VideoEditorView` (the bars, the panel's place), `VideoStart` (an empty project), `VideoPreview`,
+  `VideoTimelineView` (one AppKit canvas, magnified by its scroll view for Interface size), `VideoInspector` + `VideoInspectorParts` + `VideoCoverPanel`, `VideoExportSheet`,
   `VideoMontageSheet`.
 
 ## Not yet

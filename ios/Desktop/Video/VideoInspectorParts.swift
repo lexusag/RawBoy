@@ -220,6 +220,30 @@ struct VideoSection<Content: View>: View {
                          onToggle: { closed = InspectorSections.toggled(closed, title) }, onReset: onReset) {
             VideoColumn { content }
         }
+        .id(title)
+    }
+}
+
+/** The settings of one of a clip's parts, which its tab names already; what is changed in it can be put back at the end. */
+struct VideoPart<Content: View>: View {
+    let name: String
+    var edited = false
+    var onReset: (() -> Void)?
+    let content: Content
+
+    init(_ name: String = "", edited: Bool = false, onReset: (() -> Void)? = nil, @ViewBuilder _ content: () -> Content) {
+        self.name = name
+        self.edited = edited
+        self.onReset = onReset
+        self.content = content()
+    }
+
+    var body: some View {
+        VideoColumn {
+            content
+            if let onReset { Button("Reset \(name)", systemImage: "arrow.counterclockwise", action: onReset).controlSize(.small).disabled(!edited) }
+        }
+        .padding(.top, 4).padding(.bottom, 10)
     }
 }
 
@@ -230,19 +254,29 @@ struct VideoHint: View {
     var body: some View { Text(text).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
 }
 
-/** The top of the panel while something is selected: its name, and the way back to the whole video's settings. */
-struct VideoPanelTitle: View {
-    @ObservedObject var model: VideoEditorModel
+/** How something is done, told until it was done once; after that the tooltips are enough. */
+struct VideoTip: View {
     let text: String
+    let about: String
+    let used: Bool
+    /** What was done before, with commas between. */
+    @AppStorage("desktop.video.known") private var known = ""
+
+    init(_ text: String, about: String, used: Bool) {
+        self.text = text
+        self.about = about
+        self.used = used
+    }
+
+    private var isKnown: Bool { known.split(separator: ",").contains { $0 == about } }
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline) {
-            Text(text).font(.headline).lineLimit(2)
-            Spacer(minLength: 8)
-            Button("Done") { model.selected = nil }.controlSize(.small)
-                .help("Deselect and show the whole video's settings (Esc)")
+        Group {
+            if isKnown { Color.clear.frame(height: 0) } else { VideoHint(text) }
         }
-        .padding(.vertical, 4)
+        .onChange(of: used, initial: true) { _, now in
+            if now, !isKnown { known = known.isEmpty ? about : known + "," + about }
+        }
     }
 }
 
@@ -257,7 +291,6 @@ struct VideoTitlePanel: View {
     }
 
     var body: some View {
-        VideoPanelTitle(model: model, text: "Title")
         VideoSection("Text") {
             TextField("Text", text: bind("text", title.text) { $0.text = $1 }, axis: .vertical).lineLimit(1...5).textFieldStyle(.roundedBorder)
             VideoChoice("Style", bind("style", title.style) { $0.style = $1 }, name: \.label)
@@ -268,7 +301,8 @@ struct VideoTitlePanel: View {
         VideoSection("Movement and time") {
             VideoChoice("Comes in", bind("move", title.move) { $0.move = $1 }, name: \.label)
             VideoSlider("Shown for", bind("duration", title.duration) { $0.duration = $1 }, 0.5...20, reset: 3, format: VideoSlider.seconds)
-            VideoHint("Drag the title in the picture to move it, its corner to resize it, and its ends on the timeline to change when it shows.")
+            VideoTip("Drag the title in the picture to move it, its corner to resize it, and its ends on the timeline to change when it shows.", about: "title",
+                     used: title.scale != 1)
         }
     }
 
@@ -309,7 +343,6 @@ struct VideoOverlayPanel: View {
     }
 
     var body: some View {
-        VideoPanelTitle(model: model, text: overlay.light?.label ?? overlay.clip.name)
         if let light = overlay.light {
             VideoSection("Light") {
                 VideoChoice("Kind", bind("light", light) { $0.light = $1 }, name: \.label)
@@ -377,7 +410,6 @@ struct VideoSoundPanel: View {
     }
 
     var body: some View {
-        VideoPanelTitle(model: model, text: sound.name)
         VideoSection("Sound") {
             Picker("It is", selection: bind("voice", sound.isVoice) { $0.isVoice = $1; if $1 { $0.loop = false; $0.duck = 1 } }) {
                 Text("Music").tag(false)
@@ -396,7 +428,7 @@ struct VideoSoundPanel: View {
                     .disabled(model.beatTimes.isEmpty)
                 VideoHint("The music only goes down where speech is heard in the clips or the voice-over.")
             }
-            Text("Starts at \(VideoEditBar.clock(sound.start)). Drag it on the timeline to move it, its ends to trim it.").font(.caption).foregroundStyle(.secondary)
+            VideoTip("Drag it on the timeline to move it, its ends to trim it.", about: "sound", used: sound.start > 0 || sound.length != nil)
         }
     }
 }
@@ -406,8 +438,8 @@ struct VideoSoundPanel: View {
 struct VideoCaptionPanel: View {
     @ObservedObject var model: VideoEditorModel
     @AppStorage("desktop.video.captionLanguage") private var language = "uk"
-    @State private var listed = false
 
+    private var listed: Bool { model.captionsListed }
     private var s: VideoCaptionSettings { model.shown.captions }
 
     private func bind<T>(_ key: String, _ now: T, _ set: @escaping (inout VideoCaptionSettings, T) -> Void) -> Binding<T> {
@@ -435,14 +467,14 @@ struct VideoCaptionPanel: View {
                     VideoChoice("Style", bind("style", s.style) { $0.style = $1 }, name: \.label)
                     Toggle("Colour the word being said", isOn: bind("highlight", s.highlight) { $0.highlight = $1 })
                     VideoSlider("Size", bind("scale", s.scale * 100) { $0.scale = $1 / 100 }, 50...200, reset: 100, format: VideoSlider.percent)
-                    VideoHint("Drag the captions up or down in the picture.")
+                    VideoTip("Drag the captions up or down in the picture.", about: "captions", used: s.y != VideoCaptionSettings.wideY && s.y != VideoCaptionSettings.uprightY)
                 }
                 VideoRow {
                     Button("Save SRT…") { model.saveCaptions(vtt: false) }
                     Button("Save VTT…") { model.saveCaptions(vtt: true) }
                 }
                 .controlSize(.small)
-                Button(listed ? "Hide the Text" : "Correct the Text (\(captions.count))") { listed.toggle() }.controlSize(.small)
+                Button(listed ? "Hide the Text" : "Correct the Text (\(captions.count))") { model.captionsListed.toggle() }.controlSize(.small)
                 if listed {
                     LazyVStack(alignment: .leading, spacing: 6) {
                         ForEach(captions) { c in VideoCaptionRow(model: model, caption: c) }
@@ -454,7 +486,7 @@ struct VideoCaptionPanel: View {
 }
 
 /** One caption's text; Return writes the correction into what was said, so every version has it. */
-private struct VideoCaptionRow: View {
+struct VideoCaptionRow: View {
     @ObservedObject var model: VideoEditorModel
     let caption: VideoCaption
     @State private var text = ""
@@ -472,7 +504,19 @@ private struct VideoCaptionRow: View {
         }
         .onAppear { text = now }
         .onChange(of: now) { _, new in if !focused { text = new } }
+        .onChange(of: model.captionWanted, initial: true) { _, at in
+            guard let at, abs(at - caption.from) < 0.001 else { return }
+            // Once the panel shows it.
+            Task {
+                try? await Task.sleep(nanoseconds: 150_000_000)
+                focused = true
+                model.captionWanted = nil
+            }
+        }
+        .id(Self.place(caption.from))
     }
+
+    static func place(_ from: Double) -> String { "caption-\(from)" }
 
     private func write() {
         let typed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -564,69 +608,95 @@ struct VideoLevels: @unchecked Sendable {
 
 // MARK: Looks on the clip's own picture
 
-/** Every look and film stock on the frame under the playhead: seen first, then chosen. */
-struct VideoLookBrowser: View {
+/**
+ * The look: every one of them on the clip's own picture, at full strength and with the clip's light and colour, so that it is
+ * seen before it is chosen.
+ */
+struct VideoLooks: View {
     @ObservedObject var model: VideoEditorModel
     let clip: VideoClip
     @State private var frame: CVPixelBuffer?
     @State private var films = false
+    /** The picture looks like a flat recording that nobody said it is. */
+    @State private var flat = false
 
     var body: some View {
-        VStack(spacing: 10) {
-            Picker("", selection: $films) {
-                Text("Looks").tag(false)
-                Text("Film stocks").tag(true)
+        let g = clip.grade, chosen = g.kind == .look || g.kind == .film
+        VideoColumn(spacing: 10) {
+            if flat, g.source == .auto { question }
+            FittedSegments("Looks", [(false, "Looks"), (true, "Film stocks")], selection: films) { films = $0 }.frame(height: 24)
+            VideoSlider("Strength", Binding(get: { g.strength * 100 }, set: { v in model.editSelected("strength") { $0.grade.strength = v / 100 } }), 0...100, reset: 100,
+                        format: VideoSlider.number)
+                .disabled(!chosen).opacity(chosen ? 1 : 0.4)
+            VideoRow {
+                Button("Onto All Clips") { model.applyGradeToAll() }.help("Give every clip this look, light and colour (each keeps how it was recorded)")
+                Button("Copy") { model.copyGrade() }.help("Copy this clip's look and settings (⌘C)")
+                Button("Paste") { model.pasteGrade() }.disabled(model.copiedClip == nil).help("Paste the look (⌘V); ⌥⌘V asks which settings")
             }
-            .pickerStyle(.segmented).labelsHidden().neutralSegments().frame(width: 220)
-            if let frame {
-                ScrollView {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), spacing: 8)], spacing: 10) {
-                        cell("As recorded", grade(.original, nil), frame)
-                        if films {
-                            ForEach(model.filmStocks, id: \.id) { s in cell(s.name, grade(.film, s.id), frame) }
-                        } else {
-                            ForEach(model.looks, id: \.id) { l in cell(l.name, grade(.look, l.id), frame) }
-                        }
-                    }
-                    .padding(2)
+            .controlSize(.small)
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible())], spacing: 10) {
+                cell("As recorded", .original, nil)
+                cell("Plain", .plain, nil)
+                if films {
+                    ForEach(model.filmStocks, id: \.id) { s in cell(s.name, .film, s.id) }
+                } else {
+                    ForEach(model.looks, id: \.id) { l in cell(l.name, .look, l.id) }
                 }
-            } else {
-                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .padding(12)
-        .frame(width: 600, height: 520)
-        .task(id: clip.id) {
+        .padding(.top, 4).padding(.bottom, 10)
+        .task(id: clip.path) {
             films = clip.grade.kind == .film
             let i = model.shown.clips.firstIndex { $0.id == clip.id }
             let start = i.map { model.shown.starts[$0] } ?? 0
             let at = model.currentTime >= start && model.currentTime < start + clip.duration ? model.currentTime - start : clip.duration / 2
             frame = await model.ownFrame(clip, at: clip.sourceTime(at: at), longSide: 480)
+            // Untagged log is taken for normal video, and every look on it comes out grey.
+            if let frame, !clip.isPhoto, clip.grade.source == .auto, model.resolvedSource(clip) == .rec709 { flat = VideoColour.looksFlat(frame) }
         }
     }
 
-    /** The clip's grade with another look on it. */
-    private func grade(_ kind: VideoLookKind, _ choice: String?) -> VideoGrade {
-        var g = clip.grade
-        g.kind = kind
-        g.choice = choice
-        if kind != .original, g.strength < 0.05 { g.strength = 1 }
-        return g
+    private var question: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("This looks like a flat (log) recording. What was it recorded as?").font(.callout).fixedSize(horizontal: false, vertical: true)
+            VideoRow {
+                Menu("Choose…") {
+                    ForEach(VideoSourceFormat.allCases.filter { $0 != .auto && $0 != .rec709 }, id: \.self) { f in
+                        Button(f.label) { model.editSelected { $0.grade.source = f } }
+                    }
+                }
+                .fixedSize()
+                Button("It Is Normal") { model.editSelected { $0.grade.source = .rec709 } }
+            }
+            .controlSize(.small)
+        }
+        .padding(10).frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.07)))
     }
 
-    private func cell(_ name: String, _ grade: VideoGrade, _ frame: CVPixelBuffer) -> some View {
-        let on = clip.grade.kind == grade.kind && (grade.kind == .original || clip.grade.choice == grade.choice)
-        return Button { model.editSelected { $0.grade.kind = grade.kind; $0.grade.choice = grade.choice; $0.grade.strength = grade.strength } } label: {
+    private func cell(_ name: String, _ kind: VideoLookKind, _ choice: String?) -> some View {
+        let on = clip.grade.kind == kind && (choice == nil || clip.grade.choice == choice)
+        var grade = clip.grade
+        grade.kind = kind
+        grade.choice = choice
+        grade.strength = 1
+        return Button {
+            model.editSelected {
+                $0.grade.kind = kind
+                $0.grade.choice = choice
+                if $0.grade.strength < 0.05 { $0.grade.strength = 1 }
+            }
+        } label: {
             VStack(spacing: 4) {
                 VideoLookPicture(model: model, clip: clip, grade: grade, frame: frame)
-                    .frame(height: 90).frame(maxWidth: .infinity).clipShape(RoundedRectangle(cornerRadius: 6))
+                    .frame(height: 78).frame(maxWidth: .infinity).clipShape(RoundedRectangle(cornerRadius: 6))
                     .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(on ? RawBoyColors.amber : .clear, lineWidth: 2))
-                Text(name).font(.caption).lineLimit(1).foregroundStyle(on ? Color.primary : Color.secondary)
+                Text(name).font(.system(size: 12)).lineLimit(1).foregroundStyle(on ? Color.primary : Color.secondary)
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(name).accessibilityAddTraits(on ? .isSelected : [])
+        .help(name).accessibilityLabel(name).accessibilityAddTraits(on ? .isSelected : [])
     }
 }
 
@@ -634,14 +704,31 @@ private struct VideoLookPicture: View {
     let model: VideoEditorModel
     let clip: VideoClip
     let grade: VideoGrade
-    let frame: CVPixelBuffer
+    let frame: CVPixelBuffer?
     @State private var image: CGImage?
+
+    /** What the picture is made from; a new one is made when any of it changes. */
+    private struct Made: Equatable {
+        let grade: VideoGrade
+        let turns: Int
+        let flip: Bool
+        let there: Bool
+    }
 
     var body: some View {
         // An overlay: a picture that fills would make the cell itself wider than its column.
         Color(white: 0.12)
             .overlay { if let image { Image(decorative: image, scale: 1).resizable().scaledToFill() } }
             .clipped()
-            .task { image = await model.graded(frame, clip, grade, height: 180) }
+            .task(id: Made(grade: grade, turns: clip.turns, flip: clip.flip, there: frame != nil)) {
+                guard let frame else { return }
+                // A slider under way: once it rests.
+                if image != nil {
+                    try? await Task.sleep(nanoseconds: 200_000_000)
+                    if Task.isCancelled { return }
+                }
+                let made = await model.graded(frame, clip, grade, height: 160)
+                if !Task.isCancelled { image = made }
+            }
     }
 }

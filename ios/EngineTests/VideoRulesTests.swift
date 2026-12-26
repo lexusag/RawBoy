@@ -8,6 +8,56 @@ final class VideoRulesTests: XCTestCase {
         return p
     }
 
+    // MARK: Words out of the apps' way
+
+    func testWordsMoveOutOfWhatTheAppsDrawOver() throws {
+        let reels = try XCTUnwrap(VideoDestination.all.first { $0.id == "reels" }), safe = try XCTUnwrap(reels.safe)
+        var p = project([4, 4])
+        p.width = 1920
+        p.height = 1080
+        p.transcripts[p.clips[0].path] = VideoTranscript(language: "en", words: [VideoWord(from: 0.1, to: 0.9, text: "Ready")])
+        p.captions.burnIn = true
+        p.titles = [VideoTitle(start: 0, text: "Name\nRole", style: .lowerThird), VideoTitle(start: 1, text: "Middle")]
+        p.titles[1].place.y = 0.4
+        let v = VideoVersion(name: "9:16", width: 1080, height: 1920)
+        p.versions = [v]
+        XCTAssertNil(reels.coveredWords(p), "a wide picture isn't shown there")
+        XCTAssertNotNil(reels.coveredWords(p.applied(v.id)))
+
+        let main = p.applied(nil)
+        p.freeWords(in: v.id, from: safe)
+        let up = p.applied(v.id)
+        XCTAssertNil(reels.coveredWords(up))
+        XCTAssertLessThan(up.captions.y, 1 - safe.bottom)
+        XCTAssertLessThan(up.titles[0].place.y, up.captions.y, "the title goes above the captions")
+        XCTAssertEqual(up.titles[1].place.y, 0.4, "what was free stays")
+        XCTAssertEqual(p.applied(nil).captions.y, main.captions.y, "the main version is left alone")
+        XCTAssertEqual(p.applied(nil).titles, main.titles)
+    }
+
+    func testClipsMoveTogether() {
+        var p = project([1, 1, 1, 1, 1])
+        let ids = p.clips.map(\.id)
+        func order() -> [Int] { p.clips.compactMap { c in ids.firstIndex(of: c.id) } }
+        VideoDrag.reorder(&p, moving: [ids[0], ids[2]], toGap: 4)
+        XCTAssertEqual(order(), [1, 3, 0, 2, 4])
+        VideoDrag.reorder(&p, moving: [ids[0], ids[2]], toGap: 0)
+        XCTAssertEqual(order(), [0, 2, 1, 3, 4])
+        VideoDrag.reorder(&p, moving: [ids[1], ids[4]], toGap: 99)
+        XCTAssertEqual(order(), [0, 2, 3, 1, 4])
+    }
+
+    func testAFlatRecordingIsNoticed() {
+        /** Grey steps from [dark] to [light] with a little of one colour in them. */
+        func picture(_ dark: Float, _ light: Float, _ colour: Float) -> [SIMD3<Float>] {
+            (0..<1000).map { let y = dark + (light - dark) * Float($0) / 999; return SIMD3(y * (1 + colour), y, y * (1 - colour)) }
+        }
+        XCTAssertTrue(VideoColour.isFlat(picture(0.12, 0.7, 0.06)))
+        XCTAssertFalse(VideoColour.isFlat(picture(0.01, 0.95, 0.06)), "a normal picture")
+        XCTAssertFalse(VideoColour.isFlat(picture(0.12, 0.7, 0.4)), "strong colours")
+        XCTAssertFalse(VideoColour.isFlat(picture(0.4, 0.45, 0)), "a plain wall")
+    }
+
     // MARK: Time
 
     func testBroadcastRatesAreExactAndWholeTicks() {

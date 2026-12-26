@@ -366,6 +366,14 @@ enum VideoDrag {
         p.move(from, to: gap > from ? gap - 1 : gap)
     }
 
+    /** The clip row with the clips [ids] together at gap [gap], in the order they had. */
+    static func reorder(_ p: inout VideoProject, moving ids: Set<UUID>, toGap gap: Int) {
+        let group = p.clips.filter { ids.contains($0.id) }
+        let at = p.clips.prefix(max(0, gap)).filter { !ids.contains($0.id) }.count
+        p.clips.removeAll { ids.contains($0.id) }
+        p.clips.insert(contentsOf: group, at: at)
+    }
+
     /** Rows for items that overlap in time, so none covers another: the row of each, in the order given. */
     static func rows(_ spans: [(start: Double, end: Double)]) -> [Int] {
         var ends: [Double] = []

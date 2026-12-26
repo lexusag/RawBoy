@@ -60,20 +60,24 @@ extension VideoEditorModel {
     }
 
     func deleteSelected() {
-        guard let id = selected else { return }
+        let ids = selection
+        guard !ids.isEmpty else { return }
         edit { p in
-            p.clips.removeAll { $0.id == id }
-            p.titles.removeAll { $0.id == id }
-            p.overlays.removeAll { $0.id == id }
-            p.audio.removeAll { $0.id == id }
+            p.clips.removeAll { ids.contains($0.id) }
+            p.titles.removeAll { ids.contains($0.id) }
+            p.overlays.removeAll { ids.contains($0.id) }
+            p.audio.removeAll { ids.contains($0.id) }
         }
         selected = nil
         seek(to: min(currentTime, shown.duration))
     }
 
+    /** The selected clips one place on ([by] 1) or back (-1), together. */
     func moveSelected(_ by: Int) {
-        guard let i = selectedIndex else { return }
-        edit { $0.move(i, to: i + by) }
+        let ids = selection
+        let places = shown.clips.indices.filter { ids.contains(shown.clips[$0].id) }
+        guard let first = places.first, let last = places.last else { return }
+        edit { VideoDrag.reorder(&$0, moving: ids, toGap: by < 0 ? max(0, first + by) : last + 1 + by) }
     }
 
     /** A copy of the selected item right after it (a sound or something above: at the playhead). */
@@ -116,13 +120,16 @@ extension VideoEditorModel {
         selected = id
     }
 
-    /** Leaves the selected item out (of the version on screen, else of the edit) without deleting it, or takes it back in. */
+    /** Leaves what is selected out (of the version on screen, else of the edit) without deleting it, or takes it back in. */
     func toggleHidden(_ id: UUID? = nil) {
+        let ids = id.map { [$0] } ?? Array(selection)
         guard let id = id ?? selected else { return }
         let hidden = shown.clips.first { $0.id == id }?.hidden ?? shown.titles.first { $0.id == id }?.hidden
             ?? shown.overlays.first { $0.id == id }?.hidden
         guard let hidden else { return }
-        edit { $0.setHidden(id, in: versionID, !hidden) }
+        edit { p in
+            for one in ids { p.setHidden(one, in: versionID, !hidden) }
+        }
         seek(to: min(currentTime, shown.duration))
     }
 
@@ -253,7 +260,11 @@ extension VideoEditorModel {
     func addTitle(_ style: VideoTitleStyle) {
         var t = VideoTitle(start: editTime(currentTime), text: style == .lowerThird ? "Name\nRole" : "Title", style: style)
         if style == .typewriter { t.move = .letters }
-        edit { $0.titles.append(t) }
+        edit { p in
+            p.titles.append(t)
+            // Under an app's buttons nobody would read it.
+            for v in [nil] + p.versions.map(\.id) where p.applied(v).isUpright { p.freeWords(in: v, from: .upright, only: t.id) }
+        }
         selected = t.id
         // Where the title is fully there, so it can be typed over.
         if currentTime < t.start + 0.5 { seek(to: min(currentTime + 0.5, shown.duration)) }
@@ -349,10 +360,10 @@ extension VideoEditorModel {
     /** ⌘V: the copied look onto the selected clip. */
     func pasteGrade() { paste(VideoPasteParts()) }
 
-    /** The chosen settings of the copied clip onto the selected one (it keeps its own source format) or onto [all]. */
+    /** The chosen settings of the copied clip onto the selected ones (they keep their own source format) or onto [all]. */
     func paste(_ parts: VideoPasteParts, all: Bool = false) {
         guard let from = copiedClip else { return }
-        let ids = all ? Set(shown.clips.map(\.id)) : Set([selected].compactMap { $0 })
+        let ids = all ? Set(shown.clips.map(\.id)) : selection
         edit { p in
             for i in p.clips.indices where ids.contains(p.clips[i].id) {
                 if parts.look {
@@ -383,7 +394,7 @@ extension VideoEditorModel {
 
     // MARK: Turning, speed, transitions
 
-    /** Turns the selected clip by quarter turns (clockwise for positive [by]) with all that was placed on its picture. */
+    /** Turns the selected clips by quarter turns (clockwise for positive [by]) with all that was placed on its picture. */
     func rotateSelected(_ by: Int) {
         let n = ((by % 4) + 4) % 4
         func turned(_ c: VideoCrop) -> VideoCrop {
@@ -391,31 +402,37 @@ extension VideoEditorModel {
             for _ in 0..<n { (c.centerX, c.centerY) = (1 - c.centerY, c.centerX) }
             return c
         }
-        guard let id = selectedClip?.id else { return }
+        guard let clip = selectedClip else { return }
+        let ids = alike(clip)
         edit { p in
-            guard let i = p.clips.firstIndex(where: { $0.id == id }) else { return }
-            p.clips[i].turns = (p.clips[i].turns + n) % 4
-            // A photo's move no longer fits a picture on its side.
-            if n % 2 != 0 { p.clips[i].motion = nil }
-            p.clips[i].crop = turned(p.clips[i].crop)
-            p.clips[i].follow = p.clips[i].follow?.turned(n)
-            p.clips[i].covers = p.clips[i].covers.map { $0.turned(n) }
-            for v in p.versions.indices {
-                if let f = p.versions[v].framings[id.uuidString] { p.versions[v].framings[id.uuidString]?.crop = turned(f.crop) }
+            for i in p.clips.indices where ids.contains(p.clips[i].id) {
+                p.clips[i].turns = (p.clips[i].turns + n) % 4
+                // A photo's move no longer fits a picture on its side.
+                if n % 2 != 0 { p.clips[i].motion = nil }
+                p.clips[i].crop = turned(p.clips[i].crop)
+                p.clips[i].follow = p.clips[i].follow?.turned(n)
+                p.clips[i].covers = p.clips[i].covers.map { $0.turned(n) }
+                let key = p.clips[i].id.uuidString
+                for v in p.versions.indices {
+                    if let f = p.versions[v].framings[key] { p.versions[v].framings[key]?.crop = turned(f.crop) }
+                }
             }
         }
     }
 
     func flipSelected() {
-        guard let id = selectedClip?.id else { return }
+        guard let clip = selectedClip else { return }
+        let ids = alike(clip)
         edit { p in
-            guard let i = p.clips.firstIndex(where: { $0.id == id }) else { return }
-            p.clips[i].flip.toggle()
-            p.clips[i].crop.centerX = 1 - p.clips[i].crop.centerX
-            p.clips[i].follow = p.clips[i].follow?.mirrored
-            p.clips[i].covers = p.clips[i].covers.map(\.mirrored)
-            for v in p.versions.indices {
-                if let f = p.versions[v].framings[id.uuidString] { p.versions[v].framings[id.uuidString]?.crop.centerX = 1 - f.crop.centerX }
+            for i in p.clips.indices where ids.contains(p.clips[i].id) {
+                p.clips[i].flip.toggle()
+                p.clips[i].crop.centerX = 1 - p.clips[i].crop.centerX
+                p.clips[i].follow = p.clips[i].follow?.mirrored
+                p.clips[i].covers = p.clips[i].covers.map(\.mirrored)
+                let key = p.clips[i].id.uuidString
+                for v in p.versions.indices {
+                    if let f = p.versions[v].framings[key] { p.versions[v].framings[key]?.crop.centerX = 1 - f.crop.centerX }
+                }
             }
         }
     }
@@ -425,12 +442,13 @@ extension VideoEditorModel {
         c.ramp = shape.map { VideoSpeedRamp(shape: $0, factor: factor, from: c.sourceIn, to: c.sourceOut) }
     }
 
-    func setTransition(_ kind: VideoTransitionKind?) {
-        editSelected { c in
-            if let kind, kind != .cut {
-                c.transition = VideoTransition(kind: kind, duration: c.transition?.duration ?? (kind == .leak || kind == .flare ? 1 : 0.5))
-            } else {
-                c.transition = nil
+    /** How the clips [ids] come in, each over the one before it. */
+    func setTransition(_ kind: VideoTransitionKind, of ids: Set<UUID>) {
+        edit { p in
+            for id in ids {
+                p.changeClip(id) { c in
+                    c.transition = kind == .cut ? nil : VideoTransition(kind: kind, duration: c.transition?.duration ?? (kind == .leak || kind == .flare ? 1 : 0.5))
+                }
             }
         }
     }
@@ -448,8 +466,22 @@ extension VideoEditorModel {
 
     func addVersion(_ name: String, _ width: Int, _ height: Int) {
         let v = VideoVersion(name: name, width: width, height: height)
-        edit { $0.versions.append(v) }
+        edit { p in
+            p.versions.append(v)
+            guard p.applied(v.id).isUpright else { return }
+            p.freeWords(in: v.id, from: .upright)
+            // Captions that are still to be written start free of the apps' buttons as well.
+            if p.versions[p.versions.count - 1].captionY == nil, p.transcripts.isEmpty || !p.captions.burnIn {
+                p.setCaptionY(min(p.captions.y, VideoCaptionSettings.uprightY), in: v.id)
+            }
+        }
         versionID = v.id
+    }
+
+    /** Moves the words [site] would draw over out of its way, in [version] (nil = the main one). */
+    func freeWords(in version: UUID?, for site: VideoDestination) {
+        guard let safe = site.safe else { return }
+        edit { $0.freeWords(in: version, from: safe) }
     }
 
     func removeVersion(_ id: UUID) {

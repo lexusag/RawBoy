@@ -251,8 +251,8 @@ Grade clips with RawBoy's looks (`web/src/video/`; 1.13.0 added export quality a
 flat clips quickly on a phone; editing moves to **RawBoy Desktop's Video mode** (⌘4, prototype, unreleased;
 [video-editor.md](video-editor.md)):
 
-- **Timeline:** drag to trim, move and slip, thumbnails and waveforms, snapping, markers, insert / replace / duplicate /
-  hide / freeze frame, J/K/L, frame grabs, undo; projects as `.rbvideo` that save themselves, offer the last state after a
+- **Timeline:** drag to trim, move and slip, several clips at once, thumbnails and waveforms, transitions chosen at the cut, snapping,
+  markers, insert / replace / duplicate / leave out / freeze frame, J/K/L, frame grabs, undo; projects as `.rbvideo` that save themselves, offer the last state after a
   crash and find moved files.
 - **Versions:** 16:9, 9:16, 4:5, 1:1 or any size from one edit, each with its own framing; follow the subject, steady the
   picture, whole picture over a blurred copy, safe areas; covers with Censor's looks (lens blur, light leaks, lens
@@ -260,9 +260,9 @@ flat clips quickly on a phone; editing moves to **RawBoy Desktop's Video mode** 
 - **Words and sound:** titles, pictures and clips above, captions in Ukrainian and English written on the Mac (SRT / VTT),
   music that goes down under speech, even loudness (-14 LUFS), voice clean-up, voice-over.
 - **Looks and movement:** the web page's grade in Metal plus white balance, highlights, shadows, saturation; Rec.709, Apple
-  Log, HLG, Sony S-Log3, Fujifilm F-Log / F-Log2, Nikon N-Log; looks shown on your own frame, matching two clips, histogram and
+  Log, HLG, Sony S-Log3, Fujifilm F-Log / F-Log2, Nikon N-Log; every look shown on your own frame, matching two clips, histogram and
   clipping; speed 10-2000% with ramps, blended or drawn frames for slow motion, dropped frames found and patched, automatic skin retouch, nine transitions, light leaks and lens flares, photos with Ken Burns moves.
-- **Export:** YouTube, Shorts, Reels, TikTok and Patreon in one go with chapters, cover, preview and captions; or one file in
+- **Export:** YouTube, Shorts, Reels, TikTok and Patreon in one go, with words moved clear of the apps' buttons, chapters, cover, preview and captions; or one file in
   H.264 / HEVC (8 or 10 bit) / ProRes 422 HQ by quality, bitrate or file size, multi-pass, presets, queue, In/Out range.
 - An auto montage to music (the web Montage page's planner), RawBoy Video's `.rbraw` takes (developed into Apple Log
   ProRes), other formats (MKV, MPG, AVI…) through ProRes proxies made by a separately installed ffmpeg.

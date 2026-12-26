@@ -263,8 +263,12 @@ struct VideoCaptionSettings: Codable, Equatable, Sendable {
     /** The word being said in the accent colour (white in the yellow style). */
     var highlight = false
     /** The centre of the captions, from the top. */
-    var y: Double = 0.78
+    var y: Double = VideoCaptionSettings.wideY
     var scale: Double = 1
+
+    static let wideY = 0.78
+    /** In an upright frame the apps' own text and buttons lie over the lower third. */
+    static let uprightY = 0.6
 
     init() {}
 
@@ -275,7 +279,7 @@ struct VideoCaptionSettings: Codable, Equatable, Sendable {
         burnIn = c.value(.burnIn, false)
         style = c.value(.style, .outline)
         highlight = c.value(.highlight, false)
-        y = c.value(.y, 0.78)
+        y = c.value(.y, Self.wideY)
         scale = c.value(.scale, 1)
     }
 }

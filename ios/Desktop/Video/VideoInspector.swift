@@ -1,15 +1,142 @@
 import RawBoyEngine
 import SwiftUI
 
-/** The right-hand panel: the settings of the selected clip, title, picture above or sound, else of the whole video. */
+/**
+ * The top of the side panel, which stays while the settings scroll: what is selected or the whole video, its name, and for a
+ * clip the parts its settings are in.
+ */
+struct VideoPanelHead: View {
+    @ObservedObject var model: VideoEditorModel
+
+    /** What is selected, in a word. */
+    private var thing: String {
+        if model.selection.count > 1 { return "\(model.selection.count) selected" }
+        if model.selectedTitle != nil { return "Title" }
+        if let o = model.selectedOverlay { return o.light == nil ? "Picture" : "Light" }
+        if model.selectedSound != nil { return "Sound" }
+        return "Clip"
+    }
+
+    private var name: String {
+        if model.wholeVideo || model.selected == nil { return model.title }
+        if model.selection.count > 1 {
+            let clips = model.shown.clips.filter { model.selection.contains($0.id) }.count
+            return clips == model.selection.count ? "\(clips) clips" : "\(model.selection.count) things"
+        }
+        return model.selectedClip?.name ?? model.selectedTitle?.text.replacingOccurrences(of: "\n", with: " ")
+            ?? model.selectedOverlay.map { $0.light?.label ?? $0.clip.name } ?? model.selectedSound?.name ?? ""
+    }
+
+    var body: some View {
+        let whole = model.wholeVideo || model.selected == nil
+        VideoColumn(spacing: 8) {
+            FittedSegments("Settings of", [(false, thing), (true, "Whole video")], selection: whole) { choose(whole: $0) }.frame(height: 24)
+            HStack(spacing: 6) {
+                Text(name).font(.headline).lineLimit(1).truncationMode(.middle).help(name)
+                Spacer(minLength: 4)
+                if !whole, let clip = model.selectedClip { VideoClipMenu(model: model, clip: clip) }
+            }
+            .frame(height: 22)
+            if !whole, let clip = model.selectedClip { tabs(clip) } else { Divider() }
+        }
+    }
+
+    private func choose(whole: Bool) {
+        if whole {
+            model.wholeVideo = true
+        } else {
+            // With nothing selected: the clip that is in the picture.
+            if model.selected == nil { model.selected = model.clipAtPlayhead?.id }
+            model.wholeVideo = false
+        }
+    }
+
+    private func tabs(_ clip: VideoClip) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                ForEach(VideoClipTab.of(clip), id: \.self) { t in
+                    let on = model.tab(for: clip) == t
+                    Button { model.clipTab = t } label: {
+                        VStack(spacing: 3) {
+                            Image(systemName: t.symbol).font(.title3).frame(height: 22)
+                                .overlay(alignment: .topTrailing) {
+                                    if t.isChanged(in: clip) { Circle().fill(RawBoyColors.amber).frame(width: 5, height: 5).offset(x: 6) }
+                                }
+                            Text(t.label).font(.system(size: 11)).lineLimit(1)
+                        }
+                        .foregroundStyle(on ? Color.primary : Color.secondary)
+                        .frame(maxWidth: .infinity).padding(.bottom, 6)
+                        .overlay(alignment: .bottom) { if on { Rectangle().fill(RawBoyColors.amber).frame(height: 2) } }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(t.label).accessibilityValue(t.isChanged(in: clip) ? "changed" : "").accessibilityAddTraits(on ? .isSelected : [])
+                }
+            }
+            Divider()
+        }
+    }
+}
+
+/** What there is to do with a clip's file, and what is in it. */
+private struct VideoClipMenu: View {
+    @ObservedObject var model: VideoEditorModel
+    let clip: VideoClip
+
+    var body: some View {
+        Menu {
+            if !clip.isPhoto {
+                Picker("Recorded As", selection: Binding(get: { clip.grade.source }, set: { v in model.editSelected { $0.grade.source = v } })) {
+                    ForEach(VideoSourceFormat.allCases, id: \.self) { f in
+                        Text(f == .auto ? "Automatic: \(model.resolvedSource(clip).name)" : f.label).tag(f)
+                    }
+                }
+                .pickerStyle(.menu)
+            }
+            if !clip.isPhoto, clip.hold == nil {
+                Toggle("Patch Dropped Frames", isOn: Binding(get: { clip.patches }, set: { v in
+                    model.editSelected { $0.patches = v }
+                    if v { model.clipTab = .speed }
+                }))
+                Button("Use the Whole File") { model.editSelected { $0.sourceIn = 0; $0.sourceOut = $0.sourceDuration } }
+            }
+            Button("Replace…") { model.replacePanel() }.disabled(!model.also.isEmpty)
+            Button(clip.hidden ? "Show Again" : model.versionID == nil ? "Leave Out" : "Leave Out of This Version") { model.toggleHidden() }
+            Divider()
+            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: clip.path)]) }
+            if let size = model.pictureSize(clip) {
+                let fps = model.sourceFps(clip)
+                Text("\(Int(size.width)) × \(Int(size.height))" + (fps > 0 ? ", \(VideoRate.label(fps)) fps" : ""))
+                if !clip.isPhoto { Text("\(VideoEditBar.clock(clip.sourceDuration)) long, uses \(VideoEditBar.clock(clip.sourceIn)) to \(VideoEditBar.clock(clip.sourceOut))") }
+            }
+        } label: {
+            Image(systemName: "ellipsis").font(.title3).frame(width: 26, height: 22).contentShape(Rectangle())
+        }
+        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+        .help("The clip's file: how it was recorded, replace it, leave it out").accessibilityLabel("More for this clip")
+    }
+}
+
+extension VideoSourceFormat {
+    /** The label without what is in brackets. */
+    var name: String { String(label.prefix { $0 != "(" }).trimmingCharacters(in: .whitespaces) }
+}
+
+extension VideoEditorModel {
+    /** The part of [clip]'s settings to show: the last one used, where the clip has it. */
+    func tab(for clip: VideoClip) -> VideoClipTab { VideoClipTab.of(clip).contains(clipTab) ? clipTab : .look }
+}
+
+/** The settings under the panel's head: of the selected clip, title, picture above or sound, else of the whole video. */
 struct VideoInspector: View {
     @ObservedObject var model: VideoEditorModel
-    @State private var browsing = false
 
     var body: some View {
         VideoColumn(spacing: 4) {
             if let tap = model.aids.tap { VideoScopes(tap: tap).padding(.bottom, 6) }
-            if let clip = model.selectedClip {
+            if model.wholeVideo {
+                sequenceSections
+            } else if let clip = model.selectedClip {
                 clipSections(clip)
             } else if let t = model.selectedTitle {
                 VideoTitlePanel(model: model, title: t)
@@ -28,82 +155,45 @@ struct VideoInspector: View {
 
     @ViewBuilder
     private func clipSections(_ clip: VideoClip) -> some View {
-        VideoPanelTitle(model: model, text: clip.name)
         if clip.hidden {
             VideoRow {
                 Text(model.version == nil ? "Left out of the video." : "Left out of \(model.version?.name ?? "").").font(.callout)
                 Button("Show Again") { model.toggleHidden() }.controlSize(.small)
             }
         }
-        if clip.isPhoto { photo(clip) }
-        look(clip)
-        colour(clip)
-        if !clip.isPhoto { skin(clip) }
-        framing(clip)
-        VideoCoversSection(model: model, clip: clip)
-        if clip.hold != nil {
-            VideoSection("Held frame") {
-                VideoSlider("Held for", bind("hold", clip.hold ?? 2) { $0.hold = $1 }, 0.2...15, reset: 2, format: VideoSlider.seconds)
-            }
-        } else if !clip.isPhoto {
-            speed(clip)
-            dropped(clip)
-            sound(clip)
+        if model.also.contains(where: { id in model.shown.clips.contains { $0.id == id } }) {
+            VideoHint("Changes go to \(model.alike(clip).count) clips. The values are those of \(clip.name).")
         }
-        transition(clip)
-        if !clip.isPhoto, clip.hold == nil { file(clip) }
-    }
-
-    private func photo(_ clip: VideoClip) -> some View {
-        VideoSection("Photo") {
-            VideoSlider("Shown for", bind("photo-length", clip.sourceOut - clip.sourceIn) { $0.sourceOut = $0.sourceIn + $1 }, 0.5...15, reset: 3,
-                        format: VideoSlider.seconds)
-            VideoRow {
-                Toggle("Slow move across it", isOn: Binding(get: { clip.motion != nil }, set: { _ in model.toggleKenBurns() }))
-                if clip.motion != nil { Button("Another") { model.toggleKenBurns(); model.toggleKenBurns() }.controlSize(.small) }
-            }
-        }
-    }
-
-    private func look(_ clip: VideoClip) -> some View {
-        VideoSection("Look", edited: clip.grade.kind != .original) {
-            let kind = bind("kind", clip.grade.kind) { c, k in
-                c.grade.kind = k
-                // A new type starts on its first choice, so the change shows at once.
-                if k == .look, !model.looks.contains(where: { $0.id == c.grade.choice }) { c.grade.choice = model.looks.first?.id }
-                if k == .film, !model.filmStocks.contains(where: { $0.id == c.grade.choice }) { c.grade.choice = model.filmStocks.first?.id }
-            }
-            FittedSegments("Type", VideoLookKind.allCases.map { ($0, $0.label) }, selection: clip.grade.kind) { kind.wrappedValue = $0 }
-            if clip.grade.kind == .look {
-                VideoChoice("Look", bind("choice", clip.grade.choice ?? "") { $0.grade.choice = $1 }, model.looks.map { ($0.id, $0.name) })
-            } else if clip.grade.kind == .film {
-                VideoChoice("Stock", bind("choice", clip.grade.choice ?? "") { $0.grade.choice = $1 }, model.filmStocks.map { ($0.id, $0.name) })
-            }
-            Button("Choose on This Picture…") { browsing = true }.controlSize(.small)
-                .popover(isPresented: $browsing, arrowEdge: .leading) {
-                    if let c = model.selectedClip { VideoLookBrowser(model: model, clip: c) }
+        switch model.tab(for: clip) {
+        case .look: VideoLooks(model: model, clip: clip).id(clip.id)
+        case .light:
+            colour(clip)
+            if !clip.isPhoto { skin(clip) }
+        case .frame: framing(clip)
+        case .covers: VideoCoversSection(model: model, clip: clip)
+        case .speed:
+            if clip.isPhoto {
+                VideoPart {
+                    VideoSlider("Shown for", bind("photo-length", clip.sourceOut - clip.sourceIn) { $0.sourceOut = $0.sourceIn + $1 }, 0.5...15, reset: 3,
+                                format: VideoSlider.seconds)
                 }
-            if clip.grade.kind == .look || clip.grade.kind == .film {
-                VideoSlider("Strength", bind("strength", clip.grade.strength * 100) { $0.grade.strength = $1 / 100 }, 0...100, reset: 100, format: VideoSlider.number)
+            } else if clip.hold != nil {
+                VideoPart {
+                    VideoSlider("Held for", bind("hold", clip.hold ?? 2) { $0.hold = $1 }, 0.2...15, reset: 2, format: VideoSlider.seconds)
+                }
+            } else {
+                speed(clip)
+                if clip.patches || model.knownDrops(in: clip)?.holes(from: clip.sourceIn, to: clip.sourceOut).isEmpty == false { dropped(clip) }
             }
-            VideoRow {
-                Button("Copy") { model.copyGrade() }.help("Copy this clip's look and settings (⌘C)")
-                Button("Paste") { model.pasteGrade() }.disabled(model.copiedClip == nil).help("Paste the look (⌘V); ⌥⌘V asks which settings")
-                Button("Onto All Clips") { model.applyGradeToAll() }.help("Give every clip this look and colour (each keeps its own source format)")
-            }
-            .controlSize(.small)
+            transition(clip)
+        case .sound: sound(clip)
         }
     }
 
     private func colour(_ clip: VideoClip) -> some View {
         let g = clip.grade
-        var plain = VideoGrade()
-        plain.source = g.source
-        plain.kind = g.kind
-        plain.choice = g.choice
-        plain.strength = g.strength
         let others = model.shown.clips.enumerated().filter { $0.element.id != clip.id && !$0.element.hidden }
-        return VideoSection("Light and colour", edited: g != plain, onReset: { model.editSelected { $0.grade = plain } }) {
+        return VideoPart("Light", edited: !g.isPlainLight, onReset: { model.editSelected { $0.grade.resetLight() } }) {
             VideoSlider("Exposure", bind("ev", g.exposureEv) { $0.grade.exposureEv = $1 }, -3...3, reset: 0) { String(format: "%+.1f EV", $0) }
             VideoSlider("Contrast", bind("contrast", g.contrast * 100) { $0.grade.contrast = $1 / 100 }, 60...160, reset: 100, format: VideoSlider.number)
             VideoSlider("Highlights", bind("highlights", g.highlights * 100) { $0.grade.highlights = $1 / 100 }, -100...100, reset: 0, format: VideoSlider.signed)
@@ -112,7 +202,7 @@ struct VideoInspector: View {
             VideoSlider("Tint", bind("tint", g.tint * 100) { $0.grade.tint = $1 / 100 }, -100...100, reset: 0, format: VideoSlider.signed)
             VideoSlider("Saturation", bind("saturation", g.saturation * 100) { $0.grade.saturation = $1 / 100 }, 0...200, reset: 100, format: VideoSlider.number)
             VideoSlider("Grain", bind("grain", g.grain * 100) { $0.grade.grain = $1 / 100 }, 0...100, reset: 0, format: VideoSlider.number)
-            if !others.isEmpty {
+            if !others.isEmpty, model.also.isEmpty {
                 Menu("Match to…") {
                     ForEach(others, id: \.element.id) { i, c in Button("\(i + 1). \(c.name)") { model.matchColour(to: c.id) } }
                 }
@@ -142,10 +232,13 @@ struct VideoInspector: View {
     }
 
     private func framing(_ clip: VideoClip) -> some View {
-        VideoSection("Frame", edited: clip.crop != .full || clip.fill != .crop || clip.stabilise || clip.followOn, onReset: {
+        VideoPart("Frame", edited: clip.crop != .full || clip.fill != .crop || clip.stabilise || clip.followOn, onReset: {
+            let ids = model.alike(clip)
             model.edit { p in
-                p.setFraming(clip.id, in: model.versionID) { $0 = VideoFraming() }
-                if let i = p.clips.firstIndex(where: { $0.id == clip.id }) { p.clips[i].stabilise = false }
+                for id in ids {
+                    p.setFraming(id, in: model.versionID) { $0 = VideoFraming() }
+                    p.changeClip(id) { $0.stabilise = false }
+                }
             }
         }) {
             VideoChoice("Shape", frame("fill", clip.fill) { $0.fill = $1 }, name: \.label, labelShown: false)
@@ -153,6 +246,12 @@ struct VideoInspector: View {
                 VideoColourWell("Colour behind", Binding(get: { model.project.background }, set: { v in model.edit("background") { $0.background = v } }))
             }
             VideoSlider("Zoom", frame("zoom", clip.crop.zoom * 100) { $0.crop.zoom = $1 / 100 }, 100...400, reset: 100, format: VideoSlider.percent)
+            if clip.isPhoto {
+                VideoRow {
+                    Toggle("Slow move across it", isOn: Binding(get: { clip.motion != nil }, set: { _ in model.toggleKenBurns() }))
+                    if clip.motion != nil { Button("Another One") { model.varyKenBurns() }.controlSize(.small) }
+                }
+            }
             if !clip.isPhoto, clip.hold == nil {
                 if clip.follow != nil {
                     Toggle("Follow the subject", isOn: frame("follow", clip.followOn) { $0.followOn = $1 })
@@ -175,14 +274,15 @@ struct VideoInspector: View {
                 if clip.turns != 0 || clip.flip { Text("\(clip.turns * 90)°\(clip.flip ? ", mirrored" : "")").font(.caption).foregroundStyle(.secondary) }
             }
             .controlSize(.small)
-            VideoHint("Drag the picture to move it, pinch to zoom." + (model.version == nil ? "" : " This framing is the version's own."))
+            VideoTip("Drag the picture to move it, pinch to zoom.", about: "frame", used: clip.crop != .full)
+            if model.version != nil { VideoHint("This framing is the version's own.") }
         }
     }
 
     private func speed(_ clip: VideoClip) -> some View {
         let fps = model.sourceFps(clip), changed = clip.speed != 1 || clip.ramp != nil
         let range = clip.framesPerShown(sourceFps: fps, fps: model.project.fps) ?? 1...1
-        return VideoSection("Speed", edited: changed || clip.between != .recorded || !clip.keepPitch, onReset: { model.editSelected {
+        return VideoPart("Speed", edited: changed || clip.between != .recorded || !clip.keepPitch, onReset: { model.editSelected {
             $0.speed = 1
             $0.ramp = nil
             $0.between = .recorded
@@ -279,7 +379,9 @@ struct VideoInspector: View {
     }
 
     private func sound(_ clip: VideoClip) -> some View {
-        VideoSection("Sound", edited: clip.volume != 1 || clip.fadeIn > 0 || clip.fadeOut > 0 || clip.voice != nil) {
+        VideoPart("Sound", edited: VideoClipTab.sound.isChanged(in: clip), onReset: {
+            model.editSelected { $0.volume = 1; $0.fadeIn = 0; $0.fadeOut = 0; $0.voice = nil }
+        }) {
             VideoSlider("Clip sound", bind("volume", clip.volume * 100) { $0.volume = $1 / 100 }, 0...150, reset: 100) {
                 $0 < 0.5 ? "Muted" : VideoSlider.percent($0)
             }
@@ -295,8 +397,8 @@ struct VideoInspector: View {
 
     private func transition(_ clip: VideoClip) -> some View {
         let first = model.selectedIndex.map { model.shown.shownBefore($0) == nil } ?? true
-        return VideoSection("Transition in", edited: clip.transition != nil) {
-            VideoChoice("Into this clip", Binding(get: { clip.transition?.kind ?? .cut }, set: { model.setTransition($0) }), name: \.label)
+        return VideoSection("Transition in", edited: clip.transition != nil, onReset: { model.editSelected { $0.transition = nil } }) {
+            VideoChoice("Into this clip", Binding(get: { clip.transition?.kind ?? .cut }, set: { model.setTransition($0, of: model.alike(clip)) }), name: \.label)
                 .disabled(first)
             if let t = clip.transition {
                 VideoSlider("Length", bind("transition", t.duration) { $0.transition?.duration = $1 }, 0.1...3, reset: 0.5, format: VideoSlider.seconds)
@@ -305,28 +407,10 @@ struct VideoInspector: View {
         }
     }
 
-    private func file(_ clip: VideoClip) -> some View {
-        VideoSection("File") {
-            VideoChoice("Recorded as", bind("source", clip.grade.source) { $0.grade.source = $1 }, name: { f in
-                f == .auto ? "Automatic: " + String(model.resolvedSource(clip).label.prefix { $0 != "(" }).trimmingCharacters(in: .whitespaces) : f.label
-            })
-            if let size = model.pictureSize(clip) {
-                let fps = model.sourceFps(clip)
-                VideoHint("\(Int(size.width)) × \(Int(size.height)), \(fps > 0 ? VideoRate.label(fps) + " fps, " : "")\(VideoEditBar.clock(clip.sourceDuration)) long; uses \(VideoEditBar.clock(clip.sourceIn)) to \(VideoEditBar.clock(clip.sourceOut))")
-            }
-            VideoRow {
-                Button("Use the Whole File") { model.editSelected { $0.sourceIn = 0; $0.sourceOut = $0.sourceDuration } }
-                Button("Replace…") { model.replacePanel() }.help("Another file in this clip's place; look, framing and length stay")
-            }
-            .controlSize(.small)
-        }
-    }
-
     // MARK: The whole video
 
     @ViewBuilder
     private var sequenceSections: some View {
-        Text(model.title).font(.headline).padding(.vertical, 4)
         VideoSection("Video") {
             if let v = model.version {
                 let known = VideoFrameSize.presets.contains { $0.width == v.width && $0.height == v.height }
@@ -377,7 +461,7 @@ struct VideoInspector: View {
         if !model.project.markers.isEmpty {
             VideoSection("Markers and chapters") {
                 ForEach(model.shown.markers, id: \.time) { m in VideoMarkerRow(model: model, marker: m) }
-                VideoHint("Markers with a name become YouTube chapters when you export for sites.")
+                VideoTip("Markers with a name become YouTube chapters when you export for sites.", about: "chapters", used: model.shown.markers.contains { !$0.name.isEmpty })
             }
         }
         VideoSection("Project") {

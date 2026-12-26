@@ -4,9 +4,13 @@ import RawBoyEngine
 import SwiftUI
 import UniformTypeIdentifiers
 
-/** The timeline (see [VideoTimelineCanvas]) in a scroll view. */
+/**
+ * The timeline (see [VideoTimelineCanvas]) in a scroll view. Interface size is the scroll view's magnification: SwiftUI's
+ * own scaling would draw it larger but not move where a click lands.
+ */
 struct VideoTimelineStrip: NSViewRepresentable {
     @ObservedObject var model: VideoEditorModel
+    var size: CGFloat = 1
 
     func makeNSView(context: Context) -> NSScrollView {
         let scroll = VideoTimelineScroll()
@@ -16,7 +20,10 @@ struct VideoTimelineStrip: NSViewRepresentable {
         return scroll
     }
 
-    func updateNSView(_ scroll: NSScrollView, context: Context) { (scroll.documentView as? VideoTimelineCanvas)?.reload() }
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        if abs(scroll.magnification - size) > 0.001 { scroll.magnification = size }
+        (scroll.documentView as? VideoTimelineCanvas)?.reload()
+    }
 
     static func dismantleNSView(_ scroll: NSScrollView, coordinator: ()) { (scroll.documentView as? VideoTimelineCanvas)?.stop() }
 }
@@ -59,6 +66,9 @@ final class VideoTimelineScroll: NSScrollView {
         reflectScrolledClipView(contentView)
         return true
     }
+
+    /** What of the timeline fits, in its own points. */
+    var room: CGSize { CGSize(width: contentSize.width / max(0.1, magnification), height: contentSize.height / max(0.1, magnification)) }
 }
 
 /** A scroll bar in the timeline's own greys: always drawn, lighter while it is held. */
@@ -92,57 +102,103 @@ struct VideoTimelineLayout {
         var hidden = false
     }
 
-    static let ruler: CGFloat = 34, above: CGFloat = 24, captions: CGFloat = 18, clip: CGFloat = 66, sound: CGFloat = 30, gap: CGFloat = 4
-    /** Room before 0, so its edge can be grabbed. */
-    static let lead: CGFloat = 14
+    /** What stands in a row, for its name at the left. */
+    struct Row {
+        var name: String
+        var symbol: String
+        var y: CGFloat
+        var height: CGFloat
+    }
+
+    /** Where one shown clip follows another: a click there chooses how. [clip] is the one that comes in. */
+    struct Cut {
+        var clip: UUID
+        var index: Int
+        var kind: VideoTransitionKind
+        var centre: CGPoint
+        /** What a click may hit. */
+        var rect: CGRect { CGRect(x: centre.x - 9, y: centre.y - 9, width: 18, height: 18) }
+    }
+
+    static let ruler: CGFloat = 36, above: CGFloat = 26, captions: CGFloat = 22, clip: CGFloat = 66, sound: CGFloat = 30, gap: CGFloat = 4
+    /** The most the clips' row grows to where there is room. */
+    static let tallClip: CGFloat = 160
+    /** The rows' names at the left, which stay when the rest scrolls. */
+    static let names: CGFloat = 84
+    /** Room before 0: the names, and some for its edge to be grabbed. */
+    static let lead: CGFloat = names + 12
     /** Room after the end, for the same reason. */
     static let tail: CGFloat = 40
 
     var items: [Item] = []
+    var rows: [Row] = []
+    var cuts: [Cut] = []
     var clipRow = CGRect.zero
     var height: CGFloat = 0
     var width: CGFloat = 0
     let pps: Double
 
-    init(_ p: VideoProject, captions: [VideoCaption], pps: Double, soundLength: (VideoAudio) -> Double) {
+    /** [room] is the height there is; the clips take what the other rows leave of it. */
+    init(_ p: VideoProject, captions: [VideoCaption], pps: Double, room: CGFloat = 0, soundLength: (VideoAudio) -> Double) {
         self.pps = pps
         let total = p.duration
         func x(_ t: Double) -> CGFloat { Self.lead + CGFloat(t * pps) }
         func rect(_ a: Double, _ b: Double, _ y: CGFloat, _ h: CGFloat) -> CGRect { CGRect(x: x(a), y: y, width: max(2, x(b) - x(a)), height: h) }
         var y = Self.ruler + Self.gap
-        // Titles and pictures share the rows above; the ones drawn last are on top, as in the picture.
-        let spans = p.overlays.map { ($0.start, $0.start + $0.duration) } + p.titles.map { ($0.start, $0.start + $0.duration) }
-        let rows = VideoDrag.rows(spans.map { (start: $0.0, end: $0.1) })
-        let count = (rows.max() ?? -1) + 1
-        for k in spans.indices {
-            let title = k >= p.overlays.count
-            let row = CGFloat(count - 1 - rows[k])
-            let id = title ? p.titles[k - p.overlays.count].id : p.overlays[k].id
-            items.append(Item(id: id, kind: title ? .title : .overlay, rect: rect(spans[k].0, spans[k].1, y + row * (Self.above + Self.gap), Self.above),
-                              start: spans[k].0, end: spans[k].1, hidden: title ? p.titles[k - p.overlays.count].hidden : p.overlays[k].hidden))
+        /** Things that lie over the video, in as many rows as they need; the ones drawn last are on top, as in the picture. */
+        func over(_ name: String, _ symbol: String, _ kind: Kind, _ things: [(id: UUID, start: Double, end: Double, hidden: Bool)]) {
+            guard !things.isEmpty else { return }
+            let rows = VideoDrag.rows(things.map { (start: $0.start, end: $0.end) })
+            let count = (rows.max() ?? 0) + 1
+            for (k, t) in things.enumerated() {
+                let row = CGFloat(count - 1 - rows[k])
+                items.append(Item(id: t.id, kind: kind, rect: rect(t.start, t.end, y + row * (Self.above + Self.gap), Self.above),
+                                  start: t.start, end: t.end, hidden: t.hidden))
+            }
+            self.rows.append(Row(name: name, symbol: symbol, y: y, height: Self.above))
+            y += CGFloat(count) * (Self.above + Self.gap)
         }
-        y += CGFloat(count) * (Self.above + Self.gap)
+        over("Pictures", "photo", .overlay, p.overlays.map { ($0.id, $0.start, $0.start + $0.duration, $0.hidden) })
+        over("Titles", "textformat", .title, p.titles.map { ($0.id, $0.start, $0.start + $0.duration, $0.hidden) })
         if !p.transcripts.isEmpty {
             for (i, c) in captions.enumerated() {
                 items.append(Item(id: UUID(), kind: .caption(i), rect: rect(c.from, c.to, y, Self.captions), start: c.from, end: c.to, hidden: !p.captions.burnIn))
             }
+            rows.append(Row(name: "Captions", symbol: "captions.bubble", y: y, height: Self.captions))
             y += Self.captions + Self.gap
         }
-        clipRow = CGRect(x: 0, y: y, width: x(total), height: Self.clip)
+        // Music, then what was spoken over it.
+        let sounds = p.audio.filter { !$0.isVoice } + p.audio.filter(\.isVoice)
+        let below = Self.gap + CGFloat(sounds.count) * (Self.sound + Self.gap) + 6
+        let tall = min(Self.tallClip, max(Self.clip, (room - y - below).rounded(.down)))
+        clipRow = CGRect(x: 0, y: y, width: x(total), height: tall)
+        if !p.clips.isEmpty { rows.append(Row(name: "Clips", symbol: "film", y: y, height: tall)) }
         let starts = p.starts
         for (i, c) in p.clips.enumerated() {
-            // A clip left out takes no time; a tab at its place keeps it at hand.
-            let r = c.hidden ? CGRect(x: x(starts[i]) - 7, y: y - 3, width: 14, height: 18) : rect(starts[i], starts[i] + c.duration, y, Self.clip)
+            // A clip left out takes no time; a tab at its place, above where the others' ends are grabbed, keeps it at hand.
+            let r = c.hidden ? CGRect(x: x(starts[i]) - 10, y: y - 2, width: 20, height: 28) : rect(starts[i], starts[i] + c.duration, y, tall)
             items.append(Item(id: c.id, kind: .clip(i), rect: r, start: starts[i], end: starts[i] + (c.hidden ? 0 : c.duration), hidden: c.hidden))
+            guard !c.hidden, let k = p.shownBefore(i), min(p.clips[k].duration, c.duration) * pps > 26 else { continue }
+            // Below the middle, where the ends are pulled.
+            cuts.append(Cut(clip: c.id, index: i, kind: c.transition?.kind ?? .cut,
+                            centre: CGPoint(x: x(starts[i] + p.overlap(i) / 2), y: y + tall * 0.68)))
         }
-        y += Self.clip + Self.gap
-        for a in p.audio {
+        y += tall + Self.gap
+        var named = Set<Bool>()
+        for a in sounds {
             let end = a.loop ? total : min(max(total, a.start + 0.2), a.start + soundLength(a))
             items.append(Item(id: a.id, kind: .sound, rect: rect(a.start, max(a.start + 0.05, end), y, Self.sound), start: a.start, end: end))
+            if named.insert(a.isVoice).inserted { rows.append(Row(name: a.isVoice ? "Voice" : "Music", symbol: a.isVoice ? "mic" : "music.note", y: y, height: Self.sound)) }
             y += Self.sound + Self.gap
         }
         height = y + 6
         width = max(x(total), items.map(\.rect.maxX).max() ?? 0) + Self.tail
+    }
+
+    /** The height that shows every row of [p], with clips large enough to be told apart. */
+    static func wanted(_ p: VideoProject) -> Double {
+        let all = VideoTimelineLayout(p, captions: [], pps: 1) { _ in 1 }.height
+        return min(360, max(190, Double(all) + 30 + Double(NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy))))
     }
 
     func time(_ x: CGFloat) -> Double { max(0, Double(x - Self.lead) / pps) }
@@ -151,13 +207,17 @@ struct VideoTimelineLayout {
     func item(at p: CGPoint) -> Item? {
         items.last { $0.hidden && $0.rect.contains(p) } ?? items.last { $0.rect.contains(p) }
     }
+
+    /** The cut whose mark is at [p]. */
+    func cut(at p: CGPoint) -> Cut? { cuts.last { $0.rect.contains(p) } }
 }
 
 /**
- * The timeline: a ruler with markers and the export range, rows for titles and pictures above the video, the captions, the
- * one row of clips that closes its own gaps, and the sounds. Everything is moved and trimmed by the mouse: an edge trims,
- * the middle moves, ⌥ slips a clip's content; edges stick to cuts, markers, beats and the playhead. Files drop between
- * clips, above them or (with ⌥) in a clip's place. Pinch or ⌘ and the wheel zoom.
+ * The timeline: a ruler with markers and the export range, rows for pictures and titles above the video, the captions, the
+ * one row of clips that closes its own gaps, and the sounds, each with its name at the left. Everything is moved and trimmed
+ * by the mouse: an edge trims, the middle moves, ⌥ slips a clip's content; edges stick to cuts, markers, beats and the
+ * playhead. ⇧ or ⌘ and a click selects several. The mark at a cut chooses the transition there. Files drop between clips,
+ * above them or (with ⌥) in a clip's place. Pinch or ⌘ and the wheel zoom.
  */
 final class VideoTimelineCanvas: NSView {
     private enum Drag {
@@ -198,6 +258,8 @@ final class VideoTimelineCanvas: NSView {
     private var pointer = CGPoint.zero
     private var subscriptions: Set<AnyCancellable> = []
     private let playhead = PlayheadView()
+    private let names = RowNames()
+    private var transitions: NSPopover?
     fileprivate static let accent = NSColor(RawBoyColors.amber)
 
     init(model: VideoEditorModel) {
@@ -205,6 +267,7 @@ final class VideoTimelineCanvas: NSView {
         layout = VideoTimelineLayout(model.shown, captions: model.captions, pps: 50) { _ in 0 }
         super.init(frame: .zero)
         addSubview(playhead)
+        addSubview(names)
         registerForDraggedTypes([.fileURL])
         model.thumbs.onChange = { [weak self] in self?.needsDisplay = true }
         model.clock.$time.sink { [weak self] t in self?.playhead(to: t) }.store(in: &subscriptions)
@@ -223,13 +286,16 @@ final class VideoTimelineCanvas: NSView {
         NotificationCenter.default.publisher(for: NSView.frameDidChangeNotification, object: scroll)
             .sink { [weak self] _ in self?.reload() }.store(in: &subscriptions)
         scroll.postsFrameChangedNotifications = true
+        NotificationCenter.default.publisher(for: NSView.boundsDidChangeNotification, object: scroll.contentView)
+            .sink { [weak self] _ in self?.placeNames() }.store(in: &subscriptions)
     }
 
     func stop() { subscriptions.removeAll() }
 
     // MARK: Layout
 
-    private var visibleWidth: CGFloat { enclosingScrollView?.contentSize.width ?? 800 }
+    private var room: CGSize { (enclosingScrollView as? VideoTimelineScroll)?.room ?? CGSize(width: 800, height: 0) }
+    private var visibleWidth: CGFloat { room.width }
     private var fitting: Double { Double(max(100, visibleWidth - VideoTimelineLayout.lead - VideoTimelineLayout.tail)) / max(1, model.shown.duration) }
     /** The scale a drag began with: "the whole video fits" would otherwise zoom under the mouse as the video gets shorter. */
     private var dragScale: Double?
@@ -239,12 +305,14 @@ final class VideoTimelineCanvas: NSView {
         arrange()
         // A bar takes room, which can call for the other one, and changes the scale at which the whole video fits.
         if let scroll = enclosingScrollView as? VideoTimelineScroll {
-            for _ in 0..<3 where scroll.showBars(across: layout.width > scroll.contentSize.width + 0.5, down: layout.height > scroll.contentSize.height + 0.5) {
+            for _ in 0..<3 where scroll.showBars(across: layout.width > scroll.room.width + 0.5, down: layout.height > scroll.room.height + 0.5) {
                 arrange()
             }
         }
-        let size = NSSize(width: max(layout.width, (before?.width ?? 0) + CGFloat(pushed * scale), visibleWidth), height: max(layout.height, enclosingScrollView?.contentSize.height ?? 0))
+        let size = NSSize(width: max(layout.width, (before?.width ?? 0) + CGFloat(pushed * scale), visibleWidth), height: max(layout.height, room.height))
         if frame.size != size { setFrameSize(size) }
+        names.rows = layout.rows
+        placeNames()
         playhead(to: model.currentTime)
         needsDisplay = true
         window?.invalidateCursorRects(for: self)
@@ -252,7 +320,13 @@ final class VideoTimelineCanvas: NSView {
     }
 
     private func arrange() {
-        layout = VideoTimelineLayout(model.shown, captions: model.captions, pps: scale) { [model] in model.soundLength($0) }
+        layout = VideoTimelineLayout(model.shown, captions: model.captions, pps: scale, room: room.height) { [model] in model.soundLength($0) }
+    }
+
+    /** The rows' names stay at the left while the rest moves under them. */
+    private func placeNames() {
+        let at = NSRect(x: max(0, enclosingScrollView?.contentView.bounds.minX ?? 0), y: 0, width: VideoTimelineLayout.names, height: bounds.height)
+        if names.frame != at { names.frame = at }
     }
 
     /** Zooms by [factor] about [x] (the playhead when nil); nil factor = the whole video. */
@@ -279,8 +353,8 @@ final class VideoTimelineCanvas: NSView {
         playhead.frame = NSRect(x: x - 6, y: 0, width: 12, height: bounds.height)
         guard model.player.rate != 0, let clip = enclosingScrollView?.contentView, !clip.bounds.isEmpty else { return }
         // While it plays the view turns the page.
-        if x > clip.bounds.maxX - 20 || x < clip.bounds.minX {
-            clip.scroll(to: NSPoint(x: min(max(0, x - 40), max(0, frame.width - clip.bounds.width)), y: clip.bounds.minY))
+        if x > clip.bounds.maxX - 20 || x < clip.bounds.minX + VideoTimelineLayout.names {
+            clip.scroll(to: NSPoint(x: min(max(0, x - VideoTimelineLayout.names - 40), max(0, frame.width - clip.bounds.width)), y: clip.bounds.minY))
             enclosingScrollView?.reflectScrolledClipView(clip)
         }
     }
@@ -301,6 +375,33 @@ final class VideoTimelineCanvas: NSView {
         }
     }
 
+    /** What each row holds. Clicks on it end here, not on what lies under it. */
+    private final class RowNames: NSView {
+        var rows: [VideoTimelineLayout.Row] = [] {
+            didSet { needsDisplay = true }
+        }
+
+        override var isFlipped: Bool { true }
+        override func mouseDown(with event: NSEvent) {}
+        override func draw(_ dirtyRect: NSRect) {
+            NSColor(calibratedWhite: 0.11, alpha: 1).setFill()
+            bounds.fill()
+            NSColor(calibratedWhite: 0.16, alpha: 1).setFill()
+            NSRect(x: 0, y: 0, width: bounds.width, height: VideoTimelineLayout.ruler).fill()
+            let grey = NSColor(calibratedWhite: 0.68, alpha: 1)
+            for r in rows {
+                let middle = r.y + r.height / 2
+                let symbol = NSImage.SymbolConfiguration(pointSize: 12, weight: .regular).applying(.init(paletteColors: [grey]))
+                if let i = NSImage(systemSymbolName: r.symbol, accessibilityDescription: nil)?.withSymbolConfiguration(symbol) {
+                    i.draw(in: NSRect(x: 16 - i.size.width / 2, y: middle - i.size.height / 2, width: i.size.width, height: i.size.height),
+                           from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+                }
+                let name = NSAttributedString(string: r.name, attributes: [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: grey])
+                name.draw(at: NSPoint(x: 28, y: middle - name.size().height / 2))
+            }
+        }
+    }
+
     // MARK: Drawing
 
     override func draw(_ dirtyRect: NSRect) {
@@ -314,8 +415,10 @@ final class VideoTimelineCanvas: NSView {
             NSRect(x: was.minX, y: was.minY, width: max(0, shownRect(i).minX - was.minX), height: was.height).fill()
         }
         for i in layout.items where shownRect(i).insetBy(dx: -3, dy: -3).intersects(dirtyRect) { draw(i, p, dirtyRect) }
-        // Its outline once more: in a transition the next clip lies over the selected one's end.
-        if let i = layout.items.first(where: { $0.id == model.selected && !$0.hidden }) { outlineSelected(shownRect(i)) }
+        // The outlines last: in a transition the next clip lies over the selected one's end.
+        let selection = model.selection
+        for i in layout.items where selection.contains(i.id) && !i.hidden { outlineSelected(shownRect(i), ends: selection.count == 1) }
+        if !moved { for c in layout.cuts where c.rect.intersects(dirtyRect) { draw(c) } }
         if case .gap(_, let x) = target {
             Self.accent.setFill()
             NSRect(x: x - 2, y: layout.clipRow.minY - 3, width: 4, height: layout.clipRow.height + 6).fill()
@@ -330,10 +433,10 @@ final class VideoTimelineCanvas: NSView {
             NSRect(x: VideoTimelineLayout.lead + snapLine * scale - 0.5, y: 0, width: 1, height: bounds.height).fill()
         }
         if let hint {
-            let s = NSAttributedString(string: hint, attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium), .foregroundColor: NSColor.white])
+            let s = NSAttributedString(string: hint, attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium), .foregroundColor: NSColor.white])
             let size = s.size()
             let visible = enclosingScrollView?.contentView.bounds ?? bounds
-            let x = min(max(visible.minX + 4, pointer.x + 12), visible.maxX - size.width - 16)
+            let x = min(max(visible.minX + VideoTimelineLayout.names + 4, pointer.x + 12), visible.maxX - size.width - 16)
             let r = NSRect(x: x, y: max(2, pointer.y - 30), width: size.width + 12, height: size.height + 6)
             NSColor(calibratedWhite: 0, alpha: 0.85).setFill()
             NSBezierPath(roundedRect: r, xRadius: 4, yRadius: 4).fill()
@@ -341,7 +444,7 @@ final class VideoTimelineCanvas: NSView {
         }
     }
 
-    private func label(_ text: String, _ r: NSRect, size: CGFloat = 11, colour: NSColor = .white, weight: NSFont.Weight = .regular) {
+    private func label(_ text: String, _ r: NSRect, size: CGFloat = 12, colour: NSColor = .white, weight: NSFont.Weight = .regular) {
         guard r.width > 12 else { return }
         let style = NSMutableParagraphStyle()
         style.lineBreakMode = .byTruncatingTail
@@ -366,21 +469,21 @@ final class VideoTimelineCanvas: NSView {
             NSColor(calibratedWhite: 0.45, alpha: 1).setFill()
             NSRect(x: x, y: 3, width: 1, height: 11).fill()
             let m = Int(t) / 60, s = t - Double(m * 60)
-            label(step < 1 ? String(format: "%d:%04.1f", m, s) : String(format: "%d:%02d", m, Int(s)), NSRect(x: x + 4, y: 2, width: 66, height: 13), size: 10,
+            label(step < 1 ? String(format: "%d:%04.1f", m, s) : String(format: "%d:%02d", m, Int(s)), NSRect(x: x + 4, y: 1, width: 66, height: 15),
                   colour: NSColor(calibratedWhite: 0.62, alpha: 1))
             t += step
         }
         for m in p.markers {
             let x = VideoTimelineLayout.lead + m.time * scale
-            guard x > dirty.minX - 120, x < dirty.maxX + 4 else { continue }
+            guard x > dirty.minX - 126, x < dirty.maxX + 4 else { continue }
             NSColor.white.setFill()
-            NSRect(x: x - 1, y: 16, width: 2, height: h - 16).fill()
-            if !m.name.isEmpty { label(m.name, NSRect(x: x + 4, y: 17, width: 110, height: 13), size: 10) }
+            NSRect(x: x - 1, y: 18, width: 2, height: h - 18).fill()
+            if !m.name.isEmpty { label(m.name, NSRect(x: x + 4, y: 18, width: 116, height: 15)) }
         }
     }
 
     private func draw(_ i: VideoTimelineLayout.Item, _ p: VideoProject, _ dirty: NSRect) {
-        let selected = i.id == model.selected
+        let selected = model.selection.contains(i.id)
         let r = shownRect(i)
         NSGraphicsContext.saveGraphicsState()
         defer { NSGraphicsContext.restoreGraphicsState() }
@@ -388,12 +491,7 @@ final class VideoTimelineCanvas: NSView {
         switch i.kind {
         case .clip(let k):
             guard p.clips.indices.contains(k) else { return }
-            if i.hidden {
-                (selected ? Self.accent : NSColor(calibratedWhite: 0.4, alpha: 1)).setFill()
-                shape.fill()
-                NSImage(systemSymbolName: "eye.slash", accessibilityDescription: nil)?.draw(in: r.insetBy(dx: 1.5, dy: 4))
-                return
-            }
+            if i.hidden { return drawLeftOut(r, shape, selected) }
             NSGraphicsContext.saveGraphicsState()
             shape.addClip()
             drawClip(p.clips[k], r, dirty)
@@ -406,14 +504,16 @@ final class VideoTimelineCanvas: NSView {
                 wedge.line(to: NSPoint(x: r.minX, y: r.maxY))
                 wedge.close()
                 wedge.fill()
-                label(t.kind.label, NSRect(x: r.minX + 5, y: r.maxY - 32, width: max(w, 60), height: 12), size: 9)
+                // Beside the mark that changes it.
+                let x = max(r.minX + w / 2 + 12, r.minX + 4)
+                label(t.kind.label, NSRect(x: x, y: r.minY + r.height * 0.68 - 8, width: r.maxX - x - 4, height: 16))
             }
             NSGraphicsContext.restoreGraphicsState()
         case .title:
             guard let t = p.titles.first(where: { $0.id == i.id }) else { return }
             NSColor(calibratedWhite: i.hidden ? 0.2 : 0.34, alpha: 1).setFill()
             shape.fill()
-            label("T  " + t.text.replacingOccurrences(of: "\n", with: " "), r.insetBy(dx: 7, dy: 5), colour: i.hidden ? .gray : .white)
+            label(t.text.replacingOccurrences(of: "\n", with: " "), NSRect(x: r.minX + 7, y: r.minY + 5, width: r.width - 11, height: 16), colour: i.hidden ? .gray : .white)
         case .overlay:
             guard let o = p.overlays.first(where: { $0.id == i.id }) else { return }
             NSGraphicsContext.saveGraphicsState()
@@ -427,12 +527,12 @@ final class VideoTimelineCanvas: NSView {
                 x += w
             }
             NSGraphicsContext.restoreGraphicsState()
-            label(o.light?.label ?? o.clip.name, NSRect(x: r.minX + x, y: r.minY + 5, width: r.width - x - 4, height: 14), colour: i.hidden ? .gray : .white)
+            label(o.light?.label ?? o.clip.name, NSRect(x: r.minX + x, y: r.minY + 5, width: r.width - x - 4, height: 16), colour: i.hidden ? .gray : .white)
         case .caption(let k):
             NSColor(calibratedWhite: 0.22, alpha: 1).setFill()
             shape.fill()
             let all = model.captions
-            if all.indices.contains(k) { label(all[k].lines.joined(separator: " "), r.insetBy(dx: 4, dy: 3), size: 9, colour: i.hidden ? .gray : .white) }
+            if all.indices.contains(k) { label(all[k].lines.joined(separator: " "), NSRect(x: r.minX + 5, y: r.minY + 3, width: r.width - 7, height: 16), colour: i.hidden ? .gray : .white) }
             return
         case .sound:
             guard let a = p.audio.first(where: { $0.id == i.id }) else { return }
@@ -443,7 +543,7 @@ final class VideoTimelineCanvas: NSView {
             let used = max(0.1, model.soundLength(a))
             outline(a.path, r.insetBy(dx: 0, dy: 2), dirty, volume: a.volume) { a.sourceIn + $0.truncatingRemainder(dividingBy: used) }
             NSGraphicsContext.restoreGraphicsState()
-            label((a.isVoice ? "Voice-over: " : "♪ ") + a.name + (a.duck < 1 ? ", dips under speech" : ""), NSRect(x: r.minX + 6, y: r.minY + 3, width: r.width - 10, height: 14), size: 10)
+            label(a.name + (a.duck < 1 ? ", dips under speech" : ""), NSRect(x: r.minX + 7, y: r.minY + 7, width: r.width - 11, height: 16))
         }
         if !selected {
             NSColor(calibratedWhite: 1, alpha: 0.22).setStroke()
@@ -476,16 +576,57 @@ final class VideoTimelineCanvas: NSView {
             let start = layout.items.first { $0.id == id }?.start ?? 0
             return i.start >= start - 1e-6 ? later : i.rect
         }
-        guard case .move(let m) = drag, moved, m.id == i.id, case .clip = i.kind else { return i.rect }
+        guard case .move(let m) = drag, moved, case .clip = m.kind, m.id == i.id || model.selection.contains(m.id) && model.selection.contains(i.id),
+              case .clip = i.kind else { return i.rect }
         return i.rect.offsetBy(dx: pointer.x - from.x, dy: 0)
     }
 
-    private func outlineSelected(_ r: NSRect) {
+    /** A clip that is left out: a small striped tab. */
+    private func drawLeftOut(_ r: NSRect, _ shape: NSBezierPath, _ selected: Bool) {
+        NSColor(calibratedWhite: 0.24, alpha: 1).setFill()
+        shape.fill()
+        NSGraphicsContext.saveGraphicsState()
+        shape.addClip()
+        NSColor(calibratedWhite: 0.36, alpha: 1).setStroke()
+        let stripes = NSBezierPath()
+        for k in stride(from: -r.height, through: r.width, by: 7) {
+            stripes.move(to: NSPoint(x: r.minX + k, y: r.maxY))
+            stripes.line(to: NSPoint(x: r.minX + k + r.height, y: r.minY))
+        }
+        stripes.lineWidth = 2
+        stripes.stroke()
+        NSGraphicsContext.restoreGraphicsState()
+        symbol("eye.slash", at: NSPoint(x: r.midX, y: r.midY), size: 11)
+        (selected ? Self.accent : NSColor(calibratedWhite: 1, alpha: 0.4)).setStroke()
+        shape.lineWidth = selected ? 2 : 1
+        shape.stroke()
+    }
+
+    /** The mark at a cut: a dot, or the transition's sign. */
+    private func draw(_ c: VideoTimelineLayout.Cut) {
+        let round = c.kind == .cut ? 4.5 : 9.0
+        let shape = NSBezierPath(ovalIn: NSRect(x: c.centre.x - round, y: c.centre.y - round, width: 2 * round, height: 2 * round))
+        NSColor(calibratedWhite: 0.08, alpha: 0.95).setFill()
+        shape.fill()
+        NSColor(calibratedWhite: 1, alpha: 0.75).setStroke()
+        shape.lineWidth = 1.2
+        shape.stroke()
+        if c.kind != .cut { symbol("circle.lefthalf.filled", at: c.centre, size: 10) }
+    }
+
+    private func symbol(_ name: String, at centre: NSPoint, size: CGFloat, colour: NSColor = .white) {
+        let look = NSImage.SymbolConfiguration(pointSize: size, weight: .medium).applying(.init(paletteColors: [colour]))
+        guard let i = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(look) else { return }
+        i.draw(in: NSRect(x: centre.x - i.size.width / 2, y: centre.y - i.size.height / 2, width: i.size.width, height: i.size.height),
+               from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+    }
+
+    private func outlineSelected(_ r: NSRect, ends: Bool) {
         let shape = NSBezierPath(roundedRect: r, xRadius: 4, yRadius: 4)
         Self.accent.setStroke()
         shape.lineWidth = 2
         shape.stroke()
-        guard r.width > 24 else { return }
+        guard ends, r.width > 24 else { return }
         // Something to take hold of at each end.
         Self.accent.setFill()
         for x in [r.minX, r.maxX - 5] { NSBezierPath(roundedRect: NSRect(x: x, y: r.midY - r.height * 0.28, width: 5, height: r.height * 0.56), xRadius: 2, yRadius: 2).fill() }
@@ -502,15 +643,21 @@ final class VideoTimelineCanvas: NSView {
     }
 
     private func drawClip(_ c: VideoClip, _ r: NSRect, _ dirty: NSRect) {
+        let gone = model.missing.contains(c.path)
         NSColor(calibratedWhite: 0.18, alpha: 1).setFill()
         r.fill()
-        let sound = !c.isPhoto && c.hold == nil && c.volume > 0
-        let h = sound ? r.height - 20 : r.height
+        if gone {
+            NSColor(RawBoyColors.danger).withAlphaComponent(0.3).setFill()
+            r.fill()
+        }
+        let sound = !gone && !c.isPhoto && c.hold == nil && c.volume > 0
+        let band = min(36, max(20, (r.height * 0.28).rounded()))
+        let h = sound ? r.height - band : r.height
         // One picture after another, each of the moment it stands at.
         let size = model.pictureSize(c)
         let w = max(12, h * CGFloat(size.map { $0.width / max(1, $0.height) } ?? 1.78))
         var x = r.minX
-        while x < r.maxX {
+        while !gone, x < r.maxX {
             if x + w >= dirty.minX, x <= dirty.maxX {
                 let at = c.sourceTime(at: min(c.duration, Double(x + min(w, r.maxX - x) / 2 - r.minX) / scale))
                 if let picture = model.thumbs.picture(c.path, photo: c.isPhoto, at: at) {
@@ -520,17 +667,17 @@ final class VideoTimelineCanvas: NSView {
             x += w
         }
         if sound {
-            outline(c.path, NSRect(x: r.minX, y: r.maxY - 20, width: r.width, height: 20), dirty, volume: c.volume) { c.sourceTime(at: $0) }
+            outline(c.path, NSRect(x: r.minX, y: r.maxY - band, width: r.width, height: band), dirty, volume: c.volume) { c.sourceTime(at: $0) }
         }
         var name = c.name
         if c.hold != nil { name = "Held frame" }
         if c.ramp != nil { name = "Speed ramp  " + name } else if c.speed != 1, c.hold == nil { name = String(format: "%.2g×  ", c.speed) + name }
-        if model.missing.contains(c.path) { name = "Missing: " + name }
-        let strip = NSRect(x: r.minX, y: r.minY, width: r.width, height: 17)
+        if gone { name = "Missing: " + name }
+        let strip = NSRect(x: r.minX, y: r.minY, width: r.width, height: 19)
         NSColor(calibratedWhite: 0, alpha: 0.5).setFill()
         strip.fill()
-        label(name, NSRect(x: r.minX + 8, y: r.minY + 2, width: r.width - 12, height: 14), size: 10)
-        if c.volume <= 0, !c.isPhoto, r.width > 60 { label("Muted", NSRect(x: r.minX + 8, y: r.maxY - 15, width: 50, height: 12), size: 9) }
+        label(name, NSRect(x: r.minX + 8, y: r.minY + 2, width: r.width - 12, height: 16))
+        if c.volume <= 0, !c.isPhoto, c.hold == nil, r.width > 60 { label("Muted", NSRect(x: r.minX + 8, y: r.maxY - 18, width: 50, height: 16)) }
     }
 
     /** The loudness of [path] along [r]; [source] gives the file's time for seconds after the left end. */
@@ -555,7 +702,7 @@ final class VideoTimelineCanvas: NSView {
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
         let p = convert(event.locationInWindow, from: nil)
-        press(p, option: event.modifierFlags.contains(.option), clicks: event.clickCount)
+        press(p, option: event.modifierFlags.contains(.option), clicks: event.clickCount, adding: !event.modifierFlags.isDisjoint(with: [.shift, .command]))
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -575,7 +722,18 @@ final class VideoTimelineCanvas: NSView {
         return nil
     }
 
-    func press(_ p: CGPoint, option: Bool = false, clicks: Int = 1) {
+    /** The selected item where [p] is on one of its ends: in a transition that end lies under the next clip. */
+    private func selectedEnd(_ p: CGPoint) -> VideoTimelineLayout.Item? {
+        guard model.also.isEmpty, let i = layout.items.first(where: { $0.id == model.selected }), i.rect.contains(p), edge(i, p) != nil else { return nil }
+        return i
+    }
+
+    /** What a click at [p] takes hold of. */
+    private func grabbed(at p: CGPoint) -> VideoTimelineLayout.Item? { selectedEnd(p) ?? layout.item(at: p) }
+
+    /** The mouse goes down at [p]; [adding] (⇧ or ⌘) takes what is there into the selection, or out of it. */
+    func press(_ p: CGPoint, option: Bool = false, clicks: Int = 1, adding: Bool = false) {
+        drag = nil
         from = p
         pointer = p
         moved = false
@@ -590,7 +748,9 @@ final class VideoTimelineCanvas: NSView {
             }
             return
         }
-        guard let item = layout.item(at: p) else {
+        if let c = layout.cut(at: p) { return choose(c) }
+        guard let item = grabbed(at: p) else {
+            if adding { return }
             model.selected = nil
             drag = .scrub
             model.pause()
@@ -600,7 +760,15 @@ final class VideoTimelineCanvas: NSView {
         if case .caption(let k) = item.kind {
             model.selected = nil
             let all = model.captions
-            if all.indices.contains(k) { model.seek(to: all[k].from + 0.02) }
+            guard all.indices.contains(k) else { return }
+            model.seek(to: all[k].from + 0.02)
+            if clicks > 1 { model.typeCaption(at: all[k].from) }
+            return
+        }
+        if adding { return model.toggleSelected(item.id) }
+        // One of several selected takes the others along; a mere click selects it alone, once the mouse is up again.
+        if !item.hidden, !model.also.isEmpty, model.selection.contains(item.id), edge(item, p) == nil {
+            drag = .move(item)
             return
         }
         model.selected = item.id
@@ -770,7 +938,7 @@ final class VideoTimelineCanvas: NSView {
         switch item.kind {
         case .clip:
             snapLine = nil
-            if p.y < layout.clipRow.minY - 6, model.shown.clips.count > 1 {
+            if p.y < layout.clipRow.minY - 6, model.shown.clips.count > 1, model.also.isEmpty {
                 target = .above(max(0, item.start + d))
                 hint = "Above the video"
             } else {
@@ -778,19 +946,27 @@ final class VideoTimelineCanvas: NSView {
                 hint = nil
             }
         case .title, .overlay, .sound:
-            if item.kind == .overlay, p.y > layout.clipRow.minY + 10, p.y < layout.clipRow.maxY, model.project.overlays.first(where: { $0.id == item.id })?.light == nil {
+            if item.kind == .overlay, model.also.isEmpty, p.y > layout.clipRow.minY + 10, p.y < layout.clipRow.maxY, model.project.overlays.first(where: { $0.id == item.id })?.light == nil {
                 target = gap(at: layout.time(p.x))
                 hint = "Between the clips"
                 return
             }
             target = nil
-            let start = max(0, item.start + d)
+            let group = model.selection.union([item.id])
+            // The first of them stops at 0, and so do the others.
+            let starts = (before ?? layout).items.filter { i in
+                if case .clip = i.kind { return false }
+                return group.contains(i.id)
+            }.map(\.start)
+            let first = starts.min() ?? item.start
+            let start = item.start + max(d, -min(first, item.start))
             // In a version that leaves clips out, the same moment of the whole edit.
             let to = model.versionID == nil ? start : model.beforeDrag.moved(start, from: model.beforeDrag.applied(model.versionID))
+            let was = model.versionID == nil ? item.start : model.beforeDrag.moved(item.start, from: model.beforeDrag.applied(model.versionID))
             model.drag { q in
-                if let i = q.titles.firstIndex(where: { $0.id == item.id }) { q.titles[i].start = to }
-                if let i = q.overlays.firstIndex(where: { $0.id == item.id }) { q.overlays[i].start = to }
-                if let i = q.audio.firstIndex(where: { $0.id == item.id }) { q.audio[i].start = to }
+                for i in q.titles.indices where group.contains(q.titles[i].id) { q.titles[i].start = max(0, q.titles[i].start + to - was) }
+                for i in q.overlays.indices where group.contains(q.overlays[i].id) { q.overlays[i].start = max(0, q.overlays[i].start + to - was) }
+                for i in q.audio.indices where group.contains(q.audio[i].id) { q.audio[i].start = max(0, q.audio[i].start + to - was) }
             }
             hint = VideoEditBar.clock(start)
         case .caption: break
@@ -822,6 +998,7 @@ final class VideoTimelineCanvas: NSView {
             // A click moves the playhead there, too.
             switch drag {
             case .move(let i), .slip(let i), .trim(let i, _), .stretch(let i, _):
+                if !model.also.isEmpty { model.selected = i.id }
                 let t = layout.time(p.x)
                 model.seek(to: min(max(t, i.start), max(i.start, i.end - model.shown.minimumClip)))
             case .scrub, .marker: break
@@ -831,7 +1008,7 @@ final class VideoTimelineCanvas: NSView {
         model.endDrag()
         guard case .move(let item) = drag, let target else { return }
         switch (item.kind, target) {
-        case (.clip(let k), .gap(let g, _)): model.edit { VideoDrag.reorder(&$0, from: k, toGap: g) }
+        case (.clip, .gap(let g, _)): model.edit { VideoDrag.reorder(&$0, moving: model.selection.union([item.id]), toGap: g) }
         case (.clip, .above(let t)):
             model.liftSelected()
             if let id = model.selected { model.editOverlay(id) { $0.start = min(t, max(0, self.model.project.duration - 0.2)) } }
@@ -870,18 +1047,34 @@ final class VideoTimelineCanvas: NSView {
         for i in layout.items where !i.hidden && i.rect.width > 8 {
             if case .caption = i.kind { continue }
             let reach = min(8, i.rect.width / 4)
-            addCursorRect(NSRect(x: i.rect.minX, y: i.rect.minY, width: reach, height: i.rect.height), cursor: .resizeLeftRight)
-            addCursorRect(NSRect(x: i.rect.maxX - reach, y: i.rect.minY, width: reach, height: i.rect.height), cursor: .resizeLeftRight)
+            for x in [i.rect.minX, i.rect.maxX - reach] where grabbed(at: CGPoint(x: x + reach / 2, y: i.rect.midY))?.id == i.id {
+                addCursorRect(NSRect(x: x, y: i.rect.minY, width: reach, height: i.rect.height), cursor: .resizeLeftRight)
+            }
         }
+        for c in layout.cuts { addCursorRect(c.rect, cursor: .pointingHand) }
+    }
+
+    // MARK: Transitions
+
+    /** Opens the choice of transitions at a cut. */
+    private func choose(_ c: VideoTimelineLayout.Cut) {
+        transitions?.close()
+        guard window != nil else { return }
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.appearance = NSAppearance(named: .darkAqua)
+        popover.contentViewController = NSHostingController(rootView: VideoTransitionChoice(model: model, clip: c.clip).environment(\.colorScheme, .dark))
+        popover.show(relativeTo: c.rect, of: self, preferredEdge: .minY)
+        transitions = popover
     }
 
     // MARK: The menu
 
     override func menu(for event: NSEvent) -> NSMenu? {
         let p = convert(event.locationInWindow, from: nil)
-        guard let item = layout.item(at: p) else { return nil }
+        guard let item = grabbed(at: p) else { return nil }
         if case .caption = item.kind { return nil }
-        model.selected = item.id
+        if model.also.isEmpty || !model.selection.contains(item.id) { model.selected = item.id }
         return menu(for: item)
     }
 
@@ -894,6 +1087,16 @@ final class VideoTimelineCanvas: NSView {
         }
         menu.autoenablesItems = false
         let model = model
+        if !model.also.isEmpty {
+            add(item.hidden ? "Show Again" : model.versionID == nil ? "Leave Out" : "Leave Out of This Version") { model.toggleHidden() }
+            if model.selectedClip != nil {
+                add("Paste Look", model.copiedClip != nil) { model.pasteGrade() }
+                add("Paste Settings…", model.copiedClip != nil) { model.showingPaste = true }
+            }
+            menu.addItem(.separator())
+            add("Delete") { model.deleteSelected() }
+            return menu
+        }
         switch item.kind {
         case .clip:
             let c = model.selectedClip
@@ -905,6 +1108,17 @@ final class VideoTimelineCanvas: NSView {
             menu.addItem(.separator())
             add(c?.hidden == true ? "Show Again" : model.versionID == nil ? "Leave Out" : "Leave Out of This Version") { model.toggleHidden() }
             add("Move to the Row Above", model.shown.clips.count > 1) { model.liftSelected() }
+            if let cut = layout.cuts.first(where: { $0.clip == item.id }) {
+                let kinds = NSMenu()
+                for k in VideoTransitionKind.allCases {
+                    let line = MenuLine(k.label) { model.setTransition(k, of: [item.id]) }
+                    line.state = k == cut.kind ? .on : .off
+                    kinds.addItem(line)
+                }
+                let m = NSMenuItem(title: "Transition In", action: nil, keyEquivalent: "")
+                m.submenu = kinds
+                menu.addItem(m)
+            }
             menu.addItem(.separator())
             add("Copy Settings") { model.copyGrade() }
             add("Paste Look", model.copiedClip != nil) { model.pasteGrade() }
@@ -1015,12 +1229,21 @@ final class VideoTimelineCanvas: NSView {
             e.setAccessibilityParent(self)
             e.setAccessibilityLabel(name)
             e.setAccessibilityValue("\(VideoEditBar.clock(i.start)) to \(VideoEditBar.clock(i.end))")
-            e.setAccessibilitySelected(i.id == model.selected)
+            e.setAccessibilitySelected(model.selection.contains(i.id))
             e.setAccessibilityFrameInParentSpace(i.rect)
             e.press = { [model] in
                 model.selected = i.id
                 model.seek(to: i.start)
             }
+            return e
+        } + layout.cuts.map { c in
+            let e = SpokenItem()
+            e.setAccessibilityRole(.button)
+            e.setAccessibilityParent(self)
+            e.setAccessibilityLabel("Transition into clip \(c.index + 1)")
+            e.setAccessibilityValue(c.kind.label)
+            e.setAccessibilityFrameInParentSpace(c.rect)
+            e.press = { [weak self] in self?.choose(c) }
             return e
         }
     }
@@ -1031,6 +1254,37 @@ final class VideoTimelineCanvas: NSView {
             press()
             return true
         }
+    }
+}
+
+/** How a clip comes in over the one before it: every kind, and how long it takes. */
+struct VideoTransitionChoice: View {
+    @ObservedObject var model: VideoEditorModel
+    let clip: UUID
+
+    var body: some View {
+        let now = model.shown.clips.first { $0.id == clip }?.transition
+        VStack(alignment: .leading, spacing: 10) {
+            LazyVGrid(columns: Array(repeating: GridItem(.fixed(104), spacing: 6), count: 3), spacing: 6) {
+                ForEach(VideoTransitionKind.allCases, id: \.self) { k in
+                    let on = (now?.kind ?? .cut) == k
+                    Button { model.setTransition(k, of: [clip]) } label: {
+                        Text(k.label).font(.callout).frame(maxWidth: .infinity).padding(.vertical, 6)
+                            .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(on ? 0.2 : 0.08)))
+                            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(on ? RawBoyColors.amber : .clear, lineWidth: 1.5))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : [])
+                }
+            }
+            if let now {
+                VideoSlider("Length", Binding(get: { now.duration }, set: { v in
+                    model.edit("transition-\(clip)") { p in p.changeClip(clip) { $0.transition?.duration = v } }
+                }), 0.1...3, reset: now.kind == .leak || now.kind == .flare ? 1 : 0.5, format: VideoSlider.seconds)
+            }
+        }
+        .padding(12)
+        .frame(width: 348)
     }
 }
 

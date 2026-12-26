@@ -129,6 +129,29 @@ final class VideoPipelineTests: XCTestCase {
         try await VideoTestClip.make(in: folder, name, width: width, height: height, fps: fps, seconds: seconds, volume: volume, without: left, colour)
     }
 
+    /** With as many sounds read at once as Swift has threads, every one of them once waited for ever and the app stood still. */
+    func testManySoundsAreReadAtOnce() async throws {
+        let sound = try await makeClip("sound.mov", seconds: 1, volume: 0.3) { _, _, _ in SIMD3(repeating: 0.3) }
+        let silent = try await makeClip("silent.mov", seconds: 1) { _, _, _ in SIMD3(repeating: 0.3) }
+        let all = Task {
+            try await withThrowingTaskGroup(of: Int.self) { group in
+                for k in 0..<40 {
+                    group.addTask { try await VideoTimeline.monoSamples(k % 8 == 7 ? silent : sound, sampleRate: 16_000).count }
+                }
+                return try await group.reduce(into: [Int]()) { $0.append($1) }
+            }
+        }
+        let limit = Task {
+            try await Task.sleep(nanoseconds: 60_000_000_000)
+            XCTFail("Reading the sounds stood still")
+            all.cancel()
+        }
+        let counts = try await all.value
+        limit.cancel()
+        XCTAssertEqual(counts.filter { $0 == 0 }.count, 5)
+        for n in counts where n > 0 { XCTAssertEqual(Double(n), 16_000, accuracy: 1_600) }
+    }
+
     private func material(_ urls: [URL]) async throws -> VideoMaterial {
         var m = VideoMaterial()
         for u in urls { m.media[u.path] = try await VideoMedia.load(u) }

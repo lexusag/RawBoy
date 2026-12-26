@@ -269,6 +269,8 @@ extension VideoEditorModel {
 
     func removeCover(_ clip: UUID, _ cover: UUID) { edit { $0.changeClip(clip) { $0.covers.removeAll { $0.id == cover } } } }
 
+    func removeCovers(_ clip: UUID) { edit { $0.changeClip(clip) { $0.covers = [] } } }
+
     func editCover(_ clip: UUID, _ cover: UUID, _ key: String? = nil, _ change: @escaping (inout VideoCover) -> Void) {
         edit(key.map { "\($0)-\(cover)" }) { $0.changeCover(clip, cover, change) }
     }
@@ -774,6 +776,8 @@ extension VideoEditorModel {
                 }
                 guard let said else { return }
                 edit { p in
+                    // The first ones, in a video that is upright itself.
+                    if p.transcripts.isEmpty, p.isUpright, p.captions.y == VideoCaptionSettings.wideY { p.captions.y = VideoCaptionSettings.uprightY }
                     p.transcripts[path] = said
                     p.captions.burnIn = true
                 }
@@ -822,11 +826,11 @@ extension VideoEditorModel {
                                           green: theirs.green + o.exposureEv + t.green * o.temperature + n.green * o.tint,
                                           blue: theirs.blue + o.exposureEv + t.blue * o.temperature + n.blue * o.tint)
             let m = mine.matching(target)
-            editSelected { c in
+            edit { p in p.changeClip(clip.id) { c in
                 c.grade.exposureEv = min(3, max(-3, m.ev))
                 c.grade.temperature = m.temperature
                 c.grade.tint = m.tint
-            }
+            } }
         }
     }
 
