@@ -2604,4 +2604,6 @@ let ukrainian: [String: String] = [
         "експорт %s",
     "Not enough space for this series: %s missing. Choose a lighter format, a shorter series or an SSD.":
         "Для цієї серії бракує %s. Виберіть легший формат, коротшу серію або SSD.",
+    "The series is about to start…":
+        "Зйомка от-от почнеться…",
 ]

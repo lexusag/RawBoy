@@ -80,10 +80,12 @@ struct SeriesPace {
     func perFrame(_ format: IntervalFormat, _ kind: SeriesExportKind) -> Double {
         if let known = store.dictionary(forKey: Self.key)?[name(format, kind)] as? Double, known > 0 { return known }
         return switch (format, kind) {
-        case (.heic, .final), (.jpeg, .final): 0.08
-        case (.heic, _), (.jpeg, _): 0.045
-        case (.compressed, .final): 0.08
-        case (.compressed, _): 0.045
+        case (.heic, .final): 0.05
+        case (.heic, _): 0.03
+        case (.jpeg, .final): 0.04
+        case (.jpeg, _): 0.015
+        case (.compressed, .final): 0.07
+        case (.compressed, _): 0.04
         case (.proRaw, .final): 0.2
         case (.proRaw, _): 0.19
         }

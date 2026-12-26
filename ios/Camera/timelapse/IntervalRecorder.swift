@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import OSLog
 import SwiftUI
@@ -6,6 +7,14 @@ import UIKit
 extension IntervalFormat {
     /** The camera's own format behind it; a finished photo is taken beside Bayer, whose viewfinder it shares. */
     var camera: RawFormat { self == .proRaw ? .proRaw : .bayer }
+    /** The finished photo's codec; nil for a raw. */
+    var photo: AVVideoCodecType? {
+        switch self {
+        case .heic: .hevc
+        case .jpeg: .jpeg
+        case .compressed, .proRaw: nil
+        }
+    }
 }
 
 /** What a series needs from the camera, so that the loop can be run without one. */
@@ -138,7 +147,11 @@ final class IntervalRecorder: ObservableObject {
 
     func refreshFree() async {
         let folder = folder ?? drive?.url
-        let bytes = await Task.detached(priority: .utility) { Self.freeBytes(folder) }.value
+        var bytes = await Task.detached(priority: .utility) { Self.freeBytes(folder) }.value
+        #if DEBUG
+        // A full phone, for the screenshots.
+        if let set = ProcessInfo.processInfo.environment["RAWBOY_FREE_BYTES"].flatMap({ Int64($0) }) { bytes = set }
+        #endif
         if bytes != free { free = bytes }
     }
 

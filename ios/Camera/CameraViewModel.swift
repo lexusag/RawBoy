@@ -876,6 +876,8 @@ final class CameraViewModel: ObservableObject {
         // The camera's screen watches this object alone; the viewfinder all but stops behind a series' black screen.
         intervalChanges = [
             interval.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() },
+            // Another choice: what the last refusal said is missing no longer holds.
+            interval.$settings.dropFirst().removeDuplicates().sink { [weak self] _ in self?.clearRecordingRefusals() },
             interval.$dark.dropFirst().sink { [weak self] dark in self?.renderer.idleFps = dark ? 1 : nil },
             // A long export keeps the screen on, in the editor or out of it.
             SeriesExports.shared.$job.map { $0 != nil }.combineLatest(SeriesExports.shared.$hot).removeDuplicates { $0 == $1 }
@@ -4034,6 +4036,14 @@ final class CameraViewModel: ObservableObject {
             guard !Task.isCancelled else { return }
             controller.holdFocus(true)
             try? await Task.sleep(for: .milliseconds(400))
+            if let photo = interval.settings.format.photo {
+                // The phone's processing settles over its first photos: they came out up to 15% brighter than the rest.
+                message = tr("The series is about to start…")
+                for _ in 0..<3 where !Task.isCancelled {
+                    _ = try? await controller.captureHeld(deviceDegrees: 0, photo: photo)
+                    try? await Task.sleep(for: .milliseconds(700))
+                }
+            }
             guard !Task.isCancelled else { return }
             seriesTask = nil
             beginSeries(smooth: smooth && !byHand)
@@ -4050,11 +4060,7 @@ final class CameraViewModel: ObservableObject {
         }
         let range = controller.exposureRanges
         let start = ExposureRamp.Exposure(seconds: Double(held.exposureNs) / 1e9, iso: Double(held.iso))
-        let photo: AVVideoCodecType? = switch interval.settings.format {
-        case .heic: .hevc
-        case .jpeg: .jpeg
-        case .compressed, .proRaw: nil
-        }
+        let photo = interval.settings.format.photo
         let camera = IntervalCamera(
             capture: { [weak self] in
                 guard let self else { throw CancellationError() }
