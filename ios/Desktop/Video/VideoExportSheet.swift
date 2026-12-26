@@ -51,7 +51,7 @@ struct VideoExportSheet: View {
     @ViewBuilder
     private var oneFile: some View {
         let range = project.exportRange
-        Text("\(model.version.map { $0.name + ", " } ?? "")\(project.width) × \(project.height), \(VideoRate.label(project.fps)) fps, \(VideoEditBar.clock(range.end - range.start))\(project.rangeIn != nil || project.rangeOut != nil ? " (the In to Out part)" : "")")
+        Text("\(model.version.map { $0.name + ", " } ?? "")\(String(project.width)) × \(String(project.height)), \(VideoRate.label(project.fps)) fps, \(VideoEditBar.clock(range.end - range.start))\(project.rangeIn != nil || project.rangeOut != nil ? " (the In to Out part)" : "")")
             .font(.caption).foregroundStyle(.secondary)
 
         Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
@@ -134,7 +134,7 @@ struct VideoExportSheet: View {
     }
 
     private func line<Content: View>(_ name: String, @ViewBuilder _ content: () -> Content) -> some View {
-        GridRow {
+        SwiftUI.GridRow {   // the app has a GridRow of its own (the photo grid)
             Text(name).gridColumnAlignment(.trailing).accessibilityHidden(true)
             HStack { content() }.frame(maxWidth: .infinity, alignment: .leading)
         }

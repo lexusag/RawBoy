@@ -35,6 +35,27 @@ final class VideoRulesTests: XCTestCase {
         XCTAssertEqual(p.applied(nil).titles, main.titles)
     }
 
+    func testANewNameIsNotOverTheCaptions() {
+        var p = project([4, 4])
+        p.width = 1920
+        p.height = 1080
+        p.titles = [VideoTitle(start: 0, text: "Name\nRole", style: .lowerThird), VideoTitle(start: 1, text: "Middle")]
+        p.versions = [VideoVersion(name: "9:16", width: 1080, height: 1920)]
+        let before = p
+        p.liftOverCaptions(p.titles[0].id, in: nil)
+        XCTAssertEqual(p, before, "there are no captions")
+        p.transcripts[p.clips[0].path] = VideoTranscript(language: "en", words: [VideoWord(from: 0.1, to: 0.9, text: "Ready")])
+        p.captions.burnIn = true
+        for v in [nil, p.versions[0].id] {
+            for t in p.titles { p.liftOverCaptions(t.id, in: v) }
+            let q = p.applied(v), short = Double(min(q.width, q.height)) / Double(q.height)
+            let name: Double = 1.2 * q.titles[0].style.size, spoken: Double = 1.2 * q.captions.style.size * q.captions.scale
+            XCTAssertLessThan(q.titles[0].place.y + (name + spoken) * short, q.captions.y)
+            XCTAssertEqual(q.titles[0].place.x, 0.3)
+            XCTAssertEqual(q.titles[1].place.y, 0.5, "what was free stays")
+        }
+    }
+
     func testClipsMoveTogether() {
         var p = project([1, 1, 1, 1, 1])
         let ids = p.clips.map(\.id)

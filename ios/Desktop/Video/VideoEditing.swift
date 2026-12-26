@@ -264,6 +264,7 @@ extension VideoEditorModel {
             p.titles.append(t)
             // Under an app's buttons nobody would read it.
             for v in [nil] + p.versions.map(\.id) where p.applied(v).isUpright { p.freeWords(in: v, from: .upright, only: t.id) }
+            for v in [nil] + p.versions.map(\.id) { p.liftOverCaptions(t.id, in: v) }
         }
         selected = t.id
         // Where the title is fully there, so it can be typed over.

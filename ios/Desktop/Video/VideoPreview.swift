@@ -380,7 +380,7 @@ struct VideoPreviewTools: View {
         }
         .padding(8)
         .frame(width: bw, height: bh + 24)
-        .background(Color.black.opacity(0.85), in: RoundedRectangle(cornerRadius: 6))
+        .background(Color.black, in: RoundedRectangle(cornerRadius: 6))   // solid: the title is drawn under it
         .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(RawBoyColors.amber))
         .offset(x: x, y: y)
         .onAppear { typing = true }
@@ -443,7 +443,8 @@ struct VideoPreviewTools: View {
                 }
                 .fill(Color.black.opacity(0.4), style: FillStyle(eoFill: true))
                 Text("\(site.name) draws over the dark part").font(.caption2).foregroundStyle(.white)
-                    .padding(4).offset(x: s.left * w, y: max(0, s.top * h - 20))
+                    .padding(4).background(Color.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 4))
+                    .offset(x: s.left * w, y: max(0, s.top * h - 20))
             }
             .allowsHitTesting(false)
         }

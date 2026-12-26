@@ -173,6 +173,7 @@ struct VideoTopBar: View {
         ViewThatFits(in: .horizontal) {
             row(words: true)
             row(words: false)
+            row(words: false, folded: true)
         }
         .padding(.horizontal, 12)
         .frame(height: 50)
@@ -187,9 +188,10 @@ struct VideoTopBar: View {
         }
     }
 
-    private func row(words: Bool) -> some View {
+    /** [folded]: the versions go into one menu, where their tabs would be cut off. */
+    private func row(words: Bool, folded: Bool = false) -> some View {
         HStack(spacing: words ? 14 : 6) {
-            ScrollView(.horizontal) { versions(words: words) }.scrollIndicators(.never)
+            if folded { versionMenu } else { ScrollView(.horizontal) { versions(words: words) }.scrollIndicators(.never) }
             Spacer(minLength: 0)
             tools(words: words)
             VideoProgressButton(model: model, words: words)
@@ -226,6 +228,34 @@ struct VideoTopBar: View {
             .help("Add this video in another shape. Cuts, looks and sound stay shared; framing is each version's own")
             .accessibilityLabel("Add a version")
         }
+    }
+
+    private var versionMenu: some View {
+        Menu {
+            Picker("Version", selection: $model.versionID) {
+                Text("Main").tag(UUID?.none)
+                ForEach(model.project.versions) { v in Text(v.name).tag(UUID?.some(v.id)) }
+            }
+            .pickerStyle(.inline).labelsHidden()
+            if let v = model.version {
+                Divider()
+                Button("Rename \u{201C}\(v.name)\u{201D}…") {
+                    name = v.name
+                    renaming = v.id
+                }
+                Button("Frame Every Clip Afresh") { model.editVersion(v.id) { $0.framings = [:]; $0.places = [:]; $0.captionY = nil } }
+                Button("Delete This Version") { model.removeVersion(v.id) }
+            }
+            Divider()
+            Menu("Add a Version") {
+                ForEach(VideoVersion.offered, id: \.name) { o in Button(o.name) { model.addVersion(o.name, o.width, o.height) } }
+            }
+        } label: {
+            Image(systemName: "rectangle.on.rectangle").font(.title3).frame(width: 28, height: 28).contentShape(Rectangle())
+        }
+        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+        .help("Version: \(model.version?.name ?? "Main")")
+        .accessibilityLabel("Version").accessibilityValue(model.version?.name ?? "Main")
     }
 
     @ViewBuilder

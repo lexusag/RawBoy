@@ -436,7 +436,10 @@ final class VideoTimelineCanvas: NSView {
             let s = NSAttributedString(string: hint, attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium), .foregroundColor: NSColor.white])
             let size = s.size()
             let visible = enclosingScrollView?.contentView.bounds ?? bounds
-            let x = min(max(visible.minX + VideoTimelineLayout.names + 4, pointer.x + 12), visible.maxX - size.width - 16)
+            var x = min(max(visible.minX + VideoTimelineLayout.names + 4, pointer.x + 12), visible.maxX - size.width - 16)
+            // The playhead's line is drawn over everything: not through the figure.
+            let line = playhead.frame.midX
+            if x - 4 < line, line < x + size.width + 16 { x = line + size.width + 24 < visible.maxX ? line + 8 : line - size.width - 20 }
             let r = NSRect(x: x, y: max(2, pointer.y - 30), width: size.width + 12, height: size.height + 6)
             NSColor(calibratedWhite: 0, alpha: 0.85).setFill()
             NSBezierPath(roundedRect: r, xRadius: 4, yRadius: 4).fill()

@@ -185,6 +185,21 @@ extension VideoProject {
         }
     }
 
+    /** Puts title [id] of [version] above the captions when it would lie over them. */
+    mutating func liftOverCaptions(_ id: UUID, in version: UUID?) {
+        let p = applied(version)
+        guard p.captions.burnIn, !p.transcripts.isEmpty, let t = p.titles.first(where: { $0.id == id }) else { return }
+        let short = Double(min(p.width, p.height)) / Double(max(1, p.height))
+        let lines = Double(t.text.split(separator: "\n", omittingEmptySubsequences: false).count)
+        // Half the height of each.
+        let h: Double = 0.6 * t.style.size * t.scale * lines * short
+        let spoken: Double = 1.2 * p.captions.style.size * p.captions.scale * short
+        var place = t.place
+        guard abs(place.y - p.captions.y) < h + spoken, p.captions.y - spoken - 2 * h > 0 else { return }
+        place.y = p.captions.y - spoken - h - 0.01
+        setPlace(id, in: version, place)
+    }
+
     /** Moves the captions to height [y] in [version], or in the project itself without one. */
     mutating func setCaptionY(_ y: Double, in version: UUID?) {
         if let v = versions.firstIndex(where: { $0.id == version }) { versions[v].captionY = y } else { captions.y = y }
