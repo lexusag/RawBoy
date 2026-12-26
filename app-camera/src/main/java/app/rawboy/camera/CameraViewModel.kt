@@ -1829,6 +1829,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             horizonLock = s.videoHorizonLock,
             location = fix?.let { it.latitude to it.longitude },
             binnedDemosaic = binned,
+            viewfinder = rawFrames,
         )
         stopRequested = false
         rawStarting = true

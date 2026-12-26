@@ -2,6 +2,7 @@ package app.rawboy.gl
 
 import android.graphics.SurfaceTexture
 import android.opengl.EGL14
+import android.opengl.EGLContext
 import android.opengl.GLES11Ext
 import android.opengl.GLES30
 import android.opengl.GLSurfaceView
@@ -321,6 +322,13 @@ class ViewfinderRenderer(
     private var pendingStartStTimestamp: Long = Long.MIN_VALUE
     private var rawUploadNs = 0L
     private var rawUploads = 0
+
+    /** This view's GL context, for a RAW take's recorder to share with ([RawPreviewFrames.share]). */
+    private var viewContext: EGLContext? = null
+    /** The take's picture on the screen ([PictureRing]), its ring and the generation it belongs to (GL thread). */
+    private var shownPicture: SharedPicture? = null
+    private var shownRing: PictureRing? = null
+    private var shownGeneration = 0
     private var rawStatsAt = 0L
 
     private var surfaceTexture: SurfaceTexture? = null
@@ -434,6 +442,11 @@ class ViewfinderRenderer(
         pending = null
         pixelBuffer = 0
         pixelBufferSize = 0
+        // What a running take shares goes with the old context; its next one joins this one.
+        shownPicture = null
+        shownRing = null
+        rawFrames?.share?.detach()
+        viewContext = EGL14.eglGetCurrentContext()
         // The camera texture goes first: handing the SurfaceTexture over starts the camera (lens discovery, open, session)
         // while the minimal shaders below link, instead of after them.
         val ids = IntArray(1)
@@ -586,7 +599,7 @@ class ViewfinderRenderer(
                     if (uploaded) {
                         rawUploadNs += System.nanoTime() - started
                         rawUploads++
-                        rawShown?.let(source::recycle)
+                        rawShown?.let { giveBack(source, it) }
                         rawShown = next
                         activeFrame = targetF
                         activeZoom = targetZoom
@@ -640,6 +653,25 @@ class ViewfinderRenderer(
             return
         }
 
+        // A RAW take's own developed picture, only turned onto the screen: no upload and develop of the same frame again.
+        val source = rawFrames
+        if (source != null) {
+            val share = source.share
+            share.context = viewContext
+            share.offerToShow(
+                f.raw && f.rawBoost && p != null && sink == null && pauseAnalysis && loupe == null && heldFrame == null &&
+                    drawnZoom == 1f && onLuma == null,
+            )
+            if (share.wanted) share.pictures?.let { ring -> ring.newest()?.let { takePicture(it, ring, f.generation) } }
+            val shown = shownPicture
+            if (shown != null) {
+                val stale = !f.raw || shownGeneration != f.generation
+                // The take over, or the viewfinder on its own again (the loupe): the picture stays until a newer raw frame is here.
+                val newer = !share.showsPictures && source.waitingNs > shown.timestampNs
+                if (stale) givePictureBack() else if (!newer) return showPicture(shown, f, k)
+            }
+        }
+
         // GPU time per stage: logs every 5 s while recording, and feeds the adaptive quality governor in live preview.
         val timer = if (p != null || recording) {
             (gpuTimer ?: GpuTimer(GPU_STAGES, "RawBoyViewfinder", ::onGpuFrameComplete).also { gpuTimer = it })
@@ -660,6 +692,7 @@ class ViewfinderRenderer(
             // With rawViewfinderAlone the SurfaceTexture receives no frames, so its timestamp never advances.
             drawRaw(f, drawnZoom, skipTake = preUploadedRaw) ?: run {
                 timer?.end()
+                shownPicture?.let { return showPicture(it, f, k) }
                 bindWindow()
                 return
             }
@@ -668,6 +701,14 @@ class ViewfinderRenderer(
             GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, cameraTexture)
             linearize!!.draw(quad!!, texMatrix, f, dataSpaceOf(st), drawnZoom)
             st.timestamp
+        }
+        shownPicture?.let { shown ->
+            // The newer frame couldn't be had after all (its copy was filled again): the one drawn now is from before the take.
+            if (frameNs < shown.timestampNs) {
+                timer?.end()
+                return showPicture(shown, f, k)
+            }
+            givePictureBack()
         }
         drops.frame(frameNs, videoSink != null)
         blendHeld()
@@ -869,6 +910,71 @@ class ViewfinderRenderer(
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
     }
 
+    /** [picture] of [ring] replaces the one on the screen (GL thread). */
+    private fun takePicture(picture: SharedPicture, ring: PictureRing, generation: Int) {
+        givePictureBack()
+        GLES30.glWaitSync(picture.ready, 0, GLES30.GL_TIMEOUT_IGNORED) // on the GPU, not here
+        shownPicture = picture
+        shownRing = ring
+        shownGeneration = generation
+        // Raw frames that are the recorder's uploads would keep two of its textures from it for the whole take.
+        val source = rawFrames ?: return
+        source.dropUploaded()
+        rawShown?.takeIf { it.uploaded != null }?.let {
+            giveBack(source, it)
+            rawShown = null
+        }
+    }
+
+    /** The picture on the screen is the recorder's again, or, its take over, deleted (GL thread). */
+    private fun givePictureBack() {
+        val picture = shownPicture ?: return
+        shownPicture = null
+        picture.read = GLES30.glFenceSync(GLES30.GL_SYNC_GPU_COMMANDS_COMPLETE, 0)
+        GLES30.glFlush()
+        if (shownRing?.giveBack(picture) == true) {
+            GLES30.glDeleteTextures(2, intArrayOf(picture.texture, picture.base), 0)
+            for (sync in longArrayOf(picture.ready, picture.read)) if (sync != 0L) GLES30.glDeleteSync(sync)
+        }
+        shownRing = null
+    }
+
+    /**
+     * Draws the take's developed [picture] onto the window, turned from the file's way up to the window's, and keeps the
+     * subject tracker fed from its linear copy.
+     */
+    private fun showPicture(picture: SharedPicture, f: Frame, k: Int) {
+        val started = SystemClock.uptimeMillis()
+        val trackListener = onTrackLuma
+        track.collect()?.let { (tw, th, bytes) -> trackListener?.invoke(tw, th, bytes) }
+        if (trackListener != null && !track.busy) {
+            // The part of the copy the picture shows, as the viewfinder holds it. Its first row is the top, so its turns go
+            // the other way round.
+            val upright = ViewfinderShare.turns(f.rotation, picture.rotation, 0, f.mirror)
+            val w = (picture.baseWidth * picture.cropX).roundToInt().coerceAtLeast(1)
+            val h = (picture.baseHeight * picture.cropY).roundToInt().coerceAtLeast(1)
+            val sw = if (upright % 2 == 1) h else w
+            val sh = if (upright % 2 == 1) w else h
+            small.ensure(sw, sh)
+            small.bindForDrawing()
+            ensureTurn().draw(
+                quad!!, picture.base, (4 - upright) % 4, 1f / picture.cropX, 1f / picture.cropY, mirror = f.mirror,
+            )
+            startLuma(sw, sh, trackTarget, track, TRACK_MAX_DIMENSION, small.texture)
+        }
+        val turns = ViewfinderShare.turns(f.rotation, picture.rotation, k, f.mirror)
+        val viewW = if (turns % 2 == 1) viewHeight else viewWidth
+        val viewH = if (turns % 2 == 1) viewWidth else viewHeight
+        val r = ZoomMath.fitRect(viewW, viewH, picture.width, picture.height, 0)
+        bindWindow()
+        ensureTurn().draw(
+            quad!!, picture.texture, turns, r[2] / viewW, r[3] / viewH,
+            minified = picture.width > r[2] * 1.5f, mirror = f.mirror,
+        )
+        drops.end()
+        stats.frame(SystemClock.uptimeMillis() - started)
+    }
+
     /** How large a developed video's frames are drawn, and the recording that is for (GL thread). */
     private var videoLadder: RecorderRules.DetailLadder? = null
     private var videoLadderFor: VideoSink? = null
@@ -918,7 +1024,7 @@ class ViewfinderRenderer(
                     if (uploaded) {
                         rawUploadNs += System.nanoTime() - started
                         rawUploads++
-                        rawShown?.let(source::recycle)
+                        rawShown?.let { giveBack(source, it) }
                         rawShown = next
                     } else {
                         source.recycle(next)
@@ -946,12 +1052,24 @@ class ViewfinderRenderer(
         return shown.timestampNs
     }
 
+    /** The raw frame on show is replaced: a recorder's texture may be written again once the GPU has read it. */
+    private fun giveBack(source: RawPreviewFrames, frame: RawPreviewFrame) {
+        frame.uploaded?.fenceShown()
+        source.recycle(frame)
+    }
+
     /**
      * Uploads a frame whose samples stayed in the ZSL ring or a recorder's queue ([RawPreviewFrame.shared]): pinned for
      * the upload only, so that one copy is the viewfinder's too. False when they have let it go (drained by a shot,
      * cleared, a new lens, filled again): the last frame stays on screen.
      */
     private fun uploadShared(program: RawLinearizeProgram, source: RawPreviewFrames, frame: RawPreviewFrame): Boolean {
+        frame.uploaded?.let {
+            // A recorder's texture, on the GPU already.
+            GLES30.glWaitSync(it.shownReady, 0, GLES30.GL_TIMEOUT_IGNORED)
+            program.use(it.upload.id, frame)
+            return true
+        }
         frame.lender?.let { lender ->
             val lent = lender.pin(frame) ?: return false
             try {
@@ -1271,16 +1389,16 @@ class ViewfinderRenderer(
     }
 
     /**
-     * Draws a greyscale copy of the [w] x [h] linear frame, at most [maxDimension] px on the
+     * Draws a greyscale copy of the [w] x [h] linear frame ([texture]), at most [maxDimension] px on the
      * long side, into [target] and starts [read]ing it back.
      */
-    private fun startLuma(w: Int, h: Int, target: Target, read: LumaRead, maxDimension: Int) {
+    private fun startLuma(w: Int, h: Int, target: Target, read: LumaRead, maxDimension: Int, texture: Int = linear.texture) {
         val scale = min(1f, maxDimension.toFloat() / max(w, h))
         val lw = max(4, (w * scale).roundToInt() / 4 * 4)
         val lh = max(1, (h * scale).roundToInt())
         target.ensure(lw / 4, lh)
         target.bindForDrawing()
-        ensureLumaProgram().draw(quad!!, linear.texture, w, h, lw, lh)
+        ensureLumaProgram().draw(quad!!, texture, w, h, lw, lh)
         read.start(lw, lh)
     }
 
@@ -1524,6 +1642,7 @@ class ViewfinderRenderer(
         rawFrames?.onFrame = null
         rawFrames?.admit = null
         rawFrames?.paused = false
+        rawFrames?.share?.detach()
         rawShown?.let { rawFrames?.recycle(it) }
         rawShown = null
     }
@@ -1976,9 +2095,11 @@ void main() {
         private val uTurns = GLES30.glGetUniformLocation(id, "uTurns")
         private val uScale = GLES30.glGetUniformLocation(id, "uScale")
         private val uMinified = GLES30.glGetUniformLocation(id, "uMinified")
+        private val uMirror = GLES30.glGetUniformLocation(id, "uMirror")
 
         fun draw(
             quad: FullscreenQuad, texture: Int, turns: Int, scaleX: Float = 1f, scaleY: Float = 1f, minified: Boolean = false,
+            mirror: Boolean = false,
         ) {
             GLES30.glUseProgram(id)
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
@@ -1987,6 +2108,7 @@ void main() {
             GLES30.glUniform1i(uTurns, turns)
             GLES30.glUniform2f(uScale, scaleX, scaleY)
             GLES30.glUniform1i(uMinified, if (minified) 1 else 0)
+            GLES30.glUniform1i(uMirror, if (mirror) 1 else 0)
             quad.draw()
         }
 
@@ -1997,16 +2119,18 @@ precision highp int;
 uniform sampler2D uSource;
 uniform int uTurns;
 uniform vec2 uScale;
+uniform int uMirror;   // 1: the turned picture is mirrored left to right
 uniform int uMinified; // 1: the texture is 1.5 to 4 times the window's size
 in vec2 vUp;
 out vec4 fragColor;
 void main() {
     // The picture point shown at window point vUp after turning the picture clockwise.
+    vec2 at = uMirror == 1 ? vec2(1.0 - vUp.x, vUp.y) : vUp;
     vec2 p;
-    if (uTurns == 1) p = vec2(1.0 - vUp.y, vUp.x);
-    else if (uTurns == 2) p = 1.0 - vUp;
-    else if (uTurns == 3) p = vec2(vUp.y, 1.0 - vUp.x);
-    else p = vUp;
+    if (uTurns == 1) p = vec2(1.0 - at.y, at.x);
+    else if (uTurns == 2) p = 1.0 - at;
+    else if (uTurns == 3) p = vec2(at.y, 1.0 - at.x);
+    else p = at;
     vec2 uv = 0.5 + (p - 0.5) / uScale;
     vec2 across = dFdx(uv) * 0.25;
     vec2 down = dFdy(uv) * 0.25;

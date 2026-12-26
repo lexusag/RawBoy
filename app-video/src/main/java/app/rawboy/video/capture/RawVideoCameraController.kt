@@ -604,6 +604,7 @@ class RawVideoCameraController(
                     fps = frameRate.fps,
                     withAudio = withAudio,
                     realtimeTimestamps = lens.timestampSource == CameraMetadata.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME,
+                    viewfinder = rawFrames,
                 )
                 val motionDir = appContext.getExternalFilesDir("motion")
                 val clipBase = rec.displayName.substringBeforeLast('.')

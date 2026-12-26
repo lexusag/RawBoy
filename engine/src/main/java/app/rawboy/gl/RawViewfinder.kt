@@ -63,6 +63,11 @@ class RawPreviewFrame internal constructor(
     /** With [shared]: the recorder's queue whose frame [lent] holds the samples ([RawPreviewFrames.offerLent]); null = the ring. */
     internal var lender: RawPreviewFrames? = null
     internal var lent: RawPreviewFrame? = null
+    /** With [shared]: the recorder's upload that is drawn, no upload of the viewfinder's own ([RawPreviewFrames.offerUploaded]). */
+    internal var uploaded: RawUploads.Uploaded? = null
+    /** The viewfinder is to show this frame of a recorder's queue once it is on the GPU ([RawPreviewFrames.showLastUploaded]). */
+    @Volatile
+    internal var show = false
     /** Uploads reading [data] for another pool's viewfinder now; guarded by the owning [RawPreviewFrames]. */
     internal var pins = 0
     /** Session generation stamped when offered, so the renderer never draws an old lens's frame with a new lens's zoom. */
@@ -112,6 +117,9 @@ class RawPreviewFrames(private val poolSize: Int = 3, private val fifo: Boolean 
 
     /** The ZSL ring, when it streams too: frames pushed there are uploaded from it ([offerShared]). */
     val ring = RawRingShare()
+
+    /** What a RAW take's recorder and the viewfinder that shows these frames share on the GPU. */
+    val share = ViewfinderShare()
     private val latest = AtomicReference<RawPreviewFrame?>(null)
     private var capacity = 0
 
@@ -131,7 +139,10 @@ class RawPreviewFrames(private val poolSize: Int = 3, private val fifo: Boolean 
     var paused: Boolean = false
         set(value) {
             field = value
-            if (value) clear()
+            if (value) {
+                share.wanted = false // until it draws again
+                clear()
+            }
         }
 
     @Volatile
@@ -149,6 +160,9 @@ class RawPreviewFrames(private val poolSize: Int = 3, private val fifo: Boolean 
     /** Number of frames currently queued (FIFO mode) or 0/1 (latest-frame mode). */
     val queuedCount: Int
         get() = ready?.size ?: if (latest.get() != null) 1 else 0
+
+    /** The sensor timestamp of the frame [take] would give (latest-frame mode), 0 = none waits. */
+    internal val waitingNs: Long get() = latest.get()?.timestampNs ?: 0L
 
     /**
      * Copies one frame. [plane] is the Image's plane 0 (16-bit samples, pixel stride 2); the rest as [RawPreviewFrame].
@@ -185,6 +199,7 @@ class RawPreviewFrames(private val poolSize: Int = 3, private val fifo: Boolean 
         val frame = freeFrame() ?: run { dropped++; return false }
         val src = plane.duplicate()
         src.rewind()
+        frame.show = false
         val dst = frame.data
         dst.clear()
         // The last row may be short of rowStride in the Image's buffer.
@@ -253,25 +268,56 @@ class RawPreviewFrames(private val poolSize: Int = 3, private val fifo: Boolean 
             val frame = sharedFree.poll() ?: run { dropped++; return }
             frame.lender = lender
             frame.lent = from
-            frame.width = from.width
-            frame.height = from.height
-            frame.rowStride = from.rowStride
-            frame.cfa = from.cfa
-            from.black.copyInto(frame.black)
-            frame.white = from.white
-            from.wb.copyInto(frame.wb)
-            from.color.copyInto(frame.color)
-            frame.extraBlack = from.extraBlack
-            frame.shading = from.shading
-            frame.shadingCols = from.shadingCols
-            frame.shadingRows = from.shadingRows
-            frame.timestampNs = from.timestampNs
-            frame.postRawBoost = from.postRawBoost
-            frame.generation = generation
-            shared++
-            latest.getAndSet(frame)?.let(::recycle)
-            onFrame?.invoke()
+            showDescribedAs(frame, from)
         }
+    }
+
+    /** The frame [offer] filled last is shown in the viewfinder once the recorder has uploaded it. Camera thread. */
+    internal fun showLastUploaded() {
+        lastFilled?.show = true
+    }
+
+    /**
+     * As [offerLent] for a frame the recorder has just uploaded ([uploaded], in the viewfinder's share group): the
+     * viewfinder draws from its texture. False when it isn't shown (paused, passed over). The recorder's upload thread.
+     */
+    @Synchronized
+    internal fun offerUploaded(uploaded: RawUploads.Uploaded): Boolean {
+        if (paused || admit?.invoke() == false) return false
+        val frame = sharedFree.poll() ?: run { dropped++; return false }
+        frame.uploaded = uploaded
+        uploaded.hold()
+        showDescribedAs(frame, uploaded.frame)
+        return true
+    }
+
+    /** Forgets a waiting frame that is only a recorder's upload: the recorder ends, and its textures with it. */
+    @Synchronized
+    internal fun dropUploaded() {
+        val frame = latest.get() ?: return
+        if (frame.uploaded != null && latest.compareAndSet(frame, null)) recycle(frame)
+    }
+
+    /** Shows [frame], whose samples are elsewhere, with [from]'s levels. */
+    private fun showDescribedAs(frame: RawPreviewFrame, from: RawPreviewFrame) {
+        frame.width = from.width
+        frame.height = from.height
+        frame.rowStride = from.rowStride
+        frame.cfa = from.cfa
+        from.black.copyInto(frame.black)
+        frame.white = from.white
+        from.wb.copyInto(frame.wb)
+        from.color.copyInto(frame.color)
+        frame.extraBlack = from.extraBlack
+        frame.shading = from.shading
+        frame.shadingCols = from.shadingCols
+        frame.shadingRows = from.shadingRows
+        frame.timestampNs = from.timestampNs
+        frame.postRawBoost = from.postRawBoost
+        frame.generation = generation
+        shared++
+        latest.getAndSet(frame)?.let(::recycle)
+        onFrame?.invoke()
     }
 
     /** The frame of this pool that [shown] was lent from, held until [unpin]; null once it holds another picture. */
@@ -363,6 +409,8 @@ class RawPreviewFrames(private val poolSize: Int = 3, private val fifo: Boolean 
             // Not kept: a lent frame would hold on to the recorder's memory after the take.
             frame.lender = null
             frame.lent = null
+            frame.uploaded?.letGo()
+            frame.uploaded = null
             sharedFree.offer(frame)
         } else if (frame.data.capacity() == capacity) free.offer(frame)
     }
@@ -450,9 +498,12 @@ internal class RawLinearizeProgram {
     }
 
     /** Draws from [uploaded]'s texture ([RawUploads]) instead of one filled by [upload]. GL thread. */
-    fun use(uploaded: RawUploads.Uploaded) {
-        rawTexture = uploaded.upload.id
-        uploadShading(uploaded.frame)
+    fun use(uploaded: RawUploads.Uploaded) = use(uploaded.upload.id, uploaded.frame)
+
+    /** As the other, for a viewfinder with a description of its own of that frame. */
+    fun use(texture: Int, frame: RawPreviewFrame) {
+        rawTexture = texture
+        uploadShading(frame)
     }
 
     private fun uploadShading(frame: RawPreviewFrame) {
@@ -482,6 +533,17 @@ internal class RawLinearizeProgram {
 
     /** True once a frame has been uploaded. */
     val ready get() = rawTexture != 0
+
+    /** Deletes the programs and textures of its own (a recorder's context shares them with the viewfinder's, which lives on). */
+    fun release() {
+        GLES30.glDeleteProgram(id)
+        if (fullResProgram != 0) GLES30.glDeleteProgram(fullResProgram)
+        fullResProgram = 0
+        if (shadingTexture != 0) GLES30.glDeleteTextures(1, intArrayOf(shadingTexture), 0)
+        shadingTexture = 0
+        own.release()
+        rawTexture = 0
+    }
 
     /**
      * Draws the last uploaded frame (its levels in [frame]) into the bound target. [cropX]/[cropY]: share of the

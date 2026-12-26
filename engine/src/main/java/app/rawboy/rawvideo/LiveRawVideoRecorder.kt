@@ -132,6 +132,11 @@ class LiveRawVideoRecorder(
          * demosaic sharpening it, a 2x upscale) and a cheaper first pass, for ~1080p detail. Camera's experimental high-ISO 4K setting (docs/high-iso-denoise.md).
          */
         val binnedDemosaic: Boolean = false,
+        /**
+         * The viewfinder's frames: with them, what it shows while recording is this take's own upload and, for a graded one,
+         * its developed picture ([app.rawboy.gl.ViewfinderShare]). Null keeps the two apart.
+         */
+        val viewfinder: RawPreviewFrames? = null,
     )
 
     data class Result(
@@ -423,10 +428,13 @@ class LiveRawVideoRecorder(
     }
 
     /**
-     * Shows the frame [submitFrame] has just taken (it returned true) in [viewfinder] too, from this recorder's own copy:
-     * a second copy for the viewfinder was 25 MB a frame at 4080 × 3072. Camera thread.
+     * Shows the frame [submitFrame] has just taken (it returned true) in [viewfinder] too: once it is on the GPU where the two
+     * share that ([Config.viewfinder]), else from this recorder's own copy (a second copy for the viewfinder was 25 MB a
+     * frame at 4080 × 3072). Camera thread.
      */
-    fun showLast(viewfinder: RawPreviewFrames) = viewfinder.offerLent(rawQueue)
+    fun showLast(viewfinder: RawPreviewFrames) {
+        if (uploads?.shows(viewfinder) == true) rawQueue.showLastUploaded() else viewfinder.offerLent(rawQueue)
+    }
 
     /** Frames waiting for the GPU now (the viewfinder sheds work as this grows). */
     val queuedFrames: Int get() = rawQueue.queuedCount + (uploads?.waiting ?: 0)
@@ -546,7 +554,7 @@ class LiveRawVideoRecorder(
 
         try {
             renderer = try {
-                RawVideoFrameRenderer(surf, outWidth, outHeight, tenBit = tenBit)
+                RawVideoFrameRenderer(surf, outWidth, outHeight, tenBit = tenBit, viewfinder = config.viewfinder)
             } catch (t: Throwable) {
                 rendererError = t
                 answered = true
