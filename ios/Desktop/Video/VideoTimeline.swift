@@ -869,31 +869,9 @@ enum VideoTimeline {
 
     /** [url]'s sound as mono float samples at [sampleRate] (for beat tracking), at most [maxSeconds] of it. */
     static func monoSamples(_ url: URL, sampleRate: Double = 44_100, maxSeconds: Double = 900) async throws -> [Float] {
-        let asset = AVURLAsset(url: url)
-        guard let track = try await asset.loadTracks(withMediaType: .audio).first else { return [] }
-        let reader = try AVAssetReader(asset: asset)
-        reader.timeRange = CMTimeRange(start: .zero, duration: CMTime(seconds: maxSeconds, preferredTimescale: timescale))
-        let out = AVAssetReaderTrackOutput(track: track, outputSettings: [
-            AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: sampleRate, AVNumberOfChannelsKey: 1,
-            AVLinearPCMBitDepthKey: 32, AVLinearPCMIsFloatKey: true, AVLinearPCMIsBigEndianKey: false,
-            AVLinearPCMIsNonInterleaved: false,
-        ])
-        guard reader.canAdd(out) else { return [] }
-        reader.add(out)
-        guard reader.startReading() else { throw reader.error ?? VideoGradeRenderer.Failure(message: "Cannot read the sound") }
+        let range = CMTimeRange(start: .zero, duration: CMTime(seconds: maxSeconds, preferredTimescale: timescale))
         var samples: [Float] = []
-        while let buffer = out.copyNextSampleBuffer() {
-            guard let block = CMSampleBufferGetDataBuffer(buffer) else { continue }
-            let length = CMBlockBufferGetDataLength(block)
-            let count = length / MemoryLayout<Float>.size
-            guard count > 0 else { continue }
-            var chunk = [Float](repeating: 0, count: count)
-            chunk.withUnsafeMutableBytes { raw in
-                _ = CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: count * MemoryLayout<Float>.size,
-                                               destination: raw.baseAddress!)
-            }
-            samples += chunk
-        }
+        try await VideoSound.read(url, sampleRate: sampleRate, channels: 1, range: range) { samples += $0 }
         return samples
     }
 }

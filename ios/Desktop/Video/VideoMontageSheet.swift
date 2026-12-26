@@ -34,7 +34,7 @@ struct VideoMontageSheet: View {
             Picker("Pace", selection: $pace) {
                 ForEach(MontagePace.allCases, id: \.self) { Text($0.label).tag($0) }
             }
-            .pickerStyle(.segmented)
+            .pickerStyle(.segmented).neutralSegments()
             Picker("Transitions", selection: $style) {
                 ForEach(MontageStyle.allCases, id: \.self) { Text($0.label).tag($0) }
             }
@@ -56,7 +56,7 @@ struct VideoMontageSheet: View {
                     model.makeMontage(files: files, music: music, pace: pace, style: style, size: size, fps: fps, seed: seed,
                                       clipSound: clipSound)
                 }
-                .keyboardShortcut(.defaultAction)
+                .keyboardShortcut(.defaultAction).buttonStyle(.rawboyPrimary)
                 .disabled(files.isEmpty)
             }
         }

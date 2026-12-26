@@ -104,11 +104,17 @@ final class VideoExporter: @unchecked Sendable {
         videoOut.supportsRandomAccess = multiPass
         guard reader.canAdd(videoOut) else { throw Failure(message: "Cannot read the timeline's video") }
         reader.add(videoOut)
+        // The sound has a reader of its own, as a precaution: a multi-pass export once waited for good in the pictures'
+        // copyNextSampleBuffer while one reader did both. It never came back in 50 runs with either, so the cause isn't known.
+        var soundReader: AVAssetReader?
         var audioOut: AVAssetReaderAudioMixOutput?
         if !timeline.audioTracks.isEmpty {
+            let r = try AVAssetReader(asset: timeline.composition)
+            r.timeRange = range
             let out = Self.soundOutput(timeline, float: limiter != nil)
-            if reader.canAdd(out) {
-                reader.add(out)
+            if r.canAdd(out) {
+                r.add(out)
+                soundReader = r
                 audioOut = out
             }
         }
@@ -145,6 +151,11 @@ final class VideoExporter: @unchecked Sendable {
             writer.cancelWriting()
             throw reader.error ?? Failure(message: "Cannot start reading")
         }
+        if let soundReader, !soundReader.startReading() {
+            reader.cancelReading()
+            writer.cancelWriting()
+            throw soundReader.error ?? Failure(message: "Cannot read the sound")
+        }
         writer.startSession(atSourceTime: range.start)
         let start = range.start.seconds
         let passes = Flag()
@@ -177,9 +188,10 @@ final class VideoExporter: @unchecked Sendable {
             group.notify(queue: .global()) { continuation.resume() }
         }
 
-        if isCancelled || reader.status == .failed {
-            let error = reader.error
+        if isCancelled || reader.status == .failed || soundReader?.status == .failed {
+            let error = reader.error ?? soundReader?.error
             reader.cancelReading()
+            soundReader?.cancelReading()
             writer.cancelWriting()
             try? FileManager.default.removeItem(at: url)
             if isCancelled { throw CancellationError() }

@@ -102,14 +102,20 @@ extension VideoEditorModel {
 
     // MARK: For the sites
 
-    /** The version [site] gets: the one on screen if it fits, else the first that does; nil when none does. */
-    func project(for site: VideoDestination) -> VideoProject? {
-        let all = [shown, project] + project.versions.map { project.applied($0.id) }
+    /** The version [site] gets: the one on screen if it fits, else the first that does (without an id: the main one); nil when none does. */
+    func version(for site: VideoDestination) -> (id: UUID?, project: VideoProject)? {
+        let all: [(id: UUID?, project: VideoProject)] = [(versionID, shown), (nil, project)] + project.versions.map { ($0.id, project.applied($0.id)) }
         // The shape it shows largest first, then what is on screen.
         let best = Double(site.bestWidth) / Double(site.bestHeight)
-        return all.filter { site.accepts(width: $0.width, height: $0.height) && $0.duration > 0 }
-            .min { abs(log(Double($0.width) / Double($0.height) / best)) < abs(log(Double($1.width) / Double($1.height) / best)) - 1e-6 }
+        func off(_ p: VideoProject) -> Double { abs(log(Double(p.width) / Double(p.height) / best)) }
+        return all.filter { site.accepts(width: $0.project.width, height: $0.project.height) && $0.project.duration > 0 }
+            .min { off($0.project) < off($1.project) - 1e-6 }
     }
+
+    func project(for site: VideoDestination) -> VideoProject? { version(for: site)?.project }
+
+    /** The name of version [id], as the versions' menu has it. */
+    func versionName(_ id: UUID?) -> String { project.versions.first { $0.id == id }?.name ?? "Main" }
 
     /** What [site]'s file is made of: the version in the size it is sent in, and its settings. */
     func siteExport(_ site: VideoDestination) -> (project: VideoProject, settings: VideoExportSettings)? {

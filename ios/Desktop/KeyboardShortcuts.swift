@@ -219,6 +219,7 @@ final class KeyboardShortcuts {
             case .d:
                 guard video.selected != nil else { return event }
                 video.duplicateSelected()
+            case .a: video.selectAllClips()
             default: return event
             }
             return nil

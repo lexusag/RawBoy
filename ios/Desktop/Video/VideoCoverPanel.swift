@@ -55,51 +55,58 @@ struct VideoCoversSection: View {
     private var auto: VideoAutoCover? { model.project.autoCover }
 
     var body: some View {
+        if above {
+            VideoSection("Covers", edited: !clip.covers.isEmpty, onReset: { model.removeCovers(clip.id) }) { content }
+        } else {
+            VideoPart("Covers", edited: !clip.covers.isEmpty, onReset: { model.removeCovers(clip.id) }) { content }
+        }
+    }
+
+    @ViewBuilder
+    private var content: some View {
         let doubts = model.shown.coverDoubts.filter { $0.clip == clip.id }
-        VideoSection("Covers", edited: !clip.covers.isEmpty) {
-            if let auto {
-                if let why = model.coverTrouble[clip.path] {
-                    VideoHint("Auto Cover can't look through this clip: \(why)")
-                } else if !clip.unsearched(auto.search.parts, bareOnly: auto.bareOnly).isEmpty {
-                    VideoHint("Auto Cover will look through this clip.")
-                } else if !clip.covers.contains(where: { $0.found != nil }) {
-                    VideoHint("Auto Cover looked through this clip and has nothing covered in it.")
-                }
+        if let auto {
+            if let why = model.coverTrouble[clip.path] {
+                VideoHint("Auto Cover can't look through this clip: \(why)")
+            } else if !clip.unsearched(auto.search.parts, bareOnly: auto.bareOnly).isEmpty {
+                VideoHint("Auto Cover will look through this clip.")
+            } else if !clip.covers.contains(where: { $0.found != nil }) {
+                VideoHint("Auto Cover looked through this clip and has nothing covered in it.")
             }
-            ForEach(clip.covers) { c in VideoCoverPanel(model: model, clip: clip.id, cover: c, alone: clip.covers.count == 1).id(c.id) }
-            VideoRow {
-                if !above {
-                    Menu("Cover Something…") {
-                        ForEach(VideoCoverKind.allCases, id: \.self) { k in Button(k.label) { model.startPicking(.cover(k)) } }
-                    }
-                    .fixedSize()
-                    .help("Click a face, a body part or a sign on the picture, or draw a box around anything")
-                }
-                Menu("Find") {
-                    ForEach(VideoBodySearch.allCases, id: \.self) { s in Button(s.label) { model.coverFound(s, in: clip.id) } }
+        }
+        ForEach(clip.covers) { c in VideoCoverPanel(model: model, clip: clip.id, cover: c, alone: clip.covers.count == 1).id(c.id) }
+        VideoRow {
+            if !above {
+                Menu("Cover Something…") {
+                    ForEach(VideoCoverKind.allCases, id: \.self) { k in Button(k.label) { model.startPicking(.cover(k)) } }
                 }
                 .fixedSize()
-                .help("Looks through the whole clip and covers every face or private part it finds")
+                .help("Click a face, a body part or a sign on the picture, or draw a box around anything")
             }
-            .controlSize(.small)
-            if clip.covers.isEmpty {
-                VideoHint("Hides a face, a body part, a sign or anything else under a blur, a light leak or a flare that follows it. "
-                    + "Find looks for them in this clip, Auto Cover in all of them.")
+            Menu("Find") {
+                ForEach(VideoBodySearch.allCases, id: \.self) { s in Button(s.label) { model.coverFound(s, in: clip.id) } }
+            }
+            .fixedSize()
+            .help("Looks through the whole clip and covers every face or private part it finds")
+        }
+        .controlSize(.small)
+        if clip.covers.isEmpty {
+            VideoHint("Hides a face, a body part, a sign or anything else under a blur, a light leak or a flare that follows it. "
+                + "Find looks for them in this clip, Auto Cover in all of them.")
+        } else {
+            Toggle(model.version.map { "Covers in “\($0.name)”" } ?? "Covers in the main version", isOn: Binding(get: { model.shown.coversShown }, set: { on in
+                if let v = model.versionID { model.editVersion(v) { $0.coversShown = on } } else { model.edit { $0.coversShown = on } }
+            }))
+            if let note = model.crowdedNote(model.shown) { VideoHint(note + " Until then nothing is exported.") }
+            if above {
+                VideoHint("Watch the clip through before you publish it.")
+            } else if doubts.isEmpty {
+                VideoHint("The tracker was sure all along. Still, watch the clip through before you publish it.")
             } else {
-                Toggle(model.version.map { "Covers in “\($0.name)”" } ?? "Covers in the main version", isOn: Binding(get: { model.shown.coversShown }, set: { on in
-                    if let v = model.versionID { model.editVersion(v) { $0.coversShown = on } } else { model.edit { $0.coversShown = on } }
-                }))
-                if let note = model.crowdedNote(model.shown) { VideoHint(note + " Until then nothing is exported.") }
-                if above {
-                    VideoHint("Watch the clip through before you publish it.")
-                } else if doubts.isEmpty {
-                    VideoHint("The tracker was sure all along. Still, watch the clip through before you publish it.")
-                } else {
-                    VideoHint("The tracker wasn't sure here. Look, and drag the cover where it is off:")
-                    ForEach(doubts) { d in
-                        Button("\(VideoEditBar.clock(d.start)) to \(VideoEditBar.clock(d.end))") { model.pause(); model.seek(to: (d.start + d.end) / 2) }
-                            .buttonStyle(.link).font(.caption)
-                    }
+                VideoHint("The tracker wasn't sure here. Look, and drag the cover where it is off:")
+                ForEach(doubts) { d in
+                    Button("\(VideoEditBar.clock(d.start)) to \(VideoEditBar.clock(d.end))") { model.pause(); model.seek(to: (d.start + d.end) / 2) }
+                        .buttonStyle(.link).font(.caption)
                 }
             }
         }
@@ -229,8 +236,8 @@ struct VideoCoverLookPanel: View {
 
     private func again(random: @escaping (inout VideoCover) -> Void, variation: @escaping (inout VideoCover) -> Void) -> some View {
         VideoRow {
-            Button("Random", systemImage: "dice") { change(nil, random) }.help("Another one, of any type")
-            Button("New Variation") { change(nil, variation) }.help("The same type and colours, drawn anew")
+            Button("Random", systemImage: "dice") { change(nil, random) }.help("One of any type")
+            Button("Another One") { change(nil, variation) }.help("The same type and colours, drawn anew")
         }
         .controlSize(.small)
     }

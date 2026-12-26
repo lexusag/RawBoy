@@ -252,6 +252,9 @@ struct DesktopCommands: Commands {
             // Single keys (Space, S, Q, W, ⌫) come through the key monitor (KeyboardShortcuts.handleVideo).
             Button("New Project") { video.newProject() }.keyboardShortcut("n").disabled(!videoReady)
             Button("Open Project…") { video.openPanel() }.disabled(!videoReady)
+            Menu("Open Recent") {
+                ForEach(video.recent, id: \.self) { url in Button(url.deletingPathExtension().lastPathComponent) { video.open(url) } }
+            }.disabled(!videoReady || video.recent.isEmpty)
             Button("Save Project") { video.save() }.keyboardShortcut("s").disabled(!videoReady || video.project.clips.isEmpty)
             Button("Save Project As…") { video.saveAs() }.keyboardShortcut("s", modifiers: [.command, .shift])
                 .disabled(!videoReady || video.project.clips.isEmpty)
@@ -294,7 +297,7 @@ struct DesktopCommands: Commands {
                     .disabled(video.project.rangeIn == nil && video.project.rangeOut == nil)
             }.disabled(!videoReady || !hasClips)
             Menu("Version") {
-                Button("Whole Edit") { video.versionID = nil }
+                Button("Main") { video.versionID = nil }
                 ForEach(video.project.versions) { v in Button(v.name) { video.versionID = v.id } }
             }.disabled(!videoReady || video.project.versions.isEmpty)
             Button("Before and After (B)") { video.toggleDivider() }.disabled(!videoMode || !hasClips)
@@ -305,7 +308,8 @@ struct DesktopCommands: Commands {
             Button("Trim End to Playhead (W)") { video.trimEndAtPlayhead() }.disabled(!hasVideo)
             Button("Freeze Frame") { video.freezeFrame() }.disabled(!hasVideo)
             Button("Duplicate (⌘D)") { video.duplicateSelected() }.disabled(!videoReady || video.selected == nil)
-            Button("Hide or Show (H)") { video.toggleHidden() }.disabled(!videoReady || video.selected == nil)
+            Button("Select All Clips (⌘A)") { video.selectAllClips() }.disabled(!videoReady || !hasClips)
+            Button("Leave Out or Show Again (H)") { video.toggleHidden() }.disabled(!videoReady || video.selected == nil)
             Button("Delete (⌫)") { video.deleteSelected() }.disabled(!videoReady || video.selected == nil)
             Divider()
             Button("Copy Look and Settings (⌘C)") { video.copyGrade() }.disabled(!videoReady || clip == nil)
