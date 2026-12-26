@@ -10,7 +10,7 @@ import Metal
  * `prepare` uploads what the pass reads (once per frame, before any `encode`); one per renderer, not thread-safe.
  */
 final class CensorPass {
-    enum Role { case preview, tile, base, halo, bokeh, export }
+    enum Role { case preview, tile, base, halo, glow, bokeh, export }
 
     /** Where an input texture sits in the full-resolution image: its texel (0, 0) corner and full-res px per texel. */
     struct Placement: Equatable {
@@ -128,7 +128,7 @@ final class CensorPass {
         if let scissor { e.setScissorRect(scissor) }
         let u = uniforms(c, at, view)
         e.setRenderPipelineState(pipeline)
-        u.bytes.withUnsafeBytes { e.setFragmentBytes($0.baseAddress!, length: $0.count, index: DevelopLayout.censorBufferIndex) }
+        e.setFragmentBlock(u, index: DevelopLayout.censorBufferIndex)
         let textures: [String: MTLTexture] = ["uInput": input, "uCensorSource": source, "uCensorMask": mask, "uCensorColour": colour]
         for (name, index) in DevelopLayout.censorTextures {
             e.setFragmentTexture(textures[name], index: index)

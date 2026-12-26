@@ -88,7 +88,9 @@ correctly); **Settings › Mirror selfies** (Android; iOS: *Mirror front camera*
   view. Nothing happens on its own: only a tap acts. On a locked phone, anything that leaves the camera asks to
   unlock first. Shooting isn't affected: Android reads a 1280 px greyscale copy of the viewfinder about three times
   a second with ZXing on a background thread (skipped while a burst merges); the iPhone uses AVFoundation's own QR
-  detector next to its face detection. On by default; **Settings → QR codes** turns it off.
+  detector next to its face detection. On by default; **Settings → QR codes** turns it off. On the iPhone a link's
+  registered domain is always shown whole and bold (`login.bank.com.` dimmed before **evil.io**), subdomains are cut from
+  the start, and look-alike foreign letters show as `xn--…`.
 - **Smudged lens warning** (iOS 26 and later): when the phone thinks the active lens is smudged, an orange notice at
   the top of the viewfinder says *The lens looks smudged: wipe it*; it goes by itself once the lens reads clean. It
   uses AVFoundation's own lens smudge detection (one run every 10 s, read every 15 s), and needs two smudged readings
@@ -183,7 +185,7 @@ correctly); **Settings › Mirror selfies** (Android; iOS: *Mirror front camera*
   paired), paired deletion, and a 3-column grid with media filters (**All** / **Photos** / **RAW** / **Video**),
   **long-press** to start multi-select batch share/delete, and **pull down from the top** (or the header bar) to return
   to the camera. Paired RAW + JPEG/HEIC captures
-  appear as a single entry with a `RAW+JPG` / `RAW+HEIC` badge. On launch, the shutter thumbnail loads the latest saved
+  appear as a single entry with a `RAW+JPG` / `RAW+HEIC` badge (iOS: `JPEG + RAW`, the file on screen first, so `RAW + JPEG` once the RAW is edited). On launch, the shutter thumbnail loads the latest saved
   shot automatically and also updates after video recording. On **iOS**, PhotoKit reads the `RawBoy Camera` and
   `RawBoy Camera RAW` albums (with an in-session preview fallback if only add-only Photos access was granted); a
   one-asset RAW+JPEG pair (below) is one entry, shown (grid, pager, shutter thumbnail) from its own JPEG, never Photos'
@@ -191,6 +193,151 @@ correctly); **Settings › Mirror selfies** (Android; iOS: *Mirror front camera*
   **Android**, MediaStore Scoped Storage reads the app's own shots with no `READ_MEDIA_IMAGES` permission, supports
   session-only review over the lock screen, and includes one-tap **Edit** (into RawBoy Pro when installed) and
   **Photos** (external viewer) actions.
+- **Only in RawBoy** (iOS, 2026-12-25): **Settings › Saving › Save to** chooses where new photos and videos go: **Photos** (as always), or **Only in RawBoy**, the
+  gallery inside the app. It holds for JPEG, RAW, the two together, bursts, long exposures and videos; a timelapse is in the app until you save it. The choice is taken at the shutter:
+  a shot still being developed goes where it was meant to, also after a crash. A small box on the gallery button shows that it is on.
+  - In the gallery these shots stand among the others with the same box beside the format, and **Only in RawBoy** in the filters shows them alone. Edit, share, Keep and Reject work as for any photo.
+  - **To Photos** under the photo, or for several with **Select**, saves copies into **Photos › RawBoy Camera**: an edited photo as it looks here, and the RAW with it. The shot and its edits stay in RawBoy, shown once and
+    without the box; if the copy is deleted in Photos, the box is back.
+  - Deleting asks first, and it is for good: there is no Recently Deleted for them. A copy in Photos stays.
+  - **Settings › Saving › In RawBoy now** counts them with the space they take, and saves all of them to Photos. The files are in Files › On My iPhone › RawBoy Camera and in the
+    phone's backup. Deleting RawBoy deletes them.
+  - It hides nothing: whoever opens the app or Files sees them.
+  - Without access to Photos a shot meant for Photos waits in RawBoy; **Keep here** on the message leaves it there and switches to Only in RawBoy.
+- **Keep and Reject** (iOS, 2026-12-24): two buttons in the gallery's viewer. Either one marks the photo and goes on to the next; the same button again takes
+  the mark off. In the grid a kept photo has a tick, a rejected one a cross and is dimmed, and **Kept** shows only the kept ones. A mark is a note in the app.
+  While photos are marked, the bar under the grid leads on: **Select Kept (3)** selects them all, to export, paste edits or delete, and **Delete Rejected (4)**
+  deletes those after one question (iOS's own for photos in Photos, the app's for those only in RawBoy). The counts follow the filter in use. Nothing is deleted by a mark alone.
+- **All Photos** (iOS, 2026-12-26): the button at the top of the viewer opens the grid; a swipe down still does. Held sideways the viewer has its buttons in a
+  column at the right of the photo, and the grid has five photos in a row with its bars at the top and bottom.
+- **Photo editor** (iOS, 2026-12-24): **Edit** in the gallery opens a photo, RAW or JPEG. Under the photo there are always the same three things: a row of
+  names, one ruler and four tabs, **Look**, **Adjust**, **Retouch** and **Crop**; a yellow dot marks a tab with edits. It always opens on **Adjust**, whatever tab was used last.
+  - **The row**: a plain name is a value: pick it and turn the ruler. The picked one is yellow, one that was changed is white with its number, one that wasn't is
+    grey. Double tap a name, or tap **↺** right of the ruler, to put it back. A dark pill does something with one tap; a pill with **›** opens something of its own, and the
+    row then starts with **‹** and the way back. The values scroll sideways, the pills at both ends stay.
+  - **What is edited** stands at the top of the screen: **Whole photo**, **Effects**, or the name of a local edit on a yellow pill, whose **✕** goes back to the whole photo. The
+    **layers button** left of the ruler is there in every tab, and yellow while a local edit is open.
+  - **Hold the photo** to see it as shot (a card says so the first time), double tap for 100%. **Show histogram** in ⋯ brings the histogram; two fingers on the photo do it too.
+  - **Adjust** starts with **Auto** (RAW: the camera's own light and white balance, nothing else), then Exposure, Contrast, Highlights, Shadows, **Warmth** and **Saturation**. Numbers count from
+    the photo as it was shot, so 0 everywhere is what the camera saved. **More ›** puts the rest into the same row: Whites, Blacks, Local contrast, Tint, White balance (**Pick**),
+    Sharpening, Noise and Color noise, with **Curve ›** (curve and levels) at the right. It starts with the first value that was changed, else Whites; the yellow dot on **More ›** says there is one. **‹ Adjust** goes back.
+  - **Curve and Levels** are drawn over the lower part of the photo with the histogram of the channel picked: **RGB**, **R**, **G** or **B**, in Levels also **L**, the lightness. A dot marks a channel
+    with edits, **Reset** clears the one on screen. The histogram is of the picture as that channel gets it, after the film or LUT, so it stays still while you turn the value.
+  - **Levels**: the triangles under the histogram are **Black**, **Mid** and **White**, those over it **Out black** and **Out white**. Drag one, or touch it and turn
+    the ruler. **Auto** puts black and white where the channel begins and ends; on RGB no channel is cut, so the colours don't shift.
+  - **Curve**: tap the line for a new point, drag a point, double tap it (or the bin) to remove it; the two end points stay. The ruler turns what
+    comes out of the point; beside the photo, held sideways, **Input** and **Output** are both in the list.
+    The **dropper** puts a point at the tone you tap in the photo.
+  - The switch **RGB | Lab** on the photo brings the curves of **Lab**: **L** changes the lightness and keeps the hue, **a** goes from green to magenta, **b** from blue to
+    yellow. Both sets work at once, RGB first; a dot shows where edits are. Use a and b to pull similar colours apart or to take away a cast without touching the light.
+    Grey is locked in the middle of a and b, so stones and shirts stay neutral: tap the lock to move it, double tap it or **Reset** to lock it again. The graph is
+    enlarged 2.5× around grey, where the everyday colours are; tap **2.5×** for the whole range. Colours pushed further than a picture can hold are eased back with their
+    hue and lightness kept. A version of the app without these curves leaves them out. The curve of the effects' **Tone** has them too.
+  - **Local edits** change a part of the photo, up to 16 of them. The layers button opens the list, the newest on top and **Whole photo** under them all: a tap picks one and closes
+    the list. **+** asks **What to change?**: **A spot** (a soft circle), **Sky or ground** (a gradient), **Paint it** (a brush), **Everything again** (the whole photo once more) or
+    **A face** (a circle around the largest face found). The eye switches one off, holding and dragging moves it in the list; ⋯ has Edit mask, Invert mask, Rename, Duplicate, Copy, Reset adjustments and Delete.
+    - The row of a local edit starts with a switch. **Adjust** has Exposure, Contrast, Highlights, Shadows, Clarity, Warmth, Tint, Saturation and **Curve ›**; **Mask** has Strength with Bend (gradient)
+      or Feather (spot), **Invert** and **Brush**. The other tabs are only for the whole photo: they are dimmed, and say so when tapped.
+    - The **handles** on the photo work in both: arrows for an edge or an end, the cross to move it, the round arrow to turn it. How soft a gradient is, is the distance between its two ends. Beside the
+      handles a finger has the photo as ever. Around something small, a face in a group, they stand outside it. In **Mask**, two fingers size and turn the mask instead of zooming.
+    - The mask is **tinted** for a second when a local edit is picked and while a handle is held or the brush paints: red, or blue where the photo under it is red or orange. The other local edits
+      have a small **pin** on the photo; a tap on it picks that one.
+    - **Brush** paints and **Erase** takes away, on any kind of mask. **Size** is as seen on the screen, so it gets finer when zoomed in. **Auto edge** paints only over colours
+      like the one under the middle of the brush. **Strength** weakens the whole local edit.
+    - A local edit comes after the photo's own light; its levels and curve after the film and the photo's own.
+    - **Copy edits** takes them with their masks and **Paste edits** puts them in place of those there are, at the same place of the frame. The card after a paste then offers **Move**:
+      one finger moves them all together, two size and turn them, **Reset place** brings them back. **Copy** in the ⋯ of one adds that one to another photo's. After a paste in the editor, brush masks are
+      marked **Check** until you open them or go on to another photo.
+  - The order is film or LUT, levels, curve, the local edits' levels and curves, then light leaks and other effects; within each, RGB first, then the single channels, then Light, then a and b.
+  - **Warmth** of a RAW is in kelvin, starting at the photo's own; of a JPEG, whose white is already part of the picture, it goes from −100 to 100. **Tint** goes from green to
+    magenta. A black and white photo has no Saturation.
+  - Photos taken from now on change their Saturation in a way that keeps hues: turned up, red stays red rather than going orange. The same number is as
+    strong as before, and earlier RAWs and photos already edited keep the old one.
+  - **RAW or JPEG**: a photo with a RAW is edited as its RAW, one without as its JPEG or HEIC; the label beside the counter on the photo says which. A pair's JPEG
+    stays in Photos as it is. A pair whose JPEG was edited in an earlier version keeps those edits and opens as its JPEG until
+    **Revert to original**; if both files were edited, the last edited one shows, the editor says that the other has edits too, and Revert brings those out.
+  - **A series**: swipe the photo (while the whole of it is shown) to go on to the next, or tap the counter on the photo and pick one in the strip that comes down over its edge. Each keeps its own
+    undo until the editor is closed. The next photo is opened ahead while the phone is cool and has memory to spare.
+  - **Look**: the photo with every film, look and black and white stock of the camera on small cards. Tap one to use it; the ruler sets its strength
+    (0-100, double tap = 100, or the strength it was shot with). What you turned by hand stays turned as far, and a white balance set by hand stays. **As shot** gives back
+    the photo to the last digit. On a JPEG or HEIC, which has its look in the picture already, a film comes on top of that.
+  - **Effects ›**, right of the strength in Look, has every effect with its number, or **Off**; the eye at the row's end switches the picked one off and on again with its value, and one the photo
+    never had starts where it shows. **Grain** (0-100; with a film stock on, the stock's own grain from 0 to 200, where 100 is the stock as it is), **Bloom** and **Halation** (0-100),
+    **Frame** (a film frame or the date, made the way the camera's settings say), **Light leak** (0-100; **Another** gives a new random one) and **Tone**.
+    - Bloom is the soft, neutral haze of a lens; Halation is the tight red-orange glow of a film's base around lamps and signs. It works with any film or none, on RAW and JPEG, and leaves grey
+      things, skies and blue lights almost alone; in black and white it is grey. A film stock's own slight halation stays under it. Another film keeps how far you turned the grain.
+    - **Tone** is the last step, over the look, levels and the other effects: Exposure (±2 EV, black and white stay in place), Contrast, Warmth, Saturation and a **Curve** of its own.
+    - What the photo was taken with is there and on. An effect that is **In photo** already, in a JPEG's pixels, can't be added a second time.
+    - Effects are copied, pasted and saved in presets as one part. A pasted frame or date says what is known of the photo it is put on.
+  - **Sharpening, Noise and Color noise** are 0-100 as they are, from what the camera measured. **Local contrast** goes from −100 to 100.
+  - **White balance dropper** (More, then **White balance**; Warmth and Tint stand in the row meanwhile, the pipette beside them puts it away): tap something grey or white, and it sets the temperature and tint. Or hold and move the finger: a loupe shows the place under it, the photo
+    changes at once, and letting go keeps it as one undo step. Blown out or black places aren't taken, and the dropper stays on. Two fingers zoom meanwhile.
+  - **Retouch** has three parts on a switch at the start of the row, and looks for faces only when it is opened; the picture stays as it is until a value is turned.
+    - **Skin**: Amount, Blemishes, Skin even, Redness, Under-eyes, Lines and Shine. **Eyes & teeth**: Eye whites, Iris light, Iris color, Sharpness and
+      Teeth. **Auto** in each sets a light, natural retouch. At 100 a value is plain to see, 50 looks natural; pores, dark moles and the light on the face stay. A beard is left alone: only
+      the skin around it is retouched. The faces are made ready as soon as the tab opens (**Getting the face ready…**), so the first value shows at once.
+    - Every face has values of its own. The row over the photo has **All** and each face; a dot marks a face that differs, **Mixed** a value that isn't the same
+      for everybody. Tap a face in the photo to pick it and tap it again to look closer. A face that was missed: **+**, then tap it.
+      The **eye** over the photo's lower right corner tints the skin the retouch works on and outlines the face; the eyes and lips, which are left out, are dashed.
+    - **Heal**: tap a spot or paint over it. **Heal** blends in a clean place nearby, **Clone** copies it as it is; drag the source's ring to take it from elsewhere.
+      Size, Feather and Opacity are on the ruler, the bin takes the selected spot away. It works on any photo, with or without faces.
+    - Holding the photo shows it without the retouch too, and **Revert to original** removes it all. **Copy edits** takes the selected face's values for everybody in the
+      other photo; healed spots only when **Healing spots** is ticked in Choose parts.
+    - Eye sharpness is worked out on the editor's 2048 px copy, so on a face that is small in the photo it does little.
+  - **Crop**: drag the frame's corners, edges or inside; **Aspect** (Free, Original, 1:1, 5:4, 4:3, 3:2, 16:9, standing or lying), **Rotate** (a quarter turn), **Flip**,
+    **Straighten** (±45°, steps of 0.1°), **Vertical** and **Horizontal** for tilted lines. The tab shows the whole picture, the others the cut one. Swiping to the next photo and zoom are off in it.
+  - **Held sideways** the photo takes the whole height, with undo, export and ⋯ at the left; what is edited, the values in a list, the ruler, the layers button, the pills and **↺** at the right, beside the tabs. **‹** stands at the top of the column. There is no More: the list of Adjust goes on under **More light**, **Color** and **Detail**.
+  - **Copy edits** (⋯, in the editor and the viewer) takes the look, effects, light, levels and curves, colour, detail, the retouch and the local edits (not the crop or healed spots). In the editor, **Choose parts** on the card after a paste lets you paste only some of it, or the crop too; the next photos get the same. In the viewer, **Copy some edits…** lets you choose and remembers it. **Paste edits** shows up
+    on the next photo, in ⋯, and in the grid after **Select**, for several photos at once, with one **Undo paste** for all of them. A paste replaces the
+    copied values and nothing else. Values are as far from each photo's own shot as on the first one; a changed RAW white balance goes over as it is. A JPEG
+    keeps its own white balance, a black and white photo stays without colour. The grid and the strip mark edited photos.
+  - **Matched**: the camera meters every frame anew, so a paste also evens the photos out with the one the edits came from, in exposure and (RAW) white
+    balance, if those were copied. The card on the photo says by how much, and its switch **Match exposure** goes back to the plain paste. In the grid, **Matched: On** beside
+    **Undo paste** lists what each photo got and has a switch for each of the two. The choice is remembered. A photo of another scene (day and night) is
+    left as pasted.
+  - **Presets…** (⋯): **Save new** keeps the edits of a photo, its film too, under a name; you tick what goes in (never the crop). Tap a preset to put it
+    on, hold it to rename or delete it. White balance is kept as a shift from the photo's own, so that a preset suits any light. **Presets** in the grid's
+    **Select** puts one on several photos, with one **Undo preset**.
+  - **Lost light and shadows**: tap the histogram (**Show histogram** in ⋯). Blown areas turn red, crushed ones blue, until you tap it again. With a film that means the white of its
+    paper and its deepest black, which are not quite the white and black of the screen.
+  - **Originals in iCloud** are downloaded when the photo is opened, with the progress shown; other photos can be opened meanwhile. Without a connection the
+    editor says so and goes on by itself once there is one. A photo opened before may open without its original; 100%, Share and Save copy then still need it.
+    A photo deleted in Photos while it is open keeps its edits, for when it is recovered.
+  - The ruler works while a photo is still being opened; the values land on it when it is there. Only a RAW without a record of its shot has to open first.
+  - **Export** is one sheet everywhere: at the top of the editor, under the photo in the gallery, and for several with **Select**. It opens with the settings used
+    last, and nothing is saved before you say so there. JPEG, HEIC (both with a quality in %), PNG or TIFF (16-bit), all with the photo's EXIF; the whole size or
+    3000, 2048 or 1280 pixels on the long side; Display P3 or sRGB. **Include location** is there when a photo has a place and off until you turn it on: the copy
+    then says nothing of where it was taken. **File size** is worked out from part of the photo with the real encoder, usually within a few percent (HEIC of a very
+    large photo about 10%); for several photos it is their sum.
+  - **Save to Photos** saves finished copies, **Share** gives them to another app. The same photo with the same edits and settings isn't saved twice. A JPEG or HEIC
+    without edits is copied as it is when that is what the settings ask for (same format, whole size, quality 90 or more); only the place is wiped from it.
+    Videos among the chosen go along with **Share**.
+  - **RAW + edits**, the last format, gives the RAW files with an XMP file of the edits beside each, which RawBoy on a computer opens: **Save to Files** or **Share**.
+    Photos without a RAW are left out, and the sheet says how many.
+  - The sheet then shows **Exporting 2 of 4** with **Stop**, which acts at once and keeps the photos already exported. Pulled down it becomes a small card, and you go on
+    in the gallery. Saving to Photos works while the gallery is open, and goes on from the same photo after the app was left or ended.
+  - Held sideways the sheet is a card in the middle of the screen, with the settings at the left and the size and buttons at the right.
+    **Open Photos** is in the viewer's ⋯.
+  - **Saved as you go**, at every finger-up, in the app's own storage; the original in Photos is never changed. If the system ends the app, the editor
+    comes back to the same photo and value within ten minutes; later the camera comes first. Edits of a deleted photo are kept for 30 days.
+  - **Revert to original** (⋯, in the editor and the gallery) goes back to the look the photo was shot with, whatever the camera is set to now, and can
+    be undone. The camera records that look when it saves a RAW; an older RAW opens with the default look, once and for all.
+    A copy of the record is in the DNG itself (one private tag; the raw data stays as it was, and no place is in it), for when the app's own is
+    gone: the app installed again, a new phone.
+  - The editor opens over the gallery: the photo moves into its place while the controls change around it, and back on closing (with Reduce Motion it only fades).
+  - The gallery shows the edited picture, marks it **Edited** and shares it at full size with its EXIF; **Share RAW** (⋯) gives the untouched DNG.
+    A RAW shot with a date stamp or film frame has it in the editor and in its copies, as in the camera's JPEG (RAWs from before 2026-12-25 don't);
+    Crop shows the photo without it.
+  - **What a JPEG has already**: new JPEG and HEIC files list the effects in their pixels (look, grain, bloom, halation, leak, frame, date) in the EXIF
+    comment (`RawBoy effects: …`), and the editor reads it. A pair's JPEG without the list goes by its RAW's record; of any other photo nothing is known.
+  - The photo stands still whichever tool is open: only the panel under it changes.
+  - The camera stops at once while the editor is open.
+- **Wide colour** (iOS, 2026-12-24): new photos are developed, shown and saved in **Display P3** (viewfinder, JPEG, editor), so strong reds, oranges
+  and greens that sRGB cut off reach the file; colours inside sRGB and B&W stay as they were. LUT looks get back the colour they lost to sRGB. Every
+  photo carries a mark (`wideColor` in the capture record and the edits): photos and edits from before keep the look they had. The preview inside a
+  DNG, video and timelapse stay sRGB. The viewfinder still gets sRGB frames from the camera, so the strongest colours show fully only in the photo.
+  The film stocks' print tables for P3 (`ios/luts/spektrafilm_p3`) are used for new photos (`CaptureRecipe.wideFilmDefault`):
+  strong colours are richer and ordinary ones shift a little; each photo remembers which tables it was made with.
 - **Share over Wi-Fi** (Android, 2026-12-20): in the gallery grid, **Select**, tick photos, RAWs or videos and tap **Wi-Fi**. A screen shows a QR code and a short address (`http://192.168.x.x:8765/abcd`); scan it with another phone or open it on a PC on the same Wi-Fi (or the phone's hotspot) to get a page that lists the chosen items with a download link per file, a `.zip` per item and one for all (the same read-only server as RawBoy Video's Send to PC: `engine/.../share/`, `share/WifiShareSession.kt`). A photo with its RAW is one item. Files are read from where they are: nothing is copied, moved or deleted. The screen stays awake and a foreground service keeps it fast; sharing stops when you leave the screen or after 10 minutes without use. Plain HTTP on the local network: the 4-character code in the address is the access control, so use a network you trust. Adds the Internet permission (a local server needs it; the camera still makes no outgoing connections). iOS has AirDrop, so no port.
 - **Merge 8 frames** (the burst button in the top bar, or Settings; **Auto** by default): each shot without flash takes 8 raw frames in a quick burst and
   merges them into one DNG before developing, as the phone's HDR+ does for its own JPEGs: each frame is aligned to the
@@ -219,7 +366,7 @@ correctly); **Settings › Mirror selfies** (Android; iOS: *Mirror front camera*
   default (Settings: 70–100). jpegli's adaptive quantisation gives fewer artefacts per byte than libjpeg.
 - **HDR gain map** (Android, **Settings → HDR gain map**, off by default): saves the JPEG as an **Ultra HDR JPEG**. The picture itself is unchanged; a small second image (the gain map) tells HDR screens to show highlights brighter, up to 1.5 stops, easing smoothly from 60% to 100% of the look's white with a gentle spatial blur (scaled by the active film stock or LUT's white level so dimmed film whites still lift without blowing out midtones). Apps that don't know gain maps show the normal photo. The gain map is worked out from the finished picture, so it makes the highlights brighter on an HDR screen but doesn't bring back detail the picture already lost; a photo with nothing bright stays an ordinary JPEG. (`kKnee`, `kWhite`, `kHeadroomEv` in `ultrahdr.h`).
 - In **B&W** mode (also with Film on) the random light leak goes grey with the picture.
-- **Random light leak** (Android and iOS, **Settings → Random light leak**, on the iPhone under **Photo → Effects**; off by default): adds one random procedural film leak to saved JPEGs: an edge burn, blob, sprocket holes, rebate glow, flare or start of roll, with random colours and placement. **Frequency** (1/5, 2/5, 3/5, 4/5 or 5/5, default 5/5) picks how many shots in each 5-photo sequence get a leak at randomly shuffled positions, so lower frequencies stay unpredictable. **Short-side sprockets** (off by default) also allows sprocket holes on the short edges. The DNG is untouched and the viewfinder doesn't show it. iOS draws the same leaks (`FilmLeaks.randomForCamera`) and the same shuffled 5-photo sequence (`LightLeakSequence`).
+- **Random light leak** (Android and iOS, **Settings → Random light leak**, on the iPhone under **Photo → Effects**; off by default): adds one random procedural film leak to saved JPEGs: an edge burn, blob, sprocket holes, rebate glow, flare or start of roll, with random colours and placement. **Frequency** (1/5, 2/5, 3/5, 4/5 or 5/5, default 5/5) picks how many shots in each 5-photo sequence get a leak at randomly shuffled positions, so lower frequencies stay unpredictable. **Short-side sprockets** (off by default) also allows sprocket holes on the short edges. The DNG is untouched and the viewfinder doesn't show it; on the iPhone a **Pure RAW** shot remembers its leak (and its frame, date and photo shape) for the editor. iOS draws the same leaks (`FilmLeaks.randomForCamera`) and the same shuffled 5-photo sequence (`LightLeakSequence`).
 - **FX button** (iPhone, photo mode, **Settings → Photo → Effects → Effects button on main screen**, on by default): a grey **FX** button on the other side of the shutter from the film and B&W buttons, with two dots under it, left for the light leak and right for the frame, each shown only while that effect is on. It opens a panel in the stock tray's place (opening one closes the other; the shutter keeps working; **Done** or a second tap closes it): **Light leak** on/off, **How often** (Every shot, 4 of 5, 3 of 5, 2 of 5, 1 of 5), **Sprockets on short sides too**, and **Frame** chips (Date stamp, Pentax 645, Contax 645; tapping the chosen frame turns it off). While a frame is on, its name follows the stock name under the picture. Changing the light leak shows a note for two seconds ("Light leak: 3 of 5 shots"). Sideways the film and B&W buttons and the FX button become chips under the lenses (film name, B&W, "FX · Light leak · Pentax 645") and the panel opens above them, covering the lenses. Video has no FX. With the setting off the effects still apply from Settings.
 - **FX button (Android, 2026-12-19)**: the same panel, upright as a grey **FX** button right of the shutter (mirroring B&W on the left; white dots for the leak, the frame and portrait blur, each only while on), sideways beside the Film and B&W buttons. It opens over the bottom of the picture like the stock tray (one panel at a time; the zoom pills hide meanwhile): **Portrait blur** switch (experimental; not on phones under 6 GB), **Light leak** switch, **How often** (Every shot, 4 of 5 … 1 of 5; dimmed while the leak is off), **Sprockets on short sides too**, and **Frame** chips (Date stamp, Pentax 645, Contax 645; tapping the chosen one turns frames off); since 2026-12-25 also **Photo shape** and, while it is switched on under Experimental, the **Self-timer**. While a frame is on, its name follows the stock name under the picture. No two-second note and no setting to hide the button yet. The full-mode top bar no longer has a Frames button (Easy mode keeps it). Video has no FX.
 - **RAW:** the **RAW** button in the top bar saves RAW DNG only by default (white, with an embedded processed JPEG
@@ -563,7 +710,7 @@ printed). Colour negatives are printed on colour paper. **Natural** is the AgX d
 **TIMELAPSE** is the fourth mode beside the shutter (PHOTO, LONG, VIDEO, TIMELAPSE). The strip scrolls and keeps the active mode in the middle; a swipe sideways on the shutter area steps PHOTO, VIDEO, TIMELAPSE.
 
 - **Recording.** The same pipeline as video, without sound (the microphone is neither asked for nor opened), the video frame rate and quality of Settings. It stops by itself at **5 minutes**, when free space falls under **1 GB**, on critical heat or a low battery, and keeps what it has. The screen stays awake while it records. In VIDEO and TIMELAPSE a small widget under the histogram says how much space is free and how long a take can still be ("up to 5 min, no sound"; while recording "N min left"); it reads the disk every 5 s, only while it is on screen.
-- **Where it goes.** Never to Photos. A take is **one package** in the app's own storage (`Application Support/Timelapses/<id>.rbtl`, left out of backups): `manifest.json`, `source.mov`, `cover.jpg`. The gallery's **Timelapse** page shows one tile per package with the finished length; a later RAW frame timelapse is the same package with a `kind` of `rawFrames`, so it will be the same tile.
+- **Where it goes.** Never to Photos. A take is **one package** in the app's own storage (`Application Support/Timelapses/<id>.rbtl`, left out of backups): `manifest.json`, `source.mov`, `cover.jpg`. The gallery's **Timelapse** page shows one tile per package with the finished length, under a line saying that timelapses are not in the iPhone backup; a later RAW frame timelapse is the same package with a `kind` of `rawFrames`, so it will be the same tile.
 - **Editor** (opens when a take ends, and from a tile): the picture as it will be exported, a trim bar (44 pt handles), speed 2×, 4×, 8×, 15×, 30× (8× by default), **Loop** (the clip three times in a video; a GIF carries its own endless loop flag), **Crop** (whole frame, 9:16, 1:1, 4:5), and **Export**: save the MP4 to Photos (HEVC where available), a **GIF** (width 320 / 480 / 640, 10 / 12 / 15 fps, a size estimate, at most 30 s), Share, or the original to Files. The original is never changed; the edits are saved with the package. A note on opening says the original stays in RawBoy until exported and goes with the app if it is deleted.
 - **Stability.** Export holds the screen awake and a background task, shows progress with Cancel and removes its temporary files; the player runs only while the editor is on screen and no sheet covers it.
 - **Effects (part 2, made after the take, on the finished clip):** **Boomerang** (forward, then the pictures backwards, the loop comes after it; the editor previews the ping-pong), **Film** (a film look of Film mode developed over every picture, the strength slider; the editor shows one developed sample picture, not the clip), **Stabilize** (Light / Strong: Vision measures the shift between pictures, the camera path is smoothed, each picture is moved back and zoomed 6% / 12% to hide the border; it is not gyro based, so it works on any clip, and shows only after the export), **Motion blur** (blends the source pictures between two shown ones, only from 4×; shows after the export). They render picture by picture into an MP4 (`TimelapseFrames`), a film look at 1920 px at most; the export row says "about N min to render" when it is slow. GIF is made from that video. Boomerang keeps one generation of video compression.

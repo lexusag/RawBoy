@@ -26,4 +26,14 @@ The idle test is skipped by default: it takes over 3 minutes and the phone has t
 `TEST_RUNNER_RB_SLOW_UI_TESTS=1` before the second command and adding
 `-only-testing:CameraUITests/CameraSmokeTests/testIdleSlow`.
 
+`PhotoEditorTests` edits a photo of the gallery (a RAW if there is one among the first 16, else set
+`TEST_RUNNER_RB_ANY_PHOTO=1`), checks it comes back after the app is ended, and reverts it. It never shoots, shares or deletes. The
+editor's times, frames and memory are the `editor` lines of the copy's Documents/debug/shots.txt.
+
+`RetouchTests` opens the photo in `TEST_RUNNER_RB_FACES` (several faces) and a picture without any in `TEST_RUNNER_RB_NO_FACES`; without them it is skipped. Run it on an erased simulator:
+it opens the newest photo of the gallery.
+
+`EditorTourTests` opens every screen of the photo editor, upright and on its side, and keeps a picture of each, to compare with
+`design/ios-camera/screens/40-editor-simpler.png`. The shared steps of the editor's tests are in `EditorSteps.swift`.
+
 Screenshots and result bundles stay out of git: the viewfinder may show people.

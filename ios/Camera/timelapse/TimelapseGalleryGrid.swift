@@ -26,6 +26,13 @@ struct TimelapseGalleryGrid: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ScrollView {
+                Text(tr("Timelapses are only in RawBoy and are not in the iPhone backup."))
+                    .font(.footnote)
+                    .foregroundStyle(.white.opacity(0.7))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 4)
+                    .accessibilityIdentifier("gallery.timelapse.backup")
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: 2), spacing: 18) {
                     ForEach(items, id: \.id) { item in
                         TimelapseTile(manifest: item)

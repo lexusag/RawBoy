@@ -63,6 +63,7 @@ struct LiveShader: Hashable {
         let l = p.lens
         if p.toneMapper != 0 || p.denoise > 0 || p.sharpening > 0 || p.localContrast != 0 { return true }
         if p.skinRetouch > 0 || p.skinFix != 0 || p.anamorphic > 0 || p.curve != nil { return true }
+        if p.tone != nil || p.finish != nil || (p.haloSource != nil && p.filmHalo[0] > 0) { return true }
         if p.layers.count > 0 || p.layers.view != 0 || p.bokehSource != nil || p.depthBlurPx > 0 { return true }
         if p.leaks.count > 0 || p.filmLeaks.count > 0 || p.flares.count > 0 || p.fx.count > 0 { return true }
         return l.warp != nil || l.vignette != nil || l.undoShading || l.fisheyeT != 0 || l.clipFrame || l.fillOutside || l.hasManualCa

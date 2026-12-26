@@ -9,14 +9,6 @@ enum StabilityState: String, Equatable, Sendable, CaseIterable {
     case braced
     case tripod
 
-    var labelKey: String {
-        switch self {
-        case .handheld: "Handheld"
-        case .braced: "Braced"
-        case .tripod: "Tripod"
-        }
-    }
-
     var systemImage: String {
         switch self {
         case .handheld: "hand.raised"

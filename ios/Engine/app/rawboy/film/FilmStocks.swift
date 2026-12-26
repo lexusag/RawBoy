@@ -53,6 +53,8 @@ public final class FilmStock: @unchecked Sendable {
 
     public var filmLutId: String { "asset:\(Self.assetDir)/\(filmLut)" }
     public var printLutId: String { "asset:\(Self.assetDir)/\(printLut)" }
+    /** The same print baked for Display P3 (ios/luts/spektrafilm_p3; only RawBoy Camera ships it). */
+    var printP3Id: String { "asset:luts/spektrafilm_p3/\(printLut)" }
 
     init(json j: [String: Any], formation f: [String: Any]? = nil) throws {
         func str(_ k: String, _ o: [String: Any] = j) throws -> String {
@@ -82,7 +84,28 @@ public final class FilmData: @unchecked Sendable {
     public let film: LutData
     public let print: LutData
 
-    public init(stock: FilmStock, film: LutData, print: LutData) {
+    private let lock = NSLock()
+    private var wide: LutData??
+
+    /** The print table for Display P3 (FilmStock.printP3Id), read the first time a photo asks for it; nil where the app has none. */
+    public var printP3: LutData? {
+        lock.lock()
+        defer { lock.unlock() }
+        if let wide { return wide }
+        let loaded = try? LutLoader.load(stock.printP3Id)
+        wide = .some(loaded)
+        return loaded
+    }
+
+    /** Reads [printP3] now, off the main thread, instead of at the first frame that needs it. */
+    public func withPrintP3() -> FilmData {
+        _ = printP3
+        return self
+    }
+
+    /** [printP3]: given by a caller that has it already, else read when asked for. */
+    public init(stock: FilmStock, film: LutData, print: LutData, printP3: LutData? = nil) {
+        if let printP3 { wide = .some(printP3) }
         self.stock = stock
         self.film = film
         self.print = print

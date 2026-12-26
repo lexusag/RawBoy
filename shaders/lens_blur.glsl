@@ -32,7 +32,7 @@ float depthBokehRadius(vec2 p, vec3 guide) {
 
 // Lens blur radius at a pixel in full-resolution pixels: the strongest layer's blur or portrait depth blur.
 float layersBokehRadius(float r, float lm[MAX_LAYERS]) {
-    for (int i = 0; i < MAX_LAYERS; ++i) r = max(r, i < uLayerCount ? lm[i] * uLayerBlur[i] : 0.0);
+    for (int i = 0; i < uLayerCount; ++i) r = max(r, lm[i] * uLayerBlur[i]);
     return r;
 }
 

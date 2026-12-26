@@ -63,7 +63,7 @@ public enum SkinSegmenter {
     private static let leftEye = [263, 249, 390, 373, 374, 380, 381, 382, 362, 466, 388, 387, 386, 385, 384, 398]
     private static let rightBrow = [46, 53, 52, 65, 55, 70, 63, 105, 66, 107]
     private static let leftBrow = [276, 283, 282, 295, 285, 300, 293, 334, 296, 336]
-    private static let lips = [61, 146, 91, 181, 84, 17, 314, 405, 321, 375, 291, 409, 270, 269, 267, 0, 37, 39, 40, 185]
+    public static let lips = [61, 146, 91, 181, 84, 17, 314, 405, 321, 375, 291, 409, 270, 269, 267, 0, 37, 39, 40, 185]
     private static let nostrils = [64, 98, 97, 2, 326, 327, 294, 240, 460, 75, 305, 79, 309, 166, 392]
 
     /** Feature outlines and how far to grow them (eye corners and tear ducts sit just outside the lid line). */
@@ -198,6 +198,16 @@ public enum SkinSegmenter {
     }
 
     nonisolated(unsafe) private static var warmed = false
+
+    /** Lets go of both models once no call uses them; the next one loads them again. Blocking, as the calls are. */
+    public static func release() {
+        lock.lock()
+        defer { lock.unlock() }
+        segmenter = nil
+        gpuSegmenter = nil
+        landmarker = nil
+        warmed = false
+    }
 
     /**
      * Loads both models ahead of the first photo with a face (the first GPU load after an install takes 1.6 s). Once per

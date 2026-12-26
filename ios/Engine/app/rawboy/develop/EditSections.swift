@@ -30,7 +30,7 @@ public enum EditSection: String, CaseIterable, Sendable {
             p.shadows = d.shadows; p.whites = d.whites; p.blacks = d.blacks
             p.filmAmount = d.filmAmount; p.filmGrain = d.filmGrain; p.halation = d.halation
         case .curve:
-            p.curves = d.curves
+            p.curves = d.curves; p.tone = d.tone
         case .colour:
             p.temperature = d.temperature; p.tint = d.tint; p.saturation = d.saturation
         case .primaries:
@@ -44,8 +44,9 @@ public enum EditSection: String, CaseIterable, Sendable {
             p.skinRetouch = d.skinRetouch; p.blemishRemoval = d.blemishRemoval; p.bumpRemoval = d.bumpRemoval; p.portraitRetouch = d.portraitRetouch
             p.retouchBlemishes = d.retouchBlemishes; p.retouchSkinEven = d.retouchSkinEven; p.retouchRedness = d.retouchRedness
             p.retouchUnderEye = d.retouchUnderEye; p.retouchLines = d.retouchLines; p.retouchShine = d.retouchShine
+            p.faces = d.faces
         case .effects:
-            p.bloom = d.bloom; p.anamorphic = d.anamorphic; p.anamorphicColor = d.anamorphicColor
+            p.bloom = d.bloom; p.filmHalo = d.filmHalo; p.anamorphic = d.anamorphic; p.anamorphicColor = d.anamorphicColor
             p.anamorphicGhosts = d.anamorphicGhosts; p.grain = d.grain; p.grainSize = d.grainSize
             p.grainRoughness = d.grainRoughness; p.grainColor = d.grainColor
         case .lut:

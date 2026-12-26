@@ -4,6 +4,7 @@
 # LUT, curves and output lines), compiled to SPIR-V by glslang (Vulkan "relaxed" rules gather the loose uniforms into one
 # block) and translated to MSL by SPIRV-Cross. Outputs, in ios/build/generated/:
 #   develop_vert.metal, develop_frag.metal (preview, float out), develop_export.metal (16-bit unsigned out)
+#   develop_detail.metal + develop_light.metal (the preview shader in two passes, see StagedDevelop.swift)
 #   DevelopLayout.swift: uniform offsets and texture/buffer indices from SPIRV-Cross's reflection
 # Needs glslang and spirv-cross (brew install glslang spirv-cross). Run by xcodegen and by a pre-build phase.
 set -e
@@ -18,13 +19,21 @@ mkdir -p "$OUT" "$TMP"
 
 header() {  # header <out declaration>
     # GLSL ES 3.10 for SPIR-V (3.00 has no SPIR-V target); everything else as Shaders.kt.
-    printf '#version 310 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\nprecision highp sampler3D;\n'
+    # texelFetch from uToneTable and uFinishTable (shaders/tone.glsl, finish.glsl), textures without a sampler: the light pass has no sampler left.
+    printf '#version 310 es\n#extension GL_EXT_samplerless_texture_functions : require\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\nprecision highp sampler3D;\n'
     printf '%s\n' "$1"
+    printf '#define RB_WIDE 1\n'  # shaders/wide_color.glsl
+    printf '#define MAX_LAYERS 16\n'  # Masks.maxLayers
 }
 
-body() {  # develop.glsl, the film formation, lens_blur.glsl, light_leak.glsl, film_leak.glsl, lens_flare.glsl, light_fx.glsl, main_body.glsl
+body() {  # develop.glsl, wide_color.glsl, tone.glsl, finish.glsl, clip_look.glsl, the film formation, film_halo.glsl, lens_blur.glsl, light_leak.glsl, film_leak.glsl, lens_flare.glsl, light_fx.glsl, main_body.glsl
     cat "$SRC/develop.glsl"
+    cat "$SRC/wide_color.glsl"
+    cat "$SRC/tone.glsl"
+    cat "$SRC/finish.glsl"
+    cat "$SRC/clip_look.glsl"
     cat "$SRC/film_form.glsl"
+    cat "$SRC/film_halo.glsl"
     cat "$SRC/lens_blur.glsl"
     cat "$SRC/light_leak.glsl"
     cat "$SRC/film_leak.glsl"
@@ -34,8 +43,8 @@ body() {  # develop.glsl, the film formation, lens_blur.glsl, light_leak.glsl, f
 }
 
 { header "out vec4 fragColor;"; body
-  printf '    if (uLutAmount > 0.0) c = clamp(applyLut(c), 0.0, 1.0);\n    if (uCurveOn > 0.0) c = applyCurves(c);\n    if (uLeakCount > 0) c = applyLeaks(c, srcG, outPx);\n    if (uFlCount > 0) c = applyFilmLeaks(c, srcG, outPx);\n    if (uLfCount > 0) c = applyFlares(c, srcG, outPx);\n    if (uFxCount > 0) c = applyLightFx(c, srcG, outPx);\n    if (uMonoFx > 0.0) c = monoFx(c);\n'
-  printf '    float fm = uClipFrame > 0.5 ? frameMask(srcG) : 1.0;\n    if (uClipWarn > 0.0 && fm >= 1.0) c = clipWarning(c);\n    fragColor = vec4(c * fm, 1.0);\n}\n'
+  printf '    if (uLutAmount > 0.0) c = uWide > 0.0 ? wideLut() : clamp(applyLut(c), 0.0, 1.0);\n    if (uCurveOn > 0.0) c = applyCurves(c);\n    if (dot(uToneParts, vec4(1.0)) > 0.0) c = applyTone(c, uToneParts, 0);\n    if (uLayerCount > 0) c = applyLayerTones(c, lm);\n    if (uLeakCount > 0) c = applyLeaks(c, srcG, outPx);\n    if (uFlCount > 0) c = applyFilmLeaks(c, srcG, outPx);\n    if (uLfCount > 0) c = applyFlares(c, srcG, outPx);\n    if (uFxCount > 0) c = applyLightFx(c, srcG, outPx);\n    if (uMonoFx > 0.0) c = monoFx(c);\n    if (dot(abs(uFinishParts), vec4(1.0)) > 0.0) c = applyFinish(c);\n    if (uWide > 1.5) c = narrowed(c);\n'
+  printf '    float fm = uClipFrame > 0.5 ? frameMask(srcG) : 1.0;\n    if (uMaskView > 0) c = mix(c, uMaskView > MAX_LAYERS ? vec3(0.16, 0.42, 1.0) : vec3(1.0, 0.0, 0.0), 0.5 * lm[(max(uMaskView, 1) - 1) %% MAX_LAYERS]);\n    if (uClipWarn > 0.0 && fm >= 1.0) c = lookClipWarning(c);\n    fragColor = vec4(c * fm, 1.0);\n}\n'
 } > "$TMP/develop_whole.frag"
 
 # The preview shader's switches for the viewfinder and the video (LiveShader.swift): Metal function constants that turn the
@@ -56,6 +65,9 @@ uSkinFix           kWhole         0.0
 uAnamorphic        kWhole         0.0
 uCurveOn           kWhole         0.0
 uClipWarn          kWhole         0.0
+uToneParts         kWhole         vec4(0.0)
+uFinishParts       kWhole         vec4(0.0)
+uFilmHalo          kWhole         vec4(0.0)
 uLayerCount        kWhole         0
 uMaskView          kWhole         0
 uBokehScale        kWhole         0.0
@@ -101,14 +113,25 @@ declared = "".join(f"layout(constant_id = {i}) const bool {s} = true;\n" for i, 
 open(out, "w", encoding="utf-8").write(f"{head}\nout vec4 fragColor;\n{declared}{body}")
 EOF
 
+# The same shader in two passes, for a preview that keeps the first one's result while only light and colour change
+# (StagedDevelop.swift): detail = main() up to //@detail-end, light = main() with those lines read from the detail texture.
+{ header "layout(location = 0) out vec4 fragColor;"; printf 'layout(location = 1) out vec4 fragMids;\n'; body | sed '/^    \/\/@detail-end/,$d'
+  printf '    fragColor = vec4(x, 1.0);\n    fragMids = mids;\n}\n'
+} > "$TMP/develop_detail.frag"
+
+{ header "out vec4 fragColor;"; printf 'uniform sampler2D uDetail;\nlayout(binding = 27) uniform highp texture2D uDetailMid;\nuniform float uDetailMids;\n'; body | sed '/^    \/\/@detail-begin/,$d'
+  cat "$SRC/light_head.glsl"
+  sed '1,/^    \/\/@detail-end/d' "$TMP/develop_whole.frag"
+} > "$TMP/develop_light.frag"
+
 { header "out uvec4 fragColor;"; body
-  printf '    if (uLutAmount > 0.0) c = clamp(applyLut(c), 0.0, 1.0);\n    if (uCurveOn > 0.0) c = applyCurves(c);\n    if (uLeakCount > 0) c = applyLeaks(c, srcG, outPx);\n    if (uFlCount > 0) c = applyFilmLeaks(c, srcG, outPx);\n    if (uLfCount > 0) c = applyFlares(c, srcG, outPx);\n    if (uFxCount > 0) c = applyLightFx(c, srcG, outPx);\n    if (uMonoFx > 0.0) c = monoFx(c);\n'
+  printf '    if (uLutAmount > 0.0) c = uWide > 0.0 ? wideLut() : clamp(applyLut(c), 0.0, 1.0);\n    if (uCurveOn > 0.0) c = applyCurves(c);\n    if (dot(uToneParts, vec4(1.0)) > 0.0) c = applyTone(c, uToneParts, 0);\n    if (uLayerCount > 0) c = applyLayerTones(c, lm);\n    if (uLeakCount > 0) c = applyLeaks(c, srcG, outPx);\n    if (uFlCount > 0) c = applyFilmLeaks(c, srcG, outPx);\n    if (uLfCount > 0) c = applyFlares(c, srcG, outPx);\n    if (uFxCount > 0) c = applyLightFx(c, srcG, outPx);\n    if (uMonoFx > 0.0) c = monoFx(c);\n    if (dot(abs(uFinishParts), vec4(1.0)) > 0.0) c = applyFinish(c);\n    if (uWide > 1.5) c = narrowed(c);\n'
   # 16-bit unsigned integer target, as Android's export: exact, no float rounding of the output.
   printf '    if (uClipFrame > 0.5) c *= frameMask(srcG);\n    fragColor = uvec4(uvec3(c * 65535.0 + 0.5), 65535u);\n}\n'
 } > "$TMP/develop_export.frag"
 
 # The lens blur's mask pass (shaders/bokeh_prep.glsl, after develop.glsl and the film formation: the develop shader's own layerMask).
-{ header "out vec4 fragColor;"; cat "$SRC/develop.glsl" "$SRC/film_form.glsl" "$SRC/lens_blur.glsl" "$SRC/bokeh_prep.glsl"; } > "$TMP/bokeh_prep.frag"
+{ header "out vec4 fragColor;"; cat "$SRC/develop.glsl" "$SRC/wide_color.glsl" "$SRC/film_form.glsl" "$SRC/lens_blur.glsl" "$SRC/bokeh_prep.glsl"; } > "$TMP/bokeh_prep.frag"
 
 # The film scan export's upscale pre-pass (shaders/scan.frag: one complete program, run in six passes).
 sed 's/#version 300 es/#version 310 es/' "$SRC/scan.frag" > "$TMP/scan.frag"
@@ -138,6 +161,8 @@ translate() {  # translate <name> <stage file> <entry point>
 translate develop_vert develop_vert.vert developVertex vert
 translate develop_frag develop_frag.frag developFragment frag
 translate develop_export develop_export.frag developExportFragment frag
+translate develop_detail develop_detail.frag developDetailFragment frag
+translate develop_light develop_light.frag developLightFragment frag
 translate bokeh_prep bokeh_prep.frag bokehPrepFragment frag
 translate scan scan.frag scanFragment frag
 translate censor censor.frag censorFragment frag
@@ -152,7 +177,9 @@ def layout(name):
     ubo = r["ubos"][0]
     members = r["types"][ubo["type"]]["members"]
     uniforms = {m["name"]: (m["offset"], m.get("array_stride", 0), m.get("matrix_stride", 0), m["type"]) for m in members}
-    textures = {t["name"]: t["binding"] for t in r.get("textures", [])}
+    # Only what the pass samples: one it doesn't is still in the reflection, at index 0, over the texture that belongs there.
+    used = set(re.findall(r"> (\w+) \[\[texture\(", open(f"{out.rsplit('/', 1)[0]}/{name}.metal").read()))
+    textures = {t["name"]: t["binding"] for t in r.get("textures", []) + r.get("separate_images", []) if t["name"] in used}
     # SPIRV-Cross pads the MSL struct to 16 bytes; Metal validation rejects a buffer shorter than the struct.
     return (ubo["block_size"] + 15) // 16 * 16, ubo["binding"], uniforms, textures
 
@@ -161,10 +188,16 @@ switches = [m.groups() for m in re.finditer(r"constant_id = (\d+)\) const bool (
 vsize, vbuf, vuni, _ = layout("develop_vert")
 fsize, fbuf, funi, ftex = layout("develop_frag")
 esize, ebuf, euni, etex = layout("develop_export")
+dsize, dbuf, duni, dtex = layout("develop_detail")
+lsize, lbuf, luni, ltex = layout("develop_light")
 psize, pbuf, puni, ptex = layout("bokeh_prep")
 ssize, sbuf, suni, stex = layout("scan")
 csize, cbuf, cuni, ctex = layout("censor")
-lsize, lbuf, luni, _ = layout("cover_light")
+covsize, covbuf, covuni, _ = layout("cover_light")
+# Two branches may each add a shader under the same names: git merges that cleanly, and one shader then gets the other's layout.
+names = [n for line in re.findall(r"^(\w+(?:, \w+)+) = layout\(", open("shaders/gen.sh").read(), re.M) for n in line.split(", ") if n != "_"]
+if len(names) != len(set(names)):
+    sys.exit("gen.sh: two layouts share a name: " + ", ".join(sorted({n for n in names if names.count(n) > 1})))
 if (fsize, funi, ftex) != (esize, euni, etex):
     sys.exit("gen.sh: preview and export fragment shaders have different layouts")
 
@@ -206,6 +239,26 @@ enum DevelopLayout {{
 {chr(10).join(f'        "{n}": {i},' for i, n in switches)}
     ]
 
+    /** The staged preview's first pass (main() up to //@detail-end). */
+    static let detailBlockSize = {dsize}
+    static let detailBufferIndex = {dbuf}
+    static let detailUniforms: [String: Uniform] = [
+{table(duni)}
+    ]
+    static let detailTextures: [String: Int] = [
+{chr(10).join(f'        "{n}": {b},' for n, b in sorted(dtex.items(), key=lambda kv: kv[1]))}
+    ]
+
+    /** The staged preview's second pass: reads the first one's result as uDetail. */
+    static let lightBlockSize = {lsize}
+    static let lightBufferIndex = {lbuf}
+    static let lightUniforms: [String: Uniform] = [
+{table(luni)}
+    ]
+    static let lightTextures: [String: Int] = [
+{chr(10).join(f'        "{n}": {b},' for n, b in sorted(ltex.items(), key=lambda kv: kv[1]))}
+    ]
+
     /** The lens blur's mask pass (bokeh_prep.glsl): its own uniform block and textures. */
     static let bokehBlockSize = {psize}
     static let bokehBufferIndex = {pbuf}
@@ -237,10 +290,10 @@ enum DevelopLayout {{
     ]
 
     /** The light of Video mode's covers (cover_light.glsl). */
-    static let coverLightBlockSize = {lsize}
-    static let coverLightBufferIndex = {lbuf}
+    static let coverLightBlockSize = {covsize}
+    static let coverLightBufferIndex = {covbuf}
     static let coverLightUniforms: [String: Uniform] = [
-{table(luni)}
+{table(covuni)}
     ]
 }}
 """

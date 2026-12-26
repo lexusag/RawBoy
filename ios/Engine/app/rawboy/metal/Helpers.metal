@@ -12,6 +12,25 @@ fragment float4 solidFragment(constant float4& color [[buffer(0)]]) {
     return color;
 }
 
+// ---- The film frame or date stamp over the preview (ImprintPass): two blended draws, times and plus. ----
+
+struct ImprintOut {
+    float4 position [[position]];
+    float2 uv;
+};
+
+vertex ImprintOut imprintVertex(uint vid [[vertex_id]], constant float4& place [[buffer(0)]]) {
+    const float2 uv = float2(vid & 1, vid >> 1);
+    ImprintOut o;
+    o.position = float4(place.x + uv.x * place.z, place.y - uv.y * place.w, 0, 1);
+    o.uv = uv;
+    return o;
+}
+
+fragment float4 imprintFragment(ImprintOut in [[stage_in]], texture2d<float> overlay [[texture(0)]], sampler s [[sampler(0)]]) {
+    return overlay.sample(s, in.uv);
+}
+
 // ---- Viewfinder passes (ViewfinderRenderer). Output row 0 = top of the upright image. ----
 
 struct PassOut {
@@ -369,17 +388,24 @@ struct DenoiseLevelOut {
     float4 detail [[color(1)]];
 };
 
-fragment DenoiseLevelOut denoiseLevelFragment(PassOut in [[stage_in]], texture2d<float> low [[texture(0)]],
-                                              constant int& stride [[buffer(0)]]) {
+// denoise_level.frag's 5x5 sum is a product of two rows of weights: here it is taken across and then down, 11 reads in place of 26.
+constant float denoiseTaps[5] = {0.0625, 0.25, 0.375, 0.25, 0.0625};
+
+fragment float4 denoiseAcrossFragment(PassOut in [[stage_in]], texture2d<float> low [[texture(0)]],
+                                      constant int& stride [[buffer(0)]]) {
     int2 p = int2(in.position.xy);
-    int2 hi = int2(low.get_width(), low.get_height()) - 1;
-    const float k[5] = {0.0625, 0.25, 0.375, 0.25, 0.0625};
+    int hi = int(low.get_width()) - 1;
     float4 s = 0.0;
-    for (int j = 0; j < 5; ++j) {
-        for (int i = 0; i < 5; ++i) {
-            s += k[i] * k[j] * low.read(uint2(clamp(p + int2(i - 2, j - 2) * stride, int2(0), hi)));
-        }
-    }
+    for (int i = 0; i < 5; ++i) s += denoiseTaps[i] * low.read(uint2(clamp(p.x + (i - 2) * stride, 0, hi), p.y));
+    return s;
+}
+
+fragment DenoiseLevelOut denoiseLevelFragment(PassOut in [[stage_in]], texture2d<float> low [[texture(0)]],
+                                              texture2d<float> across [[texture(1)]], constant int& stride [[buffer(0)]]) {
+    int2 p = int2(in.position.xy);
+    int hi = int(low.get_height()) - 1;
+    float4 s = 0.0;
+    for (int j = 0; j < 5; ++j) s += denoiseTaps[j] * across.read(uint2(p.x, clamp(p.y + (j - 2) * stride, 0, hi)));
     DenoiseLevelOut o;
     o.low = s;
     o.detail = float4(low.read(uint2(p)).xyz - s.xyz, s.x);
@@ -397,6 +423,18 @@ struct DenoiseShrink {
     int first;
 };
 
+/** What is left of a band at one pixel: [d] the band and, in w, the luma around it; [el], [ec] its energy there. */
+static float3 denoiseShrunk(float4 d, float el, float ec, constant DenoiseShrink& u) {
+    float x = max(d.w * d.w - u.offset, 0.0);
+    float slope = sqrt((x + 0.25 * u.offset) / (x + u.offset));
+    float tl = u.lumaThreshold * slope;
+    float tc = u.chromaThreshold * slope / (max(d.w, 0.0) + u.k);
+    float fl = max(1.0 - tl * tl / max(el, 1e-20), 0.0);
+    float fc = max(1.0 - tc * tc / max(ec, 1e-20), 0.0);
+    fc = max(fc, fl);
+    return float3(d.x * mix(fl, 1.0, u.keep), d.yz * mix(fc, 1.0, u.keepC));
+}
+
 fragment float4 denoiseShrinkFragment(PassOut in [[stage_in]], texture2d<float> detail [[texture(0)]],
                                       texture2d<float> acc [[texture(1)]], constant DenoiseShrink& u [[buffer(0)]]) {
     int2 p = int2(in.position.xy);
@@ -412,26 +450,49 @@ fragment float4 denoiseShrinkFragment(PassOut in [[stage_in]], texture2d<float> 
             w += wt;
         }
     }
-    el /= w;
-    ec /= w;
-    float x = max(d.w * d.w - u.offset, 0.0);
-    float slope = sqrt((x + 0.25 * u.offset) / (x + u.offset));
-    float tl = u.lumaThreshold * slope;
-    float tc = u.chromaThreshold * slope / (max(d.w, 0.0) + u.k);
-    float fl = max(1.0 - tl * tl / max(el, 1e-20), 0.0);
-    float fc = max(1.0 - tc * tc / max(ec, 1e-20), 0.0);
-    fc = max(fc, fl);
     float4 a = u.first == 1 ? float4(0.0) : acc.read(uint2(p));
-    return a + float4(d.x * mix(fl, 1.0, u.keep), d.yz * mix(fc, 1.0, u.keepC), 0.0);
+    return a + float4(denoiseShrunk(d, el / w, ec / w, u), 0.0);
+}
+
+static float4 denoiseMerged(float3 v, float k, float offset) {
+    float m = max(v.x, 0.0) + k;
+    float3 c = max(float3(v.x + v.y * m, v.x - (v.y + v.z) * m, v.x + v.z * m), 0.0);
+    return float4(max(c * c - offset, 0.0), 1.0);
 }
 
 fragment float4 denoiseMergeFragment(PassOut in [[stage_in]], texture2d<float> low [[texture(0)]],
                                      texture2d<float> acc [[texture(1)]], constant DenoiseSplit& u [[buffer(0)]]) {
     uint2 p = uint2(in.position.xy);
-    float4 v = low.read(p) + acc.read(p);
-    float m = max(v.x, 0.0) + u.k;
-    float3 c = max(float3(v.x + v.y * m, v.x - (v.y + v.z) * m, v.x + v.z * m), 0.0);
-    return float4(max(c * c - u.offset, 0.0), 1.0);
+    return denoiseMerged(low.read(p).xyz + acc.read(p).xyz, u.k, u.offset);
+}
+
+// While the strength is dragged the bands and their energy are kept (WaveletDenoise.encodeLive), and only what depends on it is
+// worked out again: the shrink of all the bands and the merge, in one pass.
+
+/** The square roots of denoiseShrinkFragment's two energies: squares of a quiet band are too small for a half float. */
+fragment float4 denoiseEnergyFragment(PassOut in [[stage_in]], texture2d<float> detail [[texture(0)]], constant int& stride [[buffer(0)]]) {
+    int2 p = int2(in.position.xy);
+    int2 hi = int2(detail.get_width(), detail.get_height()) - 1;
+    float2 e = 0.0;
+    for (int j = -1; j <= 1; ++j) {
+        for (int i = -1; i <= 1; ++i) {
+            float3 n = detail.read(uint2(clamp(p + int2(i, j) * stride, int2(0), hi))).xyz;
+            e += ((i == 0 && j == 0) ? 2.0 : 1.0) * float2(n.x * n.x, dot(n.yz, n.yz));
+        }
+    }
+    return float4(sqrt(e / 10.0), 0.0, 1.0);
+}
+
+fragment float4 denoiseLiveFragment(PassOut in [[stage_in]], texture2d<float> low [[texture(0)]],
+                                    array<texture2d<float>, 5> detail [[texture(1)]], array<texture2d<float>, 5> energy [[texture(6)]],
+                                    constant DenoiseShrink* u [[buffer(0)]], constant int& count [[buffer(1)]]) {
+    uint2 p = uint2(in.position.xy);
+    float3 v = low.read(p).xyz;
+    for (int i = 0; i < count; ++i) {
+        float2 e = energy[i].read(p).rg;
+        v += denoiseShrunk(detail[i].read(p), e.x * e.x, e.y * e.y, u[i]);
+    }
+    return denoiseMerged(v, u[0].k, u[0].offset);
 }
 
 // ---- Lens blur, pass 2 of 2 (BokehTexture; shaders/bokeh_gather.frag): a round disc gather over the small
@@ -462,4 +523,48 @@ fragment float4 bokehGatherFragment(PassOut in [[stage_in]], texture2d<float> sr
     }
     float v = acc.a > 1e-6 ? 1.0 : 0.0;
     return float4(v * acc.rgb / max(acc.a, 1e-6), v);
+}
+
+// Halation as its own effect (FilmHalo.swift): the light of its copy above the knee, blurred with three Gaussians at once, first
+// across and then down, where they are added up.
+
+struct FilmHaloKernel {
+    float4 setup;     // taps to each side, exposure
+    float4 shares;    // of the three Gaussians, in all 1
+    float4 taps[32];  // each Gaussian's weight at this distance
+};
+
+struct FilmHaloOut {
+    float4 a [[color(0)]];
+    float4 b [[color(1)]];
+    float4 c [[color(2)]];
+};
+
+fragment FilmHaloOut filmHaloAcrossFragment(PassOut in [[stage_in]], texture2d<float> source [[texture(0)]],
+                                            constant FilmHaloKernel& u [[buffer(0)]]) {
+    int2 at = int2(in.position.xy);
+    int last = int(source.get_width()) - 1, reach = int(u.setup.x);
+    float3 a = 0.0, b = 0.0, c = 0.0;
+    for (int i = -reach; i <= reach; ++i) {
+        float3 s = source.read(uint2(clamp(at.x + i, 0, last), at.y)).rgb;
+        s *= smoothstep(0.36, 1.44, max(s.r, max(s.g, s.b)) * u.setup.y);  // bloomKnee from develop.glsl
+        float4 w = u.taps[abs(i)];
+        a += w.x * s;
+        b += w.y * s;
+        c += w.z * s;
+    }
+    return { float4(a, 1.0), float4(b, 1.0), float4(c, 1.0) };
+}
+
+fragment float4 filmHaloDownFragment(PassOut in [[stage_in]], texture2d<float> a [[texture(0)]], texture2d<float> b [[texture(1)]],
+                                     texture2d<float> c [[texture(2)]], constant FilmHaloKernel& u [[buffer(0)]]) {
+    int2 at = int2(in.position.xy);
+    int last = int(a.get_height()) - 1, reach = int(u.setup.x);
+    float3 sum = 0.0;
+    for (int i = -reach; i <= reach; ++i) {
+        uint2 p = uint2(at.x, clamp(at.y + i, 0, last));
+        float4 w = u.taps[abs(i)] * u.shares;
+        sum += w.x * a.read(p).rgb + w.y * b.read(p).rgb + w.z * c.read(p).rgb;
+    }
+    return float4(max(sum, 0.0), 1.0);
 }

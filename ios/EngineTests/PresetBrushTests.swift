@@ -38,7 +38,7 @@ final class PresetBrushTests: XCTestCase {
     }
 
     func testApplyingMasksPresetCapsTotalLayersWithoutDroppingBrushLayers() {
-        let brushes = (0..<3).map { i -> MaskLayer in
+        let brushes = (0..<Masks.maxLayers - 1).map { i -> MaskLayer in
             var l = Masks.newBrush(name: "B\(i)")
             l.strokes = [sampleStroke()]
             return l
@@ -52,8 +52,8 @@ final class PresetBrushTests: XCTestCase {
 
         let out = Presets.apply(preset, target)
         XCTAssertEqual(out.masks.count, Masks.maxLayers)
-        XCTAssertEqual(Array(out.masks.prefix(3)), brushes)
-        XCTAssertEqual(out.masks[3].name, "G1")
+        XCTAssertEqual(Array(out.masks.prefix(brushes.count)), brushes)
+        XCTAssertEqual(out.masks.last?.name, "G1")
     }
 
     func testHasBrushDetectsHealSpotsBrushLayersAndGradientStrokes() {

@@ -794,7 +794,7 @@ struct ExportSheet: View {
             Form {
                 Section {
                     Picker("Format", selection: settingsBinding.format) {
-                        ForEach(ExportFormat.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                        ForEach(ExportFormat.standard, id: \.self) { Text($0.rawValue).tag($0) }
                     }
                     .pickerStyle(.segmented)
                     .neutralSegments()
@@ -806,6 +806,8 @@ struct ExportSheet: View {
                                                   set: { settingsBinding.wrappedValue.jpegQuality = Int($0.rounded()) }),
                                    in: 1...100, step: 1)
                         }
+                    case .png:
+                        EmptyView()  // not offered here (ExportFormat.standard)
                     case .tiff:
                         Picker("Bit depth", selection: settingsBinding.tiffBits) {
                             Text("8-bit").tag(8)

@@ -60,10 +60,30 @@ final class WaveletDenoise {
     }
 
     private let ctx = MetalContext.shared
+    private let working: MTLPixelFormat
     private let split: MTLRenderPipelineState
+    private let across: MTLRenderPipelineState
     private let level: MTLRenderPipelineState
     private let shrink: MTLRenderPipelineState
     private let merge: MTLRenderPipelineState
+    private let energy: MTLRenderPipelineState
+    private let live: MTLRenderPipelineState
+    /** The picture's bands, for [encodeLive]. */
+    private struct Bands {
+        let of: [AnyHashable]
+        /** Of the sqrt(x + c) transform they were made with. */
+        let offset: Float
+        let low: MTLTexture
+        let details: [MTLTexture]
+        let energies: [MTLTexture]
+    }
+    private var bands: Bands?
+    /** The last result came from [encodeLive]: close to the real one, for a picture that is changing. */
+    private(set) var isLive = false
+    /** How often a result was made, not taken from the last one. */
+    private(set) var runs = 0
+    /** Whether the working textures are there (tests). */
+    var hasScratch: Bool { !low.isEmpty }
     private var low: [MTLTexture] = []
     private var acc: [MTLTexture] = []
     private var detail: MTLTexture?
@@ -73,8 +93,11 @@ final class WaveletDenoise {
     /** The texture [out] was made from, held so its identity can't be reused while cached. */
     private var source: MTLTexture?
 
-    init() {
+    /** [half]: in half floats, half the memory and about half the time; the result is about 0.2 of an 8-bit level off. For what is shown, not exported. */
+    init(half: Bool = false) {
         let context = ctx
+        let working: MTLPixelFormat = half ? .rgba16Float : .rgba32Float
+        self.working = working
         func pipeline(_ fragment: String, _ formats: [MTLPixelFormat]) -> MTLRenderPipelineState {
             let d = MTLRenderPipelineDescriptor()
             d.vertexFunction = context.library.makeFunction(name: "passVertex")
@@ -82,23 +105,135 @@ final class WaveletDenoise {
             for (i, f) in formats.enumerated() { d.colorAttachments[i].pixelFormat = f }
             return try! context.device.makeRenderPipelineState(descriptor: d)
         }
-        split = pipeline("denoiseSplitFragment", [.rgba32Float])
-        level = pipeline("denoiseLevelFragment", [.rgba32Float, .rgba32Float])
-        shrink = pipeline("denoiseShrinkFragment", [.rgba32Float])
+        split = pipeline("denoiseSplitFragment", [working])
+        across = pipeline("denoiseAcrossFragment", [working])
+        level = pipeline("denoiseLevelFragment", [working, working])
+        shrink = pipeline("denoiseShrinkFragment", [working])
         merge = pipeline("denoiseMergeFragment", [.rgba16Float])
+        energy = pipeline("denoiseEnergyFragment", [.rg16Float])
+        live = pipeline("denoiseLiveFragment", [.rgba16Float])
     }
 
     /** Whether encode runs for these strengths (0..1 sliders, as ShaderParams.denoise / colorDenoise). */
     static func active(_ denoise: Float, _ colorDenoise: Float) -> Bool { denoise > 0 || colorDenoise > 0 }
 
     private func ensure(_ w: Int, _ h: Int) {
-        if let o = out, o.width == w, o.height == h { return }
+        if let o = out, o.width == w, o.height == h, !low.isEmpty { return }
         let usage: MTLTextureUsage = [.shaderRead, .renderTarget]
-        low = (0..<2).map { _ in ctx.makeTexture(.rgba32Float, w, h, usage: usage)! }
-        acc = (0..<2).map { _ in ctx.makeTexture(.rgba32Float, w, h, usage: usage)! }
-        detail = ctx.makeTexture(.rgba32Float, w, h, usage: usage)
+        low = (0..<2).map { _ in ctx.makeTexture(working, w, h, usage: usage)! }
+        acc = (0..<2).map { _ in ctx.makeTexture(working, w, h, usage: usage)! }
+        detail = ctx.makeTexture(working, w, h, usage: usage)
         out = ctx.makeTexture(.rgba16Float, w, h, usage: usage)
         key = nil
+    }
+
+    /**
+     * Lets go of the working textures (five of 16 bytes a pixel, ~250 MB for a 2048 px preview; half of that in half floats) and keeps the result.
+     * Safe right after `encode`: the command buffer holds them until it is done. The next `encode` makes them again.
+     */
+    func releaseScratch() {
+        low = []
+        acc = []
+        detail = nil
+    }
+
+    /** Lets go of what [encodeLive] keeps (~220 MB for a 2048 px preview); its last result stays. */
+    func releaseLive() { bands = nil }
+
+    /** Whether the last result was of the same picture at other strengths: they are being dragged. */
+    func isOther(_ src: MTLTexture, _ srcKey: AnyHashable, _ denoise: Float, _ colorDenoise: Float) -> Bool {
+        guard src === source, let key, key.first == srcKey else { return false }
+        return isLive || key.suffix(2) != [denoise, colorDenoise]
+    }
+
+    /**
+     * As [encode], for strengths that change from frame to frame: the picture is split into its bands once, and each frame shrinks
+     * and adds them up in a single pass. The split itself depends a little on the strength (the c of sqrt(x + c), which matters
+     * in deep shadows), so it is made again when that has moved by about 15 of the slider; in between the result is
+     * close, not the same. [encode] it once the strength rests. Only for one made with half.
+     */
+    func encodeLive(_ commands: MTLCommandBuffer, src: MTLTexture, srcKey: AnyHashable, pixelScale: Float,
+                    denoise: Float, colorDenoise: Float) -> MTLTexture {
+        let w = src.width, h = src.height
+        let of: [AnyHashable] = [srcKey, w, h, pixelScale], newKey = of + [denoise, colorDenoise]
+        if isLive, newKey == key, src === source, let out { return out }
+        let sigmaL = denoise * 0.03, sigmaC = colorDenoise * 0.03
+        let levels = Self.levels(pixelScale: pixelScale, sigmaL: sigmaL, sigmaC: sigmaC)
+        let usage: MTLTextureUsage = [.shaderRead, .renderTarget]
+        let wanted = Self.offset(sigmaL, sigmaC)
+        if bands.map({ $0.of != of || src !== source || abs(sqrt($0.offset) - sqrt(wanted)) > max(0.036, 0.3 * sqrt($0.offset)) }) ?? true {
+            bands = nil
+            releaseScratch()
+            var splitU = SplitUniforms(k: Self.ratioK, offset: wanted)
+            var low = (0..<2).map { _ in ctx.makeTexture(.rgba16Float, w, h, usage: usage)! }
+            let row = ctx.makeTexture(.rgba16Float, w, h, usage: usage)!
+            var details: [MTLTexture] = [], energies: [MTLTexture] = []
+            Self.pass(commands, [low[0]]) { e in
+                e.setRenderPipelineState(split)
+                e.setFragmentTexture(src, index: 0)
+                e.setFragmentBytes(&splitU, length: MemoryLayout<SplitUniforms>.stride, index: 0)
+            }
+            for lv in levels {
+                var stride = Int32(lv.stride), window = Int32(max(1, lv.stride >> 1))
+                let band = ctx.makeTexture(.rgba16Float, w, h, usage: usage)!, power = ctx.makeTexture(.rg16Float, w, h, usage: usage)!
+                Self.pass(commands, [row]) { e in
+                    e.setRenderPipelineState(across)
+                    e.setFragmentTexture(low[0], index: 0)
+                    e.setFragmentBytes(&stride, length: MemoryLayout<Int32>.stride, index: 0)
+                }
+                Self.pass(commands, [low[1], band]) { e in
+                    e.setRenderPipelineState(level)
+                    e.setFragmentTexture(low[0], index: 0)
+                    e.setFragmentTexture(row, index: 1)
+                    e.setFragmentBytes(&stride, length: MemoryLayout<Int32>.stride, index: 0)
+                }
+                Self.pass(commands, [power]) { e in
+                    e.setRenderPipelineState(energy)
+                    e.setFragmentTexture(band, index: 0)
+                    e.setFragmentBytes(&window, length: MemoryLayout<Int32>.stride, index: 0)
+                }
+                low.reverse()
+                details.append(band)
+                energies.append(power)
+            }
+            bands = Bands(of: of, offset: wanted, low: low[0], details: details, energies: energies)
+        }
+        let bands = bands!
+        if out?.width != w || out?.height != h { out = ctx.makeTexture(.rgba16Float, w, h, usage: usage) }
+        runs += 1
+        var shrink = levels.map {
+            ShrinkUniforms(lumaThreshold: $0.lumaThreshold, chromaThreshold: $0.chromaThreshold, k: Self.ratioK, offset: bands.offset,
+                           keep: $0.lumaKeep, keepC: $0.chromaKeep, stride: 0, first: 0)
+        }
+        var count = Int32(levels.count)
+        Self.pass(commands, [out!]) { e in
+            e.setRenderPipelineState(live)
+            e.setFragmentTexture(bands.low, index: 0)
+            // All five places are filled: the shader reads [count] of them.
+            for i in 0..<Self.levelCount {
+                e.setFragmentTexture(bands.details[min(i, bands.details.count - 1)], index: 1 + i)
+                e.setFragmentTexture(bands.energies[min(i, bands.energies.count - 1)], index: 6 + i)
+            }
+            e.setFragmentBytes(&shrink, length: MemoryLayout<ShrinkUniforms>.stride * shrink.count, index: 0)
+            e.setFragmentBytes(&count, length: MemoryLayout<Int32>.stride, index: 1)
+        }
+        key = newKey
+        source = src
+        isLive = true
+        return out!
+    }
+
+    private static func pass(_ commands: MTLCommandBuffer, _ targets: [MTLTexture], _ body: (MTLRenderCommandEncoder) -> Void) {
+        let d = MTLRenderPassDescriptor()
+        for (i, t) in targets.enumerated() {
+            d.colorAttachments[i].texture = t
+            d.colorAttachments[i].loadAction = .dontCare
+            d.colorAttachments[i].storeAction = .store
+        }
+        let e = commands.makeRenderCommandEncoder(descriptor: d)!
+        body(e)
+        e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+        e.endEncoding()
     }
 
     /**
@@ -109,26 +244,17 @@ final class WaveletDenoise {
     func encode(_ commands: MTLCommandBuffer, src: MTLTexture, srcKey: AnyHashable, pixelScale: Float,
                 denoise: Float, colorDenoise: Float) -> MTLTexture {
         let w = src.width, h = src.height
-        ensure(w, h)
         let newKey: [AnyHashable] = [srcKey, w, h, pixelScale, denoise, colorDenoise]
-        if newKey == key, src === source { return out! }
+        if !isLive, newKey == key, src === source, let out { return out }
+        isLive = false
+        ensure(w, h)
+        runs += 1
         // The sliders' sigma, as the develop shader's (0.03 at full strength, ~ISO 6400 on a typical sensor).
         let sigmaL = denoise * 0.03
         let sigmaC = colorDenoise * 0.03
         var splitU = SplitUniforms(k: Self.ratioK, offset: Self.offset(sigmaL, sigmaC))
 
-        func pass(_ targets: [MTLTexture], _ body: (MTLRenderCommandEncoder) -> Void) {
-            let d = MTLRenderPassDescriptor()
-            for (i, t) in targets.enumerated() {
-                d.colorAttachments[i].texture = t
-                d.colorAttachments[i].loadAction = .dontCare
-                d.colorAttachments[i].storeAction = .store
-            }
-            let e = commands.makeRenderCommandEncoder(descriptor: d)!
-            body(e)
-            e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
-            e.endEncoding()
-        }
+        func pass(_ targets: [MTLTexture], _ body: (MTLRenderCommandEncoder) -> Void) { Self.pass(commands, targets, body) }
 
         pass([low[0]]) { e in
             e.setRenderPipelineState(split)
@@ -138,10 +264,17 @@ final class WaveletDenoise {
         var cur = 0, a = 0
         for (j, lv) in Self.levels(pixelScale: pixelScale, sigmaL: sigmaL, sigmaC: sigmaC).enumerated() {
             var stride = Int32(lv.stride)
-            let from = low[cur]
+            // The next sum's texture is free until the shrink below.
+            let from = low[cur], row = acc[1 - a]
+            pass([row]) { e in
+                e.setRenderPipelineState(across)
+                e.setFragmentTexture(from, index: 0)
+                e.setFragmentBytes(&stride, length: MemoryLayout<Int32>.stride, index: 0)
+            }
             pass([low[1 - cur], detail!]) { e in
                 e.setRenderPipelineState(level)
                 e.setFragmentTexture(from, index: 0)
+                e.setFragmentTexture(row, index: 1)
                 e.setFragmentBytes(&stride, length: MemoryLayout<Int32>.stride, index: 0)
             }
             cur = 1 - cur

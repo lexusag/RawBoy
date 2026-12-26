@@ -7,6 +7,10 @@ enum GalleryFilter: String, CaseIterable, Identifiable, Sendable {
     case photos
     case raw
     case video
+    /** Marked Keep (PhotoMarks.filter). */
+    case kept
+    /** Without a copy in Photos. */
+    case onlyInRawBoy
 
     var id: String { rawValue }
 
@@ -16,6 +20,8 @@ enum GalleryFilter: String, CaseIterable, Identifiable, Sendable {
         case .photos: return "Photos"
         case .raw: return "RAW"
         case .video: return "Video"
+        case .kept: return "Kept"
+        case .onlyInRawBoy: return "Only in RawBoy"
         }
     }
 }
@@ -42,6 +48,8 @@ struct GalleryRawEntry: Equatable, Sendable {
      * asset), else nil. Such an entry is a whole pair by itself.
      */
     let rawAlternate: String?
+    /** Kept in the app (InAppLibrary) and not in Photos as well: this is the only copy. */
+    let onlyInRawBoy: Bool
 
     init(
         id: String,
@@ -51,7 +59,8 @@ struct GalleryRawEntry: Equatable, Sendable {
         isVideo: Bool,
         fileExtension: String,
         durationSeconds: Double = 0,
-        rawAlternate: String? = nil
+        rawAlternate: String? = nil,
+        onlyInRawBoy: Bool = false
     ) {
         self.id = id
         self.displayName = displayName
@@ -61,6 +70,7 @@ struct GalleryRawEntry: Equatable, Sendable {
         self.fileExtension = fileExtension
         self.durationSeconds = durationSeconds
         self.rawAlternate = rawAlternate
+        self.onlyInRawBoy = onlyInRawBoy
     }
 }
 
@@ -72,6 +82,11 @@ struct GalleryItemGroup: Identifiable, Equatable, Sendable {
     let dateAddedSeconds: Double
 
     var id: String { primary.id }
+
+    /** There is no copy of it in Photos. */
+    var onlyInRawBoy: Bool { primary.onlyInRawBoy }
+    /** Its files are the app's own, whether or not Photos has a copy. */
+    var inApp: Bool { InAppLibrary.owns(primary.id) }
 
     /** Whether the RAW is a resource of the primary asset itself (one-asset RAW+JPEG), not an asset of its own. */
     var rawInsidePrimary: Bool { kind == .rawPlusPhoto && raw?.id == primary.id }
@@ -88,6 +103,32 @@ struct GalleryItemGroup: Identifiable, Equatable, Sendable {
  * sorts newest-first, and derives short format badges. Pure Foundation logic mirrored in Android `GalleryPairing.kt`.
  */
 enum GalleryPairing {
+    /** The name of an untouched file's copy: with the file's own, a copied JPEG could take the RAW from its original. */
+    static func copyName(_ name: String) -> String {
+        let ext = (name as NSString).pathExtension
+        return (name as NSString).deletingPathExtension + "-copy" + (ext.isEmpty ? "" : "." + ext)
+    }
+
+    /**
+     * The name, without its extension, of the edited picture that goes into Photos with a shot kept in the app ([main]: the file
+     * the shot is shown by). A RAW alone ([hasPhoto] false) has no photo of its own, so the edited one takes that place and
+     * pairs with it. Beside a photo it must never do that: the shot's own files go untouched, and the edited picture is one more.
+     */
+    /**
+     * What to show once `id` left the list: the next one of `before` (the list as it was) that is still there
+     * (`left`), else the nearest earlier one; nil when none of them is left.
+     */
+    static func neighbour(of id: String, in before: [String], left: Set<String>) -> String? {
+        guard let at = before.firstIndex(of: id) else { return nil }
+        if let next = before[(at + 1)...].first(where: left.contains) { return next }
+        return before[..<at].last(where: left.contains)
+    }
+
+    static func editedCopyName(of main: String, hasPhoto: Bool, jpegSuffix: String = "camera") -> String {
+        let base = (main as NSString).deletingPathExtension
+        return hasPhoto ? base + "-edited" : jpegSuffix.isEmpty ? base : base + "-" + jpegSuffix
+    }
+
     /**
      * Extracts the shared capture stem from a camera filename so `IMG_…-camera.jpg` and `IMG_….dng`
      * (including conflict counters like `IMG_…-camera-001.jpg` and `IMG_…-001.dng`) map to the same key.
@@ -177,33 +218,56 @@ enum GalleryPairing {
             }
         }
 
-        result.sort { a, b in
+        return sorted(result)
+    }
+
+    private static func sorted(_ items: [GalleryItemGroup]) -> [GalleryItemGroup] {
+        items.sorted { a, b in
             if a.dateAddedSeconds != b.dateAddedSeconds { return a.dateAddedSeconds > b.dateAddedSeconds }
             if a.primary.displayName != b.primary.displayName { return a.primary.displayName > b.primary.displayName }
             return a.primary.id > b.primary.id
         }
-        return result
     }
 
-    /** Filters paired items by [filter]. */
+    /**
+     * What the gallery shows: the shots kept in the app among those of Photos. Files of the two never make a pair together, and a
+     * shot with a copy in Photos ([InAppLibrary.Shot.copies]) is shown once, as the one here. [found] are the copies that Photos has
+     * of all that were asked for, nil when it can't be asked: then its word that it took them has to do.
+     */
+    static func merge(_ photos: [GalleryRawEntry], _ shots: [InAppLibrary.Shot], found: Set<String>?, jpegSuffix: String = "camera") -> [GalleryItemGroup] {
+        let copies = Set(shots.flatMap(\.copies))
+        let inApp = shots.map { shot in
+            let copied = !shot.copies.isEmpty && (found.map { found in shot.copies.allSatisfy(found.contains) } ?? shot.copied)
+            let ext = shot.main.pathExtension.lowercased()
+            let entry = GalleryRawEntry(id: shot.id, displayName: shot.main.lastPathComponent, dateAddedSeconds: shot.date.timeIntervalSince1970,
+                                        isRaw: shot.photo == nil && shot.raw != nil, isVideo: shot.video != nil, fileExtension: ext,
+                                        durationSeconds: shot.seconds ?? 0, rawAlternate: shot.photo == nil ? nil : shot.raw?.lastPathComponent,
+                                        onlyInRawBoy: !copied)
+            return pair([entry], jpegSuffix: jpegSuffix)[0]
+        }
+        return sorted(pair(photos.filter { !copies.contains($0.id) }, jpegSuffix: jpegSuffix) + inApp)
+    }
+
+    /** Filters paired items by [filter]; `kept` needs the marks (PhotoMarks.filter), without them it is everything. */
     static func filter(_ items: [GalleryItemGroup], by filter: GalleryFilter) -> [GalleryItemGroup] {
         switch filter {
-        case .all: return items
+        case .all, .kept: return items
         case .photos: return items.filter { $0.kind == .photo || $0.kind == .rawPlusPhoto }
         case .raw: return items.filter { $0.kind == .raw || $0.kind == .rawPlusPhoto }
         case .video: return items.filter { $0.kind == .video }
+        case .onlyInRawBoy: return items.filter(\.onlyInRawBoy)
         }
     }
 
-    /** Short uppercase format badge for an item. */
-    static func badge(for item: GalleryItemGroup) -> String {
+    /** The formats of an item's files, the one on screen first; [raw]: of a pair that is the RAW. */
+    static func files(of item: GalleryItemGroup, raw: Bool) -> [String] {
         let ext = item.primary.fileExtension.lowercased()
-        let isHeic = ext == "heic" || ext == "heif"
+        let photo = ext == "heic" || ext == "heif" ? "HEIC" : ext == "png" ? "PNG" : ext == "tif" || ext == "tiff" ? "TIFF" : "JPEG"
         switch item.kind {
-        case .video: return "VIDEO"
-        case .raw: return "RAW"
-        case .rawPlusPhoto: return isHeic ? "RAW+HEIC" : "RAW+JPG"
-        case .photo: return isHeic ? "HEIC" : "JPG"
+        case .video: return ["VIDEO"]
+        case .raw: return ["RAW"]
+        case .rawPlusPhoto: return raw ? ["RAW", photo] : [photo, "RAW"]
+        case .photo: return [photo]
         }
     }
 

@@ -22,21 +22,22 @@ final class GalleryPairingTests: XCTestCase {
         XCTAssertEqual(paired.count, 4)
 
         XCTAssertEqual(paired[0].kind, .video)
-        XCTAssertEqual(GalleryPairing.badge(for: paired[0]), "VIDEO")
+        XCTAssertEqual(GalleryPairing.files(of: paired[0], raw: false), ["VIDEO"])
         XCTAssertNil(paired[0].raw)
 
         XCTAssertEqual(paired[1].kind, .raw)
-        XCTAssertEqual(GalleryPairing.badge(for: paired[1]), "RAW")
+        XCTAssertEqual(GalleryPairing.files(of: paired[1], raw: false), ["RAW"])
         XCTAssertEqual(paired[1].allIds, ["3"])
 
         XCTAssertEqual(paired[2].kind, .rawPlusPhoto)
-        XCTAssertEqual(GalleryPairing.badge(for: paired[2]), "RAW+JPG")
+        XCTAssertEqual(GalleryPairing.files(of: paired[2], raw: false), ["JPEG", "RAW"])
+        XCTAssertEqual(GalleryPairing.files(of: paired[2], raw: true), ["RAW", "JPEG"], "the one on screen first")
         XCTAssertEqual(paired[2].primary.id, "1")
         XCTAssertEqual(paired[2].raw?.id, "2")
         XCTAssertEqual(paired[2].allIds, ["1", "2"])
 
         XCTAssertEqual(paired[3].kind, .photo)
-        XCTAssertEqual(GalleryPairing.badge(for: paired[3]), "HEIC")
+        XCTAssertEqual(GalleryPairing.files(of: paired[3], raw: false), ["HEIC"])
     }
 
     func testFiltersByKind() {
@@ -52,7 +53,7 @@ final class GalleryPairingTests: XCTestCase {
         XCTAssertEqual(GalleryPairing.filter(paired, by: .photos).count, 2)
         XCTAssertEqual(GalleryPairing.filter(paired, by: .raw).count, 2)
         XCTAssertEqual(GalleryPairing.filter(paired, by: .video).count, 1)
-        XCTAssertEqual(GalleryPairing.badge(for: paired[3]), "RAW+HEIC")
+        XCTAssertEqual(GalleryPairing.files(of: paired[3], raw: false), ["HEIC", "RAW"])
     }
 
     func testOneAssetRawPlusJpegIsAPairByItself() {
@@ -64,7 +65,7 @@ final class GalleryPairingTests: XCTestCase {
         let paired = GalleryPairing.pair(entries)
         XCTAssertEqual(paired.count, 2)
         XCTAssertEqual(paired[1].kind, .rawPlusPhoto)
-        XCTAssertEqual(GalleryPairing.badge(for: paired[1]), "RAW+JPG")
+        XCTAssertEqual(GalleryPairing.files(of: paired[1], raw: false), ["JPEG", "RAW"])
         XCTAssertEqual(paired[1].raw?.id, "1")
         XCTAssertEqual(paired[1].raw?.displayName, "IMG_1.dng")
         XCTAssertEqual(paired[1].raw?.isRaw, true)
@@ -157,5 +158,31 @@ final class GalleryPairingTests: XCTestCase {
         // Never above the picture's own size.
         XCTAssertEqual(GalleryResources.decodeLongSide(width: 4000, height: 3000, orientation: 1,
                                                        target: CGSize(width: 9000, height: 9000), fill: false), 4000)
+    }
+
+    /** To Photos with edits: the shot's own photo and RAW stay a pair, the edited picture is neither of them. */
+    func testADeletedPhotoGivesWayToItsNeighbour() {
+        let before = ["a", "b", "c", "d"]
+        XCTAssertEqual(GalleryPairing.neighbour(of: "b", in: before, left: ["a", "c", "d"]), "c")
+        // Several deleted at once: the next one that is left.
+        XCTAssertEqual(GalleryPairing.neighbour(of: "b", in: before, left: ["a", "d"]), "d")
+        // The last one: the one before it.
+        XCTAssertEqual(GalleryPairing.neighbour(of: "d", in: before, left: ["a", "b", "c"]), "c")
+        XCTAssertNil(GalleryPairing.neighbour(of: "b", in: before, left: []))
+        XCTAssertNil(GalleryPairing.neighbour(of: "x", in: before, left: ["a"]))
+    }
+
+    func testEditedCopyNeverTakesTheOriginalsPlace() {
+        for main in ["IMG_20261225_101500-camera.jpg", "IMG_20261225_101500-camera-001.heic"] {
+            let raw = main.contains("-001") ? "IMG_20261225_101500-001.dng" : "IMG_20261225_101500.dng"
+            let edited = GalleryPairing.editedCopyName(of: main, hasPhoto: true) + ".jpg"
+            XCTAssertNotEqual(edited, main)
+            XCTAssertEqual(GalleryPairing.stem(of: main), GalleryPairing.stem(of: raw))
+            XCTAssertNotEqual(GalleryPairing.stem(of: edited), GalleryPairing.stem(of: raw), edited)
+        }
+        // A RAW alone: the edited picture is its photo, as the camera would have named it.
+        let alone = GalleryPairing.editedCopyName(of: "IMG_20261225_101500.dng", hasPhoto: false) + ".jpg"
+        XCTAssertEqual(alone, "IMG_20261225_101500-camera.jpg")
+        XCTAssertEqual(GalleryPairing.stem(of: alone), GalleryPairing.stem(of: "IMG_20261225_101500.dng"))
     }
 }

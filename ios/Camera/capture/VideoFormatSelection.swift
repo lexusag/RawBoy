@@ -243,61 +243,6 @@ enum VideoTransferMath {
         return (exp((clamped - hlgC) / hlgA) + hlgB) / 12.0
     }
 
-    /** HLG -> RawBoy linear Rec.2020 raw units. */
-    static func hlgToRawUnits(_ e: Double) -> Double {
-        hlgInverseOetf(e) * hlgRawScale
-    }
-
-    /**
-     * Unpacks one CoreVideo `x420` 10-bit video-range pixel (left-aligned in `UInt16`, read as `.r16Unorm` / `.rg16Unorm`)
-     * using ITU-R BT.2020 NCL coefficients into non-linear R'G'B'.
-     */
-    static func yuv10VideoRangeBT2020ToRgb(yUnorm: Double, cbUnorm: Double, crUnorm: Double) -> (Double, Double, Double) {
-        let scale = 65535.0 / 64.0
-        let y = (yUnorm * scale - 64.0) / 876.0
-        let cb = (cbUnorm * scale - 512.0) / 896.0
-        let cr = (crUnorm * scale - 512.0) / 896.0
-        let r = y + 1.4746 * cr
-        let g = y - 0.16455313 * cb - 0.57135313 * cr
-        let b = y + 1.8814 * cb
-        return (r, g, b)
-    }
-
-    /**
-     * Packs display-encoded BT.709 R'G'B' [0, 1] into CoreVideo `x420` 10-bit video-range `.r16Unorm` / `.rg16Unorm` values.
-     */
-    static func rgbBT709ToYuv10VideoRange(r: Double, g: Double, b: Double) -> (yUnorm: Double, cbUnorm: Double, crUnorm: Double) {
-        let rc = min(max(r, 0), 1)
-        let gc = min(max(g, 0), 1)
-        let bc = min(max(b, 0), 1)
-        let y = 0.2126 * rc + 0.7152 * gc + 0.0722 * bc
-        let cb = -0.11457211 * rc - 0.38542789 * gc + 0.5 * bc
-        let cr = 0.5 * rc - 0.45415291 * gc - 0.04584709 * bc
-        let invScale = 64.0 / 65535.0
-        return (
-            yUnorm: (64.0 + 876.0 * y) * invScale,
-            cbUnorm: (512.0 + 896.0 * cb) * invScale,
-            crUnorm: (512.0 + 896.0 * cr) * invScale
-        )
-    }
-
-    /** Forward AgX sigmoid polynomial from `shaders/develop.glsl` (keep in step). */
-    static func agxSigmoid(_ x: Double) -> Double {
-        let x2 = x * x
-        let x4 = x2 * x2
-        return 15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x - 0.00232
-    }
-
-    /** Inverse AgX sigmoid by 16-step bisection, matching `Helpers.metal` for Tier 3 SDR `DisplayInverse`. */
-    static func inverseAgxSigmoid(_ y: Double) -> Double {
-        var lo = 0.0
-        var hi = 1.0
-        for _ in 0..<16 {
-            let mid = 0.5 * (lo + hi)
-            if agxSigmoid(mid) < y { lo = mid } else { hi = mid }
-        }
-        return 0.5 * (lo + hi)
-    }
 }
 
 /**

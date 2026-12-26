@@ -45,7 +45,6 @@ enum DialMath {
     /** The shutter's as divisors of a second. */
     static let shutterPresets = [1000, 500, 250, 125, 60, 30]
     static let kelvinPresets = [3200, 4000, 5000, 5600, 6500]
-    static let evPresets = [-2, -1, 0, 1, 2]
 
     /**
      * The presets as steps of a scale, without those `range` doesn't reach: `step` gives a preset's step, nil where the

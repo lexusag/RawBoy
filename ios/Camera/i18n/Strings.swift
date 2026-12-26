@@ -95,6 +95,9 @@ enum Strings {
 /** Translate [text] into the language in force. */
 func tr(_ text: String, _ args: Any?...) -> String { Strings.translate(text, args) }
 
+/** The light of a photo: "Light" in the table is a weight ("Легка"). */
+func trLightTab() -> String { Strings.effective() == "uk" ? "Світло" : "Light" }
+
 /** Plural-aware frame count label (English: "1 frame" / "4 frames"; Ukrainian: "1 кадр" / "4 кадри" / "8 кадрів"). */
 func trFrames(_ count: Int) -> String {
     if Strings.effective() == "uk" {
@@ -106,3 +109,19 @@ func trFrames(_ count: Int) -> String {
     }
     return count == 1 ? "1 frame" : "\(count) frames"
 }
+
+/** The editor's card after a paste, with the right plural. */
+func trPastedLayers(_ n: Int) -> String {
+    guard Strings.effective() == "uk" else { return n == 1 ? "Pasted with 1 local edit" : "Pasted with \(n) local edits" }
+    let few = (2...4).contains(n % 10) && !(12...14).contains(n % 100)
+    return "Вставлено, " + (n % 10 == 1 && n % 100 != 11 ? "\(n) локальна правка" : few ? "\(n) локальні правки" : "\(n) локальних правок")
+}
+
+func trPasteParts(_ n: Int) -> String {
+    guard Strings.effective() == "uk" else { return n == 1 ? "Paste 1 part" : "Paste \(n) parts" }
+    let few = (2...4).contains(n % 10) && !(12...14).contains(n % 100)
+    return "Вставити " + (n % 10 == 1 && n % 100 != 11 ? "\(n) частину" : few ? "\(n) частини" : "\(n) частин")
+}
+
+/** The middle of Levels: "Mid" in the table is an amount ("Середньо"). */
+func trMidLevel() -> String { Strings.effective() == "uk" ? "Середина" : "Mid" }

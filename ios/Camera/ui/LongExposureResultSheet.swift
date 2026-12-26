@@ -15,6 +15,7 @@ struct LongExposureResultSheet: View {
 
     /** The column's width, sideways. */
     private static let sideWidth: CGFloat = 220
+    @State private var confirmDiscard = false
 
     var body: some View {
         let state = vm.longExposureResult
@@ -63,7 +64,17 @@ struct LongExposureResultSheet: View {
         .background(Color.black.ignoresSafeArea())
         // The camera's notices are behind the sheet: the same zone here, under Discard / Save.
         .notices($vm.notices, topInset: 60, dismissLabel: tr("Dismiss"))
-        .interactiveDismissDisabled(state?.isSaving == true)
+        // A swipe down is easily made by accident, and the frames can't be taken again.
+        .interactiveDismissDisabled()
+        .background(DismissAttempt {
+            if vm.longExposureResult?.isSaving == false { confirmDiscard = true }
+        })
+        .alert(tr("Discard this exposure?"), isPresented: $confirmDiscard) {
+            Button(tr("Discard"), role: .destructive) { vm.discardLongExposureResult() }
+            Button(tr("Cancel"), role: .cancel) {}
+        } message: {
+            Text(tr("It isn't saved yet and can't be brought back."))
+        }
     }
 
     private func discardButton(_ state: CameraViewModel.LongExposureResultState?) -> some View {
@@ -176,5 +187,58 @@ struct LongExposureResultSheet: View {
             .accessibilityAddTraits(active ? .isSelected : [])
             .accessibilityIdentifier("cam.longExposure.look.\(look.rawValue)")
         }
+    }
+}
+
+/**
+ * Tells when a sheet that can't be swiped away is swiped (or closed by VoiceOver's escape): SwiftUI has no word for it.
+ * SwiftUI's own delegate still gets everything else.
+ */
+private struct DismissAttempt: UIViewControllerRepresentable {
+    let onAttempt: () -> Void
+
+    func makeUIViewController(context: Context) -> Controller { Controller() }
+
+    func updateUIViewController(_ controller: Controller, context: Context) {
+        controller.proxy.onAttempt = onAttempt
+        controller.attach()
+    }
+
+    final class Controller: UIViewController {
+        let proxy = Proxy()
+
+        override func viewWillAppear(_ animated: Bool) {
+            super.viewWillAppear(animated)
+            attach()
+        }
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            attach()
+        }
+
+        func attach() {
+            var top: UIViewController = self
+            while let parent = top.parent { top = parent }
+            guard top !== self, let sheet = top.presentationController, sheet.delegate !== proxy else { return }
+            proxy.original = sheet.delegate
+            sheet.delegate = proxy
+        }
+    }
+
+    final class Proxy: NSObject, UIAdaptivePresentationControllerDelegate {
+        var onAttempt: () -> Void = {}
+        weak var original: UIAdaptivePresentationControllerDelegate?
+
+        func presentationControllerDidAttemptToDismiss(_ presentationController: UIPresentationController) {
+            original?.presentationControllerDidAttemptToDismiss?(presentationController)
+            onAttempt()
+        }
+
+        override func responds(to selector: Selector!) -> Bool {
+            super.responds(to: selector) || original?.responds(to: selector) == true
+        }
+
+        override func forwardingTarget(for selector: Selector!) -> Any? { original }
     }
 }

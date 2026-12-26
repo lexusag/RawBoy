@@ -113,7 +113,15 @@ public struct DevelopParams: Equatable, Sendable {
     public var filmAmount: Float = 100
     public var filmGrain: Float = 75
     public var halation: Float = 100
+    /** 0..100 halation as an effect of its own, with a film stock or without (see FilmHalo.swift), over the stock's own small one. Metal only; not in presets. */
+    public var filmHalo: Float = 0
     public var curves = ToneCurves.none
+    /** Levels and curves of RawBoy Camera's photo editor (see Tone.swift): after `curves`, in the picture's own colour space. Metal only; not in presets. */
+    public var tone = Tone.none
+    /** The last step, over everything else (RawBoy Camera's photo editor). */
+    public var finish = Finish.none
+    /** The film picked in RawBoy Camera's editor in place of the camera's, as its own text (LookPick); nil = the one it was shot with. Renders nothing itself. */
+    public var lookPick: String?
     public var lensProfile: Bool = true
     public var lensDistortion: Float = 0
     public var lensAnamorphic: Float = 0
@@ -145,6 +153,8 @@ public struct DevelopParams: Equatable, Sendable {
     public var leaks: [LightLeak] = []
     /** Up to FilmLeaks.maxLeaks generated film leaks (see FilmLeaks.swift); shares the leaks budget with `leaks`. */
     public var filmLeaks: [FilmLeak] = []
+    /** The film frame or date stamp over it all (RawBoy Camera's photo editor); not in presets or sidecars. */
+    public var imprint: Imprint?
     /** Up to LensFlares.maxFlares lens flares over the leaks (see LensFlares.swift); per photo, not in presets. */
     public var flares: [LensFlare] = []
     /** Up to Censor.maxLayers censor layers (see Censor.swift), applied to the source image before anything develops it; per photo, not in presets. */
@@ -153,6 +163,8 @@ public struct DevelopParams: Equatable, Sendable {
     public var fx: [LightEffect] = []
     /** Up to HealSpots.maxSpots healing brush strokes (see HealSpots.swift), healed in the full-resolution image; per photo, not in presets. */
     public var healSpots: [HealSpot] = []
+    /** Retouch of the faces one by one (see FaceRetouch.swift), RawBoy Camera's photo editor; per photo, not in presets. */
+    public var faces = FaceRetouch.none
     /**
      * The photo is display-referred (JPEG, HEIC: see display_inverse.cpp), rendered with AgX per channel. Set only on
      * a photo's as-shot defaults, from the decoder; never a slider or preset value.
@@ -163,6 +175,16 @@ public struct DevelopParams: Equatable, Sendable {
      * (`uClipLevel`); 0 = unknown. Set only on a photo's as-shot defaults, from the decoder, like displaySource.
      */
     public var clipLevel: Float = 0
+    /**
+     * The recipe marks of wide colour (shaders/wide_color.glsl): the finished picture is Display P3, with the colours sRGB can't
+     * hold, instead of sRGB. Off for every photo saved without them, which then looks as it always did. Set by RawBoy Camera on
+     * iOS for the photos it takes and edits; Pro, Auto and Desktop leave it off. Not an adjustment and not in presets.
+     */
+    public var wideColor = false
+    /** With wideColor: the film's print table made for Display P3 (luts/spektrafilm_p3) instead of the sRGB one. */
+    public var wideFilm = false
+    /** The recipe mark of saturation worked out in OKLab (saturateLab, shaders/wide_color.glsl), which bends hues less. Off = as always. */
+    public var labSaturation = false
     /**
      * Inspector sections (`EditSection` raw values) switched off: their values stay here but render as the photo's defaults
      * (`EditSections.effective`). Per photo: not carried to the next one, not in presets.

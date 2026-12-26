@@ -79,6 +79,7 @@ final class LiveShaderTests: XCTestCase {
             ("skin retouch", { $0.skinRetouch = 10 }),
             ("anamorphic", { $0.anamorphic = 10 }),
             ("curves", { $0.curves.rgb = [CurvePoint(0, 0.1), CurvePoint(1, 0.9)] }),
+            ("last step", { $0.finish.exposure = 0.4 }),
             ("fisheye", { $0.lensFisheye = 50 }),
             ("lens crop", { $0.lensCrop = -20 }),
             ("extended crop", { $0.cropLeft = -0.1 }),
@@ -118,6 +119,10 @@ final class LiveShaderTests: XCTestCase {
             ("film", try params { $0.film = stock }),
             ("film at 80", try params { $0.film = stock; $0.filmAmount = 80; $0.grain = 20 }),
             ("film and bloom", try params { $0.film = stock; $0.bloom = 30 }),
+            ("Display P3", try params { $0.wideColor = true; $0.saturation = 30; $0.contrast = 10 }),
+            ("Display P3, LUT", try params { $0.wideColor = true; $0.lut = "look"; $0.grain = 20 }),
+            ("Display P3, film", try params { $0.wideColor = true; $0.wideFilm = true; $0.film = stock }),
+            ("OKLab saturation", try params { $0.labSaturation = true; $0.saturation = 40 }),
             ("SDR video", try params(sdr) { $0.lut = "look"; $0.contrast = 15 }),
         ]
         let whole = MetalContext.shared.develop16Pipeline

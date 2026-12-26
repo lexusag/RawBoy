@@ -95,14 +95,64 @@ public final class BrushRaster: @unchecked Sendable {
         rg = [UInt8](repeating: 0, count: width * height * 2)
     }
 
+    /** [strokes] go on from what is drawn. Call with [lock] held. */
+    private func extends(_ strokes: [BrushStroke]) -> Bool {
+        strokes.count >= drawn.count &&
+            drawn.indices.allSatisfy { strokes[$0].id == drawn[$0] } &&
+            (drawn.isEmpty || strokes[drawn.count - 1].points.count >= drawnPoints)
+    }
+
+    /** Exactly [strokes] are drawn. Call with [lock] held. */
+    private func holds(_ strokes: [BrushStroke]) -> Bool {
+        extends(strokes) && strokes.count == drawn.count && (strokes.last?.points.count ?? 0) == drawnPoints
+    }
+
+    public func shows(_ strokes: [BrushStroke]) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return holds(strokes)
+    }
+
+    /** As [sync] when [strokes] go on from what is drawn; false, and nothing done, when all of it would have to be drawn again. */
+    public func grow(to strokes: [BrushStroke]) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard extends(strokes) else { return false }
+        sync(strokes)
+        return true
+    }
+
+    /**
+     * Lets go of the planes strokes are worked out in (four times what the GPU's copy takes) until the next one. They come back from that
+     * copy, within half a level of what they were.
+     */
+    public func rest() {
+        lock.lock()
+        defer { lock.unlock() }
+        paint = []
+        erase = []
+    }
+
+    private func wake() {
+        guard paint.isEmpty else { return }
+        let n = width * height
+        paint = [Float](unsafeUninitializedCapacity: n) { p, count in
+            for i in 0..<n { p[i] = Float(rg[i * 2]) / 255 }
+            count = n
+        }
+        erase = [Float](unsafeUninitializedCapacity: n) { p, count in
+            for i in 0..<n { p[i] = Float(rg[i * 2 + 1]) / 255 }
+            count = n
+        }
+    }
+
     /** Brings the raster up to [strokes]: only new dabs when the list grew, a full redraw otherwise. */
     public func sync(_ strokes: [BrushStroke]) {
         lock.lock()
         defer { lock.unlock() }
-        let extends = strokes.count >= drawn.count &&
-            drawn.indices.allSatisfy { strokes[$0].id == drawn[$0] } &&
-            (drawn.isEmpty || strokes[drawn.count - 1].points.count >= drawnPoints)
-        if !extends { clear() }
+        if holds(strokes) { return }
+        if !extends(strokes) { clear() }
+        wake()
         let start = drawn.isEmpty ? 0 : drawn.count - 1
         for i in start..<max(start, strokes.count) {
             let s = strokes[i]
@@ -156,7 +206,8 @@ public final class BrushRaster: @unchecked Sendable {
     }
 
     private func clear() {
-        for i in paint.indices { paint[i] = 0; erase[i] = 0 }
+        paint = [Float](repeating: 0, count: width * height)
+        erase = paint
         drawn.removeAll()
         drawnPoints = 0
         dirty = [0, 0, width, height]
@@ -218,31 +269,49 @@ public final class BrushRaster: @unchecked Sendable {
             }
             cl /= n; cr /= n; cb /= n
         }
-        for y in y0...y1 {
-            let dy = Float(y) + 0.5 - cy
-            for x in x0...x1 {
-                let dx = Float(x) + 0.5 - cx
-                let d = (dx * dx + dy * dy).squareRoot()
-                if d >= radius { continue }
-                var wt = flow
-                if d > inner {
-                    let t = (radius - d) / (radius - inner)
-                    wt *= t * t * (3 - 2 * t)
+        // Through pointers: a large dab is some 300,000 pixels, and one has to be done within a frame.
+        let auto = s.auto, erasing = s.erase, L = Self.sigmaL * Self.sigmaL, C = Self.sigmaC * Self.sigmaC
+        func each(_ paint: UnsafeMutablePointer<Float>, _ erase: UnsafeMutablePointer<Float>, _ lum: UnsafePointer<Float>?, _ red: UnsafePointer<Float>?,
+                  _ blue: UnsafePointer<Float>?) {
+            for y in y0...y1 {
+                let dy = Float(y) + 0.5 - cy
+                for x in x0...x1 {
+                    let dx = Float(x) + 0.5 - cx
+                    let d = (dx * dx + dy * dy).squareRoot()
+                    if d >= radius { continue }
+                    var wt = flow
+                    if d > inner {
+                        let t = (radius - d) / (radius - inner)
+                        wt *= t * t * (3 - 2 * t)
+                    }
+                    let k = y * w + x
+                    if auto, let lum, let red, let blue {
+                        let dl = lum[k] - cl
+                        let dr = red[k] - cr
+                        let db = blue[k] - cb
+                        wt *= exp(-(dl * dl / L + (dr * dr + db * db) / C))
+                    }
+                    if wt <= 0 { continue }
+                    if erasing {
+                        paint[k] *= 1 - wt
+                        erase[k] += (1 - erase[k]) * wt
+                    } else {
+                        paint[k] += (1 - paint[k]) * wt
+                        erase[k] *= 1 - wt
+                    }
                 }
-                let k = y * w + x
+            }
+        }
+        paint.withUnsafeMutableBufferPointer { p in
+            erase.withUnsafeMutableBufferPointer { e in
                 if let g {
-                    let dl = g.lum[k] - cl
-                    let dr = g.red[k] - cr
-                    let db = g.blue[k] - cb
-                    wt *= exp(-(dl * dl / (Self.sigmaL * Self.sigmaL) + (dr * dr + db * db) / (Self.sigmaC * Self.sigmaC)))
-                }
-                if wt <= 0 { continue }
-                if s.erase {
-                    paint[k] *= 1 - wt
-                    erase[k] += (1 - erase[k]) * wt
+                    g.lum.withUnsafeBufferPointer { l in
+                        g.red.withUnsafeBufferPointer { r in
+                            g.blue.withUnsafeBufferPointer { b in each(p.baseAddress!, e.baseAddress!, l.baseAddress!, r.baseAddress!, b.baseAddress!) }
+                        }
+                    }
                 } else {
-                    paint[k] += (1 - paint[k]) * wt
-                    erase[k] *= 1 - wt
+                    each(p.baseAddress!, e.baseAddress!, nil, nil, nil)
                 }
             }
         }

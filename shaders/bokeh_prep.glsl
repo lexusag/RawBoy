@@ -10,7 +10,7 @@ void main() {
     vec2 uv = gl_FragCoord.xy / uBokehSize;
     float lm[MAX_LAYERS];
     vec2 p = uv * uImageSize;
-    for (int i = 0; i < MAX_LAYERS; ++i) lm[i] = i < uLayerCount ? layerMask(i, p) : 0.0;
+    for (int i = 0; i < uLayerCount; ++i) lm[i] = layerMask(i, p);
     vec3 c = textureLod(uBokehSrc, uv, uBokehSrcLod).rgb;
     // The depth map follows the photo's edges here too (its own colour as the guide):
     // texels of a sharp subject read as background would be spread around it in steps.

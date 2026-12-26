@@ -21,7 +21,7 @@ public enum Edits {
     private static let geometry = [
         "rotation", "flipHorizontal", "flipVertical", "straighten", "perspectiveVertical", "perspectiveHorizontal", "scale",
         "cropLeft", "cropTop", "cropRight", "cropBottom", "masks", "leaks", "filmLeaks", "flares", "censor", "fx",
-        "healSpots", "disabled",
+        "healSpots", "disabled", "tone", "finish", "faces", "filmHalo",
     ]
     private static let known = Set(sliders + geometry)
 
@@ -61,6 +61,10 @@ public enum Edits {
         out["fx"] = LightEffects.toJson(p.fx)
         out["healSpots"] = HealSpots.toJson(p.healSpots)
         out["disabled"] = p.disabledSections.sorted()
+        out["tone"] = p.tone.toJson()
+        out["faces"] = p.faces.toJson()
+        out["finish"] = p.finish.toJson()
+        out["filmHalo"] = Masks.num(p.filmHalo)
         return out
     }
 
@@ -88,6 +92,47 @@ public enum Edits {
     }
 
     /**
+     * Every value of [params], not only what differs from a photo's defaults: a state that stands on its own (how a photo
+     * was shot, a keyframe of a series), Camera's black and white fields and the wide colour marks included. `displaySource` and `clipLevel` belong to the file, not to an edit, and are left out.
+     */
+    public static func encodeFull(_ params: DevelopParams) -> [String: Any] {
+        var all = values(params)
+        all["masks"] = Masks.toFullJson(params.masks)
+        all["monoFx"] = params.monoFx
+        all["bwFilter"] = params.bwFilter.key
+        // Only when on: a record without them is a photo from before wide colour.
+        if params.wideColor { all["wideColor"] = true }
+        if params.wideFilm { all["wideFilm"] = true }
+        if params.labSaturation { all["labSaturation"] = true }
+        if let pick = params.lookPick { all["lookPick"] = pick }
+        if let imprint = params.imprint?.toJson() { all["imprint"] = imprint }
+        return ["format": format, "version": version, "full": true, "values": all]
+    }
+
+    /** [json] from `encodeFull` over the file's [defaults]; nil when it isn't one. */
+    public static func decodeFull(_ json: [String: Any], defaults: DevelopParams) -> DevelopParams? {
+        // The rest is small, and goes through text once more: a file's numbers are read a hair off their short form
+        // (0.082340778 as 0.08234077800000002), and what was read would not equal what was saved. Masks have whole strokes in them.
+        var rest = json, values = json["values"] as? [String: Any]
+        values?["masks"] = nil
+        rest["values"] = values
+        guard json["full"] as? Bool == true, let data = try? JSONSerialization.data(withJSONObject: rest),
+              let d = decodeAll(String(decoding: data, as: UTF8.self), defaults: defaults) else { return nil }
+        var p = d.params
+        p.masks = Masks.parseFull((json["values"] as? [String: Any])?["masks"])
+        p.monoFx = d.extras["monoFx"] as? Bool ?? false
+        p.bwFilter = BwFilter.fromKey(d.extras["bwFilter"] as? String) ?? .off
+        p.wideColor = d.extras["wideColor"] as? Bool ?? false
+        p.wideFilm = d.extras["wideFilm"] as? Bool ?? false
+        p.labSaturation = d.extras["labSaturation"] as? Bool ?? false
+        p.lookPick = d.extras["lookPick"] as? String
+        p.imprint = Imprint.parse(d.extras["imprint"])
+        // The same state read twice is the same edit: ids aren't kept, and new ones would tell the two apart.
+        for i in p.filmLeaks.indices { p.filmLeaks[i].id = "leak-\(i)" }
+        return p
+    }
+
+    /**
      * The photo's [defaults] with the edits in [text]; fields missing from it (unedited, or newer than the RawBoy that
      * wrote it) keep their defaults and values of the wrong type are skipped. nil when [text] isn't RawBoy edits.
      */
@@ -97,8 +142,8 @@ public enum Edits {
 
     /** As `decode`, keeping the values this engine doesn't know (web-only fields) for `encode(extras:)`. */
     public static func decodeAll(_ text: String, defaults: DevelopParams) -> Decoded? {
-        guard let json = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
-              json["format"] as? String == format else { return nil }
+        guard let json = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] else { return nil }
+        guard json["format"] as? String == format else { return nil }
         let v = json["values"] as? [String: Any] ?? [:]
         var p = defaults
         for f in sliders {
@@ -142,6 +187,7 @@ public enum Edits {
         p.perspectiveVertical = f("perspectiveVertical", -100, 100) ?? p.perspectiveVertical
         p.perspectiveHorizontal = f("perspectiveHorizontal", -100, 100) ?? p.perspectiveHorizontal
         p.scale = f("scale", 100, 200) ?? p.scale
+        p.filmHalo = f("filmHalo", 0, 100) ?? p.filmHalo
         if cropOk {
             p.cropLeft = left
             p.cropTop = top
@@ -155,6 +201,9 @@ public enum Edits {
         if v["censor"] != nil { p.censor = Censor.parse(v["censor"]) }
         if v["fx"] != nil { p.fx = LightEffects.parseEffects(v["fx"]) }
         if v["healSpots"] != nil { p.healSpots = HealSpots.parse(v["healSpots"]) }
+        if v["tone"] != nil { p.tone = Tone.parse(v["tone"]) }
+        if v["faces"] != nil { p.faces = FaceRetouch.parse(v["faces"]) }
+        if v["finish"] != nil { p.finish = Finish.parse(v["finish"]) }
         if let ids = v["disabled"] as? [String] { p.disabledSections = Set(ids.filter { EditSection(rawValue: $0) != nil }) }
         return Decoded(params: p, extras: v.filter { !known.contains($0.key) })
     }

@@ -144,10 +144,10 @@ public struct ToneCurves: Equatable, Sendable {
         return min(max(y, 0), 1)
     }
 
-    /** A channel's curve sampled at [count] evenly spaced inputs (for drawing it). */
-    public static func sample(_ points: [CurvePoint], count: Int) -> [Float] {
+    /** A channel's curve sampled at [count] evenly spaced inputs between two (for drawing it). */
+    public static func sample(_ points: [CurvePoint], count: Int, from: Float = 0, to: Float = 1) -> [Float] {
         let m = tangents(points)
-        return (0..<count).map { evaluate(points, Float($0) / Float(count - 1), m) }
+        return (0..<count).map { evaluate(points, from + (to - from) * Float($0) / Float(count - 1), m) }
     }
 
     /**

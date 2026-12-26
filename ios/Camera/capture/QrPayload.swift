@@ -95,11 +95,10 @@ enum QrPayload: Equatable {
 
     /** Codes in QR's upper-case alphanumeric mode spell the scheme and host in capitals. */
     private static func link(_ text: String, _ scheme: String, _ authority: String, _ rest: String) -> QrPayload {
-        var host = authority.lowercased()
-        if let at = host.lastIndex(of: "@") { host = String(host[host.index(after: at)...]) }
-        host = String(host.prefix { $0 != ":" })
-        if host.hasPrefix("www.") { host.removeFirst(4) }
-        return .link(text: text, url: scheme.lowercased() + "://" + authority.lowercased() + rest, host: host)
+        let url = scheme.lowercased() + "://" + authority.lowercased() + rest
+        // An address the phone can't read opens nothing: it is text to copy, not a site's name.
+        guard let host = LinkHost.shown(url) else { return .text(text) }
+        return .link(text: text, url: url, host: host)
     }
 
     /** `WIFI:T:WPA;S:name;P:password;H:true;;` in any field order; `\` escapes `;` `,` `:` `"` and itself. */
@@ -141,6 +140,78 @@ enum QrPayload: Equatable {
     private static func unquote(_ s: String) -> String {
         s.count >= 2 && s.hasPrefix("\"") && s.hasSuffix("\"") ? String(s.dropFirst().dropLast()) : s
     }
+}
+
+/**
+ * The site a link really opens, as the bar shows it. Whatever stands before the domain is the link author's choice
+ * ("login.bank.com.evil.io" belongs to evil.io), so the domain is told apart and is never cut.
+ */
+struct LinkHost: Equatable {
+    /** What comes before the domain, with its last dot ("login.bank.com."), or "". */
+    let subdomains: String
+    /** The part somebody registered ("evil.io", "bbc.co.uk"), or a whole IP address. */
+    let domain: String
+
+    init(_ host: String) {
+        let labels = host.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+        let isAddress = host.contains(":") || labels.allSatisfy { !$0.isEmpty && $0.allSatisfy(\.isNumber) }
+        var kept = 2
+        if labels.count > 2, labels[labels.count - 1].count == 2, Self.sharedSecondLevels.contains(labels[labels.count - 2]) { kept = 3 }
+        guard !isAddress, labels.count > kept else {
+            subdomains = ""
+            domain = host
+            return
+        }
+        subdomains = labels.dropLast(kept).joined(separator: ".") + "."
+        domain = labels.suffix(kept).joined(separator: ".")
+    }
+
+    /** The subdomains from whole to none, the start going first, for the widest that fits beside the domain. */
+    var shortened: [String] {
+        guard !subdomains.isEmpty else { return [""] }
+        let labels = subdomains.dropLast().split(separator: ".", omittingEmptySubsequences: false)
+        // A long tail of labels: only the last few can fit anyway.
+        return [subdomains] + (1..<max(1, labels.count)).map { "…" + labels.dropFirst($0).joined(separator: ".") + "." }.suffix(6) + ["…"]
+    }
+
+    /**
+     * The host of [url] as the system reads it, so what is shown is what opens: without the user name before @, the
+     * port and a leading www. Foreign letters stay in their xn-- form, where a look-alike can't pass for the real
+     * name; only a wholly Cyrillic address (приклад.укр) is spelled out. Nil when the address can't be opened.
+     */
+    static func shown(_ url: String) -> String? {
+        guard let parsed = URL(string: url), var host = encodedHost(parsed.absoluteString) else { return nil }
+        while host.hasSuffix(".") { host.removeLast() }
+        guard !host.isEmpty else { return nil }
+        if host.hasPrefix("www."), host.dropFirst(4).contains(".") { host.removeFirst(4) }
+        let written = authorityHost(url)
+        if written.unicodeScalars.allSatisfy({ (0x0400...0x045F).contains($0.value) || $0.value == 0x0491 || "0123456789-.".unicodeScalars.contains($0) }),
+           written.last?.isLetter == true, URL(string: "https://" + written).flatMap({ encodedHost($0.absoluteString) }) == host {
+            return written
+        }
+        return host
+    }
+
+    private static func encodedHost(_ url: String) -> String? {
+        guard let host = URLComponents(string: url)?.encodedHost, !host.isEmpty else { return nil }
+        return (host.removingPercentEncoding ?? host).lowercased()
+    }
+
+    /** The host as the code spells it. */
+    private static func authorityHost(_ url: String) -> String {
+        guard let start = url.range(of: "://")?.upperBound else { return "" }
+        var host = url[start...].prefix { $0 != "/" && $0 != "?" && $0 != "#" }
+        if let at = host.lastIndex(of: "@") { host = host[host.index(after: at)...] }
+        return host.prefix { $0 != ":" }.lowercased()
+    }
+
+    /** Country domains sell names one level lower under these ("bbc.co.uk", "shop.com.ua"). */
+    private static let sharedSecondLevels: Set<String> = [
+        "ac", "co", "com", "edu", "gob", "gov", "gouv", "in", "info", "ltd", "mil", "ne", "net", "nom", "or", "org", "sch",
+        // Ukraine's regions
+        "ck", "cn", "cv", "dn", "dp", "if", "kh", "kharkov", "kharkiv", "kherson", "khmelnitskiy", "kiev", "kr", "ks", "kyiv", "lg",
+        "lviv", "mk", "od", "odesa", "odessa", "pl", "poltava", "rv", "sumy", "te", "uz", "vn", "zp", "zt",
+    ]
 }
 
 /**

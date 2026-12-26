@@ -139,6 +139,9 @@ public final class PhotoSession: ObservableObject {
     /** Recently used LUTs, most recent last, so switching back and forth is instant. */
     private var lutCache: [(String, LutData)] = []
     private var image: RawImage?
+    /** How the open photo renders besides its params, and the local tone map that follows from it. */
+    private var context = RenderContext()
+    private var localTone: LocalToneMap?
     private var params = DevelopParams()
     private var viewWidth = 0
     private var viewHeight = 0
@@ -202,10 +205,16 @@ public final class PhotoSession: ObservableObject {
     /**
      * Decodes [url] and swaps it in. [initialParams] maps the file's as-shot defaults
      * to the params to start with (e.g. carrying edits over from the previous photo).
-     * Throws on failure; the previous photo stays open then.
+     * [context]: how the file is decoded and rendered besides the params (RawBoy Camera's own shots).
+     * Throws on failure; the previous photo stays open then. [stops]: also when the caller is cancelled, as soon as that can be.
      */
-    public func open(_ url: URL, initialParams: (DevelopParams) -> DevelopParams) async throws -> Opened {
-        let loaded = try await Task.detached(priority: .userInitiated) { try Self.load(url) }.value
+    public func open(_ url: URL, context: RenderContext = RenderContext(), stops: Bool = false,
+                     initialParams: (DevelopParams) -> DevelopParams) async throws -> Opened {
+        let loaded = try await Self.detached(stops: stops) { try Self.load(url, context) }
+        if stops, Task.isCancelled {
+            loaded.image.close()
+            throw CancellationError()
+        }
         return adopt(loaded, initialParams: initialParams)
     }
 
@@ -214,7 +223,7 @@ public final class PhotoSession: ObservableObject {
      * Blocking: call off the main thread. Hand the result to [adopt], or close its [Prepared.image] if it isn't needed;
      * until then it holds a second full-resolution image.
      */
-    public nonisolated static func prepare(_ url: URL) throws -> Prepared { try load(url) }
+    public nonisolated static func prepare(_ url: URL) throws -> Prepared { try load(url, RenderContext()) }
 
     /** Swaps in a photo made by [prepare] (what [open] does after decoding). */
     public func adopt(_ loaded: Prepared, initialParams: (DevelopParams) -> DevelopParams) -> Opened {
@@ -227,6 +236,8 @@ public final class PhotoSession: ObservableObject {
         estimatedDepth = nil
         depthState = loaded.image.depth != nil ? .file : .none
         lensInfo = loaded.image.lens
+        context = loaded.context
+        localTone = LocalToneMap.build(base: loaded.base, strength: loaded.context.localTone)
 
         let defaults = Self.asShotDefaults(loaded.image)
         preview = loaded.preview
@@ -352,17 +363,40 @@ public final class PhotoSession: ObservableObject {
         }
     }
 
+    /** What the Halation effect takes its light from (FilmHalo.source), and the preview's pixels it was made of: a healed preview makes it anew. */
+    private var madeHalo: (of: [UInt16], source: PreviewImage)?
+
+    private func haloSource(clip: Float, display: Bool) -> PreviewImage? {
+        guard let preview else {
+            madeHalo = nil
+            return nil
+        }
+        if let madeHalo, madeHalo.of.withUnsafeBufferPointer({ $0.baseAddress }) == preview.pixels.withUnsafeBufferPointer({ $0.baseAddress }) {
+            return madeHalo.source
+        }
+        let source = FilmHalo.source(preview, clip: clip, display: display)
+        madeHalo = (preview.pixels, source)
+        return source
+    }
+
+    /** The retouch of single faces, made by RawBoy Camera's editor from the photo's preview: drawn and exported in place of Portrait retouch. */
+    public var faceMap: RetouchMap?
+
     /** Uniforms for [p] with this photo's current textures; [maskView]: the layer whose mask is shown in red, [censorView]: the censor layers' cover is. */
     public func shaderParams(_ p: DevelopParams, defaults: DevelopParams, lut: LutData? = nil, useSelectedLut: Bool = true,
                              maskView: String? = nil, film: FilmData? = nil, retouch: RetouchMap? = nil,
                              checkView: Int = 0, censorView: Bool = false) -> ShaderParams {
         let p = EditSections.effective(p, defaults: defaults)
-        return ShaderParams.from(p, asShot: defaults, lut: lut ?? (useSelectedLut ? lutData : nil), lens: lensFor(p), base: base,
-                          bloomSources: bloomSources, skinMask: skin.mask, maskView: maskView,
+        let s = ShaderParams.from(p, asShot: defaults, lut: lut ?? (useSelectedLut ? lutData : nil), lens: lensFor(p), base: base,
+                          bloomSources: bloomSources, skinMask: skin.mask, grainSizeScale: context.grainSizeScale,
+                          grainStrength: context.grainStrength, maskView: maskView,
                           brushFor: { [unowned self] in self.brushRaster($0) }, film: film ?? (useSelectedLut ? filmData : nil),
-                          flareSource: flareSource, bokehSource: bokehSource, retouchMap: retouch ?? retouchMap,
+                          flareSource: flareSource, bokehSource: bokehSource, retouchMap: faceMap ?? retouch ?? retouchMap,
                           depthMap: depthMap, checkView: checkView, censorFor: { [unowned self] in self.censorRaster($0) },
                           censorSource: preview, censorView: censorView)
+        s.localTone = localTone
+        if p.filmHalo > 0 { s.haloSource = haloSource(clip: defaults.clipLevel, display: defaults.displaySource) }
+        return s
     }
 
     /**
@@ -608,27 +642,17 @@ public final class PhotoSession: ObservableObject {
         let vh = viewHeight
         guard image != nil, vw > 0, vh > 0 else { return }
         let lens = lensFor(params)
-        let w = lens.outputWidth
-        let h = lens.outputHeight
-        let fit = ZoomMath.fitScale(viewW: vw, viewH: vh, imgW: w, imgH: h, frame: frameWidth)
-        let c = zoomCenter
-        let from = c != nil ? zoomScale : fit
-        let r = c.map {
-            ZoomMath.zoomedRect(cx: $0.0, cy: $0.1, viewW: vw, viewH: vh, imgW: w, imgH: h, scale: from, frame: viewFrame)
-        } ?? ZoomMath.fitRect(viewW: vw, viewH: vh, imgW: w, imgH: h, frame: frameWidth)
-        let x = (viewX - r[0]) / r[2] * Float(w)
-        let y = (viewY - r[1]) / r[3] * Float(h)
-        var to = min(ZoomMath.maxScale, max(fit * ZoomMath.minOut, from * factor))
-        if (from < 1 && to > 1) || (from > 1 && to < 1) { to = 1 }
-        // Passing the fit view stops there once (like 100%); below it the photo is smaller than the view, so masks,
-        // leaks and effects can be placed and reached beyond its edges.
-        if (from > fit * 1.001 && to < fit) || (from < fit * 0.999 && to > fit) { to = fit }
-        if abs(to / fit - 1) < 0.001 {
-            exitZoom()
-            return
-        }
-        if c != nil && to == from { return }
-        setZoomCenter(x - (viewX - Float(vw) / 2) / to, y - (viewY - Float(vh) / 2) / to, scale: to)
+        guard let to = ZoomMath.pinched(zoomCenter, scale: zoomScale, viewX: viewX, viewY: viewY, factor: factor, viewW: vw, viewH: vh,
+                                        imgW: lens.outputWidth, imgH: lens.outputHeight, frame: frameWidth, zoomFrame: viewFrame) else { return }
+        setZoom(to.center, scale: to.scale)
+    }
+
+    /**
+     * Shows [center] (full-resolution output pixels) at [scale], or the fit view for nil: for a view that does its own
+     * zooming (RawBoy Camera's editor, whose photo is on screen before its raw is decoded) and wants the tiles.
+     */
+    public func setZoom(_ center: (Float, Float)?, scale: Float) {
+        if let center { setZoomCenter(center.0, center.1, scale: scale) } else { exitZoom() }
     }
 
     /** Drag in the zoomed view, in view pixels. */
@@ -961,15 +985,20 @@ public final class PhotoSession: ObservableObject {
         recheckZoomTile()
     }
 
-    /** Lens geometry for [params] on the current image; cached while the lens sliders are unchanged. */
-    public func lensFor(_ params: DevelopParams) -> LensTransform {
-        let info = lensInfo
-        let key: [AnyHashable] = [
+    /** What lens geometry depends on, the crop aside. */
+    nonisolated static func lensKey(_ info: LensInfo, _ params: DevelopParams) -> [AnyHashable] {
+        [
             ObjectIdentifier(info), params.lensProfile, params.lensDistortion, params.lensAnamorphic, params.lensCrop,
             params.lensFisheye, params.lensFisheyeFov, params.lensFisheyeAuto, info.fisheyeCircle?.radius, info.fisheyeCircle?.offsetX, info.fisheyeCircle?.offsetY, params.lensFisheyeCircle, params.lensFisheyeX, params.lensFisheyeY,
             params.caRed, params.caBlue, params.vignetteAmount,
             params.vignetteMidpoint, params.rotation, params.flipHorizontal, params.flipVertical, params.straighten, params.perspectiveVertical, params.perspectiveHorizontal, params.scale,
         ]
+    }
+
+    /** Lens geometry for [params] on the current image; cached while the lens sliders are unchanged. */
+    public func lensFor(_ params: DevelopParams) -> LensTransform {
+        let info = lensInfo
+        let key = Self.lensKey(info, params)
         let crop = params.crop
         if let c = lensCache {
             if c.key == key && c.crop == crop { return c.transform }
@@ -1032,10 +1061,34 @@ public final class PhotoSession: ObservableObject {
         return data
     }
 
-    /** Develops the full-resolution photo with [p] and writes it into [directory]; returns the file (iOS: move it to Photos next). */
+    /**
+     * Develops the full-resolution photo with [p] and writes it into [directory]; returns the file (iOS: move it to Photos next).
+     * [stops]: cancelled, it ends at the next tile with a CancellationError; otherwise the file is finished all the same.
+     */
     public func export(_ p: DevelopParams, defaults: DevelopParams, sourceName: String, settings: ExportSettings,
-                       naming: OutputNaming = OutputNaming(), directory: URL = ProcessScratch.temporary,
+                       naming: OutputNaming = OutputNaming(), directory: URL = ProcessScratch.temporary, stops: Bool = false,
                        onProgress: @escaping @Sendable (Float) -> Void) async throws -> URL {
+        let (img, params) = try await exportParams(p, defaults: defaults)
+        return try await Self.detached(stops: stops) {
+            let exporter = Exporter()
+            if stops { exporter.stopped = { Task.isCancelled } }
+            return try exporter.export(img, sourceName: sourceName, params: params, settings: settings, naming: naming,
+                                       directory: directory, onProgress: onProgress)
+        }
+    }
+
+    /** Part of the picture [export] would write, to weigh its file in any format (ExportSample). Cancelled, it stops. */
+    public func exportSample(_ p: DevelopParams, defaults: DevelopParams, settings: ExportSettings) async throws -> ExportSample {
+        let (img, params) = try await exportParams(p, defaults: defaults)
+        return try await Self.detached(stops: true) {
+            let exporter = Exporter()
+            exporter.stopped = { Task.isCancelled }
+            return try exporter.sample(img, params: params, settings: settings)
+        }
+    }
+
+    /** The open photo and all [p] needs for a full-size develop. */
+    private func exportParams(_ p: DevelopParams, defaults: DevelopParams) async throws -> (RawImage, ShaderParams) {
         guard let img = image else { throw RawImageError(message: "No photo open") }
         let p = EditSections.effective(p, defaults: defaults)
         if let task = blemishTask {
@@ -1051,11 +1104,7 @@ public final class PhotoSession: ObservableObject {
         var film: FilmData?
         if let id = p.film, let filmLoader { film = try await filmLoader(id) }
         let retouch = await retouchMapFor(p)
-        let params = shaderParams(p, defaults: defaults, lut: lut, useSelectedLut: false, film: film, retouch: retouch)
-        return try await Task.detached(priority: .userInitiated) {
-            try Exporter().export(img, sourceName: sourceName, params: params, settings: settings, naming: naming,
-                                  directory: directory, onProgress: onProgress)
-        }.value
+        return (img, shaderParams(p, defaults: defaults, lut: lut, useSelectedLut: false, film: film, retouch: retouch))
     }
 
     public func close() {
@@ -1068,6 +1117,7 @@ public final class PhotoSession: ObservableObject {
         aiResult = nil
         image?.close()
         image = nil
+        faceMap = nil
         cachedNoise = nil
     }
 
@@ -1096,14 +1146,28 @@ public final class PhotoSession: ObservableObject {
         let preview: PreviewImage
         let base: PreviewImage
         let bloom: BloomSources
+        let context: RenderContext
     }
 
-    private nonisolated static func load(_ url: URL) throws -> Prepared {
-        let img = try RawImage.open(url: url)
+    /** [work] off the main thread. [stops]: it is cancelled with whoever waits for it, which it has to ask for itself (Task.isCancelled). */
+    private nonisolated static func detached<T: Sendable>(stops: Bool, _ work: @escaping @Sendable () throws -> T) async throws -> T {
+        let task = Task.detached(priority: .userInitiated, operation: work)
+        guard stops else { return try await task.value }
+        return try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+    }
+
+    private nonisolated static func load(_ url: URL, _ context: RenderContext) throws -> Prepared {
+        try Task.checkCancellation()
+        let img = try context.open(url)
+        // The decoder itself can't be stopped, the copies made of its picture can.
+        if Task.isCancelled {
+            img.close()
+            throw CancellationError()
+        }
         let base = img.createPreview(maxDimension: baseMaxDimension)
         img.lens.fisheyeCircle = FisheyeCircle.detect(base)
         return Prepared(image: img, preview: img.createPreview(maxDimension: previewMaxDimension),
-                      base: base, bloom: bloomSourcesOf(img))
+                      base: base, bloom: bloomSourcesOf(img), context: context)
     }
 }
 

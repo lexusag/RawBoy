@@ -57,9 +57,14 @@ targets:
         script: shaders/gen.sh
         inputFiles:
           - $(SRCROOT)/../shaders/develop.glsl
+          - $(SRCROOT)/../shaders/wide_color.glsl
+          - $(SRCROOT)/../shaders/tone.glsl
+          - $(SRCROOT)/../shaders/finish.glsl
           - $(SRCROOT)/../shaders/develop.vert
           - $(SRCROOT)/../shaders/main_body.glsl
+          - $(SRCROOT)/../shaders/light_head.glsl
           - $(SRCROOT)/../shaders/film_form.glsl
+          - $(SRCROOT)/../shaders/film_halo.glsl
           - $(SRCROOT)/../shaders/light_leak.glsl
           - $(SRCROOT)/../shaders/film_leak.glsl
           - $(SRCROOT)/../shaders/lens_flare.glsl
@@ -73,6 +78,8 @@ targets:
         outputFiles:
           - $(SRCROOT)/build/generated/develop_vert.metal
           - $(SRCROOT)/build/generated/develop_frag.metal
+          - $(SRCROOT)/build/generated/develop_detail.metal
+          - $(SRCROOT)/build/generated/develop_light.metal
           - $(SRCROOT)/build/generated/develop_export.metal
           - $(SRCROOT)/build/generated/bokeh_prep.metal
           - $(SRCROOT)/build/generated/scan.metal
@@ -221,6 +228,9 @@ targets:
         NSLocationWhenInUseUsageDescription: With Geotag on, RawBoy Camera saves where each photo was taken in the photo.
         NSPhotoLibraryUsageDescription: RawBoy Camera saves photos into its own albums in your library.
         NSPhotoLibraryAddUsageDescription: RawBoy Camera saves photos to your library.
+        # Documents holds the shots kept only in RawBoy (InAppLibrary): Files shows them.
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
     entitlements:
       path: build/info/Camera.entitlements
       properties:
@@ -260,6 +270,8 @@ targets:
           - Fixtures  # read from the source tree (shared with RawBoy Viewer's tests), not bundled
           - EngineRealPreviewTests.swift  # Desktop's provider, macOS only
           - FilmstripSelectionTests.swift  # Desktop's filmstrip pick, macOS only
+          - AutoToProTests.swift  # Desktop's step from Auto to Pro, macOS only
+          - VideoBodyTests.swift
           - VideoEditorTests.swift  # Desktop's Video mode, macOS only
           - VideoRulesTests.swift
           - VideoPipelineTests.swift
@@ -307,6 +319,10 @@ targets:
       - path: Camera/capture/NoiseSelfTuning.swift
       # Camera's on-disk home for shots not yet in Photos (pure Foundation).
       - path: Camera/capture/UnsavedStore.swift
+      # Camera's shots that stay in RawBoy (pure Foundation).
+      - path: Camera/capture/InAppLibrary.swift
+      # Camera's QR codes: what one holds and which site a link opens (pure Foundation).
+      - path: Camera/capture/QrPayload.swift
       # Camera's RAW / JPEG file plan: a pair's photo is the JPEG-only photo (pure, on the engine's ExportSettings).
       - path: Camera/capture/ShotFiles.swift
       - path: Camera/capture/ThermalPolicy.swift
@@ -324,6 +340,29 @@ targets:
       - path: Camera/capture/VideoFormatSelection.swift
       # Camera's internal gallery RAW+JPEG pairing and formatting (pure Foundation).
       - path: Camera/gallery/GalleryPairing.swift
+      # Camera's photo editor: the values and their ruler, capture records and kept edits (pure, on the engine's Edits).
+      - path: Camera/edit/EditDial.swift
+      - path: Camera/edit/LookPick.swift
+      - path: Camera/edit/FinishDial.swift
+      - path: Camera/edit/CropDial.swift
+      - path: Camera/edit/EditClipboard.swift
+      - path: Camera/edit/RetouchDial.swift
+      - path: Camera/edit/RetouchPlace.swift
+      - path: Camera/edit/MaskMath.swift
+      - path: Camera/edit/MaskPlace.swift
+      - path: Camera/edit/EditPreset.swift
+      - path: Camera/edit/SeriesMatch.swift
+      - path: Camera/gallery/PhotoMarks.swift
+      - path: Camera/edit/ToneDial.swift
+      - path: Camera/edit/CaptureRecipe.swift
+      - path: Camera/edit/PhotoEffects.swift
+      - path: Camera/edit/PhotoEditStore.swift
+      # Camera's faces of a photo: their numbers and masks (pure); finding them needs MediaPipe, so iOS only.
+      - path: Camera/edit/FaceMasks.swift
+      - path: Camera/edit/FaceFinder.swift
+      - path: Camera/edit/PhotoRetouch.swift
+      - path: Camera/edit/EyeRetouch.swift
+      - path: Camera/edit/ExportQueueState.swift
       # Camera's language setting and Ukrainian table (pure Foundation).
       - path: Camera/i18n
     dependencies:
@@ -373,9 +412,14 @@ targets:
         script: shaders/gen.sh
         inputFiles:
           - $(SRCROOT)/../shaders/develop.glsl
+          - $(SRCROOT)/../shaders/wide_color.glsl
+          - $(SRCROOT)/../shaders/tone.glsl
+          - $(SRCROOT)/../shaders/finish.glsl
           - $(SRCROOT)/../shaders/develop.vert
           - $(SRCROOT)/../shaders/main_body.glsl
+          - $(SRCROOT)/../shaders/light_head.glsl
           - $(SRCROOT)/../shaders/film_form.glsl
+          - $(SRCROOT)/../shaders/film_halo.glsl
           - $(SRCROOT)/../shaders/light_leak.glsl
           - $(SRCROOT)/../shaders/film_leak.glsl
           - $(SRCROOT)/../shaders/lens_flare.glsl
@@ -389,6 +433,8 @@ targets:
         outputFiles:
           - $(SRCROOT)/build/generated/develop_vert.metal
           - $(SRCROOT)/build/generated/develop_frag.metal
+          - $(SRCROOT)/build/generated/develop_detail.metal
+          - $(SRCROOT)/build/generated/develop_light.metal
           - $(SRCROOT)/build/generated/develop_export.metal
           - $(SRCROOT)/build/generated/bokeh_prep.metal
           - $(SRCROOT)/build/generated/scan.metal
@@ -564,6 +610,10 @@ targets:
       - path: Camera/capture/NoiseSelfTuning.swift
       # Camera's on-disk home for shots not yet in Photos (pure Foundation).
       - path: Camera/capture/UnsavedStore.swift
+      # Camera's shots that stay in RawBoy (pure Foundation).
+      - path: Camera/capture/InAppLibrary.swift
+      # Camera's QR codes: what one holds and which site a link opens (pure Foundation).
+      - path: Camera/capture/QrPayload.swift
       # Camera's RAW / JPEG file plan: a pair's photo is the JPEG-only photo (pure, on the engine's ExportSettings).
       - path: Camera/capture/ShotFiles.swift
       - path: Camera/capture/ThermalPolicy.swift
@@ -581,6 +631,27 @@ targets:
       - path: Camera/capture/VideoFormatSelection.swift
       # Camera's internal gallery RAW+JPEG pairing and formatting (pure Foundation).
       - path: Camera/gallery/GalleryPairing.swift
+      # Camera's photo editor: the values and their ruler, capture records and kept edits (pure, on the engine's Edits).
+      - path: Camera/edit/EditDial.swift
+      - path: Camera/edit/LookPick.swift
+      - path: Camera/edit/FinishDial.swift
+      - path: Camera/edit/CropDial.swift
+      - path: Camera/edit/EditClipboard.swift
+      - path: Camera/edit/RetouchDial.swift
+      - path: Camera/edit/RetouchPlace.swift
+      - path: Camera/edit/MaskMath.swift
+      - path: Camera/edit/MaskPlace.swift
+      - path: Camera/edit/EditPreset.swift
+      - path: Camera/edit/SeriesMatch.swift
+      - path: Camera/gallery/PhotoMarks.swift
+      - path: Camera/edit/ToneDial.swift
+      - path: Camera/edit/CaptureRecipe.swift
+      - path: Camera/edit/PhotoEffects.swift
+      - path: Camera/edit/PhotoEditStore.swift
+      # Camera's faces of a photo: their numbers and masks (pure).
+      - path: Camera/edit/FaceMasks.swift
+      - path: Camera/edit/EyeRetouch.swift
+      - path: Camera/edit/ExportQueueState.swift
       # Camera's language setting and Ukrainian table (pure Foundation).
       - path: Camera/i18n
     dependencies:

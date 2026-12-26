@@ -12,6 +12,8 @@ final class TiffWriter {
     private let height: Int
     private let bitsPerSample: Int
     private let metadata: PhotoMetadata?
+    /** Display P3 pixels: the file carries the profile. False writes the same bytes as before there was a choice. */
+    private let p3: Bool
     private let bytesPerRow: Int
     private let rowsPerStrip: Int
     private let stripCount: Int
@@ -31,13 +33,14 @@ final class TiffWriter {
 
     private static let stripTargetBytes = 256 * 1024
 
-    init(_ out: FileHandle, width: Int, height: Int, bitsPerSample: Int, metadata: PhotoMetadata? = nil) throws {
+    init(_ out: FileHandle, width: Int, height: Int, bitsPerSample: Int, metadata: PhotoMetadata? = nil, p3: Bool = false) throws {
         precondition(bitsPerSample == 8 || bitsPerSample == 16)
         self.out = out
         self.width = width
         self.height = height
         self.bitsPerSample = bitsPerSample
         self.metadata = metadata
+        self.p3 = p3
         bytesPerRow = width * 3 * bitsPerSample / 8
         rowsPerStrip = (Self.stripTargetBytes / bytesPerRow).clamped(1, height)
         stripCount = (height + rowsPerStrip - 1) / rowsPerStrip
@@ -52,7 +55,7 @@ final class TiffWriter {
         var offset = dataOffset
         for size in sizes { offsets.append(offset); offset += size }
         typealias W = ExifWriter
-        let own: [W.Entry] = [
+        var own: [W.Entry] = [
             W.longEntry(256, width),                                         // ImageWidth
             W.longEntry(257, height),                                        // ImageLength
             W.numbers(258, W.short, [bitsPerSample, bitsPerSample, bitsPerSample]), // BitsPerSample
@@ -70,7 +73,8 @@ final class TiffWriter {
             W.asciiEntry(305, "RawBoy"),                                     // Software
             W.shortEntry(317, 2),                                            // Predictor: horizontal differencing
         ]
-        return W.tiffIfds(metadata, own: own)
+        if p3 { own.append(W.undefinedEntry(34675, ColorProfiles.displayP3Icc)) }  // ICC profile
+        return W.tiffIfds(metadata, own: own, colorSpace: ColorProfiles.exifColorSpace(p3: p3))
     }
 
     private func header() -> [UInt8] {

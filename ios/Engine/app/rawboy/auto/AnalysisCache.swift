@@ -83,6 +83,17 @@ public final class AnalysisCache: @unchecked Sendable {
         return snapshot
     }
 
+    /** A snapshot as bytes, for a file that holds one among other things (WorkingCopyCache). */
+    static func encode(_ snapshot: AnalysisSnapshot) -> Data? {
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
+        return try? encoder.encode(Stored(key: "", snapshot))
+    }
+
+    static func decode(_ data: Data) -> AnalysisSnapshot? {
+        (try? PropertyListDecoder().decode(Stored.self, from: data))?.snapshot
+    }
+
     public func put(_ key: String, _ snapshot: AnalysisSnapshot) {
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .binary

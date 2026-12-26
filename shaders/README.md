@@ -5,6 +5,7 @@ The develop pipeline's GLSL (ES 3.00), the single source of truth for every plat
 - `develop.vert`: vertex shader (fullscreen quad).
 - `develop.glsl`: uniforms and every stage as functions (lens, denoise, retouch, sharpening, bloom, tone mappers AgX / filmic / sigmoid / ACES / Neutral / GT / OpenDRT, LUT, point curves).
 - `film_form.glsl`: the film formation of the Film tone mapper and the Film modes (grain, halation, print), after `develop.glsl`.
+- `film_halo.glsl`: halation as an effect of its own (RawBoy Camera's photo editor), after `film_form.glsl`; Metal builds only, with its light spread ahead by `metal/FilmHalo.swift`.
 - `lens_blur.glsl`: lens blur radii (the masks' blur and the portrait depth map), after `film_form.glsl`; used by `main_body.glsl` and `bokeh_prep.glsl`.
 - `light_leak.glsl`: Pro's hand-made light leaks, laid over the finished picture after the LUT and curves.
 - `scan.frag`: the Film scan 1.5× export upscale pre-pass (complete shader, `uPass` steps; see `engine/.../gl/ScanUpscaler.kt`).
@@ -20,6 +21,10 @@ The develop pipeline's GLSL (ES 3.00), the single source of truth for every plat
 - `censor.frag`: the censor layers' pre-pass (complete shader, run before the develop shader; see `web/src/engine/gl/CensorPass.ts`); not on Android yet.
 - `light_fx.glsl`: Pro's light effects (lightning, sparks, trails, swirls) after the light leaks and flares, on every platform
   (see `web/src/engine/develop/LightEffects.ts`).
+- `tone.glsl`: levels and curves of RawBoy Camera's photo editor on iOS (Metal only, assembled by `ios/shaders/gen.sh`; see
+  `ios/Engine/app/rawboy/develop/Tone.swift`).
+- `finish.glsl`: the editor's last step, over film and effects (Metal only, after `tone.glsl`; `ios/Engine/app/rawboy/develop/Finish.swift`).
+- `clip_look.glsl`: the clipping warning against the look's own white and black (Metal only; `ios/Engine/app/rawboy/develop/ClipLevels.swift`).
 - `main_body.glsl`: the start of `main()`, in stage order. The platform code appends the output lines
   (LUT, curves, then a float or 16-bit integer target) and the closing brace; see `engine/.../gl/Shaders.kt`.
 

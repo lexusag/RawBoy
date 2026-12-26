@@ -40,7 +40,8 @@ struct DoubleExposureChip: View {
                 }
             }
             if on {
-                Button(role: .destructive) {
+                // Not destructive: nothing saved is lost, and the menu's red is under 4.5:1 on its dark grey.
+                Button {
                     UISelectionFeedbackGenerator().selectionChanged()
                     vm.setDoubleExposure(nil)
                 } label: { Text(tr("Turn off")) }

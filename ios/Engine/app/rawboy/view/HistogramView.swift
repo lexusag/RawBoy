@@ -15,11 +15,14 @@ public struct HistogramView: View {
     let cornerRadius: CGFloat
     /** The black behind the levels; 0 = none and no border, for a caller with its own card. */
     let background: Double
+    /** The clipped shares beside the dots; off for a caller that says them itself. */
+    let shares: Bool
 
-    public init(histogram: Histogram?, active: Bool = false, cornerRadius: CGFloat = 6, background: Double = 0.45,
+    public init(histogram: Histogram?, active: Bool = false, cornerRadius: CGFloat = 6, background: Double = 0.45, shares: Bool = true,
                 onTap: (() -> Void)? = nil) {
         self.cornerRadius = cornerRadius
         self.background = background
+        self.shares = shares
         self.histogram = histogram
         self.active = active
         self.onTap = onTap
@@ -70,7 +73,7 @@ public struct HistogramView: View {
         let on = fraction > Self.clipShown
         let dot = Circle().fill(on ? color : Color.gray.opacity(0.6)).frame(width: 6, height: 6)
             .overlay(Circle().stroke(Color.white.opacity(active && on ? 0.9 : 0), lineWidth: 1))
-        let label = fraction > Self.clipShown ? Text(Self.percent(fraction)) : nil
+        let label = on && shares ? Text(Self.percent(fraction)) : nil
         return HStack(spacing: 3) {
             if leading { dot }
             if let label {

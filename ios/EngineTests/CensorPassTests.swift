@@ -97,7 +97,11 @@ final class CensorPassTests: XCTestCase {
     func testFlaresAddLightAndHideWhatIsUnderThemWhenAsked() throws {
         let dev = OffscreenDeveloper(imageWidth: w, imageHeight: h)
         let plain = try render(dev) { _ in }
-        func mean(_ o: [UInt16]) -> Double { o.enumerated().reduce(0.0) { $1.offset % 4 == 3 ? $0 : $0 + Double($1.element) } / Double(w * h * 3) }
+        func mean(_ o: [UInt16]) -> Double {
+            var sum: Double = 0
+            for (i, v) in o.enumerated() where i % 4 != 3 { sum += Double(v) }
+            return sum / Double(w * h * 3)
+        }
         for type in FlareType.allCases {
             let f = LensFlares.random(type: type, aspect: Double(w) / Double(h), seed: 0.4)
             XCTAssertGreaterThan(mean(try render(dev) { $0.flares = [f] }), mean(plain) + 20, type.label)
@@ -115,9 +119,8 @@ final class CensorPassTests: XCTestCase {
         XCTAssertEqual(try render(dev, { $0.censor = [self.layer(.blur)] }, view: true), try render(dev) { $0.censor = [self.layer(.blur)] })
     }
 
-    func testTheUniformBlocksFitInACommand() {
-        // setFragmentBytes takes at most 4 KB.
+    func testTheUniformBlockFitsInACommand() {
+        // setFragmentBytes takes at most 4 KB; a larger block costs a buffer for each draw (setFragmentBlock).
         XCTAssertLessThanOrEqual(DevelopLayout.censorBlockSize, 4096)
-        XCTAssertLessThanOrEqual(DevelopLayout.fragmentBlockSize, 4096)
     }
 }
