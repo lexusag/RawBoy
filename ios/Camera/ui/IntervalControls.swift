@@ -367,13 +367,13 @@ struct SeriesFormatMenu: View {
                                     Text(tr("4K export %s", IntervalText.time(SeriesPace().seconds(f, .final, frames: s.frameCount(f))))).monospacedDigit().fixedSize()
                                 }
                             }
-                            .font(.caption2).foregroundStyle(.white.opacity(0.6))
+                            // Brighter where the row is off: the system dims it, and the reason has to stay readable.
+                            .font(.caption2).foregroundStyle(.white.opacity(unavailable ? 1 : 0.6))
                         }
                     }
                     .foregroundStyle(.white)
                     .padding(.horizontal, 12)
                     .frame(minHeight: 52)
-                    .opacity(unavailable ? 0.4 : 1)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
