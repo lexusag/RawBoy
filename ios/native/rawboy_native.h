@@ -86,6 +86,25 @@ RB_API RBImage* rb_open_pixels(const uint16_t* rgba, int width, int height, size
  */
 RB_API RBImage* rb_open_halves(const uint16_t* rgb, int width, int height, bool displayReferred);
 RB_API void rb_close(RBImage* image);
+
+/** How to develop a Bayer DNG's own samples (rawboy::Mosaic). [gains]: pointsV x pointsH x 3, free with rb_free_floats. */
+typedef struct RBMosaic {
+    int width, height, left, top;
+    int colour[4];
+    float black[3], gain[3], clip[3];
+    float toRec2020[9];
+    float keepBelow, nearBlack;
+    int pointsV, pointsH;
+    float spacingV, spacingH, originV, originH;
+    float* gains;
+} RBMosaic;
+
+/**
+ * Opens a plain Bayer DNG without its pixels: the image has a size, lens, white and metadata only, so nothing that reads a
+ * picture may be called on it. The samples come from rb_dng_extract_stage1. NULL for any other file.
+ */
+RB_API RBImage* rb_open_mosaic(const uint8_t* data, size_t size, bool exactBlack, float pedestal, RBMosaic* out, char* error,
+                               size_t errorSize);
 /** A JPEG/HEIC (taken back to scene light by the decoder), not a raw. */
 RB_API bool rb_display_referred(const RBImage* image);
 
@@ -261,6 +280,12 @@ typedef struct {
  * Returns 0 on success (free out->pixels with rb_dng_stage1_free), 2 if built without Adobe DNG SDK, -1 on error.
  */
 RB_API int rb_dng_extract_stage1(const uint8_t* dng, size_t dngSize, RBDngStage1* out, char* error, size_t errorSize);
+/**
+ * The same with the samples written straight where [place] says (given the width and height; NULL gives up), so that a video's
+ * frames aren't copied from buffer to buffer. out->pixels stays NULL.
+ */
+RB_API int rb_dng_extract_stage1_into(const uint8_t* dng, size_t dngSize, RBDngStage1* out, uint16_t* (*place)(void* context, int width, int height),
+                                      void* context, char* error, size_t errorSize);
 RB_API void rb_dng_stage1_free(uint16_t* pixels);
 
 /**

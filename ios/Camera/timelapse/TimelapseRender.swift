@@ -203,7 +203,8 @@ enum TimelapseRender {
         do {
             for await result in generator.images(for: times) {
                 try Task.checkCancellation()
-                if case .success(_, let image, _) = result {
+                if case .success(_, let read, _) = result {
+                    let image = asShown(read)
                     // The destination was told `count` pictures: leading failures take the first good one.
                     for _ in 0...leadingFailed where written < count {
                         CGImageDestinationAddImage(destination, image, frameProps)
@@ -244,11 +245,22 @@ enum TimelapseRender {
         return CGImageDestinationFinalize(destination)
     }
 
+    /**
+     * A frame read out of a video, as a player shows it. The camera's videos hold sRGB levels and are tagged BT.709,
+     * which the screen plays as they are; the same frame as a picture is converted and came out about 10 levels lighter.
+     */
+    static func asShown(_ image: CGImage) -> CGImage {
+        let bt709 = [CGColorSpace.itur_709 as String, "kCGColorSpaceCoreMedia709"]
+        guard let name = image.colorSpace?.name as String?, bt709.contains(name),
+              let srgb = CGColorSpace(name: CGColorSpace.sRGB) else { return image }
+        return image.copy(colorSpace: srgb) ?? image
+    }
+
     static func frame(of source: URL, at seconds: Double, maxSide: CGFloat) async -> CGImage? {
         let generator = AVAssetImageGenerator(asset: AVURLAsset(url: source))
         generator.appliesPreferredTrackTransform = true
         generator.maximumSize = CGSize(width: maxSide, height: maxSide)
-        return try? await generator.image(at: CMTime(seconds: seconds, preferredTimescale: 600)).image
+        return (try? await generator.image(at: CMTime(seconds: seconds, preferredTimescale: 600)).image).map(asShown)
     }
 
     /** `count` pictures spread over the source for the trim bar. */
@@ -263,7 +275,7 @@ enum TimelapseRender {
         let times = (0..<count).map { CMTime(seconds: duration.seconds * (Double($0) + 0.5) / Double(count), preferredTimescale: 600) }
         var images: [CGImage] = []
         for await result in generator.images(for: times) {
-            if case .success(_, let image, _) = result { images.append(image) }
+            if case .success(_, let image, _) = result { images.append(asShown(image)) }
         }
         return images
     }

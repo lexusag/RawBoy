@@ -54,7 +54,7 @@ extension GalleryStore {
             let side = max(targetSize.width, targetSize.height)
             // Covering a square takes more than its side of a long frame.
             maker.maximumSize = CGSize(width: side * (fill ? 2 : 1), height: side * (fill ? 2 : 1))
-            return (try? await maker.image(at: .zero).image).map { UIImage(cgImage: $0) }
+            return (try? await maker.image(at: .zero).image).map { UIImage(cgImage: TimelapseRender.asShown($0)) }
         }
         // Mapped: of a DNG only the picture inside it is read.
         guard let data = try? Data(contentsOf: shot.main, options: .mappedIfSafe) else { return nil }

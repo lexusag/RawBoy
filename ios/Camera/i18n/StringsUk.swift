@@ -2400,4 +2400,240 @@ let ukrainian: [String: String] = [
         "Не вдалося залишити таймлапс. Запис збережено: після наступного запуску він буде в галереї.",
     "It is no longer in RawBoy.":
         "Його більше немає в RawBoy.",
+    "The whole series":
+        "Уся серія",
+    "Back to how it was shot":
+        "Повернути як знято",
+    "The frames can't be opened. If they are on an SSD, connect it.":
+        "Кадри не відкриваються. Якщо вони на SSD, під'єднайте його.",
+    "as shot":
+        "як знято",
+    "preview":
+        "перегляд",
+    "Pause":
+        "Пауза",
+    "The look is the same on every frame of the series.":
+        "Стиль однаковий на всіх кадрах серії.",
+    "Frames per second":
+        "Кадрів за секунду",
+    "Which frames to take":
+        "Які кадри брати",
+    "Every 2nd":
+        "Кожен 2-й",
+    "Every 4th":
+        "Кожен 4-й",
+    "Clip":
+        "Кліп",
+    "Drag the picture to choose what stays in the frame.":
+        "Потягніть картинку, щоб вибрати, що лишиться в кадрі.",
+    "clip %s":
+        "кліп %s",
+    "%s fps":
+        "%s к/с",
+    "Fast video":
+        "Швидке відео",
+    "Final video":
+        "Фінальне відео",
+    "under 1 min":
+        "до 1 хв",
+    "≈ %s min":
+        "≈ %s хв",
+    "ready":
+        "готове",
+    "The video is ready":
+        "Відео готове",
+    "The GIF is ready":
+        "GIF готовий",
+    "Save or share":
+        "Зберегти або надіслати",
+    "%s px · %s fps":
+        "%s px · %s к/с",
+    "Originals to Files":
+        "Оригінали у Файли",
+    "The time is approximate and depends on how warm the iPhone is. When the video or the GIF is ready, the iPhone's menu opens: save it or share it.":
+        "Час приблизний і залежить від нагріву iPhone. Коли відео або GIF готові, відкриється меню iPhone: зберегти або поділитися.",
+    "Making the GIF":
+        "Готуємо GIF",
+    "Making the video":
+        "Готуємо відео",
+    "The export goes on while RawBoy is open. The series' tile shows how far it is.":
+        "Експорт триває, поки RawBoy відкритий. Прогрес видно на плитці в медіатеці.",
+    "Not enough memory for the video":
+        "Не вистачає пам'яті для відео",
+    "Keep only the video":
+        "Лишити тільки відео",
+    "Delete the series":
+        "Видалити серію",
+    "Keep only the video?":
+        "Лишити тільки відео?",
+    "Delete the originals":
+        "Видалити оригінали",
+    "%s originals (≈ %s) are gone for good. The %s video, %s, stays in the gallery.":
+        "%s оригіналів (≈ %s) зникнуть назавжди. Відео %s, %s, лишиться в медіатеці.",
+    "%s originals (≈ %s) and the videos made of them are gone for good. Copies saved elsewhere stay.":
+        "%s оригіналів (≈ %s) і зроблені з них відео зникнуть назавжди. Копії, збережені деінде, лишаться.",
+    "The video could not be kept, so nothing was deleted.":
+        "Не вдалося зберегти відео, тому нічого не видалено.",
+    "%s originals (≈ %s) are gone for good.":
+        "%s оригіналів (≈ %s) зникнуть назавжди.",
+    "Export %s%%":
+        "Експорт %s%%",
+    "interrupted":
+        "перервано",
+    "Quick":
+        "Швидкий",
+    "Interval":
+        "Інтервал",
+    "every %s":
+        "кожні %s",
+    "until stopped":
+        "до зупинки",
+    "Smooth exposure":
+        "Плавна експозиція",
+    "ISO or shutter is set by hand":
+        "ISO або витримку задано вручну",
+    "When it gets dark, the camera adds light little by little. The brightness doesn't jump.":
+        "Коли темнішає, камера плавно додає світла. Яскравість не стрибає.",
+    "Close the hint":
+        "Закрити підказку",
+    "taken %s":
+        "знято %s",
+    "%s more needed":
+        "треба ще %s",
+    "an hour":
+        "за годину",
+    "clip now %s":
+        "зараз кліп %s",
+    "Stop the series":
+        "Зупинити серію",
+    "Start the series":
+        "Почати серію",
+    "frame in %s s":
+        "кадр за %s с",
+    "next frame in %s s":
+        "наступний кадр за %s с",
+    "Touch to light the screen":
+        "Торкніться, щоб увімкнути екран",
+    "The screen goes dark in %s s. The series goes on.":
+        "Екран згасне за %s с. Зйомка триватиме.",
+    "End the series?":
+        "Завершити серію?",
+    "End":
+        "Завершити",
+    "Go on":
+        "Продовжити",
+    "%s of %s frames taken: a clip of %s. The frames stay.":
+        "Знято кадрів: %s із %s, це кліп %s. Кадри залишаться.",
+    "%s taken: a clip of %s. The frames stay.":
+        "Знято %s, це кліп %s. Кадри залишаться.",
+    "FRAME":
+        "КАДР",
+    "Goes back to the whole frame":
+        "Повертає повний кадр",
+    "This lens can't shoot this format: pick another one":
+        "Цей об'єктив не знімає в такому форматі: виберіть інший",
+    "The shutter is as long as the interval: make one of them shorter or longer":
+        "Витримка майже така ж довга, як інтервал: змініть одне з них",
+    "The camera is still measuring the light: try again":
+        "Камера ще вимірює світло: спробуйте ще раз",
+    "Could not start the series: %s":
+        "Не вдалося почати серію: %s",
+    "Not one frame was taken: the series is not kept":
+        "Не знято жодного кадру, тож серію не збережено",
+    "Series done: %s, a clip of %s. It is in the RawBoy gallery.":
+        "Серію знято: %s, кліп %s. Вона в медіатеці RawBoy.",
+    "Almost no space left. The series has ended, %s kept.":
+        "Місце майже закінчилося. Серію завершено, збережено %s.",
+    "The SSD was disconnected and the series stopped, %s taken. Connect it to open the series.":
+        "SSD від'єднано, серію зупинено: знято %s. Під'єднайте SSD, щоб її відкрити.",
+    "This lens can't shoot %s":
+        "Цей об'єктив не знімає %s",
+    "Locking or leaving RawBoy ends the series":
+        "Блокування чи вихід із RawBoy завершить серію",
+    "Not charging · locking or leaving ends the series":
+        "Без зарядки · блокування чи вихід завершить серію",
+    "Don't press the side button: it ends the series":
+        "Не натискайте бічну кнопку: серія завершиться",
+    "Hide":
+        "Згорнути",
+    "Stop the export":
+        "Зупинити експорт",
+    "Stop the export?":
+        "Зупинити експорт?",
+    "This camera can't shoot a series":
+        "Ця камера не знімає серії",
+    "This camera has no RAW":
+        "Ця камера не знімає RAW",
+    "Another series is being exported. Start this one when it ends.":
+        "Зараз експортується інша серія. Цю запустіть, коли вона закінчиться.",
+    "The SSD is not connected. Press again to shoot to the iPhone":
+        "SSD не під'єднано. Натисніть ще раз, щоб знімати на iPhone",
+    "The next export starts over.":
+        "Наступний експорт почнеться спочатку.",
+    "The iPhone got too hot. The series has ended, %s kept.":
+        "iPhone перегрівся. Серію завершено, збережено %s.",
+    "Battery at 5%%. The series has ended, %s kept.":
+        "Заряд 5%%. Серію завершено, збережено %s.",
+    "The series was interrupted. %s kept: a clip can be made of them.":
+        "Зйомку перервано. Збережено %s, їх можна змонтувати.",
+    "On %s: back to the phone":
+        "Пишемо на %s: повернути на телефон",
+    "Save to an SSD…":
+        "Зберігати на SSD…",
+    "The series is written to the SSD. Don't disconnect it while shooting.":
+        "Серія пишеться на SSD. Не від'єднуйте його, поки триває зйомка.",
+    "This folder can't be used: pick another one.":
+        "Цю папку не можна використати: виберіть іншу.",
+    "%s s":
+        "%s с",
+    "%s h":
+        "%s год",
+    "TIMELAPSE has two ways: Quick takes a short video, Interval takes a frame every few seconds for hours. For Interval put the phone on a tripod and plug it in. Locking the iPhone or leaving RawBoy ends the series.":
+        "Таймлапс має два режими: «Швидкий» знімає коротке відео, «Інтервал» годинами робить по кадру кожні кілька секунд. Для інтервалу поставте телефон на штатив і під'єднайте до зарядки. Блокування iPhone чи вихід із RawBoy завершує серію.",
+    "The originals are on an SSD that isn't connected":
+        "Оригінали на SSD, який не під'єднано",
+    "Remove from the gallery only":
+        "Прибрати лише з медіатеки",
+    "Connect it to delete them too.":
+        "Під'єднайте його, щоб видалити і їх.",
+    "The iPhone is too hot. The export goes on by itself when it cools down.":
+        "iPhone перегрівся. Експорт продовжиться сам, коли він охолоне.",
+    "The series did not start: try again":
+        "Серія не почалась: спробуйте ще раз",
+    "A finished photo, the lightest":
+        "Готове фото, найлегше",
+    "A finished photo for any app":
+        "Готове фото для всіх апок",
+    "For edits: night, sky":
+        "Для правок: ніч, небо",
+    "The most detail":
+        "Найбільше деталей",
+    "How each frame is kept":
+        "Як зберігати кожен кадр",
+    "the whole series":
+        "уся серія",
+    "an hour gives %s of video":
+        "за годину %s відео",
+    "video %s":
+        "відео %s",
+    "%s, but only %s free":
+        "%s, а вільно лише %s",
+    "%s free on the iPhone":
+        "на iPhone вільно %s",
+    "%s free on the SSD":
+        "на SSD вільно %s",
+    "%s missing":
+        "бракує %s",
+    "ends by itself when the space does, in %s":
+        "місця на %s, далі зупиниться сама",
+    "4K export %s":
+        "експорт 4K %s",
+    "Not enough space for this series: %s missing. Choose a lighter format, a shorter series or an SSD.":
+        "Для цієї серії бракує %s. Виберіть легший формат, коротшу серію або SSD.",
+    "Frames that couldn't be read: %s. A neighbouring frame stands in for each.":
+        "Не вдалося прочитати кадрів: %s. Замість кожного стоїть сусідній.",
+    "Cancel the start":
+        "Скасувати старт",
+    "The series is about to start. Press again to cancel":
+        "Серія зараз почнеться. Щоб скасувати, натисніть ще раз",
 ]

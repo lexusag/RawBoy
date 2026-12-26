@@ -59,6 +59,8 @@ final class DialMathTests: XCTestCase {
     func testManualControlIncludesDrOnlyInPhotoMode() {
         XCTAssertTrue(ManualControl.available(videoMode: false).contains(.dr))
         XCTAssertFalse(ManualControl.available(videoMode: true).contains(.dr))
+        XCTAssertEqual(ManualControl.available(videoMode: false).last, .frame)
+        XCTAssertEqual(ManualControl.available(videoMode: true).last, .frame)
         XCTAssertTrue(ManualControl.tapReturnsToAuto(.dr, selected: .dr))
         XCTAssertFalse(ManualControl.tapReturnsToAuto(.dr, selected: .ev))
     }

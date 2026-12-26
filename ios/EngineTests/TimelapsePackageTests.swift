@@ -152,6 +152,107 @@ final class TimelapsePackageTests: XCTestCase {
         XCTAssertEqual(TimelapseStore.load(manifest.id)?.bytes, 4)
     }
 
+    // MARK: - RAW series
+
+    private func series(_ frames: Int, planned: Int = 3600) throws -> TimelapseManifest {
+        var m = try TimelapseStore.create(kind: .rawFrames)
+        m.series = .init(interval: 5, planned: planned, format: .compressed)
+        try TimelapseStore.save(m)
+        try FileManager.default.createDirectory(at: TimelapseStore.framesURL(m.id), withIntermediateDirectories: true)
+        for n in 0..<frames {
+            try Data(repeating: 1, count: 10).write(to: TimelapseStore.framesURL(m.id).appendingPathComponent(IntervalFrame.fileName(n)))
+            try TimelapseStore.log(IntervalFrame(n: n, t: Double(n) * 5, ev: 0.01), to: m.id)
+        }
+        return m
+    }
+
+    /** The app died in a series: its frames are listed at once, as an interrupted one, never swept away. */
+    func testACrashKeepsTheSeriesFrames() throws {
+        let m = try series(3)
+        TimelapseStore.removeUnfinished(now: Date().addingTimeInterval(1_000_000))
+        let kept = try XCTUnwrap(TimelapseStore.list().first)
+        XCTAssertEqual(kept.id, m.id)
+        XCTAssertEqual(kept.series?.ended, .interrupted)
+        XCTAssertEqual(kept.frameCount, 3)
+        XCTAssertGreaterThan(kept.bytes, 30, "the frames' folder is counted")
+        XCTAssertEqual(TimelapseStore.frames(in: TimelapseStore.framesURL(m.id)).map(\.lastPathComponent), ["00000.dng", "00001.dng", "00002.dng"])
+    }
+
+    /** On a drive that isn't there after the crash: the log has the count and the size. */
+    func testACrashKeepsTheSizeOfASeriesOnADrive() throws {
+        var m = try series(0)
+        m.series?.drive = Data([1])
+        try TimelapseStore.save(m)
+        for n in 0..<3 { try TimelapseStore.log(IntervalFrame(n: n, t: Double(n) * 5, ev: 0, bytes: 1000), to: m.id) }
+        TimelapseStore.removeUnfinished(now: Date().addingTimeInterval(1_000_000))
+        let kept = try XCTUnwrap(TimelapseStore.list().first)
+        XCTAssertEqual(kept.frameCount, 3)
+        XCTAssertEqual(kept.bytes, 3000)
+    }
+
+    func testTheRunningSeriesIsNotTouched() throws {
+        let m = try series(3)
+        TimelapseStore.live = m.id
+        defer { TimelapseStore.live = nil }
+        TimelapseStore.removeUnfinished(now: Date().addingTimeInterval(1_000_000))
+        XCTAssertEqual(TimelapseStore.load(m.id)?.state, .recording)
+    }
+
+    func testFrameLogSkipsALineCutShort() throws {
+        let m = try series(2)
+        let url = TimelapseStore.folder(m.id).appendingPathComponent(TimelapseStore.frameLogName)
+        var data = try Data(contentsOf: url)
+        data.append(Data(#"{"n":2,"t":1"#.utf8))
+        try data.write(to: url)
+        XCTAssertEqual(TimelapseStore.frameLog(m.id).keys.sorted(), [0, 1])
+    }
+
+    func testPickedFrames() {
+        var s = TimelapseManifest.Series(interval: 5, planned: 3600, format: .compressed)
+        XCTAssertEqual(s.picked(count: 5), [0, 1, 2, 3, 4])
+        s.every = 2
+        XCTAssertEqual(s.picked(count: 5), [0, 2, 4])
+        s.trimStart = 0.5
+        XCTAssertEqual(s.picked(count: 8), [4, 6])
+        s.trimStart = 1
+        XCTAssertEqual(s.picked(count: 8), [7])
+        XCTAssertEqual(s.picked(count: 0), [])
+        XCTAssertEqual(TimelapseManifest.Series(interval: 5, planned: 0, format: .proRaw).clipSeconds(count: 3600), 120)
+    }
+
+    func testKeepOnlyVideo() throws {
+        var m = try series(3)
+        m.state = .ready
+        try TimelapseStore.save(m)
+        XCTAssertThrowsError(try TimelapseStore.keepOnlyVideo(m.id, duration: 1, fps: 30, frames: 3, width: 4, height: 3))
+        XCTAssertEqual(TimelapseStore.frames(in: TimelapseStore.framesURL(m.id)).count, 3, "no video, nothing deleted")
+        try Data([1, 2, 3, 4]).write(to: TimelapseStore.clipURL(m.id))
+        let kept = try TimelapseStore.keepOnlyVideo(m.id, duration: 1, fps: 30, frames: 3, width: 4, height: 3)
+        XCTAssertEqual(kept.kind, .quick)
+        XCTAssertEqual(kept.bytes, 4)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: TimelapseStore.framesURL(m.id).path))
+        XCTAssertEqual(TimelapseStore.load(m.id), kept)
+    }
+
+    func testTheVideoKeptIsTheFinalOneUnlessTheFastOneIsNewer() throws {
+        var m = try series(1)
+        let final = TimelapseStore.madeURL(m.id, .final), fast = TimelapseStore.madeURL(m.id, .fast)
+        func write(_ url: URL, _ age: TimeInterval) throws {
+            try Data([1]).write(to: url)
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -age)], ofItemAtPath: url.path)
+        }
+        XCTAssertEqual(TimelapseStore.clipURL(m.id), final)
+        try write(fast, 10)
+        XCTAssertEqual(TimelapseStore.clipURL(m.id), fast, "only that one was made")
+        try write(final, 60)
+        m.series?.made = ["fast": "a", "final": "a"]
+        try TimelapseStore.save(m)
+        XCTAssertEqual(TimelapseStore.clipURL(m.id), final, "the same edits: the better one")
+        m.series?.made = ["fast": "b", "final": "a"]
+        try TimelapseStore.save(m)
+        XCTAssertEqual(TimelapseStore.clipURL(m.id), fast, "edited since the 4K one")
+    }
+
     func testDeleteRemovesTheWholePackage() throws {
         var m = try TimelapseStore.create()
         m.state = .ready
@@ -166,5 +267,21 @@ final class TimelapsePackageTests: XCTestCase {
         let small = TimelapseGifEstimate.bytes(frames: 100, width: 320, height: 180)
         let big = TimelapseGifEstimate.bytes(frames: 100, width: 640, height: 360)
         XCTAssertEqual(big, small * 4, accuracy: 4)
+    }
+
+    /** The editor may have been opened before the camera wrote how the series was shot: closing it must not wipe that. */
+    func testEditsLeaveHowItWasShot() {
+        var kept = TimelapseManifest.Series(interval: 5, planned: 10, format: .compressed)
+        kept.shot = "shot"; kept.look = "film:a@100"; kept.context = "context"; kept.ended = .done
+        var editor = TimelapseManifest.Series(interval: 5, planned: 10, format: .compressed)
+        editor.edited = "edited"; editor.fps = 24; editor.every = 2; editor.trimStart = 0.1; editor.trimEnd = 0.9
+        kept.takeEdits(from: editor)
+        XCTAssertEqual(kept.shot, "shot")
+        XCTAssertEqual(kept.look, "film:a@100")
+        XCTAssertEqual(kept.context, "context")
+        XCTAssertEqual(kept.ended, .done)
+        XCTAssertEqual(kept.edited, "edited")
+        XCTAssertEqual([kept.fps, kept.every], [24, 2])
+        XCTAssertEqual([kept.trimStart, kept.trimEnd], [0.1, 0.9])
     }
 }

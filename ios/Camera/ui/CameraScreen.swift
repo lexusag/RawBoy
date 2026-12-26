@@ -105,8 +105,12 @@ struct CameraScreen: View {
     @State private var labelSize = CGSize(width: 88, height: 18)
     private static let doubleTapSeconds = FocusTap.doubleSeconds
     /** Unified zoom factor at the start of a two-finger pinch gesture, nil when not pinching. */
-    /** Where the current touch on the picture went down, and the lock square it left. */
-    @State private var pressAt: CGPoint?
+    /**
+     * Where the current touch on the picture went down (nil again once it ends), a press and hold that fired before that
+     * was known, and the lock square it left.
+     */
+    @GestureState private var pressAt: CGPoint?
+    @State private var pressPending: Date?
     @State private var lockPulse: LockPulse?
     @State private var pinchBaseZoom: Float?
     /** When a pinch last moved or ended: the swipe that two fingers leaving the glass can end must not step the stock. */
@@ -364,7 +368,7 @@ struct CameraScreen: View {
     }
     #endif
 
-    var body: some View {
+    private var screen: some View {
         // Portrait: the bar, the full-width viewfinder (video's 9:16 runs on under the buttons), the stock name and the
         // two button rows. Landscape (the phone turned sideways): the picture over the screen's whole height between two
         // narrow columns, the shutter's away from the Dynamic Island. One layout, so the Metal view stays on a turn.
@@ -384,8 +388,8 @@ struct CameraScreen: View {
             let narrow = width < (landscape ? Self.narrowLandscapeWidth : Self.narrowWidth)
             CameraLayout(landscape: landscape, mirrored: mirrored, zoneAspect: Self.zoneAspect, aspect: vm.aspect,
                          safeArea: safe, panel: panelShown) {
-                // First, so it lies under everything.
-                picture(turns: turns, tall: tall)
+                // First, so it lies under everything. A series keeps its exposure and focus: no tap or swipe changes them.
+                picture(turns: turns, tall: tall).allowsHitTesting(series == nil)
                 ZStack {
                     if landscape {
                         sideColumn()
@@ -404,7 +408,7 @@ struct CameraScreen: View {
                     } else {
                         // On the tall picture (video) the name steps aside for the manual panel.
                         nameSlot(tall: tall).frame(maxHeight: .infinity)
-                            .hidden(when: tall && panelShown)
+                            .hidden(when: tall && panelShown || series != nil)
                     }
                 }
                 .opacity(1 - vm.idleStage.dim)
@@ -446,63 +450,114 @@ struct CameraScreen: View {
         #endif
         .background(Color.black)
         .foregroundStyle(.white)
-        // Messages (heat, errors, saving) show in the viewfinder's bottom stack, above the lenses, never over the controls.
-        .sheet(isPresented: $showSettings, onDismiss: settingsClosed) {
-            SettingsSheet(vm: vm, onShowInApp: {
-                showInApp = true
-                showSettings = false
-            })
-        }
-        .sheet(
-            isPresented: Binding(
-                get: { vm.longExposureResult != nil },
-                set: { if !$0 { vm.discardLongExposureResult() } }
-            )
-        ) {
-            LongExposureResultSheet(vm: vm)
-                .presentationDetents([.large])
-                .presentationBackground(.black)
-        }
-        .onChange(of: showSettings) { _, open in vm.setSettingsOpen(open) }
-        .onChange(of: panelShown, initial: true) { _, shown in vm.setPanelOpen(shown) }
-        .background(TouchWatcher(onTouch: vm.touch).allowsHitTesting(false))
-        // Dimmed or asleep, the first touch only wakes: nothing under it hears of it.
-        .overlay {
-            if vm.idleStage >= .dimmed {
-                Color.clear.contentShape(Rectangle()).ignoresSafeArea()
-                    .gesture(DragGesture(minimumDistance: 0).onEnded { _ in vm.userActivity() })
+    }
+
+    /** The screen with its sheets and full-screen covers. */
+    private var presented: some View {
+        screen
+            // Messages (heat, errors, saving) show in the viewfinder's bottom stack, above the lenses, never over the controls.
+            .sheet(isPresented: $showSettings, onDismiss: settingsClosed) {
+                SettingsSheet(vm: vm, onShowInApp: {
+                    showInApp = true
+                    showSettings = false
+                })
             }
-        }
-        .fullScreenCover(isPresented: $showGallery, onDismiss: galleryDismissed) {
-            GalleryView(store: vm.gallery, onDismiss: { showGallery = false },
-                        saveTimelapse: { await vm.saveTimelapseVideo($0) }, restore: restoreEdit, onEditor: vm.photoEditorOpened,
-                        savesInApp: vm.settings.onlyInRawBoy, openFilter: galleryFilter)
-        }
-        // A timelapse take that just ended opens its editor; the camera behind it is stopped like behind the gallery.
-        .fullScreenCover(item: $vm.timelapseToEdit) { manifest in
-            TimelapseEditorView(manifest: manifest, saveToPhotos: { await vm.saveTimelapseVideo($0) },
+            .sheet(
+                isPresented: Binding(
+                    get: { vm.longExposureResult != nil },
+                    set: { if !$0 { vm.discardLongExposureResult() } }
+                )
+            ) {
+                LongExposureResultSheet(vm: vm)
+                    .presentationDetents([.large])
+                    .presentationBackground(.black)
+            }
+            .onChange(of: showSettings) { _, open in vm.setSettingsOpen(open) }
+            .onChange(of: panelShown, initial: true) { _, shown in vm.setPanelOpen(shown) }
+            .background(TouchWatcher(onTouch: vm.touch).allowsHitTesting(false))
+            // Dimmed or asleep, the first touch only wakes: nothing under it hears of it.
+            .overlay {
+                if vm.idleStage >= .dimmed {
+                    Color.clear.contentShape(Rectangle()).ignoresSafeArea()
+                        .gesture(DragGesture(minimumDistance: 0).onEnded { _ in vm.userActivity() })
+                }
+            }
+            .fullScreenCover(isPresented: $showGallery, onDismiss: galleryDismissed) {
+                GalleryView(store: vm.gallery, onDismiss: { showGallery = false },
+                            saveTimelapse: { await vm.saveTimelapseVideo($0) }, restore: restoreEdit, onEditor: vm.photoEditorOpened,
+                            savesInApp: vm.settings.onlyInRawBoy, openFilter: galleryFilter)
+            }
+            // A timelapse take that just ended opens its editor; the camera behind it is stopped like behind the gallery.
+            .fullScreenCover(item: $vm.timelapseToEdit) { manifest in
+                TimelapseEditor(manifest: manifest, saveToPhotos: { await vm.saveTimelapseVideo($0) },
                                 onClose: { vm.timelapseToEdit = nil })
-        }
-        .onChange(of: vm.timelapseToEdit == nil) { _, closed in
-            if closed { if !showGallery { vm.galleryClosed() } } else { vm.galleryOpened() }
-        }
-        .onChange(of: vm.recordingSeconds != nil) { _, recording in
-            if recording { stockTrayOpen = false }
-        }
-        // The camera behind a gallery that stays open is stopped (battery) and started again when it closes.
-        .onChange(of: showGallery) { _, open in
-            if open { vm.galleryOpened() } else { vm.galleryClosed() }
-        }
-        // The system ended the app while a photo was being edited, moments ago: back to it. Later the camera comes first.
-        .onAppear(perform: restoreEditor)
+            }
+    }
+
+    // The body is split in three: as one chain of modifiers, CI's Xcode 26 gives up type-checking it.
+    var body: some View {
+        presented
+            .alert(tr("End the series?"), isPresented: Binding(get: { vm.interval.asksToStop }, set: { vm.interval.asksToStop = $0 })) {
+                Button(tr("End"), role: .destructive) { vm.endSeries(.stopped) }
+                Button(tr("Go on"), role: .cancel) { vm.interval.keepLight() }
+            } message: {
+                if let series {
+                    let clip = IntervalForecast.clock(series.clipSeconds)
+                    Text(series.planned.map { tr("%s of %s frames taken: a clip of %s. The frames stay.", series.taken, $0, clip) }
+                        ?? tr("%s taken: a clip of %s. The frames stay.", trFrames(series.taken), clip))
+                }
+            }
+            // While a series starts nothing answers a touch but the shutter, which calls it off.
+            .overlayPreferenceValue(ShutterPlace.self) { place in
+                if vm.seriesStarting {
+                    GeometryReader { area in
+                        Color.clear.contentShape(AllBut(hole: place.map { area[$0] } ?? .zero), eoFill: true)
+                    }
+                    .ignoresSafeArea()
+                    .accessibilityHidden(true)
+                }
+            }
+            .overlay {
+                if vm.interval.dark, let series { SeriesDarkScreen(run: series, wake: vm.interval.keepLight) }
+            }
+            .fileImporter(isPresented: $drivePicker, allowedContentTypes: [.folder]) { result in
+                guard case .success(let folder) = result else { return }
+                if vm.interval.setDrive(folder) {
+                    vm.notices.post(Notice(tr("The series is written to the SSD. Don't disconnect it while shooting."), key: "series"))
+                } else {
+                    vm.notices.post(Notice(tr("This folder can't be used: pick another one."), level: .warning, key: "series"))
+                }
+            }
+            .statusBarHidden(vm.interval.dark)
+            .persistentSystemOverlays(vm.interval.dark ? .hidden : .automatic)
+            .onChange(of: vm.intervalOn) { _, _ in formatMenu = false }
+            .onChange(of: series != nil) { _, running in
+                guard running else { return }
+                formatMenu = false
+                stockTrayOpen = false
+                fxOpen = false
+                panelOpen = false
+            }
+            .onChange(of: vm.timelapseToEdit == nil) { _, closed in
+                if closed { if !showGallery { vm.galleryClosed() } } else { vm.galleryOpened() }
+            }
+            .onChange(of: vm.recordingSeconds != nil) { _, recording in
+                if recording { stockTrayOpen = false }
+            }
+            // The camera behind a gallery that stays open is stopped (battery) and started again when it closes.
+            .onChange(of: showGallery) { _, open in
+                if open { vm.galleryOpened() } else { vm.galleryClosed() }
+            }
+            // The system ended the app while a photo was being edited, moments ago: back to it. Later the camera comes first.
+            .onAppear(perform: restoreEditor)
         #if DEBUG
-        // Debug: RAWBOY_OPEN_GALLERY=1 opens the gallery at launch (the simulator has no shots to tap).
-        .onAppear { if ProcessInfo.processInfo.environment["RAWBOY_OPEN_GALLERY"] != nil { showGallery = true } }
-        // Debug: RAWBOY_SEED_GALLERY=a.RAF:b.jpg copies these files of the Mac into the gallery's albums (JPEGs into the
-        // photos', the rest into the raws').
-        .task { await seedGallery() }
+            // Debug: RAWBOY_OPEN_GALLERY=1 opens the gallery at launch (the simulator has no shots to tap).
+            .onAppear { if ProcessInfo.processInfo.environment["RAWBOY_OPEN_GALLERY"] != nil { showGallery = true } }
+            // Debug: RAWBOY_SEED_GALLERY=a.RAF:b.jpg copies these files of the Mac into the gallery's albums (JPEGs into the
+            // photos', the rest into the raws').
+            .task { await seedGallery() }
         #endif
-        .onChange(of: vm.shutterCount) { _, _ in shutterFeedback() }
+            .onChange(of: vm.shutterCount) { _, _ in shutterFeedback() }
     }
 
     /** The viewfinder blinks dark, the shutter button dips, and a haptic tick. */
@@ -584,6 +639,12 @@ struct CameraScreen: View {
         return [s.look.id, "\(s.monoMode)", "\(s.front)", s.lens, "\(s.flash)", "\(s.keepDng)", "\(vm.compare)",
                 "\(vm.longExposureMode)"]
     }
+
+    /** The menu of a series' formats, opened by the RAW button. */
+    @State private var formatMenu = false
+    /** IntervalSetup's, which the menu of formats stands on. */
+    @State private var setupHeight: CGFloat = 0
+    @State private var drivePicker = false
 
     private func closeLongMenu() {
         guard longMenu != nil else { return }
@@ -709,11 +770,16 @@ struct CameraScreen: View {
     private func topBar(narrow: Bool, width: CGFloat, onPicture: Bool) -> some View {
         ZStack {
             HStack(spacing: 0) {
-                flashButton
-                mergeSlot(onPicture: onPicture)
-                Spacer(minLength: 0)
-                rawButton
-                settingsButton
+                if let series {
+                    SeriesTimer(run: series).padding(.leading, 8)
+                    Spacer(minLength: 0)
+                } else {
+                    flashButton
+                    mergeSlot(onPicture: onPicture)
+                    Spacer(minLength: 0)
+                    rawButton
+                    settingsButton
+                }
             }
             .font(.title3)
             // Two buttons on each side, so the text stays centred and clear of them. Three values and the ✕ fit between
@@ -731,11 +797,18 @@ struct CameraScreen: View {
 
     /** The readout and chip rules for what is on screen now. */
     private var infoState: InfoReadout {
-        InfoReadout(
+        // Everything is held during a series, and nothing can be let go: no yellow, no ✕, no chips.
+        if vm.seriesRunning {
+            return InfoReadout(focusLocked: false, tracking: false, aeLocked: false, manualExposure: false, whiteBalanceHeld: false, exposureEv: 0)
+        }
+        return InfoReadout(
             focusLocked: vm.focusLocked, tracking: vm.tracking, aeLocked: vm.aeLock.isShown,
             manualExposure: vm.manualExposure != nil, whiteBalanceHeld: vm.whiteBalanceShownLocked,
             exposureEv: vm.settings.exposureEv)
     }
+
+    /** The RAW series under way: only its own controls are on screen then. */
+    private var series: IntervalRecorder.Run? { vm.interval.run }
 
     /** The place beside the flash holds something: the merge button or a status. */
     private var mergeSlotUsed: Bool {
@@ -787,6 +860,7 @@ struct CameraScreen: View {
                 if info.held, !stacking { releaseButton(font, width: tight ? 28 : cameraHitSize) }
             }
             .buttonStyle(.plain)
+            .allowsHitTesting(!vm.seriesRunning)
         }
     }
 
@@ -841,6 +915,12 @@ struct CameraScreen: View {
     private func closePanel() {
         guard panelOpen else { return }
         withAnimation(.easeOut(duration: 0.18)) { panelOpen = false }
+    }
+
+    /** A press and hold at [at] of the picture's [size]: focus and exposure lock there. */
+    private func lockAt(_ at: CGPoint, in size: CGSize) {
+        vm.lockFocusAndExposure(at.x / size.width, at.y / size.height)
+        lockPulse = LockPulse(at: at)
     }
 
     /** A tap on the picture puts the manual panel away and focuses there. */
@@ -963,7 +1043,7 @@ struct CameraScreen: View {
     }
 
     /** Burst merge applies to plain photos: not to video, LONG (its own stack) or DOUBLE. */
-    private var mergeOffered: Bool { !vm.videoMode && !vm.longExposureMode && !vm.doubleExposureMode }
+    private var mergeOffered: Bool { vm.takesPhotos && !vm.longExposureMode && !vm.doubleExposureMode }
 
     /**
      Burst merge's icon: a small A on Auto, struck through when Off, neither while Night decides (it merges whatever
@@ -1065,7 +1145,10 @@ struct CameraScreen: View {
 
     /** RAW on = white, off = struck through and dim. Not in video mode: its place stays, so Settings doesn't move. */
     @ViewBuilder private var rawButton: some View {
-        if !vm.videoMode {
+        if vm.intervalOn {
+            // The format is beside the interval and the length (IntervalSetup).
+            Color.clear.frame(width: cameraHitSize, height: cameraHitSize)
+        } else if !vm.videoMode {
             Button { vm.setKeepDng(!vm.settings.keepDng) } label: {
                 // Orange where the format being recorded isn't the chosen one (the lens has no ProRAW, or no Bayer RAW),
                 // whichever way round. Off records none, so it is only dim.
@@ -1087,7 +1170,7 @@ struct CameraScreen: View {
 
     @ViewBuilder private var flashButton: some View {
         // DOUBLE's shots are Bayer frames without the flash.
-        if !vm.videoMode && !vm.doubleExposureMode && vm.flashAvailable {
+        if vm.takesPhotos && !vm.doubleExposureMode && vm.flashAvailable {
             Button(action: vm.toggleFlash) {
                 Image(systemName: vm.settings.flash == .on ? "bolt.fill" : "bolt.slash")
                     .barHitArea()
@@ -1282,7 +1365,7 @@ struct CameraScreen: View {
     /** The histogram at the top right of the viewfinder. */
     @ViewBuilder private func infoWidget(landscape: Bool, narrow: Bool) -> some View {
         let width = narrow ? Self.narrowHistogramWidth : Self.histogramWidth
-        if vm.settings.showHistogram {
+        if vm.settings.showHistogram, series == nil {
             HistogramLayer(state: vm.histogramState)
                 // The levels sit inside the widget's rounded corners.
                 .frame(width: width - 12, height: 28)
@@ -1305,6 +1388,36 @@ struct CameraScreen: View {
                 .padding(.top, top + (vm.settings.showHistogram ? 36 + 6 : 4))
                 .padding(.trailing, landscape ? Self.sidewaysInset : Self.rowInset)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+        } else if series != nil, vm.status == .ready, !vm.compare {
+            SeriesSpaceWidget(interval: vm.interval)
+                .padding(.top, landscape ? Self.sidewaysInset : Self.rowCenter - 18)
+                .padding(.trailing, landscape ? Self.sidewaysInset : Self.rowInset)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+        }
+    }
+
+    /** Interval's own things over the picture: smooth exposure under the eye, and the menu of formats. */
+    @ViewBuilder private func intervalTop(landscape: Bool, mirrored: Bool) -> some View {
+        if vm.intervalOn, !stockTrayOpen {
+            if !vm.seriesRunning {
+                SmoothExposureSwitch(vm: vm, interval: vm.interval)
+                    .padding(.top, 58)
+                    .padding(.leading, 8)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
+            if formatMenu {
+                // Anywhere else closes it, and does nothing more.
+                Color.black.opacity(0.35).contentShape(Rectangle())
+                    .onTapGesture { withAnimation(.easeOut(duration: 0.16)) { formatMenu = false } }
+                    .accessibilityHidden(true)
+                SeriesFormatMenu(vm: vm, interval: vm.interval, close: { withAnimation(.easeOut(duration: 0.16)) { formatMenu = false } },
+                                 pickDrive: { drivePicker = true })
+                    // Upright right over its button; sideways there is no room above it.
+                    .padding(landscape ? 8 : 12)
+                    .padding(.bottom, landscape ? 0 : setupHeight)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: landscape ? (mirrored ? .topTrailing : .topLeading) : .bottomTrailing)
+                    .transition(.opacity)
+            }
         }
     }
 
@@ -1356,10 +1469,10 @@ struct CameraScreen: View {
 
     /** The FX button (or chip) is offered: switched on in Settings, in photo mode, and not while recording. */
     /** The quick DR switch: photo only, not while recording, and not on a lens that shoots JPEG only (DR is bypassed there). */
-    private var drQuickShown: Bool { !vm.videoMode && vm.recordingSeconds == nil && !vm.isJpegOnly }
+    private var drQuickShown: Bool { vm.takesPhotos && vm.recordingSeconds == nil && !vm.isJpegOnly }
 
     /** The double exposure's chip: photo only, not while recording, and not on a lens that shoots JPEG only (no raw to blend). */
-    private var doubleChipShown: Bool { !vm.videoMode && vm.recordingSeconds == nil && !vm.isJpegOnly }
+    private var doubleChipShown: Bool { vm.takesPhotos && vm.recordingSeconds == nil && !vm.isJpegOnly }
 
     /**
      * Tap = DR off, or back to the last mode it was on (Auto the first time); hold = the four choices, in step with the
@@ -1400,7 +1513,7 @@ struct CameraScreen: View {
         .accessibilityIdentifier("cam.drquick")
     }
 
-    private var fxAvailable: Bool { vm.settings.showEffectsButton && !vm.videoMode && vm.recordingSeconds == nil }
+    private var fxAvailable: Bool { vm.settings.showEffectsButton && vm.takesPhotos && vm.recordingSeconds == nil }
 
     /** The FX panel is on screen. */
     private var fxShown: Bool { fxOpen && fxAvailable }
@@ -1414,11 +1527,15 @@ struct CameraScreen: View {
     private func bottomStack(landscape: Bool, bottomInset: CGFloat) -> some View {
         VStack(spacing: 8) {
             Spacer(minLength: 0)
+            SeriesNotices().padding(.horizontal, 16)
             NoticeStack(notices: $vm.notices, maxWidth: Self.noticeMaxWidth, dismissLabel: tr("Dismiss"))
                 .padding(.horizontal, 16)
             // Notices stay bright over the dimmed screen; what follows dims with it.
             Group {
-            if stockTrayOpen {
+            if let series {
+                SeriesProgress(run: series, free: vm.interval.free)
+                    .padding(.bottom, max(16, bottomInset))
+            } else if stockTrayOpen {
                 if vm.recordingSeconds == nil {
                     stockTray.padding(.bottom, bottomInset)
                         .swipeDownToClose { withAnimation(.easeOut(duration: 0.16)) { stockTrayOpen = false } }
@@ -1487,8 +1604,14 @@ struct CameraScreen: View {
                             // Narrow screens: the panel stays clear of the stabilization button at the corner.
                             .padding(.horizontal, landscape && stabilizationShown ? Self.stabilizationColumn : 0)
                             .frame(maxWidth: .infinity)
-                    } else if landscape {
-                        sidewaysChips
+                    } else {
+                        if vm.intervalOn { IntervalSetup(vm: vm, interval: vm.interval, formats: $formatMenu.animation(.easeOut(duration: 0.16)))
+                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { setupHeight = $0 }
+                        }
+                        if landscape {
+                            sidewaysChips
+                            if vm.timelapseMode, vm.recordingSeconds == nil { IntervalSwitch(vm: vm) }
+                        }
                     }
                 }
                 .frame(maxWidth: .infinity)
@@ -1609,9 +1732,11 @@ struct CameraScreen: View {
                                                 return
                                             }
                                             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                                            guard let at = pressAt else { return }
-                                            vm.lockFocusAndExposure(at.x / geo.size.width, at.y / geo.size.height)
-                                            lockPulse = LockPulse(at: at)
+                                            if let at = pressAt {
+                                                lockAt(at, in: geo.size)
+                                            } else {
+                                                pressPending = Date()
+                                            }
                                         }
                                         .exclusively(before: SpatialTapGesture().onEnded { tap in
                                             if stockTrayOpen || fxShown || longMenuOpen {
@@ -1633,9 +1758,17 @@ struct CameraScreen: View {
                                             }
                                         })
                                 )
-                                // Where the finger went down: the long press itself reports no location.
+                                // Where the finger went down: the long press itself reports no location. The system may tell
+                                // it only after the long press has fired (a finger held quite still), so either can come first.
                                 .simultaneousGesture(
-                                    DragGesture(minimumDistance: 0).onChanged { pressAt = $0.startLocation }
+                                    DragGesture(minimumDistance: 0)
+                                        .updating($pressAt) { touch, at, _ in at = touch.startLocation }
+                                        .onChanged { touch in
+                                            guard let since = pressPending else { return }
+                                            pressPending = nil
+                                            // Not a press left over from a touch that never told where it was.
+                                            if Date().timeIntervalSince(since) < 1 { lockAt(touch.startLocation, in: geo.size) }
+                                        }
                                 )
                                 // A drag: sideways steps the active mode's stocks/looks, up and down the
                                 // exposure (the shutter while set by hand). Directions are as on the screen.
@@ -1740,7 +1873,7 @@ struct CameraScreen: View {
                         if vm.settings.showLevel { LevelLayer(state: vm.levelState) }
                     }
                 }
-                if vm.settings.showGrid { GridOverlay() }
+                if vm.settings.showGrid { GridOverlay(aspect: vm.videoMode ? .full : vm.settings.frameAspect) }
             }
             // The buttons over a tall picture's foot stay readable.
             .overlay(alignment: .bottom) {
@@ -1810,8 +1943,9 @@ struct CameraScreen: View {
                             .minimumScaleFactor(0.7)
                             .frame(width: 68, height: 24)
                             .background(Color.black.opacity(0.65), in: Capsule())
-                            .padding(.top, 56)
-                            .padding(.leading, 8)
+                            // Beside the eye in Interval, whose own switch is under it.
+                            .padding(.top, vm.intervalOn ? 18 : 56)
+                            .padding(.leading, vm.intervalOn ? 58 : 8)
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                             .allowsHitTesting(false)
                     }
@@ -1839,6 +1973,8 @@ struct CameraScreen: View {
                     .accessibilityIdentifier("cam.tapToContinue")
             }
             bottomStack(landscape: landscape, bottomInset: bottomInset)
+            intervalTop(landscape: landscape, mirrored: mirrored)
+                .opacity(1 - vm.idleStage.dim)
             // Over the bottom stack: sideways it stands at the foot, and stays when the columns hide in a recording.
             // Not under the tray sideways, where the tray takes the whole foot.
             if !(landscape && stockTrayOpen) {
@@ -1999,8 +2135,22 @@ struct CameraScreen: View {
     }
 
     /** Look, B&W | shutter | FX, adjust, and under them last photo | PHOTO VIDEO | camera flip. */
-    private var bottomControls: some View {
+    @ViewBuilder private var bottomControls: some View {
+        if let series {
+            VStack(spacing: 14) {
+                SeriesStopButton(vm: vm, run: series, size: 76, narrow: false)
+                SeriesDarkNote(at: vm.interval.darkAt).frame(height: 30)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
+        } else {
+            readyControls
+        }
+    }
+
+    private var readyControls: some View {
         VStack(spacing: 8) {
+            if vm.timelapseMode { IntervalSwitch(vm: vm).hidden(when: vm.recordingSeconds != nil || stockTrayOpen) }
             HStack(spacing: 0) {
                 // Both sides take the same width, so the shutter stays in the middle; B&W sits between it and the film.
                 HStack(spacing: 0) {
@@ -2058,7 +2208,7 @@ struct CameraScreen: View {
         if vm.settings.showEffectsButton {
             FxButton(leak: vm.settings.randomLightLeak, frame: vm.settings.photoFrame, open: fxShown, action: toggleFx)
                 .accessibilityIdentifier("cam.fx")
-                .hidden(when: vm.videoMode || vm.recordingSeconds != nil)
+                .hidden(when: !vm.takesPhotos || vm.recordingSeconds != nil)
         }
     }
 
@@ -2198,8 +2348,13 @@ struct CameraScreen: View {
         ZStack {
             if let shot = vm.lastShot {
                 Button {
-                    vm.gallery.refresh()
-                    showGallery = true
+                    // The series just shot opens itself; anything else, the gallery.
+                    if vm.intervalOn, let series = vm.lastSeries {
+                        vm.timelapseToEdit = TimelapseStore.load(series.id) ?? series
+                    } else {
+                        vm.gallery.refresh()
+                        showGallery = true
+                    }
                 } label: {
                     Image(uiImage: shot).resizable().scaledToFill()
                         .frame(width: 56, height: 56).clipShape(RoundedRectangle(cornerRadius: 8))
@@ -2255,7 +2410,7 @@ struct CameraScreen: View {
             guard progress.canStopEarly else { return nil }
             return progress.remainingSeconds.map(seconds) ?? "\(progress.captured)/\(progress.total)"
         }
-        guard !vm.videoMode, ready, let n = vm.plannedBurstFrames else { return nil }
+        guard vm.takesPhotos, ready, let n = vm.plannedBurstFrames else { return nil }
         return vm.plannedBurstSeconds().map(seconds) ?? "×\(n)"
     }
 
@@ -2269,11 +2424,14 @@ struct CameraScreen: View {
     private var shutterButton: some View {
         let ready = vm.status == .ready && !vm.switchingLens
         let progress = vm.stackProgress
+        // The series doesn't fit, or the lens lacks its format: grey, and a tap says why.
+        let lit = ready && !(vm.intervalOn && (vm.interval.blocked || vm.seriesFormatRefusal != nil))
         let shutterEnabled = ready && (progress == nil || progress?.canStopEarly == true)
         let accessibilityLabelText: String = {
             if let progress {
                 return progress.canStopEarly ? tr("Stop capture") : tr("Merging frames")
             }
+            if vm.intervalOn { return vm.seriesStarting ? tr("Cancel the start") : tr("Start the series") }
             if vm.videoMode {
                 return vm.recordingSeconds != nil ? tr("Stop recording") : tr("Record")
             }
@@ -2281,14 +2439,14 @@ struct CameraScreen: View {
         }()
         return Button(action: vm.shutter) {
             Group {
-                if vm.videoMode {
+                if vm.videoMode || vm.intervalOn {
                     // Video: a red dot; while recording a red square in the ring.
                     ZStack {
-                        Circle().stroke(ready ? Color.white : .gray, lineWidth: 4)
+                        Circle().stroke(lit ? Color.white : .gray, lineWidth: 4)
                         if vm.recordingSeconds != nil {
                             RoundedRectangle(cornerRadius: 8).fill(Self.recordRed).padding(24)
                         } else {
-                            Circle().fill(ready ? Self.recordRed : .gray).padding(8)
+                            Circle().fill(lit ? Self.recordRed : .gray).padding(8)
                         }
                     }
                 } else if let progress {
@@ -2359,8 +2517,9 @@ struct CameraScreen: View {
         .scaleEffect(shutterScale)
         .accessibilityLabel(accessibilityLabelText)
         .accessibilityValue(progress.map { tr("%s of %s frames", $0.captured, $0.total) }
-            ?? (ready && !vm.videoMode ? mergeSpoken : ""))
+            ?? (ready && vm.takesPhotos ? mergeSpoken : ""))
         .accessibilityIdentifier("cam.shutter")
+        .anchorPreference(key: ShutterPlace.self, value: .bounds) { $0 }
     }
 
     /** A sideways swipe on the shutter area: left goes towards TIMELAPSE (PHOTO, VIDEO, TIMELAPSE), right back to PHOTO. */
@@ -2381,7 +2540,7 @@ struct CameraScreen: View {
         return Group {
             if vertical {
                 VStack(spacing: 0) {
-                    modeItem("PHOTO", active: !vm.videoMode && !vm.longExposureMode, id: "photo", accent: NoticeColors.lock, height: itemHeight) {
+                    modeItem("PHOTO", active: vm.takesPhotos && !vm.longExposureMode, id: "photo", accent: NoticeColors.lock, height: itemHeight) {
                         vm.setVideoMode(false)
                     }
                     // DOUBLE (a PHOTO switch) shows its blend and the held shot's ✕ under PHOTO, as LONG its capsule.
@@ -2408,7 +2567,7 @@ struct CameraScreen: View {
                 ScrollViewReader { proxy in
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 4) {
-                            modeItem("PHOTO", active: !vm.videoMode && !vm.longExposureMode, id: "photo") {
+                            modeItem("PHOTO", active: vm.takesPhotos && !vm.longExposureMode, id: "photo") {
                                 vm.setVideoMode(false)
                             }.id("photo")
                             modeItem("LONG", active: vm.longExposureMode, id: "long") {
@@ -2557,7 +2716,7 @@ struct CameraScreen: View {
         .padding(.bottom, 12)
         .frame(maxWidth: .infinity)
         // While recording only the stop button and the manual controls stay in the columns.
-        .hidden(when: vm.recordingSeconds != nil)
+        .hidden(when: vm.recordingSeconds != nil || series != nil)
     }
 
     /**
@@ -2567,11 +2726,19 @@ struct CameraScreen: View {
     private func shutterColumn(height: CGFloat) -> some View {
         let roomy = height >= 400
         let recording = vm.recordingSeconds != nil
+        // Four names have to end above the shutter (80 pt, at the middle): they stand closer where the screen is low.
+        let modeHeight = min(cameraHitSize, ((height / 2 - 40 - (roomy ? 16 : 4)) / 4).rounded(.down))
         return ZStack {
+            if let series {
+                VStack(spacing: 10) {
+                    SeriesTimer(run: series)
+                    SeriesStopButton(vm: vm, run: series, size: 72, narrow: true)
+                }
+            } else {
             shutterButton
             VStack(spacing: 0) {
                 // The flip button is in the other column: with it here, three 44 pt modes put VIDEO under the shutter.
-                modeSwitch(vertical: true)
+                modeSwitch(vertical: true, itemHeight: modeHeight)
                     .hidden(when: recording)
                 Spacer(minLength: 0)
                 adjustButton
@@ -2580,6 +2747,7 @@ struct CameraScreen: View {
             }
             .padding(.top, roomy ? 16 : 4)
             .padding(.bottom, roomy ? 16 : 8)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -3271,15 +3439,19 @@ private struct CameraLayout: Layout {
     }
 }
 
-/// Thin lines at the thirds of the viewfinder; they take no touches.
+/// Thin lines at the thirds of the photo's shape in the viewfinder; they take no touches.
 private struct GridOverlay: View {
+    let aspect: FrameAspect
+
     var body: some View {
         Canvas { context, size in
+            let kept = FrameAspect.shownRect(aspect, width: Double(size.width), height: Double(size.height))
+            let r = CGRect(x: kept.x, y: kept.y, width: kept.width, height: kept.height)
             var path = Path()
             for i in 1...2 {
-                let x = size.width * CGFloat(i) / 3, y = size.height * CGFloat(i) / 3
-                path.move(to: CGPoint(x: x, y: 0)); path.addLine(to: CGPoint(x: x, y: size.height))
-                path.move(to: CGPoint(x: 0, y: y)); path.addLine(to: CGPoint(x: size.width, y: y))
+                let x = r.minX + r.width * CGFloat(i) / 3, y = r.minY + r.height * CGFloat(i) / 3
+                path.move(to: CGPoint(x: x, y: r.minY)); path.addLine(to: CGPoint(x: x, y: r.maxY))
+                path.move(to: CGPoint(x: r.minX, y: y)); path.addLine(to: CGPoint(x: r.maxX, y: y))
             }
             context.stroke(path, with: .color(.white.opacity(0.45)), lineWidth: 1)
         }
@@ -3444,20 +3616,14 @@ private struct FrameShade: View {
         GeometryReader { geo in
             let w = geo.size.width
             let h = geo.size.height
-            let target = CGFloat(FrameAspect.shown(aspect, frameAspect: Float(w / max(h, 1))))
+            let kept = FrameAspect.shownRect(aspect, width: Double(w), height: Double(h))
             Path { p in
-                guard w > 0, h > 0, target > 0 else { return }
-                if w / h > target {
-                    let bar = (w - h * target) / 2
-                    p.addRect(CGRect(x: 0, y: 0, width: bar, height: h))
-                    p.addRect(CGRect(x: w - bar, y: 0, width: bar, height: h))
-                } else {
-                    let bar = (h - w / target) / 2
-                    p.addRect(CGRect(x: 0, y: 0, width: w, height: bar))
-                    p.addRect(CGRect(x: 0, y: h - bar, width: w, height: bar))
-                }
+                guard w > 0, h > 0 else { return }
+                p.addRect(CGRect(x: 0, y: 0, width: w, height: h))
+                p.addRect(CGRect(x: kept.x, y: kept.y, width: kept.width, height: kept.height))
             }
-            .fill(Color.black.opacity(0.55))
+            // Even-odd: what lies between the two.
+            .fill(Color.black.opacity(0.55), style: FillStyle(eoFill: true))
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
@@ -3563,6 +3729,23 @@ private struct LayerSheet: Shape {
         path.addArc(tangent1End: bottom, tangent2End: right, radius: corner)
         path.addArc(tangent1End: right, tangent2End: top, radius: corner)
         path.addLine(to: towards(right, top, stub))
+        return path
+    }
+}
+
+/** Where the shutter button is. */
+private struct ShutterPlace: PreferenceKey {
+    static var defaultValue: Anchor<CGRect>? { nil }
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) { value = nextValue() ?? value }
+}
+
+/** Everything but a round [hole] (even-odd). */
+private struct AllBut: Shape {
+    let hole: CGRect
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path(rect)
+        path.addEllipse(in: hole)
         return path
     }
 }

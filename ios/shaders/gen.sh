@@ -58,7 +58,7 @@ uDenoise           kWhole         0.0
 uDenoiseWide       kWhole         0.0
 uDenoisePre        kWhole         0.0
 uLiveChroma        kWhole         vec2(0.0)
-uSharpen           kWhole         0.0
+uSharpen           kSharpen       0.0
 uLocalContrast     kWhole         0.0
 uRetouch           kWhole         0.0
 uSkinFix           kWhole         0.0
@@ -79,8 +79,8 @@ uFxCount           kWhole         0
 uFisheyeT          kWhole         0.0
 uClipFrame         kWhole         0.0
 uFillOutside       kWhole         0.0
-uWarpOn            kWhole         0.0
-uWarpPlanes        kWhole         1.0
+uWarpOn            kWarp          0.0
+uWarpPlanes        kWarp          1.0
 uCaShift           kWhole         vec2(0.0)
 uVigOn             kWhole         0.0
 uShadingUndo       kWhole         0.0

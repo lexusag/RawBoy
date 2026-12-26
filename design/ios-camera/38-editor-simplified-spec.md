@@ -1,7 +1,7 @@
 # Photo editor, simplified: coding spec
 
 Source of truth: page **38 Editor simplified** in `RawBoy PhotoCam.figcraft` (export: `screens/38-editor-simplified.png`).
-Page 37 is the editor as built today; page 38 replaces its layout, not its features.
+Page 37 is the editor as built today; page 38 replaces its layout, not its features. Both pages were later removed from the design file (replaced by page 40).
 Scope: iOS RawBoy Camera, `ios/Camera/edit/`. Decisions by Alex on 2026-12-25.
 
 This was checked by an expert review (heuristics, cognitive walkthrough, Apple HIG), not by a test with real users.
