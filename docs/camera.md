@@ -113,6 +113,7 @@ correctly); **Settings › Mirror selfies** (Android; iOS: *Mirror front camera*
     picture when tracking began (not nearer the edge than 60% of the way out); its stick moves that place. Another subject
     (a double-tap on somebody else, or the head when the face was lost) isn't swung to: the gimbal glides there, slow at both ends and at
     28° a second at most, and the new subject comes to the old one's place in the picture. So does one that was out of sight.
+    A correction halfway (the head is found a little beside the tap) bends that glide without a halt.
     On a plain edge (of a screen, a door) the picture doesn't tell where along it the spot is: the gimbal turns only the other way. If it swings
     to and fro all the same, it slows to 8° a second for a while.
     The phone's gyroscope tells when the gimbal is at the end of its reach: it stops pushing within a second and tries again after 4 s.

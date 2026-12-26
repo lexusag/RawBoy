@@ -175,6 +175,24 @@ class GimbalFollowTest {
         assertTrue("off by ${s.worstAfter(6.5f)}", s.worstAfter(6.5f) < 5f)
     }
 
+    /** On the phone: the head found halfway through the glide, a little beside the tap, made the gimbal stop and start again. */
+    @Test
+    fun correctionsHalfwayDoNotInterruptTheGlide() {
+        for (at in listOf(2.3f, 2.6f, 2.9f, 3.2f)) for (by in listOf(-3f, 1f, 3f)) {
+            val s = Scene(GimbalFollow(known), changes = listOf(2f, at)) { t -> (if (t < 2f) 0f else if (t < at) 25f else 25f + by) to 0f }
+            s.run(7f)
+            val v = s.commands
+            val top = v.indexOf(v.max())
+            // One rise and one fall; a place it has just gone past takes a little way back.
+            val rises = (0 until top).maxOf { i -> v.subList(0, i + 1).max() - v[i] }
+            val falls = (top until v.size).maxOf { i -> v[i] - v.subList(top, i + 1).min().coerceAtLeast(0f) }
+            assertTrue("$at $by: dips $rises $falls", rises < 3f && falls < 3f)
+            assertTrue("$at $by: ${v.min()} to ${v.max()}", v.max() < 36f && v.min() > -8f)
+            assertTrue("$at $by: jerk ${s.jerk()}", s.jerk() < 9f)
+            assertEquals("$at $by", 0f, s.offCentre.last().first, 2f)
+        }
+    }
+
     @Test
     fun aDoubleTapOnAnotherSubjectBringsItToTheOldPlace() {
         val s = Scene(GimbalFollow(known), changes = listOf(2.31f), stopsAt = 2f) { t -> (if (t < 2f) -8f else 18f) to 0f }

@@ -172,7 +172,9 @@ class SubjectTracker(
                     if (target == null) log("a ${f.kind.name.lowercase(Locale.ROOT)}, head at ${place(f.aim.x, f.aim.y)}")
                     target = f
                     if (belongs(a, f)) patch?.let { carry(a, it) } else {
+                        val from = patch
                         val placed = seat(a, f.aim, frame, now)
+                        if (placed && from != null) log("from ${place(from.first, from.second)} to the head at ${place(f.aim.x, f.aim.y)}")
                         if (placed || patch == null) changed = true
                         if (!placed) {
                             last = f.aim.x to f.aim.y

@@ -57,6 +57,8 @@ class Gimbal(context: Context, private val onEvent: (GimbalEvent) -> Unit) {
     private var turnLogged = 0L
     private var refused = 0
     private var moving = false
+    /** Every sighting and command in the log: `adb shell setprop log.tag.RawBoyGimbalTrace DEBUG`, then track anew. */
+    private var tracing = false
     private var saved = follow.directions
 
     fun hasPermission(): Boolean =
@@ -103,8 +105,12 @@ class Gimbal(context: Context, private val onEvent: (GimbalEvent) -> Unit) {
     fun see(angles: ViewAngles, at: Long, front: Boolean, degrees: Int, changed: Boolean = false) {
         if (_status.value != Status.CONNECTED) return
         handler.post {
+            if (!feeling) tracing = Log.isLoggable(TRACE, Log.DEBUG)
             feel(true)
             follow.see(angles, at, front, degrees, changed)
+            if (tracing) Log.d(TRACE, "seen at %.1f, %.1f deg%s, %d ms ago".format(
+                Locale.ROOT, angles.right, angles.up, if (changed) ", changed" else "", (System.nanoTime() - at) / 1_000_000L,
+            ))
         }
     }
 
@@ -196,6 +202,7 @@ class Gimbal(context: Context, private val onEvent: (GimbalEvent) -> Unit) {
             if (!still) {
                 val sent = send(yaw, pitch)
                 if (sent) moving = true
+                if (tracing) Log.d(TRACE, "asked %.1f, %.1f%s".format(Locale.ROOT, yaw, pitch, if (sent) "" else ", not sent"))
                 logTurn(yaw, pitch, sent)
             } else if (moving && send(0f, 0f)) {
                 moving = false
@@ -271,6 +278,7 @@ class Gimbal(context: Context, private val onEvent: (GimbalEvent) -> Unit) {
 
     companion object {
         private const val TAG = "RawBoyGimbal"
+        private const val TRACE = "RawBoyGimbalTrace"
         private const val TICK_MS = (GimbalFollow.TICK * 1000f).toLong()
         /** Longer than a few ticks: a lost command doesn't stop a turn, a hung app does. */
         private const val COMMAND_SECONDS = 0.2f

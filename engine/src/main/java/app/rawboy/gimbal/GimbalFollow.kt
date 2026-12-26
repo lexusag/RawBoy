@@ -67,7 +67,8 @@ data class ViewAngles(
  * around the subject.
  *
  * Another subject (or another part of it) isn't swung to: the place followed glides from the old one to the new, slow at
- * both ends, and the new subject comes to where the old one was in the picture. So does one that was out of sight.
+ * both ends, and the new subject comes to where the old one was in the picture. So does one that was out of sight. A
+ * change halfway (the head found a little beside the tap) bends the glide and never stops it.
  *
  * An axis whose place the picture doesn't tell stays still ([ViewAngles.rightSure]): the patch slides along an edge, the
  * gimbal would turn after it and carry it on. And whatever makes the gimbal swing to and fro, it is slowed down
@@ -194,12 +195,18 @@ class GimbalFollow(var directions: Directions = Directions()) {
             return FloatArray(v.size) { v[it] - mv - k * (t[it] - mt) }
         }
 
-        /** How far the followed place was from the new subject when the glide to it began. */
-        var off = 0f
+        /** How far the followed place is from the subject: the glide under way. */
+        val glide = Glide()
 
-        /** Where in the picture the followed place should be by [at], as [place] and the turning have it; untold for long, at rest. */
+        /** Whether [place] says anything about [at]; otherwise the gimbal has come to rest, with the subject due at [aim]. */
+        private fun knows(at: Long) = placed && at - told <= LOST_NS
+
+        /** Where in the picture the followed place should be by [at], as [place] and the turning have it. */
         fun expected(at: Long): Float =
-            if (placed && at - told <= LOST_NS) place + own * ((at - told) / 1e9f) - headingAt(at - ANSWER_NS) else aim
+            if (knows(at)) place + own * ((at - told) / 1e9f) + glide.left(at) - headingAt(at - ANSWER_NS) else aim
+
+        /** The glide's speed and gain of speed at [at], for the next one to go on with. */
+        fun gliding(at: Long): Pair<Float, Float> = if (knows(at)) glide.speed(at) to glide.gain(at) else 0f to 0f
 
         /** Fast turns that went the other way than the fast one before, and that one's way. */
         private val swings = ArrayDeque<Long>()
@@ -277,13 +284,13 @@ class GimbalFollow(var directions: Directions = Directions()) {
             return if (later >= 0) headings[later] else heading
         }
 
-        /** The subject is at [angle] in the picture of [at]; [fresh]: the first sighting, or the first after a while. */
-        fun see(angle: Float, at: Long, fresh: Boolean) {
+        /** The subject is at [angle] in the picture of [at]; [jumped]: there is no telling its speed from where it was before. */
+        fun see(angle: Float, at: Long, jumped: Boolean) {
             val dt = (at - told) / 1e9f
             val turned = headingAt(at - ANSWER_NS)
             val now = angle + turned
             if (at - told > LOST_NS) own = 0f
-            if (placed && !fresh && at - told in 1..LOST_NS) {
+            if (placed && !jumped && at - told in 1..LOST_NS) {
                 // A jump is the tracker settling on another part of the subject, not the subject's speed; a small one (from
                 // one line of a text to the next) looks just like a fast start, but nobody gets going within one frame.
                 val v = (now - place) / dt
@@ -321,11 +328,56 @@ class GimbalFollow(var directions: Directions = Directions()) {
         fun wanted(now: Long, slack: Float, cap: Float): Float {
             if (!placed || now - told > LOST_NS) return 0f
             val age = (now - told) / 1e9f
-            val error = place + own * age - heading - aim
+            val error = place + own * age + glide.left(now) - heading - aim
             val beyond = if (abs(error) <= slack) 0f else error - sign(error) * slack
             val along = if (abs(own) <= OWN_SLACK) 0f else own - sign(own) * OWN_SLACK
-            return calmed((KEEP_UP * along + PULL * beyond).coerceIn(-cap, cap), now)
+            return calmed((KEEP_UP * along + glide.speed(now) + PULL * beyond).coerceIn(-cap, cap), now)
         }
+    }
+
+    /**
+     * One axis of a glide: degrees still to go ([left]), down to 0 with speed and acceleration even at both ends. It begins
+     * at the speed and gain of speed of the glide before, so that a new one bends that instead of stopping it.
+     */
+    private class Glide {
+        private var from = 0L
+        /** Seconds; 0 = none. */
+        private var length = 0f
+        private val c = FloatArray(6)
+
+        fun start(off: Float, speed: Float, gain: Float, at: Long, seconds: Float) {
+            from = at
+            length = seconds
+            if (seconds == 0f) return
+            // The polynomial with these three at 0 and none of them left at 1.
+            c[0] = off
+            c[1] = speed * seconds
+            c[2] = gain * seconds * seconds / 2f
+            c[3] = -10f * c[0] - 6f * c[1] - 3f * c[2]
+            c[4] = 15f * c[0] + 8f * c[1] + 3f * c[2]
+            c[5] = -6f * c[0] - 3f * c[1] - c[2]
+        }
+
+        /** The share of the way at [at], null when it isn't gliding. */
+        private fun part(at: Long): Float? =
+            if (length == 0f) null else (((at - from) / 1e9f).coerceAtLeast(0f) / length).takeIf { it < 1f }
+
+        fun left(at: Long): Float {
+            val t = part(at) ?: return 0f
+            return c[0] + t * (c[1] + t * (c[2] + t * (c[3] + t * (c[4] + t * c[5]))))
+        }
+
+        fun speed(at: Long): Float {
+            val t = part(at) ?: return 0f
+            return (c[1] + t * (2f * c[2] + t * (3f * c[3] + t * (4f * c[4] + t * 5f * c[5])))) / length
+        }
+
+        fun gain(at: Long): Float = part(at)?.let(::gainAt) ?: 0f
+
+        private fun gainAt(t: Float) = (2f * c[2] + t * (6f * c[3] + t * (12f * c[4] + t * 20f * c[5]))) / (length * length)
+
+        /** The most speed it gains or loses in a second on its way. */
+        fun hardest(): Float = if (length == 0f) 0f else (1..9).maxOf { abs(gainAt(it / 10f)) }
     }
 
     private val pan = Axis()
@@ -336,9 +388,6 @@ class GimbalFollow(var directions: Directions = Directions()) {
     private var degrees = 0
     private var front = false
     private var scale = 1f
-    /** The glide to another subject under way: when it began and how long it takes, ns (0 = none). */
-    private var glideFrom = 0L
-    private var glideFor = 0L
     /** How fast the phone turned at last by its gyroscope, along pan and tilt, and when. */
     private var feltPan = 0f
     private var feltTilt = 0f
@@ -346,20 +395,26 @@ class GimbalFollow(var directions: Directions = Directions()) {
     /** When following was last ended by [stop]. */
     private var stoppedAt = 0L
 
-    /** The share of the way still to go at [at]: smooth at both ends, in speed and in acceleration. */
-    private fun left(at: Long): Float {
-        if (glideFor == 0L) return 0f
-        val t = ((at - glideFrom).toFloat() / glideFor).coerceIn(0f, 1f)
-        return 1f - t * t * t * (t * (t * 6f - 15f) + 10f)
-    }
-
-    /** From where the followed place is now ([fromPan], [fromTilt]) to a subject at [angles]. */
-    private fun glide(fromPan: Float, fromTilt: Float, angles: ViewAngles, at: Long) {
-        pan.off = fromPan - angles.right
-        tilt.off = fromTilt - angles.up
-        val way = hypot(pan.off, tilt.off)
-        glideFrom = at
-        glideFor = if (way < GLIDE_MIN) 0L else (max(GLIDE_SHORTEST, GLIDE_PEAK * way / GLIDE_SPEED).coerceAtMost(GLIDE_LONGEST) * 1e9f).toLong()
+    /**
+     * From where the followed place is now ([fromPan], [fromTilt]) to a subject at [angles]; [on]: with the speed of the
+     * glide under way, if any, else from rest.
+     */
+    private fun glide(fromPan: Float, fromTilt: Float, angles: ViewAngles, at: Long, on: Boolean) {
+        val still = 0f to 0f
+        val (panSpeed, panGain) = if (on) pan.gliding(at) else still
+        val (tiltSpeed, tiltGain) = if (on) tilt.gliding(at) else still
+        val panOff = fromPan - angles.right
+        val tiltOff = fromTilt - angles.up
+        val way = hypot(panOff, tiltOff)
+        val near = way < GLIDE_MIN && hypot(panSpeed, tiltSpeed) < GLIDE_MIN
+        var seconds = if (near) 0f else max(GLIDE_SHORTEST, GLIDE_PEAK * way / GLIDE_SPEED).coerceAtMost(GLIDE_LONGEST)
+        while (true) {
+            pan.glide.start(panOff, panSpeed, panGain, at, seconds)
+            tilt.glide.start(tiltOff, tiltSpeed, tiltGain, at, seconds)
+            // At speed it needs the time to slow down or turn round, however near the new place is.
+            if (seconds == 0f || seconds >= GLIDE_LONGEST || max(pan.glide.hardest(), tilt.glide.hardest()) <= GLIDE_GAIN) break
+            seconds += 0.1f
+        }
         // Judged by a subject that jumped, the directions would come out wrong.
         pan.forget()
         tilt.forget()
@@ -376,6 +431,7 @@ class GimbalFollow(var directions: Directions = Directions()) {
         val held = front == this.front && degrees == this.degrees
         val resumed = !started && changed && held && stoppedAt != 0L && at - stoppedAt < RESUME_NS
         val fresh = !started || at - lastSeen > LOST_NS
+        var jumped = fresh
         if (!held || !started && !resumed) {
             this.front = front
             this.degrees = degrees
@@ -385,13 +441,14 @@ class GimbalFollow(var directions: Directions = Directions()) {
             tilt.aim = angles.up.coerceIn(-tilt.aimLimit, tilt.aimLimit)
             pan.forget()
             tilt.forget()
-            glide(pan.aim, tilt.aim, angles, at)
+            glide(pan.aim, tilt.aim, angles, at, on = false)
         } else if (fresh) {
             // The gimbal has come to rest meanwhile, with the subject due at its place.
-            glide(pan.aim, tilt.aim, angles, at)
+            glide(pan.aim, tilt.aim, angles, at, on = false)
         } else if (changed || angles.rightSure && at - pan.told > LOST_NS || angles.upSure && at - tilt.told > LOST_NS) {
             // Another subject, or one whose place is told again.
-            glide(pan.expected(at), tilt.expected(at), angles, at)
+            glide(pan.expected(at), tilt.expected(at), angles, at, on = true)
+            jumped = true
         }
         // Zoomed in, the same angle is more of the picture.
         scale = (max(angles.halfWidth, angles.halfHeight) / WIDE_HALF).coerceIn(0.1f, 1f)
@@ -403,9 +460,8 @@ class GimbalFollow(var directions: Directions = Directions()) {
             pan.tries = 0
             tilt.tries = 0
         }
-        val left = left(at)
-        if (angles.rightSure) pan.see(angles.right + pan.off * left, at, fresh)
-        if (angles.upSure) tilt.see(angles.up + tilt.off * left, at, fresh)
+        if (angles.rightSure) pan.see(angles.right, at, jumped)
+        if (angles.upSure) tilt.see(angles.up, at, jumped)
         started = true
         lastSeen = at
         val d = directions
@@ -524,7 +580,9 @@ class GimbalFollow(var directions: Directions = Directions()) {
         private const val GLIDE_PEAK = 1.875f
         private const val GLIDE_SHORTEST = 0.5f
         private const val GLIDE_LONGEST = 3f
-        /** Closer than this the new subject is as good as the old one, degrees. */
+        /** A glide takes longer rather than gain or lose more speed than this in a second. */
+        private const val GLIDE_GAIN = 80f
+        /** Closer than this the new subject is as good as the old one, degrees; and slower than this a second it stands still. */
         private const val GLIDE_MIN = 0.5f
         private const val RESUME_NS = 1_500_000_000L
         /** This many fast turns the other way within [SWING_NS] are a swing; then it stays slow for [CALM_NS]. */
