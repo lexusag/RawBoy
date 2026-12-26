@@ -1,6 +1,6 @@
 # Photo editor, simpler still: coding spec for page 40
 
-Source of truth: page **40 Editor simpler, round 2** in `RawBoy PhotoCam.figcraft` (export: `screens/40-editor-simpler.png`). It replaces page 38's layout. Page 38 and its spec (`38-editor-simplified-spec.md`) stay as the state of the build to compare with; where the two differ, this file wins.
+Source of truth: page **40 Editor simpler, round 2** in `RawBoy PhotoCam.figcraft` (export: `screens/40-editor-simpler.png`). It replaces page 38's layout. Page 38 is no longer in the design file; its spec (`38-editor-simplified-spec.md`) stays, and where the two differ, this file wins.
 Scope: iOS RawBoy Camera, `ios/Camera/edit/`. All choices were settled by Alex on 2026-12-25. **No code until he says so.**
 Checked by expert review only (heuristics, walkthrough, one iOS guideline checklist), not with real users.
 
@@ -185,4 +185,4 @@ Today Keep / Reject only mark a photo (kept in the app's own file, shown in the 
 - Automatic parts "Subject" and "Sky": new engine work.
 - **Recipe copy inside the DNG** (Alex agreed 2026-12-25, code later, no screen): the shot's recipe (look, grain, light leak, frame) is embedded in the RAW at save and read when the app's own recipe is missing, so a photo looks as shot after a reinstall or on a new phone. New photos only; later edits made in the editor stay in the app for now.
 - Not drawn, small: the magnifier on the Lab `2.5×` tag; a label for the highlight and shadow warning colours (`all_s_clip`); `✕` on the sheets (they have a grabber); a different glyph for the turn handle.
-- Gallery screens are unchanged and stay on page 38.
+- Gallery screens are unchanged; they are section 15 at the bottom of page 40.
