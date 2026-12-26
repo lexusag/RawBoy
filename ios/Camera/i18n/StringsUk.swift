@@ -2468,8 +2468,8 @@ let ukrainian: [String: String] = [
         "Лишити тільки відео?",
     "Delete the originals":
         "Видалити оригінали",
-    "%s originals (≈ %s) are gone for good. The %s video stays in the gallery.":
-        "%s оригіналів (≈ %s) зникнуть назавжди. Відео %s лишиться в медіатеці.",
+    "%s originals (≈ %s) are gone for good. The %s video, %s, stays in the gallery.":
+        "%s оригіналів (≈ %s) зникнуть назавжди. Відео %s, %s, лишиться в медіатеці.",
     "%s originals (≈ %s) and the videos made of them are gone for good. Copies saved elsewhere stay.":
         "%s оригіналів (≈ %s) і зроблені з них відео зникнуть назавжди. Копії, збережені деінде, лишаться.",
     "The video could not be kept, so nothing was deleted.":
@@ -2560,6 +2560,8 @@ let ukrainian: [String: String] = [
         "Зупинити експорт",
     "Stop the export?":
         "Зупинити експорт?",
+    "This camera can't shoot a series":
+        "Ця камера не знімає серії",
     "Another series is being exported. Start this one when it ends.":
         "Зараз експортується інша серія. Цю запустіть, коли вона закінчиться.",
     "The SSD is not connected. Press again to shoot to the iPhone":

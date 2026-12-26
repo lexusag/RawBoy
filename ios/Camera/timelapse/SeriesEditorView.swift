@@ -528,6 +528,8 @@ private struct SeriesProgressSheet: View {
             }
             .accessibilityIdentifier("series.export.cancel")
         }
+        // Finished while the question was up: nothing left to stop.
+        .onChange(of: exporter.job == nil) { _, none in if none { stopping = false } }
         .alert(tr("Stop the export?"), isPresented: $stopping) {
             Button(tr("Stop"), role: .destructive) {
                 exporter.cancel()

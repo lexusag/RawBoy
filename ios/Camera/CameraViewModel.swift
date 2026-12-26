@@ -3980,9 +3980,14 @@ final class CameraViewModel: ObservableObject {
         if let info { switchTo(info) }
     }
 
-    /** This lens can't keep a series' frames in the chosen format. */
-    var seriesFormatMissing: Bool {
-        status == .ready && !switchingLens && (controller.shootsJpeg || interval.settings.format.isRaw && recording != interval.settings.format.camera)
+    /** Why this lens can't keep a series' frames in the chosen format; nil: it can. */
+    var seriesFormatRefusal: String? {
+        guard status == .ready, !switchingLens else { return nil }
+        // A camera without RAW takes no series at all, whatever the format.
+        if controller.shootsJpeg { return tr("This camera can't shoot a series") }
+        let format = interval.settings.format
+        guard format.isRaw, recording != format.camera else { return nil }
+        return tr("This lens can't shoot %s", IntervalText.name(format))
     }
 
     /** ISO or shutter by hand: the exposure is the person's, so nothing follows the light. */
@@ -4015,7 +4020,11 @@ final class CameraViewModel: ObservableObject {
             return failRecordingStart(tr("Not enough space for this series: %s missing. Choose a lighter format, a shorter series or an SSD.",
                                          FreeSpaceWidget.size(interval.missing)), because: .storage)
         }
-        guard !controller.shootsJpeg, !interval.settings.format.isRaw || recording == interval.settings.format.camera else {
+        if controller.shootsJpeg {
+            message = tr("This camera can't shoot a series")
+            return
+        }
+        guard !interval.settings.format.isRaw || recording == interval.settings.format.camera else {
             message = tr("This lens can't shoot this format: pick another one")
             return
         }
@@ -4044,6 +4053,7 @@ final class CameraViewModel: ObservableObject {
         let smooth = interval.settings.smooth
         thermal.recording = true
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        let onDrive = interval.drive != nil
         seriesTask = Task {
             // Focus finishes its move first, then everything stands; the held exposure needs a few frames to arrive.
             for _ in 0..<15 where controller.isSettling { try? await Task.sleep(for: .milliseconds(100)) }
@@ -4061,16 +4071,23 @@ final class CameraViewModel: ObservableObject {
             }
             guard !Task.isCancelled else { return }
             seriesTask = nil
-            beginSeries(smooth: smooth && !byHand)
+            beginSeries(smooth: smooth && !byHand, onDrive: onDrive)
         }
         updateIdleTimer()
     }
 
-    private func beginSeries(smooth: Bool) {
+    private func beginSeries(smooth: Bool, onDrive: Bool) {
         guard let held = manualExposure, status == .ready else {
             // Nothing has begun yet, so there is no series to end: only what was held for it.
             releaseSeries()
             message = tr("The series did not start: try again")
+            return
+        }
+        // Unplugged while the series was getting ready: it doesn't go to the phone instead.
+        interval.findDrive()
+        if onDrive, interval.drive == nil {
+            releaseSeries()
+            message = tr("The SSD is not connected. Press again to shoot to the iPhone")
             return
         }
         let range = controller.exposureRanges

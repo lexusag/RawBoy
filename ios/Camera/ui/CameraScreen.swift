@@ -2386,7 +2386,7 @@ struct CameraScreen: View {
         let ready = vm.status == .ready && !vm.switchingLens
         let progress = vm.stackProgress
         // The series doesn't fit, or the lens lacks its format: grey, and a tap says why.
-        let lit = ready && !(vm.intervalOn && (vm.interval.blocked || vm.seriesFormatMissing))
+        let lit = ready && !(vm.intervalOn && (vm.interval.blocked || vm.seriesFormatRefusal != nil))
         let shutterEnabled = ready && (progress == nil || progress?.canStopEarly == true)
         let accessibilityLabelText: String = {
             if let progress {

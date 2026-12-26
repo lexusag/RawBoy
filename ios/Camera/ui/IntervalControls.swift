@@ -100,7 +100,7 @@ struct IntervalSetup: View {
                         pill(s.endless ? tr("until stopped") : IntervalText.total(s.total), id: "total") { open = .total }
                         // Orange with a sign: this lens doesn't have the format.
                         pill(IntervalText.name(s.format), id: "format", color: missingFormat ? NoticeColors.warning : .white,
-                             icon: missingFormat ? "exclamationmark.triangle" : nil) { formats.toggle() }
+                             icon: missingFormat ? "exclamationmark.triangle.fill" : nil) { formats.toggle() }
                             .accessibilityLabel(tr("How each frame is kept"))
                             .accessibilityValue(IntervalText.name(s.format))
                     }
@@ -130,13 +130,13 @@ struct IntervalSetup: View {
         }
     }
 
-    private var missingFormat: Bool { vm.seriesFormatMissing }
+    private var missingFormat: Bool { vm.seriesFormatRefusal != nil }
 
     /** One warning under the forecast, the most pressing one; too little space says its own in `rest`. */
     private var warning: (text: String, urgent: Bool)? {
         let s = interval.settings
         if interval.blocked { return nil }
-        if missingFormat { return (tr("This lens can't shoot %s", IntervalText.name(s.format)), true) }
+        if let refusal = vm.seriesFormatRefusal { return (refusal, true) }
         if unplugged, s.endless || s.total >= 3600 { return (tr("Not charging · locking or leaving ends the series"), true) }
         return (tr("Locking or leaving RawBoy ends the series"), false)
     }

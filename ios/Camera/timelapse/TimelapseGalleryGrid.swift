@@ -20,6 +20,8 @@ struct TimelapseGalleryGrid: View {
     @State private var failed = false
     @State private var unplugged: TimelapseManifest?
     @ObservedObject private var exporter = SeriesExports.shared
+    /** The length of the video that "Keep only the video" would leave. */
+    @State private var keptSeconds = 0.0
 
     var body: some View {
         if items.isEmpty {
@@ -52,7 +54,7 @@ struct TimelapseGalleryGrid: View {
                                     Button { onOpen(item, true) } label: { Label(tr("Export"), systemImage: "square.and.arrow.up") }
                                     // Only once there is a video to keep.
                                     if hasClip(item) {
-                                        Button { thinning = item } label: { Label(tr("Keep only the video"), systemImage: "film") }.disabled(busy)
+                                        Button { askToThin(item) } label: { Label(tr("Keep only the video"), systemImage: "film") }.disabled(busy)
                                     }
                                 }
                                 Button(role: .destructive) { deleting = item } label: {
@@ -75,8 +77,9 @@ struct TimelapseGalleryGrid: View {
                 Button(tr("Delete the originals"), role: .destructive) { Task { await thin(item) } }
                 Button(tr("Cancel"), role: .cancel) {}
             } message: { item in
-                Text(tr("%s originals (≈ %s) are gone for good. The %s video stays in the gallery.", item.frameCount, FreeSpaceWidget.size(item.bytes),
-                        TimelapseStore.clipURL(item.id).lastPathComponent == SeriesExportKind.fast.fileName ? "1080p" : "4K"))
+                Text(tr("%s originals (≈ %s) are gone for good. The %s video, %s, stays in the gallery.", item.frameCount, FreeSpaceWidget.size(item.bytes),
+                        TimelapseStore.clipURL(item.id).lastPathComponent == SeriesExportKind.fast.fileName ? "1080p" : "4K",
+                        TimelapseEditorView.clock(keptSeconds)))
             }
             .alert(tr("The video could not be kept, so nothing was deleted."), isPresented: $failed) { Button("OK", role: .cancel) {} }
             .alert(tr("The originals are on an SSD that isn't connected"), isPresented: Binding(get: { unplugged != nil }, set: { if !$0 { unplugged = nil } }),
@@ -109,6 +112,14 @@ private extension TimelapseGalleryGrid {
     /** Whether any export of the series is in its package, to go with it. */
     func hasMade(_ item: TimelapseManifest) -> Bool {
         [SeriesExportKind.fast, .final, .gif].contains { FileManager.default.fileExists(atPath: TimelapseStore.madeURL(item.id, $0).path) }
+    }
+
+    /** The question names the video that stays, so its length is read first. */
+    func askToThin(_ item: TimelapseManifest) {
+        Task {
+            keptSeconds = (try? await AVURLAsset(url: TimelapseStore.clipURL(item.id)).load(.duration).seconds) ?? 0
+            thinning = item
+        }
     }
 
     /** The originals go only when the video is known to play. */
