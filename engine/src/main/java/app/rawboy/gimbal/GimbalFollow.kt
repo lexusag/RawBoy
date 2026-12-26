@@ -225,9 +225,11 @@ class GimbalFollow(var directions: Directions = Directions()) {
             val turned = headingAt(at - ANSWER_NS)
             val now = angle + turned
             if (placed && dt != null) {
-                // A jump is the tracker settling on another part of the subject, not the subject's speed.
+                // A jump is the tracker settling on another part of the subject, not the subject's speed; a small one (from
+                // one line of a text to the next) looks just like a fast start, but nobody gets going within one frame.
                 val v = (now - place) / dt
-                own += ((if (abs(now - place) < JUMP) v else own).coerceIn(-MAX, MAX) - own) * (dt / (dt + OWN_SMOOTH))
+                val faster = ((if (abs(now - place) < JUMP) v else own).coerceIn(-MAX, MAX) - own) * (dt / (dt + OWN_SMOOTH))
+                own += faster.coerceIn(-GAIN * dt, GAIN * dt)
             }
             place = now
             placed = true
@@ -438,6 +440,8 @@ class GimbalFollow(var directions: Directions = Directions()) {
         private const val OWN_SLACK = 1.5f
         private const val OWN_SMOOTH = 0.15f
         private const val JUMP = 6f
+        /** How fast a subject can gain speed, degrees a second each second. */
+        private const val GAIN = 90f
         /** A glide to another subject: its highest speed, that against the average one, and its length in seconds. */
         private const val GLIDE_SPEED = 28f
         private const val GLIDE_PEAK = 1.875f

@@ -152,7 +152,7 @@ correctly); **Settings › Mirror selfies** (Android; iOS: *Mirror front camera*
   while something is tracked: the camera's own detector list never changes with tracking, since changing it made
   brightness and white balance jump.
   On Android (2026-12-26) people and animals are found in the same grey copies by two MediaPipe models (EfficientDet-Lite0 and Pose
-  Landmarker lite, 10 MB, in Camera and Video only), in photo and video alike: once at a tap, then about four times a second
+  Landmarker lite, 10 MB, in Camera and Video only), in photo and video alike: once at a tap, then up to four times a second
   while a person or an animal is tracked, less often on a hot phone. A tap anywhere on a person tracks the face; the head's place comes from
   the pose, so it is followed with the face turned away or covered too, and the ring goes back to it whenever the pattern loses it or slides
   off. A tap on an animal (cat, dog, bird, horse and the like) tracks it as a whole: the models don't tell its head. The ring slides over instead

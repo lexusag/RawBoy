@@ -155,11 +155,12 @@ class SubjectFinder(context: Context) : FigureFinder {
         lookNs = 0
     }
 
-    /** The copy turned upright by gravity: the models miss people lying on their side. */
+    /** The copy turned upright by gravity: the models miss people lying on their side. In the dark its levels are stretched. */
     private class Upright(private val frame: LumaFrame) {
         private val turned = frame.degrees % 180 != 0
         val width = if (turned) frame.height else frame.width
         val height = if (turned) frame.width else frame.height
+        private val levels = DarkLevels.of(frame.luma, frame.width * frame.height)
 
         private fun grey(x: Int, y: Int): Int {
             if (x !in 0 until width || y !in 0 until height) return 0
@@ -171,7 +172,8 @@ class SubjectFinder(context: Context) : FigureFinder {
                 270 -> x * w + (w - 1 - y)
                 else -> y * w + x
             }
-            return frame.luma[at].toInt() and 0xFF
+            val v = frame.luma[at].toInt() and 0xFF
+            return levels?.get(v) ?: v
         }
 
         fun whole(): Bitmap = bitmap(width, height) { x, y -> grey(x, y) }
@@ -212,6 +214,37 @@ class SubjectFinder(context: Context) : FigureFinder {
         private const val POSE_MARGIN = 1.25f
         private const val POSE_SIDE = 256
         private const val LOG_EVERY = 40
+    }
+}
+
+/**
+ * A dark copy's levels stretched over the whole range: in a dim room everything sits in the lowest few, and the detector
+ * found 5 of 16 test figures instead of 12. A normally bright copy stays as it is: stretched, it was found no better.
+ */
+internal object DarkLevels {
+    /** Its brightest parts below this: dark. */
+    private const val DARK = 64
+    private const val MOST = 8f
+
+    /** What each level becomes, or null to leave the copy as it is. */
+    fun of(luma: ByteArray, count: Int): IntArray? {
+        val counts = IntArray(256)
+        for (i in 0 until count) counts[luma[i].toInt() and 0xFF]++
+        val low = level(counts, count / 100)
+        val high = level(counts, count - count / 100 - 1)
+        if (high >= DARK) return null
+        val k = min(255f / max(1, high - low), MOST)
+        return IntArray(256) { ((it - low) * k).toInt().coerceIn(0, 255) }
+    }
+
+    /** The level of the [n]th darkest pixel. */
+    private fun level(counts: IntArray, n: Int): Int {
+        var seen = 0
+        for (v in counts.indices) {
+            seen += counts[v]
+            if (seen > n) return v
+        }
+        return 255
     }
 }
 

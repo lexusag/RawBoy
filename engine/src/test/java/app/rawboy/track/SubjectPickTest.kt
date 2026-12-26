@@ -108,4 +108,17 @@ class SubjectPickTest {
         assertNull("off the figure", FigureHead.of(points, Box(0f, 0.7f, 0.2f, 1f), 213, 320))
         assertTrue(FigureHead.guess(box, 213, 320).holds(0.55f, 0.15f))
     }
+
+    @Test
+    fun onlyADarkCopyIsStretched() {
+        val dim = ByteArray(1000) { (5 + it % 30).toByte() }
+        val levels = DarkLevels.of(dim, dim.size)!!
+        assertEquals(0, levels[5])
+        assertTrue("${levels[34]}", levels[34] > 220)
+        assertEquals(255, levels[200])
+        assertTrue(levels.toList().zipWithNext().all { (a, b) -> a <= b })
+        assertNull(DarkLevels.of(ByteArray(1000) { (it % 200).toByte() }, 1000))
+        // Black all over: nothing to divide by.
+        assertEquals(0, DarkLevels.of(ByteArray(1000), 1000)!![0])
+    }
 }

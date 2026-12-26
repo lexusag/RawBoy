@@ -66,7 +66,8 @@ class SubjectTracker(
         val run: Int, val frame: LumaFrame, val at: Long, val patch: Pair<Float, Float>?, val begin: Begin?,
         val target: Figure?, val unseenMs: Long,
     )
-    private class Answer(val look: Look, val figure: Figure?)
+    /** [tookMs]: how long the finder worked on it. */
+    private class Answer(val look: Look, val figure: Figure?, val tookMs: Long)
 
     private var tracker = PatternTracker()
     private var spare = PatternTracker()
@@ -86,6 +87,8 @@ class SubjectTracker(
     private var lastSeen = 0L
     private var lastLook = 0L
     private var looking = false
+    /** What the last look cost. */
+    private var lookMs = 0L
     private val answer = AtomicReference<Answer?>()
     /** Where the mark was shown last; null before a start's first copy: a new subject's mark begins where it was tapped. */
     private var shown: Pair<Float, Float>? = null
@@ -151,6 +154,7 @@ class SubjectTracker(
         answer.getAndSet(null)?.let { a ->
             if (a.look.run == run) {
                 looking = false
+                lookMs = a.tookMs
                 val was = choosing
                 choosing = false
                 val f = a.figure
@@ -232,11 +236,22 @@ class SubjectTracker(
     /** Asks the finder about this copy when it is time: soon after a start, then a few times a second while on a figure. */
     private fun look(frame: LumaFrame, now: Long, first: Begin? = null) {
         val finder = finder ?: return
-        if (looking || (!choosing && target == null) || now - lastLook < if (saving) SAVING_LOOK_MS else LOOK_MS) return
+        if (looking || (!choosing && target == null) || now - lastLook < lookEvery()) return
         looking = true
         lastLook = now
         val ask = Look(run, frame, now, patch, first?.takeIf { it.face == null }, target, now - lastSeen)
-        looks.execute { answer.set(Answer(ask, runCatching { choose(finder, ask) }.getOrNull())) }
+        looks.execute {
+            val from = clock()
+            val figure = runCatching { choose(finder, ask) }.getOrNull()
+            answer.set(Answer(ask, figure, clock() - from))
+        }
+    }
+
+    /** While the pattern holds the subject, the looks only check on it: they may keep a third of a core busy, no more. */
+    private fun lookEvery(): Long = when {
+        saving -> SAVING_LOOK_MS
+        patch != null -> (lookMs * LOOK_REST).coerceIn(LOOK_MS, SAVING_LOOK_MS)
+        else -> LOOK_MS
     }
 
     /** On the finder's thread: the figure meant, with its head. */
@@ -335,7 +350,9 @@ class SubjectTracker(
         private const val PAUSE_MS = 1_000L
         /** Between the finder's looks. */
         const val LOOK_MS = 250L
-        private const val SAVING_LOOK_MS = 700L
+        /** On a hot phone, and at most on one where a look takes long: [LOOK_REST] times as long as it takes. */
+        const val SAVING_LOOK_MS = 700L
+        private const val LOOK_REST = 3
         private const val GIVE_UP_MS = PatternTracker.LOST_AFTER_MS + PatternTracker.SEARCH_FOR_MS
         const val MARK_GLIDE_MS = 350L
         private const val ONLY_FACE_MS = 1_500L

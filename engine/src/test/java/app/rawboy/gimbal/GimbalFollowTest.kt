@@ -20,6 +20,7 @@ class GimbalFollowTest {
         var pitch = 0f
         val offCentre = ArrayList<Pair<Float, Float>>()
         val commands = ArrayList<Float>()
+        val tilts = ArrayList<Float>()
 
         fun run(seconds: Float, seenUntil: Float = seconds, from: Long = 10) {
             val step = 0.01f
@@ -53,6 +54,7 @@ class GimbalFollowTest {
                 if (i % 4 == 0) {
                     val (y, p) = follow.speed(now, stick(t))
                     commands += y
+                    tilts += p
                     asked.addLast(Triple(t + 0.1f, y, p))
                 }
             }
@@ -186,6 +188,14 @@ class GimbalFollowTest {
         s.run(8f)
         assertTrue("jerk ${s.jerk()}", s.jerk() < 9f)
         assertEquals(0f, s.offCentre.last().first, 2f)
+    }
+
+    /** On the phone: a spot on a text whose lines moved, taken for a subject starting and stopping at 20 degrees a second. */
+    @Test
+    fun aSpotThatHopsBetweenLinesIsNotChased() {
+        val s = Scene(GimbalFollow(known)) { t -> 0f to (if ((t * 2.5f).toInt() % 2 == 0) 0f else 2f) }
+        s.run(8f)
+        assertTrue("up to ${s.tilts.maxOf { abs(it) }}", s.tilts.all { abs(it) < 5f })
     }
 
     @Test

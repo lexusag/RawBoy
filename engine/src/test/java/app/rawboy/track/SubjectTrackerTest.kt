@@ -28,10 +28,13 @@ class SubjectTrackerTest {
     private val people = ArrayList<Someone>()
     private var now = 10_000L
     private var looks = 0
+    /** How long a look takes, ms. */
+    private var cost = 0L
     private val tracker = SubjectTracker(
         object : FigureFinder {
             override fun figures(frame: LumaFrame): List<Figure> {
                 looks++
+                now += cost
                 // The guess is a little low, as from the figure alone.
                 return people.filter { it.found }.map { it.figure }.map { if (it.kind == Figure.Kind.PERSON) it.copy(aim = it.aim.moved(0f, 0.02f)) else it }
             }
@@ -96,6 +99,25 @@ class SubjectTrackerTest {
         assertEquals(a.y / H.toFloat(), s.y, 0.02f)
         assertFalse(tracker.onFigure)
         assertEquals("one look at the start", 1, looks)
+    }
+
+    /** 214 ms a look on the phone, four times a second, kept a core busy. */
+    @Test
+    fun slowLooksComeLessOften() {
+        val a = Someone(90, 200, 2).also { people += it }
+        cost = 200
+        tracker.start(a.x / W.toFloat(), a.y / H.toFloat())
+        val from = now
+        repeat(100) { next() }
+        assertTrue("$looks looks in ${now - from} ms", looks * cost <= (now - from) * 0.36f)
+        // Out of sight they are wanted soon again.
+        a.covered = true
+        a.found = false
+        repeat(5) { next() }
+        val before = looks
+        val lost = now
+        repeat(10) { next() }
+        assertTrue("${looks - before} looks in ${now - lost} ms", (looks - before) * (SubjectTracker.LOOK_MS + 50) >= now - lost - 300)
     }
 
     @Test
