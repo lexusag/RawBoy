@@ -115,9 +115,8 @@ final class CensorPassTests: XCTestCase {
         XCTAssertEqual(try render(dev, { $0.censor = [self.layer(.blur)] }, view: true), try render(dev) { $0.censor = [self.layer(.blur)] })
     }
 
-    func testTheUniformBlocksFitInACommand() {
-        // setFragmentBytes takes at most 4 KB.
+    func testTheUniformBlockFitsInACommand() {
+        // setFragmentBytes takes at most 4 KB; a larger block costs a buffer for each draw (setFragmentBlock).
         XCTAssertLessThanOrEqual(DevelopLayout.censorBlockSize, 4096)
-        XCTAssertLessThanOrEqual(DevelopLayout.fragmentBlockSize, 4096)
     }
 }

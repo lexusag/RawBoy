@@ -107,11 +107,12 @@ final class MetalContext: @unchecked Sendable {
     }
 
     static func pipeline(_ device: MTLDevice, _ library: MTLLibrary, fragment: String,
-                                 format: MTLPixelFormat) throws -> MTLRenderPipelineState {
+                                 format: MTLPixelFormat, second: MTLPixelFormat = .invalid) throws -> MTLRenderPipelineState {
         let d = MTLRenderPipelineDescriptor()
         d.vertexFunction = library.makeFunction(name: "developVertex")
         d.fragmentFunction = library.makeFunction(name: fragment)
         d.colorAttachments[0].pixelFormat = format
+        d.colorAttachments[1].pixelFormat = second
         let v = MTLVertexDescriptor()
         v.attributes[0].format = .float2
         v.attributes[0].offset = 0
@@ -150,6 +151,17 @@ struct UniformBlock {
     }
 
     private func slot(_ name: String) -> DevelopLayout.Uniform? { layout[name] }
+
+    /** The block's bytes with the uniforms in [names] zeroed: two draws that differ only in those compare equal. */
+    func bytes(without names: Set<String>) -> [UInt8] {
+        let starts = layout.sorted { $0.value.offset < $1.value.offset }
+        var out = bytes
+        for (i, u) in starts.enumerated() where names.contains(u.key) {
+            let end = i + 1 < starts.count ? starts[i + 1].value.offset : out.count
+            for k in u.value.offset..<max(end, u.value.offset) { out[k] = 0 }
+        }
+        return out
+    }
 
     mutating func float(_ name: String, _ v: Float) { if let u = slot(name) { write(v, at: u.offset) } }
     mutating func int(_ name: String, _ v: Int) { if let u = slot(name) { write(Int32(v), at: u.offset) } }
@@ -226,6 +238,22 @@ final class FragmentUniformCache {
     }
 }
 
+extension MTLRenderCommandEncoder {
+    /**
+     * [block] for the fragment shader. Metal takes 4 KB at most as bytes; a larger block goes in a buffer of its own for each draw,
+     * so that a frame in flight keeps the values it was drawn with.
+     */
+    func setFragmentBlock(_ block: UniformBlock, index: Int) {
+        block.bytes.withUnsafeBytes { b in
+            if b.count <= 4096 {
+                setFragmentBytes(b.baseAddress!, length: b.count, index: index)
+            } else {
+                setFragmentBuffer(device.makeBuffer(bytes: b.baseAddress!, length: b.count, options: .storageModeShared), offset: 0, index: index)
+            }
+        }
+    }
+}
+
 /** The develop shader's uniforms for one draw: Android's DevelopProgram.bind, into two uniform blocks. */
 struct DevelopProgram {
     private static let fullUvRect: [Float] = [0, 0, 1, 1]
@@ -243,11 +271,6 @@ struct DevelopProgram {
                      overrides: [String: MTLTexture] = [:], cache: FragmentUniformCache? = nil,
                      cacheKey: [Int] = [], configure: ((inout UniformBlock) -> Void)? = nil,
                      perFrame: ((inout UniformBlock) -> Void)? = nil) {
-        let ctx = MetalContext.shared
-        var v = UniformBlock(size: DevelopLayout.vertexBlockSize, layout: DevelopLayout.vertexUniforms)
-        v.vec2("uScale", scaleX, scaleY)
-        v.float("uFlipY", flipY ? 1 : 0)
-        v.vec4("uUvRect", uvRect[0], uvRect[1], uvRect[2], uvRect[3])
         let build = { () -> UniformBlock in
             var built = fragmentUniforms(p, g)
             configure?(&built)
@@ -255,31 +278,51 @@ struct DevelopProgram {
         }
         var f = cache?.block(p, g, key: cacheKey, build: build) ?? build()
         perFrame?(&f)
+        encode(encoder, pipeline: pipeline, block: f, bufferIndex: DevelopLayout.fragmentBufferIndex,
+               indices: DevelopLayout.textures, textures: textureTable(image, inputs).merging(overrides) { $1 },
+               scaleX: scaleX, scaleY: scaleY, flipY: flipY, uvRect: uvRect)
+    }
+
+    /** Every texture the develop shader (and its staged passes) can sample, by uniform name. */
+    static func textureTable(_ image: MTLTexture, _ inputs: DevelopTextures) -> [String: MTLTexture] {
+        [
+            "uImage": image, "uLut": inputs.lut, "uShading": inputs.shading, "uBase": inputs.base,
+            "uBloomHalo": inputs.bloomHalo, "uBloomTail": inputs.bloomTail, "uSkinMask": inputs.skinMask,
+            "uBrushMask": inputs.brush, "uFilmLut": inputs.filmLut, "uPrintLut": inputs.printLut,
+            "uFlare": inputs.flare, "uFx": inputs.fx,
+            "uBokeh": inputs.bokeh, "uDepthMap": inputs.depth, "uToneTable": inputs.tone,
+            "uFinishTable": inputs.finish, "uHaloMap": inputs.haloMap,
+        ]
+    }
+
+    /** Draws the quad with a finished uniform [block]; [bufferIndex] and [indices]: that program's slots (DevelopLayout). */
+    static func encode(_ encoder: MTLRenderCommandEncoder, pipeline: MTLRenderPipelineState, block f: UniformBlock,
+                       bufferIndex: Int, indices: [String: Int], textures: [String: MTLTexture], scaleX: Float,
+                       scaleY: Float, flipY: Bool, uvRect: [Float] = fullUvRect) {
+        let ctx = MetalContext.shared
+        var v = UniformBlock(size: DevelopLayout.vertexBlockSize, layout: DevelopLayout.vertexUniforms)
+        v.vec2("uScale", scaleX, scaleY)
+        v.float("uFlipY", flipY ? 1 : 0)
+        v.vec4("uUvRect", uvRect[0], uvRect[1], uvRect[2], uvRect[3])
 
         encoder.setRenderPipelineState(pipeline)
         encoder.setVertexBuffer(ctx.quad, offset: 0, index: MetalContext.quadBufferIndex)
         v.bytes.withUnsafeBytes {
             encoder.setVertexBytes($0.baseAddress!, length: $0.count, index: DevelopLayout.vertexBufferIndex)
         }
-        f.bytes.withUnsafeBytes {
-            encoder.setFragmentBytes($0.baseAddress!, length: $0.count, index: DevelopLayout.fragmentBufferIndex)
-        }
-        let textures: [String: MTLTexture] = [
-            "uImage": image, "uLut": inputs.lut, "uShading": inputs.shading, "uBase": inputs.base,
-            "uBloomHalo": inputs.bloomHalo, "uBloomTail": inputs.bloomTail, "uSkinMask": inputs.skinMask,
-            "uBrushMask": inputs.brush, "uFilmLut": inputs.filmLut, "uPrintLut": inputs.printLut,
-            "uFlare": inputs.flare, "uFx": inputs.fx,
-            "uBokeh": inputs.bokeh, "uDepthMap": inputs.depth,
-        ].merging(overrides) { $1 }
-        for (name, index) in DevelopLayout.textures {
+        encoder.setFragmentBlock(f, index: bufferIndex)
+        for (name, index) in indices {
             encoder.setFragmentTexture(textures[name], index: index)
-            encoder.setFragmentSamplerState(ctx.sampler, index: index)
+            // Metal has 16 samplers; a texture after them is only fetched from (uToneTable).
+            if index < 16 { encoder.setFragmentSamplerState(ctx.sampler, index: index) }
         }
         encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
     }
 
+    /** [layers]: in place of the params' own (LayerUniforms.forDetail). */
     static func fragmentUniforms(_ p: ShaderParams, _ g: SampleGeometry, size: Int = DevelopLayout.fragmentBlockSize,
-                                 layout: [String: DevelopLayout.Uniform] = DevelopLayout.fragmentUniforms) -> UniformBlock {
+                                 layout: [String: DevelopLayout.Uniform] = DevelopLayout.fragmentUniforms,
+                                 layers: LayerUniforms? = nil) -> UniformBlock {
         var u = UniformBlock(size: size, layout: layout)
         u.mat3("uWhiteBalance", p.whiteBalance)
         u.float("uExposure", p.exposure)
@@ -291,6 +334,8 @@ struct DevelopProgram {
         u.float("uDisplaySource", p.displaySource)
         u.float("uClipLevel", p.clipLevel)
         u.float("uMonoFx", p.monoFx)
+        u.float("uWide", p.wide)
+        u.float("uSatLab", p.labSaturation)
         u.float("uShadows", p.shadows)
         u.float("uHighlights", p.highlights)
         u.float("uBlacks", p.blacks)
@@ -328,6 +373,9 @@ struct DevelopProgram {
         u.float("uLutAmount", p.lut != nil ? p.lutAmount : 0)
         u.float("uCurveOn", p.curve != nil ? 1 : 0)
         if let curve = p.curve { u.array("uCurve", curve, components: 3) }
+        if let t = p.tone?.parts { u.vec4("uToneParts", t[0], t[1], t[2], t[3]) }
+        if p.haloSource != nil { u.vec4("uFilmHalo", p.filmHalo[0], p.filmHalo[1], p.filmHalo[2], p.filmHalo[3]) }
+        if let t = p.finish?.parts { u.vec4("uFinishParts", t[0], t[1], t[2], t[3]) }
         u.vec2("uTexel", 1 / Float(g.textureWidth), 1 / Float(g.textureHeight))
         u.float("uPixelScale", Float(g.textureWidth) / Float(g.input.width))
         u.vec2("uInOrigin", Float(g.input.x), Float(g.input.y))
@@ -342,7 +390,7 @@ struct DevelopProgram {
         u.float("uBokehScale", bokeh.scale)
         u.vec2("uBokehTexel", bokeh.texelX, bokeh.texelY)
         u.vec4("uDepthBlur", p.depthBlurPx, p.depthFocus, p.depthFalloff, p.depthEdge)
-        bindLayers(&u, p.layers)
+        bindLayers(&u, layers ?? p.layers, p.layers.atlas)
         bindLeaks(&u, p.leaks)
         bindFilmLeaks(&u, p.filmLeaks)
         bindFlares(&u, p.flares)
@@ -364,7 +412,9 @@ struct DevelopProgram {
         let amount = p.filmAmount
         u.float("uFilmAmount", amount)
         u.float("uFilmLutSize", Float(f.film.size))
-        u.float("uPrintLutSize", Float(f.print.size))
+        let print = p.printLut ?? f.print
+        u.float("uPrintLutSize", Float(print.size))
+        u.float("uPrintWide", print === f.print ? 0 : 1)
         u.vec3("uFilmDMin", s.densityMin)
         u.vec3("uFilmDMax", s.densityMax)
         u.float("uFilmUmPerPx", FilmStock.frameWidthUm / Float(max(g.imageWidth, g.imageHeight)))
@@ -421,7 +471,7 @@ struct DevelopProgram {
         u.array("uFxRange", f.range, components: 4)
     }
 
-    private static func bindLayers(_ u: inout UniformBlock, _ l: LayerUniforms) {
+    private static func bindLayers(_ u: inout UniformBlock, _ l: LayerUniforms, _ atlas: LayerUniforms.Atlas) {
         let n = Masks.maxLayers
         u.int("uLayerCount", l.count)
         u.array("uMaskGeom", l.geom, components: 4)
@@ -433,21 +483,16 @@ struct DevelopProgram {
         u.array("uLayerColor", l.color, components: 4)
         u.mat3("uLayerWb", l.whiteBalance)
         u.int("uMaskView", l.view)
-        // Painted masks: slot i of the 2x2 brush atlas (see BrushTexture); zero size = no strokes.
+        u.array("uLayerToneParts", l.tones.flatMap { $0?.parts ?? [0, 0, 0, 0] }, components: 4)
+        // Painted masks: their slots in the brush atlas; zero size = no strokes.
+        let w = 1 / Float(atlas.columns), h = 1 / Float(atlas.rows)
         var slots = [Float](repeating: 0, count: n * 4)
-        var w = 1
-        var h = 1
         for (i, r) in l.brush.enumerated() {
-            guard let r else { continue }
-            slots[i * 4] = Float(i % 2) * 0.5
-            slots[i * 4 + 1] = Float(i / 2) * 0.5
-            slots[i * 4 + 2] = 0.5
-            slots[i * 4 + 3] = 0.5
-            w = r.width
-            h = r.height
+            guard let r, let k = atlas.slot(r) else { continue }
+            slots.replaceSubrange(i * 4..<i * 4 + 4, with: [Float(k % atlas.columns) * w, Float(k / atlas.columns) * h, w, h])
         }
         u.array("uBrushSlot", slots, components: 4)
-        u.vec2("uBrushTexel", 1 / Float(2 * w), 1 / Float(2 * h))
+        if l.brush.contains(where: { $0 != nil }) { u.vec2("uBrushTexel", w / Float(atlas.width), h / Float(atlas.height)) }
     }
 
     /**
@@ -533,6 +578,15 @@ final class DevelopTextures {
     private(set) var depth: MTLTexture
     /** The light effects' segment data (RGBA32F, LightEffects.row texels wide, read with texelFetch). */
     private(set) var fx: MTLTexture
+    /** The editor's levels and curves (ToneTable, RGBA32F, read with texelFetch). */
+    private(set) var tone: MTLTexture
+    private(set) var finish: MTLTexture
+    /** The light that halates, spread (FilmHalo); the renderers make it with `encodeHalo`, after `bind`. */
+    private(set) var haloMap: MTLTexture
+    private var haloSource: MTLTexture
+    private let filmHalo = FilmHalo()
+    /** How many times the halation was spread (tests). */
+    var filmHaloRuns: Int { filmHalo.runs }
     /** The masks' lens blur (BokehTexture): 1x1 transparent until the first blur, so the develop shader then shows none. */
     var bokeh: MTLTexture { bokehTexture.output }
     private let bokehTexture = BokehTexture()
@@ -551,23 +605,24 @@ final class DevelopTextures {
     private var uploadedBase: [UInt16]?
     private var uploadedHalo: [UInt16]?
     private var uploadedTail: [UInt16]?
+    private var uploadedGlow: [UInt16]?
     private var uploadedFlare: [UInt16]?
     private var uploadedMask: [Float]?
     private var uploadedMap: [Float]?
+    private var uploadedHalves: [Float16]?
     private var uploadedFx: FxData?
+    private var uploadedTone: [ToneTable?] = []
+    private var uploadedFinish: FinishTable?
     private var uploadedDepth: DepthMap?
     private var uploadedDepthBase: [UInt16]?
     private var uploadedDepthEdge: Float = -1
-    private var brushSlotW = 0
-    private var brushSlotH = 0
-    private var brushSlotRaster = [BrushRaster?](repeating: nil, count: 4)
-    private var brushSlotVersion = [Int](repeating: 0, count: 4)
+    /** What the atlas holds, by slot. */
+    private var brushRasters: [BrushRaster] = []
+    private var brushVersions: [Int] = []
 
     /**
-     * The last command buffer drawn with these textures (the preview sets it after each commit). A brush upload waits
-     * for it first: the atlas is refilled in place while painting (a new atlas per dab would copy it each time), and
-     * replacing bytes a frame in flight still reads drew a mixed frame. Painting draws one frame per step, so the wait
-     * is usually over already.
+     * The last command buffer drawn with these textures (the preview sets it after each commit). The censor's masks wait
+     * for it before they are refilled in place: replacing bytes a frame in flight still reads drew a mixed frame.
      */
     var inFlight: MTLCommandBuffer?
 
@@ -596,6 +651,10 @@ final class DevelopTextures {
         brush = empty(.rg8Unorm)
         depth = empty(.rgba16Float)
         fx = empty(.rgba32Float)
+        tone = empty(.rgba32Float)
+        finish = empty(.rgba32Float)
+        haloMap = empty(.rgba16Float)
+        haloSource = haloMap
     }
 
     /**
@@ -607,7 +666,8 @@ final class DevelopTextures {
         bindLut(p.lut)
         if let f = p.film {
             if f.film !== uploadedFilm, let t = Self.lutTexture(f.film) { filmLut = t; uploadedFilm = f.film }
-            if f.print !== uploadedPrint, let t = Self.lutTexture(f.print) { printLut = t; uploadedPrint = f.print }
+            let print = p.printLut ?? f.print
+            if print !== uploadedPrint, let t = Self.lutTexture(print) { printLut = t; uploadedPrint = print }
         }
         bindShading(p.lens.info.shading)
         if p.censor != nil && censor == nil { censor = CensorPass() }
@@ -636,10 +696,25 @@ final class DevelopTextures {
         // With a Portrait retouch map in use it takes the skin mask's place (RGBA16F: the mask, then the gains).
         let fixing = p.retouchMap != nil && (p.skinFix != 0 || p.layers.retouch.contains { $0 > 0 })
         bindMask(p.skinMask, map: fixing ? p.retouchMap : nil)
-        bindBrush(p.layers.brush)
+        bindBrush(p.layers.atlas)
         bindFx(p.fx.data)
+        bindTone([p.tone] + p.layers.tones)
+        bindFinish(p.finish)
         bindDepth(p.depthMap, base: p.base, edge: p.depthEdge)
         bokehTexture.bind(p, brush: brush, depth: depth, base: base, censor: censor)  // after the brush atlas and depth map: its mask pass reads them
+    }
+
+    /** Makes `haloMap` ready for a draw of [p], if it halates. Encodes on [commands] ahead of the develop's own pass. */
+    func encodeHalo(_ commands: MTLCommandBuffer, _ p: ShaderParams) {
+        guard let source = p.haloSource, p.filmHalo[0] > 0 else { return }
+        haloSource = upload(source, into: haloSource, uploaded: &uploadedGlow)
+        var from = haloSource
+        if let c = p.censor, let censor {
+            from = censor.encode(commands, c, .glow, input: haloSource, at: .whole(source.width, source.height, of: source))
+        }
+        if let made = filmHalo.encode(commands, source: from, stamp: p.censor == nil ? 0 : censor?.generation(.glow) ?? 0, exposure: p.exposure) {
+            haloMap = made
+        }
     }
 
     /** The colour guided-filter depth coefficients (RGBA16F: mean_a.rgb, mean_b) for `uDepthMap`; re-uploaded when inputs change. */
@@ -662,6 +737,35 @@ final class DevelopTextures {
         uploadedDepth = map
         uploadedDepthBase = base?.pixels
         uploadedDepthEdge = edge
+    }
+
+    /**
+     * The photo's own table, then each layer's (ToneTable.rows). A new texture for each change: the one before may still be read by a
+     * frame in flight.
+     */
+    private func bindTone(_ all: [ToneTable?]) {
+        guard let last = all.lastIndex(where: { $0 != nil }) else { return }
+        let tables = Array(all[...last])
+        if tables.count == uploadedTone.count, zip(tables, uploadedTone).allSatisfy({ $0 === $1 }) { return }
+        guard let tex = ctx.makeTexture(.rgba32Float, ToneTable.size, ToneTable.rows * tables.count) else { return }
+        for (i, table) in tables.enumerated() {
+            table?.data.withUnsafeBufferPointer {
+                tex.replace(region: MTLRegionMake2D(0, ToneTable.rows * i, ToneTable.size, ToneTable.rows), mipmapLevel: 0,
+                            withBytes: $0.baseAddress!, bytesPerRow: ToneTable.size * 16)
+            }
+        }
+        tone = tex
+        uploadedTone = tables
+    }
+
+    private func bindFinish(_ table: FinishTable?) {
+        guard let table, table !== uploadedFinish, let tex = ctx.makeTexture(.rgba32Float, FinishTable.size, FinishTable.rows) else { return }
+        table.data.withUnsafeBufferPointer {
+            tex.replace(region: MTLRegionMake2D(0, 0, FinishTable.size, FinishTable.rows), mipmapLevel: 0,
+                        withBytes: $0.baseAddress!, bytesPerRow: FinishTable.size * 16)
+        }
+        finish = tex
+        uploadedFinish = table
     }
 
     /** The light effects' segment data; re-uploaded only when the packer hands out new data (not while an effect is dragged). */
@@ -756,6 +860,20 @@ final class DevelopTextures {
     }
 
     private func bindMask(_ mask: SkinMask?, map: RetouchMap?) {
+        if let halves = map?.halves, let map {
+            if let u = uploadedHalves, u.withUnsafeBufferPointer({ $0.baseAddress }) == halves.withUnsafeBufferPointer({ $0.baseAddress }) { return }
+            // A new texture each time: a frame in flight may still read the old one, and the staged preview tells maps apart by it.
+            guard let tex = ctx.makeTexture(.rgba16Float, map.width, map.height) else { return }
+            halves.withUnsafeBytes {
+                tex.replace(region: MTLRegionMake2D(0, 0, map.width, map.height), mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: map.width * 8)
+            }
+            skinMask = tex
+            uploadedHalves = halves
+            uploadedMap = nil
+            uploadedMask = nil
+            return
+        }
+        uploadedHalves = nil
         if let map {
             if let u = uploadedMap, u.withUnsafeBufferPointer({ $0.baseAddress }) == map.data.withUnsafeBufferPointer({ $0.baseAddress }),
                skinMask.pixelFormat == .rgba16Float {
@@ -785,32 +903,57 @@ final class DevelopTextures {
     }
 
     /**
-     * The layers' painted masks (BrushRaster, RG8: paint, erase) in one 2x2 atlas, one slot per packed layer.
-     * Uploads only what changed.
+     * The layers' painted masks (BrushRaster, RG8: paint, erase) in one atlas that is as large as they need (LayerUniforms.Atlas).
+     * Uploads only what changed, and in the queue's own order: a frame in flight goes on reading the masks it was drawn with.
      */
-    private func bindBrush(_ rasters: [BrushRaster?]) {
-        guard let any = rasters.compactMap({ $0 }).first,
-              2 * max(any.width, any.height) <= 16384 else { return }
-        if any.width != brushSlotW || any.height != brushSlotH {
-            brushSlotW = any.width
-            brushSlotH = any.height
-            brush = ctx.makeTexture(.rg8Unorm, 2 * brushSlotW, 2 * brushSlotH)!
-            brushSlotRaster = [nil, nil, nil, nil]
-        }
-        for (i, r) in rasters.enumerated() {
-            guard let r, r.width == brushSlotW, r.height == brushSlotH else { continue }
-            let tex = brush
-            let slotW = brushSlotW
-            let slotH = brushSlotH
-            brushSlotVersion[i] = r.upload(brushSlotVersion[i], fresh: brushSlotRaster[i] !== r) { pixels, rect in
-                self.inFlight?.waitUntilCompleted()
-                self.inFlight = nil
-                let src = pixels.advanced(by: (rect.y * r.width + rect.x) * 2)
-                tex.replace(region: MTLRegionMake2D((i % 2) * slotW + rect.x, (i / 2) * slotH + rect.y,
-                                                    rect.width, rect.height),
-                            mipmapLevel: 0, withBytes: src, bytesPerRow: r.width * 2)
+    private func bindBrush(_ atlas: LayerUniforms.Atlas) {
+        let w = atlas.width, h = atlas.height
+        guard !atlas.rasters.isEmpty else {
+            if !brushRasters.isEmpty {
+                brush = ctx.makeTexture(.rg8Unorm, 1, 1)!
+                brushRasters = []
+                brushVersions = []
             }
-            brushSlotRaster[i] = r
+            return
         }
+        guard max(atlas.columns * w, atlas.rows * h) <= 16384 else { return }
+        var new = false
+        if brush.width != atlas.columns * w || brush.height != atlas.rows * h {
+            guard let t = ctx.makeTexture(.rg8Unorm, atlas.columns * w, atlas.rows * h) else { return }
+            brush = t
+            new = true
+        }
+        let had = new ? [] : brushRasters, versions = brushVersions
+        brushRasters = atlas.rasters
+        brushVersions = [Int](repeating: 0, count: atlas.rasters.count)
+        var commands: MTLCommandBuffer?
+        var blit: MTLBlitCommandEncoder?
+        for (i, r) in atlas.rasters.enumerated() where r.width == w && r.height == h {
+            let same = had.indices.contains(i) && had[i] === r
+            let x = i % atlas.columns * w, y = i / atlas.columns * h
+            brushVersions[i] = r.upload(same ? versions[i] : 0, fresh: !same) { pixels, rect in
+                let src = pixels.advanced(by: (rect.y * w + rect.x) * 2), row = rect.width * 2
+                if !new, let buffer = ctx.device.makeBuffer(length: row * rect.height, options: .storageModeShared) {
+                    for k in 0..<rect.height { memcpy(buffer.contents() + k * row, src + k * w * 2, row) }
+                    if commands == nil { commands = ctx.queue.makeCommandBuffer() }
+                    if blit == nil { blit = commands?.makeBlitCommandEncoder() }
+                    if let blit {
+                        blit.copy(from: buffer, sourceOffset: 0, sourceBytesPerRow: row, sourceBytesPerImage: row * rect.height,
+                                  sourceSize: MTLSize(width: rect.width, height: rect.height, depth: 1), to: brush, destinationSlice: 0,
+                                  destinationLevel: 0, destinationOrigin: MTLOrigin(x: x + rect.x, y: y + rect.y, z: 0))
+                        return
+                    }
+                }
+                inFlight?.waitUntilCompleted()
+                inFlight = nil
+                brush.replace(region: MTLRegionMake2D(x + rect.x, y + rect.y, rect.width, rect.height), mipmapLevel: 0,
+                              withBytes: src, bytesPerRow: w * 2)
+            }
+        }
+        blit?.endEncoding()
+        commands?.commit()
     }
+
+    /** The version of a painted mask that is in the atlas. */
+    func uploadedVersion(_ r: BrushRaster) -> Int? { brushRasters.firstIndex { $0 === r }.map { brushVersions[$0] } }
 }

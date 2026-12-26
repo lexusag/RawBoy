@@ -938,7 +938,7 @@ let ukrainian: [String: String] = [
         "Фото",
     "Select":
         "Вибрати",
-    "%s selected":
+    "%s Selected":
         "Вибрано: %s",
     "Showing photos from this session. Unlock to browse earlier shots.":
         "Показано фото цієї сесії. Розблокуйте телефон, щоб переглянути попередні кадри.",
@@ -1008,8 +1008,6 @@ let ukrainian: [String: String] = [
         "Спалах увімкнено",
     "Gallery":
         "Галерея",
-    "Grid view":
-        "Сітка",
     "Imprints today's date in the bottom-right corner.":
         "Відбиває сьогоднішню дату в нижньому правому куті.",
     "Loading…":
@@ -1508,7 +1506,13 @@ let ukrainian: [String: String] = [
     "Hybrid":
         "Гібрид",
     "Discard":
-        "Скасувати",
+        "Не зберігати",
+    "Discard this exposure?":
+        "Не зберігати цей знімок?",
+    "It isn't saved yet and can't be brought back.":
+        "Його ще не збережено. Повернути його не вийде.",
+    "Timelapses are only in RawBoy and are not in the iPhone backup.":
+        "Таймлапси є лише в RawBoy і не входять у резервну копію iPhone.",
     "Save":
         "Зберегти",
     "no frames captured":
@@ -1701,4 +1705,697 @@ let ukrainian: [String: String] = [
         "Відкриває ефекти плівки",
     "Double exposure (Mix, Lighten, Screen or Darken) lays PHOTO's next two shots in one photo: the first is blended into the picture as the photo will be while you frame the second, with any lens. Hold the chip to pick a blend; ✕ starts over.":
         "Подвійна експозиція (Змішати, Світліше, Екран або Темніше) накладає два наступні кадри ФОТО в одне фото: перший накладається на зображення так, як буде на фото, поки ви компонуєте другий, будь-яким об’єктивом. Утримуйте кнопку, щоб вибрати режим; ✕ починає спочатку.",
+    "Couldn't open the photo":
+        "Не вдалося відкрити фото",
+    "Couldn't save the edits. Free up some space on the phone.":
+        "Не вдалося зберегти зміни. Звільніть місце на телефоні.",
+    "Revert to original?":
+        "Повернути оригінал?",
+    "Revert to original":
+        "Повернути оригінал",
+    "Revert":
+        "Повернути",
+    "The photo goes back to how it was shot, with the look chosen in the camera. You can undo this.":
+        "Фото стане таким, як було знято, зі стилем, вибраним у камері. Це можна скасувати.",
+    "The photo goes back to how it was shot, with the look chosen in the camera.":
+        "Фото стане таким, як було знято, зі стилем, вибраним у камері.",
+    "Undo":
+        "Скасувати",
+    "Redo":
+        "Повторити",
+    "More":
+        "Більше",
+    "Hold to see it as shot":
+        "Утримуйте, щоб побачити, як знято",
+    "As shot":
+        "Як знято",
+    "Your edits are here":
+        "Ваші зміни на місці",
+    "Allow Photos access in Settings to edit photos.":
+        "Дозвольте доступ до Фото в Параметрах, щоб редагувати знімки.",
+    "Back to the original":
+        "Оригінал повернено",
+    "Edited":
+        "Змінено",
+    "Contrast":
+        "Контраст",
+    "Highlights":
+        "Світлі",
+    "Shadows":
+        "Тіні",
+    "Whites":
+        "Білі",
+    "Blacks":
+        "Чорні",
+    "Detail":
+        "Деталі",
+    "Retouch":
+        "Ретуш",
+    "Basic":
+        "Основне",
+    "Levels":
+        "Рівні",
+    "Curve":
+        "Крива",
+    "Levels & Curve":
+        "Рівні й крива",
+    "Black":
+        "Чорне",
+    "White":
+        "Біле",
+    "Out black":
+        "Вих. чорне",
+    "Out white":
+        "Вих. біле",
+    "Input":
+        "Вхід",
+    "Output":
+        "Вихід",
+    "Blue":
+        "Синій",
+    "Add point":
+        "Додати точку",
+    "Remove point":
+        "Прибрати точку",
+    "Auto levels":
+        "Автоматичні рівні",
+    "Magenta":
+        "Пурпурний",
+    "Green to magenta":
+        "Від зеленого до пурпурного",
+    "Blue to yellow":
+        "Від синього до жовтого",
+    "Grey can shift now":
+        "Тепер сіре може змінити колір",
+    "Lock grey":
+        "Закріпити сіре",
+    "Unlock grey":
+        "Відкріпити сіре",
+    "Magnification":
+        "Збільшення",
+    "Edited in a newer version of the app. Some of the changes don't show here":
+        "Змінено в новішій версії програми. Частину змін тут не видно",
+    "This photo's %s has edits too. They show after Revert to original":
+        "У %s цього фото теж є правки. Їх буде видно після «Повернути оригінал»",
+    "%s is back to the original. The edits of %s show now":
+        "%s повернуто до оригіналу. Тепер видно правки %s",
+    "Pick a tone in the photo":
+        "Вибрати тон на фото",
+    "Point %s of %s":
+        "Точка %s з %s",
+    "There is nothing to stretch here":
+        "Тут немає що розтягувати",
+    "The levels already fill the range":
+        "Рівні вже заповнюють увесь діапазон",
+    "AUTO works with RAW photos":
+        "АВТО працює з фото RAW",
+    "All Photos":
+        "Усі фото",
+    "Full size":
+        "Повний розмір",
+    "RAW + edits":
+        "RAW + зміни",
+    "1 photo":
+        "1 фото",
+    "%s photos":
+        "%s фото",
+    "1 video":
+        "1 відео",
+    "%s videos":
+        "%s відео",
+    "%s for %s photos":
+        "%s за %s фото",
+    "Each photo is exported with its own edits.":
+        "Кожне фото експортується зі своїми змінами.",
+    "Edits stay in RawBoy. The original is not changed.":
+        "Зміни лишаються в RawBoy. Оригінал не змінюється.",
+    "The RAW files with your edits beside them, for RawBoy on a computer.":
+        "Файли RAW і ваші зміни поруч із ними, для RawBoy на комп’ютері.",
+    "Left out, without a RAW of their own: %s.":
+        "Без власного RAW, не ввійдуть: %s.",
+    "Videos are left out.":
+        "Відео не ввійдуть.",
+    "Videos go along only with Share.":
+        "Відео додаються лише через «Поділитися».",
+    "Save to Files":
+        "Зберегти у Файли",
+    "Save to Photos":
+        "Зберегти у Фото",
+    "Saved to Files":
+        "Збережено у Файли",
+    "Exporting %s of %s":
+        "Експорт %s із %s",
+    "Exporting…":
+        "Експорт…",
+    "to Photos":
+        "у Фото",
+    "Photos already exported stay.":
+        "Уже експортовані фото залишаться.",
+    "Not enough space on the phone for the files.":
+        "На телефоні не вистачає місця для файлів.",
+    "Select Kept (%s)":
+        "Вибрати залишені (%s)",
+    "Delete Rejected (%s)":
+        "Видалити відхилені (%s)",
+    "Delete the Rejected Photo?":
+        "Видалити відхилене фото?",
+    "Delete %s Rejected Photos?":
+        "Видалити відхилені фото: %s?",
+    "Include location":
+        "Додати місце зйомки",
+    "File size":
+        "Розмір файлу",
+    "Quality":
+        "Якість",
+    "Lossless":
+        "Без втрат",
+    "Large":
+        "Великий",
+    "Medium":
+        "Середній",
+    "Small":
+        "Малий",
+    "Calculating…":
+        "Обчислення…",
+    "Paused":
+        "Призупинено",
+    "Stop":
+        "Зупинити",
+    "no location":
+        "без місця",
+    "Already in Photos":
+        "Уже є у Фото",
+    "Saved to Photos":
+        "Збережено у Фото",
+    "Saved to Photos: %s":
+        "Збережено у Фото: %s",
+    "Not enough space on the phone to save the copy.":
+        "На телефоні замало місця, щоб зберегти копію.",
+    "Allow Photos access in Settings to save copies.":
+        "Дозвольте доступ до Фото в Налаштуваннях, щоб зберігати копії.",
+    "Not saved: %s of %s.":
+        "Не збережено: %s із %s.",
+    "The location can't be taken out of this file. Turn on Include location to share it.":
+        "Місце зйомки не можна прибрати з цього файлу. Щоб поділитися, увімкніть «Додати місце зйомки».",
+    "Couldn't save the copy to Photos.":
+        "Не вдалося зберегти копію у «Фото».",
+    "Open Photos":
+        "Відкрити «Фото»",
+    "Tint":
+        "Відтінок",
+    "Saturation":
+        "Насиченість",
+    "Copy edits":
+        "Копіювати правки",
+    "Copy parts":
+        "Що копіювати",
+    "Copy selected":
+        "Копіювати вибране",
+    "Paste edits":
+        "Вставити правки",
+    "Edits copied":
+        "Правки скопійовано",
+    "Edits pasted":
+        "Правки вставлено",
+    "The photo already has these edits":
+        "На фото вже є ці правки",
+    "The white balance of a JPEG stays as the camera set it":
+        "Баланс білого в JPEG лишається таким, як у камері",
+    "Pasted without the white balance: a JPEG keeps its own":
+        "Вставлено без балансу білого: у JPEG він свій",
+    "Pasted to %s photos":
+        "Вставлено на %s фото",
+    "White balance skipped on %s JPEG":
+        "Баланс білого пропущено на %s JPEG",
+    "Not opened: %s":
+        "Не відкрилось: %s",
+    "Couldn't open: %s. Originals in iCloud need a connection.":
+        "Не вдалося відкрити: %s. Для оригіналів з iCloud потрібен інтернет.",
+    "Pasting %s of %s":
+        "Вставлення %s з %s",
+    "Undo paste":
+        "Скасувати вставку",
+    "No connection. The original is in iCloud.":
+        "Немає інтернету. Оригінал в iCloud.",
+    "Downloading from iCloud":
+        "Завантаження з iCloud",
+    "%s of the original":
+        "%s оригіналу",
+    "No connection":
+        "Немає інтернету",
+    "The original is in iCloud. Connect to the internet to edit it.":
+        "Оригінал в iCloud. Підключіться до інтернету, щоб редагувати.",
+    "Photo was deleted":
+        "Фото видалено",
+    "It is no longer in Photos. Your edits are kept.":
+        "Його вже немає у Фото. Правки збережено.",
+    "Next photo":
+        "Наступне фото",
+    "Try again":
+        "Спробувати ще",
+    "Opening %s":
+        "Відкриття %s",
+    "Photo %s of %s":
+        "Фото %s з %s",
+    // The photo editor's rows, panels and local edits.
+    "Already in this JPEG":
+        "Уже є в цьому JPEG",
+    "Another":
+        "Інший",
+    "Another light leak":
+        "Інший засвіт",
+    "In photo":
+        "На фото",
+    "The camera's settings choose how it looks":
+        "Вигляд задають налаштування камери",
+    "A film frame or the date":
+        "Рамка плівки або дата",
+    "The date of this photo isn't known":
+        "Дата цього фото невідома",
+    "Film frame":
+        "Рамка плівки",
+    "Auto light and color":
+        "Автоматичні світло й колір",
+    "More adjustments":
+        "Інші налаштування",
+    "More light":
+        "Ще світло",
+    "Pick":
+        "Вибрати",
+    "Adjust":
+        "Правки",
+    "Faces are found again on each photo. On a JPEG, the white balance is skipped: the camera has already applied it.":
+        "Обличчя шукаються на кожному фото заново. Для JPEG баланс білого пропускається: камера його вже застосувала.",
+    "A photo can have %s local edits":
+        "На фото може бути %s локальних правок",
+    "Local edits":
+        "Локальні правки",
+    "What to change?":
+        "Що змінити?",
+    "Add a local edit":
+        "Додати локальну правку",
+    "No local edits yet":
+        "Локальних правок ще немає",
+    "Tap + to change only a part of the photo: the sky, a face, a spot.":
+        "Торкніться +, щоб змінити лише частину фото: небо, обличчя, пляму.",
+    "Rename local edit":
+        "Перейменувати правку",
+    "Match exposure":
+        "Вирівняти експозицію",
+    "Move local edits":
+        "Перемістити правки",
+    "Light and color over the finished look":
+        "Світло й колір поверх готового стилю",
+    "Light and color are already automatic":
+        "Світло й колір уже автоматичні",
+    "Local edit copied":
+        "Локальну правку скопійовано",
+    "Pasted from photo %s":
+        "Вставлено з фото %s",
+    "Exposure matched to it: %s":
+        "Експозицію вирівняно за ним: %s",
+    "Are they off the face? Move them all at once.":
+        "Не на обличчі? Перемістіть усі разом.",
+    "Back to the whole photo":
+        "Назад до всього фото",
+    "Change only a part":
+        "Змінити лише частину",
+    "The sky, a face, a spot: this button adds a local edit.":
+        "Небо, обличчя, пляма: ця кнопка додає локальну правку.",
+    "Before":
+        "До",
+    "Drag to move them all":
+        "Тягніть, щоб перемістити всі",
+    "Tone is off":
+        "Тон вимкнено",
+    "%s clipped":
+        "%s вибито",
+    "Out":
+        "Вихід",
+    "Tone":
+        "Тон",
+    "Spot":
+        "Пляма",
+    "Everything":
+        "Усе",
+    "A spot":
+        "Пляма",
+    "Sky or ground":
+        "Небо чи земля",
+    "Paint it":
+        "Намалювати",
+    "Everything again":
+        "Усе ще раз",
+    "A face":
+        "Обличчя",
+    "Face, eyes, an object: a soft circle":
+        "Обличчя, очі, предмет: м'яке коло",
+    "A soft edge across the photo":
+        "М'який перехід через усе фото",
+    "Any shape, with a finger":
+        "Будь-яка форма, пальцем",
+    "A second pass over the whole photo":
+        "Другий прохід по всьому фото",
+    "A soft circle around the face":
+        "М'яке коло навколо обличчя",
+    "Face retouch":
+        "Ретуш обличчя",
+    "Healing spots":
+        "Виправлені плями",
+    "Full effect":
+        "Повний ефект",
+    "No effect":
+        "Без ефекту",
+    "On top of the look":
+        "Поверх стилю",
+    "Tap a blemish":
+        "Торкніться дефекту",
+    "Show the skin area":
+        "Показати зону шкіри",
+    "Gradient":
+        "Градієнт",
+    "Brush":
+        "Пензель",
+    "Whole photo":
+        "Усе фото",
+    "Mask":
+        "Маска",
+    "Feather":
+        "Розтушовка",
+    "Rotate":
+        "Поворот",
+    "Bend":
+        "Вигин",
+    "Flow":
+        "Потік",
+    "Clarity":
+        "Чіткість",
+    "Invert":
+        "Інвертувати",
+    "Edit mask":
+        "Редагувати маску",
+    "Paint":
+        "Малювати",
+    "Erase":
+        "Стирати",
+    "Auto edge":
+        "Автокрай",
+    "Rename":
+        "Перейменувати",
+    "Name":
+        "Назва",
+    "Duplicate":
+        "Дублювати",
+    "Invert mask":
+        "Інвертувати маску",
+    "Reset adjustments":
+        "Скинути зміни",
+    "Check":
+        "Перевірте",
+    "Move":
+        "Посунути",
+    "Pinch to resize, twist to rotate":
+        "Зведіть пальці, щоб змінити розмір, поверніть, щоб обернути",
+    "Reset place":
+        "Повернути місце",
+    "Kept":
+        "Залишені",
+    "Rejected":
+        "Відхилено",
+    "Reject":
+        "Відхилити",
+    "Keep":
+        "Залишити",
+    "No kept photos yet":
+        "Залишених фото ще немає",
+    "Matched to photo %s":
+        "Узгоджено з фото %s",
+    "Matched to the copied photo":
+        "Узгоджено зі скопійованим фото",
+    "Matched: On":
+        "Узгодження: увімк.",
+    "Matched: Off":
+        "Узгодження: вимк.",
+    "Differences are added to the pasted values. Fine-tune any photo in the editor.":
+        "Різниця додається до вставлених значень. Будь-яке фото можна підправити в редакторі.",
+    "Another scene, left as pasted":
+        "Інша сцена, лишилось як вставлено",
+    "JPEG, unchanged":
+        "JPEG, без змін",
+    "Lost light and shadows are marked":
+        "Втрачені світла й тіні позначено",
+    "Preset %s":
+        "Пресет %s",
+    "Preset saved":
+        "Пресет збережено",
+    "Preset deleted":
+        "Пресет видалено",
+    "Couldn't save the preset. Free up some space on the phone.":
+        "Не вдалося зберегти пресет. Звільніть місце на телефоні.",
+    "Applied without the white balance: a JPEG keeps its own":
+        "Застосовано без балансу білого: у JPEG лишається свій",
+    "Save new":
+        "Зберегти",
+    "Delete preset":
+        "Видалити пресет",
+    "Rename preset":
+        "Перейменувати пресет",
+    "Save the edits of a photo to put them on others with one tap.":
+        "Збережіть правки фото, щоб накладати їх на інші одним дотиком.",
+    "Save preset":
+        "Зберегти пресет",
+    "%s: put on %s photos":
+        "«%s» накладено, фото: %s",
+    "Undo preset":
+        "Скасувати пресет",
+    "Presets":
+        "Пресети",
+    "Back to %s":
+        "Назад: %s",
+    "Show":
+        "Показати",
+    "Touch and hold to compare":
+        "Утримайте, щоб порівняти",
+    "Hold the photo to see it before your edits.":
+        "Утримуйте фото, щоб побачити його до правок.",
+    "Aspect":
+        "Пропорції",
+    "Only for the whole photo":
+        "Лише для всього фото",
+    "Copy some edits…":
+        "Копіювати деякі правки…",
+    "Presets…":
+        "Пресети…",
+    "Show histogram":
+        "Показувати гістограму",
+    "Choose parts":
+        "Обрати частини",
+    "Shows the other photos":
+        "Показує інші фото",
+    "Lightness":
+        "Світлота",
+    "Curve and Levels":
+        "Крива і рівні",
+    "Aspect ratio":
+        "Пропорції",
+    "Rotate 90°":
+        "Повернути 90°",
+    "Flip":
+        "Віддзеркалити",
+    "Straighten":
+        "Вирівняти",
+    "Vertical":
+        "Вертикаль",
+    "Horizontal":
+        "Горизонталь",
+    "Free":
+        "Вільно",
+    "Original":
+        "Як у фото",
+    "Horizontal shape":
+        "Горизонтальна рамка",
+    "Vertical shape":
+        "Вертикальна рамка",
+    "Crop frame":
+        "Рамка кадрування",
+    "%s of the width, %s of the height":
+        "%s ширини, %s висоти",
+    "Choose a look to set its strength":
+        "Оберіть плівку, щоб змінити її силу",
+    "The film look is already in this %s":
+        "Плівка вже накладена в цьому %s",
+    "Sharpening":
+        "Різкість",
+    "Noise":
+        "Шум",
+    "Color noise":
+        "Кольоровий шум",
+    "Pick white in the photo":
+        "Вибрати біле на фото",
+    "Tap something grey or white":
+        "Торкніться чогось сірого чи білого",
+    "Too bright, try another spot":
+        "Занадто яскраво, спробуйте інше місце",
+    "Bloom":
+        "Сяйво",
+    "Local contrast":
+        "Лок. контраст",
+    "Skin":
+        "Шкіра",
+    "Heal":
+        "Зцілення",
+    "Clone":
+        "Клон",
+    "Amount":
+        "Сила",
+    "Blemishes":
+        "Плями",
+    "Skin even":
+        "Рівний тон",
+    "Redness":
+        "Почервоніння",
+    "Under-eyes":
+        "Під очима",
+    "Lines":
+        "Зморшки",
+    "Shine":
+        "Блиск",
+    "Opacity":
+        "Непрозорість",
+    "Mixed":
+        "Різні",
+    "No faces found":
+        "Облич не знайдено",
+    "If there is one, tap it on the photo. Heal works on any photo.":
+        "Якщо обличчя є, торкніться його на фото. Зцілення працює на будь-якому фото.",
+    "Select a face":
+        "Вибрати обличчя",
+    "Open Heal":
+        "До зцілення",
+    "Getting the face ready…":
+        "Готую обличчя…",
+    "Looking for faces…":
+        "Шукаю обличчя…",
+    "Tap the face that was missed":
+        "Торкніться пропущеного обличчя",
+    "No face could be made out there":
+        "Там не видно обличчя",
+    "All faces":
+        "Усі обличчя",
+    "Add a face":
+        "Додати обличчя",
+    "Face %s of %s":
+        "Обличчя %s з %s",
+    "Tap again to look closer":
+        "Торкніться ще раз, щоб наблизити",
+    "Delete spot":
+        "Видалити точку",
+    "Auto retouch":
+        "Авто ретуш",
+    "The retouch is already automatic":
+        "Ретуш уже автоматична",
+    "A photo can have %s spots":
+        "На фото може бути %s точок",
+    "Eyes & teeth":
+        "Очі й зуби",
+    "Eye whites":
+        "Білки",
+    "Iris light":
+        "Світло очей",
+    "Iris color":
+        "Колір очей",
+    "Sharpness":
+        "Чіткість",
+    "Teeth":
+        "Зуби",
+    "In Photos":
+        "У «Фото»",
+    "Save to":
+        "Куди зберігати",
+    "Album RawBoy Camera, and in iCloud Photos":
+        "Альбом RawBoy Camera, а також iCloud Photos",
+    "Only in RawBoy":
+        "Лише в RawBoy",
+    "Only in the gallery inside the app":
+        "Тільки в галереї всередині застосунку",
+    "In RawBoy now":
+        "Зараз у RawBoy",
+    "For new photos and videos. What is saved already stays where it is.":
+        "Для нових фото й відео. Те, що вже збережено, лишається на місці.",
+    "Kept in RawBoy with the JPEG":
+        "Зберігається в RawBoy разом із JPEG",
+    "RAW only, kept in RawBoy":
+        "Лише RAW, зберігається в RawBoy",
+    "Save only in RawBoy?":
+        "Зберігати лише в RawBoy?",
+    "Turn on":
+        "Увімкнути",
+    "Turn off":
+        "Вимкнути",
+    "%s of %s could not be prepared for sharing":
+        "%s із %s не вдалося підготувати для надсилання",
+    "Halation":
+        "Ореол",
+    "Double tap to switch on or off. Hold for more choices":
+        "Двічі торкніться, щоб увімкнути або вимкнути. Утримуйте для інших варіантів",
+    "New photos and videos will be only in RawBoy's gallery. They won't be in Photos or iCloud Photos. If you delete RawBoy, they go with it.":
+        "Нові фото й відео будуть тільки в галереї RawBoy. У «Фото» та iCloud Photos їх не буде. Якщо видалити RawBoy, вони зникнуть разом із ним.",
+    "Videos":
+        "Відео",
+    "Timelapses":
+        "Таймлапси",
+    "Show in the gallery":
+        "Показати в галереї",
+    "Save photos and videos to Photos":
+        "Зберегти фото й відео у «Фото»",
+    "The files are in Files › On My iPhone › RawBoy Camera, and in the phone's backup. Timelapses are not in the backup.":
+        "Файли лежать у «Файли» › На моєму iPhone › RawBoy Camera і входять у резервну копію телефона. Таймлапси в резервну копію не входять.",
+    "Saving to Photos: %s of %s":
+        "Збереження у «Фото»: %s із %s",
+    "To Photos":
+        "У «Фото»",
+    "Stored in":
+        "Де зберігається",
+    "RawBoy and Photos":
+        "RawBoy і «Фото»",
+    "Delete the photo?":
+        "Видалити фото?",
+    "Delete the video?":
+        "Видалити відео?",
+    "Delete photos: %s?":
+        "Видалити фото: %s?",
+    "Delete videos: %s?":
+        "Видалити відео: %s?",
+    "Delete photos and videos: %s?":
+        "Видалити фото й відео: %s?",
+    "It is only in RawBoy and can't be restored.":
+        "Воно є лише в RawBoy. Відновити його не вийде.",
+    "They are only in RawBoy and can't be restored.":
+        "Вони є лише в RawBoy. Відновити їх не вийде.",
+    "%s of them are only in RawBoy and can't be restored. Copies in Photos stay.":
+        "Лише в RawBoy: %s. Відновити їх не вийде. Копії у «Фото» лишаться.",
+    "The copy in Photos stays.":
+        "Копія у «Фото» лишиться.",
+    "RawBoy can't check whether the copy is still in Photos: it has no access.":
+        "RawBoy не може перевірити, чи копія досі є у «Фото»: немає доступу.",
+    "Allow Photos access in Settings to save there.":
+        "Дозвольте доступ до «Фото» в Налаштуваннях, щоб зберігати туди.",
+    "Not enough space on the phone to save to Photos.":
+        "Бракує місця на телефоні, щоб зберегти у «Фото».",
+    "Not saved to Photos: %s of %s.":
+        "Не збережено у «Фото»: %s із %s.",
+    "Saved to Photos › %s":
+        "Збережено у «Фото» › %s",
+    "No access to Photos. The shot is in RawBoy for now.":
+        "Немає доступу до «Фото». Знімок поки в RawBoy.",
+    "Keep here":
+        "Лишити тут",
+    "%s. Video saved in RawBoy":
+        "%s. Відео збережено в RawBoy",
+    "Video saved in RawBoy":
+        "Відео збережено в RawBoy",
+    "Could not keep the timelapse. The recording is kept: it is in the gallery at the next start.":
+        "Не вдалося залишити таймлапс. Запис збережено: після наступного запуску він буде в галереї.",
+    "It is no longer in RawBoy.":
+        "Його більше немає в RawBoy.",
 ]

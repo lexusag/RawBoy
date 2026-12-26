@@ -15,16 +15,27 @@ final class OffscreenDeveloper {
     private let textures = DevelopTextures()
     private var inputTexture: MTLTexture?
     private var outputTexture: MTLTexture?
-    private let denoiser = WaveletDenoise()
+    private lazy var denoiser = WaveletDenoise(half: keepsPreview)
     private lazy var localTonePass = LocalTonePass()
     private lazy var scanner = ScanUpscaler()
     private var uploads = 0
+    /** renderPreview only: the preview whose upload and denoise are kept for the next render of it ([keepsPreview]). */
+    private var uploadedPreview: [UInt16]?
+
+    /**
+     * For one photo developed again and again (RawBoy Camera's editor): renderPreview uploads and denoises a preview once, and
+     * the denoise's working textures (~125 MB at 2048 px, in half floats) are let go after each render. Set before the first one.
+     */
+    var keepsPreview = false
 
     /** Bytes per sample of render/renderPreview output: always 2 on Metal (Android may need 4). */
     let bytesPerSample = 2
 
     /** Smallest grain cell for render (see SampleGeometry.minGrainPx). */
     var minGrainPx: Float = 1
+
+    /** A photo in Display P3 (ShaderParams.wide) comes out narrowed to sRGB. */
+    var srgbOutput = false
 
     init(imageWidth: Int, imageHeight: Int) {
         self.imageWidth = imageWidth
@@ -68,6 +79,8 @@ final class OffscreenDeveloper {
             image = DevelopTextures.halfRgbTexture(inRect.width, inRect.height, input, reuse: inputTexture)
         }
         inputTexture = image
+        uploadedPreview = nil
+        uploads += 1
         var geometry = SampleGeometry(textureWidth: inRect.width, textureHeight: inRect.height, input: inRect,
                                       output: out, imageWidth: imageWidth, imageHeight: imageHeight)
         geometry.minGrainPx = minGrainPx
@@ -89,15 +102,26 @@ final class OffscreenDeveloper {
     func renderPreview(_ params: ShaderParams, preview: PreviewImage, width: Int, height: Int,
                        output: UnsafeMutablePointer<UInt16>) throws {
         textures.bind(params)
-        let image = preview.pixels.withUnsafeBufferPointer {
-            DevelopTextures.halfRgbTexture(preview.width, preview.height, $0.baseAddress!, reuse: inputTexture)
+        let kept = uploadedPreview.map { a in
+            a.withUnsafeBufferPointer { $0.baseAddress } == preview.pixels.withUnsafeBufferPointer { $0.baseAddress }
+        } ?? false
+        let image: MTLTexture
+        if keepsPreview, kept, let t = inputTexture, t.width == preview.width, t.height == preview.height {
+            image = t
+        } else {
+            image = preview.pixels.withUnsafeBufferPointer {
+                DevelopTextures.halfRgbTexture(preview.width, preview.height, $0.baseAddress!, reuse: inputTexture)
+            }
+            uploads += 1
         }
         inputTexture = image
+        uploadedPreview = keepsPreview ? preview.pixels : nil
         let input = PixelRect(x: 0, y: 0, width: preview.fullWidth, height: preview.fullHeight)
         let out = PixelRect(x: 0, y: 0, width: params.lens.outputWidth, height: params.lens.outputHeight)
         let geometry = SampleGeometry(textureWidth: preview.width, textureHeight: preview.height, input: input,
                                       output: out, imageWidth: preview.fullWidth, imageHeight: preview.fullHeight)
-        try draw(params, geometry, image, Float(preview.width) / Float(preview.fullWidth), width, height, output)
+        try draw(params, geometry, image, Float(preview.width) / Float(preview.fullWidth), width, height, output,
+                 localToneOrigin: (0, 0), localToneSize: (preview.width, preview.height))
     }
 
     /**
@@ -107,7 +131,8 @@ final class OffscreenDeveloper {
     private func draw(_ params: ShaderParams, _ geometry: SampleGeometry, _ image: MTLTexture, _ pixelScale: Float,
                       _ width: Int, _ height: Int, _ output: UnsafeMutablePointer<UInt16>,
                       scan: (w: Int, h: Int)? = nil, preDenoised: Bool = false,
-                      localToneOrigin: (x: Int, y: Int)? = nil) throws {
+                      localToneOrigin: (x: Int, y: Int)? = nil,
+                      localToneSize: (width: Int, height: Int)? = nil) throws {
         var geometry = geometry
         let target: MTLTexture
         if let t = outputTexture, t.width == width, t.height == height {
@@ -126,13 +151,14 @@ final class OffscreenDeveloper {
         guard let commands = ctx.queue.makeCommandBuffer() else {
             throw MetalError(message: "cannot encode the develop pass")
         }
-        uploads += 1  // every render uploads new pixels
+        textures.encodeHalo(commands, params)
         let denoised = WaveletDenoise.active(params.denoise, params.colorDenoise)
         // [preDenoised]: the pixels went through the pre-pass already (AI denoise); the shader is only told.
         var input = denoised && !preDenoised
             ? denoiser.encode(commands, src: image, srcKey: uploads, pixelScale: pixelScale, denoise: params.denoise,
                               colorDenoise: params.colorDenoise)
             : image
+        if keepsPreview { denoiser.releaseScratch() }
         // The censor layers, so nothing after this reads a censored area's original pixels.
         if params.censor != nil, let censor = textures.censor {
             let r = geometry.input
@@ -143,7 +169,8 @@ final class OffscreenDeveloper {
         // Local tone: the gain map (whole image) times this tile's pixels, after the denoise has seen the raw's own noise.
         if let map = params.localTone, let origin = localToneOrigin {
             input = localTonePass.encode(commands, src: input, map: map, origin: origin,
-                                         imageWidth: imageWidth, imageHeight: imageHeight)
+                                         imageWidth: localToneSize?.width ?? imageWidth,
+                                         imageHeight: localToneSize?.height ?? imageHeight)
         }
         if let scan {
             input = scanner.encode(commands, src: input, srcW: geometry.textureWidth, srcH: geometry.textureHeight, w: scan.w, h: scan.h,
@@ -155,7 +182,10 @@ final class OffscreenDeveloper {
             throw MetalError(message: "cannot encode the develop pass")
         }
         DevelopProgram.draw(encoder, pipeline: ctx.exportPipeline, params: params, geometry: geometry, image: input,
-                            inputs: textures, flipY: true) { $0.float("uDenoisePre", denoised ? 1 : 0) }
+                            inputs: textures, flipY: true) {
+            $0.float("uDenoisePre", denoised ? 1 : 0)
+            if self.srgbOutput && params.wide > 0 { $0.float("uWide", 2) }
+        }
         encoder.endEncoding()
         commands.commit()
         commands.waitUntilCompleted()

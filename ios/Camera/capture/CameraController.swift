@@ -2423,8 +2423,10 @@ final class CameraController: NSObject, @unchecked Sendable {
     private func applyExposureLock(_ device: AVCaptureDevice) {
         let expMode: AVCaptureDevice.ExposureMode = exposureLocked ? .locked : .continuousAutoExposure
         let wbMode: AVCaptureDevice.WhiteBalanceMode = whiteBalanceLocked ? .locked : .continuousAutoWhiteBalance
-        // ISO and shutter by hand keep their custom exposure.
-        let setExp = hand == nil && device.exposureMode != expMode && device.isExposureModeSupported(expMode)
+        // ISO and shutter by hand keep their custom exposure, and so does a still being exposed at its own EV (white
+        // balance touched meanwhile): AE taking over mid-capture gave a raw the develop took for the EV asked.
+        // `endManualExposure` puts AE or the lock's exposure back once that still is done.
+        let setExp = hand == nil && manual == nil && device.exposureMode != expMode && device.isExposureModeSupported(expMode)
         var gains: AVCaptureDevice.WhiteBalanceGains?
         if whiteBalanceLocked, let white = manualWhite.flatMap(ManualWhite.chromaticity),
            device.isLockingWhiteBalanceWithCustomDeviceGainsSupported,
@@ -2794,7 +2796,10 @@ final class CameraController: NSObject, @unchecked Sendable {
         let rawDur = self.input?.device.exposureDuration.seconds ?? 0
         let exposureSeconds: Float = rawDur.isFinite && rawDur > 0 ? Float(rawDur) : 0
         // What the photo carries over AE's metering: a raw's manual exposure, ProRAW target bias, or a JPEG lens's AE bias.
-        let compensation = manualEv ?? biasEv ?? (jpeg ? stateLock.withLock { state.compensationEv } : 0)
+        // A plain shot taken while a target-bias one is still in flight is exposed at that bias too (it stays on the
+        // device until the last such shot is done): it carries what was measured, or it would come out that much darker.
+        let biased = jpeg || self.proRawBiasCaptures > 0
+        let compensation = manualEv ?? biasEv ?? (biased ? stateLock.withLock { state.compensationEv } : 0)
         let appliedDr = HighlightProtection.appliedDrEv(exposureEv: userExposureEv, actualCaptureEv: compensation,
                                                         requestedDrEv: requestedDrEv)
         let deviceBias = self.input?.device.exposureTargetBias ?? 0
@@ -3126,9 +3131,11 @@ final class CameraController: NSObject, @unchecked Sendable {
                             )
                             let iso = min(max(setup.prevIso, fmt.minISO), fmt.maxISO)
                             if device.isExposureModeSupported(.custom) {
-                                try? device.lockForConfiguration()
-                                device.setExposureModeCustom(duration: dur, iso: iso)
-                                device.unlockForConfiguration()
+                                // Setting it without the lock raises.
+                                if (try? device.lockForConfiguration()) != nil {
+                                    device.setExposureModeCustom(duration: dur, iso: iso)
+                                    device.unlockForConfiguration()
+                                }
                             }
                         } else {
                             let autoMode: AVCaptureDevice.ExposureMode =
@@ -3136,9 +3143,10 @@ final class CameraController: NSObject, @unchecked Sendable {
                                 ? setup.prevExposureMode
                                 : .continuousAutoExposure
                             if device.exposureMode != autoMode, device.isExposureModeSupported(autoMode) {
-                                try? device.lockForConfiguration()
-                                device.exposureMode = autoMode
-                                device.unlockForConfiguration()
+                                if (try? device.lockForConfiguration()) != nil {
+                                    device.exposureMode = autoMode
+                                    device.unlockForConfiguration()
+                                }
                             }
                         }
                     }
@@ -4145,9 +4153,11 @@ let gate = ChunkGate()
                             )
                             let iso = min(max(setup.prevIso, fmt.minISO), fmt.maxISO)
                             if device.isExposureModeSupported(.custom) {
-                                try? device.lockForConfiguration()
-                                device.setExposureModeCustom(duration: dur, iso: iso)
-                                device.unlockForConfiguration()
+                                // Setting it without the lock raises.
+                                if (try? device.lockForConfiguration()) != nil {
+                                    device.setExposureModeCustom(duration: dur, iso: iso)
+                                    device.unlockForConfiguration()
+                                }
                             }
                         } else {
                             let autoMode: AVCaptureDevice.ExposureMode =
@@ -4155,9 +4165,10 @@ let gate = ChunkGate()
                                 ? setup.prevExposureMode
                                 : .continuousAutoExposure
                             if device.exposureMode != autoMode, device.isExposureModeSupported(autoMode) {
-                                try? device.lockForConfiguration()
-                                device.exposureMode = autoMode
-                                device.unlockForConfiguration()
+                                if (try? device.lockForConfiguration()) != nil {
+                                    device.exposureMode = autoMode
+                                    device.unlockForConfiguration()
+                                }
                             }
                         }
                     }

@@ -25,6 +25,10 @@ struct ShotSlots {
  *  - `ready`: a finished file waiting for Photos (the JPEG, the DNG with its preview, a rescued raw, a video). A file
  *    leaves it only once Photos has it; the ones left are what "Retry" saves.
  *
+ * A shot that stays in RawBoy (Settings › Saving › Save to) waits in folders of its own, `queuedInApp` and `recordingInApp`:
+ * where a file is says where it goes, also after a crash and whatever the setting is by then. Finished, it moves straight into
+ * `InAppLibrary`, never into `ready`: everything there goes to Photos.
+ *
  * No UIKit, so the engine tests compile it.
  */
 enum UnsavedStore {
@@ -36,6 +40,17 @@ enum UnsavedStore {
 
     static var queued: URL { directory("queued") }
     static var ready: URL { directory("ready") }
+    /** As `queued` and `recording`, for what stays in RawBoy. */
+    static var queuedInApp: URL { directory("queued-inapp") }
+    static var recordingInApp: URL { directory("recording-inapp") }
+
+    /** Whether [file], a captured shot or a recording, stays in RawBoy. */
+    static func staysInApp(_ file: URL) -> Bool { [queuedInApp, recordingInApp].contains { isIn($0, file) } }
+
+    private static func isIn(_ folder: URL, _ file: URL) -> Bool {
+        file.standardizedFileURL.deletingLastPathComponent().resolvingSymlinksInPath().path
+            == folder.standardizedFileURL.resolvingSymlinksInPath().path
+    }
     /**
      * The video being recorded, and what a crash left of one. Fragmented MP4 (`VideoRecorder.movieFragmentInterval`),
      * so a file cut off by a kill or a dead battery still plays up to its last fragment. A finished recording moves to
@@ -69,11 +84,11 @@ enum UnsavedStore {
     }
 
     /**
-     * Writes a captured file into `queued` (atomically: a half-written file must not look like a shot). Replaces a
+     * Writes a captured file into `queued`, or `queuedInApp` when the shot stays [inApp] (atomically: a half-written file must not look like a shot). Replaces a
      * file of the same name, so shot names must come from `uniqueName`.
      */
-    static func store(_ data: Data, name: String) throws -> URL {
-        let url = queued.appendingPathComponent(name + "." + fileExtension(of: data))
+    static func store(_ data: Data, name: String, inApp: Bool) throws -> URL {
+        let url = (inApp ? queuedInApp : queued).appendingPathComponent(name + "." + fileExtension(of: data))
         try data.write(to: url, options: .atomic)
         return url
     }
@@ -82,7 +97,7 @@ enum UnsavedStore {
     nonisolated(unsafe) private static var handedOut: Set<String> = []
 
     /**
-     * A name for a new shot or video that no file in `queued`, `ready` or `recording` uses (any extension) and that was
+     * A name for a new shot or video that no file in `InAppLibrary`, `queued`, `ready` or `recording` uses (any extension) and that was
      * not handed out before: [base], else `base_2`, `base_3`... Names are timestamps to the second, so two shots in one
      * second collide; and two captures can be in flight before either file exists, so every name returned is remembered
      * for the session (plus [taken], for callers that know of others). `recording` counts too: a new recording must
@@ -91,11 +106,13 @@ enum UnsavedStore {
     static func uniqueName(_ base: String, taken: Set<String> = []) -> String {
         handedOutLock.lock()
         defer { handedOutLock.unlock() }
-        let used = Set((files(in: queued) + files(in: ready) + files(in: recording))
+        let used = Set([queued, queuedInApp, ready, recording, recordingInApp].flatMap(files)
             .map { $0.deletingPathExtension().lastPathComponent })
+        let inApp = InAppLibrary.shared.stems()
         var name = base
         var n = 2
-        while used.contains(name) || taken.contains(name) || handedOut.contains(name) {
+        while used.contains(name) || taken.contains(name) || handedOut.contains(name)
+            || inApp.contains(GalleryPairing.stem(of: name + ".x")) {
             name = "\(base)_\(n)"
             n += 1
         }
@@ -114,10 +131,7 @@ enum UnsavedStore {
     static func stage(_ file: URL) throws -> URL {
         // The develop writes some files straight into `ready`: removing the "older" file of that name would delete
         // the file itself.
-        if file.standardizedFileURL.deletingLastPathComponent().resolvingSymlinksInPath().path
-            == ready.standardizedFileURL.resolvingSymlinksInPath().path {
-            return file
-        }
+        if isIn(ready, file) { return file }
         let target = ready.appendingPathComponent(file.lastPathComponent)
         try? FileManager.default.removeItem(at: target)
         try FileManager.default.moveItem(at: file, to: target)
@@ -205,6 +219,7 @@ enum UnsavedStore {
      *    the shot twice. The raw is dropped.
      *  - the develop finished the DNG with the preview in `developed` but the app went before it moved: that DNG goes to
      *    `ready` in place of the plain raw.
+     * A shot that stays in RawBoy goes into `InAppLibrary` by the same rules. One that can't be moved waits for the next start.
      * Whatever else is left in `developed` belongs to no shot any more and is deleted.
      */
     @discardableResult
@@ -213,6 +228,19 @@ enum UnsavedStore {
         let inReady = Set(files(in: ready).map(\.lastPathComponent))
         var developedByName: [String: URL] = [:]
         for file in files(in: developed) { developedByName[file.lastPathComponent] = file }
+        for file in files(in: queuedInApp) {
+            let name = file.lastPathComponent
+            if InAppLibrary.shared.has(name) {
+                try? FileManager.default.removeItem(at: file)
+                continue
+            }
+            if let dng = developedByName[name], (try? InAppLibrary.shared.add([dng])) != nil {
+                try? FileManager.default.removeItem(at: file)
+                n += 1
+                continue
+            }
+            if (try? InAppLibrary.shared.add([file])) != nil { n += 1 }
+        }
         for file in files(in: queued) {
             let name = file.lastPathComponent
             if inReady.contains(name) {

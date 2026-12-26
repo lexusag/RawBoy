@@ -2,15 +2,21 @@ import Foundation
 
 public enum ExportFormat: String, CaseIterable, Sendable {
     case jpeg = "JPEG"
-    /** HEIF with HEVC, 8-bit sRGB, through ImageIO (Apple's hardware encoder); quality from jpegQuality. */
+    /** HEIF with HEVC, 8-bit, through ImageIO (Apple's hardware encoder); quality from jpegQuality. */
     case heic = "HEIC"
     case tiff = "TIFF"
+    /** 8-bit, lossless, through ImageIO. RawBoy Camera's editor only: the other apps offer [standard]. */
+    case png = "PNG"
+
+    /** The formats RawBoy, Auto and Desktop offer. */
+    public static let standard: [ExportFormat] = [.jpeg, .heic, .tiff]
 
     public var fileExtension: String {
         switch self {
         case .jpeg: "jpg"
         case .heic: "heic"
         case .tiff: "tif"
+        case .png: "png"
         }
     }
 
@@ -19,11 +25,12 @@ public enum ExportFormat: String, CaseIterable, Sendable {
         case .jpeg: "public.jpeg"
         case .heic: "public.heic"
         case .tiff: "public.tiff"
+        case .png: "public.png"
         }
     }
 
     /** Whether jpegQuality applies (the quality slider). */
-    public var isLossy: Bool { self != .tiff }
+    public var isLossy: Bool { self == .jpeg || self == .heic }
 }
 
 /**
@@ -31,6 +38,12 @@ public enum ExportFormat: String, CaseIterable, Sendable {
  * jpegli is Google's jpegli: 4:4:4, 16-bit input, adaptive quantisation; slower, better per byte.
  */
 public enum JpegEncoder: String, Sendable { case system, jpegli }
+
+/**
+ * The colour a file is saved in. displayP3 applies to photos developed with DevelopParams.wideColor (any other photo is sRGB
+ * already); srgb narrows such a photo once, after everything else.
+ */
+public enum ExportColor: String, CaseIterable, Sendable { case displayP3, srgb }
 
 public struct ExportSettings: Equatable, Sendable {
     /** Custom long side limits in pixels (the same on every platform). */
@@ -47,6 +60,9 @@ public struct ExportSettings: Equatable, Sendable {
     public var format: ExportFormat = .jpeg
     public var jpegQuality: Int = 92  // 1..100
     public var tiffBits: Int = 16  // 8 or 16
+    public var color: ExportColor = .displayP3
+    /** Off: the file says nothing of where the photo was taken. */
+    public var includeLocation = true
     public var jpegEncoder: JpegEncoder = .system
     /** Long side of the saved image in pixels, area-downscaled from full resolution; nil = full size. */
     public var maxLongSide: Int?
@@ -93,6 +109,8 @@ public struct ExportSettings: Equatable, Sendable {
     public var frameNumber: Int?
     /** Optional EXIF date string (`YYYY:MM:DD HH:MM:SS`) pre-read for the photo. */
     public var captureDate: String?
+    /** The file's EXIF UserComment (ExifComment); empty: it has none. */
+    public var comment = ""
 
     public init(format: ExportFormat = .jpeg, jpegQuality: Int = 92, tiffBits: Int = 16,
                 jpegEncoder: JpegEncoder = .system, maxLongSide: Int? = nil, downscaleSharpen: Float = 0,
@@ -133,6 +151,11 @@ public struct ExportSettings: Equatable, Sendable {
     /** Pixel dimensions a [width] x [height] image will be saved at: the size setting's (a film rebate frame covers the photo's edges and adds nothing). */
     public func outputSize(_ width: Int, _ height: Int, scan: Bool = false) -> (Int, Int) {
         scan ? ScanScale.size(width, height) : BandDownscaler.outputSize(width, height, maxLongSide: maxLongSide)
+    }
+
+    /** The frame, else the date stamp, that [resolveFrame] left here. */
+    var imprint: Imprint? {
+        pentax645.map { Imprint(.frame($0)) } ?? (dateStamp.isEmpty ? nil : Imprint(.date(text: dateStamp, style: dateStampStyle)))
     }
 
     /**
@@ -308,7 +331,7 @@ public enum DateStampFormat: String, CaseIterable, Sendable {
 }
 
 /** Visual style for the 35mm film data-back date stamp (`Classic` by default, or `Red LED`). */
-public enum DateStampStyle: String, CaseIterable, Sendable {
+public enum DateStampStyle: String, CaseIterable, Codable, Sendable {
     case classic = "CLASSIC"
     case redLed = "RED_LED"
 
@@ -705,7 +728,7 @@ public enum DateStamp {
 }
 
 /** LED imprint color for film rebate frames (`Pentax 645` and `Contax 645`). */
-public enum FilmFrameColor: String, CaseIterable, Sendable {
+public enum FilmFrameColor: String, CaseIterable, Codable, Sendable {
     case amber = "AMBER"
     case slide = "SLIDE"
     case red = "RED"
@@ -722,7 +745,7 @@ public enum FilmFrameColor: String, CaseIterable, Sendable {
 }
 
 /** Film rebate frame layout style. */
-public enum FilmFrameStyle: String, CaseIterable, Sendable {
+public enum FilmFrameStyle: String, CaseIterable, Codable, Sendable {
     case pentax645 = "PENTAX_645"
     case contax645 = "CONTAX_645"
 }
@@ -731,7 +754,7 @@ public enum FilmFrameStyle: String, CaseIterable, Sendable {
  * Shoot metadata imprinted into the film rebate of a Pentax 645 or Contax 645-style frame.
  * Matches `Pentax645Info` / `Pentax645Frame` in engine `Pentax645Frame.kt`.
  */
-public struct Pentax645Info: Equatable, Sendable {
+public struct Pentax645Info: Codable, Equatable, Sendable {
     public let frameNumber: Int?
     public let mode: String?
     public let exposureTime: Double?
@@ -780,12 +803,12 @@ public struct Pentax645Info: Equatable, Sendable {
         self.style = style
     }
 
-    /// This info with the picked LED colour.
-    func with(led: [Float]?) -> Pentax645Info {
+    /// This info with the picked LED colour (nil: none stood out), which stays: nobody picks again.
+    public func settled(led: [Float]?) -> Pentax645Info {
         Pentax645Info(frameNumber: frameNumber, mode: mode, exposureTime: exposureTime, fNumber: fNumber,
                       compensationEv: compensationEv, spotMetered: spotMetered, focalLengthMm: focalLengthMm,
                       iso: iso, date: date, time: time, dateTime: dateTime, flipped: flipped, fieldOrder: fieldOrder,
-                      color: color, ledOverride: led, autoColor: autoColor, matchColor: matchColor, style: style)
+                      color: color, ledOverride: led, autoColor: false, matchColor: matchColor, style: style)
     }
 }
 

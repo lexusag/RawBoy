@@ -930,6 +930,7 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
         guard let p = latestParams, let f = drawnFrame, let set = textureSet() else { return }
         let index = lock.withLock { frameIndex }  // `processVideoFrame` writes it on `videoQueue`
         let grainFrame: Float = (animate || sink != nil) ? Float(index & 0xFFFF) : 0
+        ColorProfiles.tag(view.layer, wide: p.wide > 0)
         guard let commands = ctx.queue.makeCommandBuffer(),
               let pass = view.currentRenderPassDescriptor, let drawable = view.currentDrawable else {
             // No drawable this tick: keep the request, and don't let this frame's fixed GPU time carry into the next.
@@ -1003,12 +1004,13 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
     }
 
     /** Video mode display pass: blits the latest already-developed 1080p frame to screen (<0.2 ms on main thread). */
-    private func drawVideoBlit(in view: MTKView) {
+    @MainActor private func drawVideoBlit(in view: MTKView) {
         let (latest, loupe, isPaused) = lock.withLock { (latestVideoTexture, loupeValue, pausedValue) }
         guard !isPaused, consumeRedraw(view) else { return }
         // No developed frame yet (a mode switch cleared it): leave the layer's last image instead of presenting black;
         // the first frame's `needsDrawValue` brings us back.
         guard let tex = latest else { return }
+        ColorProfiles.tag(view.layer, wide: false)  // video is developed in sRGB
         guard let commands = ctx.queue.makeCommandBuffer(),
               let pass = view.currentRenderPassDescriptor, let drawable = view.currentDrawable else {
             lock.withLock { needsDrawValue = true }

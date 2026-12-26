@@ -73,6 +73,8 @@ final class TimelapseEditorModel: ObservableObject {
     private let saveToPhotos: (URL) async -> Error?
     private var saveTask: Task<Void, Never>?
     private var previewTask: Task<Void, Never>?
+    /// An export stopped the preview's render: it starts again after it.
+    private var previewInterrupted = false
     private var exportTask: Task<Void, Never>?
     private var filmTask: Task<Void, Never>?
     private var film: TimelapseFilm?
@@ -486,6 +488,12 @@ final class TimelapseEditorModel: ObservableObject {
         guard job == nil else { return }
         job = kind
         progress = 0
+        // Not two renders at once (twice the memory, both slower): a preview still being rendered is made again when
+        // the export is done.
+        if previewProgress != nil {
+            previewInterrupted = true
+            previewTask?.cancel()
+        }
         UIApplication.shared.isIdleTimerDisabled = true
         background = UIApplication.shared.beginBackgroundTask(withName: "RawBoy timelapse export") { [weak self] in
             MainActor.assumeIsolated { self?.cancelExport() }
@@ -506,6 +514,9 @@ final class TimelapseEditorModel: ObservableObject {
     private func finishJob() {
         job = nil
         exportTask = nil
+        // Only while the editor is still up (its looper goes when it closes).
+        if previewInterrupted, looper != nil { schedulePreview(immediately: true) }
+        previewInterrupted = false
         UIApplication.shared.isIdleTimerDisabled = false
         if background != .invalid {
             UIApplication.shared.endBackgroundTask(background)

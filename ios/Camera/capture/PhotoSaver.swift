@@ -84,6 +84,7 @@ struct ShotOutcome {
  *    queue costs nothing, and the queue is bounded (`refusal`);
  *  - when the develop fails, the RAW itself goes to Photos instead (`rescue`); the DNG goes in before the JPEG;
  *  - a file Photos refuses stays on the phone and is offered again (`retryUnsaved`, and on every return to the app);
+ *  - a shot that stays in RawBoy (`UnsavedStore.staysInApp`) goes into `InAppLibrary` instead, on every one of these ways;
  *  - in the background the GPU is not available, so no develop starts there: the queue waits for the app to return
  *    (`setForeground`), and a develop that dies because the app left is run again.
  *
@@ -112,6 +113,8 @@ final class PhotoSaver {
     var onFailure: ((String) -> Void)?
     /** A shot couldn't reach Photos and waits in the waiting room: shown until dismissed, with Retry. */
     var onUnsavedFailure: ((String) -> Void)?
+    /** Photos may not be used at all; the shot waits as above. */
+    var onNoAccess: (() -> Void)?
     /** Files in Photos' waiting room (kept after a failed save). */
     var onUnsavedChanged: ((Int) -> Void)?
 
@@ -139,14 +142,34 @@ final class PhotoSaver {
     init(gallery: GalleryStore) {
         self.gallery = gallery
         recovered = UnsavedStore.recoverQueued()
+        // Raws that a crash kept from getting into the app's gallery are there now: with their records, as any other.
+        for shot in InAppLibrary.shared.shots() {
+            if let raw = shot.raw { gallery.editing.store.bindRecipe(rawFile: raw.lastPathComponent, to: .inApp(id: shot.id, raw: true)) }
+        }
         unsaved = Self.waiting(excluding: [])
         // The list is taken now, before any new recording starts in the same folder.
-        let leftovers = UnsavedStore.files(in: UnsavedStore.recording)
+        let leftovers = UnsavedStore.files(in: UnsavedStore.recording) + UnsavedStore.files(in: UnsavedStore.recordingInApp)
         if !leftovers.isEmpty {
             Task { [weak self] in
                 let kept = await Self.playable(leftovers)
                 guard let self else { return }
-                for file in kept { _ = try? UnsavedStore.stage(file) }
+                for file in kept {
+                    // A timelapse's take: into a package of its own, as when it is stopped (never to Photos as a video).
+                    if TimelapseStore.isRecording(file), var manifest = try? TimelapseStore.adopt(file) {
+                        let source = TimelapseStore.sourceURL(manifest.id)
+                        if let probe = await TimelapseRender.probe(source) {
+                            manifest.duration = probe.duration
+                            manifest.width = probe.width
+                            manifest.height = probe.height
+                            manifest.fps = probe.fps
+                            manifest.frameCount = probe.frames
+                            try? TimelapseStore.save(manifest)
+                        }
+                        _ = await TimelapseRender.writeCover(source: source, to: TimelapseStore.coverURL(manifest.id))
+                        continue
+                    }
+                    if UnsavedStore.staysInApp(file) { _ = self.keepInApp([file]) } else { _ = try? UnsavedStore.stage(file) }
+                }
                 self.refreshUnsaved()
                 if !kept.isEmpty {
                     self.onMessage?(tr("Recovered a video from last time"))
@@ -250,6 +273,19 @@ final class PhotoSaver {
                 shot.viewfinder.flatMap { Self.viewfinderThumbnail($0, exposureEv: shot.viewfinderExposure) }
             }.value
             if let thumb { onThumbnail?(thumb) }
+            let s = shot.settings
+            let leak = s.randomLightLeak && CameraSettingsStore.nextLightLeak(rate: s.randomLightLeakRate) ? FilmLeaks.newSeed() : nil
+            let recipe = await Task.detached(priority: .userInitiated) {
+                let recipe = Self.undeveloped(shot, leakSeed: leak)
+                recipe.put(into: shot.file)
+                return recipe
+            }.value
+            try? gallery.editing.store.saveRecipe(recipe, rawFile: shot.name + ".dng")
+            if UnsavedStore.staysInApp(shot.file) {
+                // Not moved, the raw stays where it is: the next start tries again.
+                finish(shot, deleteFile: keepInApp([shot.file]))
+                return
+            }
             // Staging moves the raw itself; when it can't, the raw stays in `queued` (recovered on the next start).
             let raw = stage(shot.file)
             if let raw, let error = await savePhotos(raw, preview: thumb, staged: true) { failed(shot.name, error) }
@@ -279,11 +315,34 @@ final class PhotoSaver {
         Self.log.notice("saved \(shot.name, privacy: .public) in \(Int(Date().timeIntervalSince(started) * 1000)) ms")
     }
 
+    /** The record of a shot that isn't developed: the look as picked, what DR did, the leak, frame and crop, for the editor to develop it by. */
+    private nonisolated static func undeveloped(_ shot: CapturedShot, leakSeed: Double?) -> CaptureRecipe {
+        let s = shot.settings
+        var facts = ImprintFacts(shot.file)
+        facts.date = ImprintFacts.text(shot.date)
+        facts.exposureTime = facts.exposureTime ?? Double(shot.exposureSeconds)
+        facts.iso = facts.iso ?? Double(shot.iso)
+        facts.add(shot)
+        return CaptureRecipe(date: shot.date, pick: s.capturePick,
+                             context: CameraViewModel.renderContext(proRaw: shot.rawFormat == .proRaw, settings: s),
+                             exposure: .init(captureEv: shot.compensationEv, drEv: max(shot.drEv, shot.drCurveEv),
+                                             lockedEv: shot.lockedExposureEv, byHand: shot.byHand),
+                             facts: facts,
+                             undeveloped: .init(aspect: s.frameAspect.rawValue, digitalZoom: shot.digitalZoom, leakSeed: leakSeed,
+                                                shortSideSprockets: s.shortSideSprockets, imprint: s.imprintStyle.imprint(s.photoFrame, facts)))
+    }
+
     /**
      * The develop failed: the original raw goes into Photos as it is, so the shot is not lost (only its JPEG and the
      * preview embedded in a DNG need the develop).
      */
     private func rescue(_ shot: CapturedShot, _ error: Error) async {
+        if UnsavedStore.staysInApp(shot.file) {
+            let kept = keepInApp([shot.file])
+            if kept { onFailure?(tr("Could not develop %s: %s. The RAW was saved instead.", shot.name, error.localizedDescription)) }
+            finish(shot, deleteFile: kept)
+            return
+        }
         var rescued = false
         let raw = stage(shot.file)
         if let raw {
@@ -320,6 +379,7 @@ final class PhotoSaver {
      */
     private func save(_ shot: CapturedShot, _ outcome: ShotOutcome) async -> Bool {
         let s = shot.settings
+        if UnsavedStore.staysInApp(shot.file) { return await saveInApp(shot, outcome) }
         var small: UIImage?
         var forGallery: UIImage?
         var jpegFile: URL?
@@ -370,6 +430,48 @@ final class PhotoSaver {
         return kept
     }
 
+    /** As `save`, for a shot that stays in RawBoy: its files move in together, the RAW first. */
+    private func saveInApp(_ shot: CapturedShot, _ outcome: ShotOutcome) async -> Bool {
+        if let jpeg = outcome.jpeg {
+            if let small = await Task.detached(priority: .userInitiated, operation: { Self.thumbnails(of: jpeg)?.small }).value { onThumbnail?(small) }
+        } else if let preview = outcome.preview {
+            let orientation = outcome.orientation
+            if let small = await Task.detached(priority: .userInitiated, operation: {
+                Self.orientedThumbnail(preview, exifOrientation: orientation)
+            }).value { onThumbnail?(small) }
+        }
+        let files = (shot.settings.keepDng ? [outcome.dng ?? shot.file] : []) + [outcome.jpeg].compactMap { $0 }
+        guard !files.isEmpty else { return false }
+        return keepInApp(files)
+    }
+
+    /** Moves the finished files of one shot into RawBoy's own gallery. When they can't be moved they stay where they are. */
+    private func keepInApp(_ files: [URL]) -> Bool {
+        let baked = files.lazy.compactMap(BakedEffect.read).first
+        do {
+            let shot = try InAppLibrary.shared.add(files)
+            if let baked { gallery.editing.store.saveBaked(baked, key: .inApp(id: shot.id, raw: false)) }
+            // The record goes by the name the raw had when it was shot.
+            if let raw = files.first(where: { UnsavedStore.kind(of: $0) == .raw }) {
+                gallery.editing.store.bindRecipe(rawFile: raw.lastPathComponent, to: .inApp(id: shot.id, raw: true))
+            }
+            gallery.inAppChanged()
+            return true
+        } catch {
+            let name = files[0].lastPathComponent
+            Self.log.error("in app \(name, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            onFailure?(tr("Could not keep %s: %s", name, error.localizedDescription))
+            return false
+        }
+    }
+
+    /** What waits for Photos stays in RawBoy instead: Photos may not be used, and that was fine with the user. */
+    func keepWaitingInApp() {
+        let files = UnsavedStore.files(in: UnsavedStore.ready).filter { inFlight[$0.path] == nil }
+        for group in UnsavedStore.retryGroups(files, jpegSuffix: Edition.jpegSuffix) { _ = keepInApp(group) }
+        refreshUnsaved()
+    }
+
     enum PairOutcome {
         /** Photos has both files as one asset. */
         case saved
@@ -385,6 +487,8 @@ final class PhotoSaver {
      * `.refused` it hands them on to the one-by-one saves that follow.
      */
     private func savePair(photo: URL, raw: URL, preview: UIImage?) async -> PairOutcome {
+        // Photos takes the files away.
+        let baked = BakedEffect.read(photo)
         do {
             let id = try await PhotoLibraryOutput.savePair(photo: photo, raw: raw,
                                                            albums: [CameraViewModel.jpegNaming.folder, CameraViewModel.rawNaming.folder])
@@ -392,6 +496,10 @@ final class PhotoSaver {
             unmarkBusy(raw.path)
             refreshUnsaved()
             let ext = photo.pathExtension.lowercased()
+            if let id {
+                gallery.editing.store.bindRecipe(rawFile: raw.lastPathComponent, to: .asset(id: id, raw: true))
+                if let baked { gallery.editing.store.saveBaked(baked, key: .asset(id: id, raw: false)) }
+            }
             gallery.recordSaved(id: id, displayName: photo.lastPathComponent, preview: preview, isRaw: false, isVideo: false,
                                 fileExtension: ext.isEmpty ? "jpg" : ext, rawAlternate: raw.lastPathComponent)
             return .saved
@@ -436,9 +544,12 @@ final class PhotoSaver {
             unmarkBusy(file.path)
             refreshUnsaved()
         }
+        let baked = kind == .photo ? BakedEffect.read(file) : nil
         do {
             let id = try await PhotoLibraryOutput.save(file, naming: kind == .raw ? CameraViewModel.rawNaming : CameraViewModel.jpegNaming,
                                                        video: kind == .video, keepOnFailure: true)
+            if let id, kind == .raw { gallery.editing.store.bindRecipe(rawFile: name, to: .asset(id: id, raw: true)) }
+            if let id, let baked { gallery.editing.store.saveBaked(baked, key: .asset(id: id, raw: false)) }
             gallery.recordSaved(id: id, displayName: name, preview: preview, isRaw: kind == .raw, isVideo: kind == .video,
                                 fileExtension: ext.isEmpty ? (kind == .video ? "mov" : kind == .raw ? "dng" : "jpg") : ext)
             return nil
@@ -449,11 +560,20 @@ final class PhotoSaver {
     }
 
     private func failed(_ name: String, _ error: Error) {
+        if error is PhotoLibraryOutput.Failure, let onNoAccess { return onNoAccess() }
         onUnsavedFailure?(tr("Could not save %s to Photos: %s. It is kept: tap Retry.", name, error.localizedDescription))
     }
 
-    /** A recorded video, kept on the phone if Photos refuses it. Nil when Photos has it, else why not. */
+    /**
+     * A recorded video, kept on the phone if Photos refuses it. Nil when Photos has it, else why not. One that stays in RawBoy
+     * (by its folder: a timelapse's finished video has another and goes to Photos) moves into its gallery.
+     */
     func saveVideo(_ file: URL, thumbnail: UIImage?) async -> Error? {
+        if UnsavedStore.staysInApp(file) {
+            do { _ = try InAppLibrary.shared.add([file]) } catch { return error }
+            gallery.inAppChanged()
+            return nil
+        }
         guard let staged = stage(file) else { return CameraController.Failure(message: "could not keep the video") }
         return await savePhotos(staged, preview: thumbnail, staged: true)
     }
@@ -510,7 +630,9 @@ final class PhotoSaver {
             retrying = false
             task.end()
             if let failure {
-                if !quiet { onUnsavedFailure?(tr("Still can't save to Photos: %s", failure.localizedDescription)) }
+                if failure is PhotoLibraryOutput.Failure, !quiet, let onNoAccess {
+                    onNoAccess()
+                } else if !quiet { onUnsavedFailure?(tr("Still can't save to Photos: %s", failure.localizedDescription)) }
             } else if saved > 0 {
                 onMessage?(tr("Saved %s kept files to Photos", saved))
             }

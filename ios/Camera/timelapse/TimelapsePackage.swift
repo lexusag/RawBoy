@@ -249,6 +249,28 @@ enum TimelapseStore {
         return manifest
     }
 
+    /** What a timelapse's recording is called while it is being written, so one a crash left is told from a video. */
+    static let recordingPrefix = "TL_"
+    static func isRecording(_ file: URL) -> Bool { file.lastPathComponent.hasPrefix(recordingPrefix) }
+
+    /**
+     * A recording a crash left becomes a package of its own (unprobed: the caller fills in what it can read), so a
+     * timelapse never ends up in Photos as a plain video. Throws when it could not be moved: the file stays where it was.
+     */
+    static func adopt(_ file: URL, now: Date = Date()) throws -> TimelapseManifest {
+        var manifest = try create(now: now)
+        do {
+            try FileManager.default.moveItem(at: file, to: sourceURL(manifest.id))
+        } catch {
+            delete(manifest.id)
+            throw error
+        }
+        manifest.bytes = Int64((try? sourceURL(manifest.id).resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+        manifest.state = .ready
+        try? save(manifest)  // not saved: `removeUnfinished` lists it later
+        return manifest
+    }
+
     static func save(_ manifest: TimelapseManifest) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -280,7 +302,7 @@ enum TimelapseStore {
 
     /**
      * Takes a crash left: folders in state `recording` without a source (nothing to lose). One that already holds
-     * `source.mov` is kept (the video would be lost; it stays unlisted), and so is any package younger than
+     * `source.mov` is kept and becomes `ready` (the video would be lost), and so is any package younger than
      * `youngSeconds`, so a launch-time sweep never removes the folder a concurrent `keepTimelapse` is filling.
      */
     static func removeUnfinished(now: Date = Date()) {
@@ -291,7 +313,15 @@ enum TimelapseStore {
             // Only a manifest that says `recording` is a crash leftover; an unreadable one is kept.
             guard let manifest = load(id), manifest.state == .recording else { continue }
             if now.timeIntervalSince(manifest.created) < youngSeconds { continue }
-            if FileManager.default.fileExists(atPath: sourceURL(id).path) { continue }
+            if FileManager.default.fileExists(atPath: sourceURL(id).path) {
+                // Its video is there, only the last manifest never got written (no space, the app was killed): listed
+                // from now on, unprobed (the tile shows zeros), or nobody would ever see the take again.
+                var kept = manifest
+                kept.state = .ready
+                kept.bytes = Int64((try? sourceURL(id).resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+                try? save(kept)
+                continue
+            }
             try? FileManager.default.removeItem(at: folder)
         }
     }

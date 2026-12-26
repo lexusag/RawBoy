@@ -26,7 +26,7 @@ final class UnsavedStoreTests: XCTestCase {
     }
 
     func testStoreWritesTheShotUnderItsName() throws {
-        let url = try UnsavedStore.store(Data([0xFF, 0xD8, 1, 2]), name: "IMG_1")
+        let url = try UnsavedStore.store(Data([0xFF, 0xD8, 1, 2]), name: "IMG_1", inApp: false)
         XCTAssertEqual(url.lastPathComponent, "IMG_1.jpg")
         XCTAssertEqual(try Data(contentsOf: url), Data([0xFF, 0xD8, 1, 2]))
     }
@@ -68,12 +68,12 @@ final class UnsavedStoreTests: XCTestCase {
     }
 
     func testStageMovesTheFileToReadyAndReplacesAnOlderOne() throws {
-        let first = try UnsavedStore.store(Data([1, 2, 3]), name: "IMG_2")
+        let first = try UnsavedStore.store(Data([1, 2, 3]), name: "IMG_2", inApp: false)
         let ready = try UnsavedStore.stage(first)
         XCTAssertEqual(ready.deletingLastPathComponent().lastPathComponent, "ready")
         XCTAssertFalse(FileManager.default.fileExists(atPath: first.path))
         // The develop's DNG with a preview and the original raw share a name: the later move wins.
-        let again = try UnsavedStore.store(Data([9, 9]), name: "IMG_2")
+        let again = try UnsavedStore.store(Data([9, 9]), name: "IMG_2", inApp: false)
         let replaced = try UnsavedStore.stage(again)
         XCTAssertEqual(replaced, ready)
         XCTAssertEqual(try Data(contentsOf: replaced), Data([9, 9]))
@@ -91,7 +91,7 @@ final class UnsavedStoreTests: XCTestCase {
 
     func testUniqueNameAvoidsQueuedFiles() throws {
         UnsavedStore.resetHandedOutNames()
-        _ = try UnsavedStore.store(Data([1]), name: "IMG_6")
+        _ = try UnsavedStore.store(Data([1]), name: "IMG_6", inApp: false)
         XCTAssertEqual(UnsavedStore.uniqueName("IMG_6"), "IMG_6_2")
     }
 
@@ -113,8 +113,8 @@ final class UnsavedStoreTests: XCTestCase {
     }
 
     func testRecoverQueuedMovesWhatACrashLeftToReady() throws {
-        _ = try UnsavedStore.store(Data([1]), name: "IMG_3")
-        _ = try UnsavedStore.store(Data([0xFF, 0xD8]), name: "IMG_4")
+        _ = try UnsavedStore.store(Data([1]), name: "IMG_3", inApp: false)
+        _ = try UnsavedStore.store(Data([0xFF, 0xD8]), name: "IMG_4", inApp: false)
         XCTAssertEqual(UnsavedStore.recoverQueued(), 2)
         XCTAssertTrue(UnsavedStore.files(in: UnsavedStore.queued).isEmpty)
         XCTAssertEqual(UnsavedStore.files(in: UnsavedStore.ready).map(\.lastPathComponent), ["IMG_3.dng", "IMG_4.jpg"])
@@ -134,7 +134,7 @@ final class UnsavedStoreTests: XCTestCase {
     }
 
     func testRecoverQueuedDropsARawWhoseDngIsAlreadyInReady() throws {
-        _ = try UnsavedStore.store(Data([1]), name: "IMG_11")
+        _ = try UnsavedStore.store(Data([1]), name: "IMG_11", inApp: false)
         try Data([7, 7]).write(to: UnsavedStore.readyURL(name: "IMG_11", ext: "dng"))
         XCTAssertEqual(UnsavedStore.recoverQueued(), 0)
         XCTAssertTrue(UnsavedStore.files(in: UnsavedStore.queued).isEmpty)
@@ -143,7 +143,7 @@ final class UnsavedStoreTests: XCTestCase {
     }
 
     func testRecoverQueuedPrefersTheDevelopedDng() throws {
-        _ = try UnsavedStore.store(Data([1]), name: "IMG_12")
+        _ = try UnsavedStore.store(Data([1]), name: "IMG_12", inApp: false)
         try Data([8, 8]).write(to: UnsavedStore.developedURL(name: "IMG_12", ext: "dng"))
         try Data([9]).write(to: UnsavedStore.developedURL(name: "IMG_13", ext: "dng"))
         XCTAssertEqual(UnsavedStore.recoverQueued(), 1)

@@ -225,6 +225,33 @@ day, **M** two to five days, **L** one to three weeks.
   It is iOS-only C++ today; to use it on Android move it to `engine/src/main/cpp` and call it from the shot develop.
   Port only if Android night shots show blue or green shadows after item 2.
 
+## Item 13. Photo editor in the gallery (iOS, December 2026)
+
+- Priority: high. Effort: L, best done in the stages below. Needs phone check: yes.
+- Added 2026-12-25. As above, nothing here was built or run on Android.
+- What it is: **Edit** in the iOS gallery, with Look, Adjust, Retouch and Crop. User side: `docs/camera.md`; feature rows:
+  `docs/features-camera.md`; screens and rules: `design/ios-camera/40-editor-simpler-spec.md`.
+- iOS source: `ios/Camera/edit/` (screens, store, export, presets), `ios/Camera/gallery/`, engine `session/WorkingCopy.swift`
+  (a small copy of the photo the screen is drawn from) and the files named below.
+
+What is new in the shared parts, and what Android and the web do with it today:
+
+| Part | Where | Android and web today |
+|---|---|---|
+| Recipe marks `wideColor`, `wideFilm`, `labSaturation` | `DevelopParams.swift`, `shaders/wide_color.glsl` | Not read, sRGB as before. A photo without the marks must look as it always did, so a port has to keep them off for old photos |
+| Display P3 film tables | `ios/luts/spektrafilm_p3/` | Not used. They go with `wideFilm` only |
+| Up to 16 mask layers | `Masks.maxLayers`, `MAX_LAYERS` (set to 16 by `ios/shaders/gen.sh`) | 4, the default in `develop.glsl`. An XMP from the iPhone can hold more; check what is dropped |
+| Levels and curves, RGB, luma and Lab | `Tone.swift`, `shaders/tone.glsl` | Not rendered |
+| Last step over film and effects | `Finish.swift`, `shaders/finish.glsl` | Not rendered |
+| Halation of its own (`filmHalo`) | `metal/FilmHalo.swift`, `shaders/film_halo.glsl` | Not rendered. Film's own small halation is unchanged |
+| Retouch of each face, eyes and teeth (`faces`) | `FaceRetouch.swift`, `retouch/FaceRetouchMap.swift` | Not rendered. The portrait sliders are unchanged |
+| Film frame and date over an edited RAW (`imprint`) | `Imprint.swift`, `metal/ImprintPass.swift` | Not in edits files, only in the camera's own record |
+| Capture record in the DNG, private tag 55221 | `CaptureRecipe.swift`, `DngTags` in `session/RenderContext.swift` | Not read or written. Other apps skip the tag. The raw data is not touched |
+| Denoise blur taken across, then down | `Helpers.metal`, `WaveletDenoise.swift` | Still 25 reads per level; the same split should work there |
+
+Suggested stages: a read-only port of the record and marks first, then light and colour with autosave and revert, then
+films and effects, masks, retouch, and export last.
+
 ## Not worth porting
 
 - Everything that rests on Apple frameworks or iOS 26-27 APIs: finding and naming the object under a double tap

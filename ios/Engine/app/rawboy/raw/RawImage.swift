@@ -122,6 +122,12 @@ public final class RawImage: @unchecked Sendable {
         }
     }
 
+    /** Holds [preview]'s pixels as if they were a whole photo's: something to heal without the raw. */
+    static func of(_ preview: PreviewImage, displayReferred: Bool) -> RawImage? {
+        preview.pixels.withUnsafeBufferPointer { rb_open_halves($0.baseAddress, Int32(preview.width), Int32(preview.height), displayReferred) }
+            .map(RawImage.init(handle:))
+    }
+
     deinit { close() }
 
     /** Downscaled copy; [boostHighlights] makes it a bloom source (see rawboy::downsample). */
@@ -423,7 +429,22 @@ public struct PhotoMetadata: Sendable {
     public let subSecTimeOriginal, offsetTimeOriginal: String
     public let exposureTime, fNumber, exposureBias, focalLength, focalLength35mm: Double
     public let iso: Float
-    public let gps: Gps?
+    public private(set) var gps: Gps?
+    /** The UserComment to write; what a photo's own says isn't read here (ExifComment). */
+    public private(set) var comment = ""
+
+    public func commented(_ text: String) -> PhotoMetadata {
+        var m = self
+        m.comment = text
+        return m
+    }
+
+    /** The same without where the photo was taken. */
+    public var withoutGps: PhotoMetadata {
+        var m = self
+        m.gps = nil
+        return m
+    }
 
     init(_ m: RBMetadata) {
         make = String(cString: m.make)

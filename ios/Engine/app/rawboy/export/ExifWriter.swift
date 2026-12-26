@@ -52,7 +52,7 @@ enum ExifWriter {
         Entry(tag: tag, type: type, count: values.count,
               bytes: values.flatMap { type == short ? le16(UInt16($0)) : le32(UInt32($0)) })
     }
-    private static func undefinedEntry(_ tag: UInt16, _ bytes: [UInt8]) -> Entry {
+    static func undefinedEntry(_ tag: UInt16, _ bytes: [UInt8]) -> Entry {
         Entry(tag: tag, type: undefined, count: bytes.count, bytes: bytes)
     }
     static func rationals(_ tag: UInt16, _ values: [(UInt32, UInt32)]) -> Entry {
@@ -98,7 +98,7 @@ enum ExifWriter {
         static let exifIfd: UInt16 = 0x8769, gpsIfd: UInt16 = 0x8825
         static let exposureTime: UInt16 = 0x829a, fNumber: UInt16 = 0x829d, iso: UInt16 = 0x8827
         static let exifVersion: UInt16 = 0x9000, dateTimeOriginal: UInt16 = 0x9003, offsetTimeOriginal: UInt16 = 0x9011
-        static let exposureBias: UInt16 = 0x9204, focalLength: UInt16 = 0x920a, subSecTimeOriginal: UInt16 = 0x9291
+        static let exposureBias: UInt16 = 0x9204, userComment: UInt16 = 0x9286, focalLength: UInt16 = 0x920a, subSecTimeOriginal: UInt16 = 0x9291
         static let colorSpace: UInt16 = 0xa001, focalLength35mm: UInt16 = 0xa405
         static let lensMake: UInt16 = 0xa433, lensModel: UInt16 = 0xa434
         static let gpsVersion: UInt16 = 0, gpsLatRef: UInt16 = 1, gpsLat: UInt16 = 2, gpsLonRef: UInt16 = 3
@@ -111,7 +111,7 @@ enum ExifWriter {
         return [rationalOf(v[0], 1), rationalOf(v[1], 1), rationalOf(v[2], 10000)]
     }
 
-    private static func ifds(_ m: PhotoMetadata) -> (ifd0: [Entry], exif: [Entry], gps: [Entry]) {
+    private static func ifds(_ m: PhotoMetadata, _ colorSpace: Int) -> (ifd0: [Entry], exif: [Entry], gps: [Entry]) {
         var ifd0: [Entry] = []
         if !text(m.make).isEmpty { ifd0.append(asciiEntry(T.make, text(m.make))) }
         if !text(m.model).isEmpty { ifd0.append(asciiEntry(T.model, text(m.model))) }
@@ -137,7 +137,8 @@ enum ExifWriter {
         }
         if known(m.focalLength) { exif.append(rationals(T.focalLength, [rationalOf(m.focalLength, 100)])) }
         if matches(m.subSecTimeOriginal, #"^\d+$"#) { exif.append(asciiEntry(T.subSecTimeOriginal, m.subSecTimeOriginal)) }
-        exif.append(shortEntry(T.colorSpace, 1))  // sRGB
+        if !text(m.comment).isEmpty { exif.append(undefinedEntry(T.userComment, Array("ASCII\0\0\0".utf8) + Array(text(m.comment).utf8))) }
+        exif.append(shortEntry(T.colorSpace, colorSpace))  // 1 = sRGB (ColorProfiles.exifColorSpace)
         if known(m.focalLength35mm) {
             exif.append(shortEntry(T.focalLength35mm, Int(min(65535, m.focalLength35mm).rounded())))
         }
@@ -199,8 +200,8 @@ enum ExifWriter {
      * Returns its size (which doesn't depend on the entries' values, only on their types and counts) and a writer
      * that fills the block starting at [base] of its buffer.
      */
-    static func tiffIfds(_ m: PhotoMetadata?, own: [Entry]) -> (size: Int, write: (inout [UInt8], Int) -> Void) {
-        let parts = m.map { ifds($0) }
+    static func tiffIfds(_ m: PhotoMetadata?, own: [Entry], colorSpace: Int = 1) -> (size: Int, write: (inout [UInt8], Int) -> Void) {
+        let parts = m.map { ifds($0, colorSpace) }
         let meta = parts?.ifd0 ?? [], exif = parts?.exif ?? [], gps = parts?.gps ?? []
         var ifd0 = own + meta.filter { e in !own.contains { $0.tag == e.tag } }
         // Pointers to the sub-IFDs are LONG entries in IFD0; their values are set once offsets are known.
@@ -225,8 +226,8 @@ enum ExifWriter {
     }
 
     /** The complete APP1 segment (marker, length, "Exif\0\0", TIFF block). */
-    static func exifSegment(_ m: PhotoMetadata) -> [UInt8]? {
-        let tiff = tiffIfds(m, own: [])
+    static func exifSegment(_ m: PhotoMetadata, colorSpace: Int = 1) -> [UInt8]? {
+        let tiff = tiffIfds(m, own: [], colorSpace: colorSpace)
         let header = 10  // FFE1, length, "Exif\0\0"
         if tiff.size + 8 > 0xffff { return nil }
         var out = [UInt8](repeating: 0, count: header + tiff.size)
@@ -255,8 +256,8 @@ enum ExifWriter {
      * itself (HEIC): read back from a 1 x 1 JPEG carrying our APP1, so both formats hold the same values. Empty if
      * anything fails (the image is written without them).
      */
-    static func imageIOProperties(_ m: PhotoMetadata) -> [CFString: Any] {
-        guard let segment = exifSegment(m) else { return [:] }
+    static func imageIOProperties(_ m: PhotoMetadata, colorSpace: Int = 1) -> [CFString: Any] {
+        guard let segment = exifSegment(m, colorSpace: colorSpace) else { return [:] }
         let pixel = Data([128, 128, 128, 255]) as CFData
         guard let provider = CGDataProvider(data: pixel),
               let image = CGImage(width: 1, height: 1, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: 4,
@@ -284,10 +285,68 @@ enum ExifWriter {
         return out
     }
 
-    /** Adds the EXIF segment to the JPEG at [url]. Best effort: the image is already written. */
-    static func addExif(to url: URL, metadata: PhotoMetadata) {
-        guard let segment = exifSegment(metadata), let jpeg = try? Data(contentsOf: url),
-              let out = insertExif(jpeg, segment) else { return }
-        try? out.write(to: url, options: .atomic)
+    /**
+     * Adds the EXIF segment to the JPEG at [url]; [p3]: its pixels are Display P3. [icc]: a colour profile to add as well, for an
+     * encoder that wrote none. Without a profile (sRGB) it is best effort: the image is already written. A profile that can't be
+     * written throws, because P3 numbers without it show the wrong colours.
+     */
+    static func addExif(to url: URL, metadata: PhotoMetadata, p3: Bool = false, icc: [UInt8] = []) throws {
+        let segments = (exifSegment(metadata, colorSpace: ColorProfiles.exifColorSpace(p3: p3)) ?? []) + ColorProfiles.jpegSegment(icc)
+        if segments.isEmpty { return }
+        do {
+            guard let out = insertExif(try Data(contentsOf: url), segments) else { throw MetalError(message: "Cannot tag the JPEG") }
+            try out.write(to: url, options: .atomic)
+        } catch {
+            if !icc.isEmpty { throw error }
+        }
+    }
+
+    // MARK: - PNG
+
+    /** Adds the EXIF block to the PNG at [url] (its eXIf chunk); one that is there already goes. */
+    static func addPngExif(to url: URL, metadata: PhotoMetadata, colorSpace: Int) throws {
+        let tiff = tiffIfds(metadata, own: [], colorSpace: colorSpace)
+        var block = [UInt8](repeating: 0, count: tiff.size)
+        tiff.write(&block, 0)
+        guard let out = insertPngExif(try Data(contentsOf: url, options: .mappedIfSafe), block) else {
+            throw MetalError(message: "Cannot tag the PNG")
+        }
+        try out.write(to: url, options: .atomic)
+    }
+
+    /** [png] with [block] as its eXIf chunk, which must stand before the pixels; nil when it is no PNG. */
+    static func insertPngExif(_ png: Data, _ block: [UInt8]) -> Data? {
+        let png = png.startIndex == 0 ? png : Data(png)
+        guard png.count > 8, png.prefix(8).elementsEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]) else { return nil }
+        var out = Data(capacity: png.count + block.count + 12)
+        out.append(png.prefix(8))
+        var at = 8, done = false
+        while at + 12 <= png.count {
+            let length = png[at..<at + 4].reduce(0) { $0 << 8 | Int($1) }
+            let end = at + 12 + length
+            guard end <= png.count else { return nil }
+            let type = String(decoding: png[at + 4..<at + 8], as: UTF8.self)
+            if type == "IDAT", !done {
+                out.append(contentsOf: pngChunk("eXIf", block))
+                // The rest is pixels: as it is.
+                out.append(png[at...])
+                done = true
+                break
+            }
+            if type != "eXIf" { out.append(png[at..<end]) }
+            at = end
+        }
+        return done ? out : nil
+    }
+
+    private static func pngChunk(_ type: String, _ data: [UInt8]) -> [UInt8] {
+        func be32(_ v: UInt32) -> [UInt8] { le32(v).reversed() }
+        let body = Array(type.utf8) + data
+        var crc: UInt32 = 0xffff_ffff
+        for b in body {
+            crc ^= UInt32(b)
+            for _ in 0..<8 { crc = crc >> 1 ^ (crc & 1 == 1 ? 0xedb8_8320 : 0) }
+        }
+        return be32(UInt32(data.count)) + body + be32(~crc)
     }
 }

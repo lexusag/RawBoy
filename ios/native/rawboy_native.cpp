@@ -120,6 +120,21 @@ RBImage* rb_open_pixels(const uint16_t* rgba, int width, int height, size_t rowB
     return nullptr;
 }
 
+RBImage* rb_open_halves(const uint16_t* rgb, int width, int height, bool displayReferred) {
+    if (!rgb || width <= 0 || height <= 0) return nullptr;
+    try {
+        auto handle = std::make_unique<RBImage>();
+        DecodedImage& image = handle->image;
+        image.width = image.sensorWidth = width;
+        image.height = image.sensorHeight = height;
+        image.displayReferred = displayReferred;
+        image.rgb.assign(rgb, rgb + static_cast<size_t>(width) * height * 3);
+        return handle.release();
+    } catch (const std::bad_alloc&) {
+        return nullptr;
+    }
+}
+
 void rb_close(RBImage* image) { delete image; }
 bool rb_display_referred(const RBImage* image) { return image->image.displayReferred; }
 

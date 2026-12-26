@@ -49,6 +49,11 @@ struct CameraScreen: View {
     @ObservedObject var vm: CameraViewModel
     @State private var showSettings = false
     @State private var showGallery = false
+    /** Settings sends to the gallery's shots that are only here: once its sheet is down. */
+    @State private var showInApp = false
+    @State private var galleryFilter: GalleryFilter?
+    /** The photo that was in the editor when the system ended the app. */
+    @State private var restoreEdit: EditSession?
     @State private var stockTrayOpen = false
     /** The FX panel (the FX button, or its chip sideways): it takes the stock tray's place, so one of the two is open. */
     @State private var fxOpen = false
@@ -418,7 +423,7 @@ struct CameraScreen: View {
             // Before `ignoresSafeArea`: the capture event's modifier hosts its content in a UIKit view, and no touch
             // reaches what lies outside that view. Around the whole screen it was as big as the safe area, and
             // landscape's columns, which lie beside it, couldn't be tapped.
-            .modifier(HardwareShutter(enabled: !showSettings && !showGallery, down: vm.hardwareButtonDown,
+            .modifier(HardwareShutter(enabled: !showSettings && !showGallery && vm.timelapseToEdit == nil && vm.longExposureResult == nil, down: vm.hardwareButtonDown,
                                       action: vm.hardwareShutter))
             .ignoresSafeArea(.container, edges: landscape ? .all : [])
             // The Night capsule is portrait only: turned sideways, Night goes off rather than stay armed unseen.
@@ -442,7 +447,17 @@ struct CameraScreen: View {
         .background(Color.black)
         .foregroundStyle(.white)
         // Messages (heat, errors, saving) show in the viewfinder's bottom stack, above the lenses, never over the controls.
-        .sheet(isPresented: $showSettings) { SettingsSheet(vm: vm) }
+        .sheet(isPresented: $showSettings, onDismiss: {
+            guard showInApp else { return }
+            showInApp = false
+            galleryFilter = .onlyInRawBoy
+            showGallery = true
+        }) {
+            SettingsSheet(vm: vm, onShowInApp: {
+                showInApp = true
+                showSettings = false
+            })
+        }
         .sheet(
             isPresented: Binding(
                 get: { vm.longExposureResult != nil },
@@ -463,9 +478,14 @@ struct CameraScreen: View {
                     .gesture(DragGesture(minimumDistance: 0).onEnded { _ in vm.userActivity() })
             }
         }
-        .fullScreenCover(isPresented: $showGallery, onDismiss: { vm.syncLastShotFromGallery() }) {
+        .fullScreenCover(isPresented: $showGallery, onDismiss: {
+            restoreEdit = nil
+            galleryFilter = nil
+            vm.syncLastShotFromGallery()
+        }) {
             GalleryView(store: vm.gallery, onDismiss: { showGallery = false },
-                        saveTimelapse: { await vm.saveTimelapseVideo($0) })
+                        saveTimelapse: { await vm.saveTimelapseVideo($0) }, restore: restoreEdit, onEditor: vm.photoEditorOpened,
+                        savesInApp: vm.settings.onlyInRawBoy, openFilter: galleryFilter)
         }
         // A timelapse take that just ended opens its editor; the camera behind it is stopped like behind the gallery.
         .fullScreenCover(item: $vm.timelapseToEdit) { manifest in
@@ -482,9 +502,38 @@ struct CameraScreen: View {
         .onChange(of: showGallery) { _, open in
             if open { vm.galleryOpened() } else { vm.galleryClosed() }
         }
+        // The system ended the app while a photo was being edited, moments ago: back to it. Later the camera comes first.
+        .onAppear {
+            guard let session = vm.gallery.editing.store.session else { return }
+            if session.isFresh(Date()) {
+                restoreEdit = session
+                vm.gallery.refresh()
+                showGallery = true
+            } else {
+                vm.gallery.editing.store.session = nil
+            }
+        }
         #if DEBUG
         // Debug: RAWBOY_OPEN_GALLERY=1 opens the gallery at launch (the simulator has no shots to tap).
         .onAppear { if ProcessInfo.processInfo.environment["RAWBOY_OPEN_GALLERY"] != nil { showGallery = true } }
+        // Debug: RAWBOY_SEED_GALLERY=a.RAF:b.jpg copies these files of the Mac into the gallery's albums (JPEGs into the
+        // photos', the rest into the raws').
+        .task {
+            for path in ProcessInfo.processInfo.environment["RAWBOY_SEED_GALLERY"]?.split(separator: ":") ?? [] {
+                let from = URL(fileURLWithPath: String(path))
+                let file = FileManager.default.temporaryDirectory.appendingPathComponent(from.lastPathComponent)
+                try? FileManager.default.copyItem(at: from, to: file)
+                let photo = from.pathExtension.lowercased() == "jpg"
+                _ = try? await PhotoLibraryOutput.save(file, naming: photo ? CameraViewModel.jpegNaming : CameraViewModel.rawNaming)
+            }
+            // Debug: RAWBOY_SEED_IN_APP, the same for shots that stay in the app; "a.jpg+a.dng" is one shot.
+            for shot in ProcessInfo.processInfo.environment["RAWBOY_SEED_IN_APP"]?.split(separator: ":") ?? [] {
+                let dir = FileManager.default.temporaryDirectory
+                let files = shot.split(separator: "+").compactMap { try? InAppLibrary.copy(of: URL(fileURLWithPath: String($0)), into: dir) }
+                _ = try? InAppLibrary.shared.add(files)
+            }
+            vm.gallery.refresh()
+        }
         #endif
         .onChange(of: vm.shutterCount) { _, _ in
             // Shutter feedback: the viewfinder blinks dark, the shutter button dips, and a haptic tick.
@@ -790,7 +839,9 @@ struct CameraScreen: View {
                 Text("● " + time)
             }
         }
-            .font(.caption.monospacedDigit().weight(.semibold)).foregroundStyle(NoticeColors.critical)
+            .font(.caption.monospacedDigit().weight(.semibold))
+            // As text the red is the lighter one: the critical red is under 4.5:1 on dark grey.
+            .foregroundStyle(onPicture ? NoticeColors.critical : RawBoyColors.danger)
             .lineLimit(1).minimumScaleFactor(0.7)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(tr("Recording %s seconds", seconds))
@@ -842,7 +893,7 @@ struct CameraScreen: View {
                         Image(systemName: "arrow.clockwise")
                         Text("\(vm.unsaved)").font(.caption2.monospacedDigit())
                     }
-                    .font(.caption.weight(.semibold)).foregroundStyle(NoticeColors.critical)
+                    .font(.caption.weight(.semibold)).foregroundStyle(RawBoyColors.danger)
                     .barHitArea()
                 }
                 .buttonStyle(.plain)
@@ -930,7 +981,7 @@ struct CameraScreen: View {
                                 .foregroundStyle(.white)
                                 .padding(.horizontal, 4)
                                 .frame(minWidth: 16, minHeight: 16)
-                                .background(Capsule().fill(NoticeColors.critical))
+                                .background(Capsule().fill(NoticeColors.badge))
                                 .offset(x: -2, y: 2)
                         }
                         .contentShape(Rectangle())
@@ -2134,9 +2185,20 @@ struct CameraScreen: View {
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("cam.gallery")
                 .accessibilityLabel(tr("Gallery"))
-                .accessibilityValue(savingShown ? tr("Saving %s…", vm.pending) : "")
+                .accessibilityValue([savingShown ? tr("Saving %s…", vm.pending) : nil, vm.settings.onlyInRawBoy ? tr("Only in RawBoy") : nil]
+                    .compactMap { $0 }.joined(separator: ", "))
             } else {
                 Color.clear
+            }
+            if vm.settings.onlyInRawBoy {
+                // Where the next shot goes, before it is taken: also with no photo here yet.
+                Image(systemName: InAppMark.symbol).font(.system(size: 10, weight: .semibold)).foregroundStyle(.white)
+                    .frame(width: 20, height: 20)
+                    .background(Color.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 5))
+                    .padding(3)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
             }
             if savingShown {
                 // Over the picture it has, dimmed: the new one isn't in its file yet.
@@ -2535,8 +2597,10 @@ private struct QrBar: View {
             Button(action: onOpen) {
                 HStack(spacing: 8) {
                     Image(systemName: "qrcode").font(.subheadline)
-                    Text(label).font(.subheadline).lineLimit(1).truncationMode(.tail)
+                    if case let .link(_, _, host) = code { LinkHostText(host: LinkHost(host)) }
+                    else { Text(label).font(.subheadline).lineLimit(1).truncationMode(.tail) }
                     Text(tr(code.verb)).font(.subheadline.weight(.semibold)).foregroundStyle(Color.accentColor)
+                        .fixedSize()
                 }
                 .padding(.leading, 14)
                 .padding(.vertical, 10)
@@ -2554,8 +2618,26 @@ private struct QrBar: View {
         // Plain: Button Shapes would draw a capsule behind each half.
         .buttonStyle(.plain)
         .foregroundStyle(.white)
-        .background(Capsule().fill(Color.black.opacity(0.8)))
+        // A capsule at one line; a very long domain makes it taller.
+        .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(Color.black.opacity(0.8)))
         .frame(maxWidth: 360)
+    }
+}
+
+/** A link's site: the domain always whole, on more lines if it must, and as much of the subdomains as fits before it. */
+private struct LinkHostText: View {
+    let host: LinkHost
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            ForEach(host.shortened, id: \.self) { text($0).lineLimit(1) }
+            text("").fixedSize(horizontal: false, vertical: true)
+        }
+        .font(.subheadline)
+    }
+
+    private func text(_ subdomains: String) -> Text {
+        Text(subdomains).foregroundStyle(.white.opacity(0.65)) + Text(host.domain).fontWeight(.semibold)
     }
 }
 

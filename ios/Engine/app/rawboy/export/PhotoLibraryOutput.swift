@@ -16,11 +16,13 @@ public enum PhotoLibraryOutput {
     /**
      * Moves [file] into Photos, as a video when [video] (the temporary file is deleted afterwards). Returns the created
      * asset's localIdentifier. With [keepOnFailure] the file stays where it is when Photos refuses it (no access, disk
-     * full), so the caller can offer a retry; it is deleted only once Photos has it.
+     * full), so the caller can offer a retry; it is deleted only once Photos has it. [created]: the asset's date, else the
+     * file's own. [onPlaceholder] hears the new asset's id before Photos has it, on Photos' thread.
      */
     @discardableResult
     public static func save(_ file: URL, naming: OutputNaming = OutputNaming(), video: Bool = false,
-                            keepOnFailure: Bool = false) async throws -> String? {
+                            keepOnFailure: Bool = false, created: Date? = nil,
+                            onPlaceholder: (@Sendable (String) -> Void)? = nil) async throws -> String? {
         var saved = false
         defer { if saved || !keepOnFailure { try? FileManager.default.removeItem(at: file) } }
         let fullAccess = try await requestAccess()
@@ -30,7 +32,9 @@ public enum PhotoLibraryOutput {
         try await PHPhotoLibrary.shared().performChanges {
             let request = PHAssetCreationRequest.forAsset()
             request.addResource(with: video ? .video : .photo, fileURL: file, options: resourceOptions(file))
+            if let created { request.creationDate = created }
             createdId = request.placeholderForCreatedAsset?.localIdentifier
+            if let createdId { onPlaceholder?(createdId) }
             add(request, to: [album])
         }
         saved = true
@@ -43,10 +47,11 @@ public enum PhotoLibraryOutput {
      * (Photos' "Use RAW as Original" in Edit; shared with the photo as a pair). Two separate assets lose the look:
      * Photos renders a DNG with its own RAW develop once it is edited. The asset joins every album in [albums] that
      * can be made. Both files are deleted once Photos has them and kept on failure, so the caller can fall back to
-     * saving them one by one (Photos refuses some pairs) or retry later.
+     * saving them one by one (Photos refuses some pairs) or retry later. [created], [onPlaceholder]: as for [save].
      */
     @discardableResult
-    public static func savePair(photo: URL, raw: URL, albums names: [String]) async throws -> String? {
+    public static func savePair(photo: URL, raw: URL, albums names: [String], created: Date? = nil,
+                                onPlaceholder: (@Sendable (String) -> Void)? = nil) async throws -> String? {
         let fullAccess = try await requestAccess()
         var targets: [PHAssetCollection?] = []
         if fullAccess {
@@ -60,7 +65,9 @@ public enum PhotoLibraryOutput {
             let request = PHAssetCreationRequest.forAsset()
             request.addResource(with: .photo, fileURL: photo, options: resourceOptions(photo))
             request.addResource(with: .alternatePhoto, fileURL: raw, options: resourceOptions(raw))
+            if let created { request.creationDate = created }
             createdId = request.placeholderForCreatedAsset?.localIdentifier
+            if let createdId { onPlaceholder?(createdId) }
             add(request, to: targets)
         }
         try? FileManager.default.removeItem(at: photo)
