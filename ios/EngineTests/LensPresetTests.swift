@@ -62,6 +62,22 @@ final class LensPresetTests: XCTestCase {
         XCTAssertEqual(Presets.putLensPreset([a], b).count, 2)
     }
 
+    func testReadingTheFileAgainKeepsTheIdsOfPickedPresets() throws {
+        let helios = Presets.captureLens(params { $0.lensDistortion = 5 }, lens: "", name: "Helios 44-2")
+        let jupiter = Presets.captureLens(params { $0.lensDistortion = 2 }, lens: "", name: "Jupiter-9")
+        let known = [helios, jupiter]
+        // The file has no ids: every read makes new ones. Meanwhile one was renamed and one added.
+        var renamed = jupiter
+        renamed.name = "Jupiter 85"
+        let fifty = Presets.captureLens(params { $0.lensDistortion = 7 }, lens: "50mm")
+        let reloaded = try Presets.decode(Presets.encode([fifty, renamed, helios]))
+        XCTAssertNotEqual(reloaded[2].id, helios.id)
+        let list = Presets.keepingLensPresetIds(reloaded, from: known)
+        XCTAssertEqual(list.map(\.id), [reloaded[0].id, jupiter.id, helios.id])
+        XCTAssertEqual(list.map(\.name), ["50mm", "Jupiter 85", "Helios 44-2"])
+        XCTAssertEqual(Presets.chosenLensPreset(list, choice: helios.id, lens: ""), list[2])
+    }
+
     func testSavingAgainReplacesTheOneForThatLens() {
         let first = Presets.captureLens(params { $0.lensDistortion = 5 }, lens: "50mm")
         let other = Presets.captureLens(params { $0.lensDistortion = 9 }, lens: "85mm")

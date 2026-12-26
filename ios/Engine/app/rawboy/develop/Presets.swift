@@ -180,6 +180,27 @@ public enum Presets {
     }
 
     /**
+     * [reloaded] (lens presets read from a file again) under the ids [known] has for them. A preset file holds no ids
+     * ([decode] makes fresh ones), and a picked lens preset is remembered by id. The same lens and name is the same
+     * preset; else one of the same lens and settings (a rename). The rest keep their new ids.
+     */
+    public static func keepingLensPresetIds(_ reloaded: [Preset], from known: [Preset]) -> [Preset] {
+        var list = reloaded
+        var free = known
+        var matched = Set<Int>()
+        func match(_ isSame: (Preset, Preset) -> Bool) {
+            for i in list.indices where !matched.contains(i) {
+                guard let j = free.firstIndex(where: { same($0.lens ?? "", list[i].lens ?? "") && isSame($0, list[i]) }) else { continue }
+                list[i].id = free.remove(at: j).id
+                matched.insert(i)
+            }
+        }
+        match { same($0.name, $1.name) }
+        match { $0.groups == $1.groups && $0.values == $1.values }
+        return list
+    }
+
+    /**
      * [presets] with [lensPreset] in place of the one it updates, keeping its id and position; else added at the end.
      * It updates the one of the same name for the same lens (or for no lens, as manual lenses record), so one photo can
      * save several named lens presets side by side.
