@@ -57,6 +57,14 @@ final class IntervalPlanTests: XCTestCase {
         XCTAssertEqual(IntervalForecast.missing(35_000_000_000, freeBytes: 36_000_000_000), 0)
     }
 
+    func testDarkSeriesDoesNotShrinkTheEstimate() {
+        var s = IntervalSettings()
+        s.frameBytes[IntervalFormat.heic.rawValue] = 1_200_000
+        XCTAssertEqual(s.bytesPerFrame(.heic), IntervalFormat.heic.typicalBytes)
+        s.frameBytes[IntervalFormat.heic.rawValue] = 3_000_000
+        XCTAssertEqual(s.bytesPerFrame(.heic), 3_000_000)
+    }
+
     func testFormats() {
         XCTAssertEqual(IntervalFormat.allCases.map { IntervalFrame.fileName(7, $0) }, ["00007.heic", "00007.jpg", "00007.dng", "00007.dng"])
         let s = IntervalSettings()

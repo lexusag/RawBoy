@@ -3995,6 +3995,7 @@ final class CameraViewModel: ObservableObject {
         if RecordingGuard.refusal(freeBytes: .max, battery: UIDevice.current.batteryLevel, charging: Self.isCharging) != nil {
             return failRecordingStart(tr("The battery is too low to record"), because: .battery)
         }
+        interval.checkFree()
         if interval.blocked {
             UINotificationFeedbackGenerator().notificationOccurred(.warning)
             return failRecordingStart(tr("Not enough space for this series: %s missing. Choose a lighter format, a shorter series or an SSD.",

@@ -137,7 +137,8 @@ struct IntervalSettings: Codable, Equatable, Sendable {
         frameBytes = ((try? c.decodeIfPresent([String: Int64].self, forKey: .frameBytes)) ?? nil) ?? [:]
     }
 
-    func bytesPerFrame(_ format: IntervalFormat) -> Int64 { max(1, frameBytes[format.rawValue] ?? format.typicalBytes) }
+    /** Never under the usual size: a series shot in the dark weighs half of one in daylight, which has to fit too. */
+    func bytesPerFrame(_ format: IntervalFormat) -> Int64 { max(format.typicalBytes, frameBytes[format.rawValue] ?? 0) }
 
     /** The interval in use: never shorter than the format can be written. */
     var step: Int { max(interval, format.minInterval) }

@@ -147,7 +147,17 @@ final class IntervalRecorder: ObservableObject {
 
     func refreshFree() async {
         let folder = folder ?? drive?.url
-        var bytes = await Task.detached(priority: .utility) { Self.freeBytes(folder) }.value
+        take(free: await Task.detached(priority: .utility) { Self.freeBytes(folder) }.value)
+    }
+
+    /** The disk a series would go to and its space as they are right now, for the press of the shutter. */
+    func checkFree() {
+        findDrive()
+        take(free: Self.freeBytes(drive?.url))
+    }
+
+    private func take(free read: Int64?) {
+        var bytes = read
         #if DEBUG
         // A full phone, for the screenshots.
         if let set = ProcessInfo.processInfo.environment["RAWBOY_FREE_BYTES"].flatMap({ Int64($0) }) { bytes = set }
