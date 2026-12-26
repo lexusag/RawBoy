@@ -619,6 +619,8 @@ struct CameraScreen: View {
 
     /** The menu of a series' formats, opened by the RAW button. */
     @State private var formatMenu = false
+    /** IntervalSetup's, which the menu of formats stands on. */
+    @State private var setupHeight: CGFloat = 0
     @State private var drivePicker = false
 
     private func closeLongMenu() {
@@ -1115,14 +1117,8 @@ struct CameraScreen: View {
     /** RAW on = white, off = struck through and dim. Not in video mode: its place stays, so Settings doesn't move. */
     @ViewBuilder private var rawButton: some View {
         if vm.intervalOn {
-            // A series is always RAW: the button chooses which.
-            Button { withAnimation(.easeOut(duration: 0.16)) { formatMenu.toggle() } } label: {
-                Text("RAW").font(.caption.bold()).foregroundStyle(rawMismatch ? NoticeColors.warning : formatMenu ? NoticeColors.lock : .white).barHitArea()
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(tr("Series format"))
-            .accessibilityValue(IntervalText.name(vm.interval.settings.format))
-            .accessibilityIdentifier("cam.interval.format")
+            // The format is beside the interval and the length (IntervalSetup).
+            Color.clear.frame(width: cameraHitSize, height: cameraHitSize)
         } else if !vm.videoMode {
             Button { vm.setKeepDng(!vm.settings.keepDng) } label: {
                 // Orange where the format being recorded isn't the chosen one (the lens has no ProRAW, or no Bayer RAW),
@@ -1363,15 +1359,15 @@ struct CameraScreen: View {
                 .padding(.top, top + (vm.settings.showHistogram ? 36 + 6 : 4))
                 .padding(.trailing, landscape ? Self.sidewaysInset : Self.rowInset)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-        } else if vm.intervalOn, vm.status == .ready, !vm.compare {
+        } else if series != nil, vm.status == .ready, !vm.compare {
             SeriesSpaceWidget(interval: vm.interval)
-                .padding(.top, (landscape ? Self.sidewaysInset : Self.rowCenter - 18) + (vm.settings.showHistogram && series == nil ? 36 + 6 : 0))
+                .padding(.top, landscape ? Self.sidewaysInset : Self.rowCenter - 18)
                 .padding(.trailing, landscape ? Self.sidewaysInset : Self.rowInset)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
         }
     }
 
-    /** Interval's own things at the picture's top: smooth exposure under the eye, and the menu of formats by the RAW button. */
+    /** Interval's own things over the picture: smooth exposure under the eye, and the menu of formats. */
     @ViewBuilder private func intervalTop(landscape: Bool, mirrored: Bool) -> some View {
         if vm.intervalOn, !stockTrayOpen {
             if !vm.seriesRunning {
@@ -1387,8 +1383,10 @@ struct CameraScreen: View {
                     .accessibilityHidden(true)
                 SeriesFormatMenu(vm: vm, interval: vm.interval, close: { withAnimation(.easeOut(duration: 0.16)) { formatMenu = false } },
                                  pickDrive: { drivePicker = true })
-                    .padding(8)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: landscape && !mirrored ? .topLeading : .topTrailing)
+                    // Upright right over its button; sideways there is no room above it.
+                    .padding(landscape ? 8 : 12)
+                    .padding(.bottom, landscape ? 0 : setupHeight)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: landscape ? (mirrored ? .topTrailing : .topLeading) : .bottomTrailing)
                     .transition(.opacity)
             }
         }
@@ -1578,7 +1576,9 @@ struct CameraScreen: View {
                             .padding(.horizontal, landscape && stabilizationShown ? Self.stabilizationColumn : 0)
                             .frame(maxWidth: .infinity)
                     } else {
-                        if vm.intervalOn { IntervalSetup(vm: vm, interval: vm.interval) }
+                        if vm.intervalOn { IntervalSetup(vm: vm, interval: vm.interval, formats: $formatMenu.animation(.easeOut(duration: 0.16)))
+                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { setupHeight = $0 }
+                        }
                         if landscape {
                             sidewaysChips
                             if vm.timelapseMode, vm.recordingSeconds == nil { IntervalSwitch(vm: vm) }
@@ -2385,6 +2385,8 @@ struct CameraScreen: View {
     private var shutterButton: some View {
         let ready = vm.status == .ready && !vm.switchingLens
         let progress = vm.stackProgress
+        // The series doesn't fit: grey, and a tap says why.
+        let lit = ready && !(vm.intervalOn && vm.interval.blocked)
         let shutterEnabled = ready && (progress == nil || progress?.canStopEarly == true)
         let accessibilityLabelText: String = {
             if let progress {
@@ -2401,11 +2403,11 @@ struct CameraScreen: View {
                 if vm.videoMode || vm.intervalOn {
                     // Video: a red dot; while recording a red square in the ring.
                     ZStack {
-                        Circle().stroke(ready ? Color.white : .gray, lineWidth: 4)
+                        Circle().stroke(lit ? Color.white : .gray, lineWidth: 4)
                         if vm.recordingSeconds != nil {
                             RoundedRectangle(cornerRadius: 8).fill(Self.recordRed).padding(24)
                         } else {
-                            Circle().fill(ready ? Self.recordRed : .gray).padding(8)
+                            Circle().fill(lit ? Self.recordRed : .gray).padding(8)
                         }
                     }
                 } else if let progress {

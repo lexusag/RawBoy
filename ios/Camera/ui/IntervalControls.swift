@@ -8,8 +8,28 @@ enum IntervalText {
     static func total(_ seconds: Int) -> String {
         seconds == 0 ? "∞" : seconds < 3600 ? tr("%s min", seconds / 60) : tr("%s h", seconds / 3600)
     }
-    static func name(_ f: IntervalFormat) -> String { f == .proRaw ? "ProRAW" : tr("Compressed RAW") }
-    static func about(_ f: IntervalFormat) -> String { tr(f == .proRaw ? "The most detail and the most space" : "Nearly all the room for edits") }
+    static func name(_ f: IntervalFormat) -> String {
+        switch f {
+        case .heic: "HEIC"
+        case .jpeg: "JPEG"
+        case .compressed: "RAW"
+        case .proRaw: "ProRAW"
+        }
+    }
+    /** What it is good for. */
+    static func about(_ f: IntervalFormat) -> String {
+        switch f {
+        case .heic: tr("A finished photo, the lightest")
+        case .jpeg: tr("A finished photo for any app")
+        case .compressed: tr("For edits: night, sky")
+        case .proRaw: tr("The most detail")
+        }
+    }
+    /** "32 s", "2 min", "2 min 30 s". */
+    static func length(_ seconds: Int) -> String {
+        guard seconds >= 60 else { return step(seconds) }
+        return tr("%s min", seconds / 60) + (seconds % 60 == 0 ? "" : " " + step(seconds % 60))
+    }
     /** "≈ 3 min": how long an export takes. */
     static func time(_ seconds: Int) -> String {
         seconds < 60 ? tr("under 1 min") : seconds >= 3600 ? "≈ " + FreeSpaceWidget.span(seconds) : tr("≈ %s min", max(1, Int((Double(seconds) / 60).rounded(.up))))
@@ -49,10 +69,15 @@ struct IntervalSwitch: View {
     }
 }
 
-/** Under the lenses: how often, how long, and what comes of it. A tap on a pill puts its choices in the pills' place. */
+/**
+ Under the lenses, everything that is chosen before a series: how often, how long and in what each frame is kept, and under it what
+ comes of it: frames, clip, size and the free space of the disk it goes to. A tap on the first two pills puts their choices in the
+ pills' place; the third opens `SeriesFormatMenu`.
+ */
 struct IntervalSetup: View {
     @ObservedObject var vm: CameraViewModel
     @ObservedObject var interval: IntervalRecorder
+    @Binding var formats: Bool
     @State private var open: Row?
     private enum Row { case step, total }
 
@@ -70,28 +95,25 @@ struct IntervalSetup: View {
                 case nil:
                     HStack(spacing: 8) {
                         pill(tr("every %s", IntervalText.step(s.step)), id: "step") { open = .step }
-                        pill(s.total == 0 ? tr("until stopped") : tr("%s in all", IntervalText.total(s.total)), id: "total") { open = .total }
+                        pill(s.endless ? tr("until stopped") : IntervalText.total(s.total), id: "total") { open = .total }
+                        // Orange: this lens doesn't have the format.
+                        pill(IntervalText.name(s.format), id: "format", color: missingFormat ? NoticeColors.warning : .white) { formats.toggle() }
+                            .accessibilityLabel(tr("How each frame is kept"))
+                            .accessibilityValue(IntervalText.name(s.format))
                     }
                 }
             }
             .frame(height: 32)
-            Text(forecast)
-                .font(.footnote.weight(.semibold).monospacedDigit())
-                .foregroundStyle(interval.short == nil ? .white : NoticeColors.warning)
-                .shadow(color: .black.opacity(0.5), radius: 2)
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-                .accessibilityIdentifier("cam.interval.forecast")
+            VStack(spacing: 3) {
+                line(frames, .white)
+                line(space, interval.blocked ? NoticeColors.warning : .white)
+                if let rest { line(rest, interval.blocked ? NoticeColors.warning : .white.opacity(0.72)) }
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("cam.interval.forecast")
         }
         .padding(.horizontal, 12)
-        .onChange(of: interval.short, initial: true) { _, short in
-            vm.notices.removeAll { $0.key == "seriesSpace" }
-            guard let short, let frames = interval.settings.frames else { return }
-            vm.notices.post(Notice(tr("There is room for %s of %s. The series then ends by itself.", FreeSpaceWidget.span(short * interval.settings.step),
-                                      FreeSpaceWidget.span(frames * interval.settings.step)), level: .warning, icon: NoticeState.storage.icon, key: "seriesSpace"))
-        }
-        .onDisappear { vm.notices.removeAll { $0.key == "seriesSpace" } }
-        .task(id: interval.settings.format) {
+        .task(id: s.format) {
             while !Task.isCancelled {
                 interval.findDrive()
                 await interval.refreshFree()
@@ -100,23 +122,57 @@ struct IntervalSetup: View {
         }
     }
 
-    private var forecast: String {
-        func clip(_ frames: Int) -> String { tr("clip %s", IntervalForecast.clock(IntervalForecast.clipSeconds(frames: frames))) }
-        if let short = interval.short { return tr("Room for %s", trFrames(short)) + " · " + clip(short) }
-        guard let frames = interval.settings.frames else {
-            return tr("%s of clip in an hour", IntervalForecast.clock(IntervalForecast.clipSeconds(frames: 3600 / interval.settings.step)))
-        }
-        return trFrames(frames) + " · " + clip(frames)
+    private var missingFormat: Bool {
+        vm.status == .ready && !vm.switchingLens && interval.settings.format.isRaw && vm.recording != interval.settings.format.camera
     }
 
-    private func pill(_ text: String, id: String, action: @escaping () -> Void) -> some View {
+    private func line(_ text: String, _ color: Color) -> some View {
+        Text(text)
+            .font(.footnote.weight(.semibold).monospacedDigit())
+            .foregroundStyle(color)
+            .shadow(color: .black.opacity(0.5), radius: 2)
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+    }
+
+    /** "3600 frames · video 2 min". */
+    private var frames: String {
+        guard let frames = interval.settings.frames else {
+            return tr("an hour gives %s of video", IntervalText.length(IntervalForecast.clipSeconds(frames: 3600 / interval.settings.step)))
+        }
+        return trFrames(frames) + " · " + tr("video %s", IntervalText.length(IntervalForecast.clipSeconds(frames: frames)))
+    }
+
+    /** "RAW ≈ 35 GB · 128 GB free on the iPhone". */
+    private var space: String {
+        let s = interval.settings
+        let size = IntervalText.name(s.format) + " " + IntervalText.size(s.bytes(s.format)) + (s.endless ? " " + tr("an hour") : "")
+        guard let free = interval.free else { return size }
+        let bytes = FreeSpaceWidget.size(free)
+        if interval.blocked { return tr("%s, but only %s free", size, bytes) }
+        return size + " · " + (interval.drive == nil ? tr("%s free on the iPhone", bytes) : tr("%s free on the SSD", bytes))
+    }
+
+    /** What is missing and how long there is room for, when it doesn't fit; without an end always how long. */
+    private var rest: String? {
+        guard let free = interval.free else { return nil }
+        let s = interval.settings
+        let fit = IntervalForecast.framesThatFit(freeBytes: free, bytesPerFrame: s.bytesPerFrame(s.format))
+        if interval.blocked {
+            let missing = tr("%s missing", FreeSpaceWidget.size(interval.missing))
+            return fit == 0 ? missing : missing + " · " + tr("room for %s", FreeSpaceWidget.span(fit * s.step))
+        }
+        return s.endless ? tr("ends by itself when the space does, in %s", FreeSpaceWidget.span(fit * s.step)) : nil
+    }
+
+    private func pill(_ text: String, id: String, color: Color = .white, action: @escaping () -> Void) -> some View {
         Button { withAnimation(.easeOut(duration: 0.15), action) } label: {
             HStack(spacing: 6) {
                 Text(text).lineLimit(1).minimumScaleFactor(0.8)
                 Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold))
             }
             .font(.caption.weight(.semibold))
-            .foregroundStyle(.white)
+            .foregroundStyle(color)
             .padding(.horizontal, 14)
             .frame(height: 32)
             .background(Color(white: 0.12).opacity(0.9), in: Capsule())
@@ -219,18 +275,16 @@ private struct SmoothCurve: Shape {
     }
 }
 
-/** Free space and what the series takes of it, or during a series what the rest of it takes. */
+/** While a series runs: free space, and what the rest of the series takes of it. */
 struct SeriesSpaceWidget: View {
     @ObservedObject var interval: IntervalRecorder
 
     var body: some View {
-        if let free = interval.free {
-            let s = interval.settings
+        if let free = interval.free, let run = interval.run {
             VStack(alignment: .trailing, spacing: 1) {
                 Text(interval.drive == nil ? tr("%s free", FreeSpaceWidget.size(free)) : "SSD · " + FreeSpaceWidget.size(free))
                     .font(.caption2.weight(.semibold).monospacedDigit()).foregroundStyle(.white)
-                Text(detail(s)).font(.caption2.monospacedDigit())
-                    .foregroundStyle(interval.short == nil || interval.run != nil ? .white.opacity(0.7) : NoticeColors.warning)
+                Text(detail(run)).font(.caption2.monospacedDigit()).foregroundStyle(.white.opacity(0.7))
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
@@ -240,19 +294,14 @@ struct SeriesSpaceWidget: View {
         }
     }
 
-    private func detail(_ s: IntervalSettings) -> String {
-        if let run = interval.run {
-            guard let planned = run.planned else { return tr("taken %s", FreeSpaceWidget.size(run.bytes)) }
-            let each = run.taken > 0 ? run.bytes / Int64(run.taken) : run.bytesPerFrame
-            return tr("%s more", IntervalText.size(Int64(max(0, planned - run.taken)) * each))
-        }
-        let size = IntervalText.size(s.bytes(s.format))
-        if s.endless { return tr("an hour %s", size) }
-        return interval.short == nil ? tr("series %s", size) : tr("needs %s", size)
+    private func detail(_ run: IntervalRecorder.Run) -> String {
+        guard let planned = run.planned else { return tr("taken %s", FreeSpaceWidget.size(run.bytes)) }
+        let each = run.taken > 0 ? run.bytes / Int64(run.taken) : run.bytesPerFrame
+        return tr("%s more", IntervalText.size(Int64(max(0, planned - run.taken)) * each))
     }
 }
 
-/** What the RAW button opens in Interval: the formats, each with the size of the series planned. */
+/** How each frame is kept: what every format is good for, and what the whole series takes and its export lasts in it. */
 struct SeriesFormatMenu: View {
     @ObservedObject var vm: CameraViewModel
     @ObservedObject var interval: IntervalRecorder
@@ -263,8 +312,12 @@ struct SeriesFormatMenu: View {
     var body: some View {
         let s = interval.settings
         VStack(alignment: .leading, spacing: 0) {
-            Text(tr("Series format") + (s.frames.map { " · " + trFrames($0) } ?? " · " + tr("an hour")))
-                .font(.caption2).foregroundStyle(.white.opacity(0.6)).padding(.horizontal, 14).padding(.vertical, 10)
+            HStack {
+                Text(tr("How each frame is kept"))
+                Spacer(minLength: 8)
+                Text(s.endless ? tr("an hour") : tr("the whole series"))
+            }
+            .font(.caption2).foregroundStyle(.white.opacity(0.6)).padding(.horizontal, 12).padding(.vertical, 10)
             ForEach(IntervalFormat.allCases, id: \.self) { f in
                 let on = f == s.format
                 Button {
@@ -283,7 +336,7 @@ struct SeriesFormatMenu: View {
                             HStack(alignment: .top) {
                                 Text(IntervalText.about(f)).fixedSize(horizontal: false, vertical: true)
                                 Spacer(minLength: 8)
-                                Text(tr("4K export %s", IntervalText.time(SeriesPace().seconds(f, .final, frames: s.frameCount(f))))).monospacedDigit().fixedSize()
+                                Text(tr("export %s", IntervalText.time(SeriesPace().seconds(f, .final, frames: s.frameCount(f))))).monospacedDigit().fixedSize()
                             }
                             .font(.caption2).foregroundStyle(.white.opacity(0.6))
                         }

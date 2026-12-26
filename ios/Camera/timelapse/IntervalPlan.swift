@@ -1,11 +1,15 @@
 import Foundation
 
 /**
- * The rules of the RAW timelapse (TIMELAPSE › Interval, design page 43): how many frames a series has, what it weighs and
+ * The rules of the long timelapse (TIMELAPSE › Interval, design page 43): how many frames a series has, what it weighs and
  * how long its clip is, when each frame is due, and how the exposure may follow the light. Pure Foundation, so the engine
  * tests compile it; the camera's side is `IntervalRecorder`.
  */
 enum IntervalFormat: String, Codable, CaseIterable, Sendable {
+    /** The phone's own finished 12 MP photo, the smallest file. */
+    case heic
+    /** The same photo as a JPEG, which every app opens. */
+    case jpeg
     /** The sensor's own Bayer frame, 12 MP, packed without loss by the phone. */
     case compressed
     /** Apple ProRAW, 12 MP. */
@@ -14,15 +18,28 @@ enum IntervalFormat: String, Codable, CaseIterable, Sendable {
     /** What a frame weighs until a series on this phone has shown it (`IntervalSettings.frameBytes`). */
     var typicalBytes: Int64 {
         switch self {
+        case .heic: 2_000_000
+        case .jpeg: 4_000_000
         case .compressed: 8_500_000
         case .proRaw: 25_000_000
+        }
+    }
+
+    /** The sensor's data, not a photo the phone has finished. */
+    var isRaw: Bool { self == .compressed || self == .proRaw }
+
+    var fileExtension: String {
+        switch self {
+        case .heic: "heic"
+        case .jpeg: "jpg"
+        case .compressed, .proRaw: "dng"
         }
     }
 
     /** Seconds a frame takes to be captured and written, so an interval no phone keeps up with isn't offered as if it did. */
     var minInterval: Int {
         switch self {
-        case .compressed: 1
+        case .heic, .jpeg, .compressed: 1
         case .proRaw: 2
         }
     }
@@ -63,6 +80,8 @@ struct SeriesPace {
     func perFrame(_ format: IntervalFormat, _ kind: SeriesExportKind) -> Double {
         if let known = store.dictionary(forKey: Self.key)?[name(format, kind)] as? Double, known > 0 { return known }
         return switch (format, kind) {
+        case (.heic, .final), (.jpeg, .final): 0.08
+        case (.heic, _), (.jpeg, _): 0.045
         case (.compressed, .final): 0.08
         case (.compressed, _): 0.045
         case (.proRaw, .final): 0.2
@@ -145,6 +164,9 @@ enum IntervalForecast {
     static func framesThatFit(freeBytes: Int64, bytesPerFrame: Int64) -> Int {
         Int(max(0, freeBytes - TimelapseLimits.freeFloor) / max(1, bytesPerFrame))
     }
+
+    /** Bytes that are missing for [bytes] more above the space the app leaves free; 0 = they fit. */
+    static func missing(_ bytes: Int64, freeBytes: Int64) -> Int64 { max(0, bytes + TimelapseLimits.freeFloor - freeBytes) }
 
     /** "2:00", "1:05:00". */
     static func clock(_ seconds: Int) -> String {
@@ -268,12 +290,12 @@ enum IntervalEnd: String, Codable, Sendable {
 
 /** A line of `frames.jsonl`, written after its frame: the slot, when it was taken, and the light the ramp aimed for and got. */
 struct IntervalFrame: Codable, Equatable, Sendable {
-    /** The frame's file: `%05d.dng`. */
+    /** The frame's file: `%05d.dng` (or .heic, .jpg). */
     var n: Int
     /** Seconds from the start. */
     var t: Double
     /** What the develop adds to this frame, EV (`ExposureRamp.correctionEv`); 0 without smooth exposure. */
     var ev: Double
 
-    static func fileName(_ n: Int) -> String { String(format: "%05d.dng", n) }
+    static func fileName(_ n: Int, _ format: IntervalFormat = .compressed) -> String { String(format: "%05d.", n) + format.fileExtension }
 }

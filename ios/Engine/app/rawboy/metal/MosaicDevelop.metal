@@ -259,3 +259,17 @@ kernel void mosaicCopy(texture2d<float> src [[texture(0)]], device packed_half3*
     }
     out[gid.y * uint(u.size.x) + gid.x] = packed_half3(half3(sum / float(taps.x * taps.y)));
 }
+
+/** A finished photo's sRGB pixels (BGRA) back to the scene's light, as display_inverse.cpp's toScene: [curve] is PictureFrame.toScene. */
+kernel void mosaicDisplay(device const uchar4* in [[buffer(0)]], constant int2& size [[buffer(1)]], constant float* curve [[buffer(2)]],
+                          constant int& points [[buffer(3)]], texture2d<float, access::write> out [[texture(0)]],
+                          uint2 gid [[thread_position_in_grid]]) {
+    float3 v = float3(in[gid.y * uint(size.x) + gid.x].zyx) / 255.0;
+    float3 light = select(pow((v + 0.055) / 1.055, 2.4), v / 12.92, v <= 0.04045);
+    float3 wide = float3(dot(light, float3(0.6274039, 0.3292830, 0.0433131)), dot(light, float3(0.0690973, 0.9195404, 0.0113623)),
+                         dot(light, float3(0.0163914, 0.0880133, 0.8955953)));
+    float3 at = clamp(pow(max(wide, 0.0), 1.0 / 2.2), 0.0, 1.0) * float(points - 1);
+    int3 i = min(int3(at), points - 2);
+    float3 a = float3(curve[i.x], curve[i.y], curve[i.z]), b = float3(curve[i.x + 1], curve[i.y + 1], curve[i.z + 1]);
+    out.write(float4(exp2(mix(a, b, at - float3(i))), 1.0), gid);
+}

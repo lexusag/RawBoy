@@ -48,6 +48,7 @@ final class MosaicDevelop: @unchecked Sendable {
     private let copies: MTLComputePipelineState
     private let blocks: MTLComputePipelineState
     private let greying: MTLComputePipelineState
+    private let display: MTLComputePipelineState
     private let turn: MTLRenderPipelineState
     private let lock = NSLock()
     private var cfa: MTLTexture?
@@ -66,6 +67,7 @@ final class MosaicDevelop: @unchecked Sendable {
         copies = try compute("mosaicCopy")
         blocks = try compute("mosaicBlocks")
         greying = try compute("mosaicGrey")
+        display = try compute("mosaicDisplay")
         let d = MTLRenderPipelineDescriptor()
         d.vertexFunction = context.library.makeFunction(name: "passVertex")
         d.fragmentFunction = context.library.makeFunction(name: "mosaicTurnFragment")
@@ -123,6 +125,24 @@ final class MosaicDevelop: @unchecked Sendable {
             picture = try texture(picture, .rgba16Float, w, h)
             try run(commands, greens, [0: cfa!, 1: green!], w, h) { $0.setBytes(&u, length: size, index: 0) }
             try run(commands, colours, [1: green!, 2: shading, 3: picture!], w, h) { $0.setBytes(&u, length: size, index: 0) }
+            return picture!
+        }
+    }
+
+    /** A finished photo as a picture of [width] x [height] (upright). */
+    func picture(_ photo: PictureFrame, width: Int, height: Int) throws -> Result {
+        guard let curve = PictureFrame.toScene else { throw MetalError(message: "no way back to light") }
+        let pixels = try photo.pixels(across: width, pool)
+        defer { pool.recycle(pixels.buffer) }
+        var size = SIMD2(Int32(pixels.width), Int32(pixels.height)), points = Int32(curve.count)
+        return try finish(width, height, orientation: photo.lens.orientation, fullWidth: photo.width, fullHeight: photo.height) { commands in
+            picture = try texture(picture, .rgba16Float, pixels.width, pixels.height)
+            try run(commands, display, [0: picture!], pixels.width, pixels.height) { e in
+                e.setBuffer(pixels.buffer, offset: 0, index: 0)
+                e.setBytes(&size, length: 8, index: 1)
+                e.setBytes(curve, length: curve.count * 4, index: 2)
+                e.setBytes(&points, length: 4, index: 3)
+            }
             return picture!
         }
     }

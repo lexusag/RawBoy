@@ -174,7 +174,7 @@ private struct TimelapseTile: View {
             }
             .overlay(alignment: .topTrailing) {
                 if manifest.isSeries {
-                    Text("RAW").font(.caption2.weight(.bold)).foregroundColor(.white)
+                    Text(manifest.series.map { IntervalText.name($0.format) } ?? "RAW").font(.caption2.weight(.bold)).foregroundColor(.white)
                         .padding(.horizontal, 7).padding(.vertical, 4)
                         .background(Color.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 6))
                         .padding(8)

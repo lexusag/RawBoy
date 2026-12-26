@@ -153,7 +153,7 @@ struct SeriesEditorView: View {
                 Image(decorative: picture, scale: 1).resizable().scaledToFit()
                     .overlay { GeometryReader { geo in cropLayer(geo.size) } }
                     // On the picture itself, whose size follows the crop.
-                    .overlay(alignment: .topLeading) { tag("\(trFrames(model.count)) · RAW").padding(8) }
+                    .overlay(alignment: .topLeading) { tag("\(trFrames(model.count)) · \(IntervalText.name(model.series.format))").padding(8) }
                     .overlay(alignment: .topTrailing) { tag(tr(model.comparing ? "as shot" : "preview")).padding(8) }
             } else if model.missing {
                 Text(tr("The frames can't be opened. If they are on an SSD, connect it."))
@@ -437,7 +437,7 @@ private struct SeriesExportSheet: View {
                     line
                     row("GIF", tr("%s px · %s fps", SeriesExports.gifWidth, SeriesExports.gifFps), id: "gif") { start(.gif) }
                     line
-                    row(tr("Originals to Files"), "\(model.count) DNG · ≈ \(FreeSpaceWidget.size(model.manifest.bytes))", id: "files", action: files)
+                    row(tr("Originals to Files"), "\(model.count) \(model.series.format.fileExtension.uppercased()) · ≈ \(FreeSpaceWidget.size(model.manifest.bytes))", id: "files", action: files)
                 }
                 .background(Color(white: 0.17), in: RoundedRectangle(cornerRadius: 14))
                 Text(tr("The time is approximate and depends on how warm the iPhone is. When the video or the GIF is ready, the iPhone's menu opens: save it or share it."))

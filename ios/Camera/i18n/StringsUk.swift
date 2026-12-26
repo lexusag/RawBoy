@@ -2438,8 +2438,6 @@ let ukrainian: [String: String] = [
         "до 1 хв",
     "≈ %s min":
         "≈ %s хв",
-    "4K export %s":
-        "експорт 4K %s",
     "ready":
         "готове",
     "The video is ready":
@@ -2480,12 +2478,6 @@ let ukrainian: [String: String] = [
         "Експорт %s%%",
     "interrupted":
         "перервано",
-    "Compressed RAW":
-        "Стиснений RAW",
-    "The most detail and the most space":
-        "Найбільше деталей і найбільша вага",
-    "Nearly all the room for edits":
-        "Майже повний запас для правок",
     "Quick":
         "Швидкий",
     "Interval":
@@ -2494,12 +2486,6 @@ let ukrainian: [String: String] = [
         "кожні %s",
     "until stopped":
         "до зупинки",
-    "%s in all":
-        "усього %s",
-    "Room for %s":
-        "Вистачить на %s",
-    "%s of clip in an hour":
-        "за годину кліп %s",
     "Smooth exposure":
         "Плавна експозиція",
     "ISO or shutter is set by hand":
@@ -2512,14 +2498,6 @@ let ukrainian: [String: String] = [
         "знято %s",
     "%s more":
         "ще %s",
-    "an hour %s":
-        "година %s",
-    "series %s":
-        "серія %s",
-    "needs %s":
-        "треба %s",
-    "Series format":
-        "Формат серії",
     "an hour":
         "година",
     "clip now %s":
@@ -2592,10 +2570,38 @@ let ukrainian: [String: String] = [
         "Прибрати лише з медіатеки",
     "Connect it to delete them too.":
         "Під'єднайте його, щоб видалити і їх.",
-    "There is room for %s of %s. The series then ends by itself.":
-        "Місця вистачить на %s із %s. Далі серія зупиниться сама.",
     "The iPhone is too hot. The export goes on by itself when it cools down.":
         "iPhone перегрівся. Експорт продовжиться сам, коли він охолоне.",
     "The series did not start: try again":
         "Серія не почалась: спробуйте ще раз",
+    "A finished photo, the lightest":
+        "Готове фото, найлегше",
+    "A finished photo for any app":
+        "Готове фото для всіх апок",
+    "For edits: night, sky":
+        "Для правок: ніч, небо",
+    "The most detail":
+        "Найбільше деталей",
+    "How each frame is kept":
+        "Як зберігати кожен кадр",
+    "the whole series":
+        "уся зйомка",
+    "an hour gives %s of video":
+        "за годину %s відео",
+    "video %s":
+        "відео %s",
+    "%s, but only %s free":
+        "%s, а вільно лише %s",
+    "%s free on the iPhone":
+        "на iPhone вільно %s",
+    "%s free on the SSD":
+        "на SSD вільно %s",
+    "%s missing":
+        "бракує %s",
+    "ends by itself when the space does, in %s":
+        "місця на %s, далі зупиниться сама",
+    "export %s":
+        "експорт %s",
+    "Not enough space for this series: %s missing. Choose a lighter format, a shorter series or an SSD.":
+        "Для цієї серії бракує %s. Виберіть легший формат, коротшу серію або SSD.",
 ]

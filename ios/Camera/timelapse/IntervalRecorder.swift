@@ -4,14 +4,15 @@ import SwiftUI
 import UIKit
 
 extension IntervalFormat {
-    /** The camera's own format behind it. */
+    /** The camera's own format behind it; a finished photo is taken beside Bayer, whose viewfinder it shares. */
     var camera: RawFormat { self == .proRaw ? .proRaw : .bayer }
 }
 
 /** What a series needs from the camera, so that the loop can be run without one. */
 struct IntervalCamera {
     struct Shot {
-        let dng: Data
+        /** The frame's file, in the series' format. */
+        let file: Data
         /** The exposure the frame was taken at. */
         let exposure: ExposureRamp.Exposure
     }
@@ -123,6 +124,16 @@ final class IntervalRecorder: ObservableObject {
         guard let free else { return nil }
         let fit = IntervalForecast.framesThatFit(freeBytes: free, bytesPerFrame: settings.bytesPerFrame(settings.format))
         return fit < (settings.frames ?? 3600 / settings.step) ? fit : nil
+    }
+
+    /** The series can't be started: it doesn't fit. One without an end may, as long as there is room for a frame; it ends by itself. */
+    var blocked: Bool { short.map { !settings.endless || $0 == 0 } ?? false }
+
+    /** Bytes missing for the series (for a frame, without an end); 0 = it fits. */
+    var missing: Int64 {
+        guard let free else { return 0 }
+        let f = settings.format
+        return IntervalForecast.missing(settings.endless ? settings.bytesPerFrame(f) : settings.bytes(f), freeBytes: free)
     }
 
     func refreshFree() async {
@@ -254,10 +265,10 @@ final class IntervalRecorder: ObservableObject {
                 guard !Task.isCancelled else { return }
                 let frame = IntervalFrame(n: n, t: clock.time(of: next),
                                           ev: ramp == nil ? 0 : ExposureRamp.correctionEv(targetEv: target, applied: shot.exposure, start: camera.start))
-                let url = folder.appendingPathComponent(IntervalFrame.fileName(n))
+                let url = folder.appendingPathComponent(IntervalFrame.fileName(n, first.format))
                 do {
                     try await Task.detached(priority: .userInitiated) {
-                        try shot.dng.write(to: url, options: .atomic)
+                        try shot.file.write(to: url, options: .atomic)
                         try TimelapseStore.log(frame, to: id)
                     }.value
                 } catch {
@@ -268,7 +279,7 @@ final class IntervalRecorder: ObservableObject {
                 n += 1
                 failures = 0
                 run?.taken = n
-                run?.bytes += Int64(shot.dng.count)
+                run?.bytes += Int64(shot.file.count)
                 if n == 1 { onFirstFrame(url, id) }
             } catch {
                 failures += 1

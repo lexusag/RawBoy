@@ -82,32 +82,38 @@ public final class FrameDeveloper: @unchecked Sendable {
 
     /** Reads the photo at [url], opened as [context] says, and puts it on the GPU with what [develop] makes of its defaults. */
     public func prepare(_ url: URL, _ context: RenderContext, limit: Limit, develop: (DevelopParams) throws -> Develop) throws -> Frame {
+        let data = try? Data(contentsOf: url, options: .mappedIfSafe)
+        if let photo = data.flatMap(PictureFrame.init) {
+            return try developed(photo.width, photo.height, photo.defaults, photo.lens, context, limit, develop) {
+                try mosaic.picture(photo, width: $0, height: $1)
+            }
+        }
         // A baseline taken off again is the full decode's.
-        if context.addedBaselineEv == 0, let data = try? Data(contentsOf: url, options: .mappedIfSafe),
+        if context.addedBaselineEv == 0, let data,
            let frame = MosaicFrame(data, exactBlack: context.exactBlack, blackPedestal: context.blackPedestal, buffers: mosaic.pool) {
             defer { frame.image.close() }
-            return try developed(frame.image, context, limit, develop) {
+            return try developed(frame.image.width, frame.image.height, PhotoSession.asShotDefaults(frame.image), frame.image.lens, context, limit, develop) {
                 try mosaic.picture(frame, width: $0, height: $1, grey: (context.shadowGreyLow, context.shadowGreyHigh))
             }
         }
         let image = try context.open(url)
         defer { image.close() }
-        return try developed(image, context, limit, develop) { try mosaic.picture(image, width: $0, height: $1) }
+        return try developed(image.width, image.height, PhotoSession.asShotDefaults(image), image.lens, context, limit, develop) { try mosaic.picture(image, width: $0, height: $1) }
     }
 
-    private func developed(_ image: RawImage, _ context: RenderContext, _ limit: Limit, _ develop: (DevelopParams) throws -> Develop,
-                           _ picture: (Int, Int) throws -> MosaicDevelop.Result) throws -> Frame {
-        let defaults = PhotoSession.asShotDefaults(image)
+    /** [width], [height]: the photo's, upright. */
+    private func developed(_ width: Int, _ height: Int, _ defaults: DevelopParams, _ info: LensInfo, _ context: RenderContext, _ limit: Limit,
+                           _ develop: (DevelopParams) throws -> Develop, _ picture: (Int, Int) throws -> MosaicDevelop.Result) throws -> Frame {
         let d = try develop(defaults)
-        let lens = LensTransform(info: image.lens, params: d.params)
+        let lens = LensTransform(info: info, params: d.params)
         let size = limit.size(lens.outputWidth, lens.outputHeight)
         // The whole photo at the scale the crop is shown at.
         let scale = min(1, Double(max(size.width, size.height)) / Double(max(1, max(lens.outputWidth, lens.outputHeight))))
-        let made = try picture(max(1, Int((Double(image.width) * scale).rounded())), max(1, Int((Double(image.height) * scale).rounded())))
+        let made = try picture(max(1, Int((Double(width) * scale).rounded())), max(1, Int((Double(height) * scale).rounded())))
         let params = ShaderParams.from(d.params, asShot: defaults, lut: d.lut, lens: lens, base: made.base, bloomSources: made.bloom,
                                        skinMask: nil, grainSizeScale: context.grainSizeScale, grainStrength: context.grainStrength, film: d.film)
         params.localTone = LocalToneMap.build(base: made.base, strength: context.localTone)
-        return Frame(texture: made.texture, width: image.width, height: image.height, params: params, size: size, pool: mosaic.pool)
+        return Frame(texture: made.texture, width: width, height: height, params: params, size: size, pool: mosaic.pool)
     }
 
     /** The shader for frames of this sort, made once. */

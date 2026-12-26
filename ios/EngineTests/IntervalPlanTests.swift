@@ -51,6 +51,19 @@ final class IntervalPlanTests: XCTestCase {
         XCTAssertEqual(s.bytes(.compressed), 36_000_000_000)
     }
 
+    /** What is missing, with the space the app leaves free counted in. */
+    func testMissingSpace() {
+        XCTAssertEqual(IntervalForecast.missing(35_000_000_000, freeBytes: 12_000_000_000), 24_000_000_000)
+        XCTAssertEqual(IntervalForecast.missing(35_000_000_000, freeBytes: 36_000_000_000), 0)
+    }
+
+    func testFormats() {
+        XCTAssertEqual(IntervalFormat.allCases.map { IntervalFrame.fileName(7, $0) }, ["00007.heic", "00007.jpg", "00007.dng", "00007.dng"])
+        let s = IntervalSettings()
+        XCTAssertEqual(IntervalFormat.allCases.map(s.bytes), IntervalFormat.allCases.map(s.bytes).sorted(), "from the lightest to the heaviest")
+        XCTAssertEqual(IntervalFormat.allCases.filter(\.isRaw), [.compressed, .proRaw])
+    }
+
     func testStoredSettingsSurviveUnknownValues() throws {
         let json = Data(#"{"interval": 7, "total": 3600, "format": "tiff", "smooth": true}"#.utf8)
         let s = try JSONDecoder().decode(IntervalSettings.self, from: json)

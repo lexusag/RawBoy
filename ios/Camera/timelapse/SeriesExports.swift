@@ -315,7 +315,7 @@ final class SeriesExports: ObservableObject {
      * 12 MP). A sensor's frame takes little, and half of its time its thread only waits for the GPU: more of them keep both busy.
      */
     private nonisolated static func lanes(_ format: IntervalFormat) -> Int {
-        let cores = ProcessInfo.processInfo.activeProcessorCount, light = format == .compressed
+        let cores = ProcessInfo.processInfo.activeProcessorCount, light = format != .proRaw
         let room = Int(os_proc_available_memory() / (light ? 200 << 20 : 500 << 20))
         return max(1, min(light ? cores + 1 : min(4, cores - 2), room))
     }

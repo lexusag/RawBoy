@@ -3966,10 +3966,12 @@ final class CameraViewModel: ObservableObject {
         change { $0.seriesFormat = nil }
     }
 
-    /** The series' format (the RAW button's menu): the camera runs in it at once, so the viewfinder and the first frame match. */
+    /** The series' format: the camera runs in it at once, so the viewfinder and the first frame match. */
     func setSeriesFormat(_ format: IntervalFormat) {
         guard intervalOn, !seriesRunning, format != interval.settings.format else { return }
+        let same = format.camera == interval.settings.format.camera
         interval.settings.format = format
+        guard !same else { return }
         change { $0.seriesFormat = format.camera }
         if let info { switchTo(info) }
     }
@@ -3991,8 +3993,12 @@ final class CameraViewModel: ObservableObject {
         if RecordingGuard.refusal(freeBytes: .max, battery: UIDevice.current.batteryLevel, charging: Self.isCharging) != nil {
             return failRecordingStart(tr("The battery is too low to record"), because: .battery)
         }
-        if interval.short == 0 { return failRecordingStart(tr("Not enough free space to record"), because: .storage) }
-        guard !controller.shootsJpeg, recording == interval.settings.format.camera else {
+        if interval.blocked {
+            UINotificationFeedbackGenerator().notificationOccurred(.warning)
+            return failRecordingStart(tr("Not enough space for this series: %s missing. Choose a lighter format, a shorter series or an SSD.",
+                                         FreeSpaceWidget.size(interval.missing)), because: .storage)
+        }
+        guard !controller.shootsJpeg, !interval.settings.format.isRaw || recording == interval.settings.format.camera else {
             message = tr("This lens can't shoot this format: pick another one")
             return
         }
@@ -4044,11 +4050,16 @@ final class CameraViewModel: ObservableObject {
         }
         let range = controller.exposureRanges
         let start = ExposureRamp.Exposure(seconds: Double(held.exposureNs) / 1e9, iso: Double(held.iso))
+        let photo: AVVideoCodecType? = switch interval.settings.format {
+        case .heic: .hevc
+        case .jpeg: .jpeg
+        case .compressed, .proRaw: nil
+        }
         let camera = IntervalCamera(
             capture: { [weak self] in
                 guard let self else { throw CancellationError() }
-                let r = try await controller.captureHeld(deviceDegrees: seriesDegrees)
-                return .init(dng: r.dng, exposure: .init(seconds: Double(r.exposureSeconds), iso: Double(r.iso)))
+                let r = try await controller.captureHeld(deviceDegrees: seriesDegrees, photo: photo)
+                return .init(file: r.dng, exposure: .init(seconds: Double(r.exposureSeconds), iso: Double(r.iso)))
             },
             offset: { [weak self] in self?.controller.meteredOffset },
             expose: { [weak self] e in
@@ -5745,9 +5756,15 @@ final class CameraViewModel: ObservableObject {
         base.exposure = first.developEv + first.captureEv - captureEv
         var params = s.develop(base, hasFace: false)
         params.skinRetouch = 0
-        params.denoise = max(params.denoise, highIsoDenoise(a.stats.iso * noiseScale))
-        params.colorDenoise = max(measuredColorDenoise(img.measureNoise(), exposure: params.exposure, denoise: params.denoise) ?? params.denoise,
-                                  params.colorDenoise ?? 0)
+        if img.displayReferred {
+            // The phone has cleaned and sharpened it already.
+            params.denoise = 0
+            params.colorDenoise = nil
+        } else {
+            params.denoise = max(params.denoise, highIsoDenoise(a.stats.iso * noiseScale))
+            params.colorDenoise = max(measuredColorDenoise(img.measureNoise(), exposure: params.exposure, denoise: params.denoise) ?? params.denoise,
+                                      params.colorDenoise ?? 0)
+        }
         let crop = FrameAspect.cropRect(s.frameAspect, width: img.width, height: img.height, digitalZoom: first.digitalZoom)
         (params.cropLeft, params.cropTop, params.cropRight, params.cropBottom) = (crop.left, crop.top, crop.right, crop.bottom)
         let shot = try JSONSerialization.data(withJSONObject: Edits.encodeFull(params.marked(wide: false)))

@@ -7,7 +7,7 @@ import Foundation
  *     <id>.rbtl/
  *         manifest.json   version, kind, size, fps, edits, state
  *         source.mov      quick: the recording (no sound)
- *         frames/         RAW series: 00000.dng, 00001.dng... (on a drive of its own when the manifest has a `drive`)
+ *         frames/         RAW series: 00000.dng, 00001.dng... (.heic or .jpg when shot so; on a drive of its own when the manifest has a `drive`)
  *         frames.jsonl    RAW series: a line per frame (IntervalFrame), added after its file
  *         clip.mov        RAW series: the last video exported, for "Keep only the video"
  *         cover.jpg       first frame for the gallery tile
@@ -316,11 +316,13 @@ enum TimelapseStore {
 
     // MARK: - Series
 
-    /** The DNGs in [folder], in the order they were shot. */
+    /** The frames in [folder], in the order they were shot. */
     static func frames(in folder: URL) -> [URL] {
         ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.fileSizeKey])) ?? [])
             // A Mac leaves "._00001.dng" beside the frames of a drive it has opened.
-            .filter { $0.pathExtension.lowercased() == "dng" && !$0.lastPathComponent.hasPrefix("._") }
+            .filter { url in
+                IntervalFormat.allCases.contains { $0.fileExtension == url.pathExtension.lowercased() } && !url.lastPathComponent.hasPrefix("._")
+            }
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
     }
 
