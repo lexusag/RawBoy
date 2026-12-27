@@ -5,16 +5,15 @@ package app.rawboy.gl
  * frame's GPU time ([ViewfinderRenderer]). Older phones (mid-range / older Adreno and Mali GPUs) can run the full
  * develop late, so the viewfinder stutters; the phone measures itself and steps down smoothly.
  *
- * Levels, cheapest change first: [Level.FULL]; [Level.NO_COLOR_DENOISE] (the viewfinder drops the colour denoise, as
- * video already does: its coarse stages are the most taps per pixel); [Level.SCALE_75] and [Level.SCALE_50] (the
- * develop is drawn into a smaller offscreen target and bilinearly scaled onto the window). Photos and recorded videos
- * are never affected.
+ * Levels: [Level.FULL]; [Level.SCALE_75] and [Level.SCALE_50] (the develop is drawn into a smaller offscreen target and
+ * bilinearly scaled onto the window). Photos and recorded videos are never affected.
  *
  * Every [WINDOW] seconds the mean GPU time is checked: above [DOWN_SHARE] of the frame budget the level steps down; a
  * level steps back up only when the cost it would bring back ([upCost]) still fits in [UP_SHARE] of the budget, at
  * least [UP_DWELL] seconds after the last change. A step up that had to be undone within [REGRET_SECONDS] pins that
  * level as the floor for the session, so it never oscillates. Pure: time is passed in (tested in
- * ViewfinderQualityTest; port of ios/Engine/app/rawboy/metal/ViewfinderQuality.swift).
+ * ViewfinderQualityTest). ios/Engine/app/rawboy/metal/ViewfinderQuality.swift is the same with one level more: there the
+ * viewfinder still has the colour denoise to drop first.
  *
  * Only the develop drawn to the screen grows with the level (`scalableMs`): the camera frame's linearisation and the
  * small copies cost the same at every level, so only the scalable part is multiplied by [upCost]. While a shot
@@ -27,13 +26,8 @@ class ViewfinderQuality {
         val renderScale: Float,
     ) {
         FULL(1f),
-        NO_COLOR_DENOISE(1f),
         SCALE_75(0.75f),
         SCALE_50(0.5f),
-        ;
-
-        /** The viewfinder leaves out the colour denoise. */
-        val dropsColorDenoise: Boolean get() = ordinal >= NO_COLOR_DENOISE.ordinal
     }
 
     var level: Level = Level.FULL
@@ -122,13 +116,9 @@ class ViewfinderQuality {
         internal const val UP_DWELL = 10.0
         internal const val REGRET_SECONDS = 20.0
 
-        /**
-         * How much dearer one step up from [level] makes a frame: the colour denoise roughly doubles the develop
-         * (a guess on the safe side), a larger target costs its pixel count.
-         */
+        /** How much dearer one step up from [level] makes the develop: a larger target costs its pixel count. */
         internal fun upCost(level: Level): Double = when (level) {
             Level.FULL -> 1.0
-            Level.NO_COLOR_DENOISE -> 2.0
             Level.SCALE_75 -> 1.0 / (0.75 * 0.75)
             Level.SCALE_50 -> (0.75 * 0.75) / (0.5 * 0.5)
         }

@@ -2,7 +2,6 @@ package app.rawboy.gl
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** The viewfinder's GPU governor ([ViewfinderQuality]), fed frames at 30 fps with set GPU times. */
@@ -28,9 +27,8 @@ class ViewfinderQualityTest {
     fun aSlowPhoneStepsDownOneLevelAtATime() {
         val q = ViewfinderQuality()
         run(q, gpuMs = 40.0, seconds = 2.1, from = 0.0)
-        assertEquals(ViewfinderQuality.Level.NO_COLOR_DENOISE, q.level)
-        assertTrue(q.level.dropsColorDenoise)
-        assertEquals(1f, q.level.renderScale, 1e-6f)
+        assertEquals(ViewfinderQuality.Level.SCALE_75, q.level)
+        assertEquals(0.75f, q.level.renderScale, 1e-6f)
         // Still too slow: the target shrinks, never below half.
         run(q, gpuMs = 40.0, seconds = 30.0, from = 2.1)
         assertEquals(ViewfinderQuality.Level.SCALE_50, q.level)
@@ -41,11 +39,11 @@ class ViewfinderQualityTest {
     fun itStepsBackUpOnlyWhenTheDearerLevelFits() {
         val q = ViewfinderQuality()
         var t = run(q, gpuMs = 40.0, seconds = 2.1, from = 0.0)
-        assertEquals(ViewfinderQuality.Level.NO_COLOR_DENOISE, q.level)
-        // 12 ms x 2 (colour denoise back) = 24 ms: over 55% of the budget, stays.
+        assertEquals(ViewfinderQuality.Level.SCALE_75, q.level)
+        // 12 ms x 1.8 (all the pixels back) = 21 ms: over 55% of the budget, stays.
         t = run(q, gpuMs = 12.0, seconds = 30.0, from = t)
-        assertEquals(ViewfinderQuality.Level.NO_COLOR_DENOISE, q.level)
-        // 8 ms x 2 = 16 ms: fits, back to full after the dwell.
+        assertEquals(ViewfinderQuality.Level.SCALE_75, q.level)
+        // 8 ms x 1.8 = 14 ms: fits, back to full after the dwell.
         run(q, gpuMs = 8.0, seconds = 15.0, from = t)
         assertEquals(ViewfinderQuality.Level.FULL, q.level)
     }
@@ -63,10 +61,10 @@ class ViewfinderQualityTest {
             q.frame(gpuMs = 30.0, now = t)
         }
         t = run(q, gpuMs = 14.0, seconds = 4.0, from = t)
-        assertEquals(ViewfinderQuality.Level.NO_COLOR_DENOISE, q.level)
-        assertEquals(ViewfinderQuality.Level.NO_COLOR_DENOISE, q.floor)
+        assertEquals(ViewfinderQuality.Level.SCALE_75, q.level)
+        assertEquals(ViewfinderQuality.Level.SCALE_75, q.floor)
         run(q, gpuMs = 5.0, seconds = 60.0, from = t)
-        assertEquals(ViewfinderQuality.Level.NO_COLOR_DENOISE, q.level)
+        assertEquals(ViewfinderQuality.Level.SCALE_75, q.level)
     }
 
     @Test

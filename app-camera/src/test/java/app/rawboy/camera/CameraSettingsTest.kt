@@ -525,4 +525,12 @@ class CameraSettingsTest {
             assertEquals(DepthSource.DUAL_PIXEL, off.depthSource)
         }
     }
+
+    /** The viewfinder from RAW takes out colour noise as Optimal video does, by what the look's photo would get. */
+    @Test
+    fun rawViewfinderColourDenoiseFollowsTheLook() {
+        assertEquals(1.4f, CameraViewModel.rawViewfinderChroma(DevelopParams(colorDenoise = 70f)), 1e-4f)
+        assertEquals(0.4f, CameraViewModel.rawViewfinderChroma(DevelopParams(denoise = 20f)), 1e-4f)
+        assertEquals(0f, CameraViewModel.rawViewfinderChroma(DevelopParams()), 1e-4f)
+    }
 }

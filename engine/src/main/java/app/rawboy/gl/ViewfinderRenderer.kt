@@ -306,10 +306,6 @@ class ViewfinderRenderer(
     @Volatile
     private var holdUntilMs: Long = 0L
 
-    /** Called on the GL thread whenever [quality] steps up or down (e.g. so the camera drops/restores colour denoise). */
-    @Volatile
-    var onQualityChange: ((ViewfinderQuality.Level) -> Unit)? = null
-
     private val qualityGovernor = ViewfinderQuality()
 
     private var rawLinearize: RawLinearizeProgram? = null
@@ -995,7 +991,6 @@ class ViewfinderRenderer(
                     qualityGovernor.meanGpuMs, qualityGovernor.meanScalableMs,
                 ),
             )
-            onQualityChange?.invoke(next)
         }
     }
 
