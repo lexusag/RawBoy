@@ -64,6 +64,8 @@ final class CullAndPresetTests: XCTestCase {
         grid()
         XCTAssertTrue(any("gallery.mark.keep").exists)
         XCTAssertTrue(any("gallery.mark.reject").exists)
+        XCTAssertTrue(any("gallery.mark.keep").label.hasPrefix("Photo, "), "the cell says what it is")
+        XCTAssertTrue(any("gallery.mark.keep").label.hasSuffix("Kept"))
         shot("grid marks")
         app.buttons["gallery.filter.kept"].tap()
         sleep(1)
@@ -271,6 +273,10 @@ final class CullAndPresetTests: XCTestCase {
                 app.alerts.buttons["Save"].tap()
                 sleep(1)
                 XCTAssertEqual(card.label, "Sunset 2")
+            } else {
+                XCTAssertTrue(app.alerts.firstMatch.exists)
+                app.alerts.buttons["Delete"].tap()
+                sleep(1)
             }
         }
         XCTAssertFalse(card.exists)

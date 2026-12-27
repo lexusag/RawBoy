@@ -56,8 +56,5 @@ struct MarkBadge: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .allowsHitTesting(false)
-        .accessibilityElement()
-        .accessibilityLabel(tr(mark == .keep ? "Kept" : "Rejected"))
-        .accessibilityIdentifier("gallery.mark.\(mark.rawValue)")
     }
 }

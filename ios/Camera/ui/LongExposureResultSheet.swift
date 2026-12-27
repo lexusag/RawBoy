@@ -79,7 +79,8 @@ struct LongExposureResultSheet: View {
 
     private func discardButton(_ state: CameraViewModel.LongExposureResultState?) -> some View {
         Button {
-            vm.discardLongExposureResult()
+            // The same question as the swipe down: the frames can't be taken again.
+            confirmDiscard = true
         } label: {
             Text(tr("Discard"))
                 .foregroundStyle(.white.opacity(0.85))

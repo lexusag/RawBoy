@@ -6,6 +6,7 @@ struct PresetsPanel: View {
     @ObservedObject var model: PhotoEditorModel
     @ObservedObject private var shelf: PresetShelf
     @State private var renaming: EditPreset?
+    @State private var deleting: EditPreset?
     @State private var name = ""
     private let height: CGFloat
     @Environment(\.editorWide) private var wide
@@ -48,6 +49,12 @@ struct PresetsPanel: View {
             Button(tr("Save")) { model.rename(preset, name) }
             Button(tr("Cancel"), role: .cancel) {}
         }
+        // Asked first: the notice with Undo is soon gone.
+        .alert(tr("Delete preset “%s”?", deleting?.name ?? ""), isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+               presenting: deleting) { preset in
+            Button(tr("Delete"), role: .destructive) { model.delete(preset) }
+            Button(tr("Cancel"), role: .cancel) {}
+        }
     }
 
     /** What the panel needs held upright. */
@@ -72,7 +79,7 @@ struct PresetsPanel: View {
                     renaming = preset
                 } label: { Label(tr("Rename"), systemImage: "pencil") }
                     .accessibilityIdentifier("presets.rename")
-                Button(role: .destructive) { model.delete(preset) } label: { Label(tr("Delete preset"), systemImage: "trash") }
+                Button(role: .destructive) { deleting = preset } label: { Label(tr("Delete preset"), systemImage: "trash") }
                     .accessibilityIdentifier("presets.delete")
             }
             .accessibilityAddTraits(preset.id == on ? .isSelected : [])
