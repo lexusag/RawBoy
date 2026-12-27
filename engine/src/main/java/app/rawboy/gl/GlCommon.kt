@@ -415,6 +415,7 @@ internal class DevelopProgram(forExport: Boolean, fragment: String = Shaders.fra
     private val uFormScatter = GLES30.glGetUniformLocation(id, "uFormScatter")
     private val uFormScatterUm = GLES30.glGetUniformLocation(id, "uFormScatterUm")
     private val uHaloPre = GLES30.glGetUniformLocation(id, "uHaloPre")
+    private val uBloomPre = GLES30.glGetUniformLocation(id, "uBloomPre")
 
     // The photo editor's version only (Shaders.fragment(editor = true)); -1, which GL ignores, in the others.
     private val uToneTable = GLES30.glGetUniformLocation(id, "uToneTable")
@@ -460,6 +461,7 @@ internal class DevelopProgram(forExport: Boolean, fragment: String = Shaders.fra
         GLES30.glUniform1f(uColorDenoiseWide, p.colorDenoiseWide)
         GLES30.glUniform1f(uDenoisePre, 0f)
         GLES30.glUniform1f(uHaloPre, 0f)
+        GLES30.glUniform1f(uBloomPre, 0f)
         GLES30.glUniform2f(uLiveChroma, p.liveChroma, p.liveChromaFootprint)
         GLES30.glUniform1f(uGrain, p.grain)
         GLES30.glUniform1f(uGrainSize, g.grainSize * p.grainSizeScale)
@@ -714,17 +716,18 @@ internal class DevelopProgram(forExport: Boolean, fragment: String = Shaders.fra
     }
 
     /**
-     * The viewfinder's whole-image copies: textures it renders from the current frame and binds to the base and
-     * bloom units itself, instead of [ShaderParams.base] / [ShaderParams.bloomHalo] / [ShaderParams.bloomTail]
-     * (copies made from a readback lag the live image; bloom then trails behind moving lights). Call after [bind].
+     * The live renderers' whole-image copies: textures they render from the current frame and bind to the base and
+     * bloom units themselves, instead of [ShaderParams.base] / [ShaderParams.bloomHalo] / [ShaderParams.bloomTail]
+     * (copies made from a readback lag the live image; bloom then trails behind moving lights). With bloom on, the tail's
+     * unit holds [BloomPrepass]'s texture. Call after [bind].
      */
-    fun bindLiveCopies(p: ShaderParams, baseWidth: Int, baseHeight: Int, tailWidth: Int, tailHeight: Int) {
+    fun bindLiveCopies(p: ShaderParams, baseWidth: Int, baseHeight: Int) {
         GLES30.glUniform1f(uClarity, p.highpassContrast)
         GLES30.glUniform1f(uBloom, p.bloom)
         // No anamorphic flare in the viewfinder (no flare source; Pro only): uAnamorphic stays as [bind] set it.
         GLES30.glUniform2f(uBaseTexel, 1f / baseWidth, 1f / baseHeight)
         GLES30.glUniform2f(uBloomHaloTexel, 1f / baseWidth, 1f / baseHeight)
-        GLES30.glUniform2f(uBloomTailTexel, 1f / tailWidth, 1f / tailHeight)
+        GLES30.glUniform1f(uBloomPre, 1f)
     }
 
     private fun bindLens(l: LensTransform) {
@@ -776,9 +779,9 @@ internal class DevelopProgram(forExport: Boolean, fragment: String = Shaders.fra
 
     fun release() = GLES30.glDeleteProgram(id)
 
-    private companion object {
+    companion object {
         val FULL_UV_RECT = floatArrayOf(0f, 0f, 1f, 1f)
-        val NO_PARTS = FloatArray(4)
+        private val NO_PARTS = FloatArray(4)
     }
 }
 

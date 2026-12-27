@@ -23,6 +23,7 @@ uniform float uGrain;       // 0..1
 uniform float uGrainSize;   // grain cell size in full-resolution pixels
 uniform float uGrainRoughness; // 0..1: grain strength varies in clumps (a coarser field modulates it)
 uniform float uGrainColor;  // 0 = monochrome grain, 1 = independent per channel
+uniform float uGrainHeld;   // 1 = uSkinMask holds this picture's grainField, pixel for pixel (GrainField); 0 = worked out here
 uniform float uGrainFrame;  // video: frame counter folded into every grain seed so the grain moves; 0 = fixed (photos)
 uniform float uSharpen;     // 0..1
 uniform float uLocalContrast; // -1..1, edge-aware mid-frequency detail
@@ -35,6 +36,7 @@ uniform sampler2D uBloomHalo;    // highlight-boosted ~512 px copy
 uniform sampler2D uBloomTail;    // highlight-boosted ~64 px copy, scattered: BLOOM_TAIL_BANDS bands (BloomTail)
 uniform vec2 uBloomHaloTexel;
 uniform vec2 uBloomTailTexel;    // of the whole texture, all bands
+uniform float uBloomPre;         // 1 = uBloomTail holds the halo and the tail, already gathered (BloomPrepass)
 uniform float uAnamorphic;       // horizontal flare strength, 0 = off
 uniform vec4 uAnamorphicTint;    // rgb = linear Rec.2020 coating tint, a = 1 with ghosts
 uniform vec4 uAnamorphicLen;     // rgb = streak length per channel (1 = full), a unused
@@ -549,9 +551,10 @@ vec3 grainOctave(vec2 fullPx, float size, uint seed) {
 
 vec3 gaussPx(ivec2 p);  // film_form.glsl
 
-// Grain at a full-resolution pixel, ~unit variance per channel. `tone` (display 0..1, 0.5 ~ middle grey) skews it as
-// film's grain is: sparse light specks in the shadows, sparse dark ones in the highlights, even in the midtones.
-vec3 grainNoise(vec2 fullPx, float tone) {
+const float GRAIN_HELD_RANGE = 8.0; // a held grainField is stored as 0..1 of this range around 0
+
+// The grains at a full-resolution pixel, ~unit variance per channel, before the tone has a say.
+vec3 grainField(vec2 fullPx) {
     uint fs = uint(uGrainFrame) * 0x9e3779b1u;
     float s = uGrainSize * GRAIN_CELL;
     vec3 g;
@@ -574,7 +577,14 @@ vec3 grainNoise(vec2 fullPx, float tone) {
             v += w * w;
         }
     }
-    g *= inversesqrt(v);
+    return g * inversesqrt(v);
+}
+
+// Grain at a full-resolution pixel, ~unit variance per channel. `tone` (display 0..1, 0.5 ~ middle grey) skews it as
+// film's grain is: sparse light specks in the shadows, sparse dark ones in the highlights, even in the midtones.
+vec3 grainNoise(vec2 fullPx, float tone) {
+    vec3 g = uGrainHeld > 0.5
+        ? (texelFetch(uSkinMask, ivec2(gl_FragCoord.xy), 0).rgb - 0.5) * GRAIN_HELD_RANGE : grainField(fullPx);
     // Skew: an exponential of the field, re-centred and scaled back to unit variance (sign keeps it increasing).
     float b = clamp((0.5 - tone) * 0.9, -0.4, 0.4);
     if (abs(b) > 0.01) {
@@ -820,6 +830,9 @@ vec3 bloomScatter(vec2 uvG, vec2 imagePx) {
             cw += w;
         }
     }
+
+    // The live renderers gather the two below once a frame, on the copy's own grid (gl/BloomPrepass.kt).
+    if (uBloomPre > 0.5) return 0.30 * core / cw + texture(uBloomTail, uv).rgb;
 
     // Halo: Gaussian on the 512 px copy, sigma 1.2 texels (~0.25% of the long edge), out to 3.5 texels.
     vec3 halo = vec3(0.0);

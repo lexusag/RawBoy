@@ -15,7 +15,7 @@ import kotlin.math.max
  * per-pixel sum, a small light's glow differs by 0.3% of its peak (RMS), 3% at most (simulated for sigmas 1-2.5).
  * A cubic B-spline on a copy-sized grid was tried first: it blurs on top, 2-3% RMS and 15-30% at the peak.
  *
- * Only usable while bloom is off: bloom reads the boosted copy itself from the same texture unit.
+ * It takes the boosted copy's unit; bloom has a pass of its own ([BloomPrepass]).
  */
 internal class HalationPrepass {
     private val program = GlUtil.createProgram(VERTEX, FRAGMENT)
@@ -116,14 +116,14 @@ internal class HalationPrepass {
         private const val SCALE = 2
         private const val MAX_TAPS = 28 // 7 rows of 4
 
-        /** Whether [p] halates through this pass: film halation on, bloom off (bloom needs the boosted copy itself). */
+        /** Whether [p] halates through this pass: film halation on. */
         fun applies(p: ShaderParams): Boolean {
             val form = p.film?.stock?.formation ?: return false
-            return p.filmAmount > 0f && p.halation > 0f && p.bloom <= 0f &&
+            return p.filmAmount > 0f && p.halation > 0f &&
                 form.haloRadiusUm > 0f && form.halation.any { it > 0f }
         }
 
-        private const val VERTEX = """#version 300 es
+        internal const val VERTEX = """#version 300 es
 layout(location = 0) in vec2 aPos;
 void main() {
     gl_Position = vec4(aPos, 0.0, 1.0);
@@ -131,7 +131,7 @@ void main() {
 """
 
         // bloomKnee (develop.glsl) times the light, so that the gather below is a plain weighted sum.
-        private const val KNEE_FRAGMENT = """#version 300 es
+        internal const val KNEE_FRAGMENT = """#version 300 es
 precision highp float;
 uniform sampler2D uSource;
 uniform float uExposure;

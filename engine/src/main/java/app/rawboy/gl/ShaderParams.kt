@@ -133,6 +133,8 @@ class ShaderParams(
     val liveChroma: Float = 0f,
     /** `uLiveChroma.y`: about how many full-resolution pixels around the pixel [liveChroma] reads. */
     val liveChromaFootprint: Float = LIVE_CHROMA_FOOTPRINT,
+    /** The grain stays where it is from frame to frame (Camera's photo viewfinder), so the live renderer draws it once ([GrainField]). */
+    val stillGrain: Boolean = false,
     /** Levels and curves of RawBoy Camera's photo editor (`uToneTable`, `uToneParts`), or null: none. */
     val tone: ToneTable? = null,
     /** The editor's last step (`uFinishParts`), or null: none. */
@@ -239,6 +241,8 @@ class ShaderParams(
             liveChroma: Float = 0f,
             /** See [ShaderParams.liveChromaFootprint]. */
             liveChromaFootprint: Float = LIVE_CHROMA_FOOTPRINT,
+            /** See [ShaderParams.stillGrain]. */
+            stillGrain: Boolean = false,
             /** See [ShaderParams.haloSource]; the Halation effect stays off without it. */
             haloSource: PreviewImage? = null,
         ): ShaderParams {
@@ -315,6 +319,7 @@ class ShaderParams(
                 depthEdge = depthEdge,
                 liveChroma = liveChroma.coerceIn(0f, LIVE_CHROMA_MAX),
                 liveChromaFootprint = liveChromaFootprint.coerceAtLeast(1f),
+                stillGrain = stillGrain,
                 tone = ToneTable.of(p.tone),
                 finish = FinishTable.of(p.finish),
                 filmHalo = if (p.filmHalo > 0f) FilmHalo.strength(p.filmHalo, mono = p.saturation <= -100f || isMono(p)) else FloatArray(4),

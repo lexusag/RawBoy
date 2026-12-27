@@ -103,7 +103,6 @@ import app.rawboy.gl.PreviewImage
 import app.rawboy.gl.ShaderParams
 import app.rawboy.gl.ThumbnailRenderer
 import app.rawboy.gl.ViewfinderBase
-import app.rawboy.gl.ViewfinderQuality
 import app.rawboy.gl.RawPreviewFrames
 import app.rawboy.gl.ViewfinderRenderer
 import app.rawboy.lens.LensInfo
@@ -3965,21 +3964,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    @Volatile
-    private var viewfinderQuality = ViewfinderQuality.Level.FULL
-
-    /**
-     * Called (on the GL thread) when [ViewfinderRenderer]'s GPU governor changes level; republishes on the main thread
-     * if colour denoise toggled ([republish] swaps [publishJob] without a lock, as its other callers do from there).
-     */
-    fun onViewfinderQuality(level: ViewfinderQuality.Level) {
-        viewModelScope.launch(Dispatchers.Main.immediate) {
-            val prev = viewfinderQuality
-            viewfinderQuality = level
-            if (prev.dropsColorDenoise != level.dropsColorDenoise) republish()
-        }
-    }
-
     /** Viewfinder uniforms for the latest frame and the current controls. */
     private suspend fun publish() {
         val l = live ?: return
@@ -4018,14 +4002,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val developed = if (_compare.value) base else s.develop(base, l.stats.hasFace, platform.noise).let { d ->
             if (l.shadowLift > 0f && !inVideo) d.copy(shadows = maxOf(d.shadows, l.shadowLift)) else d
         }
-        // The ISP has already denoised and sharpened the preview stream.
-        // Video also drops the colour denoise: its coarse stages are many taps per pixel, drawn twice a frame (screen and
-        // encoder), and a clip on a non-Film look (its colour floor reaches the coarse stages) ran at 12 fps instead of 30.
-        // So does a GPU that can't keep up (ViewfinderQuality on older phones): photos keep full denoise.
-        val light = developed.copy(
-            denoise = 0f, sharpening = 0f, skinRetouch = 0f,
-            colorDenoise = if (inVideo || viewfinderQuality.dropsColorDenoise) 0f else developed.colorDenoise,
-        )
+        // The ISP has already denoised and sharpened the preview stream: the looks' colour denoise changed nothing that can be
+        // seen in it, even at ISO 3200 (docs/high-iso-denoise.md), and its up to 147 taps a pixel took most of a frame. The raw's
+        // own colour noise goes with the live denoise below. Photos keep the full one.
+        val light = developed.copy(denoise = 0f, sharpening = 0f, skinRetouch = 0f, colorDenoise = 0f)
         // A hot phone: the heaviest viewfinder-only effects go (the photo is developed from the raw with all of them).
         // Not in video mode, where the viewfinder's develop is what the file records.
         val p = if (_heat.value.lightPreview && !inVideo) {
@@ -4037,10 +4017,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val film = p.film?.let { id -> runCatching { ShotSaver.loadFilm(app, id) }.getOrNull() }
         val lens = LensTransform(LensInfo.none(f.fullWidth, f.fullHeight), p)
         val grainScale = if (inVideo) VideoDevelopPolicy.GRAIN_SIZE_SCALE else grainSizeScale(s)
+        val videoChroma = videoNoise(if (s.flatVideo) 0f else p.exposure, s.flatVideo, s.videoDenoise)
+        val rawPhoto = f.raw && !inVideo
         val params = ShaderParams.from(
             p, l.defaults, lut, lens, l.base.base, null, null, grainScale, grainStrength(s), film = film,
-            liveChroma = videoNoise(if (s.flatVideo) 0f else p.exposure, s.flatVideo, s.videoDenoise),
-            liveChromaFootprint = s.videoDenoise.footprint,
+            liveChroma = if (rawPhoto) rawViewfinderChroma(developed) else videoChroma,
+            liveChromaFootprint = if (rawPhoto) RAW_VIEWFINDER_CHROMA.footprint else s.videoDenoise.footprint,
+            stillGrain = !inVideo,
         )
         _shaderParams.value = params
         if (_recordingMs.value == null) updateHistogram(params, l.base.base, s.showHistogram)
@@ -5309,6 +5292,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         internal const val GRAIN_SIZE_SCALE = 0.5f
 
         /** The soft B&W stocks have finer grain. */
+        /** How the viewfinder from RAW takes out the colour noise that a photo of [developed] gets the whole denoise for. */
+        internal val RAW_VIEWFINDER_CHROMA = VideoDenoiseLevel.OPTIMAL
+
+        internal fun rawViewfinderChroma(developed: DevelopParams): Float =
+            developed.effectiveColorDenoise / 100f * RAW_VIEWFINDER_CHROMA.strength
+
         internal fun grainSizeScale(s: CameraSettings): Float {
             val soft = s.monoMode && (s.look.id == Looks.TRIX_SOFT.id || s.look.id == Looks.DOUBLE_X_SOFT.id)
             return if (soft) GRAIN_SIZE_SCALE * 0.7f else GRAIN_SIZE_SCALE

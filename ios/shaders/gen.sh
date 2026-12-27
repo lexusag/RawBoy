@@ -63,6 +63,8 @@ uLocalContrast     kWhole         0.0
 uRetouch           kWhole         0.0
 uSkinFix           kWhole         0.0
 uAnamorphic        kWhole         0.0
+uBloomPre          kWhole         0.0
+uGrainHeld         kWhole         0.0
 uCurveOn           kWhole         0.0
 uClipWarn          kWhole         0.0
 uToneParts         kWhole         vec4(0.0)
