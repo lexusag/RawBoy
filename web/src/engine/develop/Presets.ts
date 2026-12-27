@@ -97,6 +97,18 @@ export function presetSections(presets: readonly Preset[]): { label: string | nu
   ];
 }
 
+/**
+ * Presets by what they hold, for Pro's list: Lens (lens presets), Detail (only the Detail and Denoise & sharpening
+ * groups) and Mixed (everything else). Empty types are left out (port of Presets.typeSections).
+ */
+export function presetTypeSections(presets: readonly Preset[]): { label: string; presets: Preset[] }[] {
+  const type = (p: Preset) =>
+    isLensPreset(p) ? 'Lens' : p.groups.length > 0 && p.groups.every((g) => g === 'detail' || g === 'denoise') ? 'Detail' : 'Mixed';
+  return ['Lens', 'Detail', 'Mixed']
+    .map((label) => ({ label, presets: presets.filter((p) => type(p) === label) }))
+    .filter((s) => s.presets.length > 0);
+}
+
 export const PRESET_FORMAT = 'rawboy-preset';
 export const PRESET_VERSION = 1;
 

@@ -100,6 +100,7 @@ Kotlin lack only `filmLeaks` web-only prototype fields). So most gaps here are *
 | Histogram + clipping marks | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ 1.32.0 | ✓ | ✓ | |
 | Undo / Redo | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ 1.32.0 | ✓ | ✓ | |
 | Presets: groups, import / export `.rawboy.json` | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ 1.32.0 | ✓ | ✓ | |
+| Presets: listed by type (Lens, Detail, Mixed) in Pro | unreleased | ✓ | ✓ unreleased | ✓ unreleased | ✓ unreleased | ✓ unreleased | Replaces the Colour and Black & white headings in Pro's panel; Auto's preset lists keep them |
 | Presets: batch select to delete / export | 1.9.2 | ✓ | ✓ 1.17.0 | ✓ 1.32.0 | ✓ | ? | |
 | Presets: **Denoise & sharpening group** | 1.1.3 | ✓ | ✓ unreleased | ✓ 1.32.0 | ✓ unreleased | ✓ unreleased | `PresetGroup.denoise` / `DENOISE`, off by default in Save preset; old Detail-only presets keep their denoise, ones with Light leave it to Auto (as `Presets.ts`). Auto: a preset sets denoise and sharpening only with this group; Auto denoise all drops it |
 | Presets: Masks, Retouch groups | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ 1.32.0 | ✓ | ✓ | |

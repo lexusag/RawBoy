@@ -29,7 +29,7 @@ import {
   sampleCurve,
   type CurvePoint,
 } from '../develop/ToneCurve';
-import { applyPreset, captureLensPreset, capturePreset, chosenLensPreset, decodePresets, DEFAULT_PRESET_GROUPS, encodePresets, hasBrush, isLensPreset, isMonochromePreset, lensPresetFor, NO_LENS_PRESET, presetSections, putLensPreset, type Preset } from '../develop/Presets';
+import { applyPreset, captureLensPreset, capturePreset, chosenLensPreset, decodePresets, DEFAULT_PRESET_GROUPS, encodePresets, hasBrush, isLensPreset, isMonochromePreset, lensPresetFor, NO_LENS_PRESET, presetSections, presetTypeSections, putLensPreset, type Preset } from '../develop/Presets';
 import { BandDownscaler } from '../export/BandDownscaler';
 import { FilmStocks } from '../film/FilmStocks';
 import { baseNameOf, fileName } from '../export/ExportSettings';
@@ -613,6 +613,21 @@ describe('presets', () => {
     expect(isMonochromeLut('asset:luts/Redscale.png')).toBe(false);
     expect(isMonochromeLut('asset:luts/Movie Green.cube')).toBe(false);
     expect(isMonochromeLut(null)).toBe(false);
+  });
+
+  it('groups presets by type: Lens, Detail, Mixed', () => {
+    const lens = capturePreset('Lens', developParams(), ['lens']);
+    const grain = capturePreset('Grain', developParams(), ['detail']);
+    const noise = capturePreset('Noise', developParams(), ['denoise', 'detail']);
+    const look = capturePreset('Look', developParams(), ['light', 'detail']);
+    const mono = capturePreset('Mono', developParams({ saturation: -100 }), ['color']);
+    const both = capturePreset('Both', developParams(), ['lens', 'detail']);
+    expect(presetTypeSections([look, grain, lens, mono, noise, both])).toEqual([
+      { label: 'Lens', presets: [lens] },
+      { label: 'Detail', presets: [grain, noise] },
+      { label: 'Mixed', presets: [look, mono, both] },
+    ]);
+    expect(presetTypeSections([grain])).toEqual([{ label: 'Detail', presets: [grain] }]);
   });
 
   it('lists looks and bundled LUTs as Color, Experimental, Black & white', () => {

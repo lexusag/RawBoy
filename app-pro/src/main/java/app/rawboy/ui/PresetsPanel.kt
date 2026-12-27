@@ -197,8 +197,8 @@ private fun PresetsContent(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
-    for ((label, section) in Presets.sections(presets)) {
-        if (label != null) SectionLabel(label)
+    for ((label, section) in Presets.typeSections(presets)) {
+        SectionLabel(label)
         for (p in section) {
             PresetRow(
                 preset = p,

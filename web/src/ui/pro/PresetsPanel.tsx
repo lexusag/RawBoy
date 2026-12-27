@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { DEFAULT_PRESET_GROUPS, PRESET_GROUPS, presetSections, type Preset, type PresetGroup } from '../../engine/develop/Presets';
+import { DEFAULT_PRESET_GROUPS, PRESET_GROUPS, presetTypeSections, type Preset, type PresetGroup } from '../../engine/develop/Presets';
 import { pickFiles } from '../common/files';
 import { Note, SectionLabel } from './Controls';
 
@@ -153,9 +153,9 @@ export function PresetsPanel({ presets, actions, onDone, hasStrokes = false, has
           part of a preset.
         </Note>
       )}
-      {presetSections(presets).map((section) => (
-        <div key={section.label ?? 'all'}>
-          {section.label && <SectionLabel>{section.label}</SectionLabel>}
+      {presetTypeSections(presets).map((section) => (
+        <div key={section.label}>
+          <SectionLabel>{section.label}</SectionLabel>
           {section.presets.map((p) => (
             <div key={p.id} className="preset-row">
               {selecting && (

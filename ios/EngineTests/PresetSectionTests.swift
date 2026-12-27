@@ -31,6 +31,14 @@ final class PresetSectionTests: XCTestCase {
         XCTAssertEqual(shape(Presets.sections([mono])), ["Black & white: Mono"])
     }
 
+    func testPresetsAreGroupedByType() {
+        func preset(_ name: String, _ groups: Set<PresetGroup>) -> Preset { Presets.capture(name, DevelopParams(), groups) }
+        let list = [preset("Look", [.light, .detail]), preset("Grain", [.detail]), preset("Lens", [.lens]),
+                    preset("Noise", [.denoise, .detail]), preset("Both", [.lens, .detail])]
+        XCTAssertEqual(Presets.typeSections(list).map { "\($0.label): \($0.presets.map(\.name).joined(separator: ","))" },
+                       ["Lens: Lens", "Detail: Grain,Noise", "Mixed: Look,Both"])
+    }
+
     func testDetailGroupCarriesAnamorphicFlareAndColor() throws {
         let flare = params { $0.anamorphic = 45; $0.anamorphicColor = .magenta; $0.anamorphicGhosts = true }
         let preset = try XCTUnwrap(Presets.decode(Presets.encode([Presets.capture("Flare", flare, [.detail])])).first)

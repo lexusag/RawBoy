@@ -129,6 +129,21 @@ object Presets {
     }
 
     /**
+     * [presets] by what they hold, for Pro's list: Lens (lens presets), Detail (only the Detail and Denoise &
+     * sharpening groups) and Mixed (everything else). Empty types are left out.
+     */
+    fun typeSections(presets: List<Preset>): List<Pair<String, List<Preset>>> {
+        val byType = presets.groupBy {
+            when {
+                it.isLensPreset -> "Lens"
+                it.groups.isNotEmpty() && it.groups.all { g -> g == PresetGroup.DETAIL || g == PresetGroup.DENOISE } -> "Detail"
+                else -> "Mixed"
+            }
+        }
+        return listOf("Lens", "Detail", "Mixed").mapNotNull { label -> byType[label]?.let { label to it } }
+    }
+
+    /**
      * The lens preset among [presets] for the lens named [lens] (the last one when there are several); null if none or
      * the file names no lens (a manual lens: its presets are picked by hand, [chosenLensPreset]).
      */
