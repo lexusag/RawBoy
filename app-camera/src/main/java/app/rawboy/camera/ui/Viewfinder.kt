@@ -18,7 +18,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.rawboy.gl.RawPreviewFrames
 import app.rawboy.gl.ShaderParams
 import app.rawboy.gl.VideoSink
-import app.rawboy.gl.ViewfinderQuality
 import app.rawboy.gl.ViewfinderRenderer
 import javax.microedition.khronos.egl.EGL10
 import javax.microedition.khronos.egl.EGLConfig
@@ -80,14 +79,12 @@ fun Viewfinder(
     maxFps: Int = 0,
     screenScaleCap: Float = 1f,
     heldFrame: ViewfinderRenderer.HeldFrame? = null,
-    onQualityChange: ((ViewfinderQuality.Level) -> Unit)? = null,
 ) {
     key(eglConfig) {
         val surfaceCallback = rememberUpdatedState(onSurfaceTexture)
         val baseCallback = rememberUpdatedState(onBase)
         val lumaCallback = rememberUpdatedState(onLuma)
         val trackCallback = rememberUpdatedState(onTrackLuma)
-        val qualityCallback = rememberUpdatedState(onQualityChange)
         val view = remember { arrayOfNulls<GLSurfaceView>(1) }
         val renderer = remember {
             ViewfinderRenderer(
@@ -102,7 +99,6 @@ fun Viewfinder(
                 onFirstFrame = { developed ->
                     app.rawboy.camera.StartupTrace.mark(if (developed) "firstLookFrame" else "firstVisibleFrame")
                 }
-                this.onQualityChange = { level -> qualityCallback.value?.invoke(level) }
             }
         }
 

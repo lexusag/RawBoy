@@ -512,16 +512,19 @@ correctly); **Settings › Mirror selfies** (Android; iOS: *Mirror front camera*
 - **Only what the look uses** (Android): the viewfinder and developed video run a version of the develop shader without the effects
   that are off (`gl/LiveShader.kt`; numbers in `docs/raw-video.md` 6n). A look that needs a version not made yet
   appears when it is ready, once per version and app update; until then the last look stays on the screen. Photos use the
-  whole shader; the picture is the same.
+  whole shader; the picture is the same. What changes slowly over the picture, or not at all, isn't worked out for every pixel either:
+  bloom and film halation are gathered once a frame on the 512 px copy (`gl/BloomPrepass.kt`, `gl/HalationPrepass.kt`), and the photo
+  viewfinder's grain, which doesn't move, is drawn once and kept (`gl/GrainField.kt`; numbers in `docs/raw-video.md` 6o).
   The iPhone does the same with Metal function constants (`metal/LiveShader.swift`, switches in `ios/shaders/gen.sh`); while a
   version is being made the whole shader draws, so a look appears at once. Its film halation is gathered once per frame too
   (`metal/HalationPrepass.swift`). Not measured on an iPhone yet. To compare, launch with `RAWBOY_WHOLE_SHADER=1` or
   `RAWBOY_HALATION_PER_PIXEL=1` and read the GPU time in the log (category `RawBoyViewfinder`).
 - **Older phones** (Android and iOS): the viewfinder measures each frame's GPU time (`GL_EXT_disjoint_timer_query` on
-  Android, Metal GPU timestamps on iOS); when it can't keep 30 fps it first leaves out its colour denoise (as video
-  already does), then draws the develop at 75%, then 50% of the screen's resolution, and steps back up when there is
-  room (`ViewfinderQuality`; logged as `viewfinder quality …` and in the fps line). On Android the viewfinder also skips
-  the bloom box-down and 6-band scatter passes whenever the active look has no bloom, and the highlight-boost pass
+  Android, Metal GPU timestamps on iOS); when it can't keep 30 fps it draws the develop at 75%, then 50% of the screen's
+  resolution, and steps back up when there is room (`ViewfinderQuality`; logged as `viewfinder quality …` and in the fps
+  line). The iPhone leaves out the viewfinder's colour denoise before that; on Android the viewfinder has none to leave out: the phone's own
+  preview is denoised already, and the viewfinder from RAW takes the live colour denoise of RAW video (`docs/high-iso-denoise.md`). On Android the
+  viewfinder also skips the bloom passes whenever the active look has no bloom, and the highlight-boost pass
   when it has no film halation either. Photos
   are developed as before. On iOS **Bayer RAW** (the only raw an iPhone 11 has), phones other than the iPhone 17 Pro Max
   learn their own denoise strength per lens from each shot's measured noise (`NoiseSelfTuning`: the ISO at which the ISO

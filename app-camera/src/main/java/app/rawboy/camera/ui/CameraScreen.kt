@@ -5506,7 +5506,6 @@ private fun LiveViewfinder(
         maxFps = maxFps,
         screenScaleCap = screenScaleCap,
         heldFrame = heldFrame,
-        onQualityChange = vm::onViewfinderQuality,
     )
 }
 

@@ -306,10 +306,6 @@ class ViewfinderRenderer(
     @Volatile
     private var holdUntilMs: Long = 0L
 
-    /** Called on the GL thread whenever [quality] steps up or down (e.g. so the camera drops/restores colour denoise). */
-    @Volatile
-    var onQualityChange: ((ViewfinderQuality.Level) -> Unit)? = null
-
     private val qualityGovernor = ViewfinderQuality()
 
     private var rawLinearize: RawLinearizeProgram? = null
@@ -342,10 +338,12 @@ class ViewfinderRenderer(
     private var halationPrepass: HalationPrepass? = null
     /** This frame's develop reads [halationPrepass]'s texture on the bloom-halo unit (set by the copies). */
     private var haloPre = false
-    private var boxDown: PassProgram? = null
-    private var tailScatter: PassProgram? = null
+    private var bloomPrepass: BloomPrepass? = null
+    /** A photo's grain, which stays put: the whole picture's, and that of what is drawn besides it (the loupe, a clip). */
+    private var grainField = GrainField()
+    private var grainAside = GrainField()
     private var lumaProgram: LumaProgram? = null
-    private var develop = LivePrograms { requestRender() }
+    private var develop = newPrograms()
     private var heldBlend: HeldBlendProgram? = null
     /** [heldFrame]'s texture and the [HeldFrame.imageId] it holds (GL thread); 0 = none. */
     private var heldTexture = 0
@@ -367,8 +365,6 @@ class ViewfinderRenderer(
      */
     private var baseRead: Target? = null
     private val halo = Target()
-    private val tailRaw = Target()
-    private val tail = Target()
     private val lumaTarget = Target(bytes = true)
     private val luma = LumaRead()
     private val trackTarget = Target(bytes = true)
@@ -390,8 +386,7 @@ class ViewfinderRenderer(
     private var reportedDeveloped = false
 
     private fun ensureBoost(): PassProgram = boost ?: PassProgram(PassProgram.BOOST).also { boost = it }
-    private fun ensureBoxDown(): PassProgram = boxDown ?: PassProgram(PassProgram.BOX_DOWN).also { boxDown = it }
-    private fun ensureTailScatter(): PassProgram = tailScatter ?: PassProgram(PassProgram.TAIL_SCATTER).also { tailScatter = it }
+    private fun newPrograms() = LivePrograms(holdsGrain = true) { requestRender() }
     private fun ensureRawLinearize(): RawLinearizeProgram = rawLinearize ?: RawLinearizeProgram().also { rawLinearize = it }
     private fun ensureLumaProgram(): LumaProgram = lumaProgram ?: LumaProgram().also { lumaProgram = it }
     private fun ensureTurn(): TurnProgram = turn ?: TurnProgram().also { turn = it }
@@ -407,8 +402,6 @@ class ViewfinderRenderer(
         small.reset()
         baseRead = null
         halo.reset()
-        tailRaw.reset()
-        tail.reset()
         lumaTarget.reset()
         luma.reset()
         trackTarget.reset()
@@ -420,8 +413,9 @@ class ViewfinderRenderer(
         // Drop lazily compiled programs bound to the previous EGL context.
         boost = null
         halationPrepass = null
-        boxDown = null
-        tailScatter = null
+        bloomPrepass = null
+        grainField = GrainField()
+        grainAside = GrainField()
         rawLinearize = null
         activeFrame = null
         pendingGeneration = -1
@@ -429,7 +423,7 @@ class ViewfinderRenderer(
         lumaProgram = null
         turn = null
         flatVideo = null
-        develop = LivePrograms { requestRender() }
+        develop = newPrograms()
         heldBlend = null
         heldTexture = 0
         heldTextureId = Int.MIN_VALUE
@@ -719,15 +713,15 @@ class ViewfinderRenderer(
         val scale = BASE_MAX_DIMENSION.toFloat() / max(w, h)
         val sw = max(1, (w * scale).roundToInt())
         val sh = max(1, (h * scale).roundToInt())
-        val tailScale = PhotoSession.BLOOM_TAIL_MAX_DIMENSION.toFloat() / max(sw, sh)
-        val tw = max(1, (sw * tailScale).toInt())
-        val th = max(1, (sh * tailScale).toInt())
-        val needTail = p != null && p.bloom > 0f
-        val needHalo = needTail || (p != null && p.film != null && p.filmAmount > 0f && p.halation > 0f)
+        val needBloom = p != null && p.bloom > 0f
+        val needHalo = needBloom || (p != null && p.film != null && p.filmAmount > 0f && p.halation > 0f)
         haloPre = false
         if (needCopies) {
-            makeCopies(w, h, sw, sh, tw, th, needHalo = needHalo, needTail = needTail)
-            // Halation gathered once on the copy instead of per screen/encoder pixel (HalationPrepass).
+            makeCopies(w, h, sw, sh, needHalo)
+            // Bloom and halation gathered once on the copy instead of per screen/encoder pixel (BloomPrepass, HalationPrepass).
+            if (p != null && needBloom) {
+                (bloomPrepass ?: BloomPrepass().also { bloomPrepass = it }).draw(quad!!, halo.texture, sw, sh, p.exposure)
+            }
             if (p != null && needHalo && HalationPrepass.applies(p)) {
                 val pre = halationPrepass ?: HalationPrepass().also { halationPrepass = it }
                 pre.draw(quad!!, halo.texture, sw, sh, f.fullWidth, f.fullHeight, p)
@@ -802,12 +796,13 @@ class ViewfinderRenderer(
             val cover = max(pw.toFloat() / outW, ph.toFloat() / outH)
             // 4K on the smaller screen: more samples a pixel, so fine grain/detail doesn't shimmer; not when thermally throttled.
             val minified = (pw > viewWidth * 1.5f || ph > viewHeight * 1.5f) && activeSink.screenStride <= 1
+            val grain = grainAside.held(p, geometry, outW * cover / pw, outH * cover / ph, pw, ph)
             activeVideoTarget.ensure(pw, ph)
             videoMinified = minified
             activeVideoTarget.bindForDrawing()
-            bindDevelopTextures(p)
+            bindDevelopTextures(p, grain)
             dev.bind(p, geometry, outW * cover / pw, outH * cover / ph, flipY = true)
-            dev.bindLiveCopies(p, sw, sh, tw, th * BloomTail.BANDS)
+            dev.bindLiveCopies(p, sw, sh)
             dev.setHaloPre(haloPre)
             dev.setGrainFrame(grainFrame)
             timer?.begin(GPU_DEVELOP)
@@ -844,6 +839,9 @@ class ViewfinderRenderer(
         val targetW = if (renderScale < 1f) (viewWidth * renderScale).roundToInt().coerceAtLeast(1) else viewWidth
         val targetH = if (renderScale < 1f) (viewHeight * renderScale).roundToInt().coerceAtLeast(1) else viewHeight
         val tr = if (renderScale < 1f) ZoomMath.fitRect(targetW, targetH, outW, outH, 0) else r
+        val grain = grainField.held(p, geometry, tr[2] / targetW, tr[3] / targetH, targetW, targetH)
+        val loupeView = loupe?.let { LoupeView(it, targetW, targetH, tr) }
+        val loupeGrain = loupeView?.let { grainAside.held(p, geometry, 1f, 1f, targetW, targetH, it.viewport, it.uvRect) }
         if (useOffscreen) {
             screen.ensure(targetW, targetH)
             screen.bindForDrawing()
@@ -852,24 +850,19 @@ class ViewfinderRenderer(
         } else {
             bindWindow()
         }
-        bindDevelopTextures(p)
+        bindDevelopTextures(p, grain)
         dev.bind(p, geometry, tr[2] / targetW, tr[3] / targetH, flipY = true)
-        dev.bindLiveCopies(p, sw, sh, tw, th * BloomTail.BANDS)
+        dev.bindLiveCopies(p, sw, sh)
         dev.setHaloPre(haloPre)
         dev.setGrainFrame(grainFrame)
         timer?.begin(GPU_DEVELOP)
         quad!!.draw()
-        loupe?.let { l ->
+        loupeView?.let { l ->
             // The same develop again, into a square viewport, sampling only the region around the point.
-            val side = (l.size * targetW).roundToInt().coerceIn(1, min(targetW, targetH))
-            val x0 = (l.centerX * targetW - side / 2f).roundToInt().coerceIn(0, targetW - side)
-            val y0 = (l.centerY * targetH - side / 2f).roundToInt().coerceIn(0, targetH - side)
-            val uw = min(1f, side / (l.zoom * tr[2]))
-            val uh = min(1f, side / (l.zoom * tr[3]))
-            val uv = floatArrayOf((l.x - uw / 2f).coerceIn(0f, 1f - uw), (l.y - uh / 2f).coerceIn(0f, 1f - uh), uw, uh)
-            GLES30.glViewport(x0, targetH - y0 - side, side, side) // GL's origin is the bottom left
-            dev.bind(p, geometry, 1f, 1f, flipY = true, uvRect = uv)
-            dev.bindLiveCopies(p, sw, sh, tw, th * BloomTail.BANDS)
+            GLES30.glViewport(l.viewport.x, l.viewport.y, l.viewport.width, l.viewport.height)
+            if (loupeGrain != null) bindUnit(MaskTexture.UNIT, loupeGrain.texture)
+            dev.bind(p, geometry, 1f, 1f, flipY = true, uvRect = l.uvRect)
+            dev.bindLiveCopies(p, sw, sh)
             dev.setHaloPre(haloPre)
             quad!!.draw()
             GLES30.glViewport(0, 0, targetW, targetH)
@@ -888,7 +881,7 @@ class ViewfinderRenderer(
         drops.mark(DropLog.DEVELOP)
         if (sink != null || encoder != null) {
             timer?.begin(GPU_ENCODER)
-            drawVideo(p, f, w, h, sw, sh, tw, th, frameNs, grainFrame)
+            drawVideo(p, f, w, h, sw, sh, frameNs, grainFrame)
             timer?.end()
         }
         timer?.endFrame()
@@ -998,7 +991,6 @@ class ViewfinderRenderer(
                     qualityGovernor.meanGpuMs, qualityGovernor.meanScalableMs,
                 ),
             )
-            onQualityChange?.invoke(next)
         }
     }
 
@@ -1092,15 +1084,43 @@ class ViewfinderRenderer(
         return true
     }
 
-    private fun bindDevelopTextures(p: ShaderParams) {
+    /** The loupe's square on a [targetW] x [targetH] picture that fills [fit] of it, and the part of the photo it shows. */
+    private class LoupeView(l: Loupe, targetW: Int, targetH: Int, fit: FloatArray) {
+        private val side = (l.size * targetW).roundToInt().coerceIn(1, min(targetW, targetH))
+        val viewport = PixelRect(
+            (l.centerX * targetW - side / 2f).roundToInt().coerceIn(0, targetW - side),
+            // GL's origin is the bottom left.
+            targetH - side - (l.centerY * targetH - side / 2f).roundToInt().coerceIn(0, targetH - side),
+            side, side,
+        )
+        val uvRect: FloatArray
+
+        init {
+            val uw = min(1f, side / (l.zoom * fit[2]))
+            val uh = min(1f, side / (l.zoom * fit[3]))
+            uvRect = floatArrayOf((l.x - uw / 2f).coerceIn(0f, 1f - uw), (l.y - uh / 2f).coerceIn(0f, 1f - uh), uw, uh)
+        }
+    }
+
+    /** This field with [p]'s grain for a picture drawn like that, or null when the develop works its grain out itself. */
+    private fun GrainField.held(
+        p: ShaderParams, g: SampleGeometry, scaleX: Float, scaleY: Float, w: Int, h: Int,
+        viewport: PixelRect = PixelRect(0, 0, w, h), uvRect: FloatArray = DevelopProgram.FULL_UV_RECT,
+    ): GrainField? {
+        if (!develop.holdsGrain(p)) return null
+        update(quad!!, p, g, scaleX, scaleY, w, h, viewport, uvRect)
+        return this
+    }
+
+    private fun bindDevelopTextures(p: ShaderParams, grain: GrainField?) {
         lutTexture!!.bind(p.lut)
         filmTextures!!.bind(p.film)
         shadingTexture!!.bind(p.lens.info.shading)
         bindUnit(ImageTexture.BASE_UNIT, small.texture)
         val haloTexture = if (haloPre) halationPrepass!!.texture else halo.texture
         bindUnit(ImageTexture.BLOOM_HALO_UNIT, if (haloTexture != 0) haloTexture else small.texture)
-        bindUnit(ImageTexture.BLOOM_TAIL_UNIT, if (tail.texture != 0) tail.texture else small.texture)
-        maskTexture!!.bind(p.skinMask)
+        bindUnit(ImageTexture.BLOOM_TAIL_UNIT, bloomPrepass?.texture?.takeIf { it != 0 } ?: small.texture)
+        if (grain != null) bindUnit(MaskTexture.UNIT, grain.texture) else maskTexture!!.bind(p.skinMask)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, linear.texture)
     }
@@ -1169,7 +1189,7 @@ class ViewfinderRenderer(
      * like the window. Draws each camera frame once: a redraw for a slider change keeps the frame's timestamp.
      */
     private fun drawVideo(
-        p: ShaderParams, f: Frame, w: Int, h: Int, sw: Int, sh: Int, tw: Int, th: Int, frameNs: Long, grainFrame: Float,
+        p: ShaderParams, f: Frame, w: Int, h: Int, sw: Int, sh: Int, frameNs: Long, grainFrame: Float,
     ) {
         val sink = videoSink
         if (sink == null || sink.closing) {
@@ -1201,6 +1221,14 @@ class ViewfinderRenderer(
         // The picture is drawn upright at the encoder's size turned back, then turned onto the encoder's surface.
         val pw = if (k % 2 == 1) sink.height else sink.width
         val ph = if (k % 2 == 1) sink.width else sink.height
+        val outW = p.lens.outputWidth
+        val outH = p.lens.outputHeight
+        // Cover, not fit: scaled until both sides fill the encoder, the overflow clipped.
+        val cover = max(pw.toFloat() / outW, ph.toFloat() / outH)
+        val geometry = SampleGeometry(
+            w, h, PixelRect(0, 0, f.fullWidth, f.fullHeight), PixelRect(0, 0, outW, outH), f.fullWidth, f.fullHeight,
+        )
+        val grain = if (sink.flat) null else grainAside.held(p, geometry, outW * cover / pw, outH * cover / ph, pw, ph)
         val target = if (sink.tenBit) videoTurned10 else videoTurned
         if (k != 0 || enc.ownContext) {
             target.ensure(pw, ph)
@@ -1209,10 +1237,6 @@ class ViewfinderRenderer(
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
             GLES30.glViewport(0, 0, pw, ph)
         }
-        val outW = p.lens.outputWidth
-        val outH = p.lens.outputHeight
-        // Cover, not fit: scaled until both sides fill the encoder, the overflow clipped.
-        val cover = max(pw.toFloat() / outW, ph.toFloat() / outH)
         if (sink.flat) {
             // No look: the linear frame, exposed as the viewfinder's auto develop would, Apple Log encoded.
             ensureFlatVideo().draw(quad!!, linear.texture, pw / (outW * cover), ph / (outH * cover), p.exposure / BASE_EXPOSURE_GAIN * 2f.pow(sink.raiseEv))
@@ -1220,12 +1244,9 @@ class ViewfinderRenderer(
             return
         }
         val dev = develop.of(p)
-        bindDevelopTextures(p)
-        val geometry = SampleGeometry(
-            w, h, PixelRect(0, 0, f.fullWidth, f.fullHeight), PixelRect(0, 0, outW, outH), f.fullWidth, f.fullHeight,
-        )
+        bindDevelopTextures(p, grain)
         dev.bind(p, geometry, outW * cover / pw, outH * cover / ph, flipY = true)
-        dev.bindLiveCopies(p, sw, sh, tw, th * BloomTail.BANDS)
+        dev.bindLiveCopies(p, sw, sh)
         dev.setHaloPre(haloPre)
         dev.setGrainFrame(grainFrame)
         quad!!.draw()
@@ -1271,7 +1292,7 @@ class ViewfinderRenderer(
     /**
      * The copies a decoded raw gets from PhotoSession (base, bloomSourcesOf), from the linear frame: [small] the
      * ~512 px base (box-averaged, [BoxDownProgram]), [halo] the same highlight-boosted (only when bloom or film halation is
-     * active), and [tail] box-filtered to ~64 px and scattered by [BloomTail]'s kernel (only when bloom is active).
+     * active). Bloom's tail comes from [halo] too ([BloomPrepass]).
      */
     /**
      * Blends [heldFrame] (if any) into pass 1's linear frame with the GPU's blending: Mix (mean), Lighten (max),
@@ -1326,21 +1347,14 @@ class ViewfinderRenderer(
         heldBlended = true
     }
 
-    private fun makeCopies(w: Int, h: Int, sw: Int, sh: Int, tw: Int, th: Int, needHalo: Boolean, needTail: Boolean) {
+    private fun makeCopies(w: Int, h: Int, sw: Int, sh: Int, needHalo: Boolean) {
         small.ensure(sw, sh)
         small.bindForDrawing()
         copy!!.draw(quad!!, linear.texture, w, h, sw, sh)
-        if (!needHalo && !needTail) return
+        if (!needHalo) return
         halo.ensure(sw, sh)
         halo.bindForDrawing()
-        ensureBoost().draw(quad!!, small.texture, sw, sh)
-        if (!needTail) return
-        tailRaw.ensure(tw, th)
-        tailRaw.bindForDrawing()
-        ensureBoxDown().draw(quad!!, halo.texture, sw, sh)
-        tail.ensure(tw, th * BloomTail.BANDS)
-        tail.bindForDrawing()
-        ensureTailScatter().draw(quad!!, tailRaw.texture, tw, th)
+        ensureBoost().draw(quad!!, small.texture)
     }
 
     /** The current buffer's data space (android.hardware.DataSpace), or 0 = unknown before Android 13. */
@@ -1941,18 +1955,16 @@ void main() {
         }
     }
 
-    /** Draws one of [BOOST], [BOX_DOWN], [TAIL_SCATTER] over the whole target (row 0 = top) from one source texture. */
+    /** Draws [BOOST] over the whole target (row 0 = top) from one source texture. */
     private class PassProgram(fragment: String) {
         private val id = GlUtil.createProgram(LinearizeProgram.VERTEX, fragment)
         private val uSource = GLES30.glGetUniformLocation(id, "uSource")
-        private val uSourceTexel = GLES30.glGetUniformLocation(id, "uSourceTexel")
 
-        fun draw(quad: FullscreenQuad, texture: Int, sourceWidth: Int, sourceHeight: Int) {
+        fun draw(quad: FullscreenQuad, texture: Int) {
             GLES30.glUseProgram(id)
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texture)
             GLES30.glUniform1i(uSource, 0)
-            GLES30.glUniform2f(uSourceTexel, 1f / sourceWidth, 1f / sourceHeight)
             quad.draw()
         }
 
@@ -1967,54 +1979,6 @@ void main() {
     vec3 c = max(texture(uSource, vUp).rgb, 0.0);
     float t = clamp((max(c.r, max(c.g, c.b)) - 0.6) / 0.4, 0.0, 1.25);
     fragColor = vec4(c * (1.0 + 6.0 * t * t), 1.0);
-}
-"""
-            /** 8x box downscale. */
-            const val BOX_DOWN = """#version 300 es
-precision highp float;
-uniform sampler2D uSource;
-uniform vec2 uSourceTexel;
-in vec2 vUp;
-out vec4 fragColor;
-void main() {
-    // 8x box: 4x4 bilinear taps, each the mean of 2x2 source texels.
-    vec3 s = vec3(0.0);
-    for (int j = 0; j < 4; ++j) {
-        for (int i = 0; i < 4; ++i) {
-            s += texture(uSource, vUp + vec2(float(2 * i - 3), float(2 * j - 3)) * uSourceTexel).rgb;
-        }
-    }
-    fragColor = vec4(s * 0.0625, 1.0);
-}
-"""
-            /**
-             * BloomTail's kernel and bands (keep the two in step): the target is the source's size x 6 bands high,
-             * band k kneed at exposure 2^k; edges clamped by the sampler.
-             */
-            const val TAIL_SCATTER = """#version 300 es
-precision highp float;
-uniform sampler2D uSource;
-uniform vec2 uSourceTexel;
-in vec2 vUp;
-out vec4 fragColor;
-void main() {
-    float band = floor(vUp.y * 6.0);
-    vec2 uv = vec2(vUp.x, vUp.y * 6.0 - band);
-    float gain = exp2(band);
-    vec3 s = vec3(0.0);
-    float ws = 0.0;
-    for (int j = -6; j <= 6; ++j) {
-        for (int i = -6; i <= 6; ++i) {
-            float r2 = float(i * i + j * j);
-            float rim = 1.0 - r2 / 49.0;
-            if (rim <= 0.0) continue;
-            float w = pow(1.0 + sqrt(r2) / 0.6, -2.2) * rim * rim;
-            vec3 c = texture(uSource, uv + vec2(i, j) * uSourceTexel).rgb;
-            s += w * smoothstep(0.36, 1.44, max(c.r, max(c.g, c.b)) * gain) * c; // develop.glsl's bloomKnee
-            ws += w;
-        }
-    }
-    fragColor = vec4(s / ws, 1.0);
 }
 """
         }
