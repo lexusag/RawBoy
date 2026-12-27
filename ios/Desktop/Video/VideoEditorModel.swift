@@ -698,7 +698,9 @@ final class VideoEditorModel: ObservableObject {
         let fm = FileManager.default
         let made = (try? fm.attributesOfItem(atPath: output.path))?[.modificationDate] as? Date
         let original = (try? fm.attributesOfItem(atPath: take.path))?[.modificationDate] as? Date
-        if made == nil || original.map({ made! < $0 }) == true {
+        var stale = made == nil || original.map({ made! < $0 }) == true
+        if !stale { stale = await !RawTakeConverter.isCurrent(output) }
+        if stale {
             let name = take.deletingLastPathComponent().lastPathComponent
             busy = "Developing \(name)…"
             let cancel = importCancel

@@ -27,6 +27,22 @@ public enum RawTakeConverter {
         public let camera: String
     }
 
+    /**
+     * How takes are developed, written into every converted file: raise it when the picture changes, and files made before
+     * are developed again when their take is added. 2: blue's lens shading and the map's crop (files without it: yellow edges).
+     */
+    static let developVersion = 2
+    private static let versionKey = "app.rawboy.take-develop"
+
+    /** Whether [output] was developed as this build does it. */
+    public static func isCurrent(_ output: URL) async -> Bool {
+        guard let items = try? await AVURLAsset(url: output).load(.metadata) else { return false }
+        for item in items where item.keySpace == .quickTimeMetadata && item.key as? String == versionKey {
+            if let value = try? await item.load(.stringValue), let version = Int(value) { return version >= developVersion }
+        }
+        return false
+    }
+
     /** Whether this build can read takes (the native reader is linked in). */
     public static let available = true
 
@@ -84,8 +100,9 @@ public enum RawTakeConverter {
     }
 
     /**
-     * Converts [take] to [output] (replaced). [progress] gets 0...1 from a background thread; [isCancelled] is polled
-     * between frames (a cancelled conversion leaves no file).
+     * Converts [take] to [output]. [progress] gets 0...1 from a background thread; [isCancelled] is polled between frames.
+     * The file is written under a hidden name beside [output] and takes its place only when it is complete: a cancelled or
+     * failed conversion leaves the file that was there.
      */
     public static func convert(_ take: URL, to output: URL, progress: @escaping @Sendable (Double) -> Void,
                                isCancelled: @escaping @Sendable () -> Bool) async throws {
@@ -93,8 +110,14 @@ public enum RawTakeConverter {
         let handle = try open(take, &info)
         let job = Job(handle: handle, info: info)
         defer { rb_rbraw_close(handle) }
-        try? FileManager.default.removeItem(at: output)
-        let writer = try AVAssetWriter(outputURL: output, fileType: .mov)
+        let partial = output.deletingLastPathComponent().appendingPathComponent("." + output.lastPathComponent)
+        try? FileManager.default.removeItem(at: partial)
+        let writer = try AVAssetWriter(outputURL: partial, fileType: .mov)
+        let version = AVMutableMetadataItem()
+        version.keySpace = .quickTimeMetadata
+        version.key = versionKey as NSString
+        version.value = String(developVersion) as NSString
+        writer.metadata = [version]
         let video = AVAssetWriterInput(mediaType: .video, outputSettings: [
             AVVideoCodecKey: AVVideoCodecType.proRes422HQ,
             AVVideoWidthKey: job.outWidth, AVVideoHeightKey: job.outHeight,
@@ -223,14 +246,24 @@ public enum RawTakeConverter {
         soundReader?.cancelReading()
         if isCancelled() || failed.value != nil {
             writer.cancelWriting()
-            try? FileManager.default.removeItem(at: output)
+            try? FileManager.default.removeItem(at: partial)
             if let message = failed.value { throw Failure(message: message) }
             throw CancellationError()
         }
         await writer.finishWriting()
         if writer.status != .completed {
-            try? FileManager.default.removeItem(at: output)
+            try? FileManager.default.removeItem(at: partial)
             throw writer.error ?? Failure(message: "Writing the file failed")
+        }
+        do {
+            if FileManager.default.fileExists(atPath: output.path) {
+                _ = try FileManager.default.replaceItemAt(output, withItemAt: partial)
+            } else {
+                try FileManager.default.moveItem(at: partial, to: output)
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: partial)
+            throw error
         }
         progress(1)
     }
@@ -252,6 +285,49 @@ public enum RawTakeConverter {
         }
     }
 
+    /**
+     * Where a recorded frame lies on the lens shading map, which covers the whole sensor: a 16:9 take is a crop of the 4:3
+     * sensor, so the map's corners are outside it.
+     */
+    struct ShadingArea {
+        let x: Double
+        let y: Double
+        let width: Double
+        let height: Double
+
+        /** The frame [width] x [height] at [cropX], [cropY]; a header without a usable sensor size counts as uncropped. */
+        init(sensorWidth: Int, sensorHeight: Int, cropX: Int, cropY: Int, width: Int, height: Int) {
+            guard cropX >= 0, cropY >= 0, width > 0, height > 0, cropX + width <= sensorWidth, cropY + height <= sensorHeight
+            else {
+                (x, y, self.width, self.height) = (0, 0, 1, 1)
+                return
+            }
+            x = Double(cropX) / Double(sensorWidth)
+            y = Double(cropY) / Double(sensorHeight)
+            self.width = Double(width) / Double(sensorWidth)
+            self.height = Double(height) / Double(sensorHeight)
+        }
+    }
+
+    /**
+     * The shading gains (red, green, blue) at [u], [v] of the recorded frame (0...1). [map] holds R, G averaged, B, 1 per
+     * point (docs/raw-video.md), its outer points on the sensor's edges.
+     */
+    @inline(__always)
+    static func shadingGain(_ map: UnsafePointer<Float>, cols: Int, rows: Int, area: ShadingArea, u: Double,
+                            v: Double) -> (Float, Float, Float) {
+        let fx = (area.x + u * area.width) * Double(cols - 1), fy = (area.y + v * area.height) * Double(rows - 1)
+        let ix = min(Int(fx), cols - 2), iy = min(Int(fy), rows - 2)
+        let tx = Float(fx - Double(ix)), ty = Float(fy - Double(iy))
+        let top = map + (iy * cols + ix) * 4, bottom = top + cols * 4
+        @inline(__always) func gain(_ k: Int) -> Float {
+            let a = top[k] + (top[k + 4] - top[k]) * tx
+            let b = bottom[k] + (bottom[k + 4] - bottom[k]) * tx
+            return a + (b - a) * ty
+        }
+        return (gain(0), gain(1), gain(2))
+    }
+
     /** One take being developed: its reader, scratch planes and the colour maths fixed for the take. */
     private final class Job: @unchecked Sendable {
         let handle: OpaquePointer
@@ -264,6 +340,7 @@ public enum RawTakeConverter {
         let frameCount: Int
         /** Colour (0 R, 1 G, 2 B) at each 2x2 position, row-major (web `colourOf`). */
         let colourAt: [Int]
+        let shadingArea: ShadingArea
         private var raw: [UInt16]
         private var plane: [Float]
         private var shading: [Float]
@@ -277,6 +354,8 @@ public enum RawTakeConverter {
             outWidth = (turns % 2 == 0 ? width : height) / 2 * 2
             outHeight = (turns % 2 == 0 ? height : width) / 2 * 2
             frameCount = Int(info.frameCount)
+            shadingArea = ShadingArea(sensorWidth: Int(info.sensorWidth), sensorHeight: Int(info.sensorHeight),
+                                      cropX: Int(info.cropX), cropY: Int(info.cropY), width: width, height: height)
             switch info.cfa {
             case 1: colourAt = [1, 0, 2, 1]  // GRBG
             case 2: colourAt = [1, 2, 0, 1]  // GBRG
@@ -344,7 +423,7 @@ public enum RawTakeConverter {
             defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
             guard let base = CVPixelBufferGetBaseAddress(buffer) else { throw Failure(message: "No frame memory") }
             let stride = CVPixelBufferGetBytesPerRow(buffer)
-            let ow = outWidth, oh = outHeight, turns = turns, colourAt = colourAt
+            let ow = outWidth, oh = outHeight, turns = turns, colourAt = colourAt, area = shadingArea
             let out = UnsafeMutableRawPointer(base)
             plane.withUnsafeBufferPointer { p in
                 shading.withUnsafeBufferPointer { s in
@@ -384,18 +463,10 @@ public enum RawTakeConverter {
                             }
                             var gr = wb[0], gg = wb[1], gb = wb[2]
                             if cols > 1, rows > 1 {
-                                // Bilinear in the shading grid (R, G even, G odd, B), cell centres at the frame's edges.
-                                let fx = bu * Double(cols - 1), fy = bv * Double(rows - 1)
-                                let ix = min(Int(fx), cols - 2), iy = min(Int(fy), rows - 2)
-                                let tx = Float(fx - Double(ix)), ty = Float(fy - Double(iy))
-                                func g(_ k: Int) -> Float {
-                                    let a = sp[(iy * cols + ix) * 4 + k], b = sp[(iy * cols + ix + 1) * 4 + k]
-                                    let cc = sp[((iy + 1) * cols + ix) * 4 + k], d = sp[((iy + 1) * cols + ix + 1) * 4 + k]
-                                    return (a + (b - a) * tx) * (1 - ty) + (cc + (d - cc) * tx) * ty
-                                }
-                                gr *= g(0)
-                                gg *= (g(1) + g(2)) / 2
-                                gb *= g(3)
+                                let s = shadingGain(sp, cols: cols, rows: rows, area: area, u: bu, v: bv)
+                                gr *= s.0
+                                gg *= s.1
+                                gb *= s.2
                             }
                             let (r, gC, b) = Self.blendClipped(max(cam.0, 0) * gr, max(cam.1, 0) * gg, max(cam.2, 0) * gb,
                                                                gr, gg, gb)
