@@ -538,6 +538,46 @@ time (photo, lenses, B&W, video mode, fast switching, RawBoy Video's paused play
 mostly 50-67 ms (33-50 is normal there), but some of these first switches still hitched: 142-150 ms from a film to a LUT look in
 2 of 3 tries, 217 ms once from a LUT look to B&W, 100 ms once in video mode. Not measured: battery, temperature over a long take, other phones.
 
+## 6o. The viewfinder's bloom, grain and colour denoise (2026-12-27)
+
+After 6n a look with bloom still took 13.5 ms a frame to develop in the photo viewfinder, against 3.1 for a film look. Leaving
+parts out one at a time (Pixel 9 Pro, LUT look with bloom, ms x MHz): full colour denoise about 29,000, without it about 5,500; of those,
+bloom was about 2,900 and grain about 1,800.
+
+- **Bloom once a frame** (`gl/BloomPrepass.kt`, all live renderers): the halo's 49 taps and the tail were summed for every pixel of the
+  screen. They are smooth, so they are now summed once a frame at the size of the 512 px copy, and the develop reads the sum with one tap. Of the
+  tail only the current exposure's bands are scattered. Halation's own pass (`HalationPrepass`) now works beside bloom too.
+- **Grain drawn once** (`gl/GrainField.kt`, photo viewfinder): its grain doesn't move, so the shader's own `grainField` draws it into a texture
+  the size of the screen when the size or the grain changes, and each frame reads it. Video's grain changes with every frame and is worked out as before.
+- **No colour denoise in the photo viewfinder**: the phone has denoised those frames already, and pictures with and without could not be
+  told apart at 200% (day, and dark at ISO 3200). *Viewfinder from RAW* does need it (coloured speckle at ISO 3200 without), and
+  gets the cheap one of RAW video (`uLiveChroma`), which looked like the full one. `ViewfinderQuality` lost its first step with it.
+- **Photos** are developed as before: whole shader, bloom summed per pixel, full denoise.
+- **Found on the way:** developed RAW video had the picture's 512 px copy bound where bloom's wide tail belongs, so looks with bloom laid a
+  faint, stretched copy of the picture over it (worked out: 0.8 to 3.9% of its light, by look). It now gets the real tail.
+
+The old and the new shader side by side in WebGL: grain differs by at most 0.012 of its standard deviation; bloom at normal exposures by 0.04
+levels rms, with single pixels at tiny lights up to 5 levels (9 at the lowest exposure tried).
+
+Pixel 9 Pro, debug builds, 1x lens, 20 s windows, old and new alternating. The old build is measured without any colour denoise, which is
+where its own governor put it after about 5 s; the new one never had to lower anything. The GPU's clock is sampled, not locked:
+
+| Photo viewfinder | Build | Develop, ms | All GPU passes, ms | GPU clock, MHz | Develop, ms x MHz | All, ms x MHz |
+|---|---|---|---|---|---|---|
+| LUT look with bloom (4 windows new, 2 old) | old | 13.6 | 16.7 | 396 | 5382 | 6590 |
+| | new | 4.6 | 8.9 | 304 | 1406 (-74%) | 2719 (-59%) |
+| No look (2 each) | old | 8.5 | 11.3 | 302 | 2560 | 3420 |
+| | new | 3.3 | 6.1 | 302 | 988 (-61%) | 1841 (-46%) |
+| Film look | old | | | | 941 | |
+| | new | | | | 943 | |
+
+Pictures of the two builds (fixed ISO and shutter, a LUT look and a film look, means of four frames) differ about as much as two runs of the new one: the grain lands on
+the same pixels, and nothing shows at 200%. Lens changes, video mode and back, and the focus loupe worked without a black frame or a GL error.
+
+*Viewfinder from RAW* (LUT look, ISO 3200) keeps 30 fps with 6.3 ms of develop at 302 MHz; the old build managed 16-17 fps with its full denoise (50 ms), until it gave
+that up (10.5 ms at 639 MHz, 30 fps). RAW video 1080p30 with a bloom look, one 13 s take a side: develop 12.9 to 6.7 ms, all passes 17.3 to 12.4 ms (the copies take 1.2 ms more), the recorder's
+whole time a frame 21.5 to 17.1 ms, full size and no dropped frame on either side. The stretched copy, visible as streaks on a wall in the old take, is gone. Not measured: bloom around a real lamp (white paper and a monitor were the brightest things in view), a long hot take, battery, other phones.
+
 ## 7. Phased Roadmap
 
 | Phase | Scope | Status |
