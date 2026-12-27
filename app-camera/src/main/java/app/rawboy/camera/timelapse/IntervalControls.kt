@@ -298,7 +298,7 @@ internal fun SeriesSpaceWidget(run: IntervalRecorder.Run, free: Long?, modifier:
     val planned = run.planned
     val each = if (run.taken > 0) run.bytes / run.taken else run.bytesPerFrame
     val detail = if (planned == null) tr("taken %s", IntervalText.size(context, run.bytes))
-    else tr("%s more needed", "≈ " + IntervalText.size(context, max(0, planned - run.taken) * each))
+    else tr("the rest takes %s", "≈ " + IntervalText.size(context, max(0, planned - run.taken) * each))
     Column(modifier.clip(RoundedCornerShape(10.dp)).background(NoticeSurface).padding(horizontal = 8.dp, vertical = 4.dp), horizontalAlignment = Alignment.End) {
         Text(tr("%s free", IntervalText.size(context, room)), color = Color.White, style = words(11.sp, FontWeight.SemiBold))
         Text(detail, color = Quiet, style = words(11.sp))

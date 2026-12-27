@@ -718,6 +718,8 @@ fun CameraScreen(
         val readoutTop = if (landscape && !easy && !street) READOUT_HEIGHT else 0.dp
         CameraLayout(
             landscape = landscape,
+            // Under the gallery or the settings a screen reader must not find the camera's buttons.
+            modifier = if (showSettings || showGallery) Modifier.clearAndSetSemantics { } else Modifier,
             controlsWidth = if (easy || street) EASY_LANDSCAPE_CONTROLS_WIDTH else LANDSCAPE_CONTROLS_WIDTH,
             pictureAspect = pictureAspect,
             onOverlap = { bar, controls ->

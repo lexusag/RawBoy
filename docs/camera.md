@@ -237,8 +237,9 @@ correctly); **Settings › Mirror selfies** (Android; iOS: *Mirror front camera*
   - Colours are **sRGB**: there is no Display P3, neither on screen nor in the export.
   - The gallery's files are never changed, and edits lie in the app's own storage. The camera records how each photo is shot from this version on. An older RAW opens with the look its EXIF names, or the
     camera's present one, and its develop is worked out again, so it can differ a little from its JPEG.
-  - **Export** saves new photos to the phone's gallery, to a folder you pick (**Save to Files**) or hands them to **Share**. Several photos wait in a queue with progress and Stop. The queue ends when
-    the app is closed; what is saved by then stays. The file's size is shown for one photo, not for several.
+  - **Export** saves new photos to the phone's gallery, RAW files with their edits also to a folder you pick (**Save to Files**), or hands them to **Share**. Several photos wait in a queue with progress and Stop. The queue ends when
+    the app is closed; what is saved by then stays. The file's size is shown for one photo, not for several. HEIC is offered only on phones
+    with a HEIC encoder (not on the Pixel 9 Pro). The gallery shows TIFFs with a reader of its own, because Android opens none.
   - ⋯ has **Open the original in RawBoy** when RawBoy is installed. **Wi-Fi** in the grid sends the original files.
   - Faces are found by MediaPipe, on the phone; the first look at a photo takes a moment.
   - **Retouch** uses the engine's `PortraitRetouch`, the code of Pro and Auto, for Blemishes, Skin even, Redness, Under-eyes, Lines and Shine, run on each face by itself with that face's values. Heal and Clone are

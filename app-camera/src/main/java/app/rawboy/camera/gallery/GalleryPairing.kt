@@ -22,6 +22,13 @@ enum class GalleryFilter {
     PRIVATE,
 }
 
+/** Whether a DNG's thumbnail stands upright ([GalleryPairing.dngTurn]). */
+enum class DngTurn {
+    NONE,
+    TURN,
+    UNKNOWN,
+}
+
 /** Media shape of a gallery entry after pairing RAW + JPEG/HEIC captures. */
 enum class GalleryMediaKind {
     PHOTO,
@@ -176,8 +183,23 @@ object GalleryPairing {
             GalleryMediaKind.VIDEO -> "VIDEO"
             GalleryMediaKind.RAW -> "RAW"
             GalleryMediaKind.RAW_PLUS_PHOTO -> if (isHeic) "RAW+HEIC" else "RAW+JPG"
-            GalleryMediaKind.PHOTO -> if (isHeic) "HEIC" else "JPG"
+            GalleryMediaKind.PHOTO -> when {
+                isHeic -> "HEIC"
+                ext == "png" -> "PNG"
+                ext == "tif" || ext == "tiff" -> "TIFF"
+                else -> "JPG"
+            }
         }
+    }
+
+    /**
+     * What has to be done to a thumbnail of [width] x [height] that the phone made of a DNG with the EXIF [orientation]. A sensor is wider
+     * than high, so a quarter turn that is still missing shows in the shape; half turns and mirrors don't.
+     */
+    fun dngTurn(orientation: Int, width: Int, height: Int): DngTurn = when (orientation) {
+        in 5..8 -> if (width > height) DngTurn.TURN else DngTurn.NONE
+        in 2..4 -> DngTurn.UNKNOWN
+        else -> DngTurn.NONE
     }
 
     /** Formats a video duration in seconds as `m:ss` (or `h:mm:ss`). */

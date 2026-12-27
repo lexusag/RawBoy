@@ -144,7 +144,7 @@ private val GalleryRaised = Color(0xFF26262A)
 private val GalleryAccent = CameraAccent
 private val GalleryAccentInk = Color(0xFF1A1206)
 private val GalleryDanger = Color(0xFFFF6B6B)
-private const val PREVIEW_WAIT_MS = 2500L
+private const val PREVIEW_WAIT_MS = 8_000L
 
 /**
  * Full-screen in-app gallery for Android RawBoy Camera: opens directly on the newest shot with
@@ -822,11 +822,16 @@ private fun GalleryPhotoPage(
     onSwipeUp: () -> Unit,
 ) {
     var bitmap by remember(item.id) { mutableStateOf<Bitmap?>(null) }
+    // The edit's picture is being made: what is shown meanwhile is without it.
+    var waiting by remember(item.id) { mutableStateOf(false) }
     val edited by store.edits.edited.collectAsStateWithLifecycle()
     LaunchedEffect(item.id, store.editStamp(item, edited)) {
         // The editor's picture of the edit is made as it closes: a moment's wait instead of showing the photo without it.
-        if (store.awaitsPreview(item, edited)) delay(PREVIEW_WAIT_MS)
+        // Its arrival changes the stamp and starts this again.
+        waiting = store.awaitsPreview(item, edited)
+        if (waiting) delay(PREVIEW_WAIT_MS)
         bitmap = store.loadFullImage(item)
+        waiting = false
     }
 
     var scale by remember(item.id) { mutableFloatStateOf(1f) }
@@ -941,6 +946,7 @@ private fun GalleryPhotoPage(
                 bitmap = bmp.asImageBitmap(),
                 contentDescription = item.primary.displayName,
                 contentScale = ContentScale.Fit,
+                alpha = if (waiting) 0.35f else 1f,
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
@@ -950,9 +956,8 @@ private fun GalleryPhotoPage(
                         translationY = offset.y
                     },
             )
-        } else {
-            CircularProgressIndicator(color = GalleryAccent)
         }
+        if (bmp == null || waiting) CircularProgressIndicator(color = GalleryAccent)
     }
 }
 

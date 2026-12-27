@@ -69,6 +69,7 @@ internal data class ExportChoice(
         downscaleSharpen = CameraSettings.SMALL_SHARPEN,
         hdrGainMap = camera.hdrGainMap,
         keepLocation = location,
+        phoneTimeZone = true,
     )
 
     /** A file without edits is good as it is when it is what these settings ask for. */

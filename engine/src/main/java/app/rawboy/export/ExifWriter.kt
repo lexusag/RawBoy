@@ -3,6 +3,11 @@ package app.rawboy.export
 import androidx.exifinterface.media.ExifInterface
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.time.DateTimeException
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.min
@@ -64,7 +69,21 @@ data class ExifMetadata(
         }
     }
 
+    /** With the phone's time zone at the capture time, when the photo doesn't say one. */
+    fun withPhoneTimeZone(): ExifMetadata =
+        if (offsetTimeOriginal.isNotBlank()) this else copy(offsetTimeOriginal = offsetAt(dateTimeOriginal) ?: offsetTimeOriginal)
+
     companion object {
+        private val EXIF_TIME = DateTimeFormatter.ofPattern("uuuu:MM:dd HH:mm:ss", Locale.ROOT)
+
+        /** The offset of [zone] at the EXIF time [dateTime], as EXIF writes it ("+02:00"); null when that is no time. */
+        fun offsetAt(dateTime: String, zone: ZoneId = ZoneId.systemDefault()): String? = try {
+            val offset = LocalDateTime.parse(dateTime.trim(), EXIF_TIME).atZone(zone).offset.totalSeconds / 60
+            String.format(Locale.ROOT, "%s%02d:%02d", if (offset < 0) "-" else "+", abs(offset) / 60, abs(offset) % 60)
+        } catch (_: DateTimeException) {
+            null
+        }
+
         fun from(exif: ExifInterface): ExifMetadata {
             fun text(tag: String) = exif.getAttribute(tag).orEmpty()
             fun number(tag: String) = exif.getAttributeDouble(tag, Double.NaN)

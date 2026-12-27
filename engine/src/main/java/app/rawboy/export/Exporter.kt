@@ -138,6 +138,7 @@ class Exporter(private val context: Context) {
         val mono = resolved.monochromeImprint
         fun exif() = source?.let(::readExif)?.let { if (resolved.description.isBlank()) it else it.copy(description = resolved.description) }
             ?.let { if (resolved.keepLocation) it else it.copy(gps = null) }
+            ?.let { if (resolved.phoneTimeZone) it.withPhoneTimeZone() else it }
         when (resolved.format) {
             ExportFormat.JPEG -> if (resolved.jpegEncoder == JpegEncoder.JPEGLI) {
                 // jpegli writes the EXIF as it starts the file: no rewrite of the finished JPEG.
@@ -145,11 +146,11 @@ class Exporter(private val context: Context) {
                 writeJpegli(image, uri, params, size, outSize, resolved.jpegQuality, resolved.downscaleSharpen, exif, resolved.hdrGainMap, dateStamp, dateStampStyle, resolved.pentax645, mono, onProgress)
             } else {
                 writeBitmap(image, uri, params, size, outSize, Bitmap.CompressFormat.JPEG, resolved.jpegQuality, resolved.downscaleSharpen, dateStamp, dateStampStyle, resolved.pentax645, mono, onProgress)
-                source?.let { copyExif(it, uri, resolved.keepLocation) }
+                source?.let { copyExif(it, uri, resolved.keepLocation, resolved.phoneTimeZone) }
             }
             ExportFormat.PNG -> {
                 writeBitmap(image, uri, params, size, outSize, Bitmap.CompressFormat.PNG, 100, resolved.downscaleSharpen, dateStamp, dateStampStyle, resolved.pentax645, mono, onProgress)
-                source?.let { copyExif(it, uri, resolved.keepLocation) }
+                source?.let { copyExif(it, uri, resolved.keepLocation, resolved.phoneTimeZone) }
             }
             ExportFormat.HEIC -> {
                 val exif = source?.let { exif() ?: ExifMetadata(description = resolved.description) }
@@ -621,7 +622,7 @@ class Exporter(private val context: Context) {
         }
     }.getOrNull()
 
-    private fun copyExif(source: Uri, target: Uri, location: Boolean) {
+    private fun copyExif(source: Uri, target: Uri, location: Boolean, phoneTimeZone: Boolean) {
         runCatching {
             val input = context.contentResolver.openFileDescriptor(source, "r")?.use { pfd ->
                 val exif = ExifInterface(pfd.fileDescriptor)
@@ -642,6 +643,9 @@ class Exporter(private val context: Context) {
             context.contentResolver.openFileDescriptor(target, "rw")?.use { pfd ->
                 val exif = ExifInterface(pfd.fileDescriptor)
                 input.forEach { (tag, value) -> if (value != null) exif.setAttribute(tag, value) }
+                if (phoneTimeZone && input[ExifInterface.TAG_OFFSET_TIME_ORIGINAL] == null) {
+                    input[ExifInterface.TAG_DATETIME_ORIGINAL]?.let(ExifMetadata::offsetAt)?.let { exif.setAttribute(ExifInterface.TAG_OFFSET_TIME_ORIGINAL, it) }
+                }
                 exif.setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString())
                 exif.setAttribute(ExifInterface.TAG_SOFTWARE, "RawBoy")
                 exif.setAttribute(ExifInterface.TAG_COLOR_SPACE, ExifInterface.COLOR_SPACE_S_RGB.toString())

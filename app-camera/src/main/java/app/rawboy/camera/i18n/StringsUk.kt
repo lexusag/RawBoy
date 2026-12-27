@@ -1431,8 +1431,6 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "%s хв",
     "%s missing" to
         "бракує %s",
-    "%s more needed" to
-        "треба ще %s",
     "%s of %s frames taken: a clip of %s. The frames stay." to
         "Знято кадрів: %s із %s, це кліп %s. Кадри залишаться.",
     "%s originals (≈ %s) and the videos made of them are gone for good. Copies saved elsewhere stay." to
@@ -2025,6 +2023,8 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "місця на %s",
     "taken %s" to
         "знято %s",
+    "the rest takes %s" to
+        "решта займе %s",
     "the whole series" to
         "уся серія",
     "under 1 min" to

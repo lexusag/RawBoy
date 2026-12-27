@@ -765,6 +765,7 @@ internal object ShotSaver {
                 hdrGainMap = s.hdrGainMap,
                 description = shot.description,
                 monochromeImprint = s.monoMode,
+                phoneTimeZone = true,
             ).with(imprint)
             Log.d(TAG, "${shot.name}: decode $decodeMs ms, analysis $analysisMs ms")
             val pick = CaptureRecipe.Pick.of(s)

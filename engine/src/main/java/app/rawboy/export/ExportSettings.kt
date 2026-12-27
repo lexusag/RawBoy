@@ -81,6 +81,11 @@ data class ExportSettings(
     val monochromeImprint: Boolean = false,
     /** Off: the file says nothing of where the photo was taken. */
     val keepLocation: Boolean = true,
+    /**
+     * The photo was taken with this phone: a capture time that doesn't say its time zone gets the phone's. Without one Android guesses
+     * the zone from when the file was written, and an export made ten minutes after the shot counts as taken a quarter of an hour late.
+     */
+    val phoneTimeZone: Boolean = false,
 ) {
     companion object {
         /** Custom long side limits in pixels (the same on every platform). */

@@ -2,6 +2,7 @@ package app.rawboy.camera.gallery
 
 import android.content.Context
 import android.net.Uri
+import android.provider.MediaStore
 import android.util.Log
 import androidx.core.content.FileProvider
 import app.rawboy.camera.CameraViewModel
@@ -77,12 +78,28 @@ internal object PrivatePhotos {
         try {
             val out = resolver.openOutputStream(to, "w") ?: throw IOException("Cannot write $name")
             out.use { o -> File(requireNotNull(Uri.parse(entry.id).path)).inputStream().use { it.copyTo(o, 1 shl 20) } }
+            keepTime(context, to, entry)
             MediaStoreOutput.publish(resolver, to)
             return to to name
         } catch (t: Throwable) {
             runCatching { resolver.delete(to, null, null) }
             throw t
         }
+    }
+
+    /**
+     * Gives the copy at [to] the shot's own time. A DNG names no time zone, and Android guesses it from when the file was written: a photo
+     * moved an hour later would count as taken an hour late. Best effort: a phone that refuses it still has the photo.
+     */
+    private fun keepTime(context: Context, to: Uri, entry: GalleryRawEntry) {
+        val at = takenAt(entry.displayName) ?: entry.dateAddedSeconds
+        @Suppress("DEPRECATION")
+        val column = MediaStore.MediaColumns.DATA
+        val done = runCatching {
+            val path = context.contentResolver.query(to, arrayOf(column), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
+            path != null && File(path).setLastModified(at * 1000)
+        }.getOrDefault(false)
+        if (!done) Log.w(TAG, "could not keep the time of ${entry.displayName}")
     }
 
     /**

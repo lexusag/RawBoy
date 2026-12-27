@@ -45,6 +45,23 @@ class GalleryPairingTest {
     }
 
     @Test
+    fun namesWhatAnExportIs() {
+        fun badge(ext: String) = GalleryPairing.badge(
+            GalleryPairing.pair(listOf(GalleryRawEntry("1", "IMG_1-edit.$ext", 1L, isRaw = false, isVideo = false, extension = ext))).single()
+        )
+        assertEquals(listOf("TIFF", "TIFF", "PNG", "JPG"), listOf("tif", "tiff", "png", "jpg").map(::badge))
+    }
+
+    @Test
+    fun turnsADngsThumbnailOnlyWhenItLiesOnItsSide() {
+        assertEquals(DngTurn.TURN, GalleryPairing.dngTurn(6, 320, 240))
+        assertEquals(DngTurn.NONE, GalleryPairing.dngTurn(6, 240, 320))
+        assertEquals(DngTurn.TURN, GalleryPairing.dngTurn(8, 320, 240))
+        assertEquals(DngTurn.NONE, GalleryPairing.dngTurn(1, 320, 240))
+        assertEquals(DngTurn.UNKNOWN, GalleryPairing.dngTurn(3, 320, 240))
+    }
+
+    @Test
     fun filtersByKind() {
         val entries = listOf(
             GalleryRawEntry("1", "IMG_1-camera.heic", 10L, isRaw = false, isVideo = false, extension = "heic"),

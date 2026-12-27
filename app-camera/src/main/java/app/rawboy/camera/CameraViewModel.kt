@@ -438,13 +438,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     /** Refreshes the shutter thumbnail after closing the internal gallery (e.g. after deleting the latest shot). */
     fun syncLastShotFromGallery() {
         viewModelScope.launch {
-            val newest = gallery.items.value.firstOrNull()
-            if (newest == null) {
-                _lastShot.value = null
-                return@launch
-            }
-            val bmp = gallery.loadThumbnail(newest, sizePx = 160)
-            _lastShot.value = bmp?.let { LastShot(Uri.parse(newest.primary.id), it) }
+            _lastShot.value = gallery.lastShot()
         }
     }
 

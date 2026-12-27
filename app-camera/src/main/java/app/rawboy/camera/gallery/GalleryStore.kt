@@ -18,6 +18,8 @@ import app.rawboy.camera.Edition
 import app.rawboy.camera.LastShot
 import app.rawboy.camera.ShotSaver
 import app.rawboy.camera.edit.PhotoEditStore
+import app.rawboy.export.TiffPreview
+import java.io.FileInputStream
 import app.rawboy.export.MediaStoreOutput
 import java.util.Locale
 import kotlin.math.max
@@ -116,10 +118,13 @@ class GalleryStore(private val app: Context) {
     suspend fun loadStartupThumbnail(): LastShot? = withContext(Dispatchers.IO) {
         val grouped = queryPaired(sessionOnlyUris = null)
         _items.value = grouped
-        val newest = grouped.firstOrNull() ?: return@withContext null
-        val uri = Uri.parse(newest.primary.id)
-        val bmp = loadThumbnailBitmap(uri, newest.primary.isVideo, 160) ?: return@withContext null
-        LastShot(uri, bmp)
+        lastShot()
+    }
+
+    /** The newest item a picture can be made of, for the shutter's neighbour: a file that doesn't open must not take the gallery's button away. */
+    suspend fun lastShot(): LastShot? {
+        for (item in _items.value.take(LAST_SHOT_TRIES)) loadThumbnail(item, sizePx = 160)?.let { return LastShot(Uri.parse(item.primary.id), it) }
+        return null
     }
 
     /** Loads a grid thumbnail (LRU-cached in memory). */
@@ -375,7 +380,8 @@ class GalleryStore(private val app: Context) {
 
     private fun loadThumbnailBitmap(uri: Uri, isVideo: Boolean, sizePx: Int): Bitmap? {
         runCatching {
-            return app.contentResolver.loadThumbnail(uri, Size(sizePx, sizePx), null)
+            val made = app.contentResolver.loadThumbnail(uri, Size(sizePx, sizePx), null)
+            return if (isVideo || app.contentResolver.getType(uri) !in DNG_TYPES) made else uprightDng(uri, made, sizePx)
         }
         if (isVideo) {
             val retriever = MediaMetadataRetriever()
@@ -393,20 +399,36 @@ class GalleryStore(private val app: Context) {
         return decodeSampledBitmap(uri, sizePx)
     }
 
+    /** [made] as the DNG says it has to be turned: the phone's own thumbnails of DNGs lie as the sensor does. */
+    private fun uprightDng(uri: Uri, made: Bitmap, sizePx: Int): Bitmap {
+        val orientation = orientationOf(uri)
+        return when (GalleryPairing.dngTurn(orientation, made.width, made.height)) {
+            DngTurn.NONE -> made
+            DngTurn.TURN -> applyExifOrientation(made, orientation)
+            DngTurn.UNKNOWN -> decodeSampledBitmap(uri, sizePx * 2) ?: made
+        }
+    }
+
+    private fun orientationOf(uri: Uri): Int = app.contentResolver.openInputStream(uri)?.use {
+        ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+    } ?: ExifInterface.ORIENTATION_NORMAL
+
+    /** Android opens no TIFFs: ours are read here. */
+    private fun decodeTiff(uri: Uri, maxLongSide: Int): Bitmap? = app.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+        FileInputStream(pfd.fileDescriptor).channel.use { TiffPreview.read(it, maxLongSide) }
+    }?.let { Bitmap.createBitmap(it.pixels, it.width, it.height, Bitmap.Config.ARGB_8888) }
+
     private fun decodeSampledBitmap(uri: Uri, maxLongSide: Int): Bitmap? = runCatching {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         app.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
         val w = bounds.outWidth
         val h = bounds.outHeight
-        if (w <= 0 || h <= 0) return@runCatching null
+        if (w <= 0 || h <= 0) return@runCatching decodeTiff(uri, maxLongSide)
         var sample = 1
         while (max(w / sample, h / sample) > maxLongSide) sample *= 2
         val opts = BitmapFactory.Options().apply { inSampleSize = sample }
         val raw = app.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) } ?: return@runCatching null
-        val orientation = app.contentResolver.openInputStream(uri)?.use {
-            ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
-        } ?: ExifInterface.ORIENTATION_NORMAL
-        applyExifOrientation(raw, orientation)
+        applyExifOrientation(raw, orientationOf(uri))
     }.getOrNull()
 
     private fun applyExifOrientation(src: Bitmap, orientation: Int): Bitmap {
@@ -446,6 +468,8 @@ class GalleryStore(private val app: Context) {
 
     companion object {
         const val RAWBOY_PRO_PACKAGE = "app.rawboy"
+        private const val LAST_SHOT_TRIES = 8
+        private val DNG_TYPES = setOf("image/x-adobe-dng", "image/dng")
 
         fun mimeTypeOf(item: GalleryItemGroup, preferRaw: Boolean = false): String {
             val entry = if (preferRaw && item.raw != null) item.raw else item.primary
@@ -453,6 +477,8 @@ class GalleryStore(private val app: Context) {
             return when (entry.extension.lowercase(Locale.ROOT)) {
                 "dng" -> "image/x-adobe-dng"
                 "heic", "heif" -> "image/heic"
+                "png" -> "image/png"
+                "tif", "tiff" -> "image/tiff"
                 else -> "image/jpeg"
             }
         }
