@@ -235,7 +235,7 @@ export function ControlsPanel({
                   onClick={onFilm}
                   title="Film tone mapper (mouse wheel scrolls stocks)"
                 >
-                  Film
+                  Film stock
                 </button>
               )}
             </Fragment>

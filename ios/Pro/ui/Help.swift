@@ -30,7 +30,7 @@ let proHelp = [
         HelpItem("Double-click a slider", "Reset it (clicking its value does too)."),
         HelpItem("VoiceOver and the keyboard", "Every slider says its name and value (swipe up or down to change it; Reset in the actions goes back to its default), the chips for masks, leaks, effects, looks and LUTs are buttons that say when they are selected, and the photo is announced as the developed photo. With Full Keyboard Access, Tab moves between controls with a focus ring and Space presses one. Reduce Motion stops the fades and scrolls, and Increase Contrast draws chips with a firmer outline. The handles on the photo are for the pointer; the sliders in the panel do the same from the keyboard."),
         HelpItem("Mouse wheel over a slider", "Move it without clicking; with Shift in big steps, with ⌘ in fine ones. A wheel that is scrolling the panel keeps scrolling it."),
-        HelpItem("Mouse wheel over Film or stock", "Step through the film stocks without clicking, one per click. A wheel scrolling the panel leaves it alone."),
+        HelpItem("Mouse wheel over Film stock or Stock", "Step through the film stocks without clicking, one per click. A wheel scrolling the panel leaves it alone."),
         HelpItem("Pick white balance", "Colour section: click something neutral grey and Temperature and Tint make it grey. Auto WB solves them for a frame you drag over the photo; Reset WB returns to as shot."),
         HelpItem("Curves", "Curve section: click the curve to add a point, drag it, double-click it to remove."),
         HelpItem("Detail and Effects", "Luma and Colour denoise work separately; click Auto beside Luma denoise (RAW) to keep both and Sharpening following Exposure and Shadows live (moving any of the three turns it off; Undo keeps it). AI denoise (experimental, RawBoy Desktop) runs a neural denoiser on top of Luma and Colour denoise (turning on Auto denoise if both are 0); it shows at 100% and in exports, not in the fit view. Local contrast brings out texture; High-pass contrast is wider clarity. In Effects, fake anamorphic flare adds horizontal cinema streaks; click Grain's name for its size, roughness and colour."),
@@ -53,7 +53,7 @@ let proHelp = [
         HelpItem("I, [ and ], Return", "Pick a colour from the photo; smaller or larger brush; finish (the layers stay)."),
     ]),
     HelpSection("Export", [
-        HelpItem("Film scan 1.5×", "In the export sheet, shown while a film look is on (the Film tone mapper in Pro, Film photos in Auto): renders the photo 1.5× larger, upscaled with sharp edges and the film grain on a finer pitch, like a finer scan of the negative. The size setting doesn't apply to it."),
+        HelpItem("Film scan 1.5×", "In the export sheet, shown while a film look is on (the Film stock tone mapper in Pro, Film photos in Auto): renders the photo 1.5× larger, upscaled with sharp edges and the film grain on a finer pitch, like a finer scan of the negative. The size setting doesn't apply to it."),
     ]),
     HelpSection("Browse", [
         HelpItem("Browse (⌘3)", "The third mode next to Pro and Auto: RawBoy Viewer's browser (a grid of a folder's photos with a sidebar of favourites, recent folders and places) and its viewer, inside this window. Open a folder with ⌘O, drop one on the window, or click it in the sidebar. A RAW + JPEG pair is one photo, shown as the raw."),

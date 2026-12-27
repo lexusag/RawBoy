@@ -8,12 +8,6 @@ Most items touch three ports (Kotlin, Swift, TypeScript): keep them in step, as 
 Web screenshots for the review were taken with a stub decoder (no Emscripten needed): see "Web UI screenshots" at the
 end.
 
-## RawBoy (Pro)
-
-### P4. Tell "Film" and "Filmic" apart (Low, S) — Android, iOS, web
-The tone mapper row reads AgX, Filmic, Sigmoid, Film: a curve and a whole stock simulation, two letters apart.
-**Change:** rename the chip "Film stock", or show the stock name on it once picked ("Yellow Portrait 400").
-
 ## RawBoy Camera
 
 ### C3. Fold the sliders into one row (Medium, M) — Android, iOS

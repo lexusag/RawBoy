@@ -144,7 +144,7 @@ fun ControlsPanel(
                         )
                     }
                     // Film: negative + print on a stock, in place of the tone mapper (also what Auto's Film mode sets).
-                    FilterChip(selected = params.film != null, onClick = onFilm, label = { Text("Film") })
+                    FilterChip(selected = params.film != null, onClick = onFilm, label = { Text("Film stock") })
                 }
                 params.film?.let { film ->
                     LookDropdown(

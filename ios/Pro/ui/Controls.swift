@@ -156,7 +156,7 @@ struct ControlsPanel: View {
         let selected: ToneMapper? = params.film == nil ? params.toneMapper : nil
         return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 4), spacing: 4) {
             ForEach(toneMapperChoices, id: \.self) { t in
-                Text(t?.label ?? "Film")
+                Text(t?.label ?? "Film stock")
                     .font(.caption).lineLimit(1).minimumScaleFactor(0.8)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 4)
@@ -171,16 +171,10 @@ struct ControlsPanel: View {
     }
     #else
     private var toneMapperPicker: some View {
-        Picker("Tone mapper", selection: Binding<ToneMapper?>(
-            get: { params.film == nil ? params.toneMapper : nil },
-            set: { pickToneMapper($0) })) {
-            ForEach(toneMapperChoices, id: \.self) { Text($0?.label ?? "Film").tag($0) }
-        }
-        .labelsHidden()
-        .pickerStyle(.segmented)
-        .neutralSegments()
-        .frame(maxWidth: .infinity)
-        .stockWheel(film: params.film, onSelect: onSelectFilm)
+        // A segmented Picker gives every segment the widest one's width ("Film stock" makes 4-5 segments wider than a narrow panel).
+        FittedSegments("Tone mapper", toneMapperChoices.map { ($0, $0?.label ?? "Film stock") },
+                       selection: params.film == nil ? params.toneMapper : nil, onPick: pickToneMapper)
+            .stockWheel(film: params.film, onSelect: onSelectFilm)
     }
     #endif
 
