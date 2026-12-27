@@ -38,6 +38,9 @@ class ExportChoiceTest {
         assertFalse("asked for a smaller file", best.copy(quality = 80).suits("jpg"))
         assertFalse(best.copy(side = ExportChoice.Side.SMALL).suits("jpg"))
         assertTrue(best.copy(format = ExportChoice.Format.HEIC).suits("heif"))
+        assertTrue(ExportChoice.isWhole(4080))
+        assertFalse("saved with Smaller photos", ExportChoice.isWhole(3000))
+        assertFalse(ExportChoice.isWhole(null))
     }
 
     @Test

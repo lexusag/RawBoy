@@ -80,6 +80,9 @@ internal data class ExportChoice(
     }
 
     companion object {
+        /** Whether a photo with this long side is as large as its RAW gives it: not when the camera saved it smaller, or it can't be told. */
+        fun isWhole(longSide: Int?): Boolean = longSide != null && longSide != CameraSettings.SMALL_LONG_SIDE
+
         const val MIN_QUALITY = 50
         private const val UNTOUCHED_QUALITY = 90
         private const val PREFS = "photo_editor"

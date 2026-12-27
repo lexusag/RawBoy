@@ -1,6 +1,7 @@
 package app.rawboy.camera.edit
 
 import android.content.Context
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
@@ -110,7 +111,20 @@ internal class PhotoExport(
         if (open != null) state()?.let { it != EditState(open.bases.shot) } ?: false else store.hasEdit(PhotoEditStore.key(item))
 
     /** [item]'s file as it is, when that is what was asked for. */
-    private fun untouched(item: GalleryItemGroup): GalleryRawEntry? = item.primary.takeIf { !it.isRaw && !edited(item) && choice.suits(it.extension) }
+    private suspend fun untouched(item: GalleryItemGroup): GalleryRawEntry? {
+        val file = item.primary
+        if (file.isRaw || edited(item) || !choice.suits(file.extension)) return null
+        if (item.raw == null) return file
+        // Settings › Smaller photos: the RAW beside it still has the whole size.
+        val side = withContext(Dispatchers.IO) { longSideOf(file) }
+        return file.takeIf { ExportChoice.isWhole(side) }
+    }
+
+    private fun longSideOf(entry: GalleryRawEntry): Int? = runCatching {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        app.contentResolver.openInputStream(Uri.parse(entry.id))?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        maxOf(bounds.outWidth, bounds.outHeight).takeIf { it > 0 }
+    }.getOrNull()
 
     /** The one photo of the gallery, opened once. Under [lock]. */
     private suspend fun single(): Pair<OpenPhoto, EditState> {
