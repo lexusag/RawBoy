@@ -29,6 +29,8 @@ internal data class LiveShader(
     val clarity: Boolean,
     /** Halation gathered per pixel; false where [HalationPrepass] did it, or without any. */
     val haloSum: Boolean,
+    /** [grain] drawn once and kept ([GrainField]). */
+    val grainHeld: Boolean = false,
 ) {
     enum class Film {
         OFF,
@@ -57,29 +59,33 @@ internal data class LiveShader(
             if (!liveChroma) put("uLiveChroma", "vec2(0.0)")
             if (!clarity) put("uClarity", "0.0")
             if (!haloSum) put("uHaloPre", "1.0")
+            put("uBloomPre", "1.0") // every live renderer gathers it ahead
+            put("uGrainHeld", if (grainHeld) "1.0" else "0.0")
         }
 
     fun source(): String = withConstants(Shaders.fragment(forExport = false), constants)
 
     companion object {
-        /** The version that draws [p], or null when only the whole shader can. */
-        fun of(p: ShaderParams): LiveShader? {
+        /** The version that draws [p], or null when only the whole shader can. [holdsGrain]: for a renderer that draws a still grain once. */
+        fun of(p: ShaderParams, holdsGrain: Boolean = false): LiveShader? {
             if (needsWhole(p)) return null
             val film = when {
                 p.film == null || p.filmAmount <= 0f -> Film.OFF
                 p.filmAmount < 1f -> Film.MIXED
                 else -> Film.ONLY
             }
+            // The tone mapper's grain; the film has its own.
+            val grain = film != Film.ONLY && p.grain > 0f
             return LiveShader(
                 film = film,
                 lut = p.lut != null && p.lutAmount > 0f,
                 bloom = p.bloom > 0f,
-                // The tone mapper's grain; the film has its own.
-                grain = film != Film.ONLY && p.grain > 0f,
+                grain = grain,
                 colorDenoise = p.colorDenoise > 0f,
                 liveChroma = p.liveChroma > 0f,
                 clarity = p.highpassContrast != 0f,
                 haloSum = film != Film.OFF && p.halation > 0f && !HalationPrepass.applies(p),
+                grainHeld = grain && holdsGrain && p.stillGrain,
             )
         }
 
@@ -150,6 +156,8 @@ internal data class LiveShader(
  * look on the screen stays ([drawable]) while [ShaderMaker] makes it on another thread, so the picture never stops.
  */
 internal class LivePrograms(
+    /** The renderer draws a still picture's grain once ([GrainField]) and binds it where [LiveShader.grainHeld] says so. */
+    private val holdsGrain: Boolean = false,
     /** A program that a picture waits for is there (any thread): draw again. */
     private val onReady: () -> Unit = {},
 ) {
@@ -162,7 +170,7 @@ internal class LivePrograms(
         val last = drawn
         // Another picture size (a lens change): the last params don't fit it, so that one is made at once.
         val fits = last != null && last.lens.outputWidth == wanted.lens.outputWidth && last.lens.outputHeight == wanted.lens.outputHeight
-        if (last == null || !fits || last === wanted || isReady(LiveShader.of(wanted))) {
+        if (last == null || !fits || last === wanted || isReady(LiveShader.of(wanted, holdsGrain))) {
             drawn = wanted
             return wanted
         }
@@ -182,12 +190,15 @@ internal class LivePrograms(
 
     /** The program for [p] (from [drawable]); made here if there is none yet. */
     fun of(p: ShaderParams): DevelopProgram {
-        val shader = LiveShader.of(p)
+        val shader = LiveShader.of(p, holdsGrain)
         making.remove(shader)
         return programs.getOrPut(shader) { DevelopProgram(forExport = false, fragment = sourceOf(shader)) }
     }
 
     private fun sourceOf(shader: LiveShader?) = shader?.source() ?: Shaders.fragment(forExport = false)
+
+    /** The program for [p] reads its grain from a [GrainField]. */
+    fun holdsGrain(p: ShaderParams): Boolean = LiveShader.of(p, holdsGrain)?.grainHeld == true
 
     fun release() {
         programs.values.forEach { it.release() }

@@ -4041,6 +4041,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             p, l.defaults, lut, lens, l.base.base, null, null, grainScale, grainStrength(s), film = film,
             liveChroma = videoNoise(if (s.flatVideo) 0f else p.exposure, s.flatVideo, s.videoDenoise),
             liveChromaFootprint = s.videoDenoise.footprint,
+            stillGrain = !inVideo,
         )
         _shaderParams.value = params
         if (_recordingMs.value == null) updateHistogram(params, l.base.base, s.showHistogram)

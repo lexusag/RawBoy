@@ -320,7 +320,8 @@ class RawVideoFrameRenderer(
             halo.bindForDrawing()
             boostProgram.draw(quad, small.texture)
         }
-        // Halation gathered once on the copy instead of per output pixel (HalationPrepass: ~10 ms a 1440 x 1920 frame less on the Pixel 9 Pro).
+        // Bloom and halation gathered once on the copy instead of per output pixel (BloomPrepass, HalationPrepass: ~10 ms a 1440 x 1920 frame less on the Pixel 9 Pro).
+        if (params.bloom > 0f) g.bloomPrepass.draw(quad, halo.texture, sw, sh, params.exposure)
         val haloPre = needHalo && HalationPrepass.applies(params)
         if (haloPre) g.halationPrepass.draw(quad, halo.texture, sw, sh, fullW, fullH, params)
 
@@ -351,7 +352,7 @@ class RawVideoFrameRenderer(
                 else -> small.texture
             },
         )
-        bindUnit(ImageTexture.BLOOM_TAIL_UNIT, small.texture)
+        bindUnit(ImageTexture.BLOOM_TAIL_UNIT, if (params.bloom > 0f) g.bloomPrepass.texture else small.texture)
         maskTexture.bind(params.skinMask)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, source.texture)
@@ -387,7 +388,7 @@ class RawVideoFrameRenderer(
             uvRect = uvRect,
             lens = lens,
         )
-        develop.bindLiveCopies(params, sw, sh, sw, sh)
+        develop.bindLiveCopies(params, sw, sh)
         develop.setHaloPre(haloPre)
         develop.setGrainFrame((frameIndex % GRAIN_FRAME_PERIOD).toFloat())
         t?.begin(GPU_DEVELOP)
@@ -698,9 +699,11 @@ class RawVideoFrameRenderer(
         val programs = LivePrograms()
         val copyProgram = BoxDownProgram()
         val boostProgram = SimplePassProgram(BOOST_FRAGMENT)
-        // Compiled on the first take with film halation only.
+        // Compiled on the first take with film halation, or bloom.
         private val prepass = lazy { HalationPrepass() }
         val halationPrepass by prepass
+        private val bloom = lazy { BloomPrepass() }
+        val bloomPrepass by bloom
         val lutTexture = LutTexture()
         val filmTextures = FilmTextures()
         val shadingTexture = ShadingTexture()
@@ -711,6 +714,7 @@ class RawVideoFrameRenderer(
             copyProgram.release()
             boostProgram.release()
             if (prepass.isInitialized()) halationPrepass.release()
+            if (bloom.isInitialized()) bloomPrepass.release()
             lutTexture.release()
             filmTextures.release()
             shadingTexture.release()

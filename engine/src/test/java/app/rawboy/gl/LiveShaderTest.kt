@@ -32,8 +32,8 @@ class LiveShaderTest {
         FilmData(FilmStock.parse(stock, JSONObject(dir.resolve("formation.json").readText())), cube, cube)
     }
 
-    private fun params(p: DevelopParams, asShot: DevelopParams = DevelopParams(), liveChroma: Float = 0f) = ShaderParams.from(
-        p, asShot, cube, LensTransform(LensInfo.none(4000, 3000), p), null, null, null, film = film, liveChroma = liveChroma,
+    private fun params(p: DevelopParams, asShot: DevelopParams = DevelopParams(), liveChroma: Float = 0f, still: Boolean = false) = ShaderParams.from(
+        p, asShot, cube, LensTransform(LensInfo.none(4000, 3000), p), null, null, null, film = film, liveChroma = liveChroma, stillGrain = still,
     )
 
     private fun shader(p: DevelopParams, liveChroma: Float = 0f) = LiveShader.of(params(p, liveChroma = liveChroma))
@@ -64,9 +64,22 @@ class LiveShaderTest {
         assertEquals(only, shader(DevelopParams(film = stock, grain = 20f)))
         assertEquals(plain.copy(film = LiveShader.Film.MIXED, grain = true), shader(DevelopParams(film = stock, filmAmount = 80f, grain = 20f)))
         assertEquals(plain, shader(DevelopParams(film = stock, filmAmount = 0f)))
-        // With bloom the halation can't be gathered ahead (HalationPrepass): it is summed per pixel.
-        assertEquals(only.copy(bloom = true, haloSum = true), shader(DevelopParams(film = stock, bloom = 20f)))
+        // Bloom and halation are both gathered ahead (BloomPrepass, HalationPrepass).
+        assertEquals(only.copy(bloom = true), shader(DevelopParams(film = stock, bloom = 20f)))
         assertEquals(only.copy(bloom = true), shader(DevelopParams(film = stock, bloom = 20f, halation = 0f)))
+    }
+
+    @Test
+    fun aStillGrainIsDrawnOnce() {
+        val grain = DevelopParams(grain = 20f)
+        fun held(p: DevelopParams, still: Boolean = true, holds: Boolean = true) = LiveShader.of(params(p, still = still), holds)?.grainHeld
+        assertEquals(true, held(grain))
+        assertEquals("video's grain moves", false, held(grain, still = false))
+        assertEquals("a renderer without a GrainField", false, held(grain, holds = false))
+        assertEquals("no grain", false, held(DevelopParams()))
+        assertEquals("the film has its own grain", false, held(grain.copy(film = film.stock.id)))
+        assertTrue("const float uGrainHeld = 1.0;" in LiveShader.of(params(grain, still = true), holdsGrain = true)!!.source())
+        assertTrue("const float uGrainHeld = 0.0;" in shader(grain)!!.source())
     }
 
     @Test

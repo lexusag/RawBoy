@@ -20,8 +20,8 @@ final class StagedDevelop {
     static let lightUniforms: Set<String> = [
         "uWhiteBalance", "uExposure", "uContrast", "uLumaContrast", "uSaturation", "uSatLab", "uGamutSoft", "uToneMapper",
         "uDisplaySource", "uClipLevel", "uMonoFx", "uShadows", "uHighlights", "uBlacks", "uWhites",
-        "uGrain", "uGrainSize", "uGrainRoughness", "uGrainColor", "uGrainFrame",
-        "uBloom", "uBloomHaloTexel", "uBloomTailTexel",
+        "uGrain", "uGrainSize", "uGrainRoughness", "uGrainColor", "uGrainFrame", "uGrainHeld",
+        "uBloom", "uBloomHaloTexel", "uBloomTailTexel", "uBloomPre",
         "uAnamorphic", "uAnamorphicTint", "uAnamorphicLen", "uAnamorphicBar", "uFlareInfo",
         "uLutSize", "uLutAmount", "uCurveOn", "uCurve", "uToneParts", "uLayerToneParts", "uFinishParts", "uClipWarn", "uMaskView",
         "uFilmAmount", "uFilmLutSize", "uPrintLutSize", "uFilmDMin", "uFilmDMax", "uFilmUmPerPx", "uFilmGrain",
