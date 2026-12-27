@@ -245,6 +245,27 @@ public enum Presets {
         return Preset(id: preset.id, name: preset.name, groups: groups, values: values, lens: preset.lens)
     }
 
+    /**
+     * [copied] with [own]'s Lens group in place of its own (none when [own] has none); nil when nothing is left.
+     * RawBoy Auto's "Copy previous" uses it, so a photo keeps its lens corrections. Port of web's keepingLens.
+     */
+    public static func keepingLens(_ copied: Preset?, _ own: Preset?) -> Preset? {
+        let fields = PresetGroup.lens.fields
+        guard let lens = own, lens.groups.contains(.lens) else {
+            guard let copied, copied.groups.contains(.lens) else { return copied }
+            let groups = copied.groups.subtracting([.lens])
+            if groups.isEmpty { return nil }
+            let values = copied.values.filter { !fields.contains($0.key) }
+            return Preset(id: copied.id, name: copied.name, groups: groups, values: values, lens: copied.lens)
+        }
+        let values = lens.values.filter { fields.contains($0.key) }
+        guard let base = keepingLens(copied, nil) else {
+            return Preset(id: lens.id, name: lens.name, groups: [.lens], values: values, lens: lens.lens)
+        }
+        return Preset(id: base.id, name: base.name, groups: base.groups.union([.lens]),
+                      values: base.values.merging(values) { _, own in own }, lens: base.lens)
+    }
+
     /** True when [params] hold per-photo brush work (healing brush strokes, Censor layers, brush mask layers, or strokes on a mask). */
     public static func hasBrush(_ params: DevelopParams) -> Bool {
         !params.healSpots.isEmpty || !params.censor.isEmpty || params.masks.contains { $0.shape.isBrush || !$0.strokes.isEmpty }

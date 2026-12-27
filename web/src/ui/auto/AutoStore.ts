@@ -10,7 +10,7 @@ import type { DevelopParams } from '../../engine/develop/DevelopParams';
 import { decodeEdits } from '../../engine/develop/Edits';
 import { randomFilmRoll, type FilmLeak } from '../../engine/develop/FilmLeaks';
 import { copiedEdits, copyEdits } from '../common/EditClipboard';
-import { applyPreset, chosenLensPreset, decodePresets, hasBrush, isLensPreset, layerPreset, NO_LENS_PRESET, PRESET_GROUPS, putLensPreset, replacesLook, sameLensPreset, type Preset, type PresetGroup } from '../../engine/develop/Presets';
+import { applyPreset, chosenLensPreset, decodePresets, hasBrush, isLensPreset, keepingLens, layerPreset, NO_LENS_PRESET, PRESET_GROUPS, putLensPreset, replacesLook, sameLensPreset, type Preset, type PresetGroup } from '../../engine/develop/Presets';
 import { PresetStore } from '../pro/PresetStore';
 import { exportImage } from '../../engine/export/Exporter';
 import { EXTENSIONS, ExportSettingsStore, type ExportSettings } from '../../engine/export/ExportSettings';
@@ -1289,7 +1289,7 @@ export class AutoStore {
   }
 
   /**
-   * [p] given [source]'s lens preset choice (Apply to all, Copy previous): the same pick, or "by lens" / none, worked out
+   * [p] given [source]'s lens preset choice (Apply to all): the same pick, or "by lens" / none, worked out
    * for [p]'s own lens (a photo still being analysed gets its preset when the analysis is in).
    */
   private withLensChoiceOf(p: AutoPhoto, source: AutoPhoto): AutoPhoto {
@@ -1305,16 +1305,17 @@ export class AutoStore {
   }
 
   /**
-   * Gives photo [id] what "Apply to all" copies, from the photo before it ([previousPhoto]): look (or preset), lens preset choice, strength,
+   * Gives photo [id] what "Apply to all" copies, from the photo before it ([previousPhoto]): look (or preset), strength,
    * brightness, warmth, tint, contrast, luma contrast, saturation, grain and retouch, as one undo step (a neighbouring shot of the same scene usually wants its
-   * brightness too, unlike Apply to all); denoise and rotation stay. Not while exporting.
+   * brightness too, unlike Apply to all); denoise and rotation stay, and unlike Apply to all the lens does too (its
+   * lens preset choice, and the Lens group of its preset). Not while exporting.
    */
   copyPrevious(id: string) {
     if (this._state.export) return;
     const source = this.previousPhoto(id);
     if (!source) return;
     this.changeDevelop(id, (q) => {
-      const p = this.withLensChoiceOf(withLookOf(q, source), source);
+      const p = { ...withLookOf(q, source), preset: keepingLens(source.preset, q.preset) };
       return { ...p, adjust: { ...p.adjust, brightness: source.adjust.brightness } };
     }, true);
     this.update({ message: `Copied from ${source.name}` });

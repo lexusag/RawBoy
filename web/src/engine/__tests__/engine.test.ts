@@ -29,7 +29,7 @@ import {
   sampleCurve,
   type CurvePoint,
 } from '../develop/ToneCurve';
-import { applyPreset, captureLensPreset, capturePreset, chosenLensPreset, decodePresets, DEFAULT_PRESET_GROUPS, encodePresets, hasBrush, isLensPreset, isMonochromePreset, lensPresetFor, NO_LENS_PRESET, presetSections, presetTypeSections, putLensPreset, type Preset } from '../develop/Presets';
+import { applyPreset, captureLensPreset, capturePreset, chosenLensPreset, decodePresets, DEFAULT_PRESET_GROUPS, encodePresets, hasBrush, isLensPreset, isMonochromePreset, keepingLens, lensPresetFor, NO_LENS_PRESET, presetSections, presetTypeSections, putLensPreset, type Preset } from '../develop/Presets';
 import { BandDownscaler } from '../export/BandDownscaler';
 import { FilmStocks } from '../film/FilmStocks';
 import { baseNameOf, fileName } from '../export/ExportSettings';
@@ -1482,5 +1482,18 @@ describe('applyEditsDevelop', () => {
     expect(at(41, 273)).toBeGreaterThan(5);
     expect(at(101, 273)).toBeGreaterThan(5); // a small light near a big one still flares
     expect(at(200, 300)).toBeLessThan(0.5);
+  });
+});
+
+describe('keepingLens', () => {
+  it('takes the lens corrections from the own preset only', () => {
+    const d = developParams();
+    const copied = capturePreset('Copied', { ...d, exposure: 1, caRed: 10 }, ['light', 'lens']);
+    const own = capturePreset('Own', { ...d, exposure: 2, caRed: 20 }, ['light', 'lens']);
+    const kept = applyPreset(keepingLens(copied, own)!, d);
+    expect([kept.exposure, kept.caRed]).toEqual([1, 20]);
+    expect(applyPreset(keepingLens(copied, null)!, d).caRed).toBe(0);
+    expect(applyPreset(keepingLens(null, own)!, d).caRed).toBe(20);
+    expect(keepingLens(null, null)).toBeNull();
   });
 });

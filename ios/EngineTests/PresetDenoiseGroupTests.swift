@@ -71,6 +71,20 @@ final class PresetDenoiseGroupTests: XCTestCase {
         XCTAssertEqual(Presets.withoutDenoise(plain), plain)
     }
 
+    func testKeepingLensTakesTheOwnPresetsLensOnly() throws {
+        var a = DevelopParams(), b = DevelopParams()
+        a.exposure = 1; a.caRed = 10
+        b.exposure = 2; b.caRed = 20
+        let copied = Presets.capture("Copied", a, [.light, .lens])
+        let own = Presets.capture("Own", b, [.light, .lens])
+        let kept = Presets.apply(try XCTUnwrap(Presets.keepingLens(copied, own)), DevelopParams())
+        XCTAssertEqual(kept.exposure, 1)
+        XCTAssertEqual(kept.caRed, 20)
+        XCTAssertEqual(Presets.apply(try XCTUnwrap(Presets.keepingLens(copied, nil)), DevelopParams()).caRed, 0)
+        XCTAssertEqual(Presets.apply(try XCTUnwrap(Presets.keepingLens(nil, own)), DevelopParams()).caRed, 20)
+        XCTAssertNil(Presets.keepingLens(nil, nil))
+    }
+
     func testTheSaveDialogLeavesItUnticked() {
         XCTAssertFalse(PresetGroup.defaultGroups.contains(.denoise))
         XCTAssertEqual(PresetGroup.denoise.key, "denoise")

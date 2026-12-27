@@ -57,7 +57,7 @@ export const AUTO_HELP: HelpSection[] = [
       { how: 'Apply to all', text: 'Copies the look and its settings to every photo (brightness and denoise stay per photo).' },
       { keys: ['Ctrl/⌘ C'], how: 'Copy edits', text: 'Copies this photo\'s edits (not Lens, Masks, Denoise, Detail or generated leaks; never crop or rotation). Press it twice quickly to choose which groups. In the grid, with one photo selected.' },
       { keys: ['Ctrl/⌘ V'], how: 'Paste edits', text: 'Gives the copied edits to this photo, or to the selected photos in the grid (also from RawBoy).' },
-      { keys: ['Shift+C'], how: 'Copy previous', text: 'Gives this photo the look, brightness and settings of the photo before it (denoise stays).' },
+      { keys: ['Shift+C'], how: 'Copy previous', text: 'Gives this photo the look, brightness and settings of the photo before it (denoise and lens corrections stay).' },
       { how: 'Apply RawBoy preset… (top bar / ⋯)', text: 'Develop this photo with a RawBoy preset instead of its look (from your RawBoy tab presets, or a preset file).' },
       { how: 'Edit in RawBoy', text: 'Opens the photo in the RawBoy tab with this look as the starting edits. Back to Auto there brings it back with your RawBoy edits (crop, masks, lens blur and light leaks too, in Export all as well), the sliders here adjust on top, and Use a look drops them.' },
     ],
