@@ -232,7 +232,9 @@ day, **M** two to five days, **L** one to three weeks.
 - Priority: high. Effort: L, best done in the stages below. Needs phone check: yes.
 - Added 2026-12-25. As above, nothing here was built or run on Android.
 - Done 2026-12-27: all of it, with Export, Only in RawBoy, Keep and Reject (`app-camera/.../edit/`, `gallery/`; unchecked on a phone). Left out:
-  Display P3 (`wideColor`, `wideFilm`), more than 4 local edits, an export queue that outlives the app. The table below says what the other apps
+  Display P3 (`wideColor`, `wideFilm`), more than 4 local edits, an export queue that outlives the app.
+  Also left out: `retouch/FaceSkin.swift` (the iPhone camera's Skin even, Redness, Lines and Shine). Android runs `PortraitRetouch` on each face
+  for these (`retouch/FaceWork.kt`), so the four can look different at the same value. Port it if the retouch looks weaker on a phone. The table below says what the other apps
   on Android and the web do with the shared parts.
 - What it is: **Edit** in the iOS gallery, with Look, Adjust, Retouch and Crop. User side: `docs/camera.md`; feature rows:
   `docs/features-camera.md`; screens and rules: `design/ios-camera/40-editor-simpler-spec.md`.

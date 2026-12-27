@@ -241,6 +241,9 @@ correctly); **Settings › Mirror selfies** (Android; iOS: *Mirror front camera*
     the app is closed; what is saved by then stays. The file's size is shown for one photo, not for several.
   - ⋯ has **Open the original in RawBoy** when RawBoy is installed. **Wi-Fi** in the grid sends the original files.
   - Faces are found by MediaPipe, on the phone; the first look at a photo takes a moment.
+  - **Retouch** uses the engine's `PortraitRetouch`, the code of Pro and Auto, for Blemishes, Skin even, Redness, Under-eyes, Lines and Shine, run on each face by itself with that face's values. Heal and Clone are
+    the engine's healing too. Finding and masking the faces (`FaceWork`, `FaceParts`) and the eyes and teeth (`EyeRetouch`) are the editor's own code, in the engine. The iPhone's camera has newer code
+    (`FaceSkin`) for Skin even, Redness, Lines and Shine, which isn't on Android yet: those four can look different at the same value.
 - **Photo editor** (iOS, 2026-12-24): **Edit** in the gallery opens a photo, RAW or JPEG. Under the photo there are always the same three things: a row of
   names, one ruler and four tabs, **Look**, **Adjust**, **Retouch** and **Crop**; a yellow dot marks a tab with edits. It always opens on **Adjust**, whatever tab was used last.
   - **The row**: a plain name is a value: pick it and turn the ruler. The picked one is yellow, one that was changed is white with its number, one that wasn't is
