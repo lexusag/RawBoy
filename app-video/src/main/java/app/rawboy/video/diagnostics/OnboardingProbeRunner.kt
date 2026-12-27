@@ -32,7 +32,6 @@ import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaCodecList
 import android.media.MediaFormat
-import android.media.MediaRecorder
 import android.opengl.EGL14
 import android.opengl.EGLConfig
 import android.opengl.EGLContext
@@ -52,6 +51,7 @@ import android.util.Range
 import android.util.Size
 import android.view.Surface
 import androidx.core.content.ContextCompat
+import app.rawboy.rawvideo.Microphone
 import app.rawboy.video.BuildConfig
 import app.rawboy.video.capture.RawVideoCameraController
 import app.rawboy.video.capture.SsdRules
@@ -1647,14 +1647,9 @@ class OnboardingProbeRunner(
         val audioProbes = ArrayList<AudioSourceProbe>()
 
         if (hasAudio && !cancelled.get()) {
-            val sources = listOf(
-                "UNPROCESSED" to MediaRecorder.AudioSource.UNPROCESSED,
-                "CAMCORDER" to MediaRecorder.AudioSource.CAMCORDER,
-                "MIC" to MediaRecorder.AudioSource.MIC,
-            )
-            for ((name, src) in sources) {
+            for (source in Microphone.SOURCES) {
                 if (cancelled.get()) break
-                audioProbes.add(probeSingleAudioSource(name, src))
+                audioProbes.add(probeSingleAudioSource(source.name, source.id))
             }
         }
 

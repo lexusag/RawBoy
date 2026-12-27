@@ -617,7 +617,7 @@ object OnboardingReport {
                         area = "Audio Sync",
                         status = VerdictStatus.WARN,
                         summary = "Mic permission not granted",
-                        detail = "Grant microphone permission to verify UNPROCESSED audio and BOOTTIME A/V sync.",
+                        detail = "Grant microphone permission to verify the microphone and BOOTTIME A/V sync.",
                     ),
                 )
                 workingAudio != null && realtimeCam -> out.add(

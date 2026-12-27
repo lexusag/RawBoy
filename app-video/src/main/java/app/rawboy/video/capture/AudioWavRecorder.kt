@@ -4,10 +4,10 @@ import android.annotation.SuppressLint
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.AudioTimestamp
-import android.media.MediaRecorder
 import android.os.Process
 import android.os.SystemClock
 import android.util.Log
+import app.rawboy.rawvideo.Microphone
 import app.rawboy.video.raw.RbrawFormat
 import java.io.BufferedOutputStream
 import java.io.File
@@ -167,11 +167,6 @@ class AudioWavRecorder(
 
     @SuppressLint("MissingPermission")
     private fun openBestRecord(): OpenAudio? {
-        val sources = listOf(
-            MediaRecorder.AudioSource.UNPROCESSED to "UNPROCESSED",
-            MediaRecorder.AudioSource.CAMCORDER to "CAMCORDER",
-            MediaRecorder.AudioSource.MIC to "MIC",
-        )
         val configs = listOf(
             AudioFormat.CHANNEL_IN_STEREO to 2,
             AudioFormat.CHANNEL_IN_MONO to 1,
@@ -180,16 +175,9 @@ class AudioWavRecorder(
             val minBuf = AudioRecord.getMinBufferSize(SAMPLE_RATE, chMask, AudioFormat.ENCODING_PCM_16BIT)
             if (minBuf <= 0) continue
             val bufBytes = max(minBuf * 4, SAMPLE_RATE * chCount * 2 / 4) // >= 250 ms ring
-            for ((src, name) in sources) {
-                val rec = runCatching {
-                    AudioRecord(src, SAMPLE_RATE, chMask, AudioFormat.ENCODING_PCM_16BIT, bufBytes)
-                }.getOrNull() ?: continue
-                if (rec.state == AudioRecord.STATE_INITIALIZED) {
-                    Log.i(TAG, "Opened AudioRecord: $name, ${SAMPLE_RATE}Hz, ${chCount}ch, buf=$bufBytes")
-                    return OpenAudio(rec, chCount, name, bufBytes)
-                }
-                rec.release()
-            }
+            val mic = Microphone.open(SAMPLE_RATE, chMask, bufBytes) ?: continue
+            Log.i(TAG, "Opened AudioRecord: ${mic.source.name}, ${SAMPLE_RATE}Hz, ${chCount}ch, buf=$bufBytes")
+            return OpenAudio(mic.record, chCount, mic.source.name, bufBytes)
         }
         Log.w(TAG, "Failed to initialize any AudioRecord configuration")
         return null

@@ -94,7 +94,7 @@ Written on clean stop for O(1) seeking in the on-phone player and frame grabber:
 
 ## 4. Audio Recording & Sample-Accurate A/V Sync
 
-1. **Capture:** `AudioRecord` at 48,000 Hz, 16-bit stereo PCM, preferring `MediaRecorder.AudioSource.UNPROCESSED` (raw Pixel mic without aggressive AGC/noise suppression), falling back to `CAMCORDER` → `MIC`.
+1. **Capture:** `AudioRecord` at 48,000 Hz, 16-bit stereo PCM, from `MediaRecorder.AudioSource.CAMCORDER` (the level of the phone's own camera app), falling back to `MIC` → `UNPROCESSED` (engine `rawvideo/Microphone.kt`, shared by every recorder). Until 2026-12-27 `UNPROCESSED` came first: on the Pixel 9 Pro the same music was 24 dB quieter through it (-71 against -48 dBFS), and float samples held nothing finer, so gain afterwards would only have raised the noise.
 2. **Clock alignment:**
    - Every RAW frame's `SENSOR_TIMESTAMP` is on `CLOCK_BOOTTIME` (exposure start of row 0). Frame 0's exposure midpoint is `tVideo0 = timestampNs + exposureTimeNs / 2`.
    - `AudioRecord.getTimestamp(ts, AudioTimestamp.TIMEBASE_BOOTTIME)` yields exact `(framePosition, nanoTime)` pairs on `CLOCK_BOOTTIME`.
@@ -336,7 +336,7 @@ shareable `.zip` (`cache/reports/rawboy-video-onboard-<model>-<date>.zip`):
    actively renders 8 frames through an offscreen EGL context into the default encoder's `createInputSurface()` for each
    of HEVC 10-bit, HEVC 8-bit, H.264 and AV1 10-bit (`createEncoderByType`) to verify
    time-to-first-frame and surface acceptance.
-4. **Audio & motion clocks:** tests `AudioRecord` (`UNPROCESSED` → `CAMCORDER` → `MIC`) with `TIMEBASE_BOOTTIME` and
+4. **Audio & motion clocks:** tests `AudioRecord` (`CAMCORDER` → `MIC` → `UNPROCESSED`) with `TIMEBASE_BOOTTIME` and
    samples `TYPE_GYROSCOPE_UNCALIBRATED` + `TYPE_ACCELEROMETER` to measure actual Hz and clock domain (`BOOTTIME` vs
    `MONOTONIC`).
 5. **Storage sustained write:** splits a 128 MB `/data` write (through the page cache, `fsync` after each half) into two
