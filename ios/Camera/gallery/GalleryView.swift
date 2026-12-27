@@ -1159,7 +1159,9 @@ struct GalleryView: View {
 
     /// A date in the app's language (Settings › Language), not the phone's.
     fileprivate static func dateText(_ date: Date) -> String {
-        dateFormatter.locale = Locale(identifier: Strings.effective())
+        // Set only on a change: every grid cell asks, and setting it anew rebuilds the formatter.
+        let language = Strings.effective()
+        if dateFormatter.locale.identifier != language { dateFormatter.locale = Locale(identifier: language) }
         return dateFormatter.string(from: date)
     }
 }
