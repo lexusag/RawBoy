@@ -222,25 +222,25 @@ correctly); **Settings › Mirror selfies** (Android; iOS: *Mirror front camera*
     phone's backup. Deleting RawBoy deletes them.
   - It hides nothing: whoever opens the app or Files sees them.
   - Without access to Photos a shot meant for Photos waits in RawBoy; **Keep here** on the message leaves it there and switches to Only in RawBoy.
-- **Keep and Reject** (iOS, 2026-12-24): two buttons in the gallery's viewer. Either one marks the photo and goes on to the next; the same button again takes
+- **Only in RawBoy on Android** (2026-12-27): the switch **Settings › Saving › Only in RawBoy** keeps new photos and RAWs in the app's own gallery; **videos always go to the phone's gallery**. The same box
+  and filter show them. **To Photos** *moves* a shot to the phone's gallery, with its edits, and **Move all to Photos** in Settings moves all of them. They are not in the phone's backup, and uninstalling
+  RawBoy Camera deletes them.
+- **Keep and Reject** (iOS, 2026-12-24; Android, 2026-12-27): two buttons in the gallery's viewer. Either one marks the photo and goes on to the next; the same button again takes
   the mark off. In the grid a kept photo has a tick, a rejected one a cross and is dimmed, and **Kept** shows only the kept ones. A mark is a note in the app.
   While photos are marked, the bar under the grid leads on: **Select Kept (3)** selects them all, to export, paste edits or delete, and **Delete Rejected (4)**
   deletes those after one question (iOS's own for photos in Photos, the app's for those only in RawBoy). The counts follow the filter in use. Nothing is deleted by a mark alone.
-- **All Photos** (iOS, 2026-12-26): the button at the top of the viewer opens the grid; a swipe down still does. Held sideways the viewer has its buttons in a
+- **All Photos** (iOS, 2026-12-26; Android, 2026-12-27): the button at the top of the viewer opens the grid; a swipe down still does. Held sideways the viewer has its buttons in a
   column at the right of the photo, and the grid has five photos in a row with its bars at the top and bottom.
-- **Photo editor on Android** (2026-12-26, the first part of the iPhone's, which is described after it): **Edit** in the gallery opens a photo, RAW, JPEG or HEIC, one at a time.
-  Three tabs, a row of names and one ruler, held upright or sideways; it opens on **Adjust**, and a yellow dot marks a tab with edits.
-  - **Adjust**: **Auto** (RAW: the camera's own light and white balance), Exposure, Contrast, Highlights, Shadows, Warmth and Saturation; **More ›** has Whites, Blacks, Local contrast, Tint,
-    **White balance** (Pick, then tap something grey), Sharpening, Noise and Color noise. Numbers count from the photo as it was shot. **↺** beside the ruler puts a value back.
-  - **Look**: every film, look and black and white stock of the camera on small cards, with its strength; what was turned by hand stays turned as far. **Effects ›** has Grain, Bloom and, with a film,
-    Halation. What a JPEG has in its pixels already says **In photo** and can't be added twice.
-  - **Crop**: the frame, shapes (a second tap turns one from lying to standing), Rotate, Flip, Straighten, Vertical and Horizontal.
-  - Hold the photo to see it as shot, double tap for 100%, pinch to zoom. Undo and redo are at the top; ⋯ has the histogram, **Revert to original** and, with RawBoy installed, **Open the original in RawBoy**.
-  - **Saved as you go** in the app's own storage; the files in the phone's gallery are never changed. The camera records how each photo is shot from this version on. An older RAW opens with the
-    look its EXIF names, or the camera's present one, and its develop is worked out again, so it can differ a little from its JPEG.
-  - The gallery shows the edited picture and marks it **Edited**. **Export** saves a new photo (`…-edit.jpg` or `.heic`) with the size, quality and format of Settings. **Share** shares such a copy, and
-    makes it first if need be; **Share RAW** and **Wi-Fi** send the original files. Deleting a photo deletes its edit.
-  - A copy has no date stamp, film frame or random light leak that the camera put on the JPEG; the original JPEG keeps its own.
+- **Photo editor on Android** (2026-12-27): the iPhone's editor, described after it, with the same tabs, rows and rulers; **Edit** in the gallery opens a photo, RAW, JPEG or HEIC, with the
+  other photos on a strip. What differs on Android:
+  - A photo can have **4** local edits, not 16. Of an iPhone's file with more, the first four are drawn.
+  - Colours are **sRGB**: there is no Display P3, neither on screen nor in the export.
+  - The gallery's files are never changed, and edits lie in the app's own storage. The camera records how each photo is shot from this version on. An older RAW opens with the look its EXIF names, or the
+    camera's present one, and its develop is worked out again, so it can differ a little from its JPEG.
+  - **Export** saves new photos to the phone's gallery, to a folder you pick (**Save to Files**) or hands them to **Share**. Several photos wait in a queue with progress and Stop. The queue ends when
+    the app is closed; what is saved by then stays. The file's size is shown for one photo, not for several.
+  - ⋯ has **Open the original in RawBoy** when RawBoy is installed. **Wi-Fi** in the grid sends the original files.
+  - Faces are found by MediaPipe, on the phone; the first look at a photo takes a moment.
 - **Photo editor** (iOS, 2026-12-24): **Edit** in the gallery opens a photo, RAW or JPEG. Under the photo there are always the same three things: a row of
   names, one ruler and four tabs, **Look**, **Adjust**, **Retouch** and **Crop**; a yellow dot marks a tab with edits. It always opens on **Adjust**, whatever tab was used last.
   - **The row**: a plain name is a value: pick it and turn the ruler. The picked one is yellow, one that was changed is white with its number, one that wasn't is
@@ -587,8 +587,8 @@ what falls outside (as video's 16:9 shade), so what you frame is what you get an
 square or tall post. Frames and the date stamp sit on the cropped picture; a random light leak is drawn for the cropped
 shape. The DNG keeps the whole sensor. Android: chips in the **FX** panel, and
 **Settings › Photo › Photo shape**; Easy mode, which has no FX, has a button beside RAW that opens the list. iOS:
-the manual panel's **FRAME** column (page of shapes with the grid and level switches; the shade and the grid follow the shape) and
-**Settings › Photo shape**. Not in video. On a selfie camera whose raw is wider than its preview
+**Settings › Photo shape**. Both: the manual panel's **FRAME** column, a page of shapes with the grid and level switches; the shade and
+the grid follow the shape. In video the page has the two switches only. Not in video. On a selfie camera whose raw is wider than its preview
 (Pixel 9 Pro, 1.40:1 raw, 4:3 preview) a wide shape keeps a little more width than the shade shows.
 
 ## Settings and Help (Android, 2026-12-13)
@@ -623,7 +623,7 @@ controls. Held sideways Android keeps the layout described above.
   **manual controls** button; then the last photo, **PHOTO / VIDEO** (the chosen one on a capsule) and the selfie switch.
 - **Stock tray:** the Film and B&W buttons, the family filters and Done, the stocks, and under them **Warmth** (with a
   reset arrow) or, in B&W, the **Filter**. It closes while a video records.
-- **Manual controls:** **ISO**, **SHUTTER**, **WB**, **EV**, and on the iPhone (photo mode) **DR** (Highlight protection: **Off**, **Auto**, **+1**, **+2** EV — Auto picks the level from the scene and stays Off unless bright areas are about to clip; underexposes the raw to protect bright highlights, lifts the developed photo back to normal brightness, and patches the saved DNG's `BaselineExposure`; Pure RAW and crash-recovered shots keep the untouched captured raw without rewriting `BaselineExposure`; auto-bypassed with flash, JPEG-only lenses, or manual ISO/shutter; Settings › **DR curve**, on by default, adds a soft highlight shoulder and keeps deep shadows from being lifted, scaled by the applied level; in a merged burst the base frames keep normal exposure and two extra frames are taken under it for the highlights, when the phone has memory and is not hot; Settings › **Local tone (Experimental)** also opens dark regions of wide scenes on DR shots) over the bottom of the picture, above them the lens
+- **Manual controls:** **ISO**, **SHUTTER**, **WB**, **EV**, **FRAME** (photo shape, grid and level), and on the iPhone (photo mode) **DR** (Highlight protection: **Off**, **Auto**, **+1**, **+2** EV — Auto picks the level from the scene and stays Off unless bright areas are about to clip; underexposes the raw to protect bright highlights, lifts the developed photo back to normal brightness, and patches the saved DNG's `BaselineExposure`; Pure RAW and crash-recovered shots keep the untouched captured raw without rewriting `BaselineExposure`; auto-bypassed with flash, JPEG-only lenses, or manual ISO/shutter; Settings › **DR curve**, on by default, adds a soft highlight shoulder and keeps deep shadows from being lifted, scaled by the applied level; in a merged burst the base frames keep normal exposure and two extra frames are taken under it for the highlights, when the phone has memory and is not hot; Settings › **Local tone (Experimental)** also opens dark regions of wide scenes on DR shots) over the bottom of the picture, above them the lens
   buttons; the button closes them again, and so do a tap on the picture (which focuses there) or a second tap on the info readout (on the iPhone the same value; also a swipe down on the panel; on the iPhone the same swipe closes the film list, the FX panel and the Night and LONG rows). Tap a value (there or in the info readout) to work on it: its name and number turn yellow.
   Of the others, white is set by hand or locked and gray with a small **A** is automatic. Under the values lies the **dial**. On Android
   a row of usual values with the lock and **AUTO** at its right is under it; on the iPhone the values and the dial share one shade
@@ -764,6 +764,20 @@ printed). Colour negatives are printed on colour paper. **Natural** is the AgX d
 - **Export:** **Fast video** (1080p), **Final video** (4K), **GIF** (480 px wide, 12 fps, 30 s at most), each video with about how long it takes, or **Originals to Files** (the folder of frames). While it renders, the sheet shows the frames done and the time left; **Hide** puts the sheet away (the export goes on), and **Stop the export** asks first. A frame that can't be read is stood in for by a neighbouring one, so the video keeps its length, and a message says how many there were; more than 5 in a row, or more than 1 in 20 (5 in a short series), stop the export. From iOS 18 the video is marked as sRGB, as the frames are, so players show it as the editor does. A finished video or GIF opens the iPhone's own menu: Save Video, Save to Files, AirDrop, other apps; with the sheet closed meanwhile, a message says it is ready and its button opens the same menu. The file also stays with the series: exported again with the same edits it is there at once, without a render. The export goes on with the editor closed, and waits while RawBoy is in the background or the phone is too hot (the screen may lock then).
 - **How it is fast** (`metal/FrameDeveloper`): a Bayer frame is only unpacked on the CPU. The GPU demosaics it, scales it to the video's size, denoises and develops it once, straight into the encoder's buffer (`MosaicDevelop`, `VideoDenoise`). A HEIC or JPEG is decoded by the system and taken back to light on the GPU (`PictureFrame`). ProRAW still has to be decoded on the CPU, which is most of its time.
 - **Not built yet:** reduced RAW and JPEG XL frames, a ZIP of the originals, keyframes.
+
+### On Android (2026-12-27)
+
+**TIMELAPSE** beside PHOTO, LONG and VIDEO shoots a series as described above; there is no **Quick** timelapse and so no switch. What differs:
+
+- **Format:** **RAW** (the sensor's data, packed without loss into a DNG; from 2 s) or **JPEG** (the phone's finished photo; from 1 s). No HEIC, ProRAW or SSD. A camera without RAW shoots JPEG only.
+- **The series ends** at the planned length, at 1 GB free, at a 5% battery, on critical heat, and when the phone is locked with the power button or RawBoy is left. Every frame is on disk by then.
+- **JPEG series** are evened out frame by frame as the iPhone's are. RAW frames are not touched.
+- **Exports** (1080p, 4K, GIF, the originals to a folder) go on with RawBoy in the background, with a notification that shows how far they are. Each frame is decoded and developed as a
+  photo is, so an export takes longer than the iPhone's: the sheet says about how long, and learns from each one.
+- A finished video or GIF is saved with **Save to Photos** or handed to **Share**, and stays with the series.
+- **In the gallery** the series are under the **Timelapses** filter, never in the phone's gallery nor in its backup.
+- **Code:** `app-camera/.../timelapse/` (`IntervalPlan`, `IntervalRecorder`, `TimelapsePackage`, `SeriesSource`, `SeriesExports`, `SeriesEditor*`, `TimelapseGrid`, `IntervalControls`), engine `export/GifWriter.kt`,
+  `OffscreenDeveloper.attach` / `present` (a developed frame straight into the video encoder).
 
 ## Video (Android and iOS)
 
