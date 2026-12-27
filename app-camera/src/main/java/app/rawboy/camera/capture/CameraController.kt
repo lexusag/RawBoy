@@ -305,6 +305,30 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         )
 
         /**
+         * The same lens for a timelapse series: one stream of single frames at the sensor's usual size, either raw or, with
+         * [jpeg], the phone's finished photo (then the lens counts as one without RAW). null when it has no such size.
+         */
+        fun forSeries(jpeg: Boolean): Info? {
+            if (!raw && !jpeg) return null
+            val map = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return null
+            fun area(s: Size) = s.width.toLong() * s.height
+            val normalRaw = if (raw) map.getOutputSizes(ImageFormat.RAW_SENSOR)?.maxByOrNull(::area) else null
+            val size = if (jpeg) {
+                val aspect = (normalRaw ?: rawSize).let { it.width.toFloat() / it.height }
+                val sizes = map.getOutputSizes(ImageFormat.JPEG)?.toList().orEmpty()
+                val best = sizes.minOfOrNull { abs(it.width.toFloat() / it.height - aspect) } ?: return null
+                sizes.filter { abs(it.width.toFloat() / it.height - aspect) <= best + 0.01f }.maxByOrNull(::area)
+            } else {
+                normalRaw
+            } ?: return null
+            return Info(
+                openId, physicalId, label, facing, equivalentFocal, calibratedFocal, characteristics, regionArray, size, previewSize,
+                sensorOrientation, previewGamma, toneMapModes, shadingMapModes, faceModes, activeArray, xyzToCamera,
+                cameraToSrgb, hasFlash = false, fNumber = fNumber, raw = !jpeg,
+            )
+        }
+
+        /**
          * The lens's native 1080p 16:9 (1920 x 1080) viewfinder stream at 30 fps or faster, else null. Using 16:9
          * directly in video mode avoids 33% extra ISP / linearize / mipmap / develop work compared to a 4:3 preview.
          */
@@ -2127,7 +2151,7 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
                 val reader = (if (perRequestHiRes) maxResReader else rawReader) ?: throw IOException("Camera not ready")
                 // A lens without RAW: the phone's JPEG, one frame exposed by AE, or at Exposure != 0 by hand (jpegProgram).
                 if (!inf.raw) {
-                    val program = if (flash == FlashMode.OFF || !inf.hasFlash) jpegProgram(inf, _frames.value, exposureEv) else null
+                    val program = manual ?: if (flash == FlashMode.OFF || !inf.hasFlash) jpegProgram(inf, _frames.value, exposureEv) else null
                     return@withLock jpegStill(s, inf, reader, note, out, program, onExposed, onSubmitted)
                 }
                 val mode = if (inf.hasFlash) flash else FlashMode.OFF
@@ -4067,6 +4091,22 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         }
     }
 
+    /**
+     * A timelapse series runs: the lens stays where it is (an existing focus lock keeps its own request), and so does the
+     * white balance of finished photos. A raw's white is the develop's.
+     */
+    fun setSeriesHold(on: Boolean) {
+        handler.post {
+            if (seriesHold == on) return@post
+            seriesHold = on
+            runCatching { repeatPreview() }
+        }
+    }
+
+    /** [setSeriesHold]; camera thread writes, any thread reads. */
+    @Volatile
+    private var seriesHold = false
+
     /** ISO and shutter by hand ([setManualExposure]); camera thread writes, any thread reads. */
     @Volatile
     private var manualExposure: ExposureProgram.Exposure? = null
@@ -4263,7 +4303,8 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
                 set(CaptureRequest.CONTROL_AE_REGIONS, arrayOf(centreRegion(inf)))
             }
         } else {
-            set(CaptureRequest.CONTROL_AF_MODE, continuousAf)
+            // A series: AUTO without a trigger leaves the lens where continuous AF put it.
+            set(CaptureRequest.CONTROL_AF_MODE, if (seriesHold) CameraMetadata.CONTROL_AF_MODE_AUTO else continuousAf)
             // Meter the middle half of the frame (width and height), as the auto develop does.
             if ((characteristicsOf(inf).get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE) ?: 0) > 0) {
                 set(CaptureRequest.CONTROL_AE_REGIONS, arrayOf(centreRegion(inf)))
@@ -4303,7 +4344,8 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
         }
         set(CaptureRequest.CONTROL_AE_LOCK, exposureLocked)
         // AE LOCK holds the exposure only: a held white balance is the develop's (ManualWhite), so AWB keeps running.
-        set(CaptureRequest.CONTROL_AWB_LOCK, false)
+        // Only a series of finished photos needs the camera's own to stand still.
+        set(CaptureRequest.CONTROL_AWB_LOCK, seriesHold && !inf.raw)
         // ISO and shutter by hand (photo mode, no flash): the viewfinder's frames at them, a long time shortened.
         val manual = manualExposure
         if (manual != null && rawVideoSession && aeMode == CameraMetadata.CONTROL_AE_MODE_ON) {

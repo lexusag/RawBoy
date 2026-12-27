@@ -67,6 +67,8 @@ data class LayerAdjust(
     val lensBlur: Float = 0f,
     /** 0..100: local Portrait retouch inside this layer's mask. */
     val retouch: Float = 0f,
+    /** Levels and curves inside the mask, after the photo's own (RawBoy Camera's photo editor). */
+    val tone: Tone = Tone.NONE,
 ) {
     val isZero: Boolean get() = this == LayerAdjust()
 }
@@ -178,6 +180,7 @@ object Masks {
                 put("shadows", num(a.shadows)); put("temperature", num(a.temperature)); put("tint", num(a.tint))
                 put("saturation", num(a.saturation)); put("clarity", num(a.clarity)); put("lensBlur", num(a.lensBlur))
                 put("retouch", num(a.retouch))
+                if (!a.tone.isIdentity) put("tone", a.tone.toJson())
             },
         )
         put(
@@ -195,8 +198,23 @@ object Masks {
         )
     }
 
+    /** As [toJson] with strokes, and with the ids of layers and strokes: read back, a layer equals the one that was saved ([Edits.encodeFull]). */
+    fun toFullJson(layers: List<MaskLayer>): JSONArray = JSONArray(
+        layers.map { l ->
+            layerJson(l).apply { l.strokes.forEachIndexed { i, st -> getJSONArray("strokes").getJSONObject(i).put("id", st.id) } }
+        },
+    )
+
+    /** Layers from [toFullJson]. An id that is missing or taken gives way to a new one. */
+    fun parseFull(v: Any?): List<MaskLayer> {
+        val a = v as? JSONArray ?: return emptyList()
+        val taken = HashSet<String>()
+        fun kept(id: Any?): String = (id as? String)?.takeIf { it.isNotEmpty() && it.length <= 64 && taken.add(it) } ?: newId().also(taken::add)
+        return (0 until a.length()).mapNotNull { i -> parseLayer(a.opt(i), strokes = true)?.copy(id = kept(a.getJSONObject(i).opt("id"))) }.take(MAX_LAYERS)
+    }
+
     /** Floats via their shortest decimal, so 0.1 is written as 0.1. */
-    private fun num(f: Float): Double = f.toString().toDouble()
+    internal fun num(f: Float): Double = f.toString().toDouble()
 
     /**
      * Layers from untrusted JSON, each with a fresh id: invalid ones are dropped, ranges clamped. Preset files hold
@@ -224,6 +242,7 @@ object Masks {
                 adj("temperature", 100f), adj("tint", 100f), adj("saturation", 100f), adj("clarity", 100f),
                 num(a, "lensBlur", 0f, 100f) ?: 0f,
                 num(a, "retouch", 0f, 100f) ?: 0f,
+                Tone.parse(a.opt("tone")),
             ),
             // Strokes never come from presets.
             strokes = if (!strokes) emptyList() else o.optJSONArray("strokes")?.let { a ->
@@ -239,7 +258,7 @@ object Masks {
         val radius = num(o, "radius", MIN_BRUSH_RADIUS, MAX_BRUSH_RADIUS)
         if (radius == null || points.size < 2 || points.size % 2 != 0 || points.any { it == null }) return null
         return BrushStroke(
-            id = newId(), erase = o.opt("erase") == true, auto = o.opt("auto") == true, radius = radius,
+            id = (o.opt("id") as? String)?.takeIf { it.isNotEmpty() && it.length <= 64 } ?: newId(), erase = o.opt("erase") == true, auto = o.opt("auto") == true, radius = radius,
             hardness = num(o, "hardness", 0f, 100f) ?: 50f, flow = num(o, "flow", 1f, 100f) ?: 100f,
             points = points.map { it!! },
         )

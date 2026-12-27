@@ -65,6 +65,8 @@ data class CameraSettings(
      * the phone has a hardware encoder ([app.rawboy.export.HeicSupport]). No HDR gain map in HEIC.
      */
     val saveHeic: Boolean = false,
+    /** New photos go to the app's own folder instead of the phone's gallery ([app.rawboy.camera.gallery.PrivatePhotos]). */
+    val onlyInApp: Boolean = false,
     /** Save the raw as DNG in Pictures/<Edition.FOLDER>/RAW (RAW only by default unless [rawWithJpeg] is on). */
     val keepDng: Boolean = false,
     /** When [keepDng] is on, also save a standalone developed JPEG alongside the DNG. */
@@ -653,6 +655,9 @@ object CameraSettingsStore {
     /** Where [slot]'s flash guides are stored. */
     internal fun flashGuidesKey(slot: String) = if (slot.isEmpty()) FLASH_GUIDES_KEY else "$FLASH_GUIDES_KEY@$slot"
 
+    /** [CameraSettings.onlyInApp] alone, for what runs without the rest. */
+    fun onlyInApp(context: Context): Boolean = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("onlyInApp", false)
+
     /** The saved settings, with the calibration learned under [calibrationSlot] (preview scales: under [level]). */
     @Synchronized
     fun load(context: Context, calibrationSlot: String, level: PreviewLevel = PreviewLevel.BOOSTED): CameraSettings {
@@ -663,6 +668,7 @@ object CameraSettingsStore {
         val always = CameraSettings(
             jpegQuality = p.getInt("jpegQuality", d.jpegQuality).coerceIn(CameraSettings.MIN_QUALITY, 100),
             saveHeic = p.getBoolean("saveHeic", d.saveHeic),
+            onlyInApp = p.getBoolean("onlyInApp", d.onlyInApp),
             keepDng = p.getBoolean("keepDng", d.keepDng),
             rawWithJpeg = p.getBoolean("rawWithJpeg", d.rawWithJpeg),
             stackRawJpeg = p.getBoolean("stackRawJpeg", d.stackRawJpeg),
@@ -834,6 +840,7 @@ object CameraSettingsStore {
             .putString("filter", s.filter.key)
             .putInt("jpegQuality", s.jpegQuality)
             .putBoolean("saveHeic", s.saveHeic)
+            .putBoolean("onlyInApp", s.onlyInApp)
             .putBoolean("keepDng", s.keepDng)
             .putBoolean("rawWithJpeg", s.rawWithJpeg)
             .putBoolean("stackRawJpeg", s.stackRawJpeg)

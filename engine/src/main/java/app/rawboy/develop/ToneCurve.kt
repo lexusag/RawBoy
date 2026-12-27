@@ -90,7 +90,7 @@ data class ToneCurves(
         fun isIdentity(points: List<CurvePoint>): Boolean = points.all { abs(it.x - it.y) < 1e-6f }
 
         /** Fritsch-Carlson tangents: zero at local extrema, limited so each segment stays monotone. */
-        private fun tangents(p: List<CurvePoint>): FloatArray {
+        internal fun tangents(p: List<CurvePoint>): FloatArray {
             val n = p.size
             val d = FloatArray(n - 1) { (p[it + 1].y - p[it].y) / (p[it + 1].x - p[it].x) }
             if (n == 2) return floatArrayOf(d[0], d[0])

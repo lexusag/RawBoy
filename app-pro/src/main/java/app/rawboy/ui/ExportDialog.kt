@@ -71,6 +71,7 @@ fun ExportDialog(
                             valueRange = 1f..100f,
                         )
                     }
+                    ExportFormat.PNG -> Unit // Not offered here.
                     ExportFormat.TIFF -> {
                         Text("Bit depth")
                         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {

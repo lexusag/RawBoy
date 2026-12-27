@@ -8,14 +8,18 @@ import app.rawboy.develop.BrushRaster
 import app.rawboy.develop.DevelopParams
 import app.rawboy.develop.FilmLeakUniforms
 import app.rawboy.develop.FilmLeaks
+import app.rawboy.develop.FinishTable
 import app.rawboy.develop.FxUniforms
+import app.rawboy.develop.Imprint
 import app.rawboy.develop.LeakUniforms
 import app.rawboy.develop.LightEffects
 import app.rawboy.develop.LightLeaks
 import app.rawboy.develop.MaskLayer
 import app.rawboy.develop.MaskShape
 import app.rawboy.develop.Masks
+import app.rawboy.develop.ToneTable
 import app.rawboy.export.DepthMap
+import app.rawboy.export.ImprintOverlay
 import app.rawboy.film.FilmData
 import app.rawboy.lens.LensTransform
 import app.rawboy.lut.LutData
@@ -129,7 +133,27 @@ class ShaderParams(
     val liveChroma: Float = 0f,
     /** `uLiveChroma.y`: about how many full-resolution pixels around the pixel [liveChroma] reads. */
     val liveChromaFootprint: Float = LIVE_CHROMA_FOOTPRINT,
+    /** Levels and curves of RawBoy Camera's photo editor (`uToneTable`, `uToneParts`), or null: none. */
+    val tone: ToneTable? = null,
+    /** The editor's last step (`uFinishParts`), or null: none. */
+    val finish: FinishTable? = null,
+    /** `uFilmHalo` ([FilmHalo.strength]); drawn only with [haloSource]. */
+    val filmHalo: FloatArray = FloatArray(4),
+    /** What the Halation effect takes its light from ([FilmHalo.source]). */
+    val haloSource: PreviewImage? = null,
+    /** The film frame or date stamp laid over the photo in the preview, or null: none, or switched off. */
+    val imprint: Imprint? = null,
 ) {
+    /** Printed on a photo without colour, a frame or stamp has none either. */
+    val isMonochrome: Boolean get() = saturation <= 0f || monoFx > 0f
+
+    val imprintKey: ImprintOverlay.Key?
+        get() = imprint?.let { ImprintOverlay.Key(it, isMonochrome, lens.outputWidth, lens.outputHeight) }
+
+    /** Something is on that only the editor's version of the shader draws ([Shaders.fragment]). */
+    val editor: Boolean
+        get() = tone != null || finish != null || layers.tones.any { it != null } || (haloSource != null && filmHalo[0] > 0f)
+
     /**
      * Extra source pixels needed around an output region for the spatial effects
      * (denoise, sharpening, skin smoothing), so tiles join seamlessly.
@@ -192,6 +216,7 @@ class ShaderParams(
             grainStrength: Float = 1f,
             /** Mask layer whose mask is shown in red (Masks tool), or null. */
             maskView: String? = null,
+            maskBlue: Boolean = false,
             /** Each layer's painted mask (the session's cache); none by default (Auto, Camera). */
             brushFor: (MaskLayer) -> BrushRaster? = { null },
             /** Loaded film stock for DevelopParams.film (Camera). */
@@ -214,6 +239,8 @@ class ShaderParams(
             liveChroma: Float = 0f,
             /** See [ShaderParams.liveChromaFootprint]. */
             liveChromaFootprint: Float = LIVE_CHROMA_FOOTPRINT,
+            /** See [ShaderParams.haloSource]; the Halation effect stays off without it. */
+            haloSource: PreviewImage? = null,
         ): ShaderParams {
             val filmUsed = film?.takeIf { it.stock.id == p.film }
             val sourceWhite = WhiteBalance.xyFromTempTint(asShot.temperature.toDouble(), asShot.tint.toDouble())
@@ -263,7 +290,7 @@ class ShaderParams(
                 displaySource = if (asShot.displaySource) 1f else 0f,
                 layers = packLayers(
                     p.masks, lens.width, lens.height, p.temperature, p.tint, base != null, maskView,
-                    retouchMap?.strength ?: 0f, brushFor,
+                    retouchMap?.strength ?: 0f, maskBlue, brushFor,
                 ),
                 film = filmUsed,
                 filmAmount = if (filmUsed != null) (p.filmAmount / 100f).coerceIn(0f, 1f) else 0f,
@@ -288,6 +315,11 @@ class ShaderParams(
                 depthEdge = depthEdge,
                 liveChroma = liveChroma.coerceIn(0f, LIVE_CHROMA_MAX),
                 liveChromaFootprint = liveChromaFootprint.coerceAtLeast(1f),
+                tone = ToneTable.of(p.tone),
+                finish = FinishTable.of(p.finish),
+                filmHalo = if (p.filmHalo > 0f) FilmHalo.strength(p.filmHalo, mono = p.saturation <= -100f || isMono(p)) else FloatArray(4),
+                haloSource = haloSource,
+                imprint = p.imprint?.takeIf { it.on },
             )
         }
 
@@ -309,6 +341,7 @@ class ShaderParams(
             clarityReady: Boolean,
             viewId: String? = null,
             retouchStrength: Float = 0f,
+            viewBlue: Boolean = false,
             brushFor: (MaskLayer) -> BrushRaster? = { null },
         ): LayerUniforms {
             val used = masks.filter { it.hasMask && (!it.isIdentity || (it.id == viewId && it.enabled)) }.take(Masks.MAX_LAYERS)
@@ -323,6 +356,7 @@ class ShaderParams(
             val blur = FloatArray(n)
             val retouch = FloatArray(n)
             val brush = arrayOfNulls<BrushRaster>(n)
+            val tones = arrayOfNulls<ToneTable>(n)
             var view = 0
             val target = WhiteBalance.xyFromTempTint(kelvin.toDouble(), tint.toDouble())
             val w = imageWidth.toFloat()
@@ -372,10 +406,11 @@ class ShaderParams(
                 // Lens blur: the disc radius at full mask, in full-resolution pixels.
                 blur[i] = a.lensBlur / 100f * Masks.MAX_LENS_BLUR * long
                 retouch[i] = if (retouchStrength > 0f && a.retouch > 0f) min(2.5f, a.retouch / retouchStrength) else 0f
-                if (l.id == viewId) view = i + 1
+                tones[i] = ToneTable.of(a.tone)
+                if (l.id == viewId) view = i + 1 + if (viewBlue) Masks.MAX_LAYERS else 0
                 if (l.strokes.isNotEmpty()) brush[i] = brushFor(l)
             }
-            return LayerUniforms(used.size, geom, shape, tone, color, wbs, view, brush.toList(), blur, form, retouch)
+            return LayerUniforms(used.size, geom, shape, tone, color, wbs, view, brush.toList(), blur, form, retouch, tones.toList())
         }
     }
 }
@@ -392,7 +427,7 @@ class LayerUniforms(
     val color: FloatArray,
     /** Masks.MAX_LAYERS column-major 3x3 matrices. */
     val whiteBalance: FloatArray,
-    /** 0 = off, else the shown layer's packed index + 1. */
+    /** 0 = off, else the shown layer's packed index + 1; [Masks.MAX_LAYERS] more: in blue, not red (the photo editor). */
     val view: Int,
     /** Painted mask of each packed layer (null = no strokes); slot i of the brush atlas. */
     val brush: List<BrushRaster?>,
@@ -402,6 +437,8 @@ class LayerUniforms(
     val form: FloatArray = FloatArray(16),
     /** Portrait retouch of each packed layer at full mask, as a multiple of the gains map (`uLayerRetouch`); 0 = none. */
     val retouch: FloatArray = FloatArray(4),
+    /** Levels and curves of each packed layer (`uLayerToneParts`; the photo editor), null = none. */
+    val tones: List<ToneTable?> = emptyList(),
 ) {
     companion object {
         val NONE = LayerUniforms(

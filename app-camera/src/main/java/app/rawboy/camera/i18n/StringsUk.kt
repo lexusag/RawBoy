@@ -1312,4 +1312,727 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "Скануйте код камерою іншого пристрою або відкрийте цю адресу в його браузері (та сама Wi-Fi чи точка доступу телефону):",
     "The screen stays awake while this screen is open. Sharing stops when you leave it, or after 10 minutes without use. Files are sent from where they are: nothing is copied, moved or deleted. Anyone on the same network who has the address can download them, so use a network you trust." to
         "Екран не гасне, поки цей екран відкрито. Надсилання зупиняється, коли ви його залишаєте, або після 10 хвилин без використання. Файли надсилаються звідти, де вони є: нічого не копіюється, не переміщується й не видаляється. Кожен у цій мережі, хто має адресу, може їх завантажити, тож користуйтеся довіреною мережею.",
+    "AUTO works with RAW photos" to
+        "АВТО працює з RAW-фото",
+    "Adjust" to
+        "Корекція",
+    "Already in this JPEG" to
+        "Уже є в цьому JPEG",
+    "As shot" to
+        "Як знято",
+    "Blacks" to
+        "Чорне",
+    "Bloom" to
+        "Світіння",
+    "Color noise" to
+        "Кольоровий шум",
+    "Contrast" to
+        "Контраст",
+    "Could not make a copy with the edit" to
+        "Не вдалося зробити копію з правками",
+    "Could not save the edit" to
+        "Не вдалося зберегти правки",
+    "Crop" to
+        "Кадрування",
+    "Edited" to
+        "Змінено",
+    "Export" to
+        "Експорт",
+    "Export failed: %s" to
+        "Не вдалося експортувати: %s",
+    "Exporting…" to
+        "Експорт…",
+    "Flip" to
+        "Віддзеркалити",
+    "Free" to
+        "Вільно",
+    "Halation" to
+        "Галація",
+    "Hide histogram" to
+        "Сховати гістограму",
+    "Highlights" to
+        "Світла",
+    "Horizontal" to
+        "Горизонталь",
+    "In photo" to
+        "У фото",
+    "Light and color are already automatic" to
+        "Світло й колір уже автоматичні",
+    "Local contrast" to
+        "Локальний контраст",
+    "Looks" to
+        "Стилі",
+    "More" to
+        "Ще",
+    "No white balance makes that spot grey" to
+        "Жоден баланс білого не зробить це місце сірим",
+    "Noise" to
+        "Шум",
+    "Open the original in RawBoy" to
+        "Відкрити оригінал у RawBoy",
+    "Original" to
+        "Оригінал",
+    "Photo. Double tap for full size, hold for the photo as shot" to
+        "Фото. Двічі торкніться для повного розміру, утримуйте, щоб побачити, як знято",
+    "Pick" to
+        "Вибрати",
+    "Redo" to
+        "Повторити",
+    "Reset %s" to
+        "Скинути: %s",
+    "Revert to original" to
+        "Повернути оригінал",
+    "Rotate" to
+        "Повернути",
+    "Saturation" to
+        "Насиченість",
+    "Saved as a new photo" to
+        "Збережено як нове фото",
+    "Saving a copy with the edit…" to
+        "Збереження копії з правками…",
+    "Shadows" to
+        "Тіні",
+    "Sharpening" to
+        "Різкість",
+    "Show histogram" to
+        "Показати гістограму",
+    "Straighten" to
+        "Вирівняти",
+    "Strength" to
+        "Сила",
+    "Tap something that should be white or grey" to
+        "Торкніться того, що має бути білим або сірим",
+    "That spot is blown out: tap a grey that isn't" to
+        "Це місце засвічене: торкніться незасвіченого сірого",
+    "This photo can't be opened" to
+        "Це фото не вдається відкрити",
+    "Tint" to
+        "Відтінок",
+    "Undo" to
+        "Скасувати",
+    "Vertical" to
+        "Вертикаль",
+    "Whites" to
+        "Біле",
+    // The photo editor, export, photos only in RawBoy and the timelapse.
+    "%s fps" to
+        "%s к/с",
+    "%s free" to
+        "%s вільно",
+    "%s free on the phone" to
+        "На телефоні вільно %s",
+    "%s h" to
+        "%s год",
+    "%s h %s min" to
+        "%s год %s хв",
+    "%s left" to
+        "ще %s",
+    "%s min" to
+        "%s хв",
+    "%s missing" to
+        "бракує %s",
+    "%s of %s frames taken: a clip of %s. The frames stay." to
+        "Знято кадрів: %s із %s, це кліп %s. Кадри залишаться.",
+    "%s originals (≈ %s) and the videos made of them are gone for good. Copies saved elsewhere stay." to
+        "%s оригіналів (≈ %s) і зроблені з них відео зникнуть назавжди. Копії, збережені деінде, лишаться.",
+    "%s originals (≈ %s) are gone for good." to
+        "%s оригіналів (≈ %s) зникнуть назавжди.",
+    "%s originals (≈ %s) are gone for good. The %s video, %s, stays in the gallery." to
+        "%s оригіналів (≈ %s) зникнуть назавжди. Відео %s, %s, лишиться в медіатеці.",
+    "%s px · %s fps" to
+        "%s px · %s к/с",
+    "%s s" to
+        "%s с",
+    "%s taken: a clip of %s. The frames stay." to
+        "Знято %s, це кліп %s. Кадри залишаться.",
+    "%s, but only %s free" to
+        "%s, а вільно лише %s",
+    "4K export %s" to
+        "експорт 4K %s",
+    "A GIF holds at most 30 seconds: the rest is cut." to
+        "GIF вміщує щонайбільше 30 секунд: решту буде обрізано.",
+    "A face" to
+        "Обличчя",
+    "A film frame or the date" to
+        "Рамка плівки або дата",
+    "A finished photo for any app" to
+        "Готове фото для всіх апок",
+    "A photo can have %s local edits" to
+        "На фото може бути %s локальних правок",
+    "A photo can have %s spots" to
+        "На фото може бути %s точок",
+    "A second pass over the whole photo" to
+        "Другий прохід по всьому фото",
+    "A soft circle around the face" to
+        "М'яке коло навколо обличчя",
+    "A soft edge from the bottom" to
+        "М'який перехід знизу",
+    "A soft edge from the top" to
+        "М'який перехід згори",
+    "A spot" to
+        "Пляма",
+    "Add a face" to
+        "Додати обличчя",
+    "Add a local edit" to
+        "Додати локальну правку",
+    "Add point" to
+        "Додати точку",
+    "All Photos" to
+        "Усі фото",
+    "Almost no space left. The series has ended, %s kept." to
+        "Місце майже закінчилося. Серію завершено, збережено %s.",
+    "Already in Photos with these settings" to
+        "З такими налаштуваннями вже є у Фото",
+    "Amount" to
+        "Сила",
+    "Another" to
+        "Інший",
+    "Another series is being exported. Start this one when it ends." to
+        "Зараз експортується інша серія. Цю запустіть, коли вона закінчиться.",
+    "Any shape, with a finger" to
+        "Будь-яка форма, пальцем",
+    "Applied without the white balance: a JPEG keeps its own" to
+        "Застосовано без балансу білого: у JPEG лишається свій",
+    "Auto edge" to
+        "Автокрай",
+    "Back to how it was shot" to
+        "Повернути як знято",
+    "Back to the whole photo" to
+        "Назад до всього фото",
+    "Bend" to
+        "Вигин",
+    "Black" to
+        "Чорне",
+    "Blemishes" to
+        "Плями",
+    "Blue" to
+        "Синій",
+    "Blue to yellow" to
+        "Від синього до жовтого",
+    "Brush" to
+        "Пензель",
+    "Cancel the series" to
+        "Скасувати серію",
+    "Check" to
+        "Перевірте",
+    "Choose parts" to
+        "Обрати частини",
+    "Clarity" to
+        "Чіткість",
+    "Clip" to
+        "Кліп",
+    "Clone" to
+        "Клон",
+    "Close the hint" to
+        "Закрити підказку",
+    "Copy edits" to
+        "Копіювати правки",
+    "Copying the originals" to
+        "Копіюємо оригінали",
+    "Could not be exported: %s" to
+        "Не вдалося експортувати: %s",
+    "Could not be opened: %s" to
+        "Не вдалося відкрити: %s",
+    "Could not start the series: %s" to
+        "Не вдалося почати серію: %s",
+    "Couldn't save the preset. Free up some space on the phone." to
+        "Не вдалося зберегти пресет. Звільніть місце на телефоні.",
+    "Couldn't save: %s" to
+        "Не вдалося зберегти: %s",
+    "Curve" to
+        "Крива",
+    "Delete %s rejected photos?" to
+        "Видалити відхилені фото: %s?",
+    "Delete Rejected (%s)" to
+        "Видалити відхилені (%s)",
+    "Delete preset" to
+        "Видалити пресет",
+    "Delete spot" to
+        "Видалити точку",
+    "Delete the originals" to
+        "Видалити оригінали",
+    "Delete the series" to
+        "Видалити серію",
+    "Delete this timelapse?" to
+        "Видалити цей таймлапс?",
+    "Detail" to
+        "Деталі",
+    "Don't press the power button: it ends the series" to
+        "Не натискайте кнопку живлення: це завершить серію",
+    "Drag the picture to choose what stays in the frame." to
+        "Потягніть картинку, щоб вибрати, що лишиться в кадрі.",
+    "Duplicate" to
+        "Дублювати",
+    "Edit mask" to
+        "Редагувати маску",
+    "Edits copied" to
+        "Правки скопійовано",
+    "Edits pasted" to
+        "Правки вставлено",
+    "End" to
+        "Завершити",
+    "End the series?" to
+        "Завершити серію?",
+    "Erase" to
+        "Стирати",
+    "Every 2nd" to
+        "Кожен 2-й",
+    "Every 4th" to
+        "Кожен 4-й",
+    "Everything" to
+        "Усе",
+    "Everything again" to
+        "Усе ще раз",
+    "Export %s%%" to
+        "Експорт %s%%",
+    "Export (%s)" to
+        "Експорт (%s)",
+    "Exporting %s of %s" to
+        "Експорт %s із %s",
+    "Exposure matched to the copied photo: %s" to
+        "Експозицію підігнано під скопійоване фото: %s",
+    "Eye whites" to
+        "Білки",
+    "Eyes & teeth" to
+        "Очі й зуби",
+    "FRAME" to
+        "КАДР",
+    "Face" to
+        "Обличчя",
+    "Face %s" to
+        "Обличчя %s",
+    "Face retouch" to
+        "Ретуш обличчя",
+    "Face, eyes, an object: a soft circle" to
+        "Обличчя, очі, предмет: м'яке коло",
+    "Faces are found again on each photo. On a JPEG, the white balance is skipped: the camera has already applied it." to
+        "Обличчя шукаються на кожному фото заново. Для JPEG баланс білого пропускається: камера його вже застосувала.",
+    "Fast video" to
+        "Швидке відео",
+    "Feather" to
+        "Розтушовка",
+    "File size" to
+        "Розмір файлу",
+    "Film" to
+        "Плівка",
+    "Film frame" to
+        "Рамка плівки",
+    "Final video" to
+        "Фінальне відео",
+    "Flow" to
+        "Потік",
+    "For edits: night, sky" to
+        "Для правок: ніч, небо",
+    "Frames per second" to
+        "Кадрів за секунду",
+    "Frames that couldn't be read: %s. A neighbouring frame stands in for each." to
+        "Не вдалося прочитати кадрів: %s. Замість кожного стоїть сусідній.",
+    "Full effect" to
+        "Повний ефект",
+    "Getting the face ready…" to
+        "Готую обличчя…",
+    "Go on" to
+        "Продовжити",
+    "Green to magenta" to
+        "Від зеленого до пурпурного",
+    "Grey can shift now" to
+        "Тепер сіре може змінити колір",
+    "Ground" to
+        "Земля",
+    "Heal" to
+        "Зцілення",
+    "Healing spots" to
+        "Виправлені плями",
+    "Hide" to
+        "Сховати",
+    "How each frame is kept" to
+        "Як зберігати кожен кадр",
+    "ISO or shutter is set by hand" to
+        "ISO або витримку задано вручну",
+    "If there is one, tap it on the photo. Heal works on any photo." to
+        "Якщо обличчя є, торкніться його на фото. Зцілення працює на будь-якому фото.",
+    "Include location" to
+        "Додати місце зйомки",
+    "Input" to
+        "Вхід",
+    "Invert" to
+        "Інвертувати",
+    "Invert mask" to
+        "Інвертувати маску",
+    "Iris color" to
+        "Колір очей",
+    "Iris light" to
+        "Світло очей",
+    "Keep" to
+        "Залишити",
+    "Keep only the video" to
+        "Лишити тільки відео",
+    "Keep only the video?" to
+        "Лишити тільки відео?",
+    "Kept" to
+        "Залишені",
+    "Kept only in RawBoy" to
+        "Лише в RawBoy",
+    "Levels" to
+        "Рівні",
+    "Levels & Curve" to
+        "Рівні й крива",
+    "Light and color over the finished look" to
+        "Світло й колір поверх готового стилю",
+    "Lightness" to
+        "Світлота",
+    "Lines" to
+        "Зморшки",
+    "Local edit copied" to
+        "Локальну правку скопійовано",
+    "Local edits" to
+        "Локальні правки",
+    "Local edits: %s. Are they off? Move them all at once." to
+        "Локальні правки: %s. Не на місці? Посуньте всі разом.",
+    "Lock grey" to
+        "Закріпити сіре",
+    "Locking or leaving RawBoy ends the series" to
+        "Блокування чи вихід із RawBoy завершить серію",
+    "Looking for faces…" to
+        "Шукаю обличчя…",
+    "Magnification" to
+        "Збільшення",
+    "Making the GIF" to
+        "Готуємо GIF",
+    "Making the video" to
+        "Готуємо відео",
+    "Mask" to
+        "Маска",
+    "Match the series" to
+        "Підігнати серію",
+    "Mixed" to
+        "Різні",
+    "Move" to
+        "Посунути",
+    "Move all" to
+        "Посунути всі",
+    "Move all to Photos (%s)" to
+        "Перенести все у Фото (%s)",
+    "Move down" to
+        "Нижче",
+    "Move local edits" to
+        "Перемістити правки",
+    "Move up" to
+        "Вище",
+    "Moved to Photos: %s" to
+        "Перенесено у Фото: %s",
+    "Moved to Photos: %s of %s" to
+        "Перенесено у Фото: %s із %s",
+    "Name" to
+        "Назва",
+    "New photos go to the phone's gallery. On: only this app shows them. Videos always go to the phone's gallery" to
+        "Нові фото йдуть у галерею телефона. Увімкнено: їх показує лише ця апка. Відео завжди йдуть у галерею телефона",
+    "New photos stay in this app's gallery. Uninstalling RawBoy Camera deletes them, and the phone's backup leaves them out" to
+        "Нові фото лишаються в медіатеці цієї апки. Видалення RawBoy Camera видалить і їх, а в резервну копію телефона вони не входять",
+    "Next point" to
+        "Наступна точка",
+    "No effect" to
+        "Без ефекту",
+    "No face could be made out there" to
+        "Там не видно обличчя",
+    "No faces found" to
+        "Облич не знайдено",
+    "No local edits yet" to
+        "Локальних правок ще немає",
+    "No room for the local edits: %s" to
+        "Немає місця для локальних правок: %s",
+    "No timelapses yet" to
+        "Таймлапсів ще немає",
+    "None" to
+        "Немає",
+    "Not charging · locking or leaving ends the series" to
+        "Без зарядки · блокування чи вихід завершить серію",
+    "Not enough space for this series: %s missing. Choose a lighter format or a shorter series." to
+        "Для цієї серії бракує місця: %s. Виберіть легший формат або коротшу серію.",
+    "Not one frame was taken: the series is not kept" to
+        "Не знято жодного кадру, тож серію не збережено",
+    "Only in RawBoy" to
+        "Лише в RawBoy",
+    "Opacity" to
+        "Непрозорість",
+    "Originals to Files" to
+        "Оригінали у Файли",
+    "Out black" to
+        "Вих. чорне",
+    "Out white" to
+        "Вих. біле",
+    "Output" to
+        "Вихід",
+    "Paint" to
+        "Малювати",
+    "Paint it" to
+        "Намалювати",
+    "Paste" to
+        "Вставити",
+    "Paste edits" to
+        "Вставити правки",
+    "Paste to photos: %s" to
+        "Вставити на фото: %s",
+    "Pasted to photos: %s" to
+        "Вставлено на фото: %s",
+    "Pasted without the white balance: a JPEG keeps its own" to
+        "Вставлено без балансу білого: у JPEG він свій",
+    "Pause" to
+        "Пауза",
+    "Photo %s of %s" to
+        "Фото %s з %s",
+    "Pick a tone in the photo" to
+        "Вибрати тон на фото",
+    "Pinch to resize, twist to rotate" to
+        "Зведіть пальці, щоб змінити розмір, поверніть, щоб обернути",
+    "Point %s of %s" to
+        "Точка %s з %s",
+    "Preset %s" to
+        "Пресет %s",
+    "Preset deleted" to
+        "Пресет видалено",
+    "Preset on photos: %s" to
+        "Пресет на фото: %s",
+    "Preset saved" to
+        "Пресет збережено",
+    "Presets" to
+        "Пресети",
+    "Presets…" to
+        "Пресети…",
+    "Previous point" to
+        "Попередня точка",
+    "Quality" to
+        "Якість",
+    "RAW + edits" to
+        "RAW + зміни",
+    "Redness" to
+        "Почервоніння",
+    "Reject" to
+        "Відхилити",
+    "Rejected" to
+        "Відхилено",
+    "Remove point" to
+        "Прибрати точку",
+    "Rename" to
+        "Перейменувати",
+    "Rename preset" to
+        "Перейменувати пресет",
+    "Reset adjustments" to
+        "Скинути зміни",
+    "Reset place" to
+        "Повернути місце",
+    "Retouch" to
+        "Ретуш",
+    "Save" to
+        "Зберегти",
+    "Save new" to
+        "Зберегти",
+    "Save or share" to
+        "Зберегти або надіслати",
+    "Save preset" to
+        "Зберегти пресет",
+    "Save the edits of a photo to put them on others with one tap." to
+        "Збережіть правки фото, щоб накладати їх на інші одним дотиком.",
+    "Save to Files" to
+        "Зберегти у Файли",
+    "Save to Photos" to
+        "Зберегти у Фото",
+    "Saved to Files: %s" to
+        "Збережено у Файли: %s",
+    "Saved to Photos" to
+        "Збережено у Фото",
+    "Saved to Photos: %s" to
+        "Збережено у Фото: %s",
+    "Saving…" to
+        "Збереження…",
+    "Select Kept (%s)" to
+        "Вибрати залишені (%s)",
+    "Series done: %s, a clip of %s. It is in the RawBoy gallery." to
+        "Серію знято: %s, кліп %s. Вона в медіатеці RawBoy.",
+    "Sharpness" to
+        "Чіткість",
+    "Shine" to
+        "Блиск",
+    "Show" to
+        "Показати",
+    "Show the skin area" to
+        "Показати зону шкіри",
+    "Skin" to
+        "Шкіра",
+    "Skin even" to
+        "Рівний тон",
+    "Sky" to
+        "Небо",
+    "Smooth exposure" to
+        "Плавна експозиція",
+    "Spot" to
+        "Пляма",
+    "Stop the export" to
+        "Зупинити експорт",
+    "Stop the export?" to
+        "Зупинити експорт?",
+    "Stop the series" to
+        "Зупинити серію",
+    "Switch %s off" to
+        "Вимкнути: %s",
+    "Switch %s on" to
+        "Увімкнути: %s",
+    "TIMELAPSE" to
+        "ТАЙМЛАПС",
+    "Tap + to change only a part of the photo: the sky, a face, a spot." to
+        "Торкніться +, щоб змінити лише частину фото: небо, обличчя, пляму.",
+    "Tap a blemish" to
+        "Торкніться дефекту",
+    "Tap a tone in the photo" to
+        "Торкніться тону на фото",
+    "Tap the face that was missed" to
+        "Торкніться пропущеного обличчя",
+    "Teeth" to
+        "Зуби",
+    "The GIF is ready" to
+        "GIF готовий",
+    "The RAW files as they are, with the edits in a file beside each. RawBoy on a computer opens them together." to
+        "Файли RAW як є, а правки в окремому файлі поруч із кожним. RawBoy на комп'ютері відкриває їх разом.",
+    "The battery is almost empty. The series has ended, %s kept." to
+        "Заряд майже закінчився. Серію завершено, збережено %s.",
+    "The battery is too low to record" to
+        "Заряд занадто низький для запису",
+    "The camera is still measuring the light: try again" to
+        "Камера ще вимірює світло: спробуйте ще раз",
+    "The camera's settings choose how it looks" to
+        "Вигляд задають налаштування камери",
+    "The date of this photo isn't known" to
+        "Дата цього фото невідома",
+    "The file also stays with the series." to
+        "Файл також лишається із серією.",
+    "The frames can't be opened." to
+        "Кадри не вдається відкрити.",
+    "The last series" to
+        "Остання серія",
+    "The levels already fill the range" to
+        "Рівні вже заповнюють увесь діапазон",
+    "The look is the same on every frame of the series." to
+        "Стиль однаковий на всіх кадрах серії.",
+    "The next export starts over." to
+        "Наступний експорт почнеться спочатку.",
+    "The originals are copied: %s" to
+        "Оригінали скопійовано: %s",
+    "The phone got too hot. The series has ended, %s kept." to
+        "Телефон перегрівся. Серію завершено, збережено %s.",
+    "The phone is too hot to record" to
+        "Телефон надто гарячий для запису",
+    "The phone is too hot. The export goes on by itself when it cools down." to
+        "Телефон надто гарячий. Експорт продовжиться сам, коли він охолоне.",
+    "The photo already has these edits" to
+        "На фото вже є ці правки",
+    "The retouch is already automatic" to
+        "Ретуш уже автоматична",
+    "The screen goes dark in %s s. The series goes on." to
+        "Екран згасне за %s с. Зйомка триватиме.",
+    "The series did not start: try again" to
+        "Серія не почалась: спробуйте ще раз",
+    "The series is about to start. Press again to cancel" to
+        "Серія зараз почнеться. Щоб скасувати, натисніть ще раз",
+    "The series is about to start…" to
+        "Серія зараз почнеться…",
+    "The series was interrupted. %s kept: a clip can be made of them." to
+        "Зйомку перервано. Збережено %s, їх можна змонтувати.",
+    "The shutter is as long as the interval: make one of them shorter or longer" to
+        "Витримка майже така ж довга, як інтервал: змініть одне з них",
+    "The time is approximate and depends on how warm the phone is. When the video or the GIF is ready, you can save it or share it." to
+        "Час приблизний і залежить від того, наскільки теплий телефон. Готове відео чи GIF можна зберегти або надіслати.",
+    "The video could not be kept, so nothing was deleted." to
+        "Не вдалося зберегти відео, тому нічого не видалено.",
+    "The video is gone for good. Copies saved elsewhere stay." to
+        "Відео зникне назавжди. Копії, збережені деінде, лишаться.",
+    "The video is ready" to
+        "Відео готове",
+    "The white balance of a JPEG stays as the camera set it" to
+        "Баланс білого в JPEG лишається таким, як у камері",
+    "The whole series" to
+        "Уся серія",
+    "There is nothing to stretch here" to
+        "Тут немає що розтягувати",
+    "This camera can't shoot a series" to
+        "Ця камера не знімає серії",
+    "This camera has no RAW" to
+        "Ця камера не знімає RAW",
+    "This lens can't shoot %s" to
+        "Цей об'єктив не знімає %s",
+    "This lens can't shoot this format: pick another one" to
+        "Цей об'єктив не знімає в такому форматі: виберіть інший",
+    "Timelapse export" to
+        "Експорт таймлапса",
+    "Timelapses" to
+        "Таймлапси",
+    "Timelapses are only in RawBoy and are not in the phone's backup." to
+        "Таймлапси є лише в RawBoy і не входять у резервну копію телефона.",
+    "To Photos" to
+        "У Фото",
+    "Tone" to
+        "Тон",
+    "Touch to light the screen" to
+        "Торкніться, щоб увімкнути екран",
+    "Trim end" to
+        "Кінець фрагмента",
+    "Trim start" to
+        "Початок фрагмента",
+    "Under-eyes" to
+        "Під очима",
+    "Unlock grey" to
+        "Відкріпити сіре",
+    "What to change?" to
+        "Що змінити?",
+    "When it gets dark, the camera adds light little by little. The brightness doesn't jump." to
+        "Коли темнішає, камера плавно додає світла. Яскравість не стрибає.",
+    "Which frames to take" to
+        "Які кадри брати",
+    "White" to
+        "Біле",
+    "Whole photo" to
+        "Усе фото",
+    "Whole size" to
+        "Повний розмір",
+    "Without a RAW, left out: %s" to
+        "Без RAW, пропущено: %s",
+    "You can close this: the export goes on. The series' tile shows how far it is." to
+        "Це можна закрити: експорт триватиме. Скільки зроблено, видно на плитці серії.",
+    "an hour" to
+        "за годину",
+    "an hour gives %s of video" to
+        "за годину %s відео",
+    "as shot" to
+        "як знято",
+    "clip %s" to
+        "кліп %s",
+    "clip now %s" to
+        "зараз кліп %s",
+    "ends by itself when the space does, in %s" to
+        "місця на %s, далі зупиниться сама",
+    "every %s" to
+        "кожні %s",
+    "interrupted" to
+        "перервано",
+    "next frame in %s s" to
+        "наступний кадр за %s с",
+    "preview" to
+        "перегляд",
+    "ready" to
+        "готове",
+    "room for %s" to
+        "місця на %s",
+    "taken %s" to
+        "знято %s",
+    "the rest takes %s" to
+        "решта займе %s",
+    "the whole series" to
+        "уся серія",
+    "under 1 min" to
+        "до 1 хв",
+    "until stopped" to
+        "до зупинки",
+    "video %s" to
+        "відео %s",
+    "≈ %s min" to
+        "≈ %s хв",
 )

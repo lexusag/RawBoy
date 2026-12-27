@@ -1,5 +1,17 @@
 package app.rawboy.camera.i18n
 
+import app.rawboy.camera.edit.CropDial
+import app.rawboy.camera.edit.EditDial
+import app.rawboy.camera.edit.EditPart
+import app.rawboy.camera.edit.FinishDial
+import app.rawboy.camera.edit.LayerDial
+import app.rawboy.camera.edit.LayerWay
+import app.rawboy.camera.edit.MaskDial
+import app.rawboy.camera.edit.PhotoEffect
+import app.rawboy.camera.edit.RetouchDial
+import app.rawboy.camera.edit.RetouchSection
+import app.rawboy.camera.edit.ToneDial
+import app.rawboy.camera.timelapse.SeriesTab
 import java.util.Locale
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -66,5 +78,15 @@ class StringsTest {
         )) {
             assertEquals(false, tr(key) == key)
         }
+    }
+
+    @Test
+    fun theEditorsDialsAreTranslated() {
+        val titles = EditDial.entries.map { it.title } + CropDial.entries.map { it.title } + FinishDial.entries.map { it.title } +
+            LayerDial.entries.map { it.title } + MaskDial.entries.map { it.title } + ToneDial.entries.map { it.title } +
+            RetouchSection.entries.map { it.title } + RetouchDial.entries.map { it.title } + PhotoEffect.entries.map { it.title } +
+            EditPart.entries.map { it.title } + LayerWay.entries.flatMap { listOf(it.title, it.hint, it.label) } +
+            SeriesTab.entries.map { it.title }
+        assertEquals(emptyList<String>(), titles.filter { it !in UKRAINIAN })
     }
 }

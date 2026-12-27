@@ -1,6 +1,7 @@
 package app.rawboy.export
 
 import android.content.Context
+import app.rawboy.develop.Imprint
 import app.rawboy.raw.RawImage
 
 enum class ExportFormat(val extension: String, val mimeType: String) {
@@ -8,14 +9,16 @@ enum class ExportFormat(val extension: String, val mimeType: String) {
     /** HEIF with HEVC, 8-bit sRGB (HeifWriter); offered only where [HeicSupport] finds a hardware encoder. */
     HEIC("heic", "image/heic"),
     TIFF("tif", "image/tiff"),
+    /** 8-bit sRGB, lossless; RawBoy Camera's Export sheet only. */
+    PNG("png", "image/png"),
     ;
 
     /** Whether jpegQuality applies (the quality slider). */
-    val isLossy: Boolean get() = this != TIFF
+    val isLossy: Boolean get() = this == JPEG || this == HEIC
 
     companion object {
-        /** The formats this device can write: HEIC only with a hardware encoder ([HeicSupport]). */
-        fun available(): List<ExportFormat> = entries.filter { it != HEIC || HeicSupport.available }
+        /** The formats this device can write: HEIC only with a hardware encoder ([HeicSupport]); [withPng]: PNG too. */
+        fun available(withPng: Boolean = false): List<ExportFormat> = entries.filter { (it != HEIC || HeicSupport.available) && (it != PNG || withPng) }
     }
 }
 
@@ -76,6 +79,13 @@ data class ExportSettings(
     val pentax645: Pentax645Info? = null,
     /** When true (B&W mode), both [dateStamp] and [pentax645] render in neutral black-and-white. */
     val monochromeImprint: Boolean = false,
+    /** Off: the file says nothing of where the photo was taken. */
+    val keepLocation: Boolean = true,
+    /**
+     * The photo was taken with this phone: a capture time that doesn't say its time zone gets the phone's. Without one Android guesses
+     * the zone from when the file was written, and an export made ten minutes after the shot counts as taken a quarter of an hour late.
+     */
+    val phoneTimeZone: Boolean = false,
 ) {
     companion object {
         /** Custom long side limits in pixels (the same on every platform). */
@@ -93,6 +103,16 @@ data class ExportSettings(
     /** Output dimensions: the size setting's; a [PhotoFrame.PENTAX_645] / [PhotoFrame.CONTAX_645] rebate covers the photo's edges and adds nothing. */
     fun outputSize(outputWidth: Int, outputHeight: Int): Pair<Int, Int> =
         BandDownscaler.outputSize(outputWidth, outputHeight, maxLongSide)
+
+    /** With [imprint] drawn over the photo, whose texts are settled already, in place of any frame or stamp of these settings; null: with none. */
+    fun with(imprint: Imprint?): ExportSettings {
+        val content = imprint?.takeIf { it.on }?.content
+        val date = content as? Imprint.Content.Date
+        return copy(
+            photoFrame = PhotoFrame.NONE, dateStamp = date?.text.orEmpty(), dateStampStyle = date?.style ?: dateStampStyle,
+            pentax645 = (content as? Imprint.Content.Frame)?.info,
+        )
+    }
 
     /**
      * Resolves [photoFrame] into [dateStamp] or [pentax645] from [image]'s EXIF metadata and [exifDate] when not

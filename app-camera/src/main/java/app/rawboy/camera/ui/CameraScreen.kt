@@ -225,6 +225,17 @@ import app.rawboy.camera.CameraStatus
 import app.rawboy.camera.CameraViewModel
 import app.rawboy.camera.Edition
 import app.rawboy.camera.PowerLaunchCamera
+import app.rawboy.camera.timelapse.IntervalSetup
+import app.rawboy.camera.timelapse.SeriesCover
+import app.rawboy.camera.timelapse.SeriesDarkScreen
+import app.rawboy.camera.timelapse.SeriesFormatMenu
+import app.rawboy.camera.timelapse.SeriesNoteCard
+import app.rawboy.camera.timelapse.SeriesProgress
+import app.rawboy.camera.timelapse.SeriesSpaceWidget
+import app.rawboy.camera.timelapse.SeriesStopButton
+import app.rawboy.camera.timelapse.SeriesTimer
+import app.rawboy.camera.timelapse.SmoothExposureSwitch
+import app.rawboy.camera.timelapse.StopSeriesDialog
 import app.rawboy.view.LicensesDialog
 import app.rawboy.view.CompactSlider
 import kotlinx.coroutines.delay
@@ -291,6 +302,14 @@ fun CameraScreen(
     val longModeSet by vm.longMode.collectAsStateWithLifecycle()
     val doubleModeSet by vm.doubleMode.collectAsStateWithLifecycle()
     val doubleFirstHeld by vm.doubleFirstHeld.collectAsStateWithLifecycle()
+    val seriesModeSet by vm.seriesMode.collectAsStateWithLifecycle()
+    val series by vm.interval.run.collectAsStateWithLifecycle()
+    val seriesStarting by vm.seriesStarting.collectAsStateWithLifecycle()
+    val seriesDark by vm.interval.dark.collectAsStateWithLifecycle()
+    val seriesFree by vm.interval.free.collectAsStateWithLifecycle()
+    val seriesNote by vm.seriesNote.collectAsStateWithLifecycle()
+    val seriesAsksToStop by vm.interval.asksToStop.collectAsStateWithLifecycle()
+    val lastSeries by vm.lastSeries.collectAsStateWithLifecycle()
     val torchAvailable by vm.torchAvailable.collectAsStateWithLifecycle()
     val videoTorch by vm.videoTorch.collectAsStateWithLifecycle()
     val recordingMs by vm.recordingMs.collectAsStateWithLifecycle()
@@ -313,6 +332,9 @@ fun CameraScreen(
     val longMode = longModeSet && !videoMode && !easy && !street
     // Double exposure (two shots on one picture), set in FX while in PHOTO: never in Easy or Street mode.
     val doubleMode = doubleModeSet && !videoMode && !easy && !street
+    // TIMELAPSE: a series of single frames. While one is shot, or about to be, nothing else can be touched.
+    val seriesMode = seriesModeSet && !videoMode && !easy && !street
+    val seriesOn = series != null || seriesStarting
     val longStack = settings.longExposureStack.forMemory(DeviceMemory.heavyFeatures)
     val showZoomPills = shown.zoomMode == ZoomMode.ZOOM && (zoomPresets.size > 1 || displayZoom > 1.05f)
     val showLensPills = shown.zoomMode == ZoomMode.LENS_SWITCH && lenses.size > 1
@@ -347,6 +369,9 @@ fun CameraScreen(
     var showSettings by remember { mutableStateOf(false) }
     val appName = remember { context.applicationInfo.loadLabel(context.packageManager).toString() }
     var showGallery by remember { mutableStateOf(false) }
+    // The gallery opens on this series' editor.
+    var openSeries by remember { mutableStateOf<String?>(null) }
+    var seriesFormats by remember { mutableStateOf(false) }
     var stockTrayOpen by remember { mutableStateOf(false) }
     // The manual panel (ISO, shutter, WB, EV) over the bottom of the picture, and the value its dial turns.
     var manualOpen by rememberSaveable { mutableStateOf(false) }
@@ -378,6 +403,15 @@ fun CameraScreen(
         if (easy || street) fxOpen = false
     }
     LaunchedEffect(longMode) { if (!longMode) longPanelOpen = false }
+    LaunchedEffect(seriesMode, seriesOn) {
+        seriesFormats = false
+        if (seriesMode) fxOpen = false
+        if (seriesOn) {
+            stockTrayOpen = false
+            manualOpen = false
+        }
+    }
+    BackHandler(enabled = seriesOn) { vm.shutter() }
     LaunchedEffect(videoMode) {
         if (videoMode) fxOpen = false else videoEvOpen = false
     }
@@ -448,6 +482,7 @@ fun CameraScreen(
             recordingMs != null -> "● " + formatRecordingTime(recordingMs ?: 0L)
             longExposing -> tr("Long exposure %s% · tap to stop", ((longProgress ?: 0f) * 100).toInt())
             selfTimerLeft != null -> tr("Timer · tap to cancel")
+            seriesStarting -> tr("The series is about to start…")
             merging -> tr("Merging frames…")
             pending > 0 && heat.pauseDevelop -> tr("%s waiting for the phone to cool", pending)
             pending > 0 -> tr("Saving %s…", pending)
@@ -460,7 +495,9 @@ fun CameraScreen(
         // The bar's two ends (as on the iPhone): the flash and burst merge on one, RAW and Settings on the other. A button
         // that isn't offered now keeps its place, so nothing in the bar moves.
         val flashButton = @Composable {
-            if (videoMode) {
+            if (seriesMode) {
+                Spacer(Modifier.size(BAR_BUTTON_SIZE))
+            } else if (videoMode) {
                 // Video: the flash LED held on while filming (also mid-recording); off again on leaving video mode.
                 if (torchAvailable) TorchButton(videoTorch, vm::toggleVideoTorch) else Spacer(Modifier.size(BAR_BUTTON_SIZE))
             } else if (flashAvailable && !longMode && !doubleMode) {
@@ -476,25 +513,28 @@ fun CameraScreen(
             } else {
                 flashButton()
                 // Burst merge needs hundreds of MB: hidden under 6 GB (DeviceMemory). LONG stacks frames of its own.
-                if (!easy && !videoMode && !longMode && DeviceMemory.heavyFeatures) {
+                if (!easy && !videoMode && !longMode && !seriesMode && DeviceMemory.heavyFeatures) {
                     BurstButton(settings.burstMode, settings.burstFrames(lightLevel).takeIf { it > 1 } ?: settings.burstFrameCount, lowLight, hiRes, flashAvailable && settings.flash != FlashMode.OFF && !doubleMode) { vm.setBurstMode(settings.burstMode.next()) }
                 }
             }
         }
         val barEnd = @Composable {
-            if (street || !videoMode) RawButton(settings.keepDng) { vm.setKeepDng(!settings.keepDng) }
+            if (street || (!videoMode && !seriesMode)) RawButton(settings.keepDng) { vm.setKeepDng(!settings.keepDng) }
             if (easy && !street && !videoMode) {
                 // Easy mode has no FX panel: its shape and frame stay up here.
                 AspectButton(settings.frameAspect, uprightAspect, vm::setFrameAspect)
                 FrameButton(settings.photoFrame) { vm.togglePhotoFrame() }
             }
-            IconButton(onClick = { showSettings = true }) {
-                Icon(Icons.Filled.Settings, contentDescription = tr("Settings"))
+            if (!seriesOn) {
+                IconButton(onClick = { showSettings = true }) {
+                    Icon(Icons.Filled.Settings, contentDescription = tr("Settings"))
+                }
             }
         }
         val selectMode = { mode: CaptureMode ->
             when (mode) {
-                CaptureMode.PHOTO -> { vm.setVideoMode(false); vm.setLongMode(false) }
+                CaptureMode.PHOTO -> { vm.setVideoMode(false); vm.setLongMode(false); vm.setSeriesMode(false) }
+                CaptureMode.TIMELAPSE -> vm.setSeriesMode(true)
                 CaptureMode.LONG -> vm.setLongMode(true)
                 CaptureMode.VIDEO -> vm.setVideoMode(true)
             }
@@ -502,10 +542,11 @@ fun CameraScreen(
         val captureMode = when {
             videoMode -> CaptureMode.VIDEO
             longMode -> CaptureMode.LONG
+            seriesMode -> CaptureMode.TIMELAPSE
             else -> CaptureMode.PHOTO
         }
         // Stays while it is on, even on a lens it can't use (the shutter says so), so it can always be turned off.
-        val doubleChipShown = !easy && !street && !videoMode && recordingMs == null && (doubleMode || (!jpegLens && !hiRes))
+        val doubleChipShown = !easy && !street && !videoMode && !seriesMode && recordingMs == null && (doubleMode || (!jpegLens && !hiRes))
         val doublePill = @Composable {
             DoubleExposurePill(
                 blend = settings.doubleExposureBlend,
@@ -532,7 +573,15 @@ fun CameraScreen(
         }
         val lastPhoto = @Composable {
             Box(Modifier.size(56.dp)) {
-                lastShot?.let { shot ->
+                val made = lastSeries
+                if (seriesOn) {
+                    // Nothing leaves the camera while a series runs.
+                } else if (made != null) {
+                    SeriesCover(vm.interval.store, made, Modifier.fillMaxSize().clip(RoundedCornerShape(8.dp))) {
+                        openSeries = made
+                        showGallery = true
+                    }
+                } else lastShot?.let { shot ->
                     Image(
                         shot.thumbnail.asImageBitmap(),
                         contentDescription = tr("Last photo"),
@@ -550,11 +599,12 @@ fun CameraScreen(
             recordingMs != null -> tr("Stop recording")
             longExposing -> tr("Stop long exposure")
             selfTimerLeft != null -> tr("Cancel timer")
+            seriesStarting -> tr("Cancel the series")
             else -> null
         }
-        val modeSwitchEnabled = recordingMs == null && !longExposing && selfTimerLeft == null
+        val modeSwitchEnabled = recordingMs == null && !longExposing && selfTimerLeft == null && !seriesOn
         // The next photo's frame count (1, 4, or 8) for the shutter ring and seconds badge: matches CameraViewModel.shootNow.
-        val plannedPhotoFrames = if (status == CameraStatus.READY && !videoMode && !longMode && !longExposing) {
+        val plannedPhotoFrames = if (status == CameraStatus.READY && !videoMode && !longMode && !seriesMode && !longExposing) {
             if (!hiRes && !jpegLens && (!flashAvailable || shown.flash == FlashMode.OFF || doubleMode)) {
                 shown.burstFrames(lightLevel)
             } else {
@@ -563,8 +613,10 @@ fun CameraScreen(
         } else null
         val mergeArmed = (merging && !longExposing) || (plannedPhotoFrames ?: 1) > 1
         val shutterButton = @Composable {
-            Shutter(
-                enabled = videoSaving == null && (selfTimerLeft != null || (status == CameraStatus.OPENING && !videoMode) || (status == CameraStatus.READY && (!merging || longExposing))),
+            val running = series
+            if (running != null) SeriesStopButton(running, 76.dp, onClick = vm::shutter)
+            else Shutter(
+                enabled = videoSaving == null && (seriesStarting || selfTimerLeft != null || (status == CameraStatus.OPENING && !videoMode) || (status == CameraStatus.READY && (!merging || longExposing))),
                 busy = videoSaving != null,
                 video = videoMode,
                 size = if (easy || street) EASY_SHUTTER_SIZE else 76.dp,
@@ -585,7 +637,7 @@ fun CameraScreen(
         }
         val switchButton = @Composable {
             Box(Modifier.size(56.dp), contentAlignment = Alignment.Center) {
-                if (frontAvailable) {
+                if (frontAvailable && !seriesOn) {
                     Box(
                         Modifier
                             .fillMaxSize()
@@ -605,9 +657,9 @@ fun CameraScreen(
         }
         // B&W mode lists only the mono stocks (Film on or not) and has Filter where Warmth is. Film mode lists the film stocks.
         val looks = settings.activeLooks
-        val canSwipeStock = !easy && !street && recordingMs == null && looks.size > 1
+        val canSwipeStock = !easy && !street && !seriesOn && recordingMs == null && looks.size > 1
         // Up or down on the picture steps Exposure (continuous in video mode, also while recording), with a ruler at the right edge.
-        val canSwipeExposure = !easy && !street && (recordingMs == null || videoMode) && status == CameraStatus.READY
+        val canSwipeExposure = !easy && !street && !seriesOn && (recordingMs == null || videoMode) && status == CameraStatus.READY
         val view = LocalView.current
         val swipeTick = { tick: ViewfinderSwipe.Tick ->
             when (tick) {
@@ -648,7 +700,9 @@ fun CameraScreen(
         }
         val pictureAspect = uprightAspect.let { if (turns % 2 == 1) 1f / it else it }
         val readout = @Composable { m: Modifier ->
-            InfoReadoutBar(
+            val running = series
+            if (running != null) SeriesTimer(running, m)
+            else InfoReadoutBar(
                 readout = infoReadout,
                 state = readoutState,
                 // A second tap closes them again.
@@ -664,6 +718,8 @@ fun CameraScreen(
         val readoutTop = if (landscape && !easy && !street) READOUT_HEIGHT else 0.dp
         CameraLayout(
             landscape = landscape,
+            // Under the gallery or the settings a screen reader must not find the camera's buttons.
+            modifier = if (showSettings || showGallery) Modifier.clearAndSetSemantics { } else Modifier,
             controlsWidth = if (easy || street) EASY_LANDSCAPE_CONTROLS_WIDTH else LANDSCAPE_CONTROLS_WIDTH,
             pictureAspect = pictureAspect,
             onOverlap = { bar, controls ->
@@ -716,7 +772,7 @@ fun CameraScreen(
                         vm = vm,
                         modifier = Modifier.fillMaxSize(),
                         loupe = loupe,
-                        onLuma = if (shown.scanQr && recordingMs == null) vm::onViewfinderLuma else null,
+                        onLuma = if (shown.scanQr && recordingMs == null && !seriesOn) vm::onViewfinderLuma else null,
                         // Only while a tap's focus may be tracked: the copies cost nothing otherwise.
                         onTrackLuma = if (trackWanted && focusPoint != null) vm::onTrackLuma else null,
                         turns = turns,
@@ -730,7 +786,8 @@ fun CameraScreen(
                         holdQuality = (pending > 0 && !heat.pauseDevelop) || recordingMs != null,
                         // A hot phone (ThermalPolicy): a 24 fps screen; a recording draws every frame anyway, but a RAW
                         // take's screen is drawn smaller, and steps back (never under 12 fps) when the recorder needs the GPU.
-                        maxFps = if (recordingScreenFps > 0) recordingScreenFps else if (heat.previewFps24) 24 else 0,
+                        // Under a series' black screen it only keeps the metering going.
+                        maxFps = if (seriesDark) 1 else if (recordingScreenFps > 0) recordingScreenFps else if (heat.previewFps24) 24 else 0,
                         screenScaleCap = recordingScreenScale,
                     )
                     // Shade what a 16:9 clip will crop off only when the camera streams 4:3 without motion data.
@@ -760,8 +817,8 @@ fun CameraScreen(
                                     }
                                 }
                                 // Pinch: two fingers zoom across lenses in Zoom mode (commits lens switch on finger lift).
-                                .pointerInput(shown.zoomMode) {
-                                    if (shown.zoomMode != ZoomMode.ZOOM) return@pointerInput
+                                .pointerInput(shown.zoomMode, seriesOn) {
+                                    if (shown.zoomMode != ZoomMode.ZOOM || seriesOn) return@pointerInput
                                     awaitEachGesture {
                                         awaitFirstDown(requireUnconsumed = false)
                                         var pinched = false
@@ -779,7 +836,9 @@ fun CameraScreen(
                                         if (pinched) vm.setZoom(vm.displayZoom.value, commitLensSwitch = true)
                                     }
                                 }
-                                .pointerInput(simpleTouch, tapToShoot, canSwipeStock, canSwipeExposure, turns, stockTrayOpen, manualOpen, videoMode, recordingMs != null) {
+                                .pointerInput(seriesOn, simpleTouch, tapToShoot, canSwipeStock, canSwipeExposure, turns, stockTrayOpen, manualOpen, videoMode, recordingMs != null) {
+                                    // A series keeps its exposure and focus: no tap or swipe changes them.
+                                    if (seriesOn) return@pointerInput
                                     val touchSlop = viewConfiguration.touchSlop
                                     val swipeThreshold = STOCK_SWIPE_THRESHOLD.toPx()
                                     val lockDistance = ViewfinderSwipe.LOCK_DISTANCE_DP.dp.toPx()
@@ -933,7 +992,7 @@ fun CameraScreen(
                                 },
                         )
                         // Over the tap area, under the lens selector and the AF LOCK badge.
-                        if (!easy && !street && !stockTrayOpen) shownFocus?.let { (x, y) -> FocusHandle(
+                        if (!easy && !street && !stockTrayOpen && !seriesOn) shownFocus?.let { (x, y) -> FocusHandle(
                                 x, y, viewSize,
                                 // As a tap anywhere on the picture: it closes the manual controls too.
                                 onTap = { tx, ty ->
@@ -948,7 +1007,7 @@ fun CameraScreen(
                         shownFocus?.let { (x, y) -> FocusRing(x, y, if (dragPoint != null) null else afState, focusSize, searching = trackSearching && dragPoint == null) }
                         loupe?.let { LoupeFrame(it, focusSize) }
                     }
-                    if (shown.showGrid) GridOverlay(Modifier.matchParentSize())
+                    if (shown.showGrid) GridOverlay(if (videoMode) FrameAspect.FULL else shown.frameAspect, Modifier.matchParentSize())
                     if (shown.showLevel) LiveLevelOverlay(vm, Modifier.matchParentSize().turned(turns))
                     // Shutter blink over the viewfinder.
                     if (blink.value > 0f) {
@@ -965,6 +1024,7 @@ fun CameraScreen(
                 // the picture's shape. The empty parts pass touches on to the picture under them.
                 val density = LocalDensity.current
                 var zoneSize by remember { mutableStateOf(IntSize.Zero) }
+                var seriesSetupHeight by remember { mutableIntStateOf(0) }
                 Box(
                     Modifier
                         .fillMaxSize()
@@ -1005,7 +1065,19 @@ fun CameraScreen(
                         CameraStatus.READY -> Unit // live passthrough draws on frame 0 before params arrives
                     }
                     // Landscape has them beside the S/B/W buttons, under the thumb. Hidden while a bottom tray is open.
-                    if ((showZoomPills || showLensPills) && !landscape && !stockTrayOpen && !manualOpen && !longPanelOpen && !fxOpen && !videoEvOpen) {
+                    val panelOpen = stockTrayOpen || manualOpen || longPanelOpen || fxOpen || videoEvOpen
+                    // TIMELAPSE's choices stand under the lenses, which make room for them; a running series shows how far it is.
+                    val underPicture = 16.dp + if (seriesMode && !landscape) with(density) { seriesSetupHeight.toDp() } else 0.dp
+                    if (seriesMode && !panelOpen) {
+                        val running = series
+                        Box(
+                            Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp).onSizeChanged { seriesSetupHeight = it.height },
+                        ) {
+                            if (running != null) SeriesProgress(running, seriesFree, { vm.interval.darkAt })
+                            else if (!seriesStarting) IntervalSetup(vm, onFormats = { seriesFormats = !seriesFormats })
+                        }
+                    }
+                    if ((showZoomPills || showLensPills) && !seriesOn && !landscape && !stockTrayOpen && !manualOpen && !longPanelOpen && !fxOpen && !videoEvOpen) {
                         if (showZoomPills) {
                             ZoomSelector(
                                 presets = zoomPresets,
@@ -1013,7 +1085,7 @@ fun CameraScreen(
                                 onSelect = vm::selectZoomPreset,
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
-                                    .padding(bottom = 16.dp),
+                                    .padding(bottom = underPicture),
                             )
                         } else {
                             LensSelector(
@@ -1022,7 +1094,7 @@ fun CameraScreen(
                                 onSelect = vm::selectLens,
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
-                                    .padding(bottom = 16.dp),
+                                    .padding(bottom = underPicture),
                             )
                         }
                     }
@@ -1041,7 +1113,7 @@ fun CameraScreen(
                         )
                     }
                     // A narrow column in the bottom right corner, beside the lens selector; double exposure's chip mirrors it on the right.
-                    val zoomControlShown = shown.zoomMode == ZoomMode.ZOOM && shown.showZoomControl && !stockTrayOpen && !manualOpen && !videoEvOpen
+                    val zoomControlShown = shown.zoomMode == ZoomMode.ZOOM && shown.showZoomControl && !stockTrayOpen && !manualOpen && !videoEvOpen && !seriesMode
                     val portraitDoubleChip = doubleChipShown && !landscape && !stockTrayOpen && !manualOpen && !longPanelOpen && !fxOpen && !videoEvOpen
                     if (zoomControlShown || portraitDoubleChip) {
                         Column(
@@ -1071,7 +1143,7 @@ fun CameraScreen(
                         }
                     }
                     // Above the lens selector, out of the way of the focus ring and the top badges.
-                    if (!stockTrayOpen && !manualOpen && !videoEvOpen) {
+                    if (!stockTrayOpen && !manualOpen && !videoEvOpen && !seriesMode) {
                         qrCode?.let { code ->
                             QrChip(
                                 code,
@@ -1084,11 +1156,22 @@ fun CameraScreen(
                         }
                     }
                     // Top left: the one lock chip (AF LOCK, AE/AF LOCK or TRACKING); the histogram has the top right. Held exposure and white balance need no chip: the readout says it.
-                    readoutState.chip?.let { chip ->
+                    if (!seriesOn) readoutState.chip?.let { chip ->
                         LockChip(
                             chip,
                             onRelease = if (chip == InfoReadout.Chip.AE_AF_LOCK) vm::releaseLocks else vm::releaseFocus,
                             modifier = Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = 4.dp + readoutTop),
+                        )
+                    }
+                    if (seriesMode && !seriesOn && !manualOpen && !stockTrayOpen) {
+                        SmoothExposureSwitch(
+                            vm, Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = readoutTop + if (readoutState.chip != null) STATUS_UNDER_CHIP + 4.dp else 0.dp),
+                        )
+                    }
+                    series?.let { running ->
+                        SeriesSpaceWidget(
+                            running, seriesFree,
+                            Modifier.align(Alignment.TopEnd).padding(top = readoutTop + if (shown.showHistogram) 64.dp else 8.dp, end = 8.dp),
                         )
                     }
                     if (landscape && !easy && !street) readout(Modifier.align(Alignment.TopCenter).padding(top = 4.dp))
@@ -1180,6 +1263,21 @@ fun CameraScreen(
                                 .clip(RoundedCornerShape(16.dp))
                                 .background(NoticeSurface)
                                 .padding(horizontal = 12.dp, vertical = 5.dp),
+                        )
+                    }
+                    if (seriesFormats && seriesMode && !seriesOn && !panelOpen) {
+                        Box(Modifier.matchParentSize().clickable(remember { MutableInteractionSource() }, null) { seriesFormats = false })
+                        SeriesFormatMenu(vm, onClose = { seriesFormats = false }, Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp))
+                    }
+                    seriesNote?.let { note ->
+                        SeriesNoteCard(
+                            note,
+                            onOpen = { id ->
+                                vm.closeSeriesNote()
+                                openSeries = id
+                                showGallery = true
+                            },
+                            onClose = vm::closeSeriesNote, Modifier.align(Alignment.TopCenter).padding(top = 48.dp + readoutTop, start = 12.dp, end = 12.dp),
                         )
                     }
                     // LONG mode's presets and lengths, docked like the stock tray.
@@ -1284,7 +1382,9 @@ fun CameraScreen(
                     if (underControls) Modifier.background(OVERLAY_SCRIM) else Modifier,
                     propagateMinConstraints = true,
                 ) {
-                if (street) {
+                if (seriesOn) {
+                    Spacer(Modifier)
+                } else if (street) {
                     // Street mode: Easy-mode Colour / B&W stocks plus quick Snap Focus selector (when the lens can focus).
                     val tone = @Composable { vertical: Boolean ->
                         TwoWaySwitch(tr("COLOUR"), tr("B&W"), settings.streetMono, enabled = true, vertical = vertical, onSelect = vm::setStreetMono)
@@ -1423,7 +1523,7 @@ fun CameraScreen(
                                 ) {
                                     FilmToggle(settings.film, toggleFilm)
                                     if (Edition.monoLooks.isNotEmpty()) MonoToggle(settings.monoMode, toggleMono)
-                                    if (!videoMode && recordingMs == null) fxButton()
+                                    if (!videoMode && !seriesMode && recordingMs == null) fxButton()
                                     if (doubleChipShown) {
                                         DoubleExposureChip(
                                             on = doubleMode,
@@ -1497,14 +1597,14 @@ fun CameraScreen(
                 } else {
                     // Swiping sideways anywhere on the shutter area switches too: left for video, right back to photo.
                     Column(
-                        Modifier.pointerInput(modeSwitchEnabled, street) {
+                        Modifier.pointerInput(modeSwitchEnabled, street, captureMode) {
                             if (!modeSwitchEnabled || street) return@pointerInput
                             var drag = 0f
                             detectHorizontalDragGestures(
                                 onDragStart = { drag = 0f },
                                 onDragEnd = {
                                     // Left towards VIDEO, right back to PHOTO (from LONG too).
-                                    if (drag < -48.dp.toPx()) vm.setVideoMode(true) else if (drag > 48.dp.toPx()) selectMode(CaptureMode.PHOTO)
+                                    if (drag < -48.dp.toPx()) selectMode(if (captureMode == CaptureMode.VIDEO) CaptureMode.TIMELAPSE else CaptureMode.VIDEO) else if (drag > 48.dp.toPx()) selectMode(CaptureMode.PHOTO)
                                 },
                                 onHorizontalDrag = { _, d -> drag += d },
                             )
@@ -1521,7 +1621,7 @@ fun CameraScreen(
                             Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
                                 if (easy || street) {
                                     lastPhoto()
-                                } else {
+                                } else if (!seriesOn) {
                                     FilmButton(settings.look.name, stockTrayOpen, enabled = recordingMs == null) { stockTrayOpen = !stockTrayOpen }
                                     Spacer(Modifier.weight(1f))
                                     if (Edition.monoLooks.isNotEmpty() && !stockTrayOpen && recordingMs == null) {
@@ -1536,8 +1636,10 @@ fun CameraScreen(
                                 Spacer(Modifier.weight(1f))
                                 if (easy || street) {
                                     switchButton()
-                                } else {
-                                    if (!videoMode) {
+                                } else if (!seriesOn) {
+                                    if (seriesMode) {
+                                        Spacer(Modifier.size(BAR_BUTTON_SIZE))
+                                    } else if (!videoMode) {
                                         fxButton()
                                     } else if (recordingMs == null) {
                                         VideoEvButton(
@@ -1572,6 +1674,15 @@ fun CameraScreen(
         // Screen flash (selfie camera): the lit frame over the whole screen, under the snackbar.
         if (screenFlashLit) ScreenFlashFrame(Modifier.matchParentSize())
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
+        series?.let { running ->
+            if (seriesDark) SeriesDarkScreen(running, vm.interval::keepLight)
+            if (seriesAsksToStop) {
+                StopSeriesDialog(running, onStop = vm::stopSeries, onGoOn = {
+                    vm.interval.asksToStop.value = false
+                    vm.interval.keepLight()
+                })
+            }
+        }
     }
     }
 
@@ -1598,16 +1709,20 @@ fun CameraScreen(
     if (showGallery) {
         app.rawboy.camera.gallery.GalleryScreen(
             store = vm.gallery,
+            settings = settings,
             sessionOnly = sessionOnlyGallery,
             sessionUris = sessionGalleryUris,
+            openSeries = openSeries,
             onDismiss = {
                 showGallery = false
+                openSeries = null
                 vm.syncLastShotFromGallery()
             },
             onOpenExternal = openPhoto,
             onShare = shareMedia,
             onEditInRawBoy = editInRawBoy,
             onStabilize = { item, motion -> vm.stabilizeAgain(item.primary.displayName, Uri.parse(item.primary.id), motion) },
+            onSaved = vm::onEditSaved,
         )
     }
 }
@@ -2234,17 +2349,17 @@ private fun FrameShade(target: Float) {
     }
 }
 
-/** What the shutter takes: a photo, a long exposure (LONG, as on the iPhone) or a video. */
-private enum class CaptureMode(val label: String) { PHOTO("PHOTO"), LONG("LONG"), VIDEO("VIDEO") }
+/** What the shutter takes: a photo, a long exposure (LONG, as on the iPhone), a video or a series of frames. */
+private enum class CaptureMode(val label: String) { PHOTO("PHOTO"), LONG("LONG"), VIDEO("VIDEO"), TIMELAPSE("TIMELAPSE") }
 
 /**
- * PHOTO, LONG and VIDEO by the shutter, as on the iPhone: the active one on a grey capsule, no plate round them. In a row
+ * PHOTO, LONG, VIDEO and TIMELAPSE by the shutter, as on the iPhone: the active one on a grey capsule, no plate round them. In a row
  * under the shutter; vertical in landscape, where the shutter has its own column and the active one is also yellow.
  * Locked while recording. [showLong] false (Easy mode): Photo and Video only.
  */
 @Composable
 private fun ModeSwitch(mode: CaptureMode, showLong: Boolean, enabled: Boolean, vertical: Boolean = false, onSelect: (CaptureMode) -> Unit) {
-    val modes = CaptureMode.entries.filter { showLong || it != CaptureMode.LONG }
+    val modes = CaptureMode.entries.filter { showLong || (it != CaptureMode.LONG && it != CaptureMode.TIMELAPSE) }
     val item = @Composable { m: CaptureMode ->
         val selected = m == mode
         Box(
@@ -2268,7 +2383,7 @@ private fun ModeSwitch(mode: CaptureMode, showLong: Boolean, enabled: Boolean, v
                 modifier = Modifier
                     .clip(CircleShape)
                     .background(if (selected) ActiveCapsule else Color.Transparent)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(horizontal = if (vertical || modes.size < 4) 12.dp else 8.dp, vertical = 8.dp),
             )
         }
     }
@@ -2279,7 +2394,7 @@ private fun ModeSwitch(mode: CaptureMode, showLong: Boolean, enabled: Boolean, v
         // Fits on every phone; it scrolls only with very large text. Off otherwise, or it would take the swipe that
         // changes the mode.
         val scroll = rememberScrollState()
-        Row(dim.horizontalScroll(scroll, enabled = scroll.maxValue in 1 until Int.MAX_VALUE), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(dim.horizontalScroll(scroll, enabled = scroll.maxValue in 1 until Int.MAX_VALUE), horizontalArrangement = Arrangement.spacedBy(if (modes.size < 4) 4.dp else 1.dp)) {
             modes.forEach { item(it) }
         }
     }
@@ -3248,10 +3363,29 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
                 checked = settings.mirrorSelfie,
                 onChange = vm::setMirrorSelfie,
             )
+            LaunchedEffect(Unit) { vm.countPrivate() }
+            val (privateFiles, privateBytes) = vm.privateSpace.collectAsStateWithLifecycle().value
+            SettingSwitch(
+                title = "Only in RawBoy",
+                subtitle = if (settings.onlyInApp) {
+                    "New photos stay in this app's gallery. Uninstalling RawBoy Camera deletes them, and the phone's backup leaves them out"
+                } else {
+                    "New photos go to the phone's gallery. On: only this app shows them. Videos always go to the phone's gallery"
+                },
+                checked = settings.onlyInApp,
+                onChange = vm::setOnlyInApp,
+            )
+            if (privateFiles > 0) {
+                TextButton(vm::movePrivateToPhotos) {
+                    Text(tr("Move all to Photos (%s)", android.text.format.Formatter.formatShortFileSize(LocalContext.current, privateBytes)))
+                }
+            }
             SettingsSection("RAW")
             SettingSwitch(
                 title = "Keep raw (DNG)",
-                subtitle = if (settings.stacked) {
+                subtitle = if (settings.onlyInApp) {
+                    tr("Kept only in RawBoy")
+                } else if (settings.stacked) {
                     tr("Saved to Pictures/%s, stacked with the JPEG", Edition.FOLDER)
                 } else if (settings.rawWithJpeg) {
                     tr("Saved to Pictures/%s/RAW (with JPEG)", Edition.FOLDER)
@@ -5272,13 +5406,17 @@ private val SCREEN_FLASH_COLOUR = Color(0xFFFFF4E6)
 
 /** Thin lines at the thirds of the viewfinder; they take no touches. */
 @Composable
-private fun GridOverlay(modifier: Modifier = Modifier) {
+private fun GridOverlay(aspect: FrameAspect, modifier: Modifier = Modifier) {
     Canvas(modifier) {
         val line = Color.White.copy(alpha = 0.45f)
         val w = 1.dp.toPx()
+        // The thirds of what the photo keeps, not of the whole viewfinder.
+        val kept = FrameAspect.shownRect(aspect, size.width, size.height)
         for (i in 1..2) {
-            drawLine(line, Offset(size.width * i / 3f, 0f), Offset(size.width * i / 3f, size.height), w)
-            drawLine(line, Offset(0f, size.height * i / 3f), Offset(size.width, size.height * i / 3f), w)
+            val x = kept.x + kept.width * i / 3f
+            val y = kept.y + kept.height * i / 3f
+            drawLine(line, Offset(x, kept.y), Offset(x, kept.y + kept.height), w)
+            drawLine(line, Offset(kept.x, y), Offset(kept.x + kept.width, y), w)
         }
     }
 }

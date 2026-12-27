@@ -12,6 +12,8 @@ import app.rawboy.develop.CropRect
 import app.rawboy.develop.BrushGuide
 import app.rawboy.develop.BrushRaster
 import app.rawboy.develop.DevelopParams
+import app.rawboy.develop.FaceRetouch
+import app.rawboy.develop.FaceRoster
 import app.rawboy.develop.HealSpots
 import app.rawboy.develop.MaskLayer
 import app.rawboy.develop.Masks
@@ -25,6 +27,7 @@ import app.rawboy.gl.BloomSources
 import app.rawboy.gl.BloomTail
 import app.rawboy.gl.BokehTexture
 import app.rawboy.gl.DetailTile
+import app.rawboy.gl.FilmHalo
 import app.rawboy.gl.FlareSource
 import app.rawboy.gl.PixelRect
 import app.rawboy.gl.PreviewImage
@@ -37,6 +40,8 @@ import app.rawboy.lens.LensTransform
 import app.rawboy.lut.LutData
 import app.rawboy.lut.LutLoader
 import app.rawboy.raw.RawImage
+import app.rawboy.raw.ShotInfo
+import app.rawboy.retouch.FaceWork
 import app.rawboy.retouch.PortraitBasis
 import app.rawboy.retouch.PortraitRetouch
 import app.rawboy.retouch.PortraitWeights
@@ -60,6 +65,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
@@ -122,6 +128,11 @@ class PhotoSession(
     private val _retouchFailed = MutableStateFlow(false)
     val retouchFailed = _retouchFailed.asStateFlow()
 
+    /** The photo's faces, one by one (RawBoy Camera's editor); null until something asks for them. */
+    private var faceWork: FaceWork? = null
+    private var facesJob: Job? = null
+    private var facesFor: Pair<PreviewImage, FaceRetouch>? = null
+
     private var retouchJob: Job? = null
     private var retouchBasis: Pair<PreviewImage, PortraitBasis?>? = null
     private var retouchFor: Pair<PreviewImage, PortraitWeights>? = null
@@ -146,6 +157,11 @@ class PhotoSession(
     private val _flareSource = MutableStateFlow<PreviewImage?>(null)
     val flareSource = _flareSource.asStateFlow()
     private var flareJob: Job? = null
+
+    /** What the Halation effect takes its light from ([FilmHalo.source] of the preview); made the first time it is on. */
+    private val _haloSource = MutableStateFlow<PreviewImage?>(null)
+    val haloSource = _haloSource.asStateFlow()
+    private var haloJob: Job? = null
 
     /** Centre of the zoomed view in full-resolution pixels; null = fit to view. */
     private val _zoomCenter = MutableStateFlow<Pair<Float, Float>?>(null)
@@ -179,6 +195,7 @@ class PhotoSession(
 
     private var image: RawImage? = null
     private var params = DevelopParams()
+    private var render = RenderContext.DEFAULT
     private var viewWidth = 0
     private var viewHeight = 0
 
@@ -227,10 +244,12 @@ class PhotoSession(
     /**
      * Decodes [uri] and swaps it in. [initialParams] maps the file's as-shot defaults
      * to the params to start with (e.g. carrying edits over from the previous photo).
-     * Throws on failure; the previous photo stays open then.
+     * Throws on failure; the previous photo stays open then. [render]: how the file is decoded and grained besides its
+     * params, where another app developed it first (RawBoy Camera's own shots).
      */
-    suspend fun open(uri: Uri, initialParams: (defaults: DevelopParams) -> DevelopParams): Opened {
-        val loaded = withContext(Dispatchers.Default) { load(context, uri) }
+    suspend fun open(uri: Uri, render: RenderContext = RenderContext.DEFAULT, initialParams: (defaults: DevelopParams) -> DevelopParams): Opened {
+        val loaded = withContext(Dispatchers.Default) { load(context, uri, render) }
+        this.render = render
         exitZoom()
         image?.close()
         image = loaded.image
@@ -249,6 +268,8 @@ class PhotoSession(
         _bokehSource.value = null
         flareJob?.cancel()
         _flareSource.value = null
+        haloJob?.cancel()
+        _haloSource.value = null
         skinJob?.cancel()
         _skin.value = SkinState.NotComputed
         blemishJob?.cancel()
@@ -263,6 +284,9 @@ class PhotoSession(
         retouchAnalyzing = false
         retouchAgain = false
         _retouchMap.value = null
+        facesJob?.cancel()
+        faceWork = null
+        facesFor = null
         _retouchWorking.value = false
         _retouchFailed.value = false
         brushes.clear()
@@ -270,11 +294,21 @@ class PhotoSession(
         guideSource = null
         params = initialParams(defaults)
         ensureSkinMask()
+        if (params.faces.isActive) scheduleFaces()
         if (params.blemishRemoval > 0f || params.bumpRemoval > 0f || params.healSpots.isNotEmpty()) scheduleBlemishes()
         ensureBokehSource()
         ensureFlareSource()
+        ensureHaloSource()
         // Camera and exposure (ISO, shutter, aperture, focal length); the decoder's summary if none of it is known.
         return Opened(loaded.image.shotInfo.line().ifEmpty { loaded.image.description }, defaults, params)
+    }
+
+    /** What the open photo's file says of the shot; null while none is open. */
+    val shotInfo: ShotInfo? get() = image?.shotInfo
+
+    /** The grain's size and strength factors from here on (RawBoy Camera: they go with the look). Call [shaderParams] again. */
+    fun setGrain(size: Float, strength: Float) {
+        render = render.copy(grainSize = size, grainStrength = strength)
     }
 
     /** Applies new slider values: starts skin detection / healing / live portrait retouch and keeps the zoom tile valid. */
@@ -287,7 +321,9 @@ class PhotoSession(
             scheduleBlemishes()
         }
         if (bloomStale && (newParams.bloom > 0f || newParams.film != null)) refreshBloom()
-        if (effectiveRetouchWeights(newParams) != null) {
+        if (newParams.faces.isActive) {
+            scheduleFaces()
+        } else if (effectiveRetouchWeights(newParams) != null) {
             scheduleRetouch(waitMs = 0L)
         } else {
             retouchJob?.cancel()
@@ -296,6 +332,7 @@ class PhotoSession(
         }
         ensureBokehSource()
         ensureFlareSource()
+        ensureHaloSource()
         // A 90 degree turn or a new crop changes the output shape, and a flip moves the content, so the zoom position
         // no longer applies.
         val flipChanged = newParams.flipHorizontal != before.flipHorizontal || newParams.flipVertical != before.flipVertical
@@ -308,13 +345,15 @@ class PhotoSession(
         defaults: DevelopParams,
         lut: LutData? = _lutData.value,
         maskView: String? = null,
+        maskBlue: Boolean = false,
         film: FilmData? = _filmData.value,
         checkView: Int = 0,
     ): ShaderParams =
         ShaderParams.from(
             p, defaults, lut, lensFor(p), _base.value, _bloomSources.value, (_skin.value as? SkinState.Ready)?.mask,
-            maskView = maskView, brushFor = ::brushRaster, film = film, bokehSource = _bokehSource.value,
-            flareSource = _flareSource.value,
+            grainSizeScale = render.grainSize, grainStrength = render.grainStrength,
+            maskView = maskView, maskBlue = maskBlue, brushFor = ::brushRaster, film = film, bokehSource = _bokehSource.value,
+            flareSource = _flareSource.value, haloSource = _haloSource.value,
             retouchMap = _retouchMap.value, checkView = checkView,
             depthMap = depthMap, depthBlurPx = depthBlurPx(p), depthFocus = (p.depthFocus / 100f).coerceIn(0f, 1f),
             depthFalloff = (p.depthFalloff / 100f).coerceIn(0f, 1f), depthEdge = (p.depthEdge / 100f).coerceIn(0f, 1f),
@@ -363,6 +402,23 @@ class PhotoSession(
                 throw e
             } catch (e: Exception) {
                 onMessage("Anamorphic flare failed: ${e.message}")
+            }
+        }
+    }
+
+    /** Starts making what the Halation effect sends back once it is on (see [FilmHalo]). */
+    private fun ensureHaloSource(p: DevelopParams = params) {
+        val img = image ?: return
+        val from = _preview.value ?: return
+        if (_haloSource.value != null || haloJob?.isActive == true || p.filmHalo <= 0f) return
+        haloJob = scope.launch {
+            try {
+                val source = withContext(Dispatchers.Default) { FilmHalo.source(from, p.clipLevel, p.displaySource) }
+                if (image === img) _haloSource.value = source
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                onMessage("Halation failed: ${e.message}")
             }
         }
     }
@@ -548,6 +604,9 @@ class PhotoSession(
         setZoomCenter(c.first - dx / s, c.second - dy / s)
     }
 
+    /** Shows the place ([cx], [cy]) of the finished photo, in its full-resolution pixels, at [scale]. */
+    fun zoomTo(cx: Float, cy: Float, scale: Float) = setZoomCenter(cx, cy, scale)
+
     fun exitZoom() {
         tileJob?.cancel()
         tileJob = null
@@ -730,10 +789,13 @@ class PhotoSession(
             _bokehSource.value = null
             flareJob?.cancel()
             _flareSource.value = null
+            haloJob?.cancel()
+            _haloSource.value = null
             ensureBokehSource()
             ensureFlareSource()
+            ensureHaloSource()
             _detail.value = rebuilt.detail
-            scheduleRetouch(waitMs = 0L) // the healed preview changes what's left to retouch
+            if (params.faces.isActive) scheduleFaces() else scheduleRetouch(waitMs = 0L) // the healed preview changes what's left to retouch
             recheckZoomTile()
         }
         _blemish.value = BlemishState(working = false, healed = count, detected = (blemishSpots?.size ?: 0) / 4)
@@ -895,6 +957,47 @@ class PhotoSession(
         }
     }
 
+    /** The open photo's faces, to be found, masked and marked; null without a photo. [roster]: those saved with its edits. */
+    fun faces(roster: FaceRoster = params.faces.roster): FaceWork? =
+        faceWork ?: _preview.value?.let { p -> FaceWork(context, p, roster).also { faceWork = it } }
+
+    /** Makes the map of [DevelopParams.faces]: one at a time, always of the newest values. */
+    private fun scheduleFaces() {
+        if (facesJob?.isActive == true) return // it picks the new values up
+        val img = image ?: return
+        facesJob = scope.launch {
+            try {
+                while (true) {
+                    val wanted = params.faces
+                    val preview = _preview.value ?: return@launch
+                    if (!wanted.isActive || facesFor?.let { it.first === preview && it.second == wanted } == true) return@launch
+                    _retouchWorking.value = true
+                    val map = faces()?.map(preview, wanted, (_skin.value as? SkinState.Ready)?.mask)
+                    if (image !== img) return@launch
+                    _retouchMap.value = map
+                    _retouchFailed.value = false
+                    facesFor = preview to wanted
+                }
+            } catch (e: Throwable) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                facesFor = _preview.value?.let { it to params.faces }
+                _retouchMap.value = null
+                retouchFailed(e)
+            } finally {
+                _retouchWorking.value = false
+            }
+        }
+    }
+
+    /** Waits until the retouch of the newest params is in [shaderParams]: healed spots and faces. */
+    suspend fun retouchNow() {
+        healNow()
+        if (params.faces.isActive) {
+            scheduleFaces()
+            facesJob?.join()
+        }
+    }
+
     private fun retouchFailed(e: Throwable) {
         _retouchWorking.value = false
         _retouchFailed.value = true
@@ -904,6 +1007,11 @@ class PhotoSession(
 
     /** The Portrait retouch map for exporting [p]: reuses current map or cached basis when valid, else builds now. */
     private suspend fun retouchMapFor(p: DevelopParams): RetouchMap? {
+        if (p.faces.isActive) {
+            val preview = _preview.value ?: return null
+            facesFor?.let { if (it.first === preview && it.second == p.faces) return _retouchMap.value }
+            return faces(p.faces.roster)?.map(preview, p.faces, (_skin.value as? SkinState.Ready)?.mask)
+        }
         val weights = effectiveRetouchWeights(p) ?: return null
         val mask = skinMask()?.takeIf { it.hasSkin } ?: return null
         val preview = _preview.value ?: return null
@@ -997,27 +1105,22 @@ class PhotoSession(
         settings: ExportSettings,
         naming: OutputNaming = OutputNaming(),
         onProgress: (Float) -> Unit,
-    ): String {
+    ): String = exportFile(p, defaults, sourceUri, sourceName, settings, naming, onProgress).name
+
+    /** As [export], also returning the file's MediaStore item. */
+    suspend fun exportFile(
+        p: DevelopParams,
+        defaults: DevelopParams,
+        sourceUri: Uri?,
+        sourceName: String,
+        settings: ExportSettings,
+        naming: OutputNaming = OutputNaming(),
+        onProgress: (Float) -> Unit,
+    ): Exporter.Exported {
+        val exportParams = exportParams(p, defaults)
         val img = image ?: throw IllegalStateException("No photo open")
-        healNow()
-        if (bloomStale && (p.bloom > 0f || p.film != null)) refreshBloom()
-        bloomRefreshJob?.join()
-        val lut = p.lut?.takeIf { p.film == null }?.let { loadLut(it) }
-        val film = p.film?.let { id -> filmLoader?.invoke(id) }
-        val retouch = retouchMapFor(p)
-        ensureBokehSource(p)
-        ensureFlareSource(p)
-        bokehJob?.join()
-        flareJob?.join()
-        val exportParams = ShaderParams.from(
-            p, defaults, lut, lensFor(p), _base.value, _bloomSources.value, (_skin.value as? SkinState.Ready)?.mask,
-            brushFor = ::brushRaster, film = film, bokehSource = _bokehSource.value, flareSource = _flareSource.value,
-            retouchMap = retouch,
-            depthMap = depthMap, depthBlurPx = depthBlurPx(p), depthFocus = (p.depthFocus / 100f).coerceIn(0f, 1f),
-            depthFalloff = (p.depthFalloff / 100f).coerceIn(0f, 1f), depthEdge = (p.depthEdge / 100f).coerceIn(0f, 1f),
-        )
         return withContext(Dispatchers.Default) {
-            Exporter(context).export(
+            Exporter(context).exportFile(
                 image = img,
                 source = sourceUri,
                 sourceName = sourceName,
@@ -1027,6 +1130,37 @@ class PhotoSession(
                 onProgress = onProgress,
             )
         }
+    }
+
+    /** As [exportFile], into [target] instead of the phone's gallery. */
+    suspend fun exportTo(target: File, p: DevelopParams, defaults: DevelopParams, sourceUri: Uri?, settings: ExportSettings, onProgress: (Float) -> Unit) {
+        val exportParams = exportParams(p, defaults)
+        val img = image ?: throw IllegalStateException("No photo open")
+        withContext(Dispatchers.Default) { Exporter(context).exportTo(target, img, sourceUri, exportParams, settings, onProgress = onProgress) }
+    }
+
+    /** What an export draws with, once everything it is made from is there. */
+    private suspend fun exportParams(p: DevelopParams, defaults: DevelopParams): ShaderParams {
+        healNow()
+        if (bloomStale && (p.bloom > 0f || p.film != null)) refreshBloom()
+        bloomRefreshJob?.join()
+        val lut = p.lut?.takeIf { p.film == null }?.let { loadLut(it) }
+        val film = p.film?.let { id -> filmLoader?.invoke(id) }
+        val retouch = retouchMapFor(p)
+        ensureBokehSource(p)
+        ensureFlareSource(p)
+        ensureHaloSource(p)
+        bokehJob?.join()
+        flareJob?.join()
+        haloJob?.join()
+        return ShaderParams.from(
+            p, defaults, lut, lensFor(p), _base.value, _bloomSources.value, (_skin.value as? SkinState.Ready)?.mask,
+            grainSizeScale = render.grainSize, grainStrength = render.grainStrength,
+            brushFor = ::brushRaster, film = film, bokehSource = _bokehSource.value, flareSource = _flareSource.value,
+            haloSource = _haloSource.value, retouchMap = retouch,
+            depthMap = depthMap, depthBlurPx = depthBlurPx(p), depthFocus = (p.depthFocus / 100f).coerceIn(0f, 1f),
+            depthFalloff = (p.depthFalloff / 100f).coerceIn(0f, 1f), depthEdge = (p.depthEdge / 100f).coerceIn(0f, 1f),
+        )
     }
 
     override fun close() {
@@ -1100,8 +1234,8 @@ class PhotoSession(
             return base to BloomSources(halo = halo, tail = BloomTail.scatter(tail))
         }
 
-        private fun load(context: Context, uri: Uri): Loaded {
-            val img = RawImage.open(context, uri)
+        private fun load(context: Context, uri: Uri, render: RenderContext): Loaded {
+            val img = RawImage.open(context, uri, render.extraBlack, render.black)
             try {
                 val (base, bloom) = copiesOf(img)
                 img.lens.fisheyeCircle = FisheyeCircle.detect(base)

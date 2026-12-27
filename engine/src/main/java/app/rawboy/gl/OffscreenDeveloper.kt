@@ -7,6 +7,7 @@ import android.opengl.EGLDisplay
 import android.opengl.EGLExt
 import android.opengl.EGLSurface
 import android.opengl.GLES30
+import android.view.Surface
 import java.nio.ByteBuffer
 
 /**
@@ -21,11 +22,23 @@ internal class OffscreenDeveloper(
     private var imageHeight: Int,
     /** Ask the GPU to schedule this context behind others (the camera's viewfinder), where supported. */
     lowPriority: Boolean = false,
+    /** Pictures can also be drawn into a video encoder's surface ([attach]). */
+    recordable: Boolean = false,
 ) : AutoCloseable {
     private val display: EGLDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+    private val config: EGLConfig
     private val context: EGLContext
     private val surface: EGLSurface
+
+    /** The encoder's surface, and what draws a finished picture into it. */
+    private var window: EGLSurface = EGL14.EGL_NO_SURFACE
+    private var presentProgram = 0
     private val program: DevelopProgram
+
+    /** The photo editor's version of the shader, made by the first picture that needs it. */
+    private var editorProgram: DevelopProgram? = null
+    private val toneTexture = ToneTexture()
+    private val filmHalo: FilmHalo
     private val quad: FullscreenQuad
     private val lutTexture: LutTexture
     private val filmTextures: FilmTextures
@@ -56,8 +69,9 @@ internal class OffscreenDeveloper(
         check(EGL14.eglInitialize(display, version, 0, version, 1)) { "eglInitialize failed" }
         val configAttribs = intArrayOf(
             EGL14.EGL_RENDERABLE_TYPE, EGLExt.EGL_OPENGL_ES3_BIT_KHR,
-            EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT,
+            EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT or if (recordable) EGL14.EGL_WINDOW_BIT else 0,
             EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8,
+            *(if (recordable) intArrayOf(EGL14.EGL_ALPHA_SIZE, 8, EGL_RECORDABLE_ANDROID, 1) else intArrayOf()),
             EGL14.EGL_NONE,
         )
         val configs = arrayOfNulls<EGLConfig>(1)
@@ -65,7 +79,7 @@ internal class OffscreenDeveloper(
         check(EGL14.eglChooseConfig(display, configAttribs, 0, configs, 0, 1, count, 0) && count[0] > 0) {
             "No GLES3 pbuffer config"
         }
-        val config = configs[0]!!
+        config = configs[0]!!
         val extensions = EGL14.eglQueryString(display, EGL14.EGL_EXTENSIONS).orEmpty()
         val priority = if (lowPriority && "EGL_IMG_context_priority" in extensions) {
             intArrayOf(EGL_CONTEXT_PRIORITY_LEVEL_IMG, EGL_CONTEXT_PRIORITY_LOW_IMG)
@@ -84,6 +98,7 @@ internal class OffscreenDeveloper(
 
         program = DevelopProgram(forExport = true)
         quad = FullscreenQuad()
+        filmHalo = FilmHalo(quad)
         lutTexture = LutTexture()
         filmTextures = FilmTextures()
         shadingTexture = ShadingTexture()
@@ -175,7 +190,41 @@ internal class OffscreenDeveloper(
      * image (thumbnails), the way the on-screen fit view does: spatial effects are
      * scaled by the preview's footprint. [output] receives width*height*4 values in 0..65535, [bytesPerSample] bytes each.
      */
-    fun renderPreview(params: ShaderParams, preview: PreviewImage, width: Int, height: Int, output: ByteBuffer) {
+    fun renderPreview(params: ShaderParams, preview: PreviewImage, width: Int, height: Int, output: ByteBuffer) =
+        drawPreview(params, preview, width, height, output)
+
+    /** [renderPreview] without reading the picture back: it stays on the GPU for [present]. */
+    fun developPreview(params: ShaderParams, preview: PreviewImage, width: Int, height: Int) = drawPreview(params, preview, width, height, null)
+
+    /** Pictures go into [target] from now on, a video encoder's input ([present]). */
+    fun attach(target: Surface) {
+        window = EGL14.eglCreateWindowSurface(display, config, target, intArrayOf(EGL14.EGL_NONE), 0)
+        check(window != EGL14.EGL_NO_SURFACE) { "No surface on the video encoder: 0x${EGL14.eglGetError().toString(16)}" }
+        presentProgram = GlUtil.createProgram(ShaderSources.DENOISE_VERT, PRESENT_FRAG)
+    }
+
+    /** Sends the last picture drawn to the attached surface, as the frame shown at [ptsNs]. */
+    fun present(ptsNs: Long) {
+        check(EGL14.eglMakeCurrent(display, window, window, context)) { "eglMakeCurrent failed on the encoder" }
+        try {
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+            GLES30.glViewport(0, 0, outputWidth, outputHeight)
+            GLES30.glUseProgram(presentProgram)
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, outputTexture)
+            GLES30.glUniform1i(GLES30.glGetUniformLocation(presentProgram, "uPicture"), 0)
+            GLES30.glUniform1i(GLES30.glGetUniformLocation(presentProgram, "uHeight"), outputHeight)
+            quad.draw()
+            val error = GLES30.glGetError()
+            check(error == GLES30.GL_NO_ERROR) { "GL error 0x${error.toString(16)} on the encoder's surface" }
+            EGLExt.eglPresentationTimeANDROID(display, window, ptsNs)
+            check(EGL14.eglSwapBuffers(display, window)) { "The video encoder took no picture" }
+        } finally {
+            EGL14.eglMakeCurrent(display, surface, surface, context)
+        }
+    }
+
+    private fun drawPreview(params: ShaderParams, preview: PreviewImage, width: Int, height: Int, output: ByteBuffer?) {
         bindInputs(params)
         uploadInput(preview.width, preview.height, preview.pixels)
         val input = PixelRect(0, 0, preview.fullWidth, preview.fullHeight)
@@ -208,8 +257,8 @@ internal class OffscreenDeveloper(
         return denoiser.apply(inputTexture, uploads, w, h, pixelScale, p.denoise, p.colorDenoise)
     }
 
-    /** Draws [input] on unit 0 into a [width] x [height] target and reads it back. */
-    private fun draw(params: ShaderParams, geometry: SampleGeometry, width: Int, height: Int, output: ByteBuffer, input: Int) {
+    /** Draws [input] on unit 0 into a [width] x [height] target and reads it back into [output], if there is one. */
+    private fun draw(params: ShaderParams, geometry: SampleGeometry, width: Int, height: Int, output: ByteBuffer?, input: Int) {
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, framebuffer)
         if (width != outputWidth || height != outputHeight) {
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, outputTexture)
@@ -228,16 +277,30 @@ internal class OffscreenDeveloper(
 
         GLES30.glViewport(0, 0, width, height)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, input)
+        val program = if (params.editor) {
+            editorProgram ?: DevelopProgram(forExport = true, Shaders.fragment(forExport = true, editor = true)).also { editorProgram = it }
+        } else {
+            program
+        }
         program.bind(params, geometry, 1f, 1f, flipY = false) // framebuffer row 0 = output row 0
         program.setDenoisePre(denoisedInput)
+        if (params.editor) {
+            // Their units are the denoise passes' too, so they go on right before the draw.
+            val halo = filmHalo.bind(params, framebuffer)
+            toneTexture.bind(params)
+            program.use()
+            if (halo) program.setFilmHalo(params)
+        }
         quad.draw()
 
-        if (shortSamples == null) shortSamples = readsShorts()
-        output.position(0)
-        GLES30.glReadPixels(
-            0, 0, width, height, GLES30.GL_RGBA_INTEGER,
-            if (shortSamples == true) GLES30.GL_UNSIGNED_SHORT else GLES30.GL_UNSIGNED_INT, output,
-        )
+        if (output != null) {
+            if (shortSamples == null) shortSamples = readsShorts()
+            output.position(0)
+            GLES30.glReadPixels(
+                0, 0, width, height, GLES30.GL_RGBA_INTEGER,
+                if (shortSamples == true) GLES30.GL_UNSIGNED_SHORT else GLES30.GL_UNSIGNED_INT, output,
+            )
+        }
         val error = GLES30.glGetError()
         check(error == GLES30.GL_NO_ERROR) { "GL error 0x${error.toString(16)} during export" }
     }
@@ -261,8 +324,13 @@ internal class OffscreenDeveloper(
         bokehTexture.release()
         fxTexture.release()
         program.release()
+        if (presentProgram != 0) GLES30.glDeleteProgram(presentProgram)
+        editorProgram?.release()
+        toneTexture.release()
+        filmHalo.release()
         EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
         EGL14.eglDestroySurface(display, surface)
+        if (window != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(display, window)
         EGL14.eglDestroyContext(display, context)
         EGL14.eglReleaseThread()
         // No eglTerminate: the display is shared with the on-screen GLSurfaceView.
@@ -272,5 +340,29 @@ internal class OffscreenDeveloper(
         // EGL_IMG_context_priority
         const val EGL_CONTEXT_PRIORITY_LEVEL_IMG = 0x3100
         const val EGL_CONTEXT_PRIORITY_LOW_IMG = 0x3103
+
+        // EGL_ANDROID_recordable
+        const val EGL_RECORDABLE_ANDROID = 0x3142
+
+        /** The 16-bit picture on an 8-bit surface: its row 0 is the top one, and a little noise keeps skies from banding. */
+        const val PRESENT_FRAG = """#version 300 es
+precision highp float;
+precision highp int;
+precision highp usampler2D;
+uniform usampler2D uPicture;
+uniform int uHeight;
+out vec4 fragColor;
+float noise(vec2 p) {
+    vec3 q = fract(vec3(p.xyx) * 0.1031);
+    q += dot(q, q.yzx + 33.33);
+    return fract((q.x + q.y) * q.z);
+}
+void main() {
+    ivec2 at = ivec2(gl_FragCoord.xy);
+    vec3 c = vec3(texelFetch(uPicture, ivec2(at.x, uHeight - 1 - at.y), 0).rgb) / 65535.0;
+    float d = noise(gl_FragCoord.xy) + noise(gl_FragCoord.xy + 71.7) - 1.0;
+    fragColor = vec4(c + d * 0.5 / 255.0, 1.0);
+}
+"""
     }
 }

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Photos kept only in RawBoy and the pictures of edits would fill the cloud backup's 25 MB, and then nothing is backed up at all. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="external" path="Photos/" />
+        <exclude domain="file" path="Photos/" />
+        <exclude domain="file" path="photo-edits/previews/" />
+    </cloud-backup>
+</data-extraction-rules>

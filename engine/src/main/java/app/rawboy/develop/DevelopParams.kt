@@ -116,7 +116,18 @@ data class DevelopParams(
     val filmAmount: Float = 100f,
     val filmGrain: Float = 75f,
     val halation: Float = 100f,
+    /**
+     * 0..100 halation as an effect of its own, with a film stock or without ([app.rawboy.gl.FilmHalo]), over the stock's own small
+     * one. This and the next two are RawBoy Camera's photo editor's: not in presets, and only its version of the shader draws them.
+     */
+    val filmHalo: Float = 0f,
     val curves: ToneCurves = ToneCurves.NONE,
+    /** Levels and curves (see [Tone]): after [curves]. */
+    val tone: Tone = Tone.NONE,
+    /** The last step, over everything else (see [Finish]). */
+    val finish: Finish = Finish.NONE,
+    /** The film frame or date stamp over the picture: RawBoy Camera's, only in its own records of a photo. */
+    val imprint: Imprint? = null,
     val lensProfile: Boolean = true,
     val lensDistortion: Float = 0f,
     val lensAnamorphic: Float = 0f,
@@ -152,6 +163,8 @@ data class DevelopParams(
     val fx: List<LightEffect> = emptyList(),
     /** Up to [HealSpots.MAX_SPOTS] healing/clone brush strokes (see HealSpots.kt); per photo, not in presets. */
     val healSpots: List<HealSpot> = emptyList(),
+    /** Retouch of the faces one by one (see FaceRetouch.kt), RawBoy Camera's photo editor; per photo, not in presets. */
+    val faces: FaceRetouch = FaceRetouch.NONE,
     /**
      * The photo is display-referred (JPEG, HEIC: see display_inverse.cpp), rendered with AgX per channel. Set only on
      * a photo's as-shot defaults, from the decoder; never a slider or preset value.

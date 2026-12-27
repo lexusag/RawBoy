@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import app.rawboy.camera.gallery.PrivatePhotos
 
 /**
  * Shots that must not be lost although their develop failed: with RAW off the raw lives only in a temporary file,
@@ -135,7 +136,8 @@ internal object UnsavedShots {
                 MediaStoreOutput.baseNameOf(file.name),
                 if (jpeg) "jpg" else "dng",
                 if (jpeg) JPEG_MIME else DNG_MIME,
-                if (jpeg) JPEG_NAMING else CameraViewModel.RAW_NAMING,
+                // Where new photos go now; the setting of the shot itself is gone with its process.
+                PrivatePhotos.naming(app, if (jpeg) JPEG_NAMING else CameraViewModel.RAW_NAMING, CameraSettingsStore.onlyInApp(app)),
             )
             uri = u
             val out = resolver.openOutputStream(u, "w") ?: throw IOException("Cannot write $shown")
@@ -146,7 +148,7 @@ internal object UnsavedShots {
             true
         } catch (e: Throwable) {
             Log.w(TAG, "could not save unsaved ${file.name}", e)
-            uri?.let { runCatching { resolver.delete(it, null, null) } }
+            uri?.let { runCatching { MediaStoreOutput.delete(resolver, it) } }
             false
         }
     }

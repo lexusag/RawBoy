@@ -55,4 +55,20 @@ class FrameAspectTest {
         assertEquals(FrameAspect.FULL, FrameAspect.byId("nonsense"))
         assertEquals(FrameAspect.FULL, FrameAspect.byId(null))
     }
+
+    /** The viewfinder's shade and grid show the very rectangle the photo is cut to, upright and turned. */
+    @Test
+    fun shownRectIsTheCrop() {
+        for (shape in FrameAspect.entries) {
+            for ((w, h) in listOf(3000 to 4000, 4000 to 3000)) {
+                val r = FrameAspect.shownRect(shape, w.toFloat(), h.toFloat())
+                val c = FrameAspect.cropEdges(shape, w, h)
+                assertEquals(shape.id, c.left, r.x / w, 1e-4f)
+                assertEquals(shape.id, c.top, r.y / h, 1e-4f)
+                assertEquals(shape.id, c.right, (r.x + r.width) / w, 1e-4f)
+                assertEquals(shape.id, c.bottom, (r.y + r.height) / h, 1e-4f)
+            }
+        }
+        assertEquals(FrameAspect.entries.toSet(), FrameAspect.PANEL_ORDER.toSet())
+    }
 }

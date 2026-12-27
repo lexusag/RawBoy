@@ -11,6 +11,22 @@ enum class GalleryFilter {
     PHOTOS,
     RAW,
     VIDEO,
+
+    /** Series of frames, a page of its own ([app.rawboy.camera.timelapse.TimelapseGrid]): they are no gallery items. */
+    TIMELAPSES,
+
+    /** Marked with Keep ([PhotoMarks]). */
+    KEPT,
+
+    /** Not in the phone's gallery ([PrivatePhotos]). */
+    PRIVATE,
+}
+
+/** Whether a DNG's thumbnail stands upright ([GalleryPairing.dngTurn]). */
+enum class DngTurn {
+    NONE,
+    TURN,
+    UNKNOWN,
 }
 
 /** Media shape of a gallery entry after pairing RAW + JPEG/HEIC captures. */
@@ -149,12 +165,14 @@ object GalleryPairing {
         return result
     }
 
-    /** Filters paired items by [filter]. */
+    /** Filters paired items by [filter]; the marks are [PhotoMarks.filter]'s. */
     fun filter(items: List<GalleryItemGroup>, filter: GalleryFilter): List<GalleryItemGroup> = when (filter) {
-        GalleryFilter.ALL -> items
+        GalleryFilter.ALL, GalleryFilter.KEPT -> items
         GalleryFilter.PHOTOS -> items.filter { it.kind == GalleryMediaKind.PHOTO || it.kind == GalleryMediaKind.RAW_PLUS_PHOTO }
         GalleryFilter.RAW -> items.filter { it.kind == GalleryMediaKind.RAW || it.kind == GalleryMediaKind.RAW_PLUS_PHOTO }
         GalleryFilter.VIDEO -> items.filter { it.kind == GalleryMediaKind.VIDEO }
+        GalleryFilter.TIMELAPSES -> emptyList()
+        GalleryFilter.PRIVATE -> items.filter { it.primary.id.startsWith("file:") }
     }
 
     /** Short uppercase format badge for an item. */
@@ -165,8 +183,23 @@ object GalleryPairing {
             GalleryMediaKind.VIDEO -> "VIDEO"
             GalleryMediaKind.RAW -> "RAW"
             GalleryMediaKind.RAW_PLUS_PHOTO -> if (isHeic) "RAW+HEIC" else "RAW+JPG"
-            GalleryMediaKind.PHOTO -> if (isHeic) "HEIC" else "JPG"
+            GalleryMediaKind.PHOTO -> when {
+                isHeic -> "HEIC"
+                ext == "png" -> "PNG"
+                ext == "tif" || ext == "tiff" -> "TIFF"
+                else -> "JPG"
+            }
         }
+    }
+
+    /**
+     * What has to be done to a thumbnail of [width] x [height] that the phone made of a DNG with the EXIF [orientation]. A sensor is wider
+     * than high, so a quarter turn that is still missing shows in the shape; half turns and mirrors don't.
+     */
+    fun dngTurn(orientation: Int, width: Int, height: Int): DngTurn = when (orientation) {
+        in 5..8 -> if (width > height) DngTurn.TURN else DngTurn.NONE
+        in 2..4 -> DngTurn.UNKNOWN
+        else -> DngTurn.NONE
     }
 
     /** Formats a video duration in seconds as `m:ss` (or `h:mm:ss`). */

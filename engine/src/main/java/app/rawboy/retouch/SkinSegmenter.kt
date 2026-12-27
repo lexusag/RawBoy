@@ -7,6 +7,7 @@ import app.rawboy.auto.analysis.SceneAnalyzer
 import app.rawboy.gl.PreviewImage
 import com.google.mediapipe.framework.image.BitmapImageBuilder
 import com.google.mediapipe.framework.image.ByteBufferExtractor
+import com.google.mediapipe.tasks.components.containers.NormalizedLandmark
 import com.google.mediapipe.tasks.core.BaseOptions
 import com.google.mediapipe.tasks.core.Delegate
 import com.google.mediapipe.tasks.vision.core.RunningMode
@@ -255,6 +256,19 @@ object SkinSegmenter {
         null
     }
 
+    /** The 478-point meshes of the faces in [image] alone (x, y in fractions of it), without looking for skin: for finding faces. */
+    @Synchronized
+    fun meshes(context: Context, image: PreviewImage): List<FloatArray> {
+        val bitmap = toDisplayBitmap(image).first
+        try {
+            return landmarker(context).detect(BitmapImageBuilder(bitmap).build()).faceLandmarks().map(::meshOf)
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    private fun meshOf(face: List<NormalizedLandmark>) = FloatArray(face.size * 2) { i -> face[i / 2].let { if (i % 2 == 0) it.x() else it.y() } }
+
     /** [image] (the small linear Rec.2020 copy) as an ordinary-looking sRGB bitmap, as the models see it. */
     fun displayBitmap(image: PreviewImage): Bitmap = toDisplayBitmap(image).first
 
@@ -269,12 +283,7 @@ object SkinSegmenter {
         val keep = FloatArray(w * h) { 1f }
         val meshes = ArrayList<FloatArray>(faces.size)
         for (face in faces) {
-            val mesh = FloatArray(face.size * 2)
-            for (i in face.indices) {
-                mesh[i * 2] = face[i].x()
-                mesh[i * 2 + 1] = face[i].y()
-            }
-            meshes.add(mesh)
+            meshes.add(meshOf(face))
             for ((indices, grow) in FEATURES) {
                 val xs = FloatArray(indices.size) { face[indices[it]].x() * w }
                 val ys = FloatArray(indices.size) { face[indices[it]].y() * h }

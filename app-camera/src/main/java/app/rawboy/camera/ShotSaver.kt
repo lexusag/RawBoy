@@ -24,6 +24,11 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import app.rawboy.auto.AutoAnalysis
 import app.rawboy.camera.capture.DualPixelFrame
+import app.rawboy.camera.edit.BakedEffect
+import app.rawboy.camera.edit.CaptureRecipe
+import app.rawboy.camera.edit.PhotoEditStore
+import app.rawboy.camera.edit.imprint
+import app.rawboy.camera.edit.imprintMode
 import app.rawboy.camera.i18n.tr
 import app.rawboy.camera.depth.AiDepth
 import app.rawboy.camera.depth.DualPixelCalibrations
@@ -31,13 +36,12 @@ import app.rawboy.camera.debug.DebugProbe
 import app.rawboy.camera.report.TuningData
 import app.rawboy.camera.platform.CameraPlatform
 import app.rawboy.camera.platform.PreviewLevel
-import app.rawboy.auto.analysis.AutoTone
 import app.rawboy.auto.analysis.MeterArea
-import app.rawboy.auto.analysis.NoiseLevel
 import app.rawboy.auto.analysis.SceneLight
+import app.rawboy.camera.gallery.PrivatePhotos
 import app.rawboy.develop.FilmLeaks
+import app.rawboy.develop.ImprintFacts
 import app.rawboy.develop.Masks
-import app.rawboy.export.DateStamp
 import app.rawboy.export.DepthMap
 import app.rawboy.export.DngDepth
 import app.rawboy.export.ExportFormat
@@ -47,10 +51,6 @@ import app.rawboy.export.ExportSettings
 import app.rawboy.export.Exporter
 import app.rawboy.export.JpegEncoder
 import app.rawboy.export.MediaStoreOutput
-import app.rawboy.export.FilmFrameStyle
-import app.rawboy.export.Pentax645Field
-import app.rawboy.export.Pentax645Frame
-import app.rawboy.export.Pentax645Info
 import app.rawboy.export.PhotoFrame
 import app.rawboy.export.PreviewOrientation
 import app.rawboy.film.FilmData
@@ -62,6 +62,7 @@ import app.rawboy.lut.LutData
 import app.rawboy.lut.LutLoader
 import app.rawboy.raw.DngJxlNative
 import app.rawboy.raw.RawImage
+import app.rawboy.session.RenderContext
 import app.rawboy.retouch.DualPixelDepth
 import app.rawboy.retouch.DualPixelMetric
 import kotlinx.coroutines.CoroutineScope
@@ -87,7 +88,6 @@ import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
-import kotlin.math.log2
 import kotlin.math.max
 import kotlin.math.pow
 import kotlin.math.roundToInt
@@ -284,6 +284,8 @@ internal object ShotSaver {
         val rawKey: Float,
         val autoEv: Float,
         val started: Long,
+        /** How it was shot, for the gallery's editor: of the raw, or of the finished JPEG when that is all that is kept. */
+        val recipe: CaptureRecipe,
     ) {
         /** The developed photo reached the gallery: a later failure doesn't need the raw rescued. */
         @Volatile var photoSaved = false
@@ -517,6 +519,7 @@ internal object ShotSaver {
         registerTrim(app)
         if (shot.settings.pureRaw) {
             // Pure RAW: no standalone JPEG and no embedded preview -> skip analysis and GPU develop.
+            if (shot.temporary == null) scope.launch { remember(app, shot.name, undevelopedRecipe(shot)) }
             shot.pureRawThumbnail?.let { _lastShot.value = SavedShot(shot.id, LastShot(shot.dng, it)) }
             if (shot.settings.saveDepth) {
                 val hardware = shot.hardwareDepth
@@ -692,9 +695,8 @@ internal object ShotSaver {
             )
             val looked = if (displaySource) ShotDevelop.lookedDisplaySource(s, autoBase, a.stats.hasFace, shot.platform, shot.compensationEv)
             else ShotDevelop.looked(s, autoBase, a.stats.hasFace, shot.platform)
-            // High ISO: more denoise than the auto develop's table, up to the coarse stage (denoise > 65).
-            val denoise = if (displaySource) looked.denoise else maxOf(looked.denoise, highIsoDenoise(a.stats.iso * noiseScale))
             val noise = img.measureNoise()
+            val floors = ShotDevelop.floors(a.stats, noiseScale, noise)
             // The JPEG's crop: the digital zoom's centre crop, then the chosen frame shape inside it (the DNG stays whole).
             val crop = FrameAspect.cropEdges(s.frameAspect, img.width, img.height, shot.digitalZoom)
             val cropped = crop.left > 0f || crop.top > 0f || crop.right < 1f || crop.bottom < 1f
@@ -707,12 +709,7 @@ internal object ShotSaver {
             } else {
                 emptyList()
             }
-            val baseParams = if (displaySource) looked.copy(filmLeaks = filmLeaks) else looked.copy(
-                denoise = denoise,
-                colorDenoise = maxOf(measuredColorDenoise(noise, looked.exposure, denoise) ?: denoise, looked.colorDenoise ?: 0f),
-                shadows = maxOf(looked.shadows, ShotDevelop.backlightShadows(a.stats)),
-                filmLeaks = filmLeaks,
-            )
+            val baseParams = (if (displaySource) looked else ShotDevelop.floored(looked, floors)).copy(filmLeaks = filmLeaks)
             val params = if (cropped) {
                 baseParams.copy(cropLeft = crop.left, cropTop = crop.top, cropRight = crop.right, cropBottom = crop.bottom)
             } else {
@@ -745,6 +742,19 @@ internal object ShotSaver {
                 bokehSource = bokehSource, depthMap = depthMap, depthBlurPx = depthBlurPx,
                 depthFocus = depthMap?.focusDepth ?: 0.2f, depthFalloff = 0.5f, depthEdge = PORTRAIT_EDGE,
             )
+            val info = img.shotInfo
+            val facts = ImprintFacts(
+                date = ImprintFacts.text(shot.timeMs),
+                frameNumber = shot.frameNumber,
+                mode = s.imprintMode,
+                exposureTime = info.exposureTime.takeIf { it.isFinite() } ?: 0.0,
+                fNumber = info.fNumber.takeIf { it.isFinite() } ?: 0.0,
+                focalLength = info.focalLength35mm.takeIf { it.isFinite() && it > 0 } ?: info.focalLength.takeIf { it.isFinite() } ?: 0.0,
+                iso = info.iso.takeIf { it.isFinite() && it > 0 } ?: shot.iso.toDouble(),
+                compensationEv = s.exposureEv,
+                spotMetered = shot.meter is MeterArea.Spot,
+            )
+            val imprint = s.imprint(s.photoFrame, facts)
             val export = ExportSettings(
                 // HEIC only with a hardware encoder (a setting restored on another phone falls back to JPEG).
                 format = if (s.saveHeic && HeicSupport.available) ExportFormat.HEIC else ExportFormat.JPEG,
@@ -754,43 +764,26 @@ internal object ShotSaver {
                 downscaleSharpen = CameraSettings.SMALL_SHARPEN,
                 hdrGainMap = s.hdrGainMap,
                 description = shot.description,
-                dateStamp = if (s.photoFrame == PhotoFrame.DATE_STAMP) DateStamp.format(shot.timeMs, s.dateStampFormat) else "",
-                dateStampStyle = s.dateStampStyle,
-                pentax645 = if (s.photoFrame == PhotoFrame.PENTAX_645 || s.photoFrame == PhotoFrame.CONTAX_645) {
-                    val info = img.shotInfo
-                    val fields = s.pentax645Fields
-                    val focalMm = info.focalLength35mm.takeIf { it.isFinite() && it > 0 } ?: info.focalLength
-                    val isoVal = info.iso.takeIf { it.isFinite() && it > 0 } ?: shot.iso.toDouble()
-                    val mode = when {
-                        s.monoMode -> "BW"
-                        s.filmMode -> "FILM"
-                        else -> "LOOK"
-                    }
-                    Pentax645Info(
-                        frameNumber = if (Pentax645Field.FRAME_NUMBER in fields) shot.frameNumber else null,
-                        mode = if (Pentax645Field.MODE in fields) mode else null,
-                        exposureTime = if (Pentax645Field.SHUTTER in fields) info.exposureTime else null,
-                        fNumber = if (Pentax645Field.APERTURE in fields) info.fNumber else null,
-                        compensationEv = if (Pentax645Field.EXPOSURE_COMP in fields) s.exposureEv else null,
-                        spotMetered = if (Pentax645Field.METERING in fields) shot.meter is MeterArea.Spot else null,
-                        focalLengthMm = if (Pentax645Field.FOCAL_LENGTH in fields) focalMm else null,
-                        iso = if (Pentax645Field.ISO in fields) isoVal else null,
-                        date = if (Pentax645Field.DATE in fields) Pentax645Frame.formatDate(shot.timeMs, s.dateStampFormat) else null,
-                        time = if (Pentax645Field.TIME in fields) Pentax645Frame.formatTime(shot.timeMs, s.timeStampFormat) else null,
-                        flipped = s.pentax645Flip,
-                        fieldOrder = s.pentax645Order.map { it.key },
-                        color = s.frameColor,
-                        autoColor = s.frameColorAuto,
-                        matchColor = s.frameColorMatch,
-                        style = if (s.photoFrame == PhotoFrame.CONTAX_645) FilmFrameStyle.CONTAX_645 else FilmFrameStyle.PENTAX_645,
-                    )
-                } else {
-                    null
-                },
                 monochromeImprint = s.monoMode,
-            )
+                phoneTimeZone = true,
+            ).with(imprint)
             Log.d(TAG, "${shot.name}: decode $decodeMs ms, analysis $analysisMs ms")
-            return Prepared(app, shot, img, shader, export, a.stats.key, a.autoBase.exposure, started)
+            val pick = CaptureRecipe.Pick.of(s)
+            val recipe = if (s.keepDng && shot.temporary == null && !displaySource) {
+                val shotParams = if (!portraitActive) params.copy(imprint = imprint) else params.copy(
+                    imprint = imprint,
+                    depthBlur = PORTRAIT_BLUR * 100f, depthFalloff = 50f, depthEdge = PORTRAIT_EDGE * 100f,
+                    depthFocus = ((depthMap?.focusDepth ?: 0.2f) * 100f).roundToInt().toFloat(),
+                )
+                val free = ShotDevelop.autoBase(a.autoBase, a.stats, sceneLight, shot.flashGuide != null, null)
+                CaptureRecipe(
+                    pick, RenderContext(decodeExtraBlack(shot), decodeBlackFix(shot)),
+                    CaptureRecipe.sceneOf(shotParams, autoBase, free, a.stats.hasFace, floors), facts = facts,
+                )
+            } else {
+                CaptureRecipe(pick, baked = BakedEffect.of(params.copy(imprint = imprint)), facts = facts)
+            }
+            return Prepared(app, shot, img, shader, export, a.stats.key, a.autoBase.exposure, started, recipe)
         } catch (t: Throwable) {
             img.close()
             throw t
@@ -803,6 +796,7 @@ internal object ShotSaver {
         val s = shot.settings
         val app = p.app
         val waitMs = ms(p.started)
+        if (p.recipe.baked == null) remember(app, shot.name, p.recipe)
         var previewJpeg: ByteArray? = null
         val previewMaxLongSide = s.rawPreview.maxLongSide
         val previewExport = if (s.embedDngPreview) {
@@ -820,7 +814,7 @@ internal object ShotSaver {
                 // Stacked: the cover takes the DNG's own stem (with its counter), so the pair always matches.
                 val stackStem = if (s.stacked && shot.temporary == null) StackedNames.stemOf(shot.name) else null
                 val sourceName = if (stackStem != null) "$stackStem.dng" else shot.name
-                val naming = if (stackStem != null) StackedNames.COVER_NAMING else CameraViewModel.JPEG_NAMING
+                val naming = PrivatePhotos.naming(app, if (stackStem != null) StackedNames.COVER_NAMING else CameraViewModel.JPEG_NAMING, s.onlyInApp)
                 Exporter(app).exportFile(p.image, shot.dng, sourceName, p.shader, p.export, naming, exportGpu(shot)) {}
                     .also {
                         val took = ms(exportStart)
@@ -829,6 +823,7 @@ internal object ShotSaver {
                     }
             }
             p.photoSaved = true
+            if (p.recipe.baked != null) remember(app, saved.name, p.recipe)
             Log.d(TAG, "saved ${saved.name} in ${ms(p.started)} ms (develop started after $waitMs ms)")
             if (previewExport != null) {
                 // If the standalone JPEG is smaller than the requested embedded preview (e.g. 3000 px JPEG with 12 MP
@@ -893,6 +888,31 @@ internal object ShotSaver {
                 withContext(Dispatchers.IO) { publishDng(app, shot.dng) }
             }
         }
+    }
+
+    /** Keeps how a photo was shot for the gallery's editor. Without it the photo is as good, so a failure only leaves a log line. */
+    private suspend fun remember(app: Application, name: String, recipe: CaptureRecipe) = withContext(Dispatchers.IO) {
+        runCatching { PhotoEditStore.get(app).putRecipe(PhotoEditStore.key(name), recipe) }
+            .onFailure { Log.w(TAG, "$name: record of the shot", it) }
+    }
+
+    /** A Pure RAW isn't developed: what the camera knew about it, for the first time the editor opens it. */
+    private fun undevelopedRecipe(shot: Shot): CaptureRecipe {
+        val s = shot.settings
+        return CaptureRecipe(
+            CaptureRecipe.Pick.of(s), RenderContext(decodeExtraBlack(shot), decodeBlackFix(shot)),
+            undeveloped = CaptureRecipe.Undeveloped(
+                noiseScale = ShotDevelop.noiseIsoScale(shot.platform.noise, s.front, shot.effectiveFrames),
+                captureEv = shot.compensationEv, lockedEv = shot.lockedExposureEv, flash = shot.flashGuide != null, white = shot.manualWhite,
+                iso = shot.iso, exposureSeconds = if (shot.exposureNs > 0L) shot.exposureNs / 1e9f else 0f, postRawBoost = shot.postRawBoost,
+                aspect = s.frameAspect, zoom = shot.digitalZoom,
+            ),
+            facts = ImprintFacts(
+                date = ImprintFacts.text(shot.timeMs), frameNumber = shot.frameNumber, mode = s.imprintMode,
+                exposureTime = if (shot.exposureNs > 0L) shot.exposureNs / 1e9 else 0.0, iso = shot.iso.toDouble(),
+                compensationEv = s.exposureEv, spotMetered = shot.meter is MeterArea.Spot,
+            ),
+        )
     }
 
     private fun ms(from: Long) = (System.nanoTime() - from) / 1_000_000
@@ -1100,35 +1120,6 @@ internal object ShotSaver {
             BitmapFactory.decodeStream(input, null, BitmapFactory.Options().apply { inSampleSize = 16 })
         }
     }.getOrNull()
-
-    /**
-     * Colour denoise from the shot's measured colour noise (~30 ms; Auto's calibration, [AutoTone.measuredNoiseSettings]
-     * at the develop's [exposure]), at least the luma [denoise] it used to follow; null (follows [denoise]) when the
-     * raw can't be measured. The ISO table under-rated low-ISO night shots: a merged burst at ISO 20-150 got no colour
-     * denoise, yet the phone's lens shading had lifted its corners up to 3.4x, and lifted shadows showed the colour
-     * speckle (Pixel 9 Pro test, 2026-10-30). Luma stays on the ISO table (the owner's call: luma noise is right).
-     * The shader scales this towards the corners by the shading gain (develop.glsl `colorNoiseScale`).
-     */
-    private fun measuredColorDenoise(noise: NoiseLevel, exposure: Float, denoise: Float): Float? {
-        if (!noise.measured) return null
-        return maxOf(AutoTone.measuredNoiseSettings(noise, exposure).second, denoise)
-    }
-
-    /**
-     * Denoise for a phone shot at high ISO, by "equivalent" ISO (shot ISO x noise scale): unchanged up to 3200
-     * (back ISO 800), then 6400 -> 60, 12800 -> 80, 25600 and up -> 100 (back ISO 1600 / 3200 / 6400; selfie
-     * 800 / 1600 / 3200), interpolated in stops. Above 65 the shader adds its coarse stage.
-     */
-    private fun highIsoDenoise(equivalentIso: Float): Float {
-        if (equivalentIso <= 3200f) return 0f
-        val stops = log2(equivalentIso / 3200f) // 1 at 6400, 2 at 12800, 3 at 25600
-        return when {
-            stops <= 1f -> 60f * stops // the auto table already gives ~45 at 6400; max() keeps the higher
-            stops <= 2f -> 60f + 20f * (stops - 1f)
-            stops <= 3f -> 80f + 20f * (stops - 2f)
-            else -> 100f
-        }.roundToInt().toFloat()
-    }
 }
 
 /**

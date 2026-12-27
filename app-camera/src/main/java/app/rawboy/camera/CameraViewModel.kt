@@ -127,8 +127,23 @@ import app.rawboy.camera.capture.PrefsRawVideoFallbackStore
 import app.rawboy.camera.capture.RawVideoFacts
 import app.rawboy.camera.capture.RawVideoFailure
 import app.rawboy.camera.capture.RawVideoTake
+import app.rawboy.camera.capture.Still
 import app.rawboy.camera.capture.VideoCaptureEngines
 import app.rawboy.camera.capture.VideoEngineChoice
+import app.rawboy.camera.edit.LookPick
+import app.rawboy.camera.gallery.GalleryPairing
+import app.rawboy.camera.gallery.PrivatePhotos
+import app.rawboy.camera.timelapse.ExposureRamp
+import app.rawboy.camera.timelapse.IntervalCamera
+import app.rawboy.camera.timelapse.IntervalEnd
+import app.rawboy.camera.timelapse.IntervalForecast
+import app.rawboy.camera.timelapse.IntervalFormat
+import app.rawboy.camera.timelapse.IntervalRecorder
+import app.rawboy.camera.timelapse.IntervalText
+import app.rawboy.camera.timelapse.SeriesDevelop
+import app.rawboy.camera.timelapse.SeriesFirst
+import app.rawboy.camera.timelapse.SeriesSource
+import app.rawboy.camera.timelapse.TimelapseManifest
 import app.rawboy.rawvideo.TorchRules
 import app.rawboy.rawvideo.LiveRawVideoRecorder
 import app.rawboy.rawvideo.RawVideoFormat
@@ -170,6 +185,7 @@ import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
+import kotlin.math.log2
 import kotlin.math.max
 import kotlin.math.pow
 import kotlin.math.roundToInt
@@ -251,6 +267,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
      * Whether the continuous RAW ring buffer should be streaming for ZSL burst stacking right now.
      */
     private fun zslBurstOn(s: CameraSettings, lowLightNow: Boolean = lowLight.value): Boolean {
+        if (seriesModeOn()) return false
         val e = s.effectiveFor(isStreetActive)
         val hardwareDepth = e.saveDepth && e.depthSource != DepthSource.AI
         return platform.preview.rawViewfinder && e.zslBurst && !_videoMode.value &&
@@ -284,7 +301,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /** The depth stream the controller should add to stills: the chosen source while Save depth map is on. */
-    private fun depthStream(s: CameraSettings): DepthSource? = s.effectiveFor(isStreetActive).takeIf { it.saveDepth }?.depthSource
+    private fun depthStream(s: CameraSettings): DepthSource? = if (seriesModeOn()) null else s.effectiveFor(isStreetActive).takeIf { it.saveDepth }?.depthSource
 
     /**
      * Settings › Share device report: gathers [DeviceReportCollector]'s report into a text file in the cache (one,
@@ -412,16 +429,16 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         gallery.restrictTo(emptySet())
     }
 
+    /** The gallery's editor saved a photo: it is shown too when the camera is open over the lock screen. */
+    fun onEditSaved(uri: Uri) {
+        _sessionGalleryUris.update { it + uri }
+        viewModelScope.launch { gallery.refresh(if (_sessionOnlyGallery.value) _sessionGalleryUris.value else null) }
+    }
+
     /** Refreshes the shutter thumbnail after closing the internal gallery (e.g. after deleting the latest shot). */
     fun syncLastShotFromGallery() {
         viewModelScope.launch {
-            val newest = gallery.items.value.firstOrNull()
-            if (newest == null) {
-                _lastShot.value = null
-                return@launch
-            }
-            val bmp = gallery.loadThumbnail(newest, sizePx = 160)
-            _lastShot.value = bmp?.let { LastShot(Uri.parse(newest.primary.id), it) }
+            _lastShot.value = gallery.lastShot()
         }
     }
 
@@ -617,6 +634,319 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     /** LONG mode applies now: not in Easy or Street mode, which have no long exposures. */
     private fun longModeOn(): Boolean = _longMode.value && !_videoMode.value && !isStreetActive && !_settings.value.easy
 
+    // ---- TIMELAPSE: a series of single frames ([IntervalRecorder]) ----
+
+    /** The series' settings, clock and state. */
+    val interval = IntervalRecorder(application, viewModelScope)
+
+    private val _seriesMode = MutableStateFlow(false)
+
+    /** The TIMELAPSE mode beside Photo, Long and Video; never remembered, off at launch. */
+    val seriesMode = _seriesMode.asStateFlow()
+
+    private val _seriesStarting = MutableStateFlow(false)
+
+    /** The shutter was pressed and the camera is being held still for the first frame. */
+    val seriesStarting = _seriesStarting.asStateFlow()
+
+    /** What the end of a series says; stays until it is closed, because the person may come back hours later. */
+    data class SeriesNote(val text: String, val warning: Boolean, val id: String?)
+
+    private val _seriesNote = MutableStateFlow<SeriesNote?>(null)
+    val seriesNote = _seriesNote.asStateFlow()
+
+    private val _lastSeries = MutableStateFlow<String?>(null)
+
+    /** The series that just ended: the gallery button opens its editor until the next shot. */
+    val lastSeries = _lastSeries.asStateFlow()
+    private var seriesJob: Job? = null
+
+    /** What the running session was made for ([seriesSessionKind]). */
+    private var seriesSession: String? = null
+
+    /** Held for the series and given back at its end: Exposure (null: ISO and shutter were by hand already), the white, the locks. */
+    private class SeriesHeld(val exposureEv: Float?, val white: Boolean, val aeLock: Boolean, val focus: Boolean)
+
+    private var seriesHeld: SeriesHeld? = null
+
+    /** TIMELAPSE applies now: not in Easy or Street mode. */
+    private fun seriesModeOn(): Boolean = _seriesMode.value && !_videoMode.value && !isStreetActive && !_settings.value.easy
+
+    /** A series is being shot, or about to be. */
+    private fun seriesBusy(): Boolean = interval.run.value != null || _seriesStarting.value
+
+    /** The session TIMELAPSE needs on [inf] instead of the photo's; null: the photo's own will do. */
+    private fun seriesSessionKind(inf: CameraController.Info): String? = when {
+        !seriesModeOn() -> null
+        !interval.settings.value.format.isRaw -> SERIES_JPEG
+        inf.hiRes || _settings.value.saveDepth -> SERIES_RAW
+        else -> null
+    }
+
+    /** This lens can't keep frames in the chosen format: it has no RAW. */
+    fun seriesFormatMissing(format: IntervalFormat = interval.settings.value.format): Boolean = format.isRaw && info?.raw == false
+
+    /** TIMELAPSE on or off (back to PHOTO). Leaves video, LONG and double exposure. */
+    fun setSeriesMode(on: Boolean) {
+        if (_seriesMode.value == on) return
+        if (_recordingMs.value != null || _longExposing.value || seriesBusy() || selfTimerJob != null || doubleBusy) return
+        if (on && _videoMode.value) setVideoMode(false)
+        if (on && _longMode.value) setLongMode(false)
+        if (on && _doubleMode.value) setDoubleMode(false)
+        if (on) _seriesMode.value = true else leaveSeriesMode()
+        syncRawRing()
+        syncManual()
+        syncSeriesSession()
+        if (on) viewModelScope.launch { interval.refreshFree() }
+    }
+
+    private fun leaveSeriesMode() {
+        _seriesMode.value = false
+        _lastSeries.value = null
+        interval.smoothHint.value = false
+        interval.change { it.copy(smooth = false) }
+    }
+
+    /** The series' format: the camera runs in it at once, so that the viewfinder and the first frame match. */
+    fun setSeriesFormat(format: IntervalFormat) {
+        if (seriesBusy()) return
+        interval.change { it.copy(format = format) }
+        syncSeriesSession()
+    }
+
+    private fun syncSeriesSession() {
+        val inf = info ?: return
+        if (surfaceTexture == null || _status.value != CameraStatus.READY || controller.videoSession) return
+        if (seriesSessionKind(inf) == seriesSession) return
+        if (activeCaptures == 0) restartCamera() else restartAfterCapture = true
+    }
+
+    /** ISO or shutter by hand: the exposure is the person's, so nothing follows the light. */
+    fun smoothAvailable(manual: ManualExposure?): Boolean = manual == null || seriesBusy()
+
+    /** The shutter in TIMELAPSE: starts a series, or asks before ending the one under way. */
+    private fun seriesShutter() {
+        if (interval.run.value != null) {
+            interval.keepLight()
+            interval.asksToStop.value = true
+            return
+        }
+        // A second press while the series is getting ready calls it off.
+        if (seriesJob != null) {
+            endSeries(IntervalEnd.STOPPED)
+            _message.value = null
+            return
+        }
+        if (!resumed || _status.value != CameraStatus.READY || activeCaptures > 0) return
+        val s = interval.settings.value
+        when (IntervalRecorder.refusal(app, Long.MAX_VALUE)) {
+            IntervalEnd.HEAT -> return showMessage(tr("The phone is too hot to record"))
+            IntervalEnd.BATTERY -> return showMessage(tr("The battery is too low to record"))
+            else -> Unit
+        }
+        interval.checkFree()
+        val missing = IntervalForecast.missing(if (s.endless) s.bytesPerFrame(s.format) else s.bytes(s.format), interval.free.value ?: 0L)
+        if (missing > 0) {
+            val size = android.text.format.Formatter.formatShortFileSize(app, missing)
+            return showMessage(tr("Not enough space for this series: %s missing. Choose a lighter format or a shorter series.", size))
+        }
+        val inf = info ?: return
+        if (seriesFormatMissing()) return showMessage(tr("This lens can't shoot this format: pick another one"))
+        if (inf.isoRange == null || inf.exposureRangeNs == null) return showMessage(tr("This camera can't shoot a series"))
+        val byHand = _manualExposure.value != null
+        _manualExposure.value?.let {
+            if (it.exposureNs / 1e9 > s.step * 0.8) {
+                return showMessage(tr("The shutter is as long as the interval: make one of them shorter or longer"))
+            }
+        }
+        // The exposure the readout shows, held as ISO and shutter by hand are: the picture doesn't change.
+        val exposureEv = _settings.value.exposureEv
+        val locked = _exposureLocked.value
+        val held = takeOverExposure() ?: return showMessage(tr("The camera is still measuring the light: try again"))
+        if (_tracking.value) releaseFocus()
+        val focus = _focusPoint.value != null
+        applyManual(held)
+        val freeWhite = _manualWhite.value == null
+        if (freeWhite) setWhiteBalanceLock(true)
+        seriesHeld = SeriesHeld(if (byHand) null else exposureEv, freeWhite, locked, focus)
+        interval.smoothHint.value = false
+        _lastSeries.value = null
+        _seriesNote.value = null
+        // Smooth exposure is for a camera that metered; by hand it stays where it was put.
+        val smooth = s.smooth && !byHand
+        _seriesStarting.value = true
+        seriesJob = viewModelScope.launch {
+            // The held exposure needs a few frames to arrive, and focus to finish its move; then everything stands.
+            delay(SERIES_SETTLE_MS)
+            controller.setSeriesHold(true)
+            delay(SERIES_HOLD_MS)
+            if (!s.format.isRaw) {
+                // The phone's processing settles over its first photos: on the iPhone they came out up to 15% brighter than the rest.
+                _message.value = tr("The series is about to start. Press again to cancel")
+                repeat(SERIES_WARM_UP) {
+                    val warm = File(app.cacheDir, "series-warm-up.jpg")
+                    runCatching { seriesFrame(warm, false, 0) }.onFailure { if (it is CancellationException) throw it }
+                    warm.delete()
+                    delay(SERIES_WARM_UP_MS)
+                }
+            }
+            seriesJob = null
+            _seriesStarting.value = false
+            beginSeries(smooth)
+        }
+    }
+
+    /** One frame of a series into [file] at the held exposure; the exposure it was really taken at. */
+    private suspend fun seriesFrame(file: File, raw: Boolean, degrees: Int): Still {
+        val m = _manualExposure.value ?: throw java.io.IOException("No exposure is held")
+        // The camera may not close under the frame: whoever wants it closed waits for this count.
+        activeCaptures++
+        _capturing.value = activeCaptures
+        try {
+            val orientation = controller.exifOrientation(degrees, _settings.value.mirrorSelfie)
+            val fix = if (_settings.value.geotag) location.current() else null
+            return withContext(Dispatchers.IO) {
+                val still = file.outputStream().buffered(1 shl 20).use {
+                    controller.captureDng(orientation, it, location = fix, manual = CameraController.Program(m.exposure, m.meteredGain))
+                }
+                if (!raw) tagJpeg(file, orientation, fix)
+                still
+            }
+        } finally {
+            withContext(NonCancellable + Dispatchers.Main.immediate) {
+                activeCaptures--
+                if (activeCaptures == 0) {
+                    if (!resumed) stopCamera() else if (restartAfterCapture) restartCamera()
+                    if (covered) applyCovered()
+                }
+                _capturing.value = activeCaptures
+            }
+        }
+    }
+
+    private fun beginSeries(smooth: Boolean) {
+        val held = _manualExposure.value
+        val inf = info
+        if (held == null || inf == null || _status.value != CameraStatus.READY || !resumed) {
+            // Nothing has begun yet, so there is no series to end: only what was held for it.
+            releaseSeries()
+            _message.value = tr("The series did not start: try again")
+            return
+        }
+        val raw = interval.settings.value.format.isRaw
+        // One way up for the whole series, however the tripod is touched.
+        val degrees = deviceDegrees
+        var iso = held.iso.toFloat()
+        val camera = IntervalCamera(
+            capture = { file ->
+                val result = seriesFrame(file, raw, degrees).result
+                val ns = result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: _manualExposure.value?.exposureNs ?: 0L
+                iso = isoOf(result).takeIf { it > 0f } ?: iso
+                ExposureRamp.Exposure(ns / 1e9, iso.toDouble())
+            },
+            offset = { live?.stats?.key?.takeIf { it > 0f }?.let { log2(it.toDouble()) } },
+            expose = { e -> _manualExposure.value?.let { applyManual(it.withShutter((e.seconds * 1e9).toLong()).withIso(e.iso.roundToInt())) } },
+            start = ExposureRamp.Exposure(held.exposureNs / 1e9, held.iso.toDouble()),
+            isoRange = held.isoRange.first.toDouble()..held.isoRange.last.toDouble(),
+            secondsRange = held.exposureRangeNs.first / 1e9..held.exposureRangeNs.last / 1e9,
+        )
+        val s = current
+        val zoom = if (s.zoomMode == ZoomMode.ZOOM) _zoom.value else 1f
+        val first = SeriesFirst(
+            settings = s, platform = platform, developEv = held.developEv, captureEv = held.capturedEv,
+            meter = meterArea().let { if (it is MeterArea.Spot) it.turned(degrees) else it }.zoomed(zoom),
+            matchKey = live?.let { it.stats.key * 2f.pow(-it.captureEv) }, digitalZoom = zoom, white = _manualWhite.value,
+            cameraId = inf.physicalId ?: inf.openId, iso = held.iso.toFloat(),
+        )
+        interval.onFirstFrame = { file, id -> describeSeries(id, file, first) }
+        interval.onEnd = ::seriesEnded
+        try {
+            interval.start(camera, smooth)
+        } catch (e: Exception) {
+            Log.w(TAG, "series start", e)
+            _message.value = tr("Could not start the series: %s", e.message ?: e.javaClass.simpleName)
+            releaseSeries()
+        }
+    }
+
+    /** The person's own stop, after the question. */
+    fun stopSeries() {
+        val run = interval.run.value ?: return
+        endSeries(if (run.planned == null) IntervalEnd.DONE else IntervalEnd.STOPPED)
+    }
+
+    /** Ends the series, whatever stage it is at; nothing without one. */
+    private fun endSeries(end: IntervalEnd) {
+        seriesJob?.let {
+            it.cancel()
+            seriesJob = null
+            _seriesStarting.value = false
+            releaseSeries()
+            // Not one frame yet, so no series to report: only that it never began.
+            if (end != IntervalEnd.STOPPED) _seriesNote.value = SeriesNote(tr("The series did not start: try again"), true, null)
+        }
+        interval.stop(end)
+    }
+
+    private fun seriesEnded(m: TimelapseManifest?, end: IntervalEnd) {
+        releaseSeries()
+        if (m == null) {
+            _seriesNote.value = SeriesNote(tr("Not one frame was taken: the series is not kept"), true, null)
+            return
+        }
+        _lastSeries.value = m.id
+        val frames = IntervalText.frames(m.frameCount)
+        val clip = IntervalForecast.clock(IntervalForecast.clipSeconds(m.frameCount))
+        val text = when (end) {
+            IntervalEnd.DONE, IntervalEnd.STOPPED -> tr("Series done: %s, a clip of %s. It is in the RawBoy gallery.", frames, clip)
+            IntervalEnd.SPACE -> tr("Almost no space left. The series has ended, %s kept.", frames)
+            IntervalEnd.HEAT -> tr("The phone got too hot. The series has ended, %s kept.", frames)
+            IntervalEnd.BATTERY -> tr("The battery is almost empty. The series has ended, %s kept.", frames)
+            IntervalEnd.INTERRUPTED -> tr("The series was interrupted. %s kept: a clip can be made of them.", frames)
+        }
+        _seriesNote.value = SeriesNote(text, end != IntervalEnd.DONE && end != IntervalEnd.STOPPED, m.id)
+    }
+
+    fun closeSeriesNote() {
+        _seriesNote.value = null
+    }
+
+    /** The camera meters, focuses and balances white by itself again, as it did before the series. */
+    private fun releaseSeries() {
+        controller.setSeriesHold(false)
+        val held = seriesHeld ?: return
+        seriesHeld = null
+        held.exposureEv?.let {
+            releaseManualExposure()
+            setExposure(it)
+            // AE LOCK meters again and locks, as after a lens switch: the light may have changed over the series.
+            if (held.aeLock) relockFrames = RELOCK_AFTER_FRAMES
+        }
+        if (held.white) setWhiteBalanceLock(false)
+        if (!held.focus && _focusPoint.value != null) releaseFocus()
+    }
+
+    /** The develop, size and cover of a series, from its first frame. Goes on when the camera is left. */
+    private fun describeSeries(id: String, file: File, first: SeriesFirst) {
+        val look = LookPick.of(first.settings).text
+        ShotSaver.scope.launch(Dispatchers.Default) {
+            try {
+                val found = SeriesDevelop.of(app, file, first)
+                withContext(Dispatchers.Main) {
+                    interval.describe(id) {
+                        it.copy(width = found.width, height = found.height, series = it.series?.copy(shot = found.shot, context = found.context, look = look))
+                    }
+                }
+                interval.store.load(id)?.let { m -> SeriesSource.of(app, interval.store, m)?.use { it.writeCover() } }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                // The editor works it out from the frame when it is opened.
+                Log.w(TAG, "series develop", e)
+            }
+        }
+    }
+
     private val _doubleMode = MutableStateFlow(false)
 
     /** Double exposure (two shots on one picture), a PHOTO switch beside Film and B&W; never remembered, off at launch. */
@@ -788,12 +1118,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     fun hasAudioPermission() = audioGranted
 
     fun setVideoMode(on: Boolean) {
-        if (_recordingMs.value != null || _longExposing.value || selfTimerJob != null || doubleBusy) return
+        if (_recordingMs.value != null || _longExposing.value || seriesBusy() || selfTimerJob != null || doubleBusy) return
         _videoMode.value = on
         if (on) {
             _longMode.value = false
             _doubleMode.value = false
             discardDoubleExposure()
+            leaveSeriesMode()
         }
         if (!on) {
             setVideoTorch(false)
@@ -815,8 +1146,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
      * hand wait while it is on (both are held for when it's off again).
      */
     fun setLongMode(on: Boolean) {
-        if (_recordingMs.value != null || _longExposing.value || selfTimerJob != null || doubleBusy) return
+        if (_recordingMs.value != null || _longExposing.value || seriesBusy() || selfTimerJob != null || doubleBusy) return
         if (on && _videoMode.value) setVideoMode(false)
+        if (on) setSeriesMode(false)
         if (on && _doubleMode.value) {
             _doubleMode.value = false
             discardDoubleExposure()
@@ -834,9 +1166,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
      * lets go of a held first shot.
      */
     fun setDoubleMode(on: Boolean) {
-        if (_recordingMs.value != null || _longExposing.value || selfTimerJob != null || doubleBusy) return
+        if (_recordingMs.value != null || _longExposing.value || seriesBusy() || selfTimerJob != null || doubleBusy) return
         if (on && _videoMode.value) setVideoMode(false)
         if (on && _longMode.value) setLongMode(false)
+        if (on) setSeriesMode(false)
         if (!on) discardDoubleExposure()
         if (_doubleMode.value == on) return
         _doubleMode.value = on
@@ -994,6 +1327,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private fun sessionSpecOf(inf: CameraController.Info): SessionSpec {
         if (!_videoMode.value) {
             _videoEngine.value = null
+            if (seriesSessionKind(inf) != null) {
+                // A lens that can't take the format keeps its own session: the shutter says so (seriesFormatMissing).
+                inf.forSeries(jpeg = !interval.settings.value.format.isRaw)?.let { return SessionSpec(it, video = false, uhd = false, hlg10 = false) }
+            }
             return SessionSpec(inf, video = false, uhd = false, hlg10 = false)
         }
         val choice = rawVideoChoice(inf)
@@ -1107,6 +1444,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val s = _settings.value
         if (_videoMode.value) return controller.rawVideoSession && !isStreetActive && !s.easy
         if (longModeOn() || doubleModeOn()) return false
+        // A series holds the exposure on every lens (a finished photo is taken at exactly that), and never fires the flash.
+        if (seriesModeOn()) return true
         val flashOn = s.flash != FlashMode.OFF && (inf.hasFlash || _screenFlashCamera.value)
         return !isStreetActive && !s.easy && inf.raw && !flashOn
     }
@@ -1144,18 +1483,21 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val frame = controller.frames.value
         val metered = controller.meteredGain(frame) ?: return null
         val ev = current.exposureEv
+        // A finished photo has no develop to make up what AE leaves to the phone's digital gain: a series of them takes it as ISO.
+        val digital = if (seriesSession == SERIES_JPEG && frame != null) max(1f, frame.postRawBoost / controller.stillGain(frame)) else 1f
         val shown = if (_videoMode.value) {
             // RAW video: the frame's own time, its digital boost moved into the ISO (the develop makes up the rest).
             val f = frame?.takeIf { it.exposureNs > 0L && it.iso > 0f } ?: return null
             ExposureProgram.Exposure(f.exposureNs, (f.iso * f.postRawBoost).toInt())
         } else {
-            controller.stillExposure(ev, frame) ?: return null
+            val still = controller.stillExposure(ev, frame) ?: return null
+            still.copy(iso = (still.iso * digital).roundToInt())
         }
         val autoEv = if (_videoMode.value) {
             val appliedBias = videoAppliedBiasEv(current)
             (gradedRawVideoBaseEv(current) ?: 0f) - appliedBias
         } else {
-            live?.auto?.exposure ?: return null
+            (live?.auto?.exposure ?: return null) - log2(digital)
         }
         return ManualExposure.takeOver(shown, metered, autoEv, ev, isoR.lower..isoR.upper, expR)
     }
@@ -1370,6 +1712,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             viewModelScope.launch(Dispatchers.IO) {
                 runCatching { MediaStoreOutput.deleteStalePending(app.contentResolver) }
                     .onFailure { Log.w(TAG, "stale pending sweep", it) }
+                // Series a crash left behind keep their frames as interrupted ones.
+                runCatching { interval.store.removeUnfinished(IntervalRecorder.live) }.onFailure { Log.w(TAG, "unfinished series", it) }
                 // Temporary raws of shots a killed process never developed: saved as they are, never lost.
                 val recovered = runCatching {
                     UnsavedShots.adoptLeftovers(app) { ShotSaver.latestId == 0L && ShotSaver.pending.value == 0 }
@@ -2040,7 +2384,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun applyCovered() {
         val hold = covered || _idleStage.value == IdlePolicy.Stage.SLEEP
-        val held = hold && activeCaptures == 0 && _recordingMs.value == null
+        val held = hold && activeCaptures == 0 && _recordingMs.value == null && !seriesBusy()
         // A held (covered or sleeping) viewfinder never leaves the LED burning: stopRepeating alone may not put it out.
         if (held) setVideoTorch(false)
         controller.holdPreview(held)
@@ -2181,7 +2525,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             appliedActivityMs = activity
             idleClock.activity(activity)
         }
-        val busy = _recordingMs.value != null || activeCaptures > 0 || _selfTimerLeft.value != null || _longExposing.value
+        val busy = _recordingMs.value != null || activeCaptures > 0 || _selfTimerLeft.value != null || _longExposing.value || seriesBusy()
         val inputs = IdlePolicy.Inputs(
             busy = busy,
             tripod = _tripod.value,
@@ -2399,9 +2743,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         _photoLaunches.value++
         photoLaunch?.cancel()
         photoLaunch = viewModelScope.launch {
-            combine(_recordingMs, _longExposing) { recording, exposing -> recording == null && !exposing }.first { it }
+            combine(_recordingMs, _longExposing, _seriesStarting, interval.run) { recording, exposing, starting, run ->
+                recording == null && !exposing && !starting && run == null
+            }.first { it }
             if (_videoMode.value) setVideoMode(false)
             if (_longMode.value) setLongMode(false)
+            setSeriesMode(false)
         }
     }
 
@@ -2557,6 +2904,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         ShotSaver.flushStreetPacing()
         cancelSelfTimer()
         stopRecording() // a recording never carries on in the background
+        endSeries(IntervalEnd.INTERRUPTED) // nor does a series: no camera there. Its frames are kept
         setVideoTorch(false) // nor does the torch
         updateMotionSensors() // a recording still finishing keeps them until it is written
         updateLocation()
@@ -2588,6 +2936,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun restartCamera() {
+        // The restarted camera would meter every frame by itself, and the video would flicker.
+        endSeries(IntervalEnd.INTERRUPTED)
         restartAfterCapture = false
         startJob?.cancel()
         startJob = null
@@ -2698,24 +3048,25 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 val gen = ++frameGeneration
                 rawFrames.clear(gen)
                 // The viewfinder follows the stream actually started (4K 16:9, 1080p 16:9, or 4:3).
-                val streamed = if (controller.videoSession) spec.stream else inf
+                val streamed = if (controller.videoSession || spec.stream !== inf) spec.stream else inf
+                seriesSession = if (controller.videoSession) null else seriesSessionKind(inf)
                 val hlg10 = controller.hlg10Session
                 _video16x9Stream.value = controller.videoSession && (
                     if (controller.rawVideoSession) !current.videoMotionData
                     else streamed.previewSize.width * 9 == streamed.previewSize.height * 16
                     )
                 _frame.value = if (controller.rawVideoSession) rawVideoFrame(inf, gen)
-                else if (controller.rawViewfinderStreams(inf)) ViewfinderRenderer.Frame(
+                else if (controller.rawViewfinderStreams(streamed)) ViewfinderRenderer.Frame(
                     // Prototype: the raw stream, binned 2x2 and cropped to the preview's aspect as the ISP's preview is.
-                    bufferWidth = (inf.rawSize.width * inf.previewCropX / 2f).toInt().coerceAtLeast(1),
-                    bufferHeight = (inf.rawSize.height * inf.previewCropY / 2f).toInt().coerceAtLeast(1),
-                    rotation = inf.sensorOrientation,
-                    fullWidth = inf.viewfinderWidth,
-                    fullHeight = inf.viewfinderHeight,
-                    mirror = inf.isFront,
+                    bufferWidth = (streamed.rawSize.width * streamed.previewCropX / 2f).toInt().coerceAtLeast(1),
+                    bufferHeight = (streamed.rawSize.height * streamed.previewCropY / 2f).toInt().coerceAtLeast(1),
+                    rotation = streamed.sensorOrientation,
+                    fullWidth = streamed.viewfinderWidth,
+                    fullHeight = streamed.viewfinderHeight,
+                    mirror = streamed.isFront,
                     raw = true,
-                    rawCropX = inf.previewCropX,
-                    rawCropY = inf.previewCropY,
+                    rawCropX = streamed.previewCropX,
+                    rawCropY = streamed.previewCropY,
                     generation = gen,
                 ) else ViewfinderRenderer.Frame(
                     bufferWidth = streamed.previewSize.width,
@@ -2765,6 +3116,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 Log.w(TAG, "camera start", e)
                 _message.value = tr("Camera: %s", e.message ?: e.javaClass.simpleName)
                 _status.value = CameraStatus.FAILED
+                endSeries(IntervalEnd.INTERRUPTED)
                 clearQueuedShutter()
                 startJob = null
             }
@@ -2956,7 +3308,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val clamped = value.coerceIn(range.start, range.endInclusive)
         val curFactor = lensFactor(cur, all)
 
-        if (commitLensSwitch && _recordingMs.value == null && !_longExposing.value) {
+        if (commitLensSwitch && _recordingMs.value == null && !_longExposing.value && !seriesBusy()) {
             val decision = ZoomPolicy.decide(clamped, policyLenses, currentLensId = cur.label, lowLight = lowLight.value)
             applyZoomDecision(decision, cur, all)
         } else {
@@ -2969,7 +3321,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     fun selectZoomPreset(preset: ZoomPolicy.Preset) {
         val cur = info ?: return
         val all = _lenses.value.ifEmpty { listOf(cur) }
-        if (_recordingMs.value != null || _longExposing.value) {
+        if (_recordingMs.value != null || _longExposing.value || seriesBusy()) {
             val curFactor = lensFactor(cur, all)
             if (preset.factor >= curFactor * 0.99f) {
                 _displayZoom.value = preset.factor
@@ -3332,7 +3684,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     /** Switches to the lens labelled [label] (UW, W, T) on the current side (Lens switch mode). */
     fun selectLens(label: String) {
-        if (_recordingMs.value != null || _longExposing.value) return // the camera session would restart under the recording or exposure
+        if (_recordingMs.value != null || _longExposing.value || seriesBusy()) return // the camera session would restart under the recording or exposure
         val all = _lenses.value
         val lens = all.firstOrNull { it.label == label } ?: return
         if (lens === info) return
@@ -3346,7 +3698,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     /** Back cameras <-> selfie camera (its main lens). */
     fun switchFacing() {
-        if (_recordingMs.value != null || _longExposing.value) return
+        if (_recordingMs.value != null || _longExposing.value || seriesBusy()) return
         val front = !_settings.value.front
         val all = lensesBySide?.get(front).orEmpty()
         val lens = all.firstOrNull { it.label == "W" } ?: all.firstOrNull() ?: return
@@ -3540,7 +3892,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
      * [PreviewLevel.STILL_WHITE_BALANCED]. Main thread.
      */
     private fun meterRawIfUncalibrated() {
-        if (isStreetActive) return
+        if (isStreetActive || seriesModeOn()) return
         val lens = info ?: return
         val settings = _settings.value
         val key = settings.lensKey(lens.hiRes)
@@ -3898,7 +4250,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     /** Steps [delta] positions (+1 next, -1 previous, wrapping) through the active mode's looks. Disabled in Easy/Street and while recording. */
     fun stepLook(delta: Int): Look? {
         val s = current
-        if (s.easy || isStreetActive || _recordingMs.value != null) return null
+        if (s.easy || isStreetActive || _recordingMs.value != null || seriesBusy()) return null
         val next = Looks.step(s.activeLooks, s.look.id, delta, wrap = true) ?: return null
         setLook(next.id)
         return next
@@ -3930,6 +4282,26 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     fun setWarmth(v: Float) = change { it.copy(warmth = v) }
     fun setJpegQuality(q: Int) = change { it.copy(jpegQuality = q.coerceIn(CameraSettings.MIN_QUALITY, 100)) }
     fun setSaveHeic(on: Boolean) = change { it.copy(saveHeic = on) }
+    fun setOnlyInApp(on: Boolean) = change { it.copy(onlyInApp = on) }
+
+    /** How many files are only in RawBoy, and their size; counted again when Settings asks. */
+    private val _privateSpace = MutableStateFlow(0 to 0L)
+    val privateSpace = _privateSpace.asStateFlow()
+
+    fun countPrivate() {
+        viewModelScope.launch { _privateSpace.value = withContext(Dispatchers.IO) { PrivatePhotos.space(app) } }
+    }
+
+    /** Moves everything that is only in RawBoy to the phone's gallery. */
+    fun movePrivateToPhotos() {
+        viewModelScope.launch {
+            val all = withContext(Dispatchers.IO) { GalleryPairing.pair(PrivatePhotos.entries(app), Edition.JPEG_SUFFIX) }
+            val moved = gallery.moveToPhotos(all, if (_sessionOnlyGallery.value) _sessionGalleryUris.value else null)
+            _message.value = if (moved == all.size) tr("Moved to Photos: %s", moved) else tr("Moved to Photos: %s of %s", moved, all.size)
+            countPrivate()
+        }
+    }
+
     fun setKeepDng(keep: Boolean) = change { it.copy(keepDng = keep) }
     fun setRawWithJpeg(on: Boolean) = change { it.copy(rawWithJpeg = on) }
     fun setStackRawJpeg(on: Boolean) = change { it.copy(stackRawJpeg = on) }
@@ -4066,7 +4438,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
      * running: a self-timer, subject tracking, the histogram and level, and video's motion data.
      */
     fun setEasy(on: Boolean) {
-        if (_recordingMs.value != null || _longExposing.value || doubleBusy) return
+        if (_recordingMs.value != null || _longExposing.value || seriesBusy() || doubleBusy) return
         val prev = current
         if (on) {
             _streetSession.value = false
@@ -4096,7 +4468,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     /** Persistent Street mode toggle in Settings (mutually exclusive with Easy mode). */
     fun setStreet(on: Boolean) {
-        if (_recordingMs.value != null || _longExposing.value || doubleBusy) return
+        if (_recordingMs.value != null || _longExposing.value || seriesBusy() || doubleBusy) return
         val prev = current
         val wasActive = isStreetActive
         if (on) discardDoubleExposure()
@@ -4346,6 +4718,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
      * the session delivers its first frame.
      */
     fun shutter() {
+        if (seriesModeOn()) return seriesShutter()
         if (_longExposing.value) {
             _longExposing.value = false
             controller.stopLongExposure()
@@ -4660,7 +5033,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 Shot(shotId, Uri.fromFile(file), "$baseName.jpg", file, settings.copy(keepDng = false), platform = platform, viewfinderKey = null, iso = isoOf(result.result), exposureNs = exposureNs, postRawBoost = postRawBoost, meter = meter, compensationEv = result.compensationEv, description = result.description, frameNumber = frameNumber, cameraId = cameraId, digitalZoom = shotZoom)
             } else if (settings.keepDng) {
                 val (uri, name) = withContext(Dispatchers.IO) {
-                    MediaStoreOutput.create(resolver, baseName, "dng", DNG_MIME, if (settings.stacked) StackedNames.ORIGINAL_NAMING else RAW_NAMING)
+                    val naming = if (settings.stacked) StackedNames.ORIGINAL_NAMING else RAW_NAMING
+                    MediaStoreOutput.create(resolver, baseName, "dng", DNG_MIME, PrivatePhotos.naming(app, naming, settings.onlyInApp))
                 }
                 val dngStart = System.nanoTime()
                 val dngPending = settings.embedDngPreview
@@ -4681,7 +5055,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         result
                     }
                 } catch (t: Throwable) {
-                    withContext(Dispatchers.IO + NonCancellable) { resolver.delete(uri, null, null) }
+                    withContext(Dispatchers.IO + NonCancellable) { MediaStoreOutput.delete(resolver, uri) }
                     throw t
                 }
                 Log.d(TAG, "$name: capture + DNG write ${(System.nanoTime() - dngStart) / 1_000_000} ms")
@@ -4890,6 +5264,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         /** The most the viewfinder's gain moves per analysed frame (about every 300 ms): 0.25 EV, so a stop takes over a second. */
         private val SCALE_FADE_STEP = 2f.pow(0.25f)
         private const val SCENE_KEY_SETTLE_MS = 2000L
+
+        /** [seriesSessionKind]: finished photos, or raws at the sensor's usual size without depth. */
+        private const val SERIES_JPEG = "jpeg"
+        private const val SERIES_RAW = "raw"
+        private const val SERIES_SETTLE_MS = 1000L
+        private const val SERIES_HOLD_MS = 400L
+        private const val SERIES_WARM_UP = 3
+        private const val SERIES_WARM_UP_MS = 700L
         private const val MAX_EV_STEP = 0.3f
 
         /** Time constants (seconds) of the live as-shot white's ease: the phone's AWB swings faster than a picture should. */

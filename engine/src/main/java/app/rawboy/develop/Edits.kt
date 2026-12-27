@@ -1,5 +1,6 @@
 package app.rawboy.develop
 
+import app.rawboy.color.BwFilter
 import org.json.JSONObject
 
 /**
@@ -46,6 +47,10 @@ object Edits {
         values["filmLeaks"] = FilmLeaks.toJson(p.filmLeaks)
         values["fx"] = LightEffects.toJson(p.fx)
         values["healSpots"] = HealSpots.toJson(p.healSpots)
+        values["tone"] = p.tone.toJson()
+        values["finish"] = p.finish.toJson()
+        values["faces"] = p.faces.toJson()
+        values["filmHalo"] = num(p.filmHalo)
         return values
     }
 
@@ -59,6 +64,38 @@ object Edits {
         for ((k, v) in values(params)) if (v.toString() != base[k].toString()) changed.put(k, v)
         if (changed.length() == 0 && !keepEmpty) return null
         return JSONObject().put("format", FORMAT).put("version", VERSION).put("values", changed).toString()
+    }
+
+    /**
+     * Every value of [params], not only what differs from a photo's defaults: a state that stands on its own (how a photo
+     * was shot in RawBoy Camera, its edit), Camera's black and white fields included. `displaySource` and `clipLevel` belong to
+     * the file, not to an edit, and are left out. Port of Swift's `encodeFull`.
+     */
+    fun encodeFull(params: DevelopParams): JSONObject {
+        val all = JSONObject()
+        for ((k, v) in values(params)) all.put(k, v)
+        all.put("depthFocus", num(params.depthFocus))
+        all.put("monoFx", params.monoFx)
+        all.put("masks", Masks.toFullJson(params.masks))
+        all.put("bwFilter", params.bwFilter.key)
+        params.imprint?.let { all.put("imprint", it.toJson()) }
+        return JSONObject().put("format", FORMAT).put("version", VERSION).put("full", true).put("values", all)
+    }
+
+    /** [json] from [encodeFull] over the file's [defaults]; null when it isn't one. */
+    fun decodeFull(json: JSONObject, defaults: DevelopParams): DevelopParams? {
+        if (json.opt("full") != true) return null
+        val v = json.optJSONObject("values") ?: return null
+        val p = decode(json.toString(), defaults) ?: return null
+        return p.copy(
+            depthFocus = (v.opt("depthFocus") as? Number)?.toFloat()?.takeIf { it.isFinite() }?.coerceIn(0f, 100f) ?: p.depthFocus,
+            monoFx = v.opt("monoFx") as? Boolean ?: false,
+            bwFilter = BwFilter.entries.firstOrNull { it.key == v.opt("bwFilter") } ?: BwFilter.NONE,
+            masks = Masks.parseFull(v.opt("masks")),
+            imprint = Imprint.parse(v.opt("imprint")),
+            // The same state read twice is the same edit: ids aren't kept, and new ones would tell the two apart.
+            filmLeaks = p.filmLeaks.mapIndexed { i, l -> l.copy(id = "leak-$i") },
+        )
     }
 
     /**
@@ -104,6 +141,10 @@ object Edits {
             filmLeaks = if (v.has("filmLeaks")) FilmLeaks.parseLeaks(v.opt("filmLeaks")) else p.filmLeaks,
             fx = if (v.has("fx")) LightEffects.parseEffects(v.opt("fx")) else p.fx,
             healSpots = if (v.has("healSpots")) HealSpots.parse(v.opt("healSpots")) else p.healSpots,
+            tone = if (v.has("tone")) Tone.parse(v.opt("tone")) else p.tone,
+            faces = if (v.has("faces")) FaceRetouch.parse(v.opt("faces")) else p.faces,
+            finish = if (v.has("finish")) Finish.parse(v.opt("finish")) else p.finish,
+            filmHalo = f("filmHalo", 0f, 100f) ?: p.filmHalo,
         )
     }
 

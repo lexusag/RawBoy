@@ -12,6 +12,7 @@ import app.rawboy.gl.PixelRect
 import app.rawboy.gl.ScanScale
 import app.rawboy.gl.ShaderParams
 import app.rawboy.raw.RawImage
+import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
@@ -79,11 +80,50 @@ class Exporter(private val context: Context) {
         gpu: ExportGpu? = null,
         onProgress: (Float) -> Unit,
     ): Exported {
+        val resolver = context.contentResolver
+        val (uri, name) = MediaStoreOutput.create(resolver, MediaStoreOutput.baseNameOf(sourceName), settings.format, naming)
+        try {
+            write(image, source, uri, params, settings, gpu, onProgress)
+            MediaStoreOutput.publish(resolver, uri)
+            return Exported(name, uri)
+        } catch (t: Throwable) {
+            MediaStoreOutput.delete(resolver, uri)
+            throw t
+        }
+    }
+
+    /** As [exportFile], into [target] instead of the phone's gallery: a copy to hand to another app. */
+    fun exportTo(
+        target: File,
+        image: RawImage,
+        source: Uri?,
+        params: ShaderParams,
+        settings: ExportSettings,
+        gpu: ExportGpu? = null,
+        onProgress: (Float) -> Unit,
+    ) {
+        try {
+            target.outputStream().close()
+            write(image, source, Uri.fromFile(target), params, settings, gpu, onProgress)
+        } catch (t: Throwable) {
+            target.delete()
+            throw t
+        }
+    }
+
+    /** Develops [image] into the file at [uri], which exists; the caller deletes it when this throws. */
+    private fun write(
+        image: RawImage,
+        source: Uri?,
+        uri: Uri,
+        params: ShaderParams,
+        settings: ExportSettings,
+        gpu: ExportGpu?,
+        onProgress: (Float) -> Unit,
+    ) {
         this.gpu = gpu
         // Film scan: Film mode rendered 1.5x larger (the size setting doesn't apply to it).
         scan = settings.filmScan && ScanScale.applies(params)
-        val resolver = context.contentResolver
-        val (uri, name) = MediaStoreOutput.create(resolver, MediaStoreOutput.baseNameOf(sourceName), settings.format, naming)
         val size = if (scan) ScanScale.size(params.lens.outputWidth, params.lens.outputHeight)
         else BandDownscaler.outputSize(params.lens.outputWidth, params.lens.outputHeight, settings.maxLongSide)
         val isMono = params.saturation <= -100f || (params.lutAmount >= 100f && app.rawboy.auto.looks.Looks.isMonochromeLut(params.lut?.id))
@@ -96,32 +136,27 @@ class Exporter(private val context: Context) {
         val dateStamp = if (resolved.pentax645 == null) resolved.dateStamp else ""
         val dateStampStyle = resolved.dateStampStyle
         val mono = resolved.monochromeImprint
-        try {
-            when (resolved.format) {
-                ExportFormat.JPEG -> if (resolved.jpegEncoder == JpegEncoder.JPEGLI) {
-                    // jpegli writes the EXIF as it starts the file: no rewrite of the finished JPEG.
-                    val exif = source?.let { readExif(it) ?: ExifMetadata() }
-                        ?.let { if (resolved.description.isBlank()) it else it.copy(description = resolved.description) }
-                    writeJpegli(image, uri, params, size, outSize, resolved.jpegQuality, resolved.downscaleSharpen, exif, resolved.hdrGainMap, dateStamp, dateStampStyle, resolved.pentax645, mono, onProgress)
-                } else {
-                    writeJpeg(image, uri, params, size, outSize, resolved.jpegQuality, resolved.downscaleSharpen, dateStamp, dateStampStyle, resolved.pentax645, mono, onProgress)
-                }
-                ExportFormat.HEIC -> {
-                    val exif = source?.let { readExif(it) ?: ExifMetadata() }
-                        ?.let { if (resolved.description.isBlank()) it else it.copy(description = resolved.description) }
-                    writeHeic(image, uri, params, size, outSize, resolved.jpegQuality, resolved.downscaleSharpen, exif, dateStamp, dateStampStyle, resolved.pentax645, mono, onProgress)
-                }
-                ExportFormat.TIFF -> writeTiff(image, uri, params, size, outSize, resolved.tiffBits, source?.let(::readExif)
-                    ?.let { if (resolved.description.isBlank()) it else it.copy(description = resolved.description) }, resolved.downscaleSharpen, dateStamp, dateStampStyle, resolved.pentax645, mono, onProgress)
+        fun exif() = source?.let(::readExif)?.let { if (resolved.description.isBlank()) it else it.copy(description = resolved.description) }
+            ?.let { if (resolved.keepLocation) it else it.copy(gps = null) }
+            ?.let { if (resolved.phoneTimeZone) it.withPhoneTimeZone() else it }
+        when (resolved.format) {
+            ExportFormat.JPEG -> if (resolved.jpegEncoder == JpegEncoder.JPEGLI) {
+                // jpegli writes the EXIF as it starts the file: no rewrite of the finished JPEG.
+                val exif = source?.let { exif() ?: ExifMetadata(description = resolved.description) }
+                writeJpegli(image, uri, params, size, outSize, resolved.jpegQuality, resolved.downscaleSharpen, exif, resolved.hdrGainMap, dateStamp, dateStampStyle, resolved.pentax645, mono, onProgress)
+            } else {
+                writeBitmap(image, uri, params, size, outSize, Bitmap.CompressFormat.JPEG, resolved.jpegQuality, resolved.downscaleSharpen, dateStamp, dateStampStyle, resolved.pentax645, mono, onProgress)
+                source?.let { copyExif(it, uri, resolved.keepLocation, resolved.phoneTimeZone) }
             }
-            val t = System.nanoTime()
-            if (resolved.format == ExportFormat.JPEG && resolved.jpegEncoder != JpegEncoder.JPEGLI && source != null) copyExif(source, uri)
-            MediaStoreOutput.publish(resolver, uri)
-            Log.d(TAG, "EXIF + publish ${(System.nanoTime() - t) / 1_000_000} ms")
-            return Exported(name, uri)
-        } catch (t: Throwable) {
-            resolver.delete(uri, null, null)
-            throw t
+            ExportFormat.PNG -> {
+                writeBitmap(image, uri, params, size, outSize, Bitmap.CompressFormat.PNG, 100, resolved.downscaleSharpen, dateStamp, dateStampStyle, resolved.pentax645, mono, onProgress)
+                source?.let { copyExif(it, uri, resolved.keepLocation, resolved.phoneTimeZone) }
+            }
+            ExportFormat.HEIC -> {
+                val exif = source?.let { exif() ?: ExifMetadata(description = resolved.description) }
+                writeHeic(image, uri, params, size, outSize, resolved.jpegQuality, resolved.downscaleSharpen, exif, dateStamp, dateStampStyle, resolved.pentax645, mono, onProgress)
+            }
+            ExportFormat.TIFF -> writeTiff(image, uri, params, size, outSize, resolved.tiffBits, exif(), resolved.downscaleSharpen, dateStamp, dateStampStyle, resolved.pentax645, mono, onProgress)
         }
     }
 
@@ -150,7 +185,7 @@ class Exporter(private val context: Context) {
         val dateStamp = if (resolved.pentax645 == null) resolved.dateStamp else ""
         val inv = PreviewOrientation.inverse(dngOrientation)
         val (outW, outH) = PreviewOrientation.outputSize(size.first, size.second, inv)
-        val tmp = java.io.File.createTempFile("rb-preview-", ".jpg", context.cacheDir)
+        val tmp = File.createTempFile("rb-preview-", ".jpg", context.cacheDir)
         try {
             if (inv == 1) {
                 ParcelFileDescriptor.open(
@@ -209,7 +244,8 @@ class Exporter(private val context: Context) {
         }
     }
 
-    private fun writeJpeg(image: RawImage, uri: Uri, params: ShaderParams, size: Pair<Int, Int>, outSize: Pair<Int, Int>, quality: Int, sharpen: Float, dateStamp: String, dateStampStyle: DateStampStyle, pentax645: Pentax645Info?, monochrome: Boolean, onProgress: (Float) -> Unit) {
+    /** Android's own encoders, which take the whole picture as a bitmap. */
+    private fun writeBitmap(image: RawImage, uri: Uri, params: ShaderParams, size: Pair<Int, Int>, outSize: Pair<Int, Int>, format: Bitmap.CompressFormat, quality: Int, sharpen: Float, dateStamp: String, dateStampStyle: DateStampStyle, pentax645: Pentax645Info?, monochrome: Boolean, onProgress: (Float) -> Unit) {
         val w = outSize.first
         val bitmap = Bitmap.createBitmap(w, outSize.second, Bitmap.Config.ARGB_8888)
         try {
@@ -224,7 +260,7 @@ class Exporter(private val context: Context) {
                 bitmap.setPixels(argb, 0, w, 0, y, w, rows)
             }
             context.contentResolver.openOutputStream(uri, "w")?.use { out ->
-                if (!bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)) throw IOException("JPEG encoding failed")
+                if (!bitmap.compress(format, quality, out)) throw IOException("$format encoding failed")
             } ?: throw IOException("Cannot write $uri")
         } finally {
             bitmap.recycle()
@@ -586,11 +622,11 @@ class Exporter(private val context: Context) {
         }
     }.getOrNull()
 
-    private fun copyExif(source: Uri, target: Uri) {
+    private fun copyExif(source: Uri, target: Uri, location: Boolean, phoneTimeZone: Boolean) {
         runCatching {
             val input = context.contentResolver.openFileDescriptor(source, "r")?.use { pfd ->
                 val exif = ExifInterface(pfd.fileDescriptor)
-                val tags = EXIF_TAGS.associateWith { exif.getAttribute(it)?.takeIf(String::isNotBlank) }
+                val tags = EXIF_TAGS.filter { location || !it.startsWith("GPS") }.associateWith { exif.getAttribute(it)?.takeIf(String::isNotBlank) }
                 readTiffEp(pfd)?.let { ep ->
                     fun r(v: Pair<Long, Long>?) = v?.let { "${it.first}/${it.second}" }
                     val fallback = mapOf(
@@ -607,6 +643,9 @@ class Exporter(private val context: Context) {
             context.contentResolver.openFileDescriptor(target, "rw")?.use { pfd ->
                 val exif = ExifInterface(pfd.fileDescriptor)
                 input.forEach { (tag, value) -> if (value != null) exif.setAttribute(tag, value) }
+                if (phoneTimeZone && input[ExifInterface.TAG_OFFSET_TIME_ORIGINAL] == null) {
+                    input[ExifInterface.TAG_DATETIME_ORIGINAL]?.let(ExifMetadata::offsetAt)?.let { exif.setAttribute(ExifInterface.TAG_OFFSET_TIME_ORIGINAL, it) }
+                }
                 exif.setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString())
                 exif.setAttribute(ExifInterface.TAG_SOFTWARE, "RawBoy")
                 exif.setAttribute(ExifInterface.TAG_COLOR_SPACE, ExifInterface.COLOR_SPACE_S_RGB.toString())

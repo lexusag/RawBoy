@@ -16,12 +16,18 @@ import android.util.Size
 import androidx.exifinterface.media.ExifInterface
 import app.rawboy.camera.Edition
 import app.rawboy.camera.LastShot
+import app.rawboy.camera.ShotSaver
+import app.rawboy.camera.edit.PhotoEditStore
+import app.rawboy.export.TiffPreview
+import java.io.FileInputStream
+import app.rawboy.export.MediaStoreOutput
 import java.util.Locale
 import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 
 /** Structured EXIF and file details shown in the gallery's info sheet. */
@@ -59,6 +65,25 @@ class GalleryStore(private val app: Context) {
         return file.takeIf { it.isFile && it.length() > 0 }
     }
 
+    /** Keep and Reject. */
+    val marks by lazy { PhotoMarksStore(app) }
+
+    /** The photos' edits; the first use lists a folder. */
+    internal val edits by lazy { PhotoEditStore.get(app) }
+
+    /** Changes with every edit of [item]; null without one. [edited] is [PhotoEditStore.edited]'s value. */
+    internal fun editStamp(item: GalleryItemGroup, edited: Map<String, Long>): Long? =
+        if (item.primary.isVideo) null else edited[PhotoEditStore.key(item)]
+
+    internal fun isEdited(item: GalleryItemGroup, edited: Map<String, Long>): Boolean = editStamp(item, edited) != null
+
+    /** [item] is edited, and the picture of it isn't made (yet). */
+    internal suspend fun awaitsPreview(item: GalleryItemGroup, edited: Map<String, Long>): Boolean =
+        isEdited(item, edited) && withContext(Dispatchers.IO) { editPreview(item) == null }
+
+    private fun editPreview(item: GalleryItemGroup): java.io.File? =
+        if (item.primary.isVideo) null else edits.previewFile(PhotoEditStore.key(item))
+
     private val _items = MutableStateFlow<List<GalleryItemGroup>>(emptyList())
     val items = _items.asStateFlow()
 
@@ -93,18 +118,23 @@ class GalleryStore(private val app: Context) {
     suspend fun loadStartupThumbnail(): LastShot? = withContext(Dispatchers.IO) {
         val grouped = queryPaired(sessionOnlyUris = null)
         _items.value = grouped
-        val newest = grouped.firstOrNull() ?: return@withContext null
-        val uri = Uri.parse(newest.primary.id)
-        val bmp = loadThumbnailBitmap(uri, newest.primary.isVideo, 160) ?: return@withContext null
-        LastShot(uri, bmp)
+        lastShot()
+    }
+
+    /** The newest item a picture can be made of, for the shutter's neighbour: a file that doesn't open must not take the gallery's button away. */
+    suspend fun lastShot(): LastShot? {
+        for (item in _items.value.take(LAST_SHOT_TRIES)) loadThumbnail(item, sizePx = 160)?.let { return LastShot(Uri.parse(item.primary.id), it) }
+        return null
     }
 
     /** Loads a grid thumbnail (LRU-cached in memory). */
     suspend fun loadThumbnail(item: GalleryItemGroup, sizePx: Int = 320): Bitmap? {
-        thumbCache.get(item.id)?.let { return it }
+        val key = item.id + (editStamp(item, edits.edited.value)?.let { "@$it" } ?: "")
+        thumbCache.get(key)?.let { return it }
         return withContext(Dispatchers.IO) {
             val uri = Uri.parse(item.primary.id)
-            loadThumbnailBitmap(uri, item.primary.isVideo, sizePx)?.also { thumbCache.put(item.id, it) }
+            val bitmap = editPreview(item)?.let { decodeSampledBitmap(Uri.fromFile(it), sizePx * 2) } ?: loadThumbnailBitmap(uri, item.primary.isVideo, sizePx)
+            bitmap?.also { thumbCache.put(key, it) }
         }
     }
 
@@ -112,7 +142,14 @@ class GalleryStore(private val app: Context) {
     suspend fun loadFullImage(item: GalleryItemGroup, maxLongSide: Int = 2560): Bitmap? = withContext(Dispatchers.IO) {
         val uri = Uri.parse(item.primary.id)
         if (item.primary.isVideo) return@withContext loadThumbnailBitmap(uri, isVideo = true, sizePx = 1280)
-        decodeSampledBitmap(uri, maxLongSide) ?: loadThumbnailBitmap(uri, isVideo = false, sizePx = 1600)
+        editPreview(item)?.let { decodeSampledBitmap(Uri.fromFile(it), maxLongSide) } ?: decodeSampledBitmap(uri, maxLongSide) ?: loadThumbnailBitmap(uri, isVideo = false, sizePx = 1600)
+    }
+
+    /** Moves photos that are only in RawBoy to the phone's gallery; how many made it. */
+    suspend fun moveToPhotos(items: List<GalleryItemGroup>, sessionOnlyUris: Set<Uri>? = null): Int {
+        // A DNG is written again after its shot is developed: not while it is copied.
+        ShotSaver.pending.first { it == 0 }
+        return withContext(Dispatchers.IO) { PrivatePhotos.moveToPhotos(app, items).also { _items.value = queryPaired(sessionOnlyUris) } }
     }
 
     /** Deletes one or more gallery items (both JPEG/HEIC and DNG when paired) from MediaStore. */
@@ -120,10 +157,12 @@ class GalleryStore(private val app: Context) {
         var deleted = 0
         for (item in targets) {
             thumbCache.remove(item.id)
+            var gone = true
             for (id in item.allIds) {
-                val rows = runCatching { app.contentResolver.delete(Uri.parse(id), null, null) }.getOrDefault(0)
-                if (rows > 0) deleted++
+                if (runCatching { MediaStoreOutput.delete(app.contentResolver, Uri.parse(id)) }.getOrDefault(false)) deleted++ else gone = false
             }
+            if (gone) marks.set(null, item)
+            if (gone && !item.primary.isVideo) edits.forget(PhotoEditStore.key(item))
         }
         val grouped = queryPaired(sessionOnlyUris)
         _items.value = grouped
@@ -240,6 +279,7 @@ class GalleryStore(private val app: Context) {
         queryImages(photoPath, assumeRaw = false, allowed = allowed, out = entries)
         queryImages(rawPath, assumeRaw = true, allowed = allowed, out = entries)
         queryVideos(videoPath, allowed = allowed, out = entries)
+        PrivatePhotos.entries(app).filterTo(entries) { allowed == null || it.id in allowed }
 
         return GalleryPairing.pair(entries, jpegSuffix = Edition.JPEG_SUFFIX)
     }
@@ -340,7 +380,8 @@ class GalleryStore(private val app: Context) {
 
     private fun loadThumbnailBitmap(uri: Uri, isVideo: Boolean, sizePx: Int): Bitmap? {
         runCatching {
-            return app.contentResolver.loadThumbnail(uri, Size(sizePx, sizePx), null)
+            val made = app.contentResolver.loadThumbnail(uri, Size(sizePx, sizePx), null)
+            return if (isVideo || app.contentResolver.getType(uri) !in DNG_TYPES) made else uprightDng(uri, made, sizePx)
         }
         if (isVideo) {
             val retriever = MediaMetadataRetriever()
@@ -358,20 +399,36 @@ class GalleryStore(private val app: Context) {
         return decodeSampledBitmap(uri, sizePx)
     }
 
+    /** [made] as the DNG says it has to be turned: the phone's own thumbnails of DNGs lie as the sensor does. */
+    private fun uprightDng(uri: Uri, made: Bitmap, sizePx: Int): Bitmap {
+        val orientation = orientationOf(uri)
+        return when (GalleryPairing.dngTurn(orientation, made.width, made.height)) {
+            DngTurn.NONE -> made
+            DngTurn.TURN -> applyExifOrientation(made, orientation)
+            DngTurn.UNKNOWN -> decodeSampledBitmap(uri, sizePx * 2) ?: made
+        }
+    }
+
+    private fun orientationOf(uri: Uri): Int = app.contentResolver.openInputStream(uri)?.use {
+        ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+    } ?: ExifInterface.ORIENTATION_NORMAL
+
+    /** Android opens no TIFFs: ours are read here. */
+    private fun decodeTiff(uri: Uri, maxLongSide: Int): Bitmap? = app.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+        FileInputStream(pfd.fileDescriptor).channel.use { TiffPreview.read(it, maxLongSide) }
+    }?.let { Bitmap.createBitmap(it.pixels, it.width, it.height, Bitmap.Config.ARGB_8888) }
+
     private fun decodeSampledBitmap(uri: Uri, maxLongSide: Int): Bitmap? = runCatching {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         app.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
         val w = bounds.outWidth
         val h = bounds.outHeight
-        if (w <= 0 || h <= 0) return@runCatching null
+        if (w <= 0 || h <= 0) return@runCatching decodeTiff(uri, maxLongSide)
         var sample = 1
         while (max(w / sample, h / sample) > maxLongSide) sample *= 2
         val opts = BitmapFactory.Options().apply { inSampleSize = sample }
         val raw = app.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) } ?: return@runCatching null
-        val orientation = app.contentResolver.openInputStream(uri)?.use {
-            ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
-        } ?: ExifInterface.ORIENTATION_NORMAL
-        applyExifOrientation(raw, orientation)
+        applyExifOrientation(raw, orientationOf(uri))
     }.getOrNull()
 
     private fun applyExifOrientation(src: Bitmap, orientation: Int): Bitmap {
@@ -393,6 +450,7 @@ class GalleryStore(private val app: Context) {
 
     private fun formatFileSize(primary: Uri, raw: Uri?): String? {
         fun bytes(uri: Uri): Long? = runCatching {
+            if (PrivatePhotos.isPrivate(uri)) return@runCatching java.io.File(uri.path.orEmpty()).length()
             app.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
                 if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else null
             }
@@ -410,6 +468,8 @@ class GalleryStore(private val app: Context) {
 
     companion object {
         const val RAWBOY_PRO_PACKAGE = "app.rawboy"
+        private const val LAST_SHOT_TRIES = 8
+        private val DNG_TYPES = setOf("image/x-adobe-dng", "image/dng")
 
         fun mimeTypeOf(item: GalleryItemGroup, preferRaw: Boolean = false): String {
             val entry = if (preferRaw && item.raw != null) item.raw else item.primary
@@ -417,6 +477,8 @@ class GalleryStore(private val app: Context) {
             return when (entry.extension.lowercase(Locale.ROOT)) {
                 "dng" -> "image/x-adobe-dng"
                 "heic", "heif" -> "image/heic"
+                "png" -> "image/png"
+                "tif", "tiff" -> "image/tiff"
                 else -> "image/jpeg"
             }
         }

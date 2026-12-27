@@ -111,6 +111,70 @@ class TiffWriterTest {
     }
 
     @Test
+    fun aSmallPictureIsTheMeanOfTheLarge() {
+        val w = 701
+        val h = 333
+        var seed = 7
+        // Noise under a slope: full code tables and strips that end inside a row of the small picture.
+        val img = ShortArray(w * h * 3) { seed = seed * 1103515245 + 12345; ((it / 3 % w) * 80 + (it % 3) * 1500 + (seed ushr 22)).toShort() }
+        for (bits in listOf(8, 16)) for (size in listOf(2000, 100)) {
+            val file = File.createTempFile("rawboy", ".tif")
+            try {
+                RandomAccessFile(file, "rw").channel.use { ch ->
+                    TiffWriter(ch, w, h, bits, ExifMetadata(model = "Pixel 9 Pro")).apply { writeRows(img, h) }.finish()
+                    val got = TiffPreview.read(ch, size)!!
+                    val step = if (size == 100) 8 else 1
+                    assertEquals((w + step - 1) / step, got.width)
+                    assertEquals((h + step - 1) / step, got.height)
+                    val want = IntArray(got.pixels.size) { i ->
+                        var argb = 0xff
+                        for (c in 0 until 3) {
+                            var sum = 0
+                            var n = 0
+                            for (y in i / got.width * step until minOf(h, (i / got.width + 1) * step)) for (x in i % got.width * step until minOf(w, (i % got.width + 1) * step)) {
+                                sum += ((img[(y * w + x) * 3 + c].toInt() and 0xffff) * 255 + 32767) / 65535
+                                n++
+                            }
+                            argb = (argb shl 8) or ((sum + n / 2) / n)
+                        }
+                        argb
+                    }
+                    assertArrayEquals(want, got.pixels)
+                }
+            } finally {
+                file.delete()
+            }
+        }
+    }
+
+    @Test
+    fun otherFilesHaveNoSmallPicture() {
+        val file = File.createTempFile("rawboy", ".tif")
+        try {
+            RandomAccessFile(file, "rw").channel.use { ch ->
+                assertEquals(null, TiffPreview.read(ch, 100))
+                ch.write(ByteBuffer.wrap(ByteArray(64) { 0x49 }))
+                assertEquals(null, TiffPreview.read(ch, 100))
+                TiffWriter(ch, 64, 40, 16).apply { writeRows(ShortArray(64 * 40 * 3) { (it * 31).toShort() }, 40) }.finish()
+                ch.truncate(ch.size() / 2)
+                assertEquals(null, TiffPreview.read(ch, 100))
+            }
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test
+    fun aTimeWithoutAZoneGetsThePhones() {
+        val kyiv = java.time.ZoneId.of("Europe/Kyiv")
+        assertEquals("+02:00", ExifMetadata.offsetAt("2026:12:27 06:54:10", kyiv))
+        assertEquals("+03:00", ExifMetadata.offsetAt("2026:07:01 06:54:10", kyiv))
+        assertEquals("-03:30", ExifMetadata.offsetAt("2026:12:27 06:54:10", java.time.ZoneId.of("America/St_Johns")))
+        assertEquals(null, ExifMetadata.offsetAt("", kyiv))
+        assertEquals("+09:00", ExifMetadata(dateTimeOriginal = "2026:12:27 06:54:10", offsetTimeOriginal = "+09:00").withPhoneTimeZone().offsetTimeOriginal)
+    }
+
+    @Test
     fun carriesTheExifOfThePhoto() {
         val meta = ExifMetadata(
             make = "FUJIFILM", model = "GFX 50R", lensModel = "GF110mmF2 R LM WR", dateTimeOriginal = "2026:04:27 14:03:09",

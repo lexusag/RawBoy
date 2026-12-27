@@ -197,7 +197,9 @@ day, **M** two to five days, **L** one to three weeks.
   `ThermalPolicy` (stop rules), `export/TiffWriter.kt` has an LZW coder to start a GIF encoder from.
 - Steps (minimal): mode strip entry; record video without audio; a package folder with a manifest; an editor with speed,
   trim, loop and crop; MP4 export to `MediaStore`; the free-space widget. Effects and GIF second. A long RAW interval
-  timelapse is parked on both platforms (Android has the raw pipeline to do it well).
+  timelapse is on both platforms now.
+- Done 2026-12-27: the TIMELAPSE mode with the long series (RAW or JPEG), its editor, exports (MP4, GIF, originals) and the Timelapses page
+  (`app-camera/.../timelapse/`, unchecked on a phone). Not ported: the Quick timelapse above with its effects.
 
 ## Item 10. ISO and shutter by hand in ISP video
 
@@ -229,14 +231,19 @@ day, **M** two to five days, **L** one to three weeks.
 
 - Priority: high. Effort: L, best done in the stages below. Needs phone check: yes.
 - Added 2026-12-25. As above, nothing here was built or run on Android.
+- Done 2026-12-27: all of it, with Export, Only in RawBoy, Keep and Reject (`app-camera/.../edit/`, `gallery/`; unchecked on a phone). Left out:
+  Display P3 (`wideColor`, `wideFilm`), more than 4 local edits, an export queue that outlives the app.
+  Also left out: `retouch/FaceSkin.swift` (the iPhone camera's Skin even, Redness, Lines and Shine). Android runs `PortraitRetouch` on each face
+  for these (`retouch/FaceWork.kt`), so the four can look different at the same value. Port it if the retouch looks weaker on a phone. The table below says what the other apps
+  on Android and the web do with the shared parts.
 - What it is: **Edit** in the iOS gallery, with Look, Adjust, Retouch and Crop. User side: `docs/camera.md`; feature rows:
   `docs/features-camera.md`; screens and rules: `design/ios-camera/40-editor-simpler-spec.md`.
 - iOS source: `ios/Camera/edit/` (screens, store, export, presets), `ios/Camera/gallery/`, engine `session/WorkingCopy.swift`
   (a small copy of the photo the screen is drawn from) and the files named below.
 
-What is new in the shared parts, and what Android and the web do with it today:
+What is new in the shared parts, and what Android and the web do with it today (RawBoy Camera on Android renders all of them but the first three):
 
-| Part | Where | Android and web today |
+| Part | Where | Android and web today, outside RawBoy Camera |
 |---|---|---|
 | Recipe marks `wideColor`, `wideFilm`, `labSaturation` | `DevelopParams.swift`, `shaders/wide_color.glsl` | Not read, sRGB as before. A photo without the marks must look as it always did, so a port has to keep them off for old photos |
 | Display P3 film tables | `ios/luts/spektrafilm_p3/` | Not used. They go with `wideFilm` only |
@@ -268,7 +275,7 @@ films and effects, masks, retouch, and export last.
 1. Item 2 (decoder flags) and item 1 (long exposure): a week together, most of the gain, low risk.
 2. Items 3, 4, 5: interface work, can run in parallel with anything.
 3. After the iOS behaviour is confirmed on the iPhone: item 6 (DR), item 7 (burst with gyro), item 8 (Night).
-4. Item 9 (timelapse) and item 10 (video exposure) when video is next on the list.
+4. The rest of item 9 (Quick timelapse) and item 10 (video exposure) when video is next on the list.
 5. Items 11 and 12 only if photos show the need.
 
 ## Checklist for each port

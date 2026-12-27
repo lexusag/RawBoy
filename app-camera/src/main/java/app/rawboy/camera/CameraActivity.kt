@@ -40,7 +40,9 @@ import app.rawboy.camera.qr.QrPayload
 import app.rawboy.camera.ui.CameraAccent
 import app.rawboy.camera.ui.CameraScreen
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import app.rawboy.camera.gallery.PrivatePhotos
 
 class CameraActivity : ComponentActivity() {
     private val viewModel: CameraViewModel by viewModels()
@@ -118,10 +120,13 @@ class CameraActivity : ComponentActivity() {
         }
         lifecycleScope.launch {
             // Dimmed for a long recording (ThermalLadder) or after a minute unused (IdlePolicy).
-            combine(viewModel.dimScreen, viewModel.idleStage) { dim, idle -> dim || idle >= IdlePolicy.Stage.DIM }
-                .collect { dim ->
+            combine(viewModel.dimScreen, viewModel.idleStage, viewModel.interval.dark) { dim, idle, dark ->
+                // Black for a series in the night: as dark as the screen goes.
+                if (dark) 0.01f else if (dim || idle >= IdlePolicy.Stage.DIM) 0.25f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+            }.distinctUntilChanged()
+                .collect { brightness ->
                     val attrs = window.attributes
-                    attrs.screenBrightness = if (dim) 0.25f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                    attrs.screenBrightness = brightness
                     window.attributes = attrs
                 }
         }
@@ -225,7 +230,7 @@ class CameraActivity : ComponentActivity() {
     /** Opens a photo or video in the phone's external viewer, after unlocking when over the lock screen. */
     private fun openPhoto(uri: Uri, mime: String) = whenUnlocked {
         val intent = Intent(Intent.ACTION_VIEW)
-            .setDataAndType(uri, mime)
+            .setDataAndType(PrivatePhotos.shared(this, uri), mime)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         runCatching { startOutside(intent) }
     }
@@ -233,15 +238,16 @@ class CameraActivity : ComponentActivity() {
     /** Opens the Android share sheet for one or more gallery items, after unlocking when over the lock screen. */
     private fun shareMedia(uris: List<Uri>, mime: String) = whenUnlocked {
         if (uris.isEmpty()) return@whenUnlocked
+        val files = uris.map { PrivatePhotos.shared(this, it) }
         val send = if (uris.size == 1) {
             Intent(Intent.ACTION_SEND)
                 .setType(mime)
-                .putExtra(Intent.EXTRA_STREAM, uris.first())
+                .putExtra(Intent.EXTRA_STREAM, files.first())
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         } else {
             Intent(Intent.ACTION_SEND_MULTIPLE)
                 .setType(mime)
-                .putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
+                .putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(files))
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         runCatching { startOutside(Intent.createChooser(send, null)) }
@@ -250,7 +256,7 @@ class CameraActivity : ComponentActivity() {
     /** Hands a gallery photo or DNG to RawBoy Pro for editing, after unlocking when over the lock screen. */
     private fun editInRawBoy(uri: Uri, mime: String) = whenUnlocked {
         val intent = Intent(Intent.ACTION_VIEW)
-            .setDataAndType(uri, mime)
+            .setDataAndType(PrivatePhotos.shared(this, uri), mime)
             .setPackage(app.rawboy.camera.gallery.GalleryStore.RAWBOY_PRO_PACKAGE)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         runCatching { startOutside(intent) }
@@ -398,6 +404,8 @@ class CameraActivity : ComponentActivity() {
     /** Any touch or key is use of the camera ([IdlePolicy]). */
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         viewModel.onUserActivity()
+        // A series' screen stays lit for a while after a touch.
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN) viewModel.interval.keepLight()
         return super.dispatchTouchEvent(ev)
     }
 

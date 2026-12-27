@@ -7,8 +7,10 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
+import java.io.File
 import java.io.IOException
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Where exports go and how they are named: Pictures/<folder>/<original>-<suffix>.<ext>
@@ -17,8 +19,10 @@ import java.util.Locale
  * A non-empty [tag] replaces the suffix and goes after a conflict counter, as written, with no hyphen:
  * "<original>[-001]<tag>.<ext>". RawBoy Camera's stacked RAW + JPEG names use it (".RAW-01.COVER"), so a counter
  * never splits the tag that galleries read.
+ *
+ * With a [privateDir] the file goes there instead of Pictures, under the same name: no other app sees it.
  */
-data class OutputNaming(val folder: String = "RawBoy", val suffix: String = "rawboy", val tag: String = "") {
+data class OutputNaming(val folder: String = "RawBoy", val suffix: String = "rawboy", val tag: String = "", val privateDir: File? = null) {
     val relativePath: String get() = Environment.DIRECTORY_PICTURES + "/" + folder + "/"
 }
 
@@ -56,6 +60,7 @@ object MediaStoreOutput {
         mimeType: String,
         naming: OutputNaming,
     ): Pair<Uri, String> {
+        naming.privateDir?.let { return createIn(it, baseName, extension, naming) }
         val collection = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
         val visible = existingNames(resolver, collection, naming.relativePath)
         for (counter in 0..MAX_COUNTER) {
@@ -76,7 +81,36 @@ object MediaStoreOutput {
         throw IOException("Too many files named ${fileName(baseName, extension, 0, naming)}")
     }
 
+    /** Files of a private folder that aren't finished yet, as MediaStore's pending entries. */
+    private val writing = ConcurrentHashMap.newKeySet<String>()
+
+    fun isBeingWritten(file: File): Boolean = file.path in writing
+
+    private fun createIn(dir: File, baseName: String, extension: String, naming: OutputNaming): Pair<Uri, String> {
+        if (!dir.isDirectory && !dir.mkdirs()) throw IOException("Cannot make $dir")
+        for (counter in 0..MAX_COUNTER) {
+            val file = File(dir, fileName(baseName, extension, counter, naming))
+            // Taken before it exists, so that a gallery that looks in between doesn't show it.
+            if (!writing.add(file.path)) continue
+            if (file.createNewFile()) return Uri.fromFile(file) to file.name
+            writing.remove(file.path)
+        }
+        throw IOException("Too many files named ${fileName(baseName, extension, 0, naming)}")
+    }
+
+    /** Deletes what [create] made; false when it is still there. */
+    fun delete(resolver: ContentResolver, uri: Uri): Boolean {
+        if (uri.scheme != "file") return resolver.delete(uri, null, null) > 0
+        val file = File(uri.path ?: return false)
+        writing.remove(file.path)
+        return file.delete()
+    }
+
     fun publish(resolver: ContentResolver, uri: Uri) {
+        if (uri.scheme == "file") {
+            uri.path?.let(writing::remove)
+            return
+        }
         resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
     }
 

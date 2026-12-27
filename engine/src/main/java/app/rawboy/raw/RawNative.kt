@@ -8,12 +8,14 @@ internal object RawNative {
         System.loadLibrary("rawboy")
     }
 
-    @JvmStatic external fun open(fd: Int, extraBlack: Float, exactBlack: Boolean, pedestal: Float, blackOffset: FloatArray, clipPlateau: Boolean): Long
+    @JvmStatic external fun open(fd: Int, extraBlack: Float, exactBlack: Boolean, pedestal: Float, blackOffset: FloatArray, clipPlateau: Boolean, draft: Boolean): Long
     @JvmStatic external fun openBitmap(bitmap: android.graphics.Bitmap, fd: Int): Long
     @JvmStatic external fun displayReferred(handle: Long): Boolean
     @JvmStatic external fun close(handle: Long)
     @JvmStatic external fun width(handle: Long): Int
     @JvmStatic external fun height(handle: Long): Int
+    @JvmStatic external fun fullWidth(handle: Long): Int
+    @JvmStatic external fun fullHeight(handle: Long): Int
     @JvmStatic external fun asShotWhite(handle: Long): DoubleArray
     @JvmStatic external fun describe(handle: Long): String
     @JvmStatic external fun shotInfo(handle: Long): DoubleArray

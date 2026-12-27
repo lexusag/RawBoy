@@ -8,12 +8,15 @@
 layout(binding = 21) uniform highp texture2D uFinishTable;
 uniform vec4 uFinishParts; // row 0 is there, saturation -1..1, curves of the channels, curve of the lightness (+ 2: curves of a and b); all 0 = off
 
+#ifndef FINISH_ROW
+#define FINISH_ROW 0 // Android keeps these rows below the tone's, in one texture (gl/Shaders.kt)
+#endif
 const int FINISH_SIZE = 1024;
 
 vec4 finishRow(float x, int row) {
     float t = clamp(x, 0.0, 1.0) * float(FINISH_SIZE - 1);
     int i = min(int(t), FINISH_SIZE - 2);
-    return mix(texelFetch(uFinishTable, ivec2(i, row), 0), texelFetch(uFinishTable, ivec2(i + 1, row), 0), t - float(i));
+    return mix(texelFetch(uFinishTable, ivec2(i, FINISH_ROW + row), 0), texelFetch(uFinishTable, ivec2(i + 1, FINISH_ROW + row), 0), t - float(i));
 }
 
 vec3 finishChannels(vec3 c, int row) { return vec3(finishRow(c.r, row).r, finishRow(c.g, row).g, finishRow(c.b, row).b); }

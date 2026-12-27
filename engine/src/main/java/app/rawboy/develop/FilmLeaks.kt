@@ -79,6 +79,8 @@ data class FilmLeak(
     val contrast: Float = 0f,
     /** Hide what lies under it (web, Desktop and iOS). Not drawn on Android yet, only kept, so the edits don't lose it. */
     val hide: Boolean = false,
+    /** 0..100: all of the leak, its light and its grade, turned down together (RawBoy Camera's photo editor). */
+    val strength: Float = 100f,
 )
 
 class FilmLeakUniforms(
@@ -112,7 +114,7 @@ object FilmLeaks {
     )
 
     fun isIdentity(l: FilmLeak): Boolean =
-        !l.enabled || (l.intensity <= 0f && l.warmth == 0f && l.tint == 0f && l.fade == 0f && l.contrast == 0f)
+        !l.enabled || l.strength <= 0f || (l.intensity <= 0f && l.warmth == 0f && l.tint == 0f && l.fade == 0f && l.contrast == 0f)
 
     fun newSeed(): Double = Random.nextDouble()
 
@@ -420,6 +422,7 @@ object FilmLeaks {
         val h = height.toFloat()
         on.forEachIndexed { i, l ->
             val o = i * 4
+            val much = l.strength / 100f
             box[o] = l.cx * w
             box[o + 1] = l.cy * h
             box[o + 2] = 2f / max(l.w * w, 1f)
@@ -431,7 +434,7 @@ object FilmLeaks {
             tint[o] = l.palette.a[0]
             tint[o + 1] = l.palette.a[1]
             tint[o + 2] = l.palette.a[2]
-            tint[o + 3] = l.intensity / 100f
+            tint[o + 3] = l.intensity / 100f * much
             tint2[o] = l.palette.b[0]
             tint2[o + 1] = l.palette.b[1]
             tint2[o + 2] = l.palette.b[2]
@@ -440,10 +443,10 @@ object FilmLeaks {
             look[o + 1] = l.texture / 100f
             look[o + 2] = l.amount / 100f
             look[o + 3] = Math.toRadians(l.angle.toDouble()).toFloat()
-            grade[o] = l.warmth / 100f
-            grade[o + 1] = l.tint / 100f
-            grade[o + 2] = l.fade / 100f
-            grade[o + 3] = l.contrast / 100f
+            grade[o] = l.warmth / 100f * much
+            grade[o + 1] = l.tint / 100f * much
+            grade[o + 2] = l.fade / 100f * much
+            grade[o + 3] = l.contrast / 100f * much
         }
         return FilmLeakUniforms(on.size, box, form, tint, tint2, look, grade)
     }
@@ -484,6 +487,7 @@ object FilmLeaks {
             fade = num(s.opt("fade"), 0f, 100f) ?: 0f,
             contrast = num(s.opt("contrast"), -100f, 100f) ?: 0f,
             hide = s.opt("hide") as? Boolean ?: false,
+            strength = num(s.opt("strength"), 0f, 100f) ?: 100f,
         )
     }
 
@@ -552,6 +556,7 @@ object FilmLeaks {
                     put("fade", l.fade.toString().toDouble())
                     put("contrast", l.contrast.toString().toDouble())
                     put("hide", l.hide)
+                    if (l.strength != 100f) put("strength", l.strength.toString().toDouble())
                 },
             )
         }

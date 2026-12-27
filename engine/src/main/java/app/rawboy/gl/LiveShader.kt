@@ -89,7 +89,7 @@ internal data class LiveShader(
             return p.toneMapper != 0 || p.displaySource > 0f || p.denoise > 0f || p.sharpening > 0f || p.localContrast != 0f ||
                 p.skinRetouch > 0f || p.skinFix != 0f || p.checkView != 0 || p.anamorphic > 0f || p.curve != null ||
                 p.layers.count > 0 || p.leaks.count > 0 || p.filmLeaks.count > 0 || p.fx.count > 0 ||
-                p.bokehSource != null || p.depthBlurPx > 0f ||
+                p.bokehSource != null || p.depthBlurPx > 0f || p.editor ||
                 l.warp != null || l.vignette != null || l.undoShading || l.fisheyeT != 0.0 || l.clipFrame || l.fillOutside ||
                 l.caScaleRed != 1.0 || l.caScaleBlue != 1.0
         }

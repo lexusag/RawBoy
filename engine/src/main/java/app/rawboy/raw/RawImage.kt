@@ -26,8 +26,13 @@ import kotlin.math.roundToInt
  */
 class RawImage private constructor(private var handle: Long) : AutoCloseable {
 
-    val width: Int = RawNative.width(handle)
-    val height: Int = RawNative.height(handle)
+    /** The photo's own size, also of a draft ([open]). */
+    val width: Int = RawNative.fullWidth(handle)
+    val height: Int = RawNative.fullHeight(handle)
+
+    /** Decoded at half size without a demosaic: for small pictures ([createPreview], [createCopies]) only. */
+    val isDraft: Boolean = RawNative.width(handle) != width
+
     val description: String = RawNative.describe(handle)
 
     /** Camera and exposure essentials for the editor's info line. */
@@ -72,7 +77,9 @@ class RawImage private constructor(private var handle: Long) : AutoCloseable {
 
     /** Downscaled copy; [boostHighlights] makes it a bloom source (see RawNative.downsample). */
     fun createPreview(maxDimension: Int, boostHighlights: Boolean = false): PreviewImage {
-        val scale = minOf(1.0, maxDimension.toDouble() / max(width, height))
+        // A draft has no more than half the photo's pixels to give.
+        val limit = if (isDraft) minOf(maxDimension, max(width, height) / 2) else maxDimension
+        val scale = minOf(1.0, limit.toDouble() / max(width, height))
         val w = max(1, (width * scale).roundToInt())
         val h = max(1, (height * scale).roundToInt())
         val pixels = ByteBuffer.allocateDirect(w * h * BYTES_PER_PIXEL).order(ByteOrder.nativeOrder())
@@ -119,6 +126,7 @@ class RawImage private constructor(private var handle: Long) : AutoCloseable {
     /** Copies a full-resolution region as tightly packed RGB half floats. */
     fun copyTile(x: Int, y: Int, w: Int, h: Int, out: ByteBuffer) = synchronized(this) {
         check(handle != 0L) { "image closed" }
+        check(!isDraft) { "a draft has no full-size pixels" }
         RawNative.copyTile(handle, x, y, w, h, out)
     }
 
@@ -210,13 +218,20 @@ class RawImage private constructor(private var handle: Long) : AutoCloseable {
          * [extraBlack]: black to take off beyond the file's black level, as a fraction of the white range (LibRaw
          * path only). RawBoy Camera passes its phone's value to match the phone's own rendering of black.
          * [black]: how a 2x2 per-site DNG black is taken off ([BlackFix]); the default is LibRaw's own handling.
+         * [draft]: half size without a demosaic, two to four times faster; [RawImage.isDraft] says whether the file had one.
          */
-        fun open(context: Context, uri: Uri, extraBlack: Float = 0f, black: BlackFix = BlackFix.LIBRAW): RawImage {
+        fun open(
+            context: Context,
+            uri: Uri,
+            extraBlack: Float = 0f,
+            black: BlackFix = BlackFix.LIBRAW,
+            draft: Boolean = false,
+        ): RawImage {
             val pfd = context.contentResolver.openFileDescriptor(uri, "r")
                 ?: throw IOException("Cannot open $uri")
             val handle = pfd.use {
                 if (platformDecoded(it.fileDescriptor)) openWithImageDecoder(context, uri, it.fd)
-                else RawNative.open(it.fd, extraBlack, black.exact, black.pedestal, black.offset, black.clipPlateau)
+                else RawNative.open(it.fd, extraBlack, black.exact, black.pedestal, black.offset, black.clipPlateau, draft)
             }
             return RawImage(handle)
         }

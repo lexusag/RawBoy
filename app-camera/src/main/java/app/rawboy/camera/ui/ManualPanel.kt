@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,6 +19,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
@@ -28,6 +33,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,6 +48,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -75,6 +82,7 @@ import app.rawboy.camera.capture.ManualExposure
 import app.rawboy.camera.capture.ManualWhite
 import app.rawboy.camera.capture.VideoExposure
 import app.rawboy.camera.i18n.tr
+import app.rawboy.lens.FrameAspect
 import app.rawboy.rawvideo.RawVideoFormat
 import kotlin.math.log2
 import kotlin.math.max
@@ -83,14 +91,16 @@ import kotlin.math.roundToInt
 /** Names, automatic values and AUTO while off: lighter than a plain grey, still apart from the white of held ones. */
 private val AUTO_GREY = Color.White.copy(alpha = 0.8f)
 
+private val DIAL_HEIGHT = 78.dp
+
 /** A value the camera hasn't given yet. */
 private const val NONE = "—"
 
 private val ShadowedText = Shadow(Color.Black.copy(alpha = 0.9f), Offset.Zero, 6f)
 
 /**
- * The manual panel (port of iOS `ManualPanel.swift`, design page 09): ISO, shutter speed, white balance and Exposure;
- * under them the selected one's dial, and under that a row of its usual values with its lock and AUTO. The selected
+ * The manual panel (port of iOS `ManualPanel.swift`, design page 09): ISO, shutter speed, white balance, Exposure and
+ * the photo's shape (FRAME, [FramePicker]: no dial, the shapes between the grid's and the level's switches); under them the selected one's dial, and under that a row of its usual values with its lock and AUTO. The selected
  * value's name and number are yellow; the others are white while held by hand or locked, and grey with a small "A" while
  * automatic. A tap on a name selects it; a tap on the selected one's name puts it back to auto.
  *
@@ -131,12 +141,14 @@ internal fun ManualPanel(
         ManualControl.ISO, ManualControl.SHUTTER -> byHand || aeLocked || ev != 0f
         ManualControl.WB -> white != null
         ManualControl.EV -> ev != 0f || aeLocked
+        ManualControl.FRAME -> !video && settings.frameAspect != FrameAspect.FULL
     }
     fun text(c: ManualControl): String = when (c) {
         ManualControl.ISO -> readout.iso?.toString() ?: NONE
         ManualControl.SHUTTER -> readout.exposureNs?.let(InfoReadout::shutterText) ?: NONE
         ManualControl.WB -> readout.kelvin?.let(InfoReadout::kelvinText) ?: NONE
         ManualControl.EV -> if (video) VideoExposure.formatEvShort(ev) else formatExposure(ev)
+        ManualControl.FRAME -> (if (video) FrameAspect.SIXTEEN_NINE else settings.frameAspect).panelLabel
     }
     fun returnToAuto(c: ManualControl) {
         when (c) {
@@ -150,9 +162,11 @@ internal fun ManualPanel(
                 vm.setExposure(0f)
                 vm.setExposureLock(false)
             }
+            ManualControl.FRAME -> if (!video) vm.setFrameAspect(FrameAspect.FULL)
         }
     }
-    val scale = scaleOf(current, vm, readout, byHand, canSetExposure, ev, isOff(ManualControl.EV), tick, rawVideoFps, video)
+    val scale = if (current == ManualControl.FRAME) null
+    else scaleOf(current, vm, readout, byHand, canSetExposure, ev, isOff(ManualControl.EV), tick, rawVideoFps, video)
 
     Column(
         modifier
@@ -160,7 +174,7 @@ internal fun ManualPanel(
             .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.55f), Color.Black.copy(alpha = 0.7f))))
             .padding(top = 8.dp),
     ) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
             for (c in controls) {
                 val isSelected = c == current
                 val off = isOff(c)
@@ -179,7 +193,7 @@ internal fun ManualPanel(
                         }
                         .semantics(mergeDescendants = true) {
                             contentDescription = spoken
-                            stateDescription = "$value, " + when {
+                            stateDescription = if (c == ManualControl.FRAME) value else "$value, " + when {
                                 off -> tr("Off while ISO and shutter are set by hand")
                                 !manualNow -> tr("Auto")
                                 c == ManualControl.ISO || c == ManualControl.SHUTTER -> if (byHand) tr("Set by hand") else tr("Locked")
@@ -187,7 +201,7 @@ internal fun ManualPanel(
                                 else -> tr("Set by hand")
                             }
                             this.selected = isSelected
-                            if (!off) customActions = listOf(CustomAccessibilityAction(tr("Automatic %s", spoken)) { returnToAuto(c); true })
+                            if (!off && c != ManualControl.FRAME) customActions = listOf(CustomAccessibilityAction(tr("Automatic %s", spoken)) { returnToAuto(c); true })
                         },
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
@@ -201,7 +215,8 @@ internal fun ManualPanel(
                         Text(
                             value,
                             style = TextStyle(
-                                fontSize = 17.sp,
+                                // Five values need a smaller type on a narrow phone.
+                                fontSize = if (controls.size > 4) 15.sp else 17.sp,
                                 fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
                                 fontFeatureSettings = "tnum",
                                 shadow = ShadowedText,
@@ -213,7 +228,7 @@ internal fun ManualPanel(
                             },
                             maxLines = 1,
                         )
-                        if (!manualNow && !off) {
+                        if (!manualNow && !off && c != ManualControl.FRAME) {
                             Text(
                                 "A",
                                 style = TextStyle(fontSize = 9.sp, fontWeight = FontWeight.SemiBold, shadow = ShadowedText),
@@ -224,6 +239,11 @@ internal fun ManualPanel(
                     }
                 }
             }
+        }
+        if (scale == null) {
+            // As tall as a dial with its row, so that the panel doesn't jump.
+            FramePicker(vm, video, tick, Modifier.fillMaxWidth().height(DIAL_HEIGHT + 44.dp))
+            return@Column
         }
         // A dial of its own for each value, so a drag never carries over to the next one.
         androidx.compose.runtime.key(current) {
@@ -410,7 +430,7 @@ private fun scaleOf(
             presets = DialMath.presets(DialMath.KELVIN_PRESETS, range) { it / step }.map { it to "${it * step}K" },
         )
     }
-    ManualControl.EV -> {
+    ManualControl.EV, ManualControl.FRAME -> {
         val thirds = CameraSettings.EXPOSURE_STEPS_PER_EV
         val max = (CameraSettings.EXPOSURE_RANGE_EV * thirds).roundToInt()
         val range = -max..max
@@ -438,6 +458,7 @@ private fun name(c: ManualControl): String = when (c) {
     ManualControl.SHUTTER -> tr("SHUTTER")
     ManualControl.WB -> tr("WB")
     ManualControl.EV -> "EV"
+    ManualControl.FRAME -> tr("FRAME")
 }
 
 private fun spokenName(c: ManualControl): String = when (c) {
@@ -445,6 +466,94 @@ private fun spokenName(c: ManualControl): String = when (c) {
     ManualControl.SHUTTER -> tr("Shutter speed")
     ManualControl.WB -> tr("White balance")
     ManualControl.EV -> tr("Exposure")
+    ManualControl.FRAME -> tr("Photo shape")
+}
+
+/**
+ * The panel's FRAME: the photo's shapes, scrolling between the grid's and the level's switches. The same settings as Settings ›
+ * Grid, Level and Photo shape. Video has no shapes: two wide switches. Port of iOS `FramePicker`.
+ */
+@Composable
+private fun FramePicker(vm: CameraViewModel, video: Boolean, tick: () -> Unit, modifier: Modifier) {
+    val settings by vm.settings.collectAsStateWithLifecycle()
+    @Composable
+    fun switches(grid: Boolean) = FrameSwitch(
+        if (grid) tr("Grid") else tr("Level"), grid, if (grid) settings.showGrid else settings.showLevel, wide = video,
+    ) { on ->
+        tick()
+        if (grid) vm.setShowGrid(on) else vm.setShowLevel(on)
+    }
+    if (video) {
+        Row(modifier, Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
+            switches(true)
+            switches(false)
+        }
+        return
+    }
+    val views = remember { FrameAspect.PANEL_ORDER.associateWith { BringIntoViewRequester() } }
+    LaunchedEffect(settings.frameAspect) { views[settings.frameAspect]?.bringIntoView() }
+    Row(modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        switches(true)
+        Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp), Arrangement.spacedBy(6.dp)) {
+            for (shape in FrameAspect.PANEL_ORDER) {
+                val on = settings.frameAspect == shape
+                val spoken = tr("Photo shape") + ", " + shape.panelLabel
+                Box(
+                    Modifier
+                        .bringIntoViewRequester(views.getValue(shape))
+                        .heightIn(min = 48.dp)
+                        .widthIn(min = 44.dp)
+                        .selectable(on, role = Role.RadioButton) {
+                            tick()
+                            vm.setFrameAspect(shape)
+                        }
+                        .semantics { contentDescription = spoken },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        shape.panelLabel,
+                        style = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"),
+                        color = if (on) Color.Black else Color.White,
+                        maxLines = 1,
+                        modifier = Modifier.clip(CircleShape).background(if (on) HeldYellow else Color.White.copy(alpha = 0.16f)).padding(horizontal = 13.dp, vertical = 7.dp),
+                    )
+                }
+            }
+        }
+        switches(false)
+    }
+}
+
+/** The grid's or the level's switch: white with a black sign while on. */
+@Composable
+private fun FrameSwitch(name: String, grid: Boolean, on: Boolean, wide: Boolean, onSet: (Boolean) -> Unit) {
+    val ink = if (on) Color.Black else Color.White
+    Box(
+        Modifier.size(width = if (wide) 128.dp else 48.dp, height = 48.dp).toggleable(on, role = Role.Switch, onValueChange = onSet)
+            .semantics { contentDescription = name },
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            Modifier.clip(CircleShape).background(if (on) Color.White else Color.White.copy(alpha = 0.14f)).then(if (wide) Modifier.fillMaxWidth().height(36.dp) else Modifier.size(34.dp)),
+            Arrangement.Center, Alignment.CenterVertically,
+        ) {
+            Canvas(Modifier.size(16.dp)) {
+                val w = 1.5.dp.toPx()
+                if (grid) {
+                    for (i in 1..2) {
+                        drawLine(ink, Offset(size.width * i / 3, 0f), Offset(size.width * i / 3, size.height), w)
+                        drawLine(ink, Offset(0f, size.height * i / 3), Offset(size.width, size.height * i / 3), w)
+                    }
+                } else {
+                    // A horizon between two short marks.
+                    drawCircle(ink, size.width * 0.2f, style = Stroke(w))
+                    drawLine(ink, Offset(0f, center.y), Offset(size.width * 0.3f, center.y), w)
+                    drawLine(ink, Offset(size.width * 0.7f, center.y), Offset(size.width, center.y), w)
+                }
+            }
+            if (wide) Text(name, color = ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 8.dp))
+        }
+    }
 }
 
 /** A round lock button in its own 44 dp hit area: yellow only while locked. */
@@ -498,7 +607,7 @@ private fun Dial(
     Box(
         modifier
             .fillMaxWidth()
-            .height(78.dp)
+            .height(DIAL_HEIGHT)
             .pointerInput(steps) {
                 detectTapGestures(onDoubleTap = { reset?.invoke() })
             }

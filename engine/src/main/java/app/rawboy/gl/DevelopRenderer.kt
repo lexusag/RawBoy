@@ -3,6 +3,7 @@ package app.rawboy.gl
 import android.opengl.GLES30
 import android.opengl.GLSurfaceView
 import android.os.SystemClock
+import app.rawboy.develop.ClipLevels
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
@@ -55,6 +56,10 @@ class DevelopRenderer : GLSurfaceView.Renderer {
     @Volatile
     var onNeedSettle: (() -> Unit)? = null
 
+    /** Called on a background thread: something the last frame was drawn without is ready ([ImprintPass]). */
+    @Volatile
+    var onNeedFrame: (() -> Unit)? = null
+
     private val settlePending = AtomicBoolean(false)
     private val liveBudget = LiveRenderBudget()
 
@@ -68,7 +73,24 @@ class DevelopRenderer : GLSurfaceView.Renderer {
         settlePending.set(false)
     }
 
+    /** Draw with the photo editor's version of the shader from the first frame on, not only once it is needed: no wait when a slider first moves. */
+    @Volatile
+    var editor: Boolean = false
+
+    /** From where on [clipWarning] marks a pixel in the photo editor. */
+    @Volatile
+    var clipLevels: ClipLevels = ClipLevels.FILE
+
     private var program: DevelopProgram? = null
+    private var plainProgram: DevelopProgram? = null
+    private var editorProgram: DevelopProgram? = null
+    private var toneTexture: ToneTexture? = null
+    private var filmHalo: FilmHalo? = null
+    private var imprint: ImprintPass? = null
+
+    /** Where the photo is on screen, and which part of it that is ([ImprintPass.draw]). */
+    private var photoRect = FloatArray(4)
+    private var photoPart = FloatArray(4)
     private var quad: FullscreenQuad? = null
     private var lutTexture: LutTexture? = null
     private var shadingTexture: ShadingTexture? = null
@@ -123,8 +145,13 @@ class DevelopRenderer : GLSurfaceView.Renderer {
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         // A new context means all GL objects are gone: rebuild and re-upload.
-        program = DevelopProgram(forExport = false)
+        plainProgram = null
+        editorProgram = null
+        program = programFor(editor)
         quad = FullscreenQuad()
+        toneTexture = ToneTexture()
+        filmHalo = FilmHalo(quad!!)
+        imprint = ImprintPass(quad!!) { onNeedFrame?.invoke() }
         lutTexture = LutTexture()
         shadingTexture = ShadingTexture()
         baseTexture = ImageTexture(ImageTexture.BASE_UNIT)
@@ -199,6 +226,7 @@ class DevelopRenderer : GLSurfaceView.Renderer {
             return
         }
 
+        program = programFor(editor || p.editor)
         val settle = settlePending.getAndSet(false)
         val scale = if (hadUpload) 1f else liveBudget.scaleForFrame(SystemClock.uptimeMillis(), viewWidth, viewHeight, settle)
         val wasStreaming = liveBudget.streaming
@@ -254,7 +282,9 @@ class DevelopRenderer : GLSurfaceView.Renderer {
         }
         program!!.setClipWarning(clipWarning)
         program!!.setDenoisePre(denoisedInput)
+        if (program === editorProgram) bindEditor(p)
         quad!!.draw()
+        imprint!!.draw(p, photoRect, photoPart, viewWidth, viewHeight)
 
         if (targetFbo != 0) {
             GLES30.glBindFramebuffer(GLES30.GL_READ_FRAMEBUFFER, targetFbo)
@@ -276,6 +306,22 @@ class DevelopRenderer : GLSurfaceView.Renderer {
             liveBudget.recordFrameMs(cpuMs, viewWidth, viewHeight, scale, wasStreaming, hadUpload = false)
         }
         onPhotoDrawn?.invoke()
+    }
+
+    private fun programFor(editor: Boolean): DevelopProgram =
+        if (editor) {
+            editorProgram ?: DevelopProgram(forExport = false, Shaders.fragment(forExport = false, editor = true)).also { editorProgram = it }
+        } else {
+            plainProgram ?: DevelopProgram(forExport = false).also { plainProgram = it }
+        }
+
+    /** The editor's textures share units with the denoise passes, so they go on right before the draw. */
+    private fun bindEditor(p: ShaderParams) {
+        val halo = filmHalo!!.bind(p, targetFbo)
+        toneTexture!!.bind(p)
+        program!!.use()
+        if (halo) program!!.setFilmHalo(p)
+        program!!.setClipLevels(clipLevels)
     }
 
     /** A timed frame's GPU time came back (GL thread): judged at the scale that frame was drawn at. */
@@ -327,6 +373,8 @@ class DevelopRenderer : GLSurfaceView.Renderer {
         val output = PixelRect(0, 0, outW, outH)
         val geometry = SampleGeometry(img.width, img.height, input, output, img.fullWidth, img.fullHeight)
         program!!.bind(p, geometry, sx, sy, flipY = true)
+        photoRect = floatArrayOf(r[0], r[1], r[2], r[3])
+        photoPart = floatArrayOf(0f, 0f, outW.toFloat(), outH.toFloat())
     }
 
     private fun drawZoomed(p: ShaderParams, img: PreviewImage, tile: DetailTile?, center: Pair<Float, Float>, scale: Float) {
@@ -361,6 +409,8 @@ class DevelopRenderer : GLSurfaceView.Renderer {
             SampleGeometry(img.width, img.height, input, view, img.fullWidth, img.fullHeight, outputF = viewF)
         }
         program!!.bind(p, geometry, scaleX = w / viewWidth, scaleY = h / viewHeight, flipY = true)
+        photoRect = floatArrayOf((viewWidth - w) / 2f, (viewHeight - h) / 2f, w, h)
+        photoPart = viewF
     }
 
     /**

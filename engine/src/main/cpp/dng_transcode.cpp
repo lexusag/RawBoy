@@ -51,10 +51,10 @@ private:
 
 TranscodeResult rewriteDng(const uint8_t* data, size_t size, bool lossyJxl, float distance, int effort,
                            const uint8_t* previewJpeg, size_t previewSize, std::vector<uint8_t>& out,
-                           std::string& error, float baselineExposureDelta) {
+                           std::string& error, float baselineExposureDelta, bool lossless) {
     const bool wantPreview = previewJpeg != nullptr && previewSize > 0;
     const bool wantBaseline = std::isfinite(baselineExposureDelta) && baselineExposureDelta != 0.0f;
-    if (!lossyJxl && !wantPreview && !wantBaseline) return TranscodeResult::NotApplicable;
+    if (!lossyJxl && !wantPreview && !wantBaseline && !lossless) return TranscodeResult::NotApplicable;
     try {
         TranscodeHost host(distance, static_cast<uint32>(effort));
         host.SetSaveDNGVersion(dngVersion_SaveDefault);
@@ -106,7 +106,7 @@ TranscodeResult rewriteDng(const uint8_t* data, size_t size, bool lossyJxl, floa
             baselinePatched = true;
         }
 
-        if (!compressed && !previewAdded && !baselinePatched) return TranscodeResult::NotApplicable;
+        if (!compressed && !previewAdded && !baselinePatched && !lossless) return TranscodeResult::NotApplicable;
 
         dng_memory_stream outStream(host.Allocator());
         outStream.SetBigEndian(false);
