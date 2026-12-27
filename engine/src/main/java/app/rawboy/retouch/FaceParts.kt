@@ -177,10 +177,10 @@ internal object FaceParts {
     // Points of MediaPipe's face mesh, each outline in order around the shape.
     val RIGHT_EYE = intArrayOf(33, 7, 163, 144, 145, 153, 154, 155, 133, 173, 157, 158, 159, 160, 161, 246)
     val LEFT_EYE = intArrayOf(263, 249, 390, 373, 374, 380, 381, 382, 362, 398, 384, 385, 386, 387, 388, 466)
-    private val INNER_LIPS = intArrayOf(78, 191, 80, 81, 82, 13, 312, 311, 310, 415, 308, 324, 318, 402, 317, 14, 87, 178, 88, 95)
+    val INNER_LIPS = intArrayOf(78, 191, 80, 81, 82, 13, 312, 311, 310, 415, 308, 324, 318, 402, 317, 14, 87, 178, 88, 95)
 
     /** Centre and four points on the rim of each iris. */
-    private val IRISES = listOf(intArrayOf(468, 469, 470, 471, 472), intArrayOf(473, 474, 475, 476, 477))
+    val IRISES = listOf(intArrayOf(468, 469, 470, 471, 472), intArrayOf(473, 474, 475, 476, 477))
     const val MESH = 478 * 2
 
     /** Below these gaps (of the shape's width) an eye or a mouth counts as closed. */
