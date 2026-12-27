@@ -50,6 +50,14 @@ bool validateLinearBayerIfd(const dng_ifd& ifd, std::string& error) {
 }  // namespace
 
 bool extractDngStage1(const uint8_t* data, size_t size, DngStage1& out, std::string& error) {
+    return extractDngStage1(data, size, out, error, [&out](int width, int height) {
+        out.pixels.resize(static_cast<size_t>(width) * height);
+        return out.pixels.data();
+    });
+}
+
+bool extractDngStage1(const uint8_t* data, size_t size, DngStage1& out, std::string& error,
+                      const std::function<uint16_t*(int, int)>& place) {
     out = DngStage1{};
     if (!data || size == 0) {
         error = "empty DNG";
@@ -93,9 +101,13 @@ bool extractDngStage1(const uint8_t* data, size_t size, DngStage1& out, std::str
         }
         out.width = static_cast<int>(bounds.W());
         out.height = static_cast<int>(bounds.H());
-        out.pixels.resize(static_cast<size_t>(out.width) * out.height);
+        uint16_t* to = place(out.width, out.height);
+        if (!to) {
+            error = "out of memory";
+            return false;
+        }
 
-        dng_pixel_buffer buf(bounds, 0, 1, ttShort, pcInterleaved, out.pixels.data());
+        dng_pixel_buffer buf(bounds, 0, 1, ttShort, pcInterleaved, to);
         stage1->Get(buf);
 
         const uint32 bRows = mainIfd.fBlackLevelRepeatRows;

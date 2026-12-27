@@ -34,19 +34,28 @@ struct LiveShader: Hashable {
     var haloSum = false
     /** 8-bit SDR video: its frames are display pixels taken back to scene light. */
     var displaySource = false
+    /** Only in the frames of a RAW series: a live picture isn't sharpened. */
+    var sharpen = false
+    /** The file's lens correction; the live pictures come without one. */
+    var warp = false
 
     /** The tone, colour and vignette sliders are in every version, so this is what a picture with nothing else on gets. */
     init() {}
 
-    /** The version that draws [p], or nil when only the whole shader can. */
-    init?(_ p: ShaderParams) {
-        if Self.needsWhole(p) { return nil }
+    /**
+     * The version that draws [p], or nil when only the whole shader can. [series]: a frame of a RAW series (FrameDeveloper), denoised
+     * already and sharpened here.
+     */
+    init?(_ p: ShaderParams, series: Bool = false) {
+        if Self.needsWhole(p, series: series) { return nil }
         film = p.film == nil || p.filmAmount <= 0 ? .off : p.filmAmount < 1 ? .mixed : .only
         lut = p.lut != nil && p.lutAmount > 0
         bloom = p.bloom > 0
         // The tone mapper's grain; the film has its own.
         grain = film != .only && p.grain > 0
-        colorDenoise = p.colorDenoise > 0
+        colorDenoise = !series && p.colorDenoise > 0
+        sharpen = p.sharpening > 0
+        warp = p.lens.warp != nil
         clarity = p.highpassContrast != 0
         haloSum = film != .off && p.halation > 0 && !HalationPrepass.applies(p)
         displaySource = p.displaySource > 0
@@ -55,18 +64,20 @@ struct LiveShader: Hashable {
     /** gen.sh's switches by name: false leaves the effect out. */
     var switches: [String: Bool] {
         ["kWhole": false, "kFilm": film != .off, "kToneMapper": film != .only, "kLut": lut, "kBloom": bloom, "kGrain": grain,
-         "kColorDenoise": colorDenoise, "kClarity": clarity, "kHaloSum": haloSum, "kDisplaySource": displaySource]
+         "kColorDenoise": colorDenoise, "kClarity": clarity, "kHaloSum": haloSum, "kDisplaySource": displaySource,
+         "kSharpen": sharpen, "kWarp": warp]
     }
 
     /** Whether [p] has anything on that gen.sh's `kWhole` leaves out. */
-    private static func needsWhole(_ p: ShaderParams) -> Bool {
+    private static func needsWhole(_ p: ShaderParams, series: Bool) -> Bool {
         let l = p.lens
-        if p.toneMapper != 0 || p.denoise > 0 || p.sharpening > 0 || p.localContrast != 0 { return true }
+        if p.toneMapper != 0 || p.localContrast != 0 { return true }
+        if !series, p.denoise > 0 || p.sharpening > 0 { return true }
         if p.skinRetouch > 0 || p.skinFix != 0 || p.anamorphic > 0 || p.curve != nil { return true }
         if p.tone != nil || p.finish != nil || (p.haloSource != nil && p.filmHalo[0] > 0) { return true }
         if p.layers.count > 0 || p.layers.view != 0 || p.bokehSource != nil || p.depthBlurPx > 0 { return true }
         if p.leaks.count > 0 || p.filmLeaks.count > 0 || p.flares.count > 0 || p.fx.count > 0 { return true }
-        return l.warp != nil || l.vignette != nil || l.undoShading || l.fisheyeT != 0 || l.clipFrame || l.fillOutside || l.hasManualCa
+        return (l.warp != nil && !series) || l.vignette != nil || l.undoShading || l.fisheyeT != 0 || l.clipFrame || l.fillOutside || l.hasManualCa
     }
 
     /** Compiles this version for a target of [format]; takes from a few milliseconds (Metal keeps what it made) to seconds. */

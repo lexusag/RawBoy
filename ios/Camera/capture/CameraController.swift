@@ -327,8 +327,9 @@ final class CameraController: NSObject, @unchecked Sendable {
     private func applyJpegBias() {
         guard stateLock.withLock({ jpegOnly }), let device = input?.device else { return }
         let target = min(max(jpegExposureEv, device.minExposureTargetBias), device.maxExposureTargetBias)
+        // ISO and shutter held (a series): the bias does nothing to the frames, and their compensation is the hand's.
         if device.exposureTargetBias == target {
-            stateLock.withLock { state.compensationEv = target }
+            if hand == nil { stateLock.withLock { state.compensationEv = target } }
             return
         }
         do {
@@ -336,7 +337,7 @@ final class CameraController: NSObject, @unchecked Sendable {
             device.setExposureTargetBias(target) { [weak self] _ in
                 guard let self else { return }
                 self.queue.async {
-                    guard self.stateLock.withLock({ self.jpegOnly }) else { return }
+                    guard self.stateLock.withLock({ self.jpegOnly }), self.hand == nil else { return }
                     self.stateLock.withLock { self.state.compensationEv = target }
                 }
             }
@@ -2716,7 +2717,8 @@ final class CameraController: NSObject, @unchecked Sendable {
      * actual DR headroom achieved.
      */
     private func shoot(flash: FlashMode, shutterSound: Bool, deviceDegrees: Int, gps: [String: Any]?, manualEv: Float?,
-                       biasEv: Float? = nil, userExposureEv: Float = 0, requestedDrEv: Float = 0, hiRes: Bool,
+                       biasEv: Float? = nil, userExposureEv: Float = 0, requestedDrEv: Float = 0, held: Bool = false,
+                       photo: AVVideoCodecType? = nil, hiRes: Bool,
                        onShutter: @escaping @Sendable () -> Void, _ c: CheckedContinuation<CaptureResult, Error>) {
         let jpeg = self.shootsJpeg
         let biasEpoch = self.proRawBiasEpoch
@@ -2746,7 +2748,12 @@ final class CameraController: NSObject, @unchecked Sendable {
         let epoch = self.manualEpoch
         let settings: AVCapturePhotoSettings
         var usedSpeed = false
-        if let rawType = self.rawType {
+        if let photo {
+            settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: self.photoOutput.availablePhotoCodecTypes.contains(photo) ? photo : .jpeg])
+            // One frame at the exposure held: what the phone merges and brightens frame by frame would flicker in a clip.
+            settings.photoQualityPrioritization = .speed
+            usedSpeed = true
+        } else if let rawType = self.rawType {
             settings = AVCapturePhotoSettings(rawPixelFormatType: rawType)
             // ProRAW at its default (balanced) prioritisation merges frames of its own choosing in low light: an ISO
             // 2500 1/125 s shot by hand came out of the DNG as ISO 800 1/44 s with BaselineExposure +1. A manual
@@ -2755,7 +2762,7 @@ final class CameraController: NSObject, @unchecked Sendable {
             // matched to the viewfinder as a manual one.
             if biasEv != nil, AVCapturePhotoOutput.isAppleProRAWPixelFormat(rawType) {
                 settings.photoQualityPrioritization = .balanced
-            } else if manualEv != nil || (self.exposureLocked && flash == .off), AVCapturePhotoOutput.isAppleProRAWPixelFormat(rawType) {
+            } else if held || manualEv != nil || (self.exposureLocked && flash == .off), AVCapturePhotoOutput.isAppleProRAWPixelFormat(rawType) {
                 settings.photoQualityPrioritization = .speed
                 usedSpeed = true
             }
@@ -2818,7 +2825,7 @@ final class CameraController: NSObject, @unchecked Sendable {
         )
         Self.log.notice("\(shootMsg, privacy: .public)")
         let onLidar = self.standIn
-        let delegate = PhotoDelegate(gps: gps, processed: jpeg, onShutter: onShutter) { [weak self] result in
+        let delegate = PhotoDelegate(gps: gps, processed: jpeg || photo != nil, onShutter: onShutter) { [weak self] result in
             self?.queue.async {
                 self?.captures[settings.uniqueID] = nil
                 // A lens switch since this shot began reset the manual exposure (and counted it out): the next shot's
@@ -2837,6 +2844,40 @@ final class CameraController: NSObject, @unchecked Sendable {
         self.captures[settings.uniqueID] = delegate
         self.photoOutput.capturePhoto(with: settings, delegate: delegate)
     }
+
+    // MARK: - RAW series
+
+    /**
+     * One frame of a RAW timelapse: at the exposure the camera already holds (`setManualExposure`), with nothing set or let go
+     * around it, no flash and no sound where the law allows. The result says the ISO and time the frame was taken at.
+     * [photo]: the phone's own finished photo in that codec instead of the raw.
+     */
+    func captureHeld(deviceDegrees: Int, photo: AVVideoCodecType? = nil) async throws -> CaptureResult {
+        try await withCheckedThrowingContinuation { c in
+            queue.async {
+                // Its exposure is counted from the series' start, not from AE's metering: no compensation is noted here.
+                self.shoot(flash: .off, shutterSound: false, deviceDegrees: deviceDegrees, gps: nil, manualEv: nil, held: true,
+                           photo: photo, hiRes: false, onShutter: {}, c)
+            }
+        }
+    }
+
+    /** Focus stays where it is for a whole series, or goes back to following the scene. */
+    func holdFocus(_ hold: Bool) {
+        queue.async {
+            guard let device = self.input?.device else { return }
+            guard hold else { return self.releaseFocusArea(of: device) }
+            guard device.isFocusModeSupported(.locked), (try? device.lockForConfiguration()) != nil else { return }
+            device.focusMode = .locked
+            device.unlockForConfiguration()
+        }
+    }
+
+    /** EV the scene meters over (+) or under (-) the camera's own aim at the exposure it holds now; nil before it is open. */
+    var meteredOffset: Double? { activeDevice.map { Double($0.exposureTargetOffset) } }
+
+    /** Focus or exposure is still moving. */
+    var isSettling: Bool { activeDevice.map { $0.isAdjustingFocus || $0.isAdjustingExposure || $0.isAdjustingWhiteBalance } ?? false }
 
     /** True the first time only; used on the camera queue. */
     private final class Once: @unchecked Sendable {

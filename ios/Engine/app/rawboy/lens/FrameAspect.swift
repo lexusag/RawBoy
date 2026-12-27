@@ -14,6 +14,12 @@ public enum FrameAspect: String, CaseIterable, Sendable {
 
     public var label: String { self == .full ? "Full" : rawValue }
 
+    /// The shapes as the manual panel offers them: the everyday ones first.
+    public static let panelOrder: [FrameAspect] = [.full, .square, .sixteenNine, .threeTwo, .fourFive, .cinema, .xpan]
+
+    /// The panel names the whole frame by its shape: every iPhone sensor is 4:3.
+    public var panelLabel: String { self == .full ? "4:3" : rawValue }
+
     /// Long side over short side; 0 for `.full`.
     public var ratio: Float {
         switch self {
@@ -31,6 +37,15 @@ public enum FrameAspect: String, CaseIterable, Sendable {
     public static func shown(_ aspect: FrameAspect, frameAspect: Float) -> Float {
         guard aspect != .full, frameAspect > 0 else { return frameAspect }
         return frameAspect >= 1 ? aspect.ratio : 1 / aspect.ratio
+    }
+
+    /// The largest centred rectangle of `aspect` in a frame `width` x `height`: what the photo keeps of the viewfinder.
+    /// The shade and the grid both use it, whichever way the frame is turned.
+    public static func shownRect(_ aspect: FrameAspect, width: Double, height: Double) -> (x: Double, y: Double, width: Double, height: Double) {
+        guard aspect != .full, width > 0, height > 0 else { return (0, 0, width, height) }
+        let target = Double(shown(aspect, frameAspect: Float(width / height)))
+        let w = min(width, height * target), h = min(height, width / target)
+        return ((width - w) / 2, (height - h) / 2, w, h)
     }
 
     /// Crop edges in fractions of a `width` x `height` frame (the upright photo): the centre crop of `digitalZoom` (as

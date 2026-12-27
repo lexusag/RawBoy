@@ -328,7 +328,7 @@ final class CameraViewModel: ObservableObject {
     @Published private(set) var nightMode: NightMode = .off
     /** The photo shutter can run a Night burst at all: photo mode, a RAW lens with Bayer frames, no flash. */
     var nightAvailable: Bool {
-        !videoMode && !longExposureMode && !doubleExposureMode && !controller.shootsJpeg && !bayerMissing
+        takesPhotos && !longExposureMode && !doubleExposureMode && !controller.shootsJpeg && !bayerMissing
             && (info?.hasFlash != true || settings.flash == .off)
     }
     /** The Night capsule is on screen: chosen, or offered because the scene is dark (and the hint is on). */
@@ -339,7 +339,7 @@ final class CameraViewModel: ObservableObject {
     var nightActive: Bool { nightAvailable && nightMode.isOn }
     /** True when the next photo shutter press will run Bayer burst merge (burstMode merges + flash off + RAW lens + photo mode). */
     var bayerBurstActive: Bool {
-        !videoMode && !longExposureMode && !doubleExposureMode && !controller.shootsJpeg && !bayerMissing
+        takesPhotos && !longExposureMode && !doubleExposureMode && !controller.shootsJpeg && !bayerMissing
             && (settings.burstMode.merges(lowLight: lowLight) || nightMode.isOn)
             && (info?.hasFlash != true || settings.flash == .off)
     }
@@ -591,6 +591,31 @@ final class CameraViewModel: ObservableObject {
      * is set with it. Not remembered between starts.
      */
     @Published private(set) var timelapseMode = false
+    /** TIMELAPSE's Interval: a RAW frame every few seconds (`interval`), on the photo pipeline, so `videoMode` is off with it. */
+    @Published private(set) var intervalMode = false
+    let interval = IntervalRecorder()
+    private var intervalChanges: [AnyCancellable] = []
+    /** The series that just ended: the gallery button opens its editor until the next shot. */
+    @Published private(set) var lastSeries: TimelapseManifest?
+    /** The camera is being held still for a series that is about to start. */
+    @Published private var seriesTask: Task<Void, Never>?
+    /** Between the shutter and the first frame, while focus and exposure come to a stand: nothing else may be touched. */
+    var seriesStarting: Bool { seriesTask != nil }
+    /** The look a series is shot with (LookPick.text). */
+    private var lookOfSeries: String?
+    /** How the phone was held when the series started (currentDeviceDegrees). */
+    private var seriesDegrees = 0
+    /**
+     * What the series took over and gives back at its end: the Exposure setting, whether white balance was free, ISO and
+     * shutter parked by a lens that couldn't take them, and the two locks.
+     */
+    private var seriesHeld: (exposureEv: Float?, white: Bool, parked: ManualExposure?, aeLock: AeLock?, focus: Bool)?
+    /** TIMELAPSE's Interval is on screen. */
+    var intervalOn: Bool { timelapseMode && intervalMode }
+    /** A series is being shot, or about to be. */
+    var seriesRunning: Bool { interval.run != nil || seriesTask != nil }
+    /** Plain photos: what only a photo has (merge, flash, DR, effects) is offered. */
+    var takesPhotos: Bool { !videoMode && !timelapseMode }
     /** A take that just ended: the camera screen opens its editor. */
     @Published var timelapseToEdit: TimelapseManifest?
     /** Active video capture tier (Apple Log, 10-bit HLG, or SDR) for the current lens in video mode. */
@@ -851,6 +876,16 @@ final class CameraViewModel: ObservableObject {
         saver = PhotoSaver(gallery: gallery)
         gallery.editing.decodeQueue = developQueue
         observeMemoryWarnings()
+        // The camera's screen watches this object alone; the viewfinder all but stops behind a series' black screen.
+        intervalChanges = [
+            interval.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() },
+            // Another choice: what the last refusal said is missing no longer holds.
+            interval.$settings.dropFirst().removeDuplicates().sink { [weak self] _ in self?.clearRecordingRefusals() },
+            interval.$dark.dropFirst().sink { [weak self] dark in self?.renderer.idleFps = dark ? 1 : nil },
+            // A long export keeps the screen on, in the editor or out of it.
+            SeriesExports.shared.$job.map { $0 != nil }.combineLatest(SeriesExports.shared.$hot).removeDuplicates { $0 == $1 }
+                .receive(on: DispatchQueue.main).sink { [weak self] _ in self?.updateIdleTimer() },
+        ]
         // A package made at the moment a crash hit holds no take yet: its folder is dropped.
         TimelapseStore.removeUnfinished()
         #if DEBUG
@@ -1104,6 +1139,8 @@ final class CameraViewModel: ObservableObject {
         // A recording never carries on in the background: the file is finished and kept.
         cancelPendingVideoStart()
         stopRecording()
+        // Nor does a series: no camera in the background. Its frames are kept.
+        endSeries(.interrupted)
         // Nothing stays resident in the background: look caches and the idle GPU developer go (a develop under way finishes first).
         trimLookCaches(keepCurrent: false)
         releaseExportGpu()
@@ -1170,7 +1207,9 @@ final class CameraViewModel: ObservableObject {
         case .videoDeviceNotAvailableDueToSystemPressure: why = tr("the phone is too hot")
         default: why = tr("the system took the camera")
         }
-        if recorder != nil {
+        if seriesRunning {
+            endSeries(reason == .videoDeviceNotAvailableDueToSystemPressure ? .heat : .interrupted)
+        } else if recorder != nil {
             stopRecording(failure: tr("Recording stopped: %s", why))
         } else if reason == .videoDeviceNotAvailableDueToSystemPressure {
             // The system resumes the session itself once the pressure is gone.
@@ -1199,6 +1238,7 @@ final class CameraViewModel: ObservableObject {
         }
         renderer.thermalLimited = actions.throttleFps24
         saver.setThermalHold(actions.pauseDevelop)
+        SeriesExports.shared.setHot(actions.pauseDevelop)
         // A followed subject costs less: fewer tracked frames, no whole-frame search after a loss.
         subject.setHot(thermal.policy.level >= .serious)
         controller.setDepthHot(thermal.policy.level >= .serious)
@@ -1227,6 +1267,7 @@ final class CameraViewModel: ObservableObject {
                 clearNotice(.thermal)
                 notices.clear(key: Self.refusalKey(.thermal))
             case .stopRecording(let shutdown):
+                endSeries(.heat)
                 if recorder != nil {
                     stopRecording(failure: shutdown ? tr("Recording stopped: the phone is too hot, the camera is about to stop")
                                                     : tr("Recording stopped: the phone is too hot"), about: .thermal)
@@ -1271,6 +1312,8 @@ final class CameraViewModel: ObservableObject {
             return
         }
         if recorder != nil { stopRecording(failure: tr("Recording stopped: the camera stopped")) }
+        // Nor does a series go on: the restarted camera would meter every frame by itself, and the video would flicker.
+        if seriesRunning { endSeries(Self.tooHotForCamera ? .heat : .interrupted) }
         if Self.tooHotForCamera {
             // Restarting at once would only fail again.
             releaseManualExposure()
@@ -2566,7 +2609,7 @@ final class CameraViewModel: ObservableObject {
 
     /** Effective Highlight Protection EV for the next photo (0 when bypassed by video, flash, JPEG-only, or manual ISO/shutter). */
     var activeDrEv: Float {
-        guard !videoMode else { return 0 }
+        guard takesPhotos else { return 0 }
         return HighlightProtection.effectiveEv(settings.highlightProtection, flashOn: flashFires,
                                                jpegOnly: controller.shootsJpeg, manualExposure: manualExposure != nil,
                                                autoEv: drAutoEv)
@@ -2657,7 +2700,8 @@ final class CameraViewModel: ObservableObject {
     /** The flash is set to fire on this lens. */
     var flashFires: Bool {
         // LONG and DOUBLE never fire it: there it blocks nothing (ISO and shutter by hand, DR).
-        info?.hasFlash == true && settings.flash != .off && !longExposureMode && !doubleExposureMode
+        // Nor does a series.
+        info?.hasFlash == true && settings.flash != .off && !longExposureMode && !doubleExposureMode && !timelapseMode
     }
 
     /** Back in PHOTO from LONG or DOUBLE with the flash on: it has its own exposure, as when it is switched on. */
@@ -2694,8 +2738,10 @@ final class CameraViewModel: ObservableObject {
      * Exposure setting goes to 0 (photo) and AE LOCK ends; from then on nothing meters, except video's auto ISO
      * (`autoIso`: a video takeover by the shutter).
      */
-    private func setByHand(autoIso: Bool = false, _ edit: (inout ManualExposure) -> Void) {
-        guard canSetExposure else { return }
+    private func setByHand(autoIso: Bool = false, series: Bool = false, _ edit: (inout ManualExposure) -> Void) {
+        // A series holds the exposure on a lens without RAW too: its frames are the phone's photos at exactly that. It
+        // never fires the flash.
+        guard canSetExposure || (series && status == .ready && !switchingLens && controller.canSetExposure && live != nil) else { return }
         if var m = manualExposure {
             edit(&m)
             if m != manualExposure { hold(m) }
@@ -2896,7 +2942,7 @@ final class CameraViewModel: ObservableObject {
     func updateIdleTimer() {
         let galleryLeft = galleryOpen && ProcessInfo.processInfo.systemUptime - galleryOpenedAt >= IdlePolicy.steps[2]
         let on = IdlePolicy.keepsScreenOn(
-            recording: recorder != nil || finishingRecordings > 0 || longExposureRunning || isMerging,
+            recording: recorder != nil || finishingRecordings > 0 || longExposureRunning || isMerging || seriesRunning || SeriesExports.shared.busy,
             // Shots held back by heat don't count: the phone may lock and cool.
             saving: pending > 0 && !thermal.policy.actions.pauseDevelop,
             active: active, viewfinder: !galleryLeft && status != .needsPermission, charging: charging,
@@ -2917,7 +2963,7 @@ final class CameraViewModel: ObservableObject {
     }
 
     /** On the charger (or full on it): a power bank too. */
-    private var charging: Bool {
+    var charging: Bool {
         #if DEBUG
         // "1": as if on the charger; "0": as if not (a phone on a cable).
         if let fake = ProcessInfo.processInfo.environment["RAWBOY_FAKE_CHARGING"] { return fake == "1" }
@@ -2981,7 +3027,7 @@ final class CameraViewModel: ObservableObject {
         guard active, UIApplication.shared.applicationState == .active else { return }
         let scene = UIApplication.shared.connectedScenes.first { $0 is UIWindowScene } as? UIWindowScene
         var inputs = IdleInputs()
-        inputs.busy = (status != .ready && !interrupted) || switchingLens || recorder != nil || finishingRecordings > 0
+        inputs.busy = (status != .ready && !interrupted) || switchingLens || recorder != nil || finishingRecordings > 0 || seriesRunning
             || (pending > 0 && !thermal.policy.actions.pauseDevelop) || tracking || fingersDown || dragPoint != nil
             || galleryOpen || settingsOpen || panelOpen || tuning.remaining > 0 || longExposureResult != nil
             // Screen mirroring, AirPlay, a screen recording: somebody is watching.
@@ -3052,6 +3098,7 @@ final class CameraViewModel: ObservableObject {
 
     /** A finger on the screen or off it (every window touch, sheets too). */
     func touch(down: Bool) {
+        interval.keepLight()
         // Dimmed or asleep, the screen's cover takes the tap and wakes when it lifts.
         guard idleStage < .dimmed else { return }
         fingersDown = down
@@ -3800,7 +3847,18 @@ final class CameraViewModel: ObservableObject {
     // MARK: - Video
 
     func setVideoMode(_ on: Bool) {
-        guard recorder == nil, !isMerging, longExposureResult == nil, status == .ready, !switchingLens, !doubleBusy else { return }
+        guard recorder == nil, !seriesRunning, !isMerging, longExposureResult == nil, status == .ready, !switchingLens, !doubleBusy else { return }
+        // Interval runs on PHOTO's pipeline: leaving it for PHOTO only gives the camera its own RAW format back.
+        if intervalOn {
+            let format = settings.rawFormat
+            leaveInterval()
+            timelapseMode = false
+            if !on {
+                if settings.rawFormat != format, let info { switchTo(info) }
+                publish()
+                return
+            }
+        }
         // VIDEO turns DOUBLE (a PHOTO switch) off and lets the held first shot go.
         if on && doubleExposureMode { leaveDoubleExposure() }
         // TIMELAPSE to VIDEO: the same pipeline, only the microphone comes back.
@@ -3861,9 +3919,10 @@ final class CameraViewModel: ObservableObject {
      * VIDEO only the microphone leaves. Off goes back to VIDEO's pipeline (`setVideoMode(false)` leaves it for PHOTO).
      */
     func setTimelapseMode(_ on: Bool) {
-        guard recorder == nil, !isMerging, longExposureResult == nil, status == .ready, !switchingLens else { return }
+        guard recorder == nil, !seriesRunning, !isMerging, longExposureResult == nil, status == .ready, !switchingLens, !doubleBusy else { return }
         if on {
             guard !timelapseMode else { return }
+            if interval.wanted { return enterInterval() }
             if videoMode {
                 timelapseMode = true
                 publish()
@@ -3877,6 +3936,305 @@ final class CameraViewModel: ObservableObject {
         } else if timelapseMode {
             leaveTimelapse()
         }
+    }
+
+    /** TIMELAPSE's own switch: Quick (a video taken in one go) or Interval (a RAW series). */
+    func setIntervalMode(_ on: Bool) {
+        guard timelapseMode, on != intervalMode, recorder == nil, !seriesRunning, status == .ready, !switchingLens else { return }
+        interval.wanted = on
+        if on {
+            enterInterval()
+        } else {
+            leaveInterval()
+            setVideoMode(true)
+        }
+    }
+
+    private func enterInterval() {
+        if doubleExposureMode { leaveDoubleExposure() }
+        if longExposureMode { setLongExposureMode(false) }
+        let format = settings.rawFormat
+        // Still outside Interval, or setVideoMode would take this for leaving it. Its restart reads the format set here.
+        timelapseMode = false
+        change { $0.seriesFormat = interval.settings.format.camera }
+        if videoMode { setVideoMode(false) }
+        guard !videoMode else { return change { $0.seriesFormat = nil } }
+        intervalMode = true
+        timelapseMode = true
+        flashTakesOver()
+        if !switchingLens, settings.rawFormat != format, let info { switchTo(info) }
+        publish()
+        Task { await interval.refreshFree() }
+    }
+
+    private func leaveInterval() {
+        interval.smoothHint = false
+        interval.settings.smooth = false
+        intervalMode = false
+        lastSeries = nil
+        change { $0.seriesFormat = nil }
+    }
+
+    /** The series' format: the camera runs in it at once, so the viewfinder and the first frame match. */
+    func setSeriesFormat(_ format: IntervalFormat) {
+        guard intervalOn, !seriesRunning, format != interval.settings.format else { return }
+        let same = format.camera == interval.settings.format.camera
+        interval.settings.format = format
+        guard !same else { return }
+        change { $0.seriesFormat = format.camera }
+        if let info { switchTo(info) }
+    }
+
+    /** Why this lens can't keep a series' frames in the chosen format; nil: it can. */
+    var seriesFormatRefusal: String? {
+        guard status == .ready, !switchingLens else { return nil }
+        let format = interval.settings.format
+        // A camera without RAW still takes HEIC and JPEG series.
+        guard format.isRaw, controller.shootsJpeg || recording != format.camera else { return nil }
+        return tr("This lens can't shoot %s", IntervalText.name(format))
+    }
+
+    /** ISO or shutter by hand: the exposure is the person's, so nothing follows the light. */
+    var smoothAvailable: Bool { manualExposure == nil || seriesRunning }
+
+    /** The shutter in Interval: starts a series, or asks before ending the one under way. */
+    private func seriesShutter() {
+        if interval.run != nil {
+            interval.keepLight()
+            interval.asksToStop = true
+            return
+        }
+        // A second press while the series is getting ready calls it off.
+        if seriesTask != nil {
+            endSeries(.stopped)
+            message = nil
+            return
+        }
+        guard status == .ready, !switchingLens, recorder == nil else { return }
+        if thermal.policy.actions.blocksRecording {
+            return failRecordingStart(tr("The phone is too hot to record"), because: .thermal)
+        }
+        if RecordingGuard.refusal(freeBytes: .max, battery: UIDevice.current.batteryLevel, charging: Self.isCharging) != nil {
+            return failRecordingStart(tr("The battery is too low to record"), because: .battery)
+        }
+        let wasOnDrive = interval.drive != nil
+        interval.checkFree()
+        // Unplugged since the screen showed it: the series doesn't go to the phone without a word.
+        if wasOnDrive, interval.drive == nil {
+            UINotificationFeedbackGenerator().notificationOccurred(.warning)
+            message = tr("The SSD is not connected. Press again to shoot to the iPhone")
+            return
+        }
+        if interval.blocked {
+            UINotificationFeedbackGenerator().notificationOccurred(.warning)
+            return failRecordingStart(tr("Not enough space for this series: %s missing. Choose a lighter format, a shorter series or an SSD.",
+                                         FreeSpaceWidget.size(interval.missing)), because: .storage)
+        }
+        // The exposure is held for the whole series: without that there is none.
+        guard controller.canSetExposure else {
+            message = tr("This camera can't shoot a series")
+            return
+        }
+        guard !interval.settings.format.isRaw || (!controller.shootsJpeg && recording == interval.settings.format.camera) else {
+            message = tr("This lens can't shoot this format: pick another one")
+            return
+        }
+        let step = Double(interval.settings.step)
+        if let m = manualExposure, Double(m.exposureNs) / 1e9 > step * 0.8 {
+            message = tr("The shutter is as long as the interval: make one of them shorter or longer")
+            return
+        }
+        clearRecordingRefusals()
+        notices.removeAll { $0.key == "series" }
+        if tracking { releaseFocus() }
+        // Locks made before the series are there again after it (releaseSeries).
+        let lock = aeLock.isOn || aeLock.isWaiting ? aeLock : nil
+        let focusWasLocked = focusPoint != nil
+        let parked = parkedExposure
+        // The exposure the readout shows, held as ISO and shutter by hand are: the picture doesn't change.
+        let byHand = manualExposure != nil
+        let exposureEv = settings.exposureEv
+        if !byHand { setByHand(series: true) { _ in } }
+        guard manualExposure != nil else {
+            message = tr("The camera is still measuring the light: try again")
+            return
+        }
+        let freeWhite = !whiteBalanceLocked
+        if freeWhite { setWhiteBalanceLock(true) }
+        seriesHeld = (byHand ? nil : exposureEv, freeWhite, parked, lock, focusWasLocked)
+        interval.smoothHint = false
+        lastSeries = nil
+        // Smooth exposure is for a camera that metered; by hand it stays where it was put.
+        let smooth = interval.settings.smooth
+        thermal.recording = true
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        let onDrive = interval.drive != nil
+        seriesTask = Task {
+            // Focus finishes its move first, then everything stands; the held exposure needs a few frames to arrive.
+            for _ in 0..<15 where controller.isSettling { try? await Task.sleep(for: .milliseconds(100)) }
+            // Ended meanwhile: the focus is free again and has to stay so.
+            guard !Task.isCancelled else { return }
+            controller.holdFocus(true)
+            try? await Task.sleep(for: .milliseconds(400))
+            if let photo = interval.settings.format.photo, !Task.isCancelled {
+                // The phone's processing settles over its first photos: they came out up to 15% brighter than the rest.
+                message = tr("The series is about to start. Press again to cancel")
+                for _ in 0..<3 where !Task.isCancelled {
+                    _ = try? await controller.captureHeld(deviceDegrees: 0, photo: photo)
+                    try? await Task.sleep(for: .milliseconds(700))
+                }
+            }
+            guard !Task.isCancelled else { return }
+            seriesTask = nil
+            beginSeries(smooth: smooth && !byHand, onDrive: onDrive)
+        }
+        updateIdleTimer()
+    }
+
+    private func beginSeries(smooth: Bool, onDrive: Bool) {
+        guard let held = manualExposure, status == .ready else {
+            // Nothing has begun yet, so there is no series to end: only what was held for it.
+            releaseSeries()
+            message = tr("The series did not start: try again")
+            return
+        }
+        // Unplugged while the series was getting ready: it doesn't go to the phone instead.
+        interval.findDrive()
+        if onDrive, interval.drive == nil {
+            releaseSeries()
+            message = tr("The SSD is not connected. Press again to shoot to the iPhone")
+            return
+        }
+        let range = controller.exposureRanges
+        let start = ExposureRamp.Exposure(seconds: Double(held.exposureNs) / 1e9, iso: Double(held.iso))
+        let photo = interval.settings.format.photo
+        let camera = IntervalCamera(
+            capture: { [weak self] in
+                guard let self else { throw CancellationError() }
+                let r = try await controller.captureHeld(deviceDegrees: seriesDegrees, photo: photo)
+                return .init(file: r.dng, exposure: .init(seconds: Double(r.exposureSeconds), iso: Double(r.iso)))
+            },
+            offset: { [weak self] in self?.controller.meteredOffset },
+            expose: { [weak self] e in
+                guard let self, var m = manualExposure else { return }
+                m.setShutter(Int64((e.seconds * 1e9).rounded()))
+                m.setIso(Float(e.iso))
+                hold(m)
+            },
+            start: start,
+            isoRange: range.map { Double($0.iso.lowerBound)...Double($0.iso.upperBound) } ?? start.iso...start.iso,
+            secondsRange: range.map { Double($0.ns.lowerBound) / 1e9...Double($0.ns.upperBound) / 1e9 } ?? start.seconds...start.seconds)
+        // One way up for the whole series, however the tripod is touched.
+        seriesDegrees = currentDeviceDegrees()
+        let s = settings
+        let first = SeriesFirst(settings: s, developEv: held.developEv, captureEv: held.capturedEv, meter: meterArea.turned(seriesDegrees),
+                                matchKey: live.map { $0.stats.key * exp2f(-$0.captureEv) },
+                                digitalZoom: s.zoomMode == .zoom ? digitalZoom : 1)
+        lookOfSeries = LookPick(kind: s.monoMode ? .mono : s.filmMode ? .film : .lut, id: s.look.id, strength: s.strength).text
+        interval.onFirstFrame = { [weak self] file, id in self?.describeSeries(id, file, first) }
+        interval.onEnd = { [weak self] manifest, end in self?.seriesEnded(manifest, end) }
+        do {
+            try interval.start(camera, smooth: smooth)
+        } catch {
+            fail(tr("Could not start the series: %s", error.localizedDescription))
+            releaseSeries()
+        }
+        updateIdleTimer()
+        // Last: it can end the series at once, which must find everything wired.
+        thermal.update()
+    }
+
+    /** Ends the series, whatever stage it is at; nothing without one. */
+    func endSeries(_ end: IntervalEnd) {
+        if let seriesTask {
+            seriesTask.cancel()
+            self.seriesTask = nil
+            releaseSeries()
+            // Not one frame yet, so no series to report: only that it never began.
+            if end != .stopped { notices.post(Notice(tr("The series did not start: try again"), level: .warning, key: "series")) }
+        }
+        interval.stop(end)
+    }
+
+    private func seriesEnded(_ manifest: TimelapseManifest?, _ end: IntervalEnd) {
+        releaseSeries()
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        guard let manifest else {
+            return fail(tr("Not one frame was taken: the series is not kept"))
+        }
+        lastSeries = manifest
+        if let cover = UIImage(contentsOfFile: TimelapseStore.coverURL(manifest.id).path) { setLastShotFromSave(cover) }
+        let frames = trFrames(manifest.frameCount)
+        // Red cards stay until they are dismissed: the person may come back hours later.
+        switch end {
+        case .done, .stopped:
+            let clip = IntervalForecast.clock(IntervalForecast.clipSeconds(frames: manifest.frameCount))
+            notices.post(Notice(tr("Series done: %s, a clip of %s. It is in the RawBoy gallery.", frames, clip), key: "series", held: true))
+        case .space:
+            notices.post(Notice(tr("Almost no space left. The series has ended, %s kept.", frames), level: .warning, icon: NoticeState.storage.icon, key: "series"))
+        case .disk:
+            notices.post(Notice(tr("The SSD was disconnected and the series stopped, %s taken. Connect it to open the series.", frames), level: .warning, icon: NoticeState.storage.icon, key: "series"))
+        case .heat:
+            notices.post(Notice(tr("The iPhone got too hot. The series has ended, %s kept.", frames), level: .warning, icon: NoticeState.thermal.icon, key: "series"))
+        case .battery:
+            notices.post(Notice(tr("Battery at 5%%. The series has ended, %s kept.", frames), level: .warning, icon: NoticeState.battery.icon, key: "series"))
+        case .interrupted:
+            notices.post(Notice(tr("The series was interrupted. %s kept: a clip can be made of them.", frames), level: .warning, key: "series"))
+        }
+    }
+
+    /** The camera meters, focuses and balances white by itself again, as it did before the series. */
+    private func releaseSeries() {
+        thermal.recording = false
+        // A focus lock made before the series stays: the lens never moved off it.
+        let keepFocus = seriesHeld?.focus == true && focusPoint != nil && status == .ready
+        if !keepFocus { controller.holdFocus(false) }
+        if let held = seriesHeld {
+            if let ev = held.exposureEv {
+                releaseManualExposure()
+                parkedExposure = held.parked
+                setExposure(ev)
+            }
+            if held.white { setWhiteBalanceLock(false) }
+            // AE LOCK meters again and locks, as after a lens switch: the light may have changed over the series.
+            if var lock = held.aeLock {
+                lock.cameraRestarts()
+                if status == .ready { lock.cameraStarted(now: ProcessInfo.processInfo.systemUptime) }
+                aeLock = lock
+                syncLocks()
+            }
+        }
+        seriesHeld = nil
+        if !keepFocus { focusPoint = nil }
+        updateIdleTimer()
+    }
+
+    /** The develop, size and cover of a series from its first frame, on the develop queue. */
+    private func describeSeries(_ id: String, _ file: URL, _ first: SeriesFirst) {
+        let look = lookOfSeries
+        developQueue.async { [weak self] in
+            do {
+                let found = try Self.developSeriesStart(file, first)
+                DispatchQueue.main.async {
+                    self?.interval.describe(id) {
+                        $0.series?.shot = found.shot
+                        $0.series?.context = found.context
+                        $0.series?.look = look
+                        $0.width = found.width
+                        $0.height = found.height
+                    }
+                    Task { await self?.coverSeries(id, first.settings) }
+                }
+            } catch {
+                Self.log.error("series start: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
+    private func coverSeries(_ id: String, _ s: CameraSettings) async {
+        guard let manifest = interval.manifest(id) ?? TimelapseStore.load(id), let source = SeriesSource(manifest),
+              let jpeg = await source.cover() else { return }
+        try? jpeg.write(to: TimelapseStore.coverURL(id), options: .atomic)
     }
 
     /** TIMELAPSE to VIDEO: the microphone comes back (asked for if it never was). */
@@ -3939,8 +4297,13 @@ final class CameraViewModel: ObservableObject {
     // MARK: - Long Exposure (Wave 5 Bayer + Wave 6 30 fps Video)
 
     func setLongExposureMode(_ on: Bool) {
-        guard recorder == nil, !isMerging, longExposureResult == nil, status == .ready, !switchingLens, !doubleBusy else { return }
+        guard recorder == nil, !seriesRunning, !isMerging, longExposureResult == nil, status == .ready, !switchingLens, !doubleBusy else { return }
         if on && doubleExposureMode { leaveDoubleExposure() }
+        let format = settings.rawFormat
+        if on && intervalOn {
+            leaveInterval()
+            timelapseMode = false
+        }
         let wasVideo = usesVideoPipeline
         let wasVideoMode = videoMode
         if on && videoMode {
@@ -3962,6 +4325,9 @@ final class CameraViewModel: ObservableObject {
         let nowVideo = usesVideoPipeline
         if wasVideo != nowVideo || wasVideoMode {
             reconfigureLongExposurePipeline(video: nowVideo)
+        } else if settings.rawFormat != format, let info {
+            // From Interval: the camera is still in the series' format.
+            switchTo(info)
         }
     }
 
@@ -3969,14 +4335,14 @@ final class CameraViewModel: ObservableObject {
 
     /** DOUBLE on (from PHOTO, LONG or VIDEO) or off (back to PHOTO, letting go of a held first shot). */
     func setDoubleExposureMode(_ on: Bool) {
-        guard recorder == nil, !isMerging, longExposureResult == nil, status == .ready, !switchingLens, !doubleBusy else { return }
+        guard recorder == nil, !seriesRunning, !isMerging, longExposureResult == nil, status == .ready, !switchingLens, !doubleBusy else { return }
         guard on else {
             leaveDoubleExposure()
             return
         }
         guard !doubleExposureMode else { return }
         if longExposureMode { setLongExposureMode(false) }
-        if videoMode { setVideoMode(false) }
+        if videoMode || intervalOn { setVideoMode(false) }
         doubleExposureMode = true
         updateIdleTimer()
         idleTick()
@@ -4563,6 +4929,7 @@ final class CameraViewModel: ObservableObject {
     /** Takes a raw now; it is developed into a JPEG in the background. */
     func shutter() {
         guard !switchingLens, longExposureResult == nil else { return }
+        if intervalOn { return seriesShutter() }
         if videoMode {
             // The shutter, the volume buttons and the Camera Control record in video mode.
             if recorder != nil {
@@ -5410,6 +5777,63 @@ final class CameraViewModel: ObservableObject {
         f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "yyyyMMdd_HHmmss"
         return f.string(from: Date())
+    }
+
+    /** What the first frame of a series is developed with, fixed at the start. */
+    struct SeriesFirst: Sendable {
+        let settings: CameraSettings
+        /** The develop's exposure the camera held (ManualExposure.developEv) and what the frame carries over AE's metering. */
+        let developEv: Float
+        let captureEv: Float
+        let meter: MeterArea
+        /**
+         * The viewfinder's key: the series has to come out as bright as it was framed. ProRAW as in developShot; Bayer too, as a lens
+         * whose viewfinder isn't calibrated yet (previewScale) was up to 2 EV off.
+         */
+        let matchKey: Float?
+        let digitalZoom: Float
+    }
+
+    /**
+     * The develop of a whole series, worked out once from its first frame as developShot does for a photo and then fixed: an
+     * auto develop of every frame would make the clip flicker. No leak, imprint or face retouch, which belong to one photo.
+     */
+    private nonisolated static func developSeriesStart(_ file: URL, _ first: SeriesFirst) throws
+        -> (shot: String, context: String, width: Int, height: Int) {
+        let s = first.settings
+        let proRaw = s.rawFormat == .proRaw
+        let context = renderContext(proRaw: proRaw, settings: s)
+        let img = try context.open(file)
+        defer { img.close() }
+        let noiseScale = noiseIsoScale(lensKey: CameraSettings.lensKey(s.front, s.lens, s.rawFormat), front: s.front, proRaw: proRaw)
+        var captureEv = first.captureEv
+        var a = AutoAnalysis.analyze(img, label: "series", noiseIsoScale: noiseScale, fallbackIso: img.iso, detectSkin: false,
+                                     meter: first.meter, phoneAe: true, captureEv: captureEv, splitLuma: false, skinFeatures: false)
+        if let m = first.matchKey, m > 0, a.stats.key > 0 {
+            // The raw isn't at the viewfinder's brightness: read as extra compensation, as for a ProRAW photo.
+            let offset = min(max(log2f(m * exp2f(captureEv) / a.stats.key), -3), 3)
+            if abs(offset) > 0.05 {
+                captureEv -= offset
+                a = AutoAnalysis.redevelop(a, label: "series", noiseIsoScale: noiseScale, meter: first.meter, captureEv: captureEv, splitLuma: false)
+            }
+        }
+        var base = a.autoBase
+        base.exposure = first.developEv + first.captureEv - captureEv
+        var params = s.develop(base, hasFace: false)
+        params.skinRetouch = 0
+        if img.displayReferred {
+            // The phone has cleaned and sharpened it already.
+            params.denoise = 0
+            params.colorDenoise = nil
+        } else {
+            params.denoise = max(params.denoise, highIsoDenoise(a.stats.iso * noiseScale))
+            params.colorDenoise = max(measuredColorDenoise(img.measureNoise(), exposure: params.exposure, denoise: params.denoise) ?? params.denoise,
+                                      params.colorDenoise ?? 0)
+        }
+        let crop = FrameAspect.cropRect(s.frameAspect, width: img.width, height: img.height, digitalZoom: first.digitalZoom)
+        (params.cropLeft, params.cropTop, params.cropRight, params.cropBottom) = (crop.left, crop.top, crop.right, crop.bottom)
+        let shot = try JSONSerialization.data(withJSONObject: Edits.encodeFull(params.marked(wide: false)))
+        return (String(decoding: shot, as: UTF8.self), String(decoding: try JSONEncoder().encode(context), as: UTF8.self), img.width, img.height)
     }
 
     /**
