@@ -14,6 +14,8 @@ class SubjectTrackerTest {
         var head = texture(seed, HEAD)
         val body = texture(seed + 100, BODY)
         var found = true
+        /** The pose has the head this far below where it is. */
+        var wrong = 0f
         /** Drawn plain: covered. */
         var covered = false
         val headY get() = y - (BODY + HEAD) / 2
@@ -39,7 +41,8 @@ class SubjectTrackerTest {
                 return people.filter { it.found }.map { it.figure }.map { if (it.kind == Figure.Kind.PERSON) it.copy(aim = it.aim.moved(0f, 0.02f)) else it }
             }
 
-            override fun head(frame: LumaFrame, figure: Figure) = people.map { it.figure }.first { it.box == figure.box }.aim
+            override fun head(frame: LumaFrame, figure: Figure) =
+                people.first { it.figure.box == figure.box }.let { it.figure.aim.moved(0f, it.wrong) }
         },
         { it.run() }, { now },
     )
@@ -143,6 +146,42 @@ class SubjectTrackerTest {
         val lost = now
         repeat(10) { next() }
         assertTrue("${looks - before} looks in ${now - lost} ms", (looks - before) * (SubjectTracker.LOOK_MS + 50) >= now - lost - 300)
+    }
+
+    @Test
+    fun oneLookWithTheHeadElsewhereMovesNothing() {
+        val a = Someone(90, 200, 2).also { people += it }
+        tracker.start(a.x / W.toFloat(), a.y / H.toFloat())
+        repeat(20) { next() }
+        a.wrong = 0.25f
+        val before = looks
+        while (looks == before) assertOn(a, next())
+        a.wrong = 0f
+        repeat(30) {
+            val s = next()!!
+            assertFalse(s.changed)
+            assertOn(a, s)
+        }
+    }
+
+    @Test
+    fun aHeadFoundElsewhereTwiceIsMovedTo() {
+        val a = Someone(90, 200, 2).also { people += it }
+        tracker.start(a.x / W.toFloat(), a.y / H.toFloat())
+        repeat(20) { next() }
+        a.wrong = 0.2f
+        val sights = (1..40).map { next()!! }
+        assertEquals(1, sights.count { it.changed })
+        assertEquals(a.figure.aim.y + 0.2f, sights.last().y, 0.03f)
+    }
+
+    @Test
+    fun theFaceTheCameraSeesIsNotLeftForThePose() {
+        val a = Someone(90, 200, 2).also { people += it }
+        a.wrong = 0.25f
+        val face = a.figure.aim
+        tracker.start(face.x, face.y, face)
+        repeat(60) { assertOn(a, next(listOf(face))) }
     }
 
     @Test

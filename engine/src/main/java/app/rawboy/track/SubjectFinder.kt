@@ -150,7 +150,14 @@ class SubjectFinder(context: Context) : FigureFinder {
             val image = BitmapImageBuilder(upright.part(left, top, side, POSE_SIDE)).build()
             val body = image.use { pose!!.detect(it) }.landmarks().firstOrNull() ?: return null
             val points = body.map { left + it.x() * side to top + it.y() * side }
-            FigureHead.of(points, box, upright.width, upright.height)?.turned(-frame.degrees)
+            val head = FigureHead.of(points, box, upright.width, upright.height)
+            Log.d(TAG, "figure %.2f-%.2f, %.2f-%.2f; nose %.2f, %.2f; shoulders %.2f, %.2f; head %s".format(
+                Locale.ROOT, box.left, box.right, box.top, box.bottom,
+                points[0].first / upright.width, points[0].second / upright.height,
+                (points[11].second) / upright.height, points[12].second / upright.height,
+                head?.let { "%.2f, %.2f".format(Locale.ROOT, it.x, it.y) } ?: "not there",
+            ))
+            head?.turned(-frame.degrees)
         } catch (t: Throwable) {
             Log.w(TAG, "looking for the head failed", t)
             null

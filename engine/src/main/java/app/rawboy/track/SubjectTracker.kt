@@ -96,6 +96,8 @@ class SubjectTracker(
     private var looking = false
     /** Looks still to come at a tapped thing: a figure missed in one copy is often found in the next. */
     private var tries = 0
+    /** Where the last look had the head, from the patch, when that was somewhere else ([stays]). */
+    private var doubted: Pair<Float, Float>? = null
     /** What the last look cost. */
     private var lookMs = 0L
     private val answer = AtomicReference<Answer?>()
@@ -138,6 +140,7 @@ class SubjectTracker(
         moved = false
         target = null
         patch = null
+        doubted = null
         answer.set(null)
         shown = null
         markOff = 0f to 0f
@@ -171,7 +174,14 @@ class SubjectTracker(
                 if (f != null) {
                     if (target == null) log("a ${f.kind.name.lowercase(Locale.ROOT)}, head at ${place(f.aim.x, f.aim.y)}")
                     target = f
-                    if (belongs(a, f)) patch?.let { carry(a, it) } else {
+                    if (belongs(a, f)) {
+                        doubted = null
+                        patch?.let { carry(a, it) }
+                    } else if (stays(a, f, faces)) {
+                        // Followed on where it is: the figure's middle of the head is there as far as anybody knows.
+                        patch?.let { (x, y) -> target = f.copy(aim = f.aim.moved(x - f.aim.x, y - f.aim.y)) }
+                    } else {
+                        doubted = null
                         val from = patch
                         val placed = seat(a, f.aim, frame, now)
                         if (placed && from != null) log("from ${place(from.first, from.second)} to the head at ${place(f.aim.x, f.aim.y)}")
@@ -297,6 +307,27 @@ class SubjectTracker(
         if (abs(p.first - f.aim.x) > off * w || abs(p.second - f.aim.y) > off * h) return false
         val like = tracker.scale / patchScale(f.aim, a.look.frame, share(f))
         return like in 0.5f..2f
+    }
+
+    /**
+     * Whether the patch stays although this look has [f]'s head somewhere else: the pose now and then puts a head on a
+     * chest or a knee, and the ring and the gimbal went there and back. So a patch that was on the head and is still seen
+     * moves only when the next look says the same place, and never off a face the camera sees there.
+     */
+    private fun stays(a: Answer, f: Figure, faces: List<Box>): Boolean {
+        val then = a.look.patch ?: return false
+        val here = patch ?: return false
+        if (!tracker.active || f.kind != Figure.Kind.PERSON) return false
+        if (faces.any { it.holds(here.first, here.second) }) {
+            doubted = null
+            return true
+        }
+        // Nobody was followed before this look: the tap was on the body, the head is news.
+        if (a.look.target == null) return false
+        val off = f.aim.x - then.first to f.aim.y - then.second
+        val before = doubted
+        doubted = off
+        return before == null || abs(off.first - before.first) > ON_HEAD * f.aim.width || abs(off.second - before.second) > ON_HEAD * f.aim.height
     }
 
     /** The figure as it was in the look's copy, moved as far as the patch has gone since. */
