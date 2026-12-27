@@ -8,6 +8,7 @@ import android.os.Process
 import android.os.SystemClock
 import android.util.Log
 import app.rawboy.rawvideo.Microphone
+import app.rawboy.rawvideo.RecorderRules
 import app.rawboy.video.raw.RbrawFormat
 import java.io.BufferedOutputStream
 import java.io.File
@@ -42,6 +43,10 @@ class AudioWavRecorder(
     )
 
     private val running = AtomicBoolean(false)
+
+    /** `CLOCK_BOOTTIME` at which the picture ends, set by [stop]: the sound is read up to it. */
+    @Volatile
+    private var endBootNs = 0L
     private var thread: Thread? = null
     @Volatile
     private var record: AudioRecord? = null
@@ -71,11 +76,13 @@ class AudioWavRecorder(
         return true
     }
 
-    fun stop(): Result? {
+    /** Ends the recording once it holds the sound up to [untilBootNs] (`CLOCK_BOOTTIME`), at most a second later. */
+    fun stop(untilBootNs: Long = SystemClock.elapsedRealtimeNanos()): Result? {
+        endBootNs = untilBootNs
         if (!running.getAndSet(false)) return lastResult
-        runCatching { record?.stop() }
         thread?.join(3_000)
         thread = null
+        runCatching { record?.stop() }
         runCatching { record?.release() }
         record = null
         return lastResult
@@ -101,11 +108,23 @@ class AudioWavRecorder(
                     rec.startRecording()
                     fallbackStartNs = SystemClock.elapsedRealtimeNanos()
 
-                    while (running.get()) {
-                        val n = rec.read(buf, 0, buf.size, AudioRecord.READ_BLOCKING)
+                    var giveUpNs = Long.MAX_VALUE
+                    var ended = false
+                    while (!ended && System.nanoTime() < giveUpNs) {
+                        val stopped = !running.get()
+                        if (stopped && giveUpNs == Long.MAX_VALUE) giveUpNs = System.nanoTime() + RecorderRules.AUDIO_TAIL_MAX_NS
+                        var n = rec.read(buf, 0, buf.size, AudioRecord.READ_BLOCKING)
                         if (n <= 0) {
                             if (n < 0) Log.w(TAG, "AudioRecord.read error: $n")
                             continue
+                        }
+                        if (stopped) {
+                            val startNs = startEstimatesNs.lastOrNull() ?: fallbackStartNs
+                            val chunkNs = startNs + totalFrames * 1_000_000_000L / SAMPLE_RATE
+                            val keep = RecorderRules.audioKeepFrames(chunkNs, n / frameBytes, SAMPLE_RATE, endBootNs)
+                            ended = keep < n / frameBytes
+                            n = keep * frameBytes
+                            if (n == 0) break
                         }
                         bos.write(buf, 0, n)
                         totalBytes += n

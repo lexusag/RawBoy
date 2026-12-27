@@ -1204,8 +1204,11 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         activeWavFile = null
 
         viewModelScope.launch(Dispatchers.IO) {
-            val audioRes = aRec?.stop()
-            val outcome = camera.stopRecording(audioRes)
+            var audioRes: AudioWavRecorder.Result? = null
+            val outcome = camera.stopRecording { endBootNs ->
+                audioRes = if (endBootNs != null) aRec?.stop(endBootNs) else aRec?.stop()
+                audioRes
+            }
             if (outcome != null && dir != null && rbraw != null) {
                 val summary = TakeSummary(
                     id = dir.name,
@@ -2282,7 +2285,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
                 camera.stopHwLogRecording()
             } else {
                 audioRecorder?.stop()
-                camera.stopRecording(null)
+                camera.stopRecording { null }
                 activeSsd?.close()
             }
         }

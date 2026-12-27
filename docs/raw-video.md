@@ -103,7 +103,8 @@ Written on clean stop for O(1) seeking in the on-phone player and frame grabber:
 3. **Sync offset:** `audioOffsetUs = (tAudio0 - tVideo0) / 1000`.
    - Negative `audioOffsetUs`: audio started before frame 0 → trim the first `|-audioOffsetUs|` µs of PCM on playback/export.
    - Positive `audioOffsetUs`: audio started after frame 0 → delay playback / prepend silence by `audioOffsetUs` µs.
-4. **VFR / Drop compensation:** Because every frame stores its true `timestampNs`, the on-phone player paces frames against the audio clock (`AudioTrack.getPlaybackHeadPosition()`), and the CinemaDNG exporter (`tools/rbraw/unpack_cdng.py`) optionally inserts duplicate frames for any dropped slot so fixed-24 fps timelines in DaVinci Resolve stay locked to the WAV.
+4. **The end:** the camcorder microphone hands its sound over about 0.25 s late (Pixel 9 Pro), so a stopped recorder reads on until the sound reaches the end of the last frame, at most 1 s (`RecorderRules.audioKeepFrames`; RAW takes stop taking frames first, then the sound). Same in `LiveRawVideoRecorder` (Log takes, RawBoy Camera's RAW video).
+5. **VFR / Drop compensation:** Because every frame stores its true `timestampNs`, the on-phone player paces frames against the audio clock (`AudioTrack.getPlaybackHeadPosition()`), and the CinemaDNG exporter (`tools/rbraw/unpack_cdng.py`) optionally inserts duplicate frames for any dropped slot so fixed-24 fps timelines in DaVinci Resolve stay locked to the WAV.
 
 ---
 
