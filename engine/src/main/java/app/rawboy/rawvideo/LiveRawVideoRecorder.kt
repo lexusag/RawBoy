@@ -11,7 +11,6 @@ import android.media.MediaCodecInfo
 import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.media.MediaMuxer
-import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
@@ -800,23 +799,9 @@ class LiveRawVideoRecorder(
         val channelMask = AudioFormat.CHANNEL_IN_STEREO
         val minBuf = AudioRecord.getMinBufferSize(sampleRate, channelMask, AudioFormat.ENCODING_PCM_16BIT)
         if (minBuf <= 0) return
-        val sources = intArrayOf(
-            MediaRecorder.AudioSource.UNPROCESSED,
-            MediaRecorder.AudioSource.CAMCORDER,
-            MediaRecorder.AudioSource.MIC,
-        )
-        var rec: AudioRecord? = null
-        for (src in sources) {
-            val cand = runCatching {
-                AudioRecord(src, sampleRate, channelMask, AudioFormat.ENCODING_PCM_16BIT, max(minBuf * 4, 32768))
-            }.getOrNull()
-            if (cand != null && cand.state == AudioRecord.STATE_INITIALIZED) {
-                rec = cand
-                break
-            }
-            cand?.release()
-        }
-        val activeRec = rec ?: return
+        val microphone = Microphone.open(sampleRate, channelMask, max(minBuf * 4, 32768)) ?: return
+        val activeRec = microphone.record
+        Log.i(TAG, "microphone ${microphone.source.name}")
 
         val aEnc = runCatching {
             val mime = MediaFormat.MIMETYPE_AUDIO_AAC

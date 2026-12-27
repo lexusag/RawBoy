@@ -11,7 +11,6 @@ import android.media.MediaCodecInfo
 import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.media.MediaMuxer
-import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Environment
 import android.os.ParcelFileDescriptor
@@ -24,6 +23,7 @@ import app.rawboy.camera.Edition
 import app.rawboy.camera.VideoQuality
 import app.rawboy.gl.EncoderConfig
 import app.rawboy.gl.VideoSink
+import app.rawboy.rawvideo.Microphone
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.text.SimpleDateFormat
@@ -771,17 +771,7 @@ class VideoRecorder private constructor(
             val minimum = AudioRecord.getMinBufferSize(AUDIO_RATE, channels, encoding)
             if (minimum <= 0) throw IOException("No stereo microphone")
             val bytes = (minimum * 2).coerceAtLeast(AUDIO_RATE / 10 * BYTES_PER_FRAME)
-            // CAMCORDER tunes the microphones for video (direction follows the camera); plain MIC as the fallback.
-            var record: AudioRecord? = null
-            for (source in intArrayOf(MediaRecorder.AudioSource.CAMCORDER, MediaRecorder.AudioSource.MIC)) {
-                val candidate = AudioRecord(source, AUDIO_RATE, channels, encoding, bytes)
-                if (candidate.state == AudioRecord.STATE_INITIALIZED) {
-                    record = candidate
-                    break
-                }
-                candidate.release()
-            }
-            val microphone = record ?: throw IOException("Microphone unavailable")
+            val microphone = Microphone.open(AUDIO_RATE, channels, bytes)?.record ?: throw IOException("Microphone unavailable")
             val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, AUDIO_RATE, 2).apply {
                 setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
                 setInteger(MediaFormat.KEY_BIT_RATE, AUDIO_BITRATE)
