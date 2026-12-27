@@ -791,27 +791,11 @@ struct GalleryView: View {
                                 selecting: selecting,
                                 selected: selectedIds.contains(item.id)
                             )
-                            .onTapGesture {
-                                if store.batch != nil { return }
-                                if selecting {
-                                    if selectedIds.contains(item.id) {
-                                        selectedIds.remove(item.id)
-                                    } else {
-                                        selectedIds.insert(item.id)
-                                    }
-                                } else {
-                                    selectedId = item.id
-                                    userBrowsed = true
-                                    showChrome = true
-                                    withAnimation(.easeInOut(duration: 0.18)) { showGrid = false }
-                                }
-                            }
-                            .onLongPressGesture(minimumDuration: 0.35) {
-                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                                guard store.batch == nil else { return }
-                                pasteUndo = nil
-                                if !selecting { selecting = true }
-                                selectedIds.insert(item.id)
+                            .onTapGesture { tapCell(item) }
+                            .onLongPressGesture(minimumDuration: 0.35) { holdCell(item) }
+                            .accessibilityAction { tapCell(item) }
+                            .accessibilityActions {
+                                if !selecting { Button(tr("Select")) { holdCell(item) } }
                             }
                         }
                     }
@@ -1071,6 +1055,30 @@ struct GalleryView: View {
 
     // MARK: - Actions
 
+    private func tapCell(_ item: GalleryItemGroup) {
+        if store.batch != nil { return }
+        if selecting {
+            if selectedIds.contains(item.id) {
+                selectedIds.remove(item.id)
+            } else {
+                selectedIds.insert(item.id)
+            }
+        } else {
+            selectedId = item.id
+            userBrowsed = true
+            showChrome = true
+            withAnimation(.easeInOut(duration: 0.18)) { showGrid = false }
+        }
+    }
+
+    private func holdCell(_ item: GalleryItemGroup) {
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        guard store.batch == nil else { return }
+        pasteUndo = nil
+        if !selecting { selecting = true }
+        selectedIds.insert(item.id)
+    }
+
     private func openPhotos() {
         if let url = URL(string: "photos-redirect://") { UIApplication.shared.open(url) }
     }
@@ -1150,7 +1158,7 @@ struct GalleryView: View {
     }()
 
     /// A date in the app's language (Settings › Language), not the phone's.
-    private static func dateText(_ date: Date) -> String {
+    fileprivate static func dateText(_ date: Date) -> String {
         dateFormatter.locale = Locale(identifier: Strings.effective())
         return dateFormatter.string(from: date)
     }
@@ -1486,6 +1494,17 @@ private struct GalleryGridCell: View {
 
     private var badge: String { store.editing.badge(item).joined(separator: " + ") }
 
+    /** What VoiceOver says of the cell: what the tile and its badges show, and when the shot was taken. */
+    private var spoken: String {
+        var parts = [item.kind == .video ? tr("Video") + " " + GalleryPairing.formatDuration(item.primary.durationSeconds) : tr("Photo"),
+                     GalleryView.dateText(Date(timeIntervalSince1970: item.dateAddedSeconds))]
+        if item.kind != .video, item.kind != .photo || item.onlyInRawBoy { parts.append(badge) }
+        if item.onlyInRawBoy { parts.append(tr("Only in RawBoy")) }
+        if store.editing.isEdited(item) { parts.append(tr("Edited")) }
+        if let mark = store.marks[item] { parts.append(tr(mark == .keep ? "Kept" : "Rejected")) }
+        return parts.joined(separator: ", ")
+    }
+
     var body: some View {
         GeometryReader { geo in
             ZStack(alignment: .bottomLeading) {
@@ -1515,8 +1534,6 @@ private struct GalleryGridCell: View {
                 .padding(.vertical, 2)
                 .background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 4))
                 .opacity(item.kind == .photo && !item.onlyInRawBoy ? 0 : 1)
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel(badge + (item.onlyInRawBoy ? ", " + tr("Only in RawBoy") : ""))
                 .padding(5)
 
                 if let mark = store.marks[item] { MarkBadge(mark: mark) }
@@ -1551,6 +1568,11 @@ private struct GalleryGridCell: View {
             }
         }
         .aspectRatio(1, contentMode: .fit)
+        // One element for VoiceOver. A marked cell keeps the mark's identifier, which the UI tests look for.
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(spoken)
+        .accessibilityAddTraits(selecting && selected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityIdentifier(store.marks[item].map { "gallery.mark.\($0.rawValue)" } ?? "gallery.cell")
     }
 
     private func load(_ width: CGFloat) {

@@ -2160,6 +2160,8 @@ let ukrainian: [String: String] = [
         "Зберегти",
     "Delete preset":
         "Видалити пресет",
+    "Delete preset “%s”?":
+        "Видалити пресет «%s»?",
     "Rename preset":
         "Перейменувати пресет",
     "Save the edits of a photo to put them on others with one tap.":
