@@ -259,6 +259,16 @@ class GimbalFollowTest {
         assertEquals("follows again on the way back", 0f, s.offCentre.last().second, 5f)
     }
 
+    /** A subject that stays below its reach: it is tried again now and then, slowly, and less and less often. */
+    @Test
+    fun outOfReachItIsTriedSlowlyAndSeldom() {
+        val s = Scene(GimbalFollow(known), lowest = -10f, feels = true) { t -> 0f to maxOf(-25f, -20f * t) }
+        s.run(40f)
+        val later = s.tilts.drop(4 * 25)
+        assertTrue("up to ${later.maxOf { abs(it) }}", later.all { abs(it) <= 12.1f })
+        assertTrue("${later.count { abs(it) > 1f }} commands", later.count { abs(it) > 1f } < 100)
+    }
+
     @Test
     fun turningThePhoneTurnsWhatIsSure() {
         val a = ViewAngles.of(0.3f, 0.3f, 0.5f, 0.7f, 90, sureX = true, sureY = false)
