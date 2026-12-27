@@ -63,8 +63,8 @@ Edits carry over when you open the next file (on RawBoy Desktop only on demand: 
   `Film Flash.cube` (`tools/film_flash_luts/generate.py`).
   The tab lists them in three sections, **Color**, **Experimental** (Movie Green, Movie Green V2, Redscale, Redscale V2, Lagoon, Violet Dust, Unseen) and **Black & white** (the
   monochrome looks' LUTs). The Presets panel
-  likewise lists black and white presets (Saturation -100, or a black and white LUT at full strength) under their own
-  heading.
+  lists presets by type instead: **Lens** (lens presets), **Detail** (only Detail or Denoise & sharpening settings) and
+  **Mixed** (everything else).
 - **Your own:** put `.cube` / HaldCLUT `.png` files in `Documents/luts` on the phone. In the LUTs tab, tap **Choose folder** once and allow access (the picker opens at that folder). The folder is rescanned every time you open the tab.
   RawBoy Desktop (Mac): the LUT section shows the folder's path under Your LUTs (`~/Library/Application Support/RawBoy Desktop/LUTs` by default).
   **Add files…** copies `.cube` / HaldCLUT `.png` files into it, **Show in Finder** opens it, **Choose folder…** reads

@@ -124,6 +124,20 @@ public enum Presets {
         return (color.isEmpty ? [] : [("Colour", color)]) + [("Black & white", mono)]
     }
 
+    /**
+     * [presets] by what they hold, for Pro's list: Lens (lens presets), Detail (only the Detail and Denoise &
+     * sharpening groups) and Mixed (everything else). Empty types are left out.
+     */
+    public static func typeSections(_ presets: [Preset]) -> [(label: String, presets: [Preset])] {
+        func type(_ p: Preset) -> String {
+            if p.isLensPreset { return "Lens" }
+            return !p.groups.isEmpty && p.groups.isSubset(of: [.detail, .denoise]) ? "Detail" : "Mixed"
+        }
+        return ["Lens", "Detail", "Mixed"]
+            .map { label in (label: label, presets: presets.filter { type($0) == label }) }
+            .filter { !$0.presets.isEmpty }
+    }
+
     public static func capture(_ name: String, _ params: DevelopParams, _ groups: Set<PresetGroup>, lens: String? = nil) -> Preset {
         var values: [String: PresetValue] = [:]
         for g in PresetGroup.allCases where groups.contains(g) {

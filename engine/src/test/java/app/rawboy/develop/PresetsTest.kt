@@ -203,6 +203,21 @@ class PresetsTest {
     }
 
     @Test
+    fun presetsAreGroupedByType() {
+        fun preset(name: String, vararg groups: PresetGroup) = Presets.capture(name, DevelopParams(), groups.toSet())
+        val lens = preset("Lens", PresetGroup.LENS)
+        val grain = preset("Grain", PresetGroup.DETAIL)
+        val noise = preset("Noise", PresetGroup.DENOISE, PresetGroup.DETAIL)
+        val look = preset("Look", PresetGroup.LIGHT, PresetGroup.DETAIL)
+        val both = preset("Both", PresetGroup.LENS, PresetGroup.DETAIL)
+        assertEquals(
+            listOf("Lens" to listOf(lens), "Detail" to listOf(grain, noise), "Mixed" to listOf(look, both)),
+            Presets.typeSections(listOf(look, grain, lens, noise, both)),
+        )
+        assertEquals(listOf("Detail" to listOf(grain)), Presets.typeSections(listOf(grain)))
+    }
+
+    @Test
     fun blackAndWhitePresetsHaveTheirOwnSection() {
         val mono = Presets.capture("Mono", DevelopParams(lut = "asset:luts/Yellow Mono 400.cube"), setOf(PresetGroup.LUT))
         val grey = Presets.capture("Grey", DevelopParams(saturation = -100f), setOf(PresetGroup.COLOR))
