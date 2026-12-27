@@ -43,6 +43,10 @@ RB_API RBRawTake* rb_rbraw_open(const char* path, RBRawTakeInfo* info, char* err
     std::memset(info, 0, sizeof(*info));
     info->width = static_cast<int>(h.cropWidth);
     info->height = static_cast<int>(h.cropHeight);
+    info->sensorWidth = static_cast<int>(h.sensorWidth);
+    info->sensorHeight = static_cast<int>(h.sensorHeight);
+    info->cropX = static_cast<int>(h.cropX);
+    info->cropY = static_cast<int>(h.cropY);
     info->cfa = static_cast<int>(h.cfaPattern);
     info->whiteLevel = static_cast<int>(h.whiteLevel);
     info->orientation = static_cast<int>(h.sensorOrientation);

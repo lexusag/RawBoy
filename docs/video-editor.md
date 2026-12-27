@@ -22,6 +22,7 @@ timeline and the sheets; the picture stays sharp.
     rolls a new move, the switch turns it off (the photo then follows Frame's zoom and position).
   - RawBoy Video takes (`take.rbraw`, or its `VID_…` folder): developed once on the Mac into an Apple Log ProRes 422 HQ
     file next to the take (`VID_…-flat.mov`, with `take.wav` at its offset), which then grades like any flat clip.
+    The file is used again the next time, unless the take is newer or an older RawBoy developed it.
   - Sound files become sound tracks.
   The first clips set the sequence's size and frame rate.
 - **Timeline:** one row of clips that closes its own gaps, with thumbnails and waveforms; titles, pictures and lights in rows
@@ -260,7 +261,8 @@ the timeline's mouse methods and the screens in `VideoEditorUITests.swift`; `RAW
 - Engine `pack/RawTakeConverter.swift` (macOS) + `ios/native/rawboy_rbraw.cpp` (`rb_rbraw_*`, macOS slice only, wraps
   `app-video/src/main/cpp/raw_video_reader.cpp`): reads a take, develops each frame on the CPU (Malvar-He-Cutler
   demosaic, lens shading, white balance, clipped highlights to neutral, camera → Rec.2020, the app's base exposure) into
-  Apple Log, ProRes 422 HQ.
+  Apple Log, ProRes 422 HQ. The shading map holds R, G, B, 1 over the whole sensor, a take is a crop of it (`ShadingArea`).
+  Raise `developVersion` when the picture changes: files made before are developed again.
 - `VideoEditorModel.swift` (state, undo, the player) with `VideoEditing` (timeline edits), `VideoStudio` (analyses,
   captions, voice), `VideoAutoCovering` (Auto Cover's work in the background and before an export), `VideoSaving`, `VideoExporting`; what is selected and the panel's parts are in `VideoSelection`; the screens are
   `VideoEditorView` (the bars, the panel's place), `VideoStart` (an empty project), `VideoPreview`,

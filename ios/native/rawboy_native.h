@@ -378,6 +378,7 @@ RB_API void rb_long_exposure_destroy(RBLongExposure* stacker);
 /** A take's header (rbraw::RbrawFileHeader): the recorded Bayer frame and how to develop it. */
 typedef struct {
     int width, height;     // recorded Bayer frame
+    int sensorWidth, sensorHeight, cropX, cropY; // the whole sensor and the frame's top left corner on it
     int cfa;               // Camera2: 0 RGGB, 1 GRBG, 2 GBRG, 3 BGGR
     int whiteLevel;
     int orientation;       // clockwise degrees to upright
@@ -407,7 +408,7 @@ RB_API RBRawTake* rb_rbraw_open(const char* path, RBRawTakeInfo* info, char* err
 RB_API long long rb_rbraw_timestamp(RBRawTake* take, int index);
 /**
  * Reads frame [index] into [raw] (width x height samples) and its metadata; the shading map (cols x rows x 4 floats,
- * R G G B gains) goes into [shading] when it holds [shadingCapacity] floats. false with [error] on failure.
+ * R, G averaged, B, 1; over the whole sensor, not the recorded frame) goes into [shading] when it holds [shadingCapacity] floats. false with [error] on failure.
  */
 RB_API bool rb_rbraw_read(RBRawTake* take, int index, uint16_t* raw, RBRawFrameInfo* frame, float* shading,
                           size_t shadingCapacity, char* error, size_t errorSize);
