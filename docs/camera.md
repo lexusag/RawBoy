@@ -116,7 +116,8 @@ correctly); **Settings › Mirror selfies** (Android; iOS: *Mirror front camera*
     A correction halfway (the head is found a little beside the tap) bends that glide without a halt.
     On a plain edge (of a screen, a door) the picture doesn't tell where along it the spot is: the gimbal turns only the other way. If it swings
     to and fro all the same, it slows to 8° a second for a while.
-    The phone's gyroscope tells when the gimbal is at the end of its reach: it stops pushing within a second and tries again after 4 s.
+    The phone's gyroscope tells when the gimbal is at the end of its reach: it stops pushing within a second and tries again after 4 s,
+    slowly (12° a second), and half as often each time that is in vain (at most every 32 s).
   - The first time, the gimbal wiggles about 4° to and fro for a second: that shows which way pan and tilt go, whatever
     the subject does, and is remembered. Then it turns at up to 60° a second. The gimbal stops within 0.4 s of losing the subject,
     and by itself 0.2 s after the last command. It is let go 5 s after leaving the camera.
@@ -160,7 +161,8 @@ correctly); **Settings › Mirror selfies** (Android; iOS: *Mirror front camera*
   Landmarker lite, 10 MB, in Camera and Video only), in photo and video alike: once at a tap, then up to four times a second
   while a person or an animal is tracked, less often on a hot phone. A tap anywhere on a person tracks the face; the head's place comes from
   the pose, so it is followed with the face turned away or covered too, and the ring goes back to it whenever the pattern loses it or slides
-  off. A tap on an animal (cat, dog, bird, horse and the like) tracks it as a whole: the models don't tell its head. The ring slides over instead
+  off. While the pattern still sees the subject, one look alone doesn't move the ring: a second one has to find the head at the same new place,
+  the ring never leaves a face the camera itself sees, and a head only guessed from the figure doesn't count. A tap on an animal (cat, dog, bird, horse and the like) tracks it as a whole: the models don't tell its head. The ring slides over instead
   of jumping. While the pattern still sees the subject, nobody else is taken for it; while it doesn't, only somebody near its place and of a like
   size, or after 1.5 s the only person in the picture. Dragging the ring tracks exactly that spot. The
   part of the picture around a tap or a small subject is looked at enlarged, and a thing three times before it is taken for one. People smaller than about

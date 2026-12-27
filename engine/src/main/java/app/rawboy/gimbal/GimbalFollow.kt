@@ -213,9 +213,13 @@ class GimbalFollow(var directions: Directions = Directions()) {
         private var way = 0f
         private var calmUntil = 0L
 
-        /** [v], or a slow one for a while when the axis swings to and fro: no subject is followed that way. */
-        private fun calmed(v: Float, now: Long): Float {
-            if (v * blocked > 0f) return 0f
+        /**
+         * [speed], or a slow one for a while when the axis swings to and fro (no subject is followed that way), and while
+         * it isn't known whether the end of its reach still is in the way.
+         */
+        private fun calmed(speed: Float, now: Long): Float {
+            if (speed * blocked > 0f) return 0f
+            val v = if (speed * tried > 0f) speed.coerceIn(-TRY_SPEED, TRY_SPEED) else speed
             if (abs(v) >= SWING_SPEED && sign(v) != way) {
                 if (way != 0f) swings.addLast(now)
                 way = sign(v)
@@ -245,19 +249,31 @@ class GimbalFollow(var directions: Directions = Directions()) {
         var blocked = 0f
             private set
         private var blockedUntil = 0L
+        /** The way that was blocked and hasn't been seen to turn since, how often in a row it didn't, and for how long it does now. */
+        private var tried = 0f
+        private var fails = 0
+        private var turnsFor = 0f
 
         /** The axis really turns at [rate], null when nobody knows. */
         private fun check(now: Long, dt: Float, rate: Float?) {
             val stuck = rate != null && abs(speed) > STUCK_SPEED && rate < STUCK_SHARE * abs(speed)
             stuckFor = if (stuck) stuckFor + dt else 0f
             if (now >= blockedUntil) blocked = 0f
+            val turns = rate != null && abs(speed) > STUCK_SPEED && !stuck
+            turnsFor = if (turns) turnsFor + dt else 0f
+            if (turnsFor >= TURNS_SECONDS) {
+                tried = 0f
+                fails = 0
+            }
             if (stuckFor < STUCK_SECONDS) return
             val way = sign(speed)
             // It never turned as far as thought.
             clear()
             stuckFor = 0f
+            fails = if (way == tried) min(fails + 1, MOST_FAILS) else 0
+            tried = way
             blocked = way
-            blockedUntil = now + BLOCKED_NS
+            blockedUntil = now + (BLOCKED_NS shl fails)
         }
 
         fun turn(now: Long, dt: Float, rate: Float?) {
@@ -595,8 +611,12 @@ class GimbalFollow(var directions: Directions = Directions()) {
         private const val STUCK_SPEED = 8f
         private const val STUCK_SHARE = 0.25f
         private const val STUCK_SECONDS = 0.5f
-        /** Then it is tried again. */
+        /** Then it is tried again, slowly at first; each time in vain it waits twice as long, up to [MOST_FAILS] times. */
         private const val BLOCKED_NS = 4_000_000_000L
+        private const val MOST_FAILS = 3
+        private const val TRY_SPEED = 12f
+        /** Turning for so long, it is free again. */
+        private const val TURNS_SECONDS = 0.2f
         private const val FELT_NS = 200_000_000L
         private const val WIDE_HALF = 34f
         private const val STICK_SPEED = 15f
