@@ -218,6 +218,14 @@ class LiveRawVideoRecorder(
     @Volatile
     private var lastTsNs: Long = 0L
 
+    /** Sensor timestamp of the newest frame taken into the queue. */
+    @Volatile
+    private var lastTakenTsNs = 0L
+
+    /** `CLOCK_BOOTTIME` at which the picture ends, set by [stop] before [stopping]: the sound is read up to it. */
+    @Volatile
+    private var soundEndBootNs = 0L
+
     @Volatile
     private var live = false
 
@@ -426,6 +434,7 @@ class LiveRawVideoRecorder(
             droppedFrames.incrementAndGet()
             return false
         }
+        lastTakenTsNs = timestampNs
         return true
     }
 
@@ -461,8 +470,11 @@ class LiveRawVideoRecorder(
 
     /** Stops encoding, ends the streams, finishes the MP4 (published or kept as the local file) and releases all. */
     fun stop(): Result {
-        stopping.set(true)
         running.set(false)
+        if (lastTakenTsNs > 0L) {
+            soundEndBootNs = lastTakenTsNs + sensorToBootNs + 1_000_000_000L / config.fps.coerceAtLeast(1)
+        }
+        stopping.set(true)
 
         runCatching { videoThread?.join(5_000L) }
         runCatching { audioThread?.join(3_000L) }
@@ -843,6 +855,12 @@ class LiveRawVideoRecorder(
         // Frame index → µs in the file, fixed when the file starts.
         var fileOffsetNs = Long.MIN_VALUE
         var lastPtsUs = -1L
+        // Once stopped, the sound still on its way is read, but not for longer than this.
+        var giveUpNs = Long.MAX_VALUE
+        fun gaveUp(): Boolean {
+            if (stopping.get() && giveUpNs == Long.MAX_VALUE) giveUpNs = System.nanoTime() + RecorderRules.AUDIO_TAIL_MAX_NS
+            return ioError.get() || System.nanoTime() >= giveUpNs
+        }
 
         fun feed(chunk: ByteArray, firstFrame: Long) {
             // Sound from before the file's first frame is cut.
@@ -852,7 +870,7 @@ class LiveRawVideoRecorder(
                 val inIdx = aEnc.dequeueInputBuffer(10_000L)
                 if (inIdx < 0) {
                     drainEncoder(aEnc, isVideo = false, bufInfo = bufInfo, waitForEos = false)
-                    if (stopping.get() || ioError.get()) return
+                    if (gaveUp()) return
                     continue
                 }
                 val inBuf = aEnc.getInputBuffer(inIdx) ?: return
@@ -870,10 +888,18 @@ class LiveRawVideoRecorder(
         }
 
         try {
-            while (!stopping.get() && !ioError.get()) {
+            var ended = false
+            while (!ended && !gaveUp()) {
                 val pcm = ByteArray(4096)
-                val n = rec.read(pcm, 0, pcm.size)
+                var n = rec.read(pcm, 0, pcm.size)
                 if (n <= 0) continue
+                if (stopping.get()) {
+                    val chunkBootNs = bootAtFrame0Ns + framesRead * 1_000_000_000L / sampleRate
+                    val keep = RecorderRules.audioKeepFrames(chunkBootNs, n / frameBytes, sampleRate, soundEndBootNs)
+                    ended = keep < n / frameBytes
+                    n = keep * frameBytes
+                    if (n == 0) break
+                }
                 val chunk = if (n == pcm.size) pcm else pcm.copyOf(n)
                 val chunkFrame0 = framesRead
                 framesRead += n / frameBytes

@@ -663,8 +663,11 @@ class RawVideoCameraController(
         return res
     }
 
-    /** Stops recording, flushes queued frames, patches the `.rbraw` footer & A/V sync offset. */
-    fun stopRecording(audioResult: AudioWavRecorder.Result?): RecordingOutcome? {
+    /**
+     * Stops recording, flushes queued frames, patches the `.rbraw` footer & A/V sync offset. [stopAudio] ends the sound
+     * once no more frames are taken, given the `CLOCK_BOOTTIME` at which the picture ends (null: no frame was taken).
+     */
+    fun stopRecording(stopAudio: (endBootNs: Long?) -> AudioWavRecorder.Result?): RecordingOutcome? {
         val handleRef = AtomicReference<Long>(0L)
         val hdrRef = AtomicReference<RbrawHeader?>(null)
         val motionRef = AtomicReference<MotionRecording?>(null)
@@ -690,6 +693,9 @@ class RawVideoCameraController(
         val h = handleRef.get()
         val motionRec = motionRef.get()
         val hdr = hdrRef.get()
+        val audioResult = stopAudio(
+            if (hdr != null && fLastTs > 0L) fLastTs + 1_000_000_000L / hdr.targetFpsNum.coerceAtLeast(1) else null,
+        )
         if (hdr == null || h == 0L) {
             motionRec?.abort()
             return null

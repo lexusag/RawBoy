@@ -210,6 +210,19 @@ object RecorderRules {
         if (chunkPtsNs >= 0L) 0L else ((-chunkPtsNs) * sampleRate + 999_999_999L) / 1_000_000_000L
 
     /**
+     * How many of a chunk's [frames] sample frames belong to a take whose picture ends at [endNs]: the chunk begins at
+     * [chunkNs], both on one clock. Fewer than all of them = the sound is complete.
+     *
+     * A microphone hands its sound over late (`CAMCORDER` on the Pixel 9 Pro about 0.25 s), so a stopped recorder reads on
+     * until this says so: stopping at once lost the end of every take.
+     */
+    fun audioKeepFrames(chunkNs: Long, frames: Int, sampleRate: Int, endNs: Long): Int =
+        ((endNs - chunkNs).coerceAtLeast(0L) * sampleRate / 1_000_000_000L).coerceAtMost(frames.toLong()).toInt()
+
+    /** The longest a stopped recorder waits for that sound (a microphone may have gone silent for good). */
+    const val AUDIO_TAIL_MAX_NS = 1_000_000_000L
+
+    /**
      * Presentation time (µs) of sample frame [frame] when frame 0 sits [fileOffsetNs] from the file's start, kept
      * after [lastPtsUs] so the track never goes back.
      */

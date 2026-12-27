@@ -100,6 +100,16 @@ class RecorderRulesTest {
     }
 
     @Test
+    fun soundIsReadToThePicturesEnd() {
+        val end = 10_000_000_000L
+        assertEquals(1_024, RecorderRules.audioKeepFrames(end - 250_000_000L, 1_024, 48_000, end))
+        assertEquals(480, RecorderRules.audioKeepFrames(end - 10_000_000L, 1_024, 48_000, end)) // the last 10 ms
+        assertEquals(0, RecorderRules.audioKeepFrames(end, 1_024, 48_000, end))
+        assertEquals(0, RecorderRules.audioKeepFrames(end + 5_000_000L, 1_024, 48_000, end))
+        assertEquals(0, RecorderRules.audioKeepFrames(end, 1_024, 48_000, 0L)) // no frame was taken
+    }
+
+    @Test
     fun audioTimesFollowTheOffsetAndNeverGoBack() {
         // Frame 0 was 250 ms before the file's start: frame 12 000 is at 0.
         assertEquals(0L, RecorderRules.audioPtsUs(-250_000_000L, 12_000L, 48_000, -1L))
