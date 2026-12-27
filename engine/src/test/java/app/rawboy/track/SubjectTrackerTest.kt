@@ -16,6 +16,8 @@ class SubjectTrackerTest {
         var found = true
         /** The pose has the head this far below where it is. */
         var wrong = 0f
+        /** The pose finds no head: only the guess from the figure is left, this far below the head. */
+        var guess: Float? = null
         /** Drawn plain: covered. */
         var covered = false
         val headY get() = y - (BODY + HEAD) / 2
@@ -38,11 +40,11 @@ class SubjectTrackerTest {
                 looks++
                 now += cost
                 // The guess is a little low, as from the figure alone.
-                return people.filter { it.found }.map { it.figure }.map { if (it.kind == Figure.Kind.PERSON) it.copy(aim = it.aim.moved(0f, 0.02f)) else it }
+                return people.filter { it.found }.map { it.figure }.map { if (it.kind == Figure.Kind.PERSON) it.copy(aim = it.aim.moved(0f, people.first { p -> p.figure.box == it.box }.guess ?: 0.02f)) else it }
             }
 
             override fun head(frame: LumaFrame, figure: Figure) =
-                people.first { it.figure.box == figure.box }.let { it.figure.aim.moved(0f, it.wrong) }
+                people.first { it.figure.box == figure.box }.takeIf { it.guess == null }?.let { it.figure.aim.moved(0f, it.wrong) }
         },
         { it.run() }, { now },
     )
@@ -173,6 +175,19 @@ class SubjectTrackerTest {
         val sights = (1..40).map { next()!! }
         assertEquals(1, sights.count { it.changed })
         assertEquals(a.figure.aim.y + 0.2f, sights.last().y, 0.03f)
+    }
+
+    @Test
+    fun aHeldHeadIsNotLeftForAGuess() {
+        val a = Someone(90, 200, 2).also { people += it }
+        tracker.start(a.x / W.toFloat(), a.y / H.toFloat())
+        repeat(20) { next() }
+        a.guess = 0.2f
+        repeat(60) {
+            val s = next()!!
+            assertFalse(s.changed)
+            assertOn(a, s)
+        }
     }
 
     @Test

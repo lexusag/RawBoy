@@ -175,7 +175,7 @@ class SubjectTracker(
                     if (target == null) log("a ${f.kind.name.lowercase(Locale.ROOT)}, head at ${place(f.aim.x, f.aim.y)}")
                     target = f
                     if (belongs(a, f)) {
-                        doubted = null
+                        if (!f.guessed) doubted = null
                         patch?.let { carry(a, it) }
                     } else if (stays(a, f, faces)) {
                         // Followed on where it is: the figure's middle of the head is there as far as anybody knows.
@@ -294,7 +294,8 @@ class SubjectTracker(
                     ?: SubjectPick.at(x, y, finder.figures(ask.frame, Box.around(x, y, 0f, 0f)))
             }
         } ?: return null
-        return if (figure.kind == Figure.Kind.PERSON) figure.copy(aim = finder.head(ask.frame, figure) ?: figure.aim) else figure
+        if (figure.kind != Figure.Kind.PERSON) return figure
+        return finder.head(ask.frame, figure)?.let { figure.copy(aim = it) } ?: figure.copy(guessed = true)
     }
 
     /** Whether the patch was on [f]'s head in that look's copy already, and about as large. */
@@ -312,7 +313,7 @@ class SubjectTracker(
     /**
      * Whether the patch stays although this look has [f]'s head somewhere else: the pose now and then puts a head on a
      * chest or a knee, and the ring and the gimbal went there and back. So a patch that was on the head and is still seen
-     * moves only when the next look says the same place, and never off a face the camera sees there.
+     * moves only when the next look says the same place, and never off a face the camera sees there, nor to a guess.
      */
     private fun stays(a: Answer, f: Figure, faces: List<Box>): Boolean {
         val then = a.look.patch ?: return false
@@ -324,6 +325,7 @@ class SubjectTracker(
         }
         // Nobody was followed before this look: the tap was on the body, the head is news.
         if (a.look.target == null) return false
+        if (f.guessed) return true
         val off = f.aim.x - then.first to f.aim.y - then.second
         val before = doubted
         doubted = off

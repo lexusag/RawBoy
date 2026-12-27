@@ -42,9 +42,9 @@ data class Box(val left: Float, val top: Float, val right: Float, val bottom: Fl
 
 /**
  * A person or an animal in the picture. [aim]: the part that is followed: a person's head (from the figure alone only
- * roughly, see [SubjectFinder]), an animal as a whole.
+ * roughly, see [SubjectFinder]), an animal as a whole. [guessed]: the pose didn't show the head, [aim] is only where heads are.
  */
-data class Figure(val kind: Kind, val box: Box, val aim: Box, val score: Float = 1f) {
+data class Figure(val kind: Kind, val box: Box, val aim: Box, val score: Float = 1f, val guessed: Boolean = false) {
     enum class Kind { PERSON, ANIMAL }
 
     fun moved(dx: Float, dy: Float) = copy(box = box.moved(dx, dy), aim = aim.moved(dx, dy))
