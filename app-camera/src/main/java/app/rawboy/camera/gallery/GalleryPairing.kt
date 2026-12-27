@@ -12,6 +12,9 @@ enum class GalleryFilter {
     RAW,
     VIDEO,
 
+    /** Series of frames, a page of its own ([app.rawboy.camera.timelapse.TimelapseGrid]): they are no gallery items. */
+    TIMELAPSES,
+
     /** Marked with Keep ([PhotoMarks]). */
     KEPT,
 
@@ -161,6 +164,7 @@ object GalleryPairing {
         GalleryFilter.PHOTOS -> items.filter { it.kind == GalleryMediaKind.PHOTO || it.kind == GalleryMediaKind.RAW_PLUS_PHOTO }
         GalleryFilter.RAW -> items.filter { it.kind == GalleryMediaKind.RAW || it.kind == GalleryMediaKind.RAW_PLUS_PHOTO }
         GalleryFilter.VIDEO -> items.filter { it.kind == GalleryMediaKind.VIDEO }
+        GalleryFilter.TIMELAPSES -> emptyList()
         GalleryFilter.PRIVATE -> items.filter { it.primary.id.startsWith("file:") }
     }
 

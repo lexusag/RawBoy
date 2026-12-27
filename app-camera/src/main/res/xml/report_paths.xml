@@ -7,4 +7,6 @@
     <!-- Photos kept only in RawBoy, handed out when the user shares one (PrivatePhotos). -->
     <external-files-path name="photos" path="Photos/" />
     <files-path name="photos_internal" path="Photos/" />
+    <!-- Finished timelapse clips, handed out when the user shares one (SeriesExports); they live beside filesDir. -->
+    <files-path name="timelapses" path="../no_backup/timelapses/" />
 </paths>

@@ -1718,6 +1718,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             viewModelScope.launch(Dispatchers.IO) {
                 runCatching { MediaStoreOutput.deleteStalePending(app.contentResolver) }
                     .onFailure { Log.w(TAG, "stale pending sweep", it) }
+                // Series a crash left behind keep their frames as interrupted ones.
+                runCatching { interval.store.removeUnfinished(IntervalRecorder.live) }.onFailure { Log.w(TAG, "unfinished series", it) }
                 // Temporary raws of shots a killed process never developed: saved as they are, never lost.
                 val recovered = runCatching {
                     UnsavedShots.adoptLeftovers(app) { ShotSaver.latestId == 0L && ShotSaver.pending.value == 0 }

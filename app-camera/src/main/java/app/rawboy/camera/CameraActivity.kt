@@ -40,6 +40,7 @@ import app.rawboy.camera.qr.QrPayload
 import app.rawboy.camera.ui.CameraAccent
 import app.rawboy.camera.ui.CameraScreen
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import app.rawboy.camera.gallery.PrivatePhotos
 
@@ -119,10 +120,13 @@ class CameraActivity : ComponentActivity() {
         }
         lifecycleScope.launch {
             // Dimmed for a long recording (ThermalLadder) or after a minute unused (IdlePolicy).
-            combine(viewModel.dimScreen, viewModel.idleStage) { dim, idle -> dim || idle >= IdlePolicy.Stage.DIM }
-                .collect { dim ->
+            combine(viewModel.dimScreen, viewModel.idleStage, viewModel.interval.dark) { dim, idle, dark ->
+                // Black for a series in the night: as dark as the screen goes.
+                if (dark) 0.01f else if (dim || idle >= IdlePolicy.Stage.DIM) 0.25f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+            }.distinctUntilChanged()
+                .collect { brightness ->
                     val attrs = window.attributes
-                    attrs.screenBrightness = if (dim) 0.25f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                    attrs.screenBrightness = brightness
                     window.attributes = attrs
                 }
         }
@@ -400,6 +404,8 @@ class CameraActivity : ComponentActivity() {
     /** Any touch or key is use of the camera ([IdlePolicy]). */
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         viewModel.onUserActivity()
+        // A series' screen stays lit for a while after a touch.
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN) viewModel.interval.keepLight()
         return super.dispatchTouchEvent(ev)
     }
 

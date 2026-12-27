@@ -17,7 +17,28 @@ enum class FrameAspect(val id: String, val label: String, val ratio: Float) {
     CINEMA("2.39:1", "2.39:1", 2.39f),
     XPAN("65:24", "65:24", 65f / 24f);
 
+    /** The manual panel names the whole frame by its shape: phone sensors are 4:3. */
+    val panelLabel: String get() = if (this == FULL) "4:3" else label
+
+    /** A rectangle in the units of the frame it was asked for. */
+    data class Shown(val x: Float, val y: Float, val width: Float, val height: Float)
+
     companion object {
+        /** The shapes as the manual panel offers them: the everyday ones first. */
+        val PANEL_ORDER = listOf(FULL, SQUARE, SIXTEEN_NINE, THREE_TWO, FOUR_FIVE, CINEMA, XPAN)
+
+        /**
+         * The largest centred rectangle of [aspect] in a frame [width] x [height]: what the photo keeps of the viewfinder. The
+         * shade and the grid both use it, whichever way the frame is turned.
+         */
+        fun shownRect(aspect: FrameAspect, width: Float, height: Float): Shown {
+            if (aspect == FULL || width <= 0f || height <= 0f) return Shown(0f, 0f, width, height)
+            val target = shown(aspect, width / height)
+            val w = min(width, height * target)
+            val h = min(height, width / target)
+            return Shown((width - w) / 2f, (height - h) / 2f, w, h)
+        }
+
         fun byId(id: String?): FrameAspect = entries.firstOrNull { it.id == id } ?: FULL
 
         /**

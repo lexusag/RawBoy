@@ -137,6 +137,12 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
+        <!-- Keeps a timelapse export going when the app is left. -->
+        <service
+            android:name=".timelapse.SeriesExportService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
         <!-- Quick Settings tile for 1-tap launch straight into Street mode. -->
         <service
             android:name=".StreetCameraTileService"

@@ -51,17 +51,23 @@ object DialMath {
 
 /** The values of the manual panel, in the order they stand in it. */
 enum class ManualControl {
-    ISO, SHUTTER, WB, EV;
+    ISO, SHUTTER, WB, EV,
+
+    /** The photo's shape, with the grid and the level at its ends. Not an exposure value: it never counts as set by hand. */
+    FRAME;
 
     companion object {
-        /** Video from the ISP ([video]) has no ISO and shutter; RAW video has them, as photo mode. */
-        fun offered(video: Boolean): List<ManualControl> = if (video) listOf(WB, EV) else entries
+        /**
+         * Video from the ISP ([video]) has no ISO and shutter; RAW video has them, as photo mode. A video's FRAME has the grid
+         * and the level, no shapes.
+         */
+        fun offered(video: Boolean): List<ManualControl> = if (video) listOf(WB, EV, FRAME) else entries
 
         /** The highlighted one: the selected value, or EV where it isn't offered. */
         fun current(selected: ManualControl, video: Boolean): ManualControl =
             if (selected in offered(video)) selected else EV
 
-        /** A tap on a name: on the highlighted one it goes back to auto (EV to 0); on another it only selects. */
+        /** A tap on a name: on the highlighted one it goes back to auto (EV to 0, the shape to the whole frame); on another it only selects. */
         fun tapReturnsToAuto(tapped: ManualControl, selected: ManualControl, video: Boolean): Boolean =
             tapped == current(selected, video)
     }

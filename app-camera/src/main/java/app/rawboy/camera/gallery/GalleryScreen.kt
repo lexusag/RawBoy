@@ -122,12 +122,21 @@ import app.rawboy.camera.edit.PhotoEditorScreen
 import app.rawboy.camera.edit.PresetPickerSheet
 import app.rawboy.camera.edit.SeriesPaste
 import app.rawboy.camera.i18n.tr
+import app.rawboy.camera.timelapse.IntervalRecorder
+import app.rawboy.camera.timelapse.SeriesEditorView
+import app.rawboy.camera.timelapse.SeriesExports
+import app.rawboy.camera.timelapse.SeriesNotices
+import app.rawboy.camera.timelapse.SeriesReadySheet
+import app.rawboy.camera.timelapse.TimelapseGrid
+import app.rawboy.camera.timelapse.TimelapseManifest
 import app.rawboy.camera.ui.CameraAccent
 import java.text.DateFormat
 import java.util.Date
 import kotlin.math.abs
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private val GalleryBg = Color(0xFF121212)
 private val GallerySurface = Color(0xFF1C1C1E)
@@ -156,6 +165,7 @@ fun GalleryScreen(
     onEditInRawBoy: (Uri, String) -> Unit,
     onStabilize: (GalleryItemGroup, java.io.File) -> Unit = { _, _ -> },
     onSaved: (Uri) -> Unit = {},
+    openSeries: String? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -164,9 +174,20 @@ fun GalleryScreen(
     val loading by store.loading.collectAsStateWithLifecycle()
     val proInstalled = remember { GalleryStore.isRawBoyProInstalled(context) }
 
-    var showGrid by remember { mutableStateOf(false) }
+    var showGrid by remember { mutableStateOf(openSeries != null) }
     var showChrome by remember { mutableStateOf(true) }
-    var filter by remember { mutableStateOf(GalleryFilter.ALL) }
+    var filter by remember { mutableStateOf(if (openSeries != null && !sessionOnly) GalleryFilter.TIMELAPSES else GalleryFilter.ALL) }
+    val timelapses = remember { IntervalRecorder.storeOf(context) }
+    var takes by remember { mutableStateOf<List<TimelapseManifest>>(emptyList()) }
+    val exports by SeriesExports.changes.collectAsStateWithLifecycle()
+    var takesChanged by remember { mutableIntStateOf(0) }
+    // The series whose editor is open, and whether its export is wanted at once.
+    var openTake by remember { mutableStateOf<Pair<TimelapseManifest, Boolean>?>(null) }
+    LaunchedEffect(exports, takesChanged) { takes = withContext(Dispatchers.IO) { timelapses.list() } }
+    LaunchedEffect(openSeries) {
+        val id = openSeries ?: return@LaunchedEffect
+        withContext(Dispatchers.IO) { timelapses.load(id) }?.takeIf { it.series != null }?.let { openTake = it to false }
+    }
     var selecting by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var selectedId by remember { mutableStateOf<String?>(null) }
@@ -208,7 +229,9 @@ fun GalleryScreen(
     }
     val marks by store.marks.marks.collectAsStateWithLifecycle()
     val visibleItems = remember(scopedItems, filter, marks) { marks.filter(scopedItems, filter) }
-    val filters = remember(scopedItems, marks, filter) {
+    // Over the lock screen the earlier series stay away, as the earlier photos do.
+    val hasTakes = !sessionOnly && (takes.isNotEmpty() || filter == GalleryFilter.TIMELAPSES)
+    val filters = remember(scopedItems, marks, filter, hasTakes) {
         val kinds = scopedItems.mapTo(HashSet()) { it.kind }
         val mixed = kinds.size > 1 || GalleryMediaKind.RAW_PLUS_PHOTO in kinds
         val kept = filter == GalleryFilter.KEPT || marks.of(PhotoMark.KEEP, scopedItems).isNotEmpty()
@@ -218,6 +241,7 @@ fun GalleryScreen(
                 GalleryFilter.ALL -> true
                 GalleryFilter.KEPT -> kept
                 GalleryFilter.PRIVATE -> private
+                GalleryFilter.TIMELAPSES -> hasTakes
                 else -> mixed
             }
         }
@@ -235,7 +259,7 @@ fun GalleryScreen(
         }
     }
 
-    BackHandler(enabled = wifiShare == null && editing == null) {
+    BackHandler(enabled = wifiShare == null && editing == null && openTake == null) {
         when {
             series.progress != null -> series.stop()
             selecting -> {
@@ -301,6 +325,9 @@ fun GalleryScreen(
                 onPresets = { pickingPreset = true },
                 onToPhotos = { toPhotos(visibleItems.filter { it.id in selectedIds }) },
                 onDismiss = onDismiss,
+                timelapses = {
+                    TimelapseGrid(takes, onOpen = { take, exports -> openTake = take to exports }, onChange = { takesChanged++ })
+                },
             )
         } else {
             GalleryPagerView(
@@ -390,6 +417,16 @@ fun GalleryScreen(
             }
         }
         exporting?.let { ExportSheet(it) { exporting = null } }
+        val take = openTake
+        if (take != null) {
+            SeriesEditorView(take.first, take.second) {
+                openTake = null
+                takesChanged++
+            }
+        } else {
+            SeriesNotices(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 60.dp, start = 16.dp, end = 16.dp))
+        }
+        SeriesReadySheet()
     }
 
     fun selected() = visibleItems.filter { it.id in selectedIds && !it.primary.isVideo }
@@ -1217,6 +1254,7 @@ private fun GalleryGridView(
     onPresets: () -> Unit,
     onToPhotos: () -> Unit,
     onDismiss: () -> Unit,
+    timelapses: @Composable () -> Unit,
 ) {
     val density = LocalDensity.current
     val haptics = LocalHapticFeedback.current
@@ -1356,6 +1394,7 @@ private fun GalleryGridView(
                         GalleryFilter.RAW -> "RAW"
                         GalleryFilter.VIDEO -> tr("Video")
                         GalleryFilter.KEPT -> tr("Kept")
+                        GalleryFilter.TIMELAPSES -> tr("Timelapses")
                         GalleryFilter.PRIVATE -> tr("Only in RawBoy")
                     }
                     Box(
@@ -1377,7 +1416,9 @@ private fun GalleryGridView(
         }
 
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            if (items.isEmpty()) {
+            if (filter == GalleryFilter.TIMELAPSES) {
+                timelapses()
+            } else if (items.isEmpty()) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     if (loading) {
                         CircularProgressIndicator(color = GalleryAccent)

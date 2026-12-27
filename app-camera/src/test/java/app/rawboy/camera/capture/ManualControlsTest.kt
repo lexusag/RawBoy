@@ -64,7 +64,8 @@ class ManualControlsTest {
 
     @Test
     fun manualPanelTaps() {
-        assertEquals(listOf(ManualControl.WB, ManualControl.EV), ManualControl.offered(video = true))
+        assertEquals(listOf(ManualControl.WB, ManualControl.EV, ManualControl.FRAME), ManualControl.offered(video = true))
+        assertEquals(ManualControl.FRAME, ManualControl.offered(video = false).last())
         assertEquals(ManualControl.EV, ManualControl.current(ManualControl.ISO, video = true))
         assertTrue(ManualControl.tapReturnsToAuto(ManualControl.ISO, ManualControl.ISO, video = false))
         assertFalse(ManualControl.tapReturnsToAuto(ManualControl.WB, ManualControl.ISO, video = false))
