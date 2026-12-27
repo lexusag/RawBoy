@@ -24,16 +24,19 @@ object DngJxlNative {
         distance: Float = DEFAULT_DISTANCE,
         effort: Int = DEFAULT_EFFORT,
         previewJpeg: ByteArray? = null,
-    ): Result =
-        when (rewriteNative(fd, lossyJxl, distance, effort, previewJpeg)) {
-            0 -> Result.DONE
-            1 -> Result.UNCHANGED
-            else -> Result.UNAVAILABLE
-        }
+    ): Result = result(rewriteNative(fd, lossyJxl, distance, effort, previewJpeg, false))
+
+    /**
+     * Re-saves the DNG behind [fd] in place with its raw data packed as lossless JPEG: the same samples in about half the
+     * room of the uncompressed DNGs Android writes. Throws `java.io.IOException`; the file stays as it was then.
+     */
+    fun compress(fd: Int): Result = result(rewriteNative(fd, false, DEFAULT_DISTANCE, DEFAULT_EFFORT, null, true))
 
     /** Re-saves the DNG behind [fd] as a lossy JPEG XL DNG, in place, without an embedded preview. */
-    fun transcode(fd: Int, distance: Float = DEFAULT_DISTANCE, effort: Int = DEFAULT_EFFORT): Result =
-        when (transcodeNative(fd, distance, effort)) {
+    fun transcode(fd: Int, distance: Float = DEFAULT_DISTANCE, effort: Int = DEFAULT_EFFORT): Result = result(transcodeNative(fd, distance, effort))
+
+    private fun result(code: Int): Result =
+        when (code) {
             0 -> Result.DONE
             1 -> Result.UNCHANGED
             else -> Result.UNAVAILABLE
@@ -45,6 +48,7 @@ object DngJxlNative {
         distance: Float,
         effort: Int,
         previewJpeg: ByteArray?,
+        lossless: Boolean,
     ): Int
 
     @JvmStatic private external fun transcodeNative(fd: Int, distance: Float, effort: Int): Int

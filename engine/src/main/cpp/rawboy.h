@@ -319,12 +319,14 @@ enum class TranscodeResult { Done, NotApplicable, Failed };
  * [baselineExposureDelta] EV (0 = unchanged; quantised to 0.01 EV by the DNG SDK). Note: WriteDNG re-encodes stage-1
  * raw data and drops any previously embedded previews unless [previewJpeg] is supplied in the same call. Preserves
  * orientation and any RawBoy Camera depth trailer ("RBDP").
- * NotApplicable: none of lossy JXL, a valid preview, or a non-zero baseline delta applied; [out] is untouched.
+ * [lossless]: re-save even when nothing else applies. WriteDNG packs integer raw data as lossless JPEG, about half the size of
+ * the uncompressed DNGs Android writes.
+ * NotApplicable: none of lossy JXL, a valid preview, a non-zero baseline delta or [lossless] applied; [out] is untouched.
  * Failed: [error] says why.
  */
 TranscodeResult rewriteDng(const uint8_t* data, size_t size, bool lossyJxl, float distance, int effort,
                            const uint8_t* previewJpeg, size_t previewSize, std::vector<uint8_t>& out,
-                           std::string& error, float baselineExposureDelta = 0.0f);
+                           std::string& error, float baselineExposureDelta = 0.0f, bool lossless = false);
 
 /** Convenience wrapper: lossy JPEG XL transcode without an embedded preview. */
 TranscodeResult transcodeToLossyJxlDng(const uint8_t* data, size_t size, float distance, int effort,

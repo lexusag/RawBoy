@@ -58,7 +58,7 @@ extern "C" {
 
 JNIEXPORT jlong JNICALL Java_app_rawboy_raw_RawNative_open(JNIEnv* env, jclass, jint fd, jfloat extraBlack,
                                                            jboolean exactBlack, jfloat pedestal, jfloatArray blackOffset,
-                                                           jboolean clipPlateau) {
+                                                           jboolean clipPlateau, jboolean draft) {
     try {
         std::vector<uint8_t> data;
         std::string error;
@@ -74,7 +74,7 @@ JNIEXPORT jlong JNICALL Java_app_rawboy_raw_RawNative_open(JNIEnv* env, jclass, 
         if (blackOffset && env->GetArrayLength(blackOffset) >= 3)
             env->GetFloatArrayRegion(blackOffset, 0, 3, black.offset);
         auto image = std::make_unique<DecodedImage>();
-        if (!rawboy::decodeAny(data.data(), data.size(), *image, error, extraBlack, false, black)) {
+        if (!rawboy::decodeAny(data.data(), data.size(), *image, error, extraBlack, draft == JNI_TRUE, black)) {
             throwJava(env, "java/io/IOException", "Cannot decode file: " + error);
             return 0;
         }
@@ -139,6 +139,17 @@ JNIEXPORT jint JNICALL Java_app_rawboy_raw_RawNative_width(JNIEnv*, jclass, jlon
 
 JNIEXPORT jint JNICALL Java_app_rawboy_raw_RawNative_height(JNIEnv*, jclass, jlong handle) {
     return fromHandle(handle)->height;
+}
+
+/** The photo's own size where [handle] is a draft (DecodedImage::fullWidth), else the pixels'. */
+JNIEXPORT jint JNICALL Java_app_rawboy_raw_RawNative_fullWidth(JNIEnv*, jclass, jlong handle) {
+    const DecodedImage* img = fromHandle(handle);
+    return img->fullWidth ? img->fullWidth : img->width;
+}
+
+JNIEXPORT jint JNICALL Java_app_rawboy_raw_RawNative_fullHeight(JNIEnv*, jclass, jlong handle) {
+    const DecodedImage* img = fromHandle(handle);
+    return img->fullHeight ? img->fullHeight : img->height;
 }
 
 JNIEXPORT jdoubleArray JNICALL Java_app_rawboy_raw_RawNative_asShotWhite(JNIEnv* env, jclass, jlong handle) {
@@ -682,11 +693,13 @@ JNIEXPORT void JNICALL Java_app_rawboy_raw_LongExposureNative_destroy(JNIEnv*, j
 
 // Re-saves the DNG behind fd (read and write access), optionally compressing as lossy JPEG XL and/or embedding an
 // upright sRGB JPEG preview. The file is only touched once the new one is complete.
+// [lossless] re-saves the raw data as lossless JPEG when nothing else applies.
 // Returns 0 done, 1 left as it was (neither compression nor preview applied), 2 build without the DNG SDK;
 // throws IOException on failure.
 extern "C" JNIEXPORT jint JNICALL Java_app_rawboy_raw_DngJxlNative_rewriteNative(JNIEnv* env, jclass, jint fd,
                                                                                  jboolean lossyJxl, jfloat distance,
-                                                                                 jint effort, jbyteArray previewJpeg) {
+                                                                                 jint effort, jbyteArray previewJpeg,
+                                                                                 jboolean lossless) {
 #if RAWBOY_WITH_DNG_SDK
     try {
         std::vector<uint8_t> preview;
@@ -708,7 +721,7 @@ extern "C" JNIEXPORT jint JNICALL Java_app_rawboy_raw_DngJxlNative_rewriteNative
             }
             const auto r = rawboy::rewriteDng(data.data(), data.size(), lossyJxl != JNI_FALSE, distance, effort,
                                               preview.empty() ? nullptr : preview.data(), preview.size(), result,
-                                              error);
+                                              error, 0.0f, lossless != JNI_FALSE);
             if (r == rawboy::TranscodeResult::NotApplicable) return 1;
             if (r == rawboy::TranscodeResult::Failed) {
                 throwJava(env, "java/io/IOException", error);
@@ -736,12 +749,12 @@ extern "C" JNIEXPORT jint JNICALL Java_app_rawboy_raw_DngJxlNative_rewriteNative
     }
     return 0;
 #else
-    (void)env; (void)fd; (void)lossyJxl; (void)distance; (void)effort; (void)previewJpeg;
+    (void)env; (void)fd; (void)lossyJxl; (void)distance; (void)effort; (void)previewJpeg; (void)lossless;
     return 2;
 #endif
 }
 
 extern "C" JNIEXPORT jint JNICALL Java_app_rawboy_raw_DngJxlNative_transcodeNative(JNIEnv* env, jclass cls, jint fd,
                                                                                    jfloat distance, jint effort) {
-    return Java_app_rawboy_raw_DngJxlNative_rewriteNative(env, cls, fd, JNI_TRUE, distance, effort, nullptr);
+    return Java_app_rawboy_raw_DngJxlNative_rewriteNative(env, cls, fd, JNI_TRUE, distance, effort, nullptr, JNI_FALSE);
 }

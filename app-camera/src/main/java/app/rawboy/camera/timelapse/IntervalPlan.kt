@@ -28,7 +28,7 @@ enum class IntervalFormat(
     /** The phone's own finished photo, which every app opens. */
     JPEG("jpeg", 4_000_000, "jpg", 1),
 
-    /** The sensor's own Bayer frame, packed without loss ([DngSqueeze]). */
+    /** The sensor's own Bayer frame, packed without loss (`DngJxlNative.compress`). */
     RAW("raw", 12_000_000, "dng", 2),
     ;
 
