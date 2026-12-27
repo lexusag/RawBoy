@@ -76,7 +76,6 @@ final class IntervalRecorder: ObservableObject {
     @Published private(set) var free: Int64?
     /** The note under the smooth exposure switch: what it will do. */
     @Published var smoothHint = false
-    @Published var asksToStop = false
     /** The drive the next series is written to; nil = the phone. */
     @Published private(set) var drive: SeriesDrive?
 
@@ -220,7 +219,6 @@ final class IntervalRecorder: ObservableObject {
         darkTask?.cancel()
         darkTask = nil
         dark = false
-        asksToStop = false
         self.run = nil
         manifest = nil
         folder = nil
@@ -339,9 +337,9 @@ final class IntervalRecorder: ObservableObject {
         darkTask?.cancel()
         darkTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(Self.darkAfter))
-            // Not under VoiceOver, which needs the controls, nor under the question.
+            // Not under VoiceOver, which needs the controls.
             guard !Task.isCancelled, let self, run != nil else { return }
-            guard !asksToStop, !UIAccessibility.isVoiceOverRunning else { return keepLight() }
+            guard !UIAccessibility.isVoiceOverRunning else { return keepLight() }
             dark = true
         }
     }

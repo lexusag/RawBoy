@@ -176,6 +176,8 @@ struct GalleryView: View {
             openRestored()
         }
         .onDisappear { store.isVisible = false }
+        // Nothing but timelapses: the viewer would say there are no photos, so the grid that has them shows.
+        .onChange(of: !timelapses.isEmpty && !store.loading && store.items.isEmpty) { _, only in if only { showGrid = true } }
         .onChange(of: store.hasLibraryReadAccess) { _, _ in syncAccessNotice() }
         .onChange(of: store.items) { oldItems, newItems in
             openRestored()
@@ -758,15 +760,8 @@ struct GalleryView: View {
             }
 
             if showTimelapses && !timelapses.isEmpty {
-                TimelapseGalleryGrid(items: timelapses, onOpen: { item, export in
-                    exportTimelapse = export ? item.id : nil
-                    editingTimelapse = item
-                }, onChange: { timelapses = TimelapseStore.list() }, onDelete: { item in
-                    TimelapseStore.delete(item.id)
-                    timelapses = TimelapseStore.list()
-                    if timelapses.isEmpty { showTimelapses = false }
-                })
-            } else if visibleItems.isEmpty {
+                timelapseGrid(embedded: false)
+            } else if visibleItems.isEmpty && !(filter == .all && !timelapses.isEmpty) {
                 emptyState
             } else {
                 ScrollView {
@@ -779,6 +774,13 @@ struct GalleryView: View {
                             }
                     }
                     .frame(height: 0)
+
+                    // All is all: timelapses aren't in the photo library, so they stand above its photos.
+                    if filter == .all, !selecting, !timelapses.isEmpty {
+                        timelapseGrid(embedded: true)
+                            .frame(maxWidth: sideways ? 734 : .infinity)
+                            .frame(maxWidth: .infinity)
+                    }
 
                     LazyVGrid(
                         columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: sideways ? 5 : 3),
@@ -1055,6 +1057,17 @@ struct GalleryView: View {
                     }
                 }
         )
+    }
+
+    private func timelapseGrid(embedded: Bool) -> some View {
+        TimelapseGalleryGrid(items: timelapses, onOpen: { item, export in
+            exportTimelapse = export ? item.id : nil
+            editingTimelapse = item
+        }, onChange: { timelapses = TimelapseStore.list() }, onDelete: { item in
+            TimelapseStore.delete(item.id)
+            timelapses = TimelapseStore.list()
+            if timelapses.isEmpty { showTimelapses = false }
+        }, embedded: embedded)
     }
 
     private var emptyState: some View {

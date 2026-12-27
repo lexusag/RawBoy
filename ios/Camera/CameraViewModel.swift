@@ -439,7 +439,12 @@ final class CameraViewModel: ObservableObject {
     /** Settings › Collect tuning data (TuningData): shots still to collect and shots collected. */
     @Published private(set) var tuning = TuningData.state()
     /** The newest saved photo or video thumbnail, for the button next to the shutter. */
-    @Published private(set) var lastShot: UIImage?
+    @Published private(set) var lastShot: UIImage? {
+        didSet { lastShotTimelapse = nil }
+    }
+    /** The last thing shot is a timelapse: the gallery button then opens the grid, where it lies, not a photo. */
+    private var lastShotTimelapse: String?
+    var lastShotIsTimelapse: Bool { lastShotTimelapse != nil }
     /** The messages in the viewfinder's top stack (levels: `NoticeLevel`). */
     @Published var notices: [Notice] = []
     /** The newest message; setting one posts it as info, which goes by itself. */
@@ -595,8 +600,6 @@ final class CameraViewModel: ObservableObject {
     @Published private(set) var intervalMode = false
     let interval = IntervalRecorder()
     private var intervalChanges: [AnyCancellable] = []
-    /** The series that just ended: the gallery button opens its editor until the next shot. */
-    @Published private(set) var lastSeries: TimelapseManifest?
     /** The camera is being held still for a series that is about to start. */
     @Published private var seriesTask: Task<Void, Never>?
     /** Between the shutter and the first frame, while focus and exposure come to a stand: nothing else may be touched. */
@@ -1041,6 +1044,8 @@ final class CameraViewModel: ObservableObject {
     func syncLastShotFromGallery() {
         gallerySyncTask?.cancel()
         gallerySyncTask = nil
+        // The gallery's photo list holds no timelapses: one that is still there stays on the button.
+        if let id = lastShotTimelapse, TimelapseStore.load(id) != nil { return }
         let savedAt = lastShotSavedAt
         // A couple of seconds of slack: Photos dates the file a moment after the thumbnail was made.
         if let newest = gallery.items.first, newest.dateAddedSeconds + 2 >= savedAt {
@@ -3971,7 +3976,6 @@ final class CameraViewModel: ObservableObject {
         interval.smoothHint = false
         interval.settings.smooth = false
         intervalMode = false
-        lastSeries = nil
         change { $0.seriesFormat = nil }
     }
 
@@ -4000,9 +4004,9 @@ final class CameraViewModel: ObservableObject {
     /** The shutter in Interval: starts a series, or asks before ending the one under way. */
     private func seriesShutter() {
         if interval.run != nil {
-            interval.keepLight()
-            interval.asksToStop = true
-            return
+            // As a video: the press ends it and the frames are kept. Behind the black screen the first press only wakes.
+            if interval.dark { return interval.keepLight() }
+            return endSeries(.stopped)
         }
         // A second press while the series is getting ready calls it off.
         if seriesTask != nil {
@@ -4063,7 +4067,6 @@ final class CameraViewModel: ObservableObject {
         if freeWhite { setWhiteBalanceLock(true) }
         seriesHeld = (byHand ? nil : exposureEv, freeWhite, parked, lock, focusWasLocked)
         interval.smoothHint = false
-        lastSeries = nil
         // Smooth exposure is for a camera that metered; by hand it stays where it was put.
         let smooth = interval.settings.smooth
         thermal.recording = true
@@ -4156,14 +4159,19 @@ final class CameraViewModel: ObservableObject {
         interval.stop(end)
     }
 
+    /** The gallery button shows the timelapse just kept, by its cover when that is there. */
+    private func showAsLastShot(_ manifest: TimelapseManifest) {
+        if let cover = UIImage(contentsOfFile: TimelapseStore.coverURL(manifest.id).path) { setLastShotFromSave(cover) }
+        lastShotTimelapse = manifest.id
+    }
+
     private func seriesEnded(_ manifest: TimelapseManifest?, _ end: IntervalEnd) {
         releaseSeries()
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         guard let manifest else {
             return fail(tr("Not one frame was taken: the series is not kept"))
         }
-        lastSeries = manifest
-        if let cover = UIImage(contentsOfFile: TimelapseStore.coverURL(manifest.id).path) { setLastShotFromSave(cover) }
+        showAsLastShot(manifest)
         let frames = trFrames(manifest.frameCount)
         // Red cards stay until they are dismissed: the person may come back hours later.
         switch end {
@@ -4811,10 +4819,10 @@ final class CameraViewModel: ObservableObject {
             let finished = await r.stop(gpuDropped: gpuDropped, meanGpuMs: meanGpuMs)
             finishingRecordings -= 1
             if let url = finished, timelapse {
-                // Into the app's own timelapse package, not Photos; the editor opens on it.
+                // Into the app's own timelapse package, not Photos; it lies in the gallery.
                 if let manifest = await keepTimelapse(url) {
                     saved = true
-                    timelapseToEdit = manifest
+                    showAsLastShot(manifest)
                 } else {
                     refused = true
                     fail(UnsavedStore.staysInApp(url) ? tr("Could not keep the timelapse. The recording is kept: it is in the gallery at the next start.")
@@ -4849,6 +4857,7 @@ final class CameraViewModel: ObservableObject {
             }
             if saved && timelapse {
                 if let failure { failRecordingStopped(tr("%s. Timelapse kept in the gallery", failure), about: state) }
+                else { notices.post(Notice(tr("The timelapse is in the RawBoy gallery."), key: "series")) }
             } else if saved {
                 if let failure {
                     failRecordingStopped(inApp ? tr("%s. Video saved in RawBoy", failure)
