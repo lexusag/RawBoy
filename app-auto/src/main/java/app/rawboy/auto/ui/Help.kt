@@ -46,7 +46,7 @@ internal val AUTO_HELP = listOf(
             HelpItem("Apply RawBoy preset… (⋮)", "Develop this photo with a RawBoy preset instead of its look."),
             HelpItem("Remove from batch (⋮)", "Takes this photo out of the batch (the file stays) and goes on to the next."),
             HelpItem("Apply to all (⋮)", "Copies the look and its settings to every photo (brightness and denoise stay per photo)."),
-            HelpItem("Copy previous", "Gives this photo the look, brightness and settings of the photo before it (denoise stays)."),
+            HelpItem("Copy previous", "Gives this photo the look, brightness and settings of the photo before it (denoise and lens corrections stay)."),
         ),
     ),
 )

@@ -1346,7 +1346,7 @@ final class AutoViewModel: ObservableObject {
     }
 
     /**
-     * [p] given [source]'s lens preset choice (Apply to all, Copy previous): the same pick, or "by lens" / none, worked out
+     * [p] given [source]'s lens preset choice (Apply to all): the same pick, or "by lens" / none, worked out
      * for [p]'s own lens (a photo still being analysed gets its preset when the analysis is in).
      */
     private func takeLensChoice(_ p: inout AutoPhoto, of source: AutoPhoto) {
@@ -1364,17 +1364,19 @@ final class AutoViewModel: ObservableObject {
     }
 
     /**
-     * Gives photo [id] what "Apply to all" copies, from the photo before it ([previousPhoto]): look (or preset), lens preset choice, strength,
+     * Gives photo [id] what "Apply to all" copies, from the photo before it ([previousPhoto]): look (or preset), strength,
      * brightness, warmth, tint, contrast, luma contrast, saturation, grain and retouch, as one undo step (a neighbouring shot of the same scene usually wants its
-     * brightness too, unlike Apply to all); denoise and rotation stay. Not while exporting.
+     * brightness too, unlike Apply to all); denoise and rotation stay, and unlike Apply to all the lens does too (its
+     * lens preset choice, and the Lens group of its preset). Not while exporting.
      */
     func copyPrevious(_ id: String, confirmed: Bool = false) {
         if export != nil { return }
         guard let source = previousPhoto(id) else { return }
         if !confirmed, askOverwrite([id], source.lookName, { [weak self] in self?.copyPrevious(id, confirmed: true) }) { return }
         changeDevelop(id, force: true) {
+            let own = $0.preset
             $0.takeLook(of: source)
-            takeLensChoice(&$0, of: source)
+            $0.preset = Presets.keepingLens(source.preset, own)
             $0.adjust.brightness = source.adjust.brightness
         }
         message = "Copied from \(source.name)"

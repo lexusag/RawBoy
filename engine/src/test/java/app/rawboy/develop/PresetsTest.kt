@@ -98,6 +98,18 @@ class PresetsTest {
     }
 
     @Test
+    fun keepingLensTakesTheOwnPresetsLensOnly() {
+        val copied = Presets.capture("Copied", DevelopParams(exposure = 1f, caRed = 10f), setOf(PresetGroup.LIGHT, PresetGroup.LENS))
+        val own = Presets.capture("Own", DevelopParams(exposure = 2f, caRed = 20f), setOf(PresetGroup.LIGHT, PresetGroup.LENS))
+        val kept = Presets.apply(Presets.keepingLens(copied, own)!!, DevelopParams())
+        assertEquals(1f, kept.exposure)
+        assertEquals(20f, kept.caRed)
+        assertEquals(0f, Presets.apply(Presets.keepingLens(copied, null)!!, DevelopParams()).caRed)
+        assertEquals(20f, Presets.apply(Presets.keepingLens(null, own)!!, DevelopParams()).caRed)
+        assertNull(Presets.keepingLens(null, null))
+    }
+
+    @Test
     fun withoutDenoiseDropsOnlyThatGroup() {
         val p = Presets.capture("Night", DevelopParams(denoise = 50f, grain = 30f), setOf(PresetGroup.DETAIL, PresetGroup.DENOISE))
         val stripped = Presets.withoutDenoise(p)!!

@@ -204,6 +204,27 @@ export function layerPreset(under: Preset, over: Preset): Preset {
   return preset;
 }
 
+/**
+ * copied with own's Lens group in place of its own (none when own has none); null when nothing is left. RawBoy Auto's
+ * "Copy previous" uses it, so a photo keeps its lens corrections.
+ */
+export function keepingLens(copied: Preset | null, own: Preset | null): Preset | null {
+  const lens = own?.groups.includes('lens') ? own : null;
+  const fields: readonly string[] = PRESET_GROUPS.find((g) => g.key === 'lens')!.fields;
+  const pick = (values: Preset['values'], isLens: boolean): Preset['values'] =>
+    Object.fromEntries(Object.entries(values).filter(([field]) => fields.includes(field) === isLens));
+  if (!lens) {
+    if (!copied?.groups.includes('lens')) return copied;
+    const groups = copied.groups.filter((g) => g !== 'lens');
+    return groups.length === 0 ? null : { ...copied, groups, values: pick(copied.values, false) };
+  }
+  const values = pick(lens.values, true);
+  const base = keepingLens(copied, null);
+  if (!base) return { ...lens, groups: ['lens'], values };
+  const groups = PRESET_GROUPS.map((g) => g.key).filter((k) => k === 'lens' || base.groups.includes(k));
+  return { ...base, groups, values: { ...base.values, ...values } };
+}
+
 /** True when params hold per-photo brush work (healing brush strokes, brush mask layers, or strokes on a mask). */
 export const hasBrush = (params: DevelopParams): boolean =>
   params.healSpots.length > 0 || (params.censor ?? []).length > 0 || params.masks.some((l) => l.shape.kind === 'brush' || l.strokes.length > 0);

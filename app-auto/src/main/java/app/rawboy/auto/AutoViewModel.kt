@@ -815,7 +815,7 @@ class AutoViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * This photo given [source]'s lens preset choice (Apply to all, Copy previous): the same pick, or "by lens" / none,
+     * This photo given [source]'s lens preset choice (Apply to all): the same pick, or "by lens" / none,
      * worked out for its own lens (a photo still being analysed gets its preset when the analysis is in).
      */
     private fun AutoPhoto.withLensChoiceOf(source: AutoPhoto): AutoPhoto =
@@ -830,15 +830,16 @@ class AutoViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Gives photo [id] what "Apply to all" copies, from the photo before it ([previousPhoto]): look (or preset), lens preset choice, strength,
+     * Gives photo [id] what "Apply to all" copies, from the photo before it ([previousPhoto]): look (or preset), strength,
      * brightness, warmth, tint, contrast, luma contrast, saturation and grain, as one undo step (a neighbouring shot of the same scene usually wants its
-     * brightness too, unlike Apply to all); denoise and rotation stay. Not while exporting.
+     * brightness too, unlike Apply to all); denoise and rotation stay, and unlike Apply to all the lens does too (its
+     * lens preset choice, and the Lens group of its preset). Not while exporting.
      */
     fun copyPrevious(id: String) {
         if (_export.value != null) return
         val source = previousPhoto(id) ?: return
         changeDevelop(id, force = true) { p ->
-            p.withLookOf(source).withLensChoiceOf(source).let { it.copy(adjust = it.adjust.copy(brightness = source.adjust.brightness)) }
+            p.withLookOf(source).let { it.copy(preset = Presets.keepingLens(source.preset, p.preset), adjust = it.adjust.copy(brightness = source.adjust.brightness)) }
         }
         _message.value = "Copied from ${source.name}"
     }

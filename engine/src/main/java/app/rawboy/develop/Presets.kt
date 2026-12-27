@@ -187,6 +187,23 @@ object Presets {
         return preset.copy(groups = groups, values = preset.values - PresetGroup.DENOISE.fields.toSet())
     }
 
+    /**
+     * [copied] with [own]'s Lens group in place of its own (none when [own] has none); null when nothing is left.
+     * RawBoy Auto's "Copy previous" uses it, so a photo keeps its lens corrections. Port of web's keepingLens.
+     */
+    fun keepingLens(copied: Preset?, own: Preset?): Preset? {
+        val lens = own?.takeIf { PresetGroup.LENS in it.groups }
+        val fields = PresetGroup.LENS.fields.toSet()
+        if (lens == null) {
+            if (copied == null || PresetGroup.LENS !in copied.groups) return copied
+            val groups = copied.groups - PresetGroup.LENS
+            return if (groups.isEmpty()) null else copied.copy(groups = groups, values = copied.values - fields)
+        }
+        val values = lens.values.filterKeys { it in fields }
+        val base = keepingLens(copied, null) ?: return lens.copy(groups = setOf(PresetGroup.LENS), values = values)
+        return base.copy(groups = base.groups + PresetGroup.LENS, values = base.values + values)
+    }
+
     /** [params] with the preset's stored fields; fields it doesn't hold (or doesn't know) stay. */
     fun apply(preset: Preset, params: DevelopParams): DevelopParams =
         preset.values.entries.fold(params) { p, (field, value) -> set(p, field, value) }
