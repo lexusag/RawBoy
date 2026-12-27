@@ -2516,16 +2516,12 @@ let ukrainian: [String: String] = [
         "Торкніться, щоб увімкнути екран",
     "The screen goes dark in %s s. The series goes on.":
         "Екран згасне за %s с. Зйомка триватиме.",
-    "End the series?":
-        "Завершити серію?",
-    "End":
-        "Завершити",
+    "Series done: %s, a clip of %s. It is in the RawBoy gallery.":
+        "Серію знято: %s, кліп %s. Вона в медіатеці RawBoy.",
+    "The timelapse is in the RawBoy gallery.":
+        "Таймлапс у медіатеці RawBoy.",
     "Go on":
         "Продовжити",
-    "%s of %s frames taken: a clip of %s. The frames stay.":
-        "Знято кадрів: %s із %s, це кліп %s. Кадри залишаться.",
-    "%s taken: a clip of %s. The frames stay.":
-        "Знято %s, це кліп %s. Кадри залишаться.",
     "FRAME":
         "КАДР",
     "Goes back to the whole frame":
@@ -2540,8 +2536,6 @@ let ukrainian: [String: String] = [
         "Не вдалося почати серію: %s",
     "Not one frame was taken: the series is not kept":
         "Не знято жодного кадру, тож серію не збережено",
-    "Series done: %s, a clip of %s. It is in the RawBoy gallery.":
-        "Серію знято: %s, кліп %s. Вона в медіатеці RawBoy.",
     "Almost no space left. The series has ended, %s kept.":
         "Місце майже закінчилося. Серію завершено, збережено %s.",
     "The SSD was disconnected and the series stopped, %s taken. Connect it to open the series.":

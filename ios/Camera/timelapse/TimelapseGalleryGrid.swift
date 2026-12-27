@@ -14,6 +14,8 @@ struct TimelapseGalleryGrid: View {
     /** A package was changed from here. */
     let onChange: () -> Void
     let onDelete: (TimelapseManifest) -> Void
+    /** A block of tiles inside the gallery's All grid, which scrolls; else the Timelapse page of its own. */
+    var embedded = false
 
     @State private var deleting: TimelapseManifest?
     @State private var thinning: TimelapseManifest?
@@ -24,7 +26,49 @@ struct TimelapseGalleryGrid: View {
     @State private var keptSeconds = 0.0
 
     var body: some View {
-        if items.isEmpty {
+        content
+        .alert(tr("Keep only the video?"), isPresented: Binding(get: { thinning != nil }, set: { if !$0 { thinning = nil } }),
+               presenting: thinning) { item in
+            Button(tr("Delete the originals"), role: .destructive) { Task { await thin(item) } }
+            Button(tr("Cancel"), role: .cancel) {}
+        } message: { item in
+            Text(tr("%s originals (≈ %s) are gone for good. The %s video, %s, stays in the gallery.", item.frameCount, FreeSpaceWidget.size(item.bytes),
+                    TimelapseStore.clipURL(item.id).lastPathComponent == SeriesExportKind.fast.fileName ? "1080p" : "4K",
+                    TimelapseEditorView.clock(keptSeconds)))
+        }
+        .alert(tr("The video could not be kept, so nothing was deleted."), isPresented: $failed) { Button("OK", role: .cancel) {} }
+        .alert(tr("The originals are on an SSD that isn't connected"), isPresented: Binding(get: { unplugged != nil }, set: { if !$0 { unplugged = nil } }),
+               presenting: unplugged) { item in
+            Button(tr("Remove from the gallery only"), role: .destructive) { onDelete(item) }
+            Button(tr("Cancel"), role: .cancel) {}
+        } message: { _ in
+            Text(tr("Connect it to delete them too."))
+        }
+        .alert(tr("Delete this timelapse?"), isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+               presenting: deleting) { item in
+            Button(tr("Delete"), role: .destructive) {
+                // The frames on a drive go too, so it has to be there.
+                if SeriesFolder.deleteOriginals(item) { onDelete(item) } else { unplugged = item }
+            }
+            Button(tr("Cancel"), role: .cancel) {}
+        } message: { item in
+            Text(item.isSeries ? tr(hasMade(item) ? "%s originals (≈ %s) and the videos made of them are gone for good. Copies saved elsewhere stay."
+                                    : "%s originals (≈ %s) are gone for good.", item.frameCount, FreeSpaceWidget.size(item.bytes))
+                 : item.exported ? tr("The original recording is deleted with it.")
+                 : tr("It was never exported: the original recording is lost."))
+        }
+    }
+
+    @ViewBuilder private var content: some View {
+        if embedded {
+            VStack(spacing: 0) {
+                note
+                tiles
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                    .padding(.bottom, 14)
+            }
+        } else if items.isEmpty {
             VStack(spacing: 12) {
                 Image(systemName: "square.stack")
                     .font(.system(size: 36))
@@ -36,71 +80,49 @@ struct TimelapseGalleryGrid: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ScrollView {
-                Text(tr("Timelapses are only in RawBoy and are not in the iPhone backup."))
-                    .font(.footnote)
-                    .foregroundStyle(.white.opacity(0.7))
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                note
+                tiles
                     .padding(.horizontal, 16)
-                    .padding(.top, 4)
-                    .accessibilityIdentifier("gallery.timelapse.backup")
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: 2), spacing: 18) {
-                    ForEach(items, id: \.id) { item in
-                        TimelapseTile(manifest: item, exported: exporter.job.flatMap { $0.id == item.id ? $0.fraction : nil })
-                            .onTapGesture { onOpen(item, false) }
-                            .contextMenu {
-                                let busy = exporter.job?.id == item.id
-                                if item.isSeries {
-                                    Button { onOpen(item, false) } label: { Label(tr("Open"), systemImage: "square.stack") }
-                                    Button { onOpen(item, true) } label: { Label(tr("Export"), systemImage: "square.and.arrow.up") }
-                                    // Only once there is a video to keep.
-                                    if hasClip(item) {
-                                        Button { askToThin(item) } label: { Label(tr("Keep only the video"), systemImage: "film") }.disabled(busy)
-                                    }
-                                }
-                                Button(role: .destructive) { deleting = item } label: {
-                                    Label(tr(item.isSeries ? "Delete the series" : "Delete"), systemImage: "trash")
-                                }
-                                .disabled(busy)
+                    .padding(.top, 12)
+                    .padding(.bottom, 24)
+            }
+        }
+    }
+
+    private var note: some View {
+        Text(tr("Timelapses are only in RawBoy and are not in the iPhone backup."))
+            .font(.footnote)
+            .foregroundStyle(.white.opacity(0.7))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 16)
+            .padding(.top, 4)
+            .accessibilityIdentifier("gallery.timelapse.backup")
+    }
+
+    private var tiles: some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: 2), spacing: 18) {
+            ForEach(items, id: \.id) { item in
+                TimelapseTile(manifest: item, exported: exporter.job.flatMap { $0.id == item.id ? $0.fraction : nil })
+                    .onTapGesture { onOpen(item, false) }
+                    .contextMenu {
+                        let busy = exporter.job?.id == item.id
+                        if item.isSeries {
+                            Button { onOpen(item, false) } label: { Label(tr("Open"), systemImage: "square.stack") }
+                            Button { onOpen(item, true) } label: { Label(tr("Export"), systemImage: "square.and.arrow.up") }
+                            // Only once there is a video to keep.
+                            if hasClip(item) {
+                                Button { askToThin(item) } label: { Label(tr("Keep only the video"), systemImage: "film") }.disabled(busy)
                             }
-                            .accessibilityElement(children: .combine)
-                            .accessibilityAddTraits(.isButton)
-                            .accessibilityIdentifier("gallery.timelapse.\(item.id)")
-                            .accessibilityAction(named: tr("Delete")) { deleting = item }
+                        }
+                        Button(role: .destructive) { deleting = item } label: {
+                            Label(tr(item.isSeries ? "Delete the series" : "Delete"), systemImage: "trash")
+                        }
+                        .disabled(busy)
                     }
-                }
-                .padding(.horizontal, 16)
-                .padding(.top, 12)
-                .padding(.bottom, 24)
-            }
-            .alert(tr("Keep only the video?"), isPresented: Binding(get: { thinning != nil }, set: { if !$0 { thinning = nil } }),
-                   presenting: thinning) { item in
-                Button(tr("Delete the originals"), role: .destructive) { Task { await thin(item) } }
-                Button(tr("Cancel"), role: .cancel) {}
-            } message: { item in
-                Text(tr("%s originals (≈ %s) are gone for good. The %s video, %s, stays in the gallery.", item.frameCount, FreeSpaceWidget.size(item.bytes),
-                        TimelapseStore.clipURL(item.id).lastPathComponent == SeriesExportKind.fast.fileName ? "1080p" : "4K",
-                        TimelapseEditorView.clock(keptSeconds)))
-            }
-            .alert(tr("The video could not be kept, so nothing was deleted."), isPresented: $failed) { Button("OK", role: .cancel) {} }
-            .alert(tr("The originals are on an SSD that isn't connected"), isPresented: Binding(get: { unplugged != nil }, set: { if !$0 { unplugged = nil } }),
-                   presenting: unplugged) { item in
-                Button(tr("Remove from the gallery only"), role: .destructive) { onDelete(item) }
-                Button(tr("Cancel"), role: .cancel) {}
-            } message: { _ in
-                Text(tr("Connect it to delete them too."))
-            }
-            .alert(tr("Delete this timelapse?"), isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
-                   presenting: deleting) { item in
-                Button(tr("Delete"), role: .destructive) {
-                    // The frames on a drive go too, so it has to be there.
-                    if SeriesFolder.deleteOriginals(item) { onDelete(item) } else { unplugged = item }
-                }
-                Button(tr("Cancel"), role: .cancel) {}
-            } message: { item in
-                Text(item.isSeries ? tr(hasMade(item) ? "%s originals (≈ %s) and the videos made of them are gone for good. Copies saved elsewhere stay."
-                                        : "%s originals (≈ %s) are gone for good.", item.frameCount, FreeSpaceWidget.size(item.bytes))
-                     : item.exported ? tr("The original recording is deleted with it.")
-                     : tr("It was never exported: the original recording is lost."))
+                    .accessibilityElement(children: .combine)
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityIdentifier("gallery.timelapse.\(item.id)")
+                    .accessibilityAction(named: tr("Delete")) { deleting = item }
             }
         }
     }

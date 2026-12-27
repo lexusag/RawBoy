@@ -497,16 +497,6 @@ struct CameraScreen: View {
     // The body is split in three: as one chain of modifiers, CI's Xcode 26 gives up type-checking it.
     var body: some View {
         presented
-            .alert(tr("End the series?"), isPresented: Binding(get: { vm.interval.asksToStop }, set: { vm.interval.asksToStop = $0 })) {
-                Button(tr("End"), role: .destructive) { vm.endSeries(.stopped) }
-                Button(tr("Go on"), role: .cancel) { vm.interval.keepLight() }
-            } message: {
-                if let series {
-                    let clip = IntervalForecast.clock(series.clipSeconds)
-                    Text(series.planned.map { tr("%s of %s frames taken: a clip of %s. The frames stay.", series.taken, $0, clip) }
-                        ?? tr("%s taken: a clip of %s. The frames stay.", trFrames(series.taken), clip))
-                }
-            }
             // While a series starts nothing answers a touch but the shutter, which calls it off.
             .overlayPreferenceValue(ShutterPlace.self) { place in
                 if vm.seriesStarting {
@@ -2348,13 +2338,10 @@ struct CameraScreen: View {
         ZStack {
             if let shot = vm.lastShot {
                 Button {
-                    // The series just shot opens itself; anything else, the gallery.
-                    if vm.intervalOn, let series = vm.lastSeries {
-                        vm.timelapseToEdit = TimelapseStore.load(series.id) ?? series
-                    } else {
-                        vm.gallery.refresh()
-                        showGallery = true
-                    }
+                    // A timelapse lies in the grid, not among the photos the viewer pages through.
+                    if vm.lastShotIsTimelapse { galleryFilter = .all }
+                    vm.gallery.refresh()
+                    showGallery = true
                 } label: {
                     Image(uiImage: shot).resizable().scaledToFill()
                         .frame(width: 56, height: 56).clipShape(RoundedRectangle(cornerRadius: 8))
