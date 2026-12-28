@@ -103,6 +103,8 @@ extension VideoEditorModel {
             edit { p in
                 var c = o
                 c.id = id
+                // Its clip is another one too: covers are put on clips by their id.
+                c.clip.id = UUID()
                 c.start = t
                 p.overlays.append(c)
             }
@@ -407,7 +409,8 @@ extension VideoEditorModel {
         let ids = alike(clip)
         edit { p in
             for i in p.clips.indices where ids.contains(p.clips[i].id) {
-                p.clips[i].turns = (p.clips[i].turns + n) % 4
+                // The mirror comes after the turns, so a mirrored picture goes clockwise when they go back.
+                p.clips[i].turns = (((p.clips[i].turns + (p.clips[i].flip ? -n : n)) % 4) + 4) % 4
                 // A photo's move no longer fits a picture on its side.
                 if n % 2 != 0 { p.clips[i].motion = nil }
                 p.clips[i].crop = turned(p.clips[i].crop)

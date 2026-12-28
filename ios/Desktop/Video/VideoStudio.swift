@@ -148,7 +148,7 @@ extension VideoEditorModel {
     private func follow(_ id: UUID, _ rect: VideoRect, _ subject: VideoFinder.Subject, at t: Double) {
         guard let clip = shown.clips.first(where: { $0.id == id }) else { return }
         Task {
-            guard let track = await track(clip, rect, subject, at: t, name: "Following in \(clip.name)") else { return }
+            guard let track = await track(clip, rect, subject, at: t, name: "Following in \(clip.name)"), stillShows(clip) else { return }
             edit { p in
                 guard let i = p.clips.firstIndex(where: { $0.id == id }) else { return }
                 p.clips[i].follow = track
@@ -158,6 +158,17 @@ extension VideoEditorModel {
                 }
             }
         }
+    }
+
+    /**
+     * Whether [clip], as it was when a search in it began, still shows the same picture. Places found in it mean nothing once
+     * it was turned, mirrored or replaced; the person is told then.
+     */
+    private func stillShows(_ clip: VideoClip) -> Bool {
+        guard let now = project.clip(clip.id) else { return false }
+        if now.hasPicture(of: clip) { return true }
+        message = "\(clip.name) was turned, mirrored or replaced meanwhile, so what was found in it isn't used. Try again."
+        return false
     }
 
     private func cover(_ id: UUID, _ kind: VideoCoverKind, _ rect: VideoRect, _ subject: VideoFinder.Subject, at t: Double) {
@@ -171,7 +182,7 @@ extension VideoEditorModel {
                 track = found.map(\.track).first { $0.at(t).map { !$0.isAbsent && $0.box.touches(rect) } ?? false }
             }
             if track == nil { track = await self.track(clip, rect, subject, at: t, name: "Covering in \(clip.name)") }
-            guard let track else { return }
+            guard let track, stillShows(clip) else { return }
             var c = VideoCover.new(kind, track, at: t)
             // Its box holds the whole part already.
             if subject.part != nil, subject != .face { c.size = VideoBodyPart.chest.coverSize }
@@ -184,6 +195,7 @@ extension VideoEditorModel {
 
     /** Every face or part of [parts] in all of [clip], a little past both ends for trims that open them again. */
     func find(_ parts: Set<VideoBodyPart>, in clip: VideoClip, fabric: Bool = false, work: VideoWork = VideoWork()) async throws -> VideoCoverFinds {
+        if let coverFinder { return try await coverFinder(clip, parts) }
         guard !clip.isPhoto, clip.hold == nil, let m = material.media[clip.path] else {
             let t = clip.sourceIn
             return VideoCoverFinds(found: try await inFrame(clip, at: t, parts, fabric: fabric).map { s in
@@ -239,6 +251,7 @@ extension VideoEditorModel {
                 if !(error is CancellationError) { message = "Cannot look through \(clip.name): \(error.localizedDescription)" }
                 return
             }
+            guard stillShows(clip) else { return }
             if finds.found.isEmpty { message = "\(search.nothing) in \(clip.name). Use Cover Something… to cover by hand." }
             let kind = coverKind
             let covers = covers(finds, in: clip) { .automatic(kind) }

@@ -624,6 +624,182 @@ final class VideoEditorUITests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: out.path).filter { $0.hasSuffix(".mp4") }.count, 1)
     }
 
+    private func finds(_ parts: Set<VideoBodyPart>, x: Double = 0.5, y: Double = 0.5, from: Double = 0, to: Double = 2) -> VideoCoverFinds {
+        let track = VideoTrack(points: [VideoTrackPoint(t: from, x: x, y: y, w: 0.2, h: 0.2)])
+        return VideoCoverFinds(found: VideoBodyPart.allCases.filter(parts.contains).map { VideoFound(part: $0, track: track) }, from: from, to: to)
+    }
+
+    /** A frame that waits for Auto Cover isn't written when that is cancelled or switched off. */
+    func testNoFrameIsSavedWhenAutoCoverEndsBeforeItIsDone() async throws {
+        let m = model(), out = folder.appendingPathComponent("frame.png")
+        for cancelled in [true, false] {
+            var stop = false, asked = false
+            m.coverFinder = { [unowned self] _, parts in
+                asked = true
+                while !stop { try await Task.sleep(nanoseconds: 10_000_000) }
+                if cancelled { throw CancellationError() }
+                return self.finds(parts)
+            }
+            if m.project.clips.isEmpty { try await three(m) }
+            try await wait("the preview") { !m.isRebuilding }
+            m.setAutoCover(.intimate)
+            try await wait("the search") { asked }
+            let frame = Task { await m.writeFrame(to: out, quiet: true) }
+            try await Task.sleep(nanoseconds: 150_000_000)
+            if !cancelled { m.setAutoCover(nil) }
+            stop = true
+            await frame.value
+            XCTAssertNil(m.project.autoCover)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: out.path))
+            XCTAssertTrue(m.message?.contains("isn't saved") == true, m.message ?? "")
+            try await wait("the end of the search") { !m.coveringByItself }
+        }
+        // Without Auto Cover, or with all of it done, it is.
+        m.coverFinder = { [unowned self] _, parts in self.finds(parts) }
+        m.setAutoCover(.intimate)
+        await m.writeFrame(to: out, quiet: true)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: out.path))
+        XCTAssertTrue(m.project.unsearched.isEmpty)
+    }
+
+    /** The covers go where the picture goes, mirrored or not. */
+    func testTurningAMirroredClipTakesItsCoversAlong() async throws {
+        let m = model()
+        try await three(m)
+        m.selected = m.project.clips[0].id
+        /** Where a place in the stored frame is shown, as the renderer has it: turned, then mirrored. */
+        func shown(_ x: Double, _ y: Double) -> (Double, Double) {
+            var q = VideoTrack(points: [VideoTrackPoint(t: 0, x: x, y: y, w: 0, h: 0)]).turned(m.project.clips[0].turns)
+            if m.project.clips[0].flip { q = q.mirrored }
+            return (q.points[0].x, q.points[0].y)
+        }
+        let cover = VideoCover.new(.blur, VideoTrack(points: [VideoTrackPoint(t: 0, x: 0.2, y: 0.3, w: 0.1, h: 0.1)]), at: 0)
+        m.edit { $0.clips[0].covers = [cover] }
+        let steps: [(String, () -> Void)] = [
+            ("right", { m.rotateSelected(1) }), ("mirror", { m.flipSelected() }), ("right", { m.rotateSelected(1) }), ("left", { m.rotateSelected(-1) }),
+            ("left", { m.rotateSelected(-1) }), ("left", { m.rotateSelected(-1) }), ("mirror", { m.flipSelected() }), ("right", { m.rotateSelected(1) }),
+        ]
+        for (i, (name, step)) in steps.enumerated() {
+            let before = m.project.clips[0].covers[0].track.points[0]
+            step()
+            let p = m.project.clips[0].covers[0].track.points[0], place = shown(0.2, 0.3)
+            XCTAssertEqual(p.x, place.0, accuracy: 1e-9, "\(i) \(name)")
+            XCTAssertEqual(p.y, place.1, accuracy: 1e-9, "\(i) \(name)")
+            if name == "right" {
+                XCTAssertEqual(p.x, 1 - before.y, accuracy: 1e-9, "\(i): clockwise on the screen")
+                XCTAssertEqual(p.y, before.x, accuracy: 1e-9, "\(i): clockwise on the screen")
+            }
+        }
+    }
+
+    /** A copy of something in the row above has covers of its own, also between the clips and with another part of the file. */
+    func testACopyFromTheRowAboveIsCoveredByItself() async throws {
+        let m = model()
+        try await three(m)
+        m.selected = m.project.clips[1].id
+        m.liftSelected()
+        m.duplicateSelected()
+        XCTAssertEqual(m.project.overlays.count, 2)
+        XCTAssertNotEqual(m.project.overlays[0].clip.id, m.project.overlays[1].clip.id)
+        m.dropSelected()
+        let below = try XCTUnwrap(m.selected), above = m.project.overlays[0].clip.id
+        m.edit { p in
+            p.changeClip(below) { $0.sourceIn = 1.2 }
+            p.changeClip(above) { $0.sourceOut = 0.8 }
+        }
+        // Only what the clip shows is looked at, and what is found is somewhere else.
+        m.coverFinder = { [unowned self] clip, parts in self.finds(parts, x: clip.sourceIn > 1 ? 0.8 : 0.2, from: clip.sourceIn, to: clip.sourceOut) }
+        try await wait("the preview") { !m.isRebuilding }
+        let bare = m.project
+        m.setAutoCover(.faces)
+        try await wait("all of them") { m.project.unsearched.isEmpty && !m.coveringByItself }
+        XCTAssertEqual(m.project.clip(below)?.covers.map { $0.track.points[0].x }, [0.8])
+        XCTAssertEqual(m.project.clip(above)?.covers.map { $0.track.points[0].x }, [0.2])
+        var p = bare
+        p.autoCover = m.project.autoCover
+        p = try await m.withCovers(p, m.material, work: VideoWork())
+        XCTAssertEqual(p.clip(below)?.covers.map { $0.track.points[0].x }, [0.8])
+        XCTAssertEqual(p.clip(above)?.covers.map { $0.track.points[0].x }, [0.2])
+    }
+
+    /** Clips that share an id all the same: nothing is written, and the app goes on. */
+    func testClipsThatShareAnIdStopAnExportAndNotTheApp() async throws {
+        let m = model()
+        try await three(m)
+        m.edit { p in
+            var c = p.clips[0]
+            c.sourceIn = 1.2
+            p.clips[0].sourceOut = 0.8
+            p.clips.append(c)
+        }
+        m.coverFinder = { [unowned self] clip, parts in self.finds(parts, from: clip.sourceIn, to: clip.sourceOut) }
+        m.setAutoCover(.faces)
+        // Were the main thread never let go, this wait would never end.
+        try await Task.sleep(nanoseconds: 500_000_000)
+        do {
+            _ = try await m.withCovers(m.project, m.material, work: VideoWork())
+            XCTFail("written")
+        } catch { XCTAssertTrue(error.localizedDescription.contains("nothing was written"), error.localizedDescription) }
+        m.setAutoCover(nil)
+        try await wait("the end") { !m.coveringByItself }
+    }
+
+    /** Switched to faces while private parts are looked for: those aren't covered any more. */
+    func testSwitchingWhatIsCoveredDropsTheSearchGoingOn() async throws {
+        let m = model()
+        var go = false, asked = 0
+        m.coverFinder = { [unowned self] _, parts in
+            asked += 1
+            while !go { try await Task.sleep(nanoseconds: 10_000_000) }
+            return self.finds(parts)
+        }
+        try await three(m)
+        m.setAutoCover(.intimate)
+        try await wait("the search") { asked == 1 }
+        m.setAutoCover(.faces)
+        go = true
+        try await wait("faces") { m.project.unsearched.isEmpty && !m.coveringByItself }
+        XCTAssertEqual(m.project.clips.map { $0.covers.map(\.found) }, [[.face], [.face], [.face]])
+        m.setAutoCover(nil)
+        XCTAssertTrue(m.project.clips.allSatisfy { $0.covers.isEmpty })
+    }
+
+    /** What was found in a clip that was turned, mirrored or replaced meanwhile isn't put on it. */
+    func testWhatWasFoundInAnotherPictureIsNotUsed() async throws {
+        let m = model()
+        var go = false, asked = 0
+        m.coverFinder = { [unowned self] _, parts in
+            asked += 1
+            while !go { try await Task.sleep(nanoseconds: 10_000_000) }
+            return self.finds(parts)
+        }
+        try await three(m)
+        let id = m.project.clips[0].id, other = m.project.clips[1].path
+        m.selected = id
+        let changes: [() -> Void] = [{ m.rotateSelected(1) }, { m.flipSelected() }, { m.edit { $0.clips[0].path = other } }]
+        for (i, change) in changes.enumerated() {
+            for byHand in [false, true] {
+                (go, asked, m.message) = (false, 0, nil)
+                if byHand {
+                    m.picking = .cover(.blur)
+                    m.picked(VideoRect(x: 0.4, y: 0.4, w: 0.2, h: 0.2), .chest)
+                } else {
+                    m.coverFound(.intimate, in: id)
+                }
+                try await wait("the search") { asked == 1 }
+                change()
+                go = true
+                try await wait("the message") { m.message?.contains("Try again") == true }
+                XCTAssertTrue(m.project.clips[0].covers.isEmpty, "\(i) \(byHand)")
+                XCTAssertNil(m.project.clips[0].searched, "\(i) \(byHand)")
+                if i == 2 { m.undo() }
+            }
+        }
+        // Left alone, it is.
+        m.coverFound(.intimate, in: id)
+        try await wait("the covers") { m.project.clips[0].covers.count == 2 }
+    }
+
     func testCancellingSwitchesAutoCoverOff() async throws {
         let m = model()
         m.coverFinder = { clip, _ in

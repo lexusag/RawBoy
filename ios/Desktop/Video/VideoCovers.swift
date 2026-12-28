@@ -279,9 +279,9 @@ struct VideoCoverSearch: Codable, Equatable, Sendable {
 
     /**
      * 1: a single close look; took white clothes for bare, and what a tracker had lost too. 2: a clip could have eight covers,
-     * and what was found beyond those was left open.
+     * and what was found beyond those was left open. 3: turning a mirrored clip turned its covers the other way.
      */
-    static let way = 3
+    static let way = 4
 
     init(parts: [VideoBodyPart], from: Double, to: Double, bareOnly: Bool = false) {
         (self.parts, self.from, self.to, self.bareOnly) = (parts, from, to, bareOnly)
@@ -326,10 +326,16 @@ extension VideoClip {
     /** Whether an earlier version may have left something open: a clip could have eight covers then. */
     private var wasCutShort: Bool { covers.count >= 8 && (searched?.way ?? VideoCoverSearch.way) < 3 }
 
+    /** Whether an earlier version may have turned the covers away from what they hide. */
+    private var mayBeMisplaced: Bool { (flip || turns % 4 != 0) && (searched?.way ?? VideoCoverSearch.way) < 4 }
+
+    /** Whether it shows the same file the same way round as [other], so that places in one are places in the other. */
+    func hasPicture(of other: VideoClip) -> Bool { path == other.path && turns == other.turns && flip == other.flip }
+
     /** Which of [parts] the shown part of the clip has yet to be looked through for. */
     func unsearched(_ parts: Set<VideoBodyPart>, bareOnly: Bool = false) -> Set<VideoBodyPart> {
         guard let s = searched else { return parts }
-        if wasCutShort { return parts }
+        if wasCutShort || mayBeMisplaced { return parts }
         // A hundredth of a second: times in files are rounded.
         let whole = isPhoto || (s.from <= sourceIn + 0.01 && (hold != nil ? sourceIn : sourceOut) <= s.to + 0.01)
         return whole ? parts.subtracting(s.known(bareOnly: bareOnly)) : parts
@@ -341,7 +347,7 @@ extension VideoClip {
      */
     mutating func cover(_ new: [VideoCover], parts: Set<VideoBodyPart>, from: Double, to: Double, bareOnly: Bool = false) {
         func isOld(_ c: VideoCover) -> Bool { c.found.map(parts.contains) ?? false }
-        let cut = wasCutShort
+        let cut = wasCutShort || mayBeMisplaced
         var old = covers.filter(isOld)
         covers.removeAll(where: isOld)
         covers += new.map { c in
@@ -407,6 +413,28 @@ extension VideoProject {
     mutating func changeClips(_ change: (inout VideoClip) -> Void) {
         for i in clips.indices { change(&clips[i]) }
         for i in overlays.indices where overlays[i].light == nil { change(&overlays[i].clip) }
+    }
+
+    /**
+     * Gives clips that share an id one of their own: copies of something in the row above did in projects of earlier versions,
+     * and what was found in one was put on the other. All of them have to be looked through again.
+     */
+    mutating func separateCopies() {
+        var seen = Set<UUID>(), mixed = Set<UUID>()
+        func own(_ c: inout VideoClip) -> UUID? {
+            guard !seen.insert(c.id).inserted else { return nil }
+            let was = c.id
+            c.id = UUID()
+            mixed.formUnion([was, c.id])
+            return was
+        }
+        for i in clips.indices {
+            guard let was = own(&clips[i]) else { continue }
+            for v in versions.indices { versions[v].copyClip(was, to: clips[i].id) }
+        }
+        for i in overlays.indices { _ = own(&overlays[i].clip) }
+        guard !mixed.isEmpty else { return }
+        changeClips { if mixed.contains($0.id) { $0.searched = nil } }
     }
 
     /** What Auto Cover still has to do before nothing uncovered can be in the video. */

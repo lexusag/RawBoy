@@ -570,6 +570,7 @@ struct VideoProject: Codable, Equatable, Sendable {
         background = c.value(.background, "#000000")
         evenLoudness = c.value(.evenLoudness, false)
         version = 3
+        separateCopies()
     }
 
     func encode(to encoder: Encoder) throws {
