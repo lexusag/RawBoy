@@ -427,3 +427,55 @@ final class FrameWriter: @unchecked Sendable {
         if writer.status == .writing { writer.cancelWriting() }
     }
 }
+
+/**
+ * The threads a series' frames are decoded on. What was asked for by a task that has been cancelled, or waits while the app is off
+ * the screen (`away`: the GPU isn't ours then), ends in line instead of working through gigabytes for nobody.
+ */
+final class FrameLanes: @unchecked Sendable {
+    /** The app was off the screen: the work has to be asked for again. */
+    struct Away: Error {}
+
+    private final class Flag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = false
+        var isSet: Bool {
+            get { lock.withLock { value } }
+            set { lock.withLock { value = newValue } }
+        }
+    }
+
+    private let queue = OperationQueue()
+    private let off = Flag()
+
+    init(_ name: String) {
+        queue.name = name
+        queue.qualityOfService = .userInitiated
+    }
+
+    var away: Bool {
+        get { off.isSet }
+        set { off.isSet = newValue }
+    }
+
+    /** Runs [work] on one of [lanes] threads. What fails is tried once more: memory may have been short for a moment. */
+    func run<T: Sendable>(_ lanes: Int, _ work: @escaping @Sendable () throws -> T) async throws -> T {
+        queue.maxConcurrentOperationCount = lanes
+        let stopped = Flag()
+        let off = off
+        @Sendable func attempt() throws -> T {
+            if stopped.isSet { throw CancellationError() }
+            if off.isSet { throw Away() }
+            return try autoreleasepool(invoking: work)
+        }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { c in
+                queue.addOperation {
+                    c.resume(with: Result { do { return try attempt() } catch is CancellationError { throw CancellationError() } catch { return try attempt() } })
+                }
+            }
+        } onCancel: {
+            stopped.isSet = true
+        }
+    }
+}

@@ -3859,6 +3859,8 @@ final class CameraViewModel: ObservableObject {
             leaveInterval()
             timelapseMode = false
             if !on {
+                // The flash fires again in PHOTO, with an exposure of its own.
+                flashTakesOver()
                 if settings.rawFormat != format, let info { switchTo(info) }
                 publish()
                 return

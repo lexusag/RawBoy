@@ -189,7 +189,7 @@ private fun Question(title: String, text: String, yes: String, onNo: () -> Unit,
 
 private fun play(context: Context, store: TimelapseStore, item: TimelapseManifest) {
     val file = store.videoFile(item.id)
-    val ready = SeriesExports.Ready(file, SeriesExports.shareName(item.created, null), SeriesExportKind.FINAL)
+    val ready = SeriesExports.Ready(item.id, file, SeriesExports.shareName(item.created, null), SeriesExportKind.FINAL)
     val view = Intent(Intent.ACTION_VIEW).setDataAndType(SeriesExports.uriOf(context, ready), "video/mp4").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     // No app for videos: at least it can be saved or shared.
     runCatching { context.startActivity(view) }.onFailure { SeriesExports.offer(store, item) }

@@ -48,6 +48,16 @@ public enum FrameAspect: String, CaseIterable, Sendable {
         return ((width - w) / 2, (height - h) / 2, w, h)
     }
 
+    /// The shape a crop was made with, by its size: `keptWidth` x `keptHeight` are fractions of a frame `width` x `height`,
+    /// wherever in it the crop was moved to. nil for a crop of any other size.
+    public static func of(keptWidth: Float, keptHeight: Float, width: Int, height: Int) -> FrameAspect? {
+        guard width > 0, height > 0 else { return nil }
+        return allCases.first {
+            let c = cropRect($0, width: width, height: height)
+            return abs(c.right - c.left - keptWidth) < 0.004 && abs(c.bottom - c.top - keptHeight) < 0.004
+        }
+    }
+
     /// Crop edges in fractions of a `width` x `height` frame (the upright photo): the centre crop of `digitalZoom` (as
     /// `ZoomPolicy.cropRect`), then the largest centred rectangle of `aspect` inside it.
     public static func cropRect(_ aspect: FrameAspect, width: Int, height: Int, digitalZoom: Float = 1)

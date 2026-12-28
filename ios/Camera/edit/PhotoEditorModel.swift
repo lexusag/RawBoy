@@ -744,7 +744,8 @@ final class PhotoEditorModel: ObservableObject {
         guard let start = before else { return }
         before = nil
         if let settled { params = settled }
-        if underFinger != nil {
+        // What is painted goes with its mask only now: under the finger nothing may have changed yet.
+        if underFinger != nil || settled != nil {
             underFinger = nil
             redraw()  // the value kept, at most half a step away
         }

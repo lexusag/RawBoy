@@ -85,4 +85,30 @@ final class PictureFrameTests: XCTestCase {
         guard CGImageDestinationFinalize(to) else { throw XCTSkip("no \(type) encoder here") }
         return url
     }
+
+
+    /** Bloom and halation of a series from finished photos: its white scatters as in the photo, not as a light six stops over grey. */
+    func testLightToScatterIsTheFullDecodes() throws {
+        let url = try file(.jpeg, orientation: 1)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let image = try RawImage.open(url: url)
+        defer { image.close() }
+        let mosaic = try MosaicDevelop(), photo = try XCTUnwrap(PictureFrame(Data(contentsOf: url)))
+        let cpu = PhotoSession.bloomSourcesOf(image).halo
+        for gpu in [try mosaic.picture(photo, width: w, height: h).bloom.halo, try mosaic.picture(image, width: w, height: h).bloom.halo] {
+            var most: Float = 0
+            for y in stride(from: 16, to: h, by: 32) {
+                for x in stride(from: 16, to: w, by: 32) {
+                    for c in 0..<3 {
+                        let a = Float(Float16(bitPattern: gpu.pixels[(y * gpu.height / h * gpu.width + x * gpu.width / w) * 3 + c]))
+                        let b = Float(Float16(bitPattern: cpu.pixels[(y * cpu.height / h * cpu.width + x * cpu.width / w) * 3 + c]))
+                        XCTAssertEqual(a, b, accuracy: 0.12 * b + 0.002, "\(x),\(y) \(c)")
+                        most = max(most, a)
+                    }
+                }
+            }
+            XCTAssertLessThanOrEqual(most, 17.6)
+            XCTAssertGreaterThan(most, 5)
+        }
+    }
 }

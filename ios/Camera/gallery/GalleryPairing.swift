@@ -237,12 +237,11 @@ enum GalleryPairing {
     static func merge(_ photos: [GalleryRawEntry], _ shots: [InAppLibrary.Shot], found: Set<String>?, jpegSuffix: String = "camera") -> [GalleryItemGroup] {
         let copies = Set(shots.flatMap(\.copies))
         let inApp = shots.map { shot in
-            let copied = !shot.copies.isEmpty && (found.map { found in shot.copies.allSatisfy(found.contains) } ?? shot.copied)
             let ext = shot.main.pathExtension.lowercased()
             let entry = GalleryRawEntry(id: shot.id, displayName: shot.main.lastPathComponent, dateAddedSeconds: shot.date.timeIntervalSince1970,
                                         isRaw: shot.photo == nil && shot.raw != nil, isVideo: shot.video != nil, fileExtension: ext,
                                         durationSeconds: shot.seconds ?? 0, rawAlternate: shot.photo == nil ? nil : shot.raw?.lastPathComponent,
-                                        onlyInRawBoy: !copied)
+                                        onlyInRawBoy: !shot.isInPhotos(found))
             return pair([entry], jpegSuffix: jpegSuffix)[0]
         }
         return sorted(pair(photos.filter { !copies.contains($0.id) }, jpegSuffix: jpegSuffix) + inApp)

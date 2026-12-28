@@ -32,7 +32,11 @@ final class MosaicDevelop: @unchecked Sendable {
     private struct Copy {
         var size: SIMD2<Int32>
         var boost: Int32
+        var unit: Float
     }
+
+    /** As far as a finished photo's white counts as light to scatter: color_math's kDisplayScatterWhite. */
+    private static let displayScatterWhite: Float = 2.5
 
     struct Result {
         let texture: MTLTexture
@@ -135,7 +139,7 @@ final class MosaicDevelop: @unchecked Sendable {
         let pixels = try photo.pixels(across: width, pool)
         defer { pool.recycle(pixels.buffer) }
         var size = SIMD2(Int32(pixels.width), Int32(pixels.height)), points = Int32(curve.count)
-        return try finish(width, height, orientation: photo.lens.orientation, fullWidth: photo.width, fullHeight: photo.height) { commands in
+        return try finish(width, height, orientation: photo.lens.orientation, fullWidth: photo.width, fullHeight: photo.height, display: true) { commands in
             picture = try texture(picture, .rgba16Float, pixels.width, pixels.height)
             try run(commands, display, [0: picture!], pixels.width, pixels.height) { e in
                 e.setBuffer(pixels.buffer, offset: 0, index: 0)
@@ -163,7 +167,7 @@ final class MosaicDevelop: @unchecked Sendable {
         guard vImageConvert_RGB16UtoRGBA16U(&from, nil, 0x3C00, &to, false, vImage_Flags(kvImageDoNotTile)) == kvImageNoError else {
             throw MetalError(message: "cannot copy the frame")
         }
-        return try finish(width, height, orientation: 1, fullWidth: w, fullHeight: h, grey: (0, 0)) { commands in
+        return try finish(width, height, orientation: 1, fullWidth: w, fullHeight: h, grey: (0, 0), display: image.displayReferred) { commands in
             picture = try texture(picture, .rgba16Float, w, h)
             guard let e = commands.makeBlitCommandEncoder() else { throw MetalError(message: "cannot encode a frame") }
             e.copy(from: buffer, sourceOffset: 0, sourceBytesPerRow: w * 8, sourceBytesPerImage: w * h * 8,
@@ -198,7 +202,7 @@ final class MosaicDevelop: @unchecked Sendable {
 
     /** Runs [make], turns and scales what it made into a texture of the frame's own, and takes the small copies of that. */
     private func finish(_ width: Int, _ height: Int, orientation: Int, fullWidth: Int, fullHeight: Int,
-                        grey: (low: Float, high: Float) = (0, 0),
+                        grey: (low: Float, high: Float) = (0, 0), display: Bool = false,
                         _ make: (MTLCommandBuffer) throws -> MTLTexture) throws -> Result {
         guard let out = pool.texture(width, height) else { throw MetalError(message: "not enough memory for a frame") }
         func small(_ side: Int) -> (w: Int, h: Int) {
@@ -246,7 +250,8 @@ final class MosaicDevelop: @unchecked Sendable {
             e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
             e.endEncoding()
             for ((size, boost), buffer) in zip(sizes, buffers) {
-                var c = Copy(size: SIMD2(Int32(size.w), Int32(size.h)), boost: boost ? 1 : 0)
+                var c = Copy(size: SIMD2(Int32(size.w), Int32(size.h)), boost: boost ? 1 : 0,
+                             unit: display ? Self.displayScatterWhite : 1)
                 try run(commands, copies, [0: out], size.w, size.h) { e in
                     e.setBuffer(buffer, offset: 0, index: 0)
                     e.setBytes(&c, length: MemoryLayout<Copy>.stride, index: 1)

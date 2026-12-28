@@ -797,7 +797,7 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         let found = inPhotos(shots.flatMap(\.copies))
         // Noted for when Photos can't be asked. The ids stay: a copy may come back from Recently Deleted.
         for i in shots.indices where !shots[i].copies.isEmpty {
-            let there = shots[i].copies.allSatisfy(found.contains)
+            let there = shots[i].isInPhotos(found)
             guard there != shots[i].copied else { continue }
             shots[i].copied = there
             InAppLibrary.shared.setCopied(shots[i].id, of: shots[i].copies, there)

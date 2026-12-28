@@ -9,6 +9,7 @@ import java.nio.file.StandardCopyOption
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
@@ -147,8 +148,13 @@ data class TimelapseManifest(
     }
 }
 
-/** The packages on disk, under [root] (`noBackupFilesDir/timelapses`). */
+/**
+ * The packages on disk, under [root] (`noBackupFilesDir/timelapses`). The camera, the editor and an export each have a store of their
+ * own and may write the same manifest at the same time, so all stores of one folder share one lock.
+ */
 class TimelapseStore(private val root: File) {
+    private val lock = LOCKS.computeIfAbsent(root.absolutePath) { Any() }
+
     fun folder(id: String) = File(root, "$id.$EXTENSION")
     fun coverFile(id: String) = File(folder(id), "cover.jpg")
     fun framesDir(id: String) = File(folder(id), "frames")
@@ -203,8 +209,7 @@ class TimelapseStore(private val root: File) {
     }
 
     /** Writes the manifest beside the old one and swaps them, so a crash leaves one of the two whole. */
-    @Synchronized
-    fun save(m: TimelapseManifest) {
+    fun save(m: TimelapseManifest): Unit = synchronized(lock) {
         val file = File(folder(m.id), MANIFEST)
         val part = File(folder(m.id), "$MANIFEST.part")
         FileOutputStream(part).use {
@@ -218,8 +223,7 @@ class TimelapseStore(private val root: File) {
         File(folder(id), MANIFEST).takeIf { it.exists() }?.let { f -> runCatching { f.readText() }.getOrNull() }?.let(TimelapseManifest::parse)
 
     /** Loads, changes and saves in one go; null when the package is gone. */
-    @Synchronized
-    fun update(id: String, edit: (TimelapseManifest) -> TimelapseManifest): TimelapseManifest? = load(id)?.let(edit)?.also(::save)
+    fun update(id: String, edit: (TimelapseManifest) -> TimelapseManifest): TimelapseManifest? = synchronized(lock) { load(id)?.let(edit)?.also(::save) }
 
     private fun ids(): List<String> = root.listFiles().orEmpty().filter { it.isDirectory && it.extension == EXTENSION }.map { it.nameWithoutExtension }
 
@@ -231,7 +235,7 @@ class TimelapseStore(private val root: File) {
      * What a crash or a closed app left: a series with frames becomes one that was interrupted, for its frames are all there;
      * one without a frame goes. [live] is the one being shot now, which nothing touches.
      */
-    fun removeUnfinished(live: String?) {
+    fun removeUnfinished(live: String?): Unit = synchronized(lock) {
         for (id in ids()) {
             // Only a manifest that says `recording` is a crash leftover; an unreadable one is kept.
             val m = load(id)?.takeIf { it.state == TimelapseManifest.State.RECORDING } ?: continue
@@ -251,7 +255,7 @@ class TimelapseStore(private val root: File) {
      * A finished series with only its last exported video left: the frames go. Nothing is deleted before the video and the new
      * manifest are in place.
      */
-    fun keepOnlyVideo(id: String, duration: Double, frames: Int, width: Int, height: Int): TimelapseManifest {
+    fun keepOnlyVideo(id: String, duration: Double, frames: Int, width: Int, height: Int): TimelapseManifest = synchronized(lock) {
         val m = load(id) ?: throw IOException("No such series")
         val clip = clipFile(id).takeIf { it.exists() } ?: throw IOException("The series has no video")
         Files.move(clip.toPath(), videoFile(id).toPath(), StandardCopyOption.REPLACE_EXISTING)
@@ -263,10 +267,10 @@ class TimelapseStore(private val root: File) {
         framesDir(id).deleteRecursively()
         logFile(id).delete()
         SeriesExportKind.entries.forEach { madeFile(id, it).delete() }
-        return kept
+        kept
     }
 
-    fun delete(id: String) {
+    fun delete(id: String): Unit = synchronized(lock) {
         folder(id).deleteRecursively()
     }
 
@@ -276,5 +280,8 @@ class TimelapseStore(private val root: File) {
     companion object {
         private const val EXTENSION = "rbtl"
         private const val MANIFEST = "manifest.json"
+
+        /** One lock for every folder of packages, by its path. */
+        private val LOCKS = ConcurrentHashMap<String, Any>()
     }
 }

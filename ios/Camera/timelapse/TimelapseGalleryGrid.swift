@@ -47,6 +47,8 @@ struct TimelapseGalleryGrid: View {
         .alert(tr("Delete this timelapse?"), isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
                presenting: deleting) { item in
             Button(tr("Delete"), role: .destructive) {
+                // An export may have begun meanwhile: it reads the frames.
+                guard exporter.job?.id != item.id else { return }
                 // The frames on a drive go too, so it has to be there.
                 if SeriesFolder.deleteOriginals(item) { onDelete(item) } else { unplugged = item }
             }
@@ -122,7 +124,10 @@ struct TimelapseGalleryGrid: View {
                     .accessibilityElement(children: .combine)
                     .accessibilityAddTraits(.isButton)
                     .accessibilityIdentifier("gallery.timelapse.\(item.id)")
-                    .accessibilityAction(named: tr("Delete")) { deleting = item }
+                    .accessibilityAction(named: tr("Delete")) {
+                        // As the menu's: not while it is being exported.
+                        if exporter.job?.id != item.id { deleting = item }
+                    }
             }
         }
     }

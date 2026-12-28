@@ -353,7 +353,8 @@ enum TimelapseStore {
     static func keepOnlyVideo(_ id: String, duration: Double, fps: Double, frames: Int, width: Int, height: Int) throws -> TimelapseManifest {
         guard var m = load(id), FileManager.default.fileExists(atPath: clipURL(id).path) else { throw CocoaError(.fileNoSuchFile) }
         try? FileManager.default.removeItem(at: sourceURL(id))
-        try FileManager.default.moveItem(at: clipURL(id), to: sourceURL(id))
+        // A copy (which takes no room of its own): until the manifest speaks of it the series needs its video where it is.
+        try FileManager.default.copyItem(at: clipURL(id), to: sourceURL(id))
         m.kind = .quick
         m.series = nil
         m.edits = TimelapseEdits()
@@ -365,7 +366,12 @@ enum TimelapseStore {
         m.width = width
         m.height = height
         m.bytes = Int64((try? sourceURL(id).resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
-        try save(m)
+        do {
+            try save(m)
+        } catch {
+            try? FileManager.default.removeItem(at: sourceURL(id))
+            throw error
+        }
         try? FileManager.default.removeItem(at: framesURL(id))
         try? FileManager.default.removeItem(at: folder(id).appendingPathComponent(frameLogName))
         for kind in SeriesExportKind.allCases { try? FileManager.default.removeItem(at: madeURL(id, kind)) }

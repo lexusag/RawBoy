@@ -61,4 +61,17 @@ final class FrameAspectTests: XCTestCase {
     func testIdsMatchAndroid() {
         XCTAssertEqual(FrameAspect.allCases.map(\.rawValue), ["full", "1:1", "4:5", "3:2", "16:9", "2.39:1", "65:24"])
     }
+
+
+    /** The editor of a series tells the shape from the crop alone, wherever it was moved. */
+    func testShapeOfACrop() {
+        for (w, h) in [(4032, 3024), (3024, 4032), (2016, 1512)] {
+            for shape in FrameAspect.allCases {
+                let c = FrameAspect.cropRect(shape, width: w, height: h)
+                XCTAssertEqual(FrameAspect.of(keptWidth: c.right - c.left, keptHeight: c.bottom - c.top, width: w, height: h), shape)
+            }
+        }
+        XCTAssertNil(FrameAspect.of(keptWidth: 0.5, keptHeight: 0.5, width: 4032, height: 3024))
+        XCTAssertNil(FrameAspect.of(keptWidth: 1, keptHeight: 1, width: 0, height: 0))
+    }
 }

@@ -188,6 +188,8 @@ final class PhotoExporter: ObservableObject {
     private func progressDone() { if case .progress = sheet, running == nil { sheet = nil } }
 
     func stop() {
+        // Stopped before the first photo was begun, nobody else would let go of the one handed over.
+        hand(nil)
         if gathering != nil {
             gathering = nil
             gatherTask?.cancel()
@@ -245,6 +247,8 @@ final class PhotoExporter: ObservableObject {
         task = Task {
             while !Task.isCancelled, shown, active, trouble == nil, let job = queue.next { await run(job) }
             task = nil
+            // The gallery was closed before the first photo was begun.
+            hand(nil)
             // Stopped in the middle of a photo, and others were asked for before it had let go: they start now.
             if queue.isDone { finished() } else { go() }
         }
@@ -488,7 +492,13 @@ final class PhotoExporter: ObservableObject {
         if task == nil { hand(open) } else { open?.close() }
         let photos = request.photos.map { (photo: $0, edits: editing.store.state(PhotoEditing.key($0.item, raw: $0.raw))) }
         gather(photos.count + request.videos.count, Self.detail(choice, nil), then: Sheet.share) { [self] i, folder in
-            guard i < photos.count else { return [try await gallery.originalFile(request.videos[i - photos.count], raw: false, into: folder)] }
+            guard i < photos.count else {
+                let file = try await gallery.originalFile(request.videos[i - photos.count], raw: false, into: folder)
+                if !choice.location {
+                    guard await Task.detached(priority: .userInitiated, operation: { VideoLocationEraser.clear(file) }).value else { throw Failure.place }
+                }
+                return [file]
+            }
             defer { if i == 0 { hand(nil) } }
             return [try await make(photos[i].photo, edits: photos[i].edits, choice, in: folder) { [weak self] p in
                 Task { @MainActor in if let self, self.gathering?.position == i + 1, p > self.progress { self.progress = p } }

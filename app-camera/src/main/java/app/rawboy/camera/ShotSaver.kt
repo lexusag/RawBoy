@@ -955,9 +955,11 @@ internal object ShotSaver {
     private fun rewriteDngAt(app: Context, dng: Uri, name: String, lossyJxl: Boolean, previewJpeg: ByteArray?) {
         Process.setThreadPriority(if (onScreen) COMPRESS_THREAD_PRIORITY else DEVELOP_THREAD_PRIORITY)
         val start = System.nanoTime()
-        val result = app.contentResolver.openFileDescriptor(dng, "rw")?.use {
+        fun rewrite() = app.contentResolver.openFileDescriptor(dng, "rw")?.use {
             DngJxlNative.rewrite(it.fd, lossyJxl = lossyJxl, previewJpeg = previewJpeg)
         }
+        // The file is written over in place: not while "To Photos" copies it and deletes it here.
+        val result = if (PrivatePhotos.isPrivate(dng)) PrivatePhotos.alone(::rewrite) else rewrite()
         Log.d(TAG, "$name: DNG rewrite (lossy=$lossyJxl, preview=${previewJpeg?.size ?: 0} B, onScreen=$onScreen) $result in ${(System.nanoTime() - start) / 1_000_000} ms")
     }
 

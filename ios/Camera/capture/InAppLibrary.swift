@@ -31,6 +31,13 @@ final class InAppLibrary: @unchecked Sendable {
         var copies: [String] = []
         /** Photos had them when it was last asked. Before that they may never have got there. */
         var copied = false
+        /** [copies] are only some of the assets it takes: the saving stopped between them. */
+        var partial = false
+
+        /** Whether all of it is in Photos. [found]: the assets Photos has of those asked for, nil when it can't be asked. */
+        func isInPhotos(_ found: Set<String>?) -> Bool {
+            !copies.isEmpty && !partial && (found.map { copies.allSatisfy($0.contains) } ?? copied)
+        }
 
         /** The file it is shown by. */
         var main: URL { photo ?? raw ?? video! }
@@ -43,6 +50,7 @@ final class InAppLibrary: @unchecked Sendable {
         var seconds: Double?
         var copies: [String]?
         var copied: Bool?
+        var partial: Bool?
     }
 
     /** What a shot's id starts with; an id of Photos never does. */
@@ -127,7 +135,7 @@ final class InAppLibrary: @unchecked Sendable {
         let entry = entries[id] ?? Entry(date: Self.date(of: (photo ?? raw ?? video)!))
         entries[id] = entry
         return Shot(id: id, date: entry.date, photo: photo, raw: raw, video: video, seconds: entry.seconds, copies: entry.copies ?? [],
-                    copied: entry.copied ?? false)
+                    copied: entry.copied ?? false, partial: entry.partial ?? false)
     }
 
     /** When a file nobody has noted yet was shot: its name says it (IMG_20261225_101500), else the disk. */
@@ -197,11 +205,15 @@ final class InAppLibrary: @unchecked Sendable {
 
     func setSeconds(_ id: String, _ seconds: Double) { change(id) { $0.seconds = seconds } }
 
-    /** The assets being made of the shot in Photos; [done]: Photos has them. Noted before that, so that a crash can't lose them. */
-    func setCopies(_ id: String, _ assets: [String], done: Bool) {
+    /**
+     * The assets being made of the shot in Photos; [done]: Photos has them. Noted before that, so that a crash can't lose them.
+     * [partial]: more are to come, and without those the shot must never count as copied, whatever Photos has.
+     */
+    func setCopies(_ id: String, _ assets: [String], done: Bool, partial: Bool = false) {
         change(id) {
             $0.copies = assets
             $0.copied = done
+            $0.partial = partial ? true : nil
         }
     }
 

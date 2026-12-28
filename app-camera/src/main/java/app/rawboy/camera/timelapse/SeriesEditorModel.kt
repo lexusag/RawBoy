@@ -9,6 +9,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import app.rawboy.auto.looks.Adjustments
 import app.rawboy.auto.looks.LookApplier
+import app.rawboy.auto.looks.Looks
 import app.rawboy.camera.edit.EditDial
 import app.rawboy.camera.edit.LookBase
 import app.rawboy.camera.edit.LookCard
@@ -32,6 +33,24 @@ import kotlinx.coroutines.withContext
 
 /** The tabs of a series' editor. */
 internal enum class SeriesTab(val title: String) { LOOK("Look"), ADJUST("Adjust"), CLIP("Clip"), CROP("Crop") }
+
+/** What the editor needs to know of how a series was shot, also when the camera ended before it noted it. Pure. */
+internal object SeriesLooks {
+    /**
+     * [shot] with the look [to] in place of the [own] one it was shot with (null [to]: as shot). A series without a noted look is
+     * developed by the auto develop alone ([SeriesSource.shot]), which is what Natural is.
+     */
+    fun base(shot: DevelopParams, defaults: DevelopParams, own: LookPick?, to: LookPick?): DevelopParams {
+        if (to == null) return shot
+        fun developed(l: LookPick) =
+            LookApplier.apply(defaults, l.look, l.strength, Adjustments.NONE, hasFace = false).copy(monoFx = l.kind == LookPick.Kind.MONO)
+        return LookBase.with(shot, developed(own ?: LookPick(LookPick.Kind.LUT, Looks.NATURAL.id)), developed(to), hasSkin = false)
+    }
+
+    /** The photo's size as the manifest has it, else that of the [opened] frame. */
+    fun frameSize(manifest: TimelapseManifest, opened: Pair<Int, Int>): Pair<Int, Int> =
+        if (manifest.width > 0 && manifest.height > 0) manifest.width to manifest.height else opened
+}
 
 /**
  * The editor of a series: one develop for all its frames, the piece of it that is kept and how fast it plays. Everything is saved in
@@ -81,6 +100,9 @@ internal class SeriesEditorModel(context: Context, given: TimelapseManifest) {
 
     private var source: SeriesSource? = null
     private var defaults = DevelopParams()
+
+    /** Size of the first frame that opened. */
+    private var opened = 0 to 0
     private var shot by mutableStateOf<DevelopParams?>(null)
     private var atDrag: Step? = null
     private var drawing: Job? = null
@@ -117,7 +139,9 @@ internal class SeriesEditorModel(context: Context, given: TimelapseManifest) {
             }
             source = s
             frames = s.count
-            defaults = s.firstCopy().defaults
+            val first = s.firstCopy()
+            defaults = first.defaults
+            opened = first.lens.width to first.lens.height
             val shotState = SeriesState.decode(s.shot(), defaults)
             shot = shotState.params
             state = series.edited?.let { text -> runCatching { SeriesState.decode(text, defaults) }.getOrNull() } ?: SeriesState(shotState.params)
@@ -371,14 +395,7 @@ internal class SeriesEditorModel(context: Context, given: TimelapseManifest) {
     }
 
     /** The series as shot, with another film: the difference between the two looks laid over it, as the photo editor does. */
-    private fun base(pick: String?): DevelopParams? {
-        val from = shot ?: return null
-        val to = LookPick.parse(pick) ?: return from
-        val own = shotLook ?: return from
-        fun developed(l: LookPick) =
-            LookApplier.apply(defaults, l.look, l.strength, Adjustments.NONE, hasFace = false).copy(monoFx = l.kind == LookPick.Kind.MONO)
-        return LookBase.with(from, developed(own), developed(to), hasSkin = false)
-    }
+    private fun base(pick: String?): DevelopParams? = shot?.let { SeriesLooks.base(it, defaults, shotLook, LookPick.parse(pick)) }
 
     fun pick(c: LookCard) {
         val s = state ?: return
@@ -398,13 +415,15 @@ internal class SeriesEditorModel(context: Context, given: TimelapseManifest) {
     fun pickShape(a: FrameAspect) {
         val s = state ?: return
         val from = shot?.crop ?: return
+        // A series the camera didn't get to describe (a crash) has no size in its manifest: the opened frame has it.
+        val (width, height) = SeriesLooks.frameSize(manifest, opened)
+        if (a != FrameAspect.FULL && width <= 0) return
         shape = a
         if (a == FrameAspect.FULL) return apply(s.copy(params = s.params.cropped(from)))
-        if (manifest.width <= 0) return
         // Inside what was in the frame when it was shot, digital zoom included.
         val w = from[2] - from[0]
         val h = from[3] - from[1]
-        val c = FrameAspect.cropEdges(a, (manifest.width * w).toInt(), (manifest.height * h).toInt())
+        val c = FrameAspect.cropEdges(a, (width * w).toInt(), (height * h).toInt())
         apply(s.copy(params = s.params.cropped(listOf(from[0] + c.left * w, from[1] + c.top * h, from[0] + c.right * w, from[1] + c.bottom * h))))
     }
 

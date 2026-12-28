@@ -501,7 +501,9 @@ struct CameraScreen: View {
             .overlayPreferenceValue(ShutterPlace.self) { place in
                 if vm.seriesStarting {
                     GeometryReader { area in
+                        // Only a view with a gesture of its own is sure to keep touches from what lies under it.
                         Color.clear.contentShape(AllBut(hole: place.map { area[$0] } ?? .zero), eoFill: true)
+                            .gesture(DragGesture(minimumDistance: 0))
                     }
                     .ignoresSafeArea()
                     .accessibilityHidden(true)

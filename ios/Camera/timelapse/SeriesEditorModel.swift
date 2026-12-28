@@ -102,14 +102,16 @@ final class SeriesEditorModel: ObservableObject {
             await waitForShot()
             guard !Task.isCancelled, let source else { return }
             do {
-                let (defaults, shot, params) = try await Task.detached(priority: .userInitiated) { [edited = series.edited] in
+                let (defaults, shot, params, width, height) = try await Task.detached(priority: .userInitiated) { [edited = series.edited] in
                     let copy = try source.firstCopy()
                     let shot = try SeriesSource.decode(source.shot(), copy.defaults)
-                    return (copy.defaults, shot, try edited.map { try SeriesSource.decode($0, copy.defaults) } ?? shot)
+                    return (copy.defaults, shot, try edited.map { try SeriesSource.decode($0, copy.defaults) } ?? shot,
+                            copy.preview.fullWidth, copy.preview.fullHeight)
                 }.value
                 self.defaults = defaults
                 self.shot = shot
                 self.params = params
+                if manifest.width == 0 || manifest.height == 0 { sized(width, height) }
                 index = picked.first ?? 0
                 draw()
             } catch {
@@ -118,6 +120,14 @@ final class SeriesEditorModel: ObservableObject {
             }
             await makeStrip()
         }
+    }
+
+    /** A series that was cut short before its first frame was looked at doesn't know its size, and couldn't be cropped. */
+    private func sized(_ width: Int, _ height: Int) {
+        (manifest.width, manifest.height) = (width, height)
+        guard var kept = TimelapseStore.load(manifest.id), kept.width == 0 || kept.height == 0 else { return }
+        (kept.width, kept.height) = (width, height)
+        try? TimelapseStore.save(kept)
     }
 
     /** A series just shot gets its develop as soon as its first frame is through the camera's queue: a second or two. */
@@ -359,12 +369,17 @@ final class SeriesEditorModel: ObservableObject {
 
     // MARK: - Crop
 
-    @Published private(set) var shape: FrameAspect?
+    /** Read from the crop itself, so that it is right after opening, Undo and Reset too. */
+    var shape: FrameAspect? {
+        guard let c = params?.crop, let s = shot?.crop, c != s else { return .full }
+        let w = s.right - s.left, h = s.bottom - s.top
+        return FrameAspect.of(keptWidth: (c.right - c.left) / w, keptHeight: (c.bottom - c.top) / h,
+                              width: Int(Float(manifest.width) * w), height: Int(Float(manifest.height) * h))
+    }
     private var cropAtDrag: CropRect?
 
     func setShape(_ a: FrameAspect) {
         guard manifest.width > 0, let shot else { return }
-        shape = a
         apply { p in
             if a == .full { return p = p.withCrop(shot.crop) }
             // Inside what was in the frame when it was shot, digital zoom included.

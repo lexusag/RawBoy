@@ -214,6 +214,22 @@ final class InAppLibraryTests: XCTestCase {
         XCTAssertEqual(items.map(\.id), ["C", "P"])
     }
 
+    /** The RAW is saved and the photo isn't yet when the app is killed: that Photos has the RAW doesn't make a copy of the shot. */
+    func testHalfOfAShotInPhotosIsNoCopy() throws {
+        let shot = try library.add([file("IMG_17.dng"), file("IMG_17-camera.jpg")])
+        library.setCopies(shot.id, ["C"], done: false, partial: true)
+        for found in [["C"], nil] as [Set<String>?] {
+            XCTAssertTrue(GalleryPairing.merge([], library.shots(), found: found)[0].onlyInRawBoy)
+        }
+        library.setCopied(shot.id, of: ["C"], true)
+        XCTAssertTrue(GalleryPairing.merge([], library.shots(), found: ["C"])[0].onlyInRawBoy)
+        XCTAssertTrue(GalleryPairing.merge([], library.shots(), found: nil)[0].onlyInRawBoy)
+        // The rest came too.
+        library.setCopies(shot.id, ["C", "D"], done: true)
+        XCTAssertFalse(GalleryPairing.merge([], library.shots(), found: ["C", "D"])[0].onlyInRawBoy)
+        XCTAssertFalse(GalleryPairing.merge([], library.shots(), found: nil)[0].onlyInRawBoy)
+    }
+
     func testACopyCountsOnlyOncePhotosHasItAll() throws {
         let shot = try library.add([file("IMG_16.dng"), file("IMG_16-camera.jpg")])
         // Killed while Photos was taking it, and Photos can't be asked.

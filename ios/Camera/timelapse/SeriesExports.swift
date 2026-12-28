@@ -215,6 +215,10 @@ final class SeriesExports: ObservableObject {
     private init() {
         NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { Self.departures += 1 }
+            Self.decoders.away = true
+        }
+        NotificationCenter.default.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { _ in
+            Self.decoders.away = false
         }
     }
 
@@ -270,7 +274,7 @@ final class SeriesExports: ObservableObject {
                     let lanes = lanes(source.format)
                     while next < end, ahead.count < lanes + 1 {
                         let index = picked[next]
-                        ahead.append(Task { try await decode(lanes) { try twice { try source.frame(index, state, limit: limit, on: developer) } } })
+                        ahead.append(Task { try await decoders.run(lanes) { try source.frame(index, state, limit: limit, on: developer) } })
                         next += 1
                     }
                     let picture: Result<CVPixelBuffer, Error>
@@ -287,6 +291,7 @@ final class SeriesExports: ObservableObject {
                     case let .failure(error):
                         // The frames are gone (a drive pulled out), or iOS took the GPU: not this frame's fault.
                         if !FileManager.default.fileExists(atPath: source.files[picked[n]].path) { throw error }
+                        if error is FrameLanes.Away { throw error }
                         if await departures != before { throw error }
                         picture = .failure(error)
                     }
@@ -303,7 +308,9 @@ final class SeriesExports: ObservableObject {
                 writer?.cancel()
                 try? FileManager.default.removeItem(at: url)
                 // Away meanwhile: that is why. Else it is a real failure.
-                guard !(error is CancellationError), await departures != before else { throw error }
+                if !(error is FrameLanes.Away) {
+                    guard !(error is CancellationError), await departures != before else { throw error }
+                }
                 gaps = gapsBefore
                 log.notice("series video: piece \(pieces.count) again after the background")
             }
@@ -322,11 +329,6 @@ final class SeriesExports: ObservableObject {
         let seconds = Date().timeIntervalSince(start)
         log.notice("series video: \(picked.count) frames, \(gaps.missing) unreadable, \(size.0)x\(size.1) in \(seconds, privacy: .public) s")
         return gaps.missing
-    }
-
-    /** A frame that didn't open is tried once more: memory may have been short for a moment. */
-    private nonisolated static func twice<T>(_ work: () throws -> T) throws -> T {
-        do { return try work() } catch { return try work() }
     }
 
     private nonisolated static func join(_ pieces: [URL], to file: URL) async throws {
@@ -371,19 +373,7 @@ final class SeriesExports: ObservableObject {
         return max(1, min(light ? cores + 1 : min(4, cores - 2), room))
     }
 
-    private nonisolated static let decoders: OperationQueue = {
-        let q = OperationQueue()
-        q.name = "RawBoy-series-decode"
-        q.qualityOfService = .userInitiated
-        return q
-    }()
-
-    private nonisolated static func decode<T: Sendable>(_ lanes: Int, _ work: @escaping @Sendable () throws -> T) async throws -> T {
-        decoders.maxConcurrentOperationCount = lanes
-        return try await withCheckedThrowingContinuation { c in
-            decoders.addOperation { c.resume(with: Result { try autoreleasepool(invoking: work) }) }
-        }
-    }
+    private nonisolated static let decoders = FrameLanes("RawBoy-series-decode")
 
     /** A buffer handed to the queue that draws it, and used by nobody else meanwhile. */
     private struct UncheckedBuffer: @unchecked Sendable {
@@ -412,11 +402,12 @@ final class SeriesExports: ObservableObject {
                 try await onScreen()
                 let before = await departures
                 do {
-                    made = .success(try await onQueue { try twice { try picture(source, index, state, developer) } })
+                    made = .success(try await decoders.run(1) { try picture(source, index, state, developer) })
                     break
                 } catch {
                     if error is CancellationError { throw error }
                     // Away meanwhile: again.
+                    if error is FrameLanes.Away { continue }
                     if await departures != before { continue }
                     if !FileManager.default.fileExists(atPath: source.files[index].path) { throw error }
                     made = .failure(error)

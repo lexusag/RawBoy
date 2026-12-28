@@ -276,6 +276,7 @@ fun CameraScreen(
     val burstStatus by vm.burstStatus.collectAsStateWithLifecycle()
     val lastShot by vm.lastShot.collectAsStateWithLifecycle()
     val sessionOnlyGallery by vm.sessionOnlyGallery.collectAsStateWithLifecycle()
+    val sessionSeries by vm.sessionSeries.collectAsStateWithLifecycle()
     val sessionGalleryUris by vm.sessionGalleryUris.collectAsStateWithLifecycle()
     val compare by vm.compare.collectAsStateWithLifecycle()
     val message by vm.message.collectAsStateWithLifecycle()
@@ -434,6 +435,8 @@ fun CameraScreen(
         if (photoLaunches > 0) {
             showSettings = false
             showGallery = false
+            // Else the next opening of the gallery, maybe over the lock screen, would go to a series seen before.
+            openSeries = null
         }
     }
     LaunchedEffect(showSettings, showGallery) { vm.settingsOpen = showSettings || showGallery }
@@ -1712,6 +1715,7 @@ fun CameraScreen(
             settings = settings,
             sessionOnly = sessionOnlyGallery,
             sessionUris = sessionGalleryUris,
+            sessionSeries = if (sessionOnlyGallery) sessionSeries else null,
             openSeries = openSeries,
             onDismiss = {
                 showGallery = false
@@ -3363,7 +3367,9 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
                 checked = settings.mirrorSelfie,
                 onChange = vm::setMirrorSelfie,
             )
-            LaunchedEffect(Unit) { vm.countPrivate() }
+            // Over the lock screen neither how much is kept there nor the button that puts it in the phone's gallery.
+            val locked by vm.sessionOnlyGallery.collectAsStateWithLifecycle()
+            LaunchedEffect(locked) { if (!locked) vm.countPrivate() }
             val (privateFiles, privateBytes) = vm.privateSpace.collectAsStateWithLifecycle().value
             SettingSwitch(
                 title = "Only in RawBoy",
@@ -3375,7 +3381,7 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
                 checked = settings.onlyInApp,
                 onChange = vm::setOnlyInApp,
             )
-            if (privateFiles > 0) {
+            if (privateFiles > 0 && !locked) {
                 TextButton(vm::movePrivateToPhotos) {
                     Text(tr("Move all to Photos (%s)", android.text.format.Formatter.formatShortFileSize(LocalContext.current, privateBytes)))
                 }

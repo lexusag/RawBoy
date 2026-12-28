@@ -99,6 +99,8 @@ internal fun PhotoEditorScreen(
     onShare: (List<android.net.Uri>, String) -> Unit,
     onEditInRawBoy: (() -> Unit)?,
     onClose: () -> Unit,
+    /** The user's presets can be seen and changed: not over the lock screen, their pictures are of earlier photos. */
+    presets: Boolean = true,
 ) {
     val context = LocalContext.current
     val histories = remember { HashMap<String, EditHistory<EditState>>() }
@@ -138,7 +140,7 @@ internal fun PhotoEditorScreen(
                 store, items, item, Modifier.align(Alignment.BottomStart).padding(bottom = if (wide) 0.dp else PANEL, end = if (wide) SIDE_PANEL else 0.dp).height(STRIP),
             ) { if (model.canLeave) onItem(it) }
             EditorBar(
-                model, onShare, onEditInRawBoy,
+                model, presets, onShare, onEditInRawBoy,
                 onClose, Modifier.align(Alignment.TopCenter),
             )
             val panel = if (wide) {
@@ -164,7 +166,7 @@ internal fun PhotoEditorScreen(
             when (model.layers.panel) {
                 LayerEditor.Panel.LIST -> LayerListPanel(model, over.heightIn(min = PANEL, max = PANEL_MAX))
                 LayerEditor.Panel.ADD -> AddLayerPanel(model, over.heightIn(min = PANEL, max = PANEL_MAX))
-                LayerEditor.Panel.PRESETS -> PresetsPanel(model, over.heightIn(min = PANEL))
+                LayerEditor.Panel.PRESETS -> if (presets) PresetsPanel(model, over.heightIn(min = PANEL))
                 null -> Unit
             }
         }
@@ -177,6 +179,7 @@ internal fun PhotoEditorScreen(
 @Composable
 private fun EditorBar(
     model: PhotoEditorModel,
+    presets: Boolean,
     onShare: (List<android.net.Uri>, String) -> Unit,
     onEditInRawBoy: (() -> Unit)?,
     onClose: () -> Unit,
@@ -200,7 +203,7 @@ private fun EditorBar(
                 })
                 entry(tr("Copy edits"), ready && model.isEdited, model::copy)
                 entry(tr("Paste edits"), ready && EditClipboard.edits != null, model::paste)
-                entry(tr("Presets…"), ready && !model.layers.movingAll, model.layers::openPresets)
+                if (presets) entry(tr("Presets…"), ready && !model.layers.movingAll, model.layers::openPresets)
                 DropdownMenuItem(
                     { Text(if (model.showHistogram) tr("Hide histogram") else tr("Show histogram")) },
                     onClick = {
