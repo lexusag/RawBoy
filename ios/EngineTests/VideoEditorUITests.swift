@@ -936,6 +936,69 @@ final class VideoEditorUITests: XCTestCase {
         XCTAssertNil(m.message)
     }
 
+    func testScratchFolderTakesTheCopies() throws {
+        let scratch = folder.appendingPathComponent("Scratch", isDirectory: true)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        let a = folder.appendingPathComponent("A/clip.mov"), b = folder.appendingPathComponent("B/clip.mov")
+        let first = VideoConverter.proxyURL(for: a, scratch: scratch)
+        XCTAssertTrue(first.path.hasPrefix(scratch.path + "/RawBoy Proxies/"))
+        // The same name from another card doesn't land on it.
+        XCTAssertNotEqual(first, VideoConverter.proxyURL(for: b, scratch: scratch))
+        // A disk that is gone: beside the clip, and nothing is made in its place.
+        let gone = folder.appendingPathComponent("Gone", isDirectory: true)
+        XCTAssertEqual(VideoConverter.proxyURL(for: a, scratch: gone), VideoConverter.localProxyURL(for: a))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: gone.path))
+    }
+
+    func testFrameJobsRunOneAtATime() async throws {
+        let m = model()
+        let works = (0..<4).map { _ in VideoWork() }
+        var running = 0, most = 0, ran: [Int] = []
+        let jobs = works.indices.map { i in
+            Task {
+                await m.inTurn(works[i]) {
+                    running += 1
+                    most = max(most, running)
+                    try? await Task.sleep(nanoseconds: 200_000_000)
+                    ran.append(i)
+                    running -= 1
+                }
+            }
+        }
+        try await wait("all four to line up") { m.frameQueue.count == 4 }
+        // Cancelled while waiting: it never runs, and the others still do.
+        works[2].cancel()
+        for job in jobs { _ = await job.value }
+        XCTAssertEqual(most, 1)
+        XCTAssertEqual(ran.sorted(), [0, 1, 3])
+        XCTAssertTrue(m.frameQueue.isEmpty)
+    }
+
+    func testNoRoomKeepsTheSettingAndStopsAnExport() async throws {
+        let m = model()
+        m.freeSpace = { _ in 1_000_000 }
+        m.addFiles([try await clip("Walk.mov", SIMD3(0.8, 0.7, 0.6))])
+        try await wait("the clip") { m.project.clips.count == 1 }
+        m.edit { $0.fps = 30 }
+        m.selected = m.project.clips[0].id
+        m.editSelected { $0.speed = 0.5; $0.between = .blend }
+        try await wait("the message") { m.message?.contains("not enough free space") == true }
+        XCTAssertEqual(m.project.clips[0].between, .blend)
+        XCTAssertNil(m.project.clips[0].smooth)
+        // Said once, not after every edit.
+        m.message = nil
+        m.editSelected { $0.volume = 0.5 }
+        try await Task.sleep(nanoseconds: 1_500_000_000)
+        XCTAssertNil(m.message)
+        do {
+            _ = try await m.withCopies(m.project, m.material, work: VideoWork())
+            XCTFail("The export went on")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("not enough free space"))
+        }
+        XCTAssertTrue(m.frameQueue.isEmpty)
+    }
+
     /** Faces are looked for once retouch is on, an export waits for them, and a cancelled look switches it off. */
     func testSkinRetouchFindsTheFacesItself() async throws {
         let m = model()

@@ -27,10 +27,16 @@ struct RawBoyDesktopApp: App {
         }
         .defaultSize(width: 1280, height: 860)
         .commands { DesktopCommands(model: model) }
-        // ⌘, and the app menu's Settings…: the bundled Viewer's settings, which are Browse's (kept under `desktop.browse.`).
+        // ⌘, and the app menu's Settings…: the bundled Viewer's settings, which are Browse's (kept under `desktop.browse.`),
+        // and Video mode's.
         Settings {
-            ViewerSettingsRoot(app: model.browse)
-                .tint(DesktopTheme.amber)
+            TabView {
+                ViewerSettingsRoot(app: model.browse)
+                    .tabItem { Label("General", systemImage: "gearshape") }
+                VideoScratchSettings()
+                    .tabItem { Label("Video", systemImage: "film") }
+            }
+            .tint(DesktopTheme.amber)
         }
     }
 }
