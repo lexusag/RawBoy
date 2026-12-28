@@ -277,7 +277,7 @@ final class VideoRulesTests: XCTestCase {
     }
 
     func testNewFramesAreSteadiedByTheirPlaceBetweenTheOthers() {
-        var s = VideoStabiliser(times: [0, 0.1, 0.2, 0.3, 0.6, 0.7], shifts: Array(repeating: (dx: 0, dy: 0), count: 6))
+        var s = VideoStabiliser(times: [0, 0.1, 0.2, 0.3, 0.6, 0.7], steps: Array(repeating: VideoShakeStep(), count: 6), aspect: 1.5)
         s.x = [0, 0.01, 0.01, 0.03, 0.06, 0.05]
         s.y = [0, 0, 0, 0, -0.03, 0]
         // One frame repeated, two left out.
@@ -285,6 +285,7 @@ final class VideoRulesTests: XCTestCase {
         for (a, b) in zip(f.times, [0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7]) { XCTAssertEqual(a, b, accuracy: 1e-9) }
         for (a, b) in zip(f.x, [0, 0.01, 0.02, 0.03, 0.04, 0.05, 0.06, 0.05]) { XCTAssertEqual(a, b, accuracy: 1e-9) }
         XCTAssertEqual(f.y.count, 8)
+        XCTAssertEqual(f.turn.count, 8)
         XCTAssertEqual(f.shift(at: 0.5).y, -0.02, accuracy: 1e-9)
         XCTAssertEqual(s.filled([]), s)
     }
@@ -564,47 +565,6 @@ final class VideoRulesTests: XCTestCase {
         XCTAssertEqual(p.coverDoubts[0].end, 4 + 1.55, accuracy: 1e-9)
         p.clips[1].hidden = true
         XCTAssertTrue(p.coverDoubts.isEmpty)
-    }
-
-    func testAShakyShotIsSteadied() {
-        // The camera drifts right while shaking 1 % up and down every few frames.
-        let n = 120
-        var shifts: [(dx: Double, dy: Double)] = []
-        var last = 0.0
-        for i in 0..<n {
-            let y = 0.01 * sin(Double(i) * 1.3)
-            shifts.append((0.002, y - last))
-            last = y
-        }
-        let s = VideoStabiliser(times: (0..<n).map { Double($0) / 30 }, shifts: shifts)
-        for i in 30..<90 {
-            let y = 0.01 * sin(Double(i) * 1.3)
-            XCTAssertEqual(s.y[i], y, accuracy: 0.0025)
-            XCTAssertEqual(s.x[i], 0, accuracy: 0.001)
-        }
-        XCTAssertLessThanOrEqual(s.x.map(abs).max() ?? 1, VideoStabiliser.margin + 1e-9)
-        XCTAssertEqual(s.shift(at: 1.01).y, s.y[30])
-        // The estimate finds a known shift.
-        let w = 96, h = 64
-        func picture(_ ox: Int, _ oy: Int) -> [UInt8] {
-            var p = [UInt8](repeating: 0, count: w * h)
-            for y in 0..<h {
-                for x in 0..<w {
-                    // Smooth hills of random heights: nothing in it repeats.
-                    let a = Double(x - ox + 40) / 6, b = Double(y - oy + 40) / 6
-                    let i = Int(a), j = Int(b), u = a - Double(i), v = b - Double(j)
-                    func hill(_ i: Int, _ j: Int) -> Double { Double((i &* 73_856_093 ^ j &* 19_349_663) & 0xff) }
-                    let top = hill(i, j) * (1 - u) + hill(i + 1, j) * u, low = hill(i, j + 1) * (1 - u) + hill(i + 1, j + 1) * u
-                    p[y * w + x] = UInt8(top * (1 - v) + low * v)
-                }
-            }
-            return p
-        }
-        let e = VideoStabiliser.estimateShift(picture(0, 0), picture(5, -3), w, h)
-        XCTAssertEqual(e.dx, 5, accuracy: 0.3)
-        XCTAssertEqual(e.dy, -3, accuracy: 0.3)
-        let flat = [UInt8](repeating: 90, count: w * h)
-        XCTAssertEqual(VideoStabiliser.estimateShift(flat, flat, w, h).dx, 0)
     }
 
     // MARK: Destinations

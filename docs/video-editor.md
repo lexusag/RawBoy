@@ -91,8 +91,9 @@ clip's name has what concerns its file: **Recorded As**, **Patch Dropped Frames*
   flat, Look asks what it was recorded as.
 - **Frame:** fill the frame, or show the whole picture over a blurred copy or a plain colour; quarter turns, mirror. **Follow
   the subject** keeps a person (or whatever you choose) in the frame; drag the picture where it goes wrong and the path is
-  corrected around that moment. **Steady the picture** takes out hand shake, found from the picture itself (it moves the
-  frame, it doesn't turn or bend it).
+  corrected around that moment. **Steady the picture** takes out hand shake, sideways, up and down and round. With the
+  phone's motion file (`.motion`) beside the video, under the same name, the shake is read from it; without one it is found
+  from the picture itself. It works inside a 10% closer frame; where the shake is larger than that, it steadies less there.
 - **Covers:** a face, a body part, a sign or anything else hidden under one of the looks of Pro's Censor, which follows it:
   - **Lens blur** (strength, iris), **light leak** (five types, palettes, rotation, brightness, softness, texture) or **lens
     flare** (six types, direction, colour), each with its size and edge softness, **Random** (any type) and **Another One** (the same type, drawn anew). Under every
@@ -222,8 +223,10 @@ exact ones: 23.976, 24, 25, 29.97, 30, 50, 59.94, 60.
 - `VideoProject.swift`: clips, sound tracks, the export range, timeline edits (`starts` with overlaps, `locate`, `split`,
   trims), relative paths, the `.rbvideo` coding. `VideoTime.swift`: exact frame rates, speed ramps, markers, snapping,
   dragging, finding files again (`VideoRelink`). `VideoTape.swift`: sound whose pitch goes with the speed, resampled here
-  because AVFoundation's own (`.varispeed`) never ends when an `AVAssetReader` reads it. `VideoFraming.swift`: crops, fills, tracks (follow, covers,
-  steadying). `VideoCovers.swift`: covers and their looks, Auto Cover's rules (what has been looked through, what an export
+  because AVFoundation's own (`.varispeed`) never ends when an `AVAssetReader` reads it. `VideoFraming.swift`: crops, fills, tracks (follow, covers).
+  `VideoSteady.swift`: how a picture moved from frame to frame (`VideoShakeFinder`, by its patches, those on a moving subject
+  left out) and the path that is taken out (`VideoStabiliser`); all shifts are fractions of the picture, never pixels.
+  `VideoMotionData.swift`: the same steps from a `.motion` file's gyro and lens stabilisation (`VideoSteadyTests.swift`). `VideoCovers.swift`: covers and their looks, Auto Cover's rules (what has been looked through, what an export
   still waits for). `VideoBody.swift`: private parts and faces from a body's joints, and what is seen frame by frame linked
   into tracks (`VideoBodyTests.swift`). `VideoWords.swift`: titles, pictures above, lights, transcripts, captions, SRT / VTT.
   `VideoVersions.swift`: versions (`applied(_:)` = the project as a version shows it), sites, extras.
@@ -271,6 +274,6 @@ the timeline's mouse methods and the screens in `VideoEditorUITests.swift`; `RAW
 
 ## Not yet
 
-Steadying from the phone's motion data and temporal denoise of RAW takes (the web Video page and the app have them),
+Temporal denoise of RAW takes (the web Video page and the app have it),
 editing by the text of what is said, shortening pauses, the montage's smart edit, DNG frame grabs, HDR export, the full
 Pro develop per clip, iPad, Windows. Not planned: AV1.

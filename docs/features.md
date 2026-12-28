@@ -256,7 +256,7 @@ flat clips quickly on a phone; editing moves to **RawBoy Desktop's Video mode** 
   markers, insert / replace / duplicate / leave out / freeze frame, J/K/L, frame grabs, undo; projects as `.rbvideo` that save themselves, offer the last state after a
   crash and find moved files.
 - **Versions:** 16:9, 9:16, 4:5, 1:1 or any size from one edit, each with its own framing; follow the subject, steady the
-  picture, whole picture over a blurred copy, safe areas; covers with Censor's looks (lens blur, light leaks, lens
+  picture (with the phone's motion data or without), whole picture over a blurred copy, safe areas; covers with Censor's looks (lens blur, light leaks, lens
   flares) that follow what they hide, 16 on the picture at once; **Auto Cover** finds and covers private parts, faces or both in every clip, on request only bare skin.
 - **Words and sound:** titles, pictures and clips above, captions in Ukrainian and English written on the Mac (SRT / VTT),
   music that goes down under speech, even loudness (-14 LUFS), voice clean-up, voice-over.
@@ -268,7 +268,7 @@ flat clips quickly on a phone; editing moves to **RawBoy Desktop's Video mode** 
 - An auto montage to music (the web Montage page's planner), RawBoy Video's `.rbraw` takes (developed into Apple Log
   ProRes), other formats (MKV, MPG, AVI…) through ProRes proxies made by a separately installed ffmpeg.
 
-Not yet: steadying from motion data, temporal denoise. Not planned for iOS for now (iPad later). On Android the **RawBoy Video** app (`app-video`, prototype) records and plays RAW video
+Not yet: temporal denoise. Not planned for iOS for now (iPad later). On Android the **RawBoy Video** app (`app-video`, prototype) records and plays RAW video
 ([raw-video.md](raw-video.md)), and RawBoy Camera records graded video ([features-camera.md](features-camera.md)).
 
 RAW takes from the RawBoy Video Android app (`take.rbraw` + `take.wav`, e.g. on the SSD they were recorded to) open,

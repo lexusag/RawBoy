@@ -172,6 +172,8 @@ struct VideoLayerSpec: @unchecked Sendable {
     /** The subject's path with its jitter out, when the frame follows it. */
     let follow: VideoTrack?
     let steady: VideoStabiliser?
+    /** The file shown has pictures for the moments between the recorded ones. */
+    var between = false
     /** The faces whose skin is smoothed. */
     let faces: VideoFaces?
     let covers: [VideoCover]
@@ -197,11 +199,8 @@ struct VideoLayerSpec: @unchecked Sendable {
         }
         // A little closer, so the frame has room to move against the shake.
         crop.zoom = max(crop.zoom, 1) * VideoStabiliser.zoom
-        var p = VideoPlacement.of(crop, fill: .crop, sourceWidth: width, sourceHeight: height, outWidth: outW, outHeight: outH)
-        let s = steady.shift(at: source)
-        p.source.x = min(max(p.source.x + s.x, 0), 1 - p.source.w)
-        p.source.y = min(max(p.source.y + s.y, 0), 1 - p.source.h)
-        return p
+        let p = VideoPlacement.of(crop, fill: .crop, sourceWidth: width, sourceHeight: height, outWidth: outW, outHeight: outH)
+        return steady.steadied(p, at: source, between: between, aspect: width / max(1, height))
     }
 
     /** The faces to retouch at timeline time [t]. */
@@ -375,6 +374,7 @@ class VideoGradeCompositor: NSObject, AVVideoCompositing, @unchecked Sendable {
             var d = VideoLayerDraw(source: source, grade: layer.grade, turns: layer.turns, flip: layer.clip.flip,
                                    rect: SIMD4(Float(s.x), Float(s.y), Float(s.w), Float(s.h)))
             d.place = moved(place.frame)
+            d.tilt = Float(place.turn)
             d.covers = covers
             d.faces = layer.faces(at: t)
             d.retouch = Float(layer.clip.retouch)
@@ -540,10 +540,14 @@ enum VideoTimeline {
      * recording comes with the frames for what is missing in it.
      */
     private static func pictureFile(_ clip: VideoClip, _ m: VideoMaterial) -> (media: VideoMedia, shift: Double, patch: Lane.Patch?)? {
-        if clip.between != .recorded, let s = clip.smooth, clip.hold == nil, s.covers(clip.sourceIn, clip.sourceOut), let copy = m.media[s.path], copy.video != nil {
-            return (copy, -s.from, nil)
-        }
+        if hasBetween(clip, m), let s = clip.smooth, let copy = m.media[s.path] { return (copy, -s.from, nil) }
         return m.media[clip.path].map { ($0, 0, patch(clip, m)) }
+    }
+
+    /** Whether [clip] plays from its copy with the frames in between. */
+    private static func hasBetween(_ clip: VideoClip, _ m: VideoMaterial) -> Bool {
+        guard clip.between != .recorded, let s = clip.smooth, clip.hold == nil else { return false }
+        return s.covers(clip.sourceIn, clip.sourceOut) && m.media[s.path]?.video != nil
     }
 
     /** The file with frames for what is missing in [clip], where it is wanted and open. */
@@ -797,6 +801,7 @@ enum VideoTimeline {
             steady: clip.stabilise && !clip.isPhoto ? material.steady[clip.path].map {
                 $0.filled(patch(clip, material)?.copy.holes ?? []).displayed(turns: clip.turns, flip: clip.flip)
             } : nil,
+            between: hasBetween(clip, material),
             faces: clip.isRetouched ? material.faces[clip.path] : nil,
             covers: covers, lights: covers.map { $0.kind == .blur ? $0.path : $0.path.steadied(seconds: 0.15) }, start: start, end: start + clip.duration)
     }

@@ -69,7 +69,7 @@ private struct VGUniforms {
     var kind: SIMD4<Int32>
     /** Camera primaries to BT.2020, columns. */
     var gamut0: SIMD4<Float>, gamut1: SIMD4<Float>, gamut2: SIMD4<Float>
-    /** The displayed picture's size over its long side, and the ground copy's pixels on that side. */
+    /** The displayed picture's size over its long side, the ground copy's pixels on that side, and the turn of [rect] (radians). */
     var picture: SIMD4<Float>
     /** Covers ([VideoCover.most]): centre and radii in the displayed picture; then what [VideoCoverGround] says. */
     var boxes: (Eight, Eight)
@@ -114,6 +114,8 @@ struct VideoLayerDraw {
     var turns: Int
     var flip: Bool
     var rect: SIMD4<Float>
+    /** Turns [rect] round its own middle: radians, clockwise in the picture as shown. */
+    var tilt: Float = 0
     var opacity: Float = 1
     var gain: Float = 1
     /** Towards white, 0..1 (a dip to white). */
@@ -457,7 +459,7 @@ final class VideoGradeRenderer: @unchecked Sendable {
             more: SIMD4(grade.highlights, progress, layer.screen && kind == 0 ? -1 : Float(abs(seed) % 1000), aspect),
             kind: SIMD4(kind, Int32(covers.count), layer.blurred ? 1 : 0, flags),
             gamut0: column(0), gamut1: column(1), gamut2: column(2),
-            picture: SIMD4(Float(shownW) / long, Float(shownH) / long, copy, 0),
+            picture: SIMD4(Float(shownW) / long, Float(shownH) / long, copy, layer.tilt),
             boxes: VGUniforms.sixteen(covers.map { SIMD4($0.x, $0.y, max(1e-3, $0.rx), max(1e-3, $0.ry)) }),
             looks: VGUniforms.sixteen(covers.map { VideoCoverGround.look($0, width: shownW, height: shownH, blurred: layer.blurred) }),
             retouch: SIMD4(Float(faces.count), min(max(layer.retouch, 0), 1), long, copy),
@@ -962,6 +964,11 @@ final class VideoGradeRenderer: @unchecked Sendable {
                    sampler su, thread float& alpha, thread bool& covered) {
         // Output pixel -> upright source (the reframing; mirrored when flipped) -> the stored frame (its quarter turns).
         float2 up = u.rect.xy + in.uv * u.rect.zw;
+        if (u.picture.w != 0.0) {
+            float2 m = u.rect.xy + 0.5 * u.rect.zw, d = (up - m) * u.picture.xy;
+            float c = cos(u.picture.w), k = sin(u.picture.w);
+            up = m + float2(c * d.x - k * d.y, k * d.x + c * d.y) / u.picture.xy;
+        }
         float2 b = vgStored(up, u.turns, u.flip);
         float4 raw = u.kind.z != 0 ? vgSoft(small, sm, b, 4.0) : video.sample(s, b);
         if (u.retouch.x > 0.0 && raw.a > 0.99) raw.rgb = vgRetouch(clamp(raw.rgb, 0.0, 1.0), b, u, video, under, s, su);

@@ -405,12 +405,11 @@ struct VideoPreviewTools: View {
 
     private func cover(_ clip: VideoClip, _ c: VideoCover, _ b: VideoTrackPoint, _ place: VideoPlacement, _ at: Double) -> some View {
         let s = place.source, f = place.frame
-        func x(_ v: Double) -> Double { (f.x + (v - s.x) / s.w * f.w) * w }
-        func y(_ v: Double) -> Double { (f.y + (v - s.y) / s.h * f.h) * h }
+        let size = model.pictureSize(clip), middle = place.shown(b.x, b.y, aspect: size.map { $0.width / max(1, $0.height) } ?? 1)
         let bw = b.w * c.size / s.w * f.w * w, bh = b.h * c.size / s.h * f.h * h
         // As long on the screen whatever the clip's speed.
         let reach = VideoCoverChange.seconds * clip.rate(ofSource: at)
-        return VideoBox(rect: CGRect(x: x(b.x) - bw / 2, y: y(b.y) - bh / 2, width: bw, height: bh), selected: true, name: c.kind.label, round: true,
+        return VideoBox(rect: CGRect(x: middle.x * w - bw / 2, y: middle.y * h - bh / 2, width: bw, height: bh), selected: true, name: c.kind.label, round: true,
                         tap: {}, double: {},
                         move: { by, done in
                             if done { return model.endDrag() }

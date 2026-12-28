@@ -13,10 +13,20 @@ enum VideoFill: String, Codable, CaseIterable, Sendable {
     }
 }
 
-/** Where a clip's picture lands: [source] of it (fractions of the picture) drawn into [frame] (fractions of the frame). */
+/**
+ * Where a clip's picture lands: [source] of it (fractions of the picture), turned by [turn] (radians, clockwise) round its
+ * own middle, drawn into [frame] (fractions of the frame).
+ */
 struct VideoPlacement: Equatable, Sendable {
     var source: VideoRect
     var frame: VideoRect
+    var turn = 0.0
+
+    /** Where the place ([x], [y]) of a picture of width / height [aspect] shows, in fractions of the frame. */
+    func shown(_ x: Double, _ y: Double, aspect: Double) -> (x: Double, y: Double) {
+        let dx = (x - source.x - source.w / 2) * aspect, dy = y - source.y - source.h / 2, c = cos(turn), s = sin(turn)
+        return (frame.x + ((c * dx + s * dy) / aspect / source.w + 0.5) * frame.w, frame.y + ((c * dy - s * dx) / source.h + 0.5) * frame.h)
+    }
 
     /**
      * [crop] of a [sourceWidth] × [sourceHeight] picture in an [outWidth] × [outHeight] frame. Filling the frame crops the
@@ -178,148 +188,6 @@ struct VideoTrack: Codable, Equatable, Sendable {
         }
         if last.t < to - 0.15 { add(last.t, to) }
         return spans
-    }
-}
-
-// MARK: Steadying
-
-/**
- * Steadies a hand-held clip from the picture alone (the web Video page's `stab.ts`): how far each frame moved against the
- * one before, that path smoothed, and the difference taken out of the frame's place, held inside the margin a small zoom
- * leaves. Shifts only; it doesn't undo turning or rolling shutter.
- */
-struct VideoStabiliser: Codable, Equatable, Sendable {
-    static let zoom = 1.1
-    static let analysisWidth = 192
-    static let smoothSeconds = 0.5
-    static var margin: Double { (1 - 1 / zoom) / 2 }
-
-    /** Source times of the frames, and how far to shift the sampled rect in fractions of the picture. */
-    var times: [Double]
-    var x: [Double]
-    var y: [Double]
-
-    /** From the motion of each frame against the last ([shifts], in fractions of the picture; the first is ignored). */
-    init(times: [Double], shifts: [(dx: Double, dy: Double)]) {
-        self.times = times
-        let n = min(times.count, shifts.count)
-        guard n > 1 else {
-            x = [Double](repeating: 0, count: times.count)
-            y = x
-            return
-        }
-        var px = [Double](repeating: 0, count: n), py = px
-        for i in 1..<n {
-            px[i] = px[i - 1] + shifts[i].dx
-            py[i] = py[i - 1] + shifts[i].dy
-        }
-        let frame = max(1e-3, (times[n - 1] - times[0]) / Double(n - 1))
-        let sigma = max(1, Self.smoothSeconds / frame)
-        let sx = Self.smooth(px, sigma: sigma), sy = Self.smooth(py, sigma: sigma)
-        let m = Self.margin
-        // What is at P should be at S, so the sampled rect moves by P - S.
-        x = (0..<n).map { max(-m, min(m, px[$0] - sx[$0])) }
-        y = (0..<n).map { max(-m, min(m, py[$0] - sy[$0])) }
-        self.times = Array(times.prefix(n))
-    }
-
-    /** The analysis is made on the file's upright frames; this is it for a clip turned and mirrored by the person. */
-    func displayed(turns: Int, flip: Bool) -> VideoStabiliser {
-        var out = self
-        for _ in 0..<(((turns % 4) + 4) % 4) { (out.x, out.y) = (out.y.map { -$0 }, out.x) }
-        if flip { out.x = out.x.map { -$0 } }
-        return out
-    }
-
-    /** Gaussian smoothing of [path], the ends held. */
-    static func smooth(_ path: [Double], sigma: Double) -> [Double] {
-        let n = path.count
-        guard n > 0 else { return [] }
-        let radius = max(1, Int((sigma * 3).rounded(.up)))
-        let weights = (-radius...radius).map { exp(-Double($0 * $0) / (2 * sigma * sigma)) }
-        let total = weights.reduce(0, +)
-        return (0..<n).map { i in
-            var s = 0.0
-            for k in -radius...radius { s += weights[k + radius] * path[min(n - 1, max(0, i + k))] }
-            return s / total
-        }
-    }
-
-    /** The shift at source time [t]: the nearest frame's, since between two frames there is no picture to steady. */
-    func shift(at t: Double) -> (x: Double, y: Double) {
-        guard !times.isEmpty, x.count == times.count, y.count == times.count else { return (0, 0) }
-        var lo = 0, hi = times.count - 1
-        while hi - lo > 1 {
-            let mid = (lo + hi) / 2
-            if times[mid] <= t { lo = mid } else { hi = mid }
-        }
-        let i = abs(times[lo] - t) <= abs(times[hi] - t) ? lo : hi
-        return (x[i], y[i])
-    }
-
-    /**
-     * How far the picture moved from [a] to [b] ([w] x [h] grey, row by row), in pixels: the shift with the least mean
-     * difference, found on half-size copies first and refined to a fraction of a pixel.
-     */
-    static func estimateShift(_ a: [UInt8], _ b: [UInt8], _ w: Int, _ h: Int) -> (dx: Double, dy: Double) {
-        guard w >= 32, h >= 32, a.count >= w * h, b.count >= w * h else { return (0, 0) }
-        let hw = w / 2, hh = h / 2
-        func half(_ p: [UInt8]) -> [UInt8] {
-            var out = [UInt8](repeating: 0, count: hw * hh)
-            for y in 0..<hh {
-                for x in 0..<hw {
-                    let i = 2 * y * w + 2 * x
-                    out[y * hw + x] = UInt8((Int(p[i]) + Int(p[i + 1]) + Int(p[i + w]) + Int(p[i + w + 1]) + 2) / 4)
-                }
-            }
-            return out
-        }
-        /** Mean absolute difference of [p] and [q] with q's content moved by (dx, dy), over their middles. */
-        func cost(_ p: [UInt8], _ q: [UInt8], _ w: Int, _ h: Int, _ dx: Int, _ dy: Int, margin: Int, step: Int) -> Double {
-            var sum = 0, n = 0
-            p.withUnsafeBufferPointer { p in
-                q.withUnsafeBufferPointer { q in
-                    var y = margin
-                    while y < h - margin {
-                        var x = margin
-                        while x < w - margin {
-                            sum += abs(Int(p[y * w + x]) - Int(q[(y + dy) * w + x + dx]))
-                            n += 1
-                            x += step
-                        }
-                        y += step
-                    }
-                }
-            }
-            return n > 0 ? Double(sum) / Double(n) : .infinity
-        }
-        let ha = half(a), hb = half(b)
-        let reach = min(12, min(hw, hh) / 4 - 1)
-        var best = (c: Double.infinity, dx: 0, dy: 0)
-        for dy in -reach...reach {
-            for dx in -reach...reach {
-                // A flat picture matches everywhere: staying put wins a tie.
-                let c = cost(ha, hb, hw, hh, dx, dy, margin: reach, step: 2) + 0.002 * Double(abs(dx) + abs(dy))
-                if c < best.c { best = (c, dx, dy) }
-            }
-        }
-        let margin = 2 * reach + 3
-        guard margin * 2 < min(w, h) else { return (Double(best.dx * 2), Double(best.dy * 2)) }
-        var fine = (c: Double.infinity, dx: 0, dy: 0)
-        for dy in (best.dy * 2 - 2)...(best.dy * 2 + 2) {
-            for dx in (best.dx * 2 - 2)...(best.dx * 2 + 2) {
-                let c = cost(a, b, w, h, dx, dy, margin: margin, step: 1) + 0.002 * Double(abs(dx) + abs(dy))
-                if c < fine.c { fine = (c, dx, dy) }
-            }
-        }
-        /** Where between the neighbours the least lies: the two sides of an absolute difference are straight lines. */
-        func between(_ l: Double, _ m: Double, _ r: Double) -> Double {
-            let slope = max(l, r) - m
-            return slope > 1e-9 ? min(0.5, max(-0.5, (l - r) / (2 * slope))) : 0
-        }
-        func at(_ x: Int, _ y: Int) -> Double { cost(a, b, w, h, fine.dx + x, fine.dy + y, margin: margin, step: 1) }
-        let m = at(0, 0)
-        return (Double(fine.dx) + between(at(-1, 0), m, at(1, 0)), Double(fine.dy) + between(at(0, -1), m, at(0, 1)))
     }
 }
 

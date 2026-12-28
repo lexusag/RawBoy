@@ -283,7 +283,7 @@ struct VideoClip: Codable, Equatable, Identifiable, Sendable {
     var covers: [VideoCover] = []
     /** What RawBoy has looked for in the clip to cover it. */
     var searched: VideoCoverSearch?
-    /** Steady the picture (from an analysis kept in the caches); zooms in by [VideoStabiliser.zoom]. */
+    /** Steady the picture (by its motion data, or an analysis kept in the caches); zooms in by [VideoStabiliser.zoom]. */
     var stabilise = false
     /** The clip's own sound with the voice cleaned, mixed in by its amount. */
     var voice: VideoVoice?
