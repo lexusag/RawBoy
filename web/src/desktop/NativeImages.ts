@@ -12,9 +12,10 @@ export interface Written {
   file: number;
 }
 
-/** Gives [written] the first free name from [nameFor]. */
-export async function keep(files: FileHost, folder: Folder, nameFor: NameFor, { file }: Written): Promise<string> {
+/** Gives [written] the first free name from [nameFor], unless [signal] stops it before. */
+export async function keep(files: FileHost, folder: Folder, nameFor: NameFor, { file }: Written, signal?: AbortSignal): Promise<string> {
   for (let counter = 0; counter <= 999; counter++) {
+    signal?.throwIfAborted();
     const name = nameFor(counter);
     if (await call<boolean>('keep_file', { file, path: files.paths.join(folder.path, name) })) return name;
   }

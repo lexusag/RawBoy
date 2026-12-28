@@ -90,7 +90,8 @@ In Browse:
 | Your LUTs | the folder you chose in the LUT section; RawBoy only reads it |
 | Presets, settings, Auto's analysis cache (up to 1 GB) | `%LOCALAPPDATA%\app.rawboy.desktop` |
 
-Exports and packed files never replace an existing one. Pack lists raws that are only in the cloud, but doesn't read them. Elsewhere, photos that are only in the cloud (OneDrive and the like) are left out of folders,
+Exports and packed files never replace an existing one. If Pack is to move raws to the Recycle Bin, each goes only once its own DNG is whole on
+the disk, and none after Stop; **Pack Again** needs the raw to be there. Pack lists raws that are only in the cloud, but doesn't read them. Elsewhere, photos that are only in the cloud (OneDrive and the like) are left out of folders,
 as opening them would download them; click one in the filmstrip, or pick it with Open, to get it.
 
 While RawBoy exports a batch or packs, the computer doesn't go to sleep by itself, and signing out or shutting down first shows what it would

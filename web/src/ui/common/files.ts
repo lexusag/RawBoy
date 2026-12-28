@@ -262,15 +262,28 @@ export const besidePhotos = (like: Folder, subfolder: string): OutputFolder => (
   forPhoto: (photo) => intoSubfolder(localFolder(platform().folderOf!(photo)!), subfolder),
 });
 
-/** Writes [blob] into [folder] under the first free name from [nameFor] (counter 0, 1, ...), like MediaStoreOutput. */
+/** The paths [writeUnique] is looking at or writing, in lower case: Windows and macOS tell no names apart by case. */
+const beingWritten = new Set<string>();
+
+/**
+ * Writes [blob] into [folder] under the first free name from [nameFor] (counter 0, 1, ...), like MediaStoreOutput. Several can write
+ * at once: a name one of them has taken is not free for the others, though no file is there yet.
+ */
 export async function writeUnique(folder: Folder, nameFor: (counter: number) => string, blob: Blob): Promise<string> {
   const { files } = platform();
   for (let counter = 0; counter <= 999; counter++) {
     const name = nameFor(counter);
     const path = files.paths.join(folder.path, name);
-    if (await exists(files, path)) continue;
-    await platform().write(path, blob);
-    return name;
+    const key = path.toLowerCase();
+    if (beingWritten.has(key)) continue;
+    beingWritten.add(key);
+    try {
+      if (await exists(files, path)) continue;
+      await platform().write(path, blob);
+      return name;
+    } finally {
+      beingWritten.delete(key);
+    }
   }
   throw new Error(`Too many files named ${nameFor(0)}`);
 }

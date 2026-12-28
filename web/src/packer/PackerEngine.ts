@@ -27,13 +27,17 @@ export interface Packed {
   info: PackInfo;
   /** Where it is, if that is known. */
   path?: string;
+  /** The DNG itself, where it can be read again. */
+  dng?: File;
+  /** The raw isn't where it was any more: it went into the Recycle Bin. */
+  recycled?: boolean;
   /** What didn't work beside the packing itself, for the list. */
   notes?: string[];
 }
 
 /** About one file while it is packed; an engine may not know about any of it. */
 export interface PackRunning {
-  /** Stops it: nothing is written, and `pack` rejects with an `AbortError`. */
+  /** Stops it: nothing is written, and `pack` rejects with an `AbortError`. Once the DNG has its name, the file counts as packed. */
   signal?: AbortSignal;
   /** 0 to 1. */
   onProgress?: (fraction: number) => void;
@@ -65,7 +69,8 @@ export class PackerWorker implements PackerEngine {
   private readonly pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
   readonly ready: Promise<EngineInitResult>;
 
-  constructor() {
+  /** [stops]: gives a file up when asked to. Else it is packed to its end and written, as the web page's "Stop after these" says. */
+  constructor(private readonly stops = false) {
     this.worker.onmessage = (ev: MessageEvent<{ id: number; ok: boolean; result?: unknown; error?: string }>) => {
       const p = this.pending.get(ev.data.id);
       if (!p) return;
@@ -97,9 +102,11 @@ export class PackerWorker implements PackerEngine {
     return this.call({ op: 'inspect', bytes: await file.arrayBuffer() });
   }
 
-  async pack(file: File, options: PackOptions, output: Output, nameFor: (counter: number) => string): Promise<Packed> {
+  async pack(file: File, options: PackOptions, output: Output, nameFor: (counter: number) => string, { signal }: PackRunning = {}): Promise<Packed> {
     const { dng, info } = await this.call<{ dng: Uint8Array; info: PackInfo }>({ op: 'pack', bytes: await file.arrayBuffer(), options });
     const blob = new Blob([dng as BlobPart], { type: 'image/x-adobe-dng' });
+    // The worker can't be interrupted, but what it made needn't be written.
+    if (this.stops) signal?.throwIfAborted();
     let name = nameFor(0);
     if (output.kind === 'folder') name = await localFolder(output.folder).write(nameFor, blob);
     else saveBlob(name, blob);

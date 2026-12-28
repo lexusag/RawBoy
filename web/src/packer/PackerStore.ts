@@ -24,6 +24,10 @@ export interface PackItem {
   /** Where the DNG is, where that is known, and what didn't work beside the packing. */
   outPath?: string;
   notes?: string[];
+  /** The DNG itself, where it can be read again. */
+  dng?: File;
+  /** The raw went into the Recycle Bin: [file] can't be read any more. */
+  recycled?: boolean;
   /** The names of the folders it came in, from the one that was added on. */
   under?: readonly string[];
   /** Only a placeholder of a cloud sync folder is here: nothing may read it. */
@@ -31,10 +35,15 @@ export interface PackItem {
 }
 
 /** What packing says about a file. */
-const UNPACKED = { error: undefined, progress: undefined, outSize: undefined, outName: undefined, outPath: undefined, notes: undefined, result: undefined } satisfies Partial<PackItem>;
+const UNPACKED = { error: undefined, progress: undefined, outSize: undefined, outName: undefined, outPath: undefined, notes: undefined, dng: undefined, recycled: undefined, result: undefined } satisfies Partial<PackItem>;
 
-/** Whether a run takes the file without being asked to pack it again. */
-export const isPackable = (it: PackItem) => it.status === 'inspecting' || it.status === 'ready' || (it.status === 'error' && it.info != null);
+/** Whether a run takes the file without being asked to pack it again. One that is only in the cloud has to be tried again by hand. */
+export const isPackable = (it: PackItem) => it.status === 'inspecting' || it.status === 'ready' || (it.status === 'error' && it.info != null && !it.onlineOnly);
+
+/** Whether the file is packed and its raw still there. */
+export const canPackAgain = (it: PackItem) => it.status === 'done' && !it.recycled;
+
+const isFinished = (it: PackItem) => it.status === 'done' || it.status === 'error';
 
 export type PackItemInput = File | { file: File; folder?: string; under?: readonly string[]; onlineOnly?: boolean };
 
@@ -132,6 +141,8 @@ export interface PackerState {
   running: boolean;
   /** The files in the current run, in order; empty when nothing runs. Drives the pinned progress bar. */
   runIds: number[];
+  /** Files the current run has finished with that were taken off the list since: they still count. */
+  runGone: PackItem[];
   /** Stop was pressed: the run ends after the files being packed now. */
   stopping: boolean;
   /** The engine failed to load (e.g. a build without the DNG SDK). */
@@ -140,11 +151,15 @@ export interface PackerState {
   sort: PhotoSort;
 }
 
-/** How far a run is. Files removed from the list drop out of it. */
-export function runProgress({ items, runIds }: Pick<PackerState, 'items' | 'runIds'>) {
+/** The files of the current run. Those taken off the list before their turn drop out of it. */
+function filesOfRun({ items, runIds, runGone }: Pick<PackerState, 'items' | 'runIds' | 'runGone'>): PackItem[] {
   const ids = new Set(runIds);
-  const run = items.filter((it) => ids.has(it.id));
-  const isFinished = (it: PackItem) => it.status === 'done' || it.status === 'error';
+  return [...runGone, ...items.filter((it) => ids.has(it.id))];
+}
+
+/** How far a run is. */
+export function runProgress(state: Pick<PackerState, 'items' | 'runIds' | 'runGone'>) {
+  const run = filesOfRun(state);
   const sum = (part: (it: PackItem) => number) => run.reduce((s, it) => s + it.file.size * part(it), 0);
   const total = sum(() => 1);
   // By size: a 60 MB file takes longer than a 20 MB one.
@@ -171,7 +186,7 @@ interface Run {
   lanes: number[];
   atOnce: number;
   active: number;
-  ended: () => void;
+  ended: (did: PackRun) => void;
 }
 
 export const SORT_KEY = 'rawboy.packer.sort';
@@ -182,6 +197,7 @@ export class PackerStore {
     items: [],
     running: false,
     runIds: [],
+    runGone: [],
     stopping: false,
     engineError: null,
     sort: savedSort(SORT_KEY),
@@ -310,20 +326,29 @@ export class PackerStore {
   /** Takes files off the list, except those being packed. */
   remove(...ids: number[]) {
     const gone = new Set(ids);
-    this.set({ items: this.state.items.filter((it) => !gone.has(it.id) || it.status === 'packing') });
+    this.takeOff((it) => gone.has(it.id));
+  }
+
+  /** Takes the files that [isGone] off the list, except those being packed. The run keeps count of the ones it has finished. */
+  private takeOff(isGone: (it: PackItem) => boolean) {
+    const { items, runIds, runGone } = this.state;
+    const gone = new Set(items.filter((it) => it.status !== 'packing' && isGone(it)));
+    const inRun = new Set(runIds);
+    this.set({
+      items: items.filter((it) => !gone.has(it)),
+      runGone: [...runGone, ...[...gone].filter((it) => inRun.has(it.id) && isFinished(it))],
+    });
   }
 
   /** Removes every file in [folder] that is not currently being packed. */
   removeFolder(folder: string | null | undefined) {
     const target = folder ?? undefined;
-    this.set({
-      items: this.state.items.filter((it) => (it.folder ?? undefined) !== target || it.status === 'packing'),
-    });
+    this.takeOff((it) => (it.folder ?? undefined) === target);
   }
 
   /** Drops finished and failed files from the list. */
   clearDone() {
-    this.set({ items: this.state.items.filter((it) => it.status !== 'done' && it.status !== 'error') });
+    this.takeOff(isFinished);
   }
 
   clearAll() {
@@ -341,29 +366,31 @@ export class PackerStore {
     const ids = this.state.items.filter((it) => isPackable(it) || (!this.asApp && it.status === 'done')).map((it) => it.id);
     if (!ids.length) return null;
     this.cancelled = false;
-    this.set({ running: true, runIds: [], stopping: false });
-    await new Promise<void>((ended) => {
+    this.set({ running: true, runIds: [], runGone: [], stopping: false });
+    return new Promise<PackRun>((ended) => {
       const lanes = Array.from({ length: settings.filesAtOnce || autoFilesAtOnce() }, (_, i) => i);
       this.run = { settings, output, lanes, atOnce: lanes.length, active: 0, ended };
       this.enqueue(ids);
     });
+  }
+
+  /** Ends the run in one go: a file added while this was half done would be packed by a run nobody sees. */
+  private end(run: Run) {
     this.run = null;
-    const inRun = new Set(this.state.runIds);
-    const run: PackRun = { done: 0, failed: 0, stopped: false, before: 0, after: 0 };
-    for (const it of this.state.items) {
-      if (!inRun.has(it.id)) continue;
+    const did: PackRun = { done: 0, failed: 0, stopped: false, before: 0, after: 0 };
+    for (const it of filesOfRun(this.state)) {
       if (it.status === 'done') {
-        run.done++;
-        run.before += it.file.size;
-        run.after += it.outSize ?? 0;
-      } else if (it.status === 'error') run.failed++;
+        did.done++;
+        did.before += it.file.size;
+        did.after += it.outSize ?? 0;
+      } else if (it.status === 'error') did.failed++;
       else if (it.status === 'waiting') {
-        run.stopped = true;
+        did.stopped = true;
         this.setBack(it);
       }
     }
-    this.set({ running: false, runIds: [], stopping: false });
-    return run;
+    this.set({ running: false, runIds: [], runGone: [], stopping: false });
+    run.ended(did);
   }
 
   /** Puts files into the run's queue. */
@@ -391,7 +418,7 @@ export class PackerStore {
         this.packNext();
       });
     }
-    if (!run.active) run.ended();
+    if (!run.active) this.end(run);
   }
 
   private async packOne(item: PackItem, lane: number, threads: number, { settings, output }: Run) {
@@ -400,12 +427,12 @@ export class PackerStore {
     this.update(item.id, { status: 'packing' });
     try {
       const suffix = settings.nameSuffix ? settingsSuffix(settings) : '';
-      const { name, size, info, path, notes } = await this.worker(lane).pack(
+      const { name, size, info, path, notes, dng, recycled } = await this.worker(lane).pack(
         item.file, packOptions(settings, threads), output, (c) => outputName(item.file.name, c, suffix),
         { signal: stop.signal, under: item.under, onProgress: (progress) => this.update(item.id, { progress }) },
       );
       const now = this.state.items.find((it) => it.id === item.id);
-      this.update(item.id, { status: 'done', outSize: size, outName: name, outPath: path, notes, result: info, info: now?.info ?? info, onlineOnly: false });
+      this.update(item.id, { status: 'done', outSize: size, outName: name, outPath: path, notes, dng, recycled, result: info, info: now?.info ?? info, onlineOnly: false });
     } catch (e) {
       if ((e as Error | undefined)?.name === 'AbortError') return this.update(item.id, { status: 'waiting', progress: undefined });
       this.update(item.id, { status: 'error', error: e instanceof Error ? e.message : String(e), onlineOnly: e instanceof OnlineOnlyError });
@@ -420,24 +447,25 @@ export class PackerStore {
     }
   }
 
-  /** Lists a file as it was before a run: read, or to be read now as if just added. */
+  /** Lists a file as it was before a run: read, or to be read now as if just added. One that was only in the cloud is read again. */
   private setBack(item: PackItem) {
-    this.update(item.id, { ...UNPACKED, status: item.info ? 'ready' : 'inspecting' });
-    if (!item.info) this.inspect(item.id);
+    const isRead = item.info != null && !item.onlineOnly;
+    this.update(item.id, { ...UNPACKED, status: isRead ? 'ready' : 'inspecting' });
+    if (!isRead) this.inspect(item.id);
   }
 
   /** Tries the failed ones among [ids] again: at once while a run goes on. */
   retry(ids: ReadonlySet<number>) {
-    this.again(ids, 'error');
+    this.again(ids, (it) => it.status === 'error');
   }
 
-  /** Lists packed files as still to be packed: the next run, or the one going on, writes them again under new names. */
+  /** Lists packed files whose raws are still there as still to be packed: the next run, or the one going on, writes them again under new names. */
   packAgain(ids: ReadonlySet<number>) {
-    this.again(ids, 'done');
+    this.again(ids, canPackAgain);
   }
 
-  private again(ids: ReadonlySet<number>, status: ItemStatus) {
-    const items = this.state.items.filter((it) => ids.has(it.id) && it.status === status);
+  private again(ids: ReadonlySet<number>, isMeant: (it: PackItem) => boolean) {
+    const items = this.state.items.filter((it) => ids.has(it.id) && isMeant(it));
     if (!items.length) return;
     if (this.joins) this.enqueue(items.map((it) => it.id));
     else for (const it of items) this.setBack(it);
