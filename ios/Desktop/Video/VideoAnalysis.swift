@@ -333,7 +333,7 @@ enum VideoCache {
         return folder.appendingPathComponent("\(String(h, radix: 16))-\(kind).\(ext)")
     }
 
-    /** `RawBoy Proxies/<name> (<what>).<ext>` beside [source] (in the caches when that folder can't be written). */
+    /** `<name> (<what>).<ext>` where [source]'s proxy would go: see `VideoConverter.proxyURL`. */
     static func derived(from source: URL, _ what: String, extension ext: String) -> URL {
         let folder = VideoConverter.proxyURL(for: source).deletingLastPathComponent()
         return folder.appendingPathComponent("\(source.deletingPathExtension().lastPathComponent) (\(what)).\(ext)")

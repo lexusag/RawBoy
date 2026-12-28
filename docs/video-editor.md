@@ -147,6 +147,8 @@ clip's name has what concerns its file: **Recorded As**, **Patch Dropped Frames*
   Clips are done one at a time, patched dropped frames included; the job says how many more wait behind it.
   Before each one the free space on that disk is checked: without room for the copy and 2 GB to spare it isn't started,
   the video says so, and the clip keeps its setting.
+  **Settings (⌘,) › Video › Scratch folder** puts these copies, and the proxies, in a folder of your choice instead, for
+  example on a fast external disk. While that folder can't be written they go beside the clips.
 - **Dropped frames:** the panel says how many frames the camera left out of a clip, and at how many places. **Patch dropped
   frames** also looks for places where the last frame was only repeated, and puts new frames in all of them. The arrows go
   from place to place, **In All Clips** does the same for the rest.

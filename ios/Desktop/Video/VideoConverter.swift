@@ -29,9 +29,12 @@ enum VideoConverter {
             .appendingPathComponent(source.deletingPathExtension().lastPathComponent + " (proxy).mov")
     }
 
-    /** Where [source]'s proxy goes: [localProxyURL] when its folder can be written, else the caches. */
-    static func proxyURL(for source: URL) -> URL {
+    /** Where [source]'s proxy goes: the scratch folder if one is set, else [localProxyURL] when its folder can be written, else the caches. */
+    static func proxyURL(for source: URL, scratch: URL? = VideoScratch.chosen) -> URL {
         let local = localProxyURL(for: source)
+        if let scratch, let folder = VideoScratch.folder(for: source, in: scratch) {
+            return folder.appendingPathComponent(local.lastPathComponent)
+        }
         let folder = local.deletingLastPathComponent()
         if (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)) != nil,
            FileManager.default.isWritableFile(atPath: folder.path) {
@@ -52,6 +55,9 @@ enum VideoConverter {
             throw Failure(message: "\(source.lastPathComponent) needs ffmpeg to be converted. Install it (for example with "
                 + "Homebrew: brew install ffmpeg) and add the file again.")
         }
+        // One made before the scratch folder was chosen is still good.
+        let beside = localProxyURL(for: source)
+        if VideoCache.isFresh(beside, from: source) { return beside }
         let output = proxyURL(for: source)
         let fm = FileManager.default
         if let made = (try? fm.attributesOfItem(atPath: output.path))?[.modificationDate] as? Date,

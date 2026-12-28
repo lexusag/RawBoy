@@ -936,6 +936,20 @@ final class VideoEditorUITests: XCTestCase {
         XCTAssertNil(m.message)
     }
 
+    func testScratchFolderTakesTheCopies() throws {
+        let scratch = folder.appendingPathComponent("Scratch", isDirectory: true)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        let a = folder.appendingPathComponent("A/clip.mov"), b = folder.appendingPathComponent("B/clip.mov")
+        let first = VideoConverter.proxyURL(for: a, scratch: scratch)
+        XCTAssertTrue(first.path.hasPrefix(scratch.path + "/RawBoy Proxies/"))
+        // The same name from another card doesn't land on it.
+        XCTAssertNotEqual(first, VideoConverter.proxyURL(for: b, scratch: scratch))
+        // A disk that is gone: beside the clip, and nothing is made in its place.
+        let gone = folder.appendingPathComponent("Gone", isDirectory: true)
+        XCTAssertEqual(VideoConverter.proxyURL(for: a, scratch: gone), VideoConverter.localProxyURL(for: a))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: gone.path))
+    }
+
     func testFrameJobsRunOneAtATime() async throws {
         let m = model()
         let works = (0..<4).map { _ in VideoWork() }
