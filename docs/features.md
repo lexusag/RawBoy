@@ -259,7 +259,8 @@ flat clips quickly on a phone; editing moves to **RawBoy Desktop's Video mode** 
   picture (with the phone's motion data or without), whole picture over a blurred copy, safe areas; covers with Censor's looks (lens blur, light leaks, lens
   flares) that follow what they hide, 16 on the picture at once; **Auto Cover** finds and covers private parts, faces or both in every clip, on request only bare skin.
 - **Words and sound:** titles, pictures and clips above, captions in Ukrainian and English written on the Mac (SRT / VTT),
-  music that goes down under speech, even loudness (-14 LUFS), voice clean-up, voice-over.
+  music that goes down under speech, instrumental music made from a description on the Mac (Stable Audio 3 Small, an optional
+  1.7 GB download), even loudness (-14 LUFS), voice clean-up, voice-over.
 - **Looks and movement:** the web page's grade in Metal plus white balance, highlights, shadows, saturation; Rec.709, Apple
   Log, HLG, Sony S-Log3, Fujifilm F-Log / F-Log2, Nikon N-Log; every look shown on your own frame, matching two clips, histogram and
   clipping; speed 10-2000% with ramps, blended or drawn frames for slow motion, dropped frames found and patched, denoise per clip (Auto or manual), automatic skin retouch, nine transitions, light leaks and lens flares, photos with Ken Burns moves.

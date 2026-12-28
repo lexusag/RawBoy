@@ -455,6 +455,7 @@ struct VideoInspector: View {
             }
             VideoRow {
                 Button("Add Music…") { model.addSoundPanel() }
+                if model.musicMaker != nil { Button("Generate Music…") { model.showMusic() } }
                 Button(model.recordingFrom == nil ? "Record a Voice-over" : "Stop Recording") { model.toggleVoiceOver() }.disabled(model.shown.clips.isEmpty)
             }
             .controlSize(.small)

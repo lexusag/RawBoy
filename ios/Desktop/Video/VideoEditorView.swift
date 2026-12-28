@@ -31,6 +31,7 @@ struct VideoEditorView: View {
         .sheet(isPresented: $model.showingExport) { VideoExportSheet(model: model).interfaceScaled() }
         .sheet(isPresented: $model.showingMontage) { VideoMontageSheet(model: model).interfaceScaled() }
         .sheet(isPresented: $model.showingPaste) { VideoPasteSheet(model: model).interfaceScaled() }
+        .sheet(isPresented: $model.showingMusic) { VideoMusicSheet(model: model).interfaceScaled() }
         .alert(model.message ?? "", isPresented: Binding(get: { model.message != nil }, set: { if !$0 { model.message = nil } })) {
             Button("OK") { model.message = nil }
         }
@@ -498,6 +499,7 @@ struct VideoEditBar: View {
             Button("Logo or Picture Above…") { model.addAbovePanel() }.disabled(empty)
             Divider()
             Button("Music or Sound…") { model.addSoundPanel() }
+            if model.musicMaker != nil { Button("Generate Music…") { model.showMusic() } }
             Button("Light Leak") { model.addLight(.leak) }.disabled(empty)
             Button("Lens Flare") { model.addLight(.flare) }.disabled(empty)
             Divider()

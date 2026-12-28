@@ -144,6 +144,14 @@ final class VideoEditorModel: ObservableObject {
 
     /** Writes captions from speech; set by the app (it brings its own speech model). */
     var captioner: VideoCaptioning?
+    /** Makes music from a description; set by the app (it brings its own model), so nil means the command isn't there. */
+    var musicMaker: VideoMusicMaking?
+    /** The model's files and where they are kept. */
+    var musicModel = VideoMusicModel.standard
+    var musicFolder = VideoMusicModel.folder
+    @Published var showingMusic = false
+    /** What Generate Music holds: the form, the job and the take being listened to. */
+    @Published var music = VideoMusicState()
     let thumbs = VideoThumbs()
     let recorder = VideoRecorder()
     let fullScreen = VideoFullScreen()
@@ -575,8 +583,11 @@ final class VideoEditorModel: ObservableObject {
         for url in panel.urls { addAudio(url) }
     }
 
-    /** Adds a sound track at [at], else at the playhead (the first at 0, looped to the end); [voice] makes it a voice-over. */
-    func addAudio(_ url: URL, at: Double? = nil, voice: Bool = false) {
+    /**
+     * Adds a sound track at [at], else at the playhead (the first at 0, looped to the end); [voice] makes it a voice-over,
+     * [loop] says whether it repeats instead of that rule.
+     */
+    func addAudio(_ url: URL, at: Double? = nil, voice: Bool = false, loop: Bool? = nil) {
         Task {
             do {
                 let m = try await load(url)
@@ -588,7 +599,7 @@ final class VideoEditorModel: ObservableObject {
                 let start = at ?? (first ? 0 : editTime(currentTime))
                 var a = VideoAudio(path: url.path)
                 a.start = start
-                a.loop = first && !voice && at == nil
+                a.loop = loop ?? (first && !voice && at == nil)
                 a.isVoice = voice
                 if voice { a.fadeOut = 0 }
                 edit { $0.audio.append(a) }

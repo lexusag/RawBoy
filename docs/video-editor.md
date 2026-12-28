@@ -167,6 +167,19 @@ Any number of sound tracks. Music goes down only **while someone speaks** in the
 brings the whole video to -14 LUFS with peaks below -1 dB, what the sites play at. **Record a Voice-over** records the
 microphone while the video plays. **Markers on the Beats** marks a song's beats.
 
+**Generate Music…** (the Add menu, the panel's *Music and voice* section, the Video menu) makes an instrumental track
+from a description, on this Mac: **Stable Audio 3 Small** (Stability AI). Pick a starting point or write your own (in English),
+a length (the video's own, 5 to 120 s; a longer video gets 120 s with *Repeat to the end* on) and, if you like, a tempo.
+**Listen**, ask for **Another**, then **Add to Video**: a normal music track, one step to undo, saved as `Music N.wav`
+(24-bit) beside the project, where voice-overs go. It is levelled to -1 dBFS at most (never clipped) and faded out at the
+end. The model, 1.7 GB, is downloaded the first time (from Hugging Face, checked by size and SHA-256, into Application
+Support; **Remove Model** takes it off again); nothing you type leaves the Mac. The download is under the
+[Stability AI Community License](https://stability.ai/community-license-agreement) and the
+[Gemma Terms of Use](https://ai.google.dev/gemma/terms). Making a minute of music takes a few seconds and about 2.5 GB of
+memory on an M4.
+
+*Powered by [Stability AI](https://stability.ai).*
+
 ### Versions
 
 The tabs over the preview (one menu in a narrow window) are the shapes the video goes out in: **Main**, and 16:9, 9:16, 4:5, 1:1 or your own. Each has its own
@@ -237,6 +250,13 @@ exact ones: 23.976, 24, 25, 29.97, 30, 50, 59.94, 60.
   `VideoVersions.swift`: versions (`applied(_:)` = the project as a version shows it), sites, extras.
 - `VideoLogCurve.swift` (the camera makers' published formulas), `VideoLoudness.swift` (BS.1770 loudness, limiter, where
   music goes down), `VideoExportSettings.swift`, `Montage.swift` (beat tracking and the planner, with the web's cases).
+- Generate Music: `VideoMusic.swift` (the request, prompt and length rules, levelling, the WAV file), `VideoMusicNpz.swift`
+  (reads the model's files, memory mapped), `VideoMusicTokenizer.swift` (SentencePiece BPE, the same ids),
+  `VideoMusicDownload.swift` (the model's files, their hashes, the resumable download), `VideoMusicStudio.swift` and
+  `VideoMusicSheet.swift` (`VideoMusicTests.swift`). The model itself is `Desktop/Music` (the only code that needs MLX,
+  compiled into the app only): a port of Stability's MLX reference. To check it after changing it or MLX, dump the
+  reference's stages and run the app with `RAWBOY_MUSIC_PROBE` / `RAWBOY_MUSIC_PARITY` (`MusicProbe.swift`). MLX is
+  pinned to 0.31.4, the last release CI's Xcode builds (later ones need Swift tools 6.3).
 
 The Mac's part (AVFoundation, Metal, Vision; tested with clips made on the spot in `VideoPipelineTests.swift`, and through the model,
 the timeline's mouse methods and the screens in `VideoEditorUITests.swift`; `RAWBOY_VIDEO_SNAPSHOTS=<folder>` keeps pictures of the screens):

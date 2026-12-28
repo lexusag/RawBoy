@@ -121,6 +121,11 @@ A glow leak (Light tool) shows 8 hollow dots on its outline: drag one with the m
 ## Lens flares
 **Light** in the top bar has three tools: **Leaks**, **Flares** and **Effects**. Flares are the web's twelve kinds: drag the white dot onto a lamp or the sun, and the round knob to point and size the flare. Generated leaks turn with a round knob or **Rotation**, and **Hide what’s under** averages the photo away beneath a leak's or a flare's bright parts.
 
+## Video mode
+
+The clip editor has its own page: [video-editor.md](video-editor.md). Its **Generate Music…** runs Stable Audio 3 Small in
+MLX; the model is downloaded on first use into `~/Library/Application Support/RawBoy Desktop/Music`.
+
 ## Not in yet
 a folder browser, Intel Macs and sandboxing (the app writes next to your photos, so it is not sandboxed).
 

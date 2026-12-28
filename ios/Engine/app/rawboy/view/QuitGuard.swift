@@ -24,6 +24,8 @@ public struct QuitWork: Equatable {
     public var packerRunning = false
     /** RawBoy Desktop's Video mode is exporting. */
     public var videoExporting = false
+    /** RawBoy Desktop's Video mode is making music, or downloading its model. */
+    public var videoMusic = false
     /** RawBoy Desktop's Video mode has project changes not saved to its `.rbvideo` file. */
     public var unsavedVideoProject: String?
 
@@ -42,6 +44,7 @@ public struct QuitWork: Equatable {
         }
         if packerRunning { out.append("The Packer is still converting files; the one in progress would be left unfinished.") }
         if videoExporting { out.append("The video is still exporting, and the file would be left unfinished.") }
+        if videoMusic { out.append("Music is still being made or its model downloaded; what has arrived of the download is kept.") }
         if let name = unsavedVideoProject { out.append("The video project \(name) has changes that are not saved.") }
         if proAutoRunning { out.append("Auto Dev is still measuring the photo.") }
         if let name = unsavedEditsOf { out.append("The latest edits to \(name) could not be saved next to the photo.") }

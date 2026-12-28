@@ -7,6 +7,8 @@ import ViewerUI
 @main
 struct RawBoyDesktopApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+    /** Before [model]: the music probe runs and quits without the app reading or writing a setting. */
+    private let probes: Void = MusicProbe.runIfRequested()
     @ObservedObject private var model = DesktopModel.shared
 
     init() {
@@ -272,6 +274,7 @@ struct DesktopCommands: Commands {
                 ForEach(VideoLightKind.allCases, id: \.self) { kind in Button(kind.label) { video.addLight(kind) } }
             }.disabled(!hasVideo)
             Button("Add Sound…") { video.addSoundPanel() }.disabled(!videoReady)
+            Button("Generate Music…") { video.showMusic() }.disabled(!videoReady || video.musicMaker == nil)
             Button(video.recordingFrom == nil ? "Record a Voice-over" : "Stop Recording") { video.toggleVoiceOver() }.disabled(!hasVideo)
             Button("New Montage…") { video.showingMontage = true }.disabled(!videoReady)
             Divider()
