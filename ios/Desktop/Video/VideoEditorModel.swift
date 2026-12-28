@@ -88,6 +88,9 @@ final class VideoEditorModel: ObservableObject {
     @Published var dirty = false
     let clock = VideoClock()
     @Published var message: String?
+    @Published var saveFailure: VideoSaveFailure?
+    /** The file the last save failed for, until one succeeds. */
+    var unsaved: URL?
     @Published var exportSettings: VideoExportSettings {
         didSet { if let data = try? JSONEncoder().encode(exportSettings) { store.set(data, forKey: Self.exportKey) } }
     }
@@ -95,6 +98,8 @@ final class VideoEditorModel: ObservableObject {
     @Published var showingExport = false
     @Published var showingMontage = false
     @Published var showingPaste = false
+    /** The "?" sheet. */
+    @Published var showingHelp = false
     @Published var jobs: [VideoExportJob] = []
     @Published var lastExport: URL?
     /** What a long import is doing ("Developing VID_… 40 %"), nil when idle. */
@@ -830,6 +835,8 @@ final class VideoEditorModel: ObservableObject {
         selected = nil
         picking = nil
         missing = []
+        unsaved = nil
+        saveFailure = nil
         project = p
         projectURL = url
         self.dirty = dirty

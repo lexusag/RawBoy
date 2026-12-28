@@ -374,7 +374,8 @@ struct DesktopCommands: Commands {
             // The version, at the top of the Help menu (the standard About panel is still the app menu's).
             Button("About \(AppVersion.line)") {}.disabled(true)
             Divider()
-            Button("RawBoy Desktop Help") { model.commands.send(.help) }.keyboardShortcut("/", modifiers: .command)
+            Button("RawBoy Desktop Help") { if videoMode { video.showHelp() } else { model.commands.send(.help) } }
+                .keyboardShortcut("/", modifiers: .command)
         }
     }
 }

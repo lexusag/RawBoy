@@ -45,6 +45,8 @@ timeline and the sheets; the picture stays sharp.
   it, **F** fills the screen, and **View** in the bar above shows the histogram and clipping, and each site's **safe area**. Nothing
   else lies on the picture: what RawBoy is working on is behind the progress button in the bar, notes stand in a line under it.
 
+**?** (beside Export and on the empty screen, or ⌘/) explains the window and lists every shortcut.
+
 | Key | Does |
 |---|---|
 | Space | Play / pause |
@@ -70,6 +72,7 @@ timeline and the sheets; the picture stays sharp.
 | ⌘Z / ⇧⌘Z | Undo / redo (a drag is one step) |
 | ⌘S / ⇧⌘S | Save the project / save as |
 | ⌘E | Export |
+| ⌘/ | Help |
 
 ### A clip
 
@@ -191,7 +194,7 @@ captions goes above them.
 ### Projects
 
 `.rbvideo` files (JSON, version 3; older ones open), next to the media by default, with paths relative to the project
-file. Once saved, a project **saves its changes by itself**. A video that was never saved, or was open when RawBoy ended,
+file. Once saved, a project **saves its changes by itself**. If a save fails, RawBoy offers **Save As…** or **Save Anyway**, which makes a missing folder again. A video that was never saved, or was open when RawBoy ended,
 is offered the next time. Files that were moved or renamed are looked for by name and length next to the project and next
 to the other clips; **Locate…** searches another folder.
 

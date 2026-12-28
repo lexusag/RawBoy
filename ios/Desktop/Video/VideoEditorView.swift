@@ -35,6 +35,16 @@ struct VideoEditorView: View {
         .alert(model.message ?? "", isPresented: Binding(get: { model.message != nil }, set: { if !$0 { model.message = nil } })) {
             Button("OK") { model.message = nil }
         }
+        .alert("Cannot save \(model.saveFailure?.url.lastPathComponent ?? "the project")",
+               isPresented: Binding(get: { model.saveFailure != nil }, set: { if !$0 { model.saveFailure = nil } }),
+               presenting: model.saveFailure) { f in
+            // The panel opens after this alert has gone.
+            Button("Save As…") { Task { model.saveAs() } }.keyboardShortcut(.defaultAction)
+            Button("Save Anyway") { Task { _ = model.write(to: f.url, force: true) } }
+            Button("Cancel", role: .cancel) {}
+        } message: { f in
+            Text("\(f.reason)\n\nFolder: \((f.url.deletingLastPathComponent().path as NSString).abbreviatingWithTildeInPath)\n\nSave Anyway makes the folder again if it is gone.")
+        }
     }
 
     private func editor(_ room: CGSize, _ size: CGFloat) -> some View {
@@ -196,6 +206,7 @@ struct VideoTopBar: View {
             Spacer(minLength: 0)
             tools(words: words)
             VideoProgressButton(model: model, words: words)
+            VideoHelpButton(model: model)
             Button("Export…") { model.showingExport = true }
                 .buttonStyle(.rawboyPrimary).foregroundStyle(RawBoyColors.amberInk).fixedSize()
                 .disabled(model.project.clips.isEmpty)
