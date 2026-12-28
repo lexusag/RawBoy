@@ -35,7 +35,7 @@ enum VideoClipTab: String, CaseIterable, Sendable {
     func isChanged(in clip: VideoClip) -> Bool {
         switch self {
         case .look: clip.grade.kind != .original
-        case .light: !clip.grade.isPlainLight || clip.retouch > 0
+        case .light: !clip.grade.isPlainLight || clip.retouch > 0 || clip.denoise.mode != .off
         case .frame: clip.crop != .full || clip.fill != .crop || clip.stabilise || clip.followOn || clip.turns != 0 || clip.flip || clip.motion != nil
         case .covers: !clip.covers.isEmpty
         case .speed: clip.speed != 1 || clip.ramp != nil || clip.between != .recorded || !clip.keepPitch || clip.patches

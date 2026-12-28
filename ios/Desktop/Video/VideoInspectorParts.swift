@@ -377,6 +377,11 @@ struct VideoOverlayPanel: View {
                 }
                 .controlSize(.small)
             }
+            if !overlay.clip.isPhoto {
+                VideoDenoiseSection(model: model, denoise: overlay.clip.denoise) { key, change in
+                    model.editOverlay(overlay.id, key) { change(&$0.clip.denoise) }
+                }
+            }
             VideoCoversSection(model: model, clip: overlay.clip, above: true)
         }
     }

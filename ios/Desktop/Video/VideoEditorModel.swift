@@ -238,6 +238,7 @@ final class VideoEditorModel: ObservableObject {
                 c.searched = nil
                 c.stabilise = false
                 c.retouch = 0
+                c.denoise = VideoClipDenoise()
                 c.turns = 0
                 c.flip = false
             }
@@ -1019,6 +1020,12 @@ final class VideoEditorModel: ObservableObject {
         generator.requestedTimeToleranceAfter = .zero
         generator.appliesPreferredTrackTransform = false
         do {
+            // Denoise over time wants the frames before this one, through the same compositor.
+            if (shown.clips + shown.overlays.map(\.clip)).contains(where: { $0.denoise.isOn }) {
+                for back in stride(from: 4, to: 0, by: -1) where t >= Double(back) / shown.fps {
+                    _ = try? await generator.image(at: VideoTimeline.time(t - Double(back) / shown.fps))
+                }
+            }
             let (image, _) = try await generator.image(at: VideoTimeline.time(t))
             let ext = url.pathExtension.lowercased()
             let type: UTType = ext == "png" ? .png : (ext == "jpg" || ext == "jpeg") ? .jpeg : .tiff
