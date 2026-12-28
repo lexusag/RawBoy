@@ -206,7 +206,7 @@ struct VideoLayerSpec: @unchecked Sendable {
     /** Sets [draw] to be denoised as the clip says, as its frame at timeline time [t]. */
     func denoise(_ draw: inout VideoLayerDraw, at t: Double) {
         draw.denoise = clip.denoise
-        draw.denoiseFrame = VideoDenoiseFrame(clip: clip.id, time: clip.sourceTime(at: t - start))
+        draw.denoiseFrame = VideoDenoiseFrame(source: clip.path, time: clip.sourceTime(at: t - start))
     }
 
     /** The faces to retouch at timeline time [t]. */
@@ -290,6 +290,11 @@ final class VideoGradeInstruction: NSObject, AVVideoCompositionInstructionProtoc
  * AVFoundation's tone mapping) and hands back BT.709 frames.
  */
 class VideoGradeCompositor: NSObject, AVVideoCompositing, @unchecked Sendable {
+    /** Tells the denoise whose frames follow on from each other. */
+    private let stream = UUID()
+
+    deinit { VideoGradeRenderer.shared?.forget(stream) }
+
     var sourcePixelBufferAttributes: [String: any Sendable]? {
         [kCVPixelBufferPixelFormatTypeKey as String: [kCVPixelFormatType_64RGBAHalf],
          kCVPixelBufferMetalCompatibilityKey as String: true]
@@ -322,7 +327,7 @@ class VideoGradeCompositor: NSObject, AVVideoCompositing, @unchecked Sendable {
         let t = request.compositionTime.seconds
         let draws = Self.draws(inst, at: t, renderer: renderer) { request.sourceFrame(byTrackID: $0) }
         renderer.render(layers: draws, into: out, frame: Int((t * inst.fps).rounded()), aids: inst.stage.aids,
-                        stream: ObjectIdentifier(self)) { error in
+                        stream: stream) { error in
             if let error {
                 request.finish(with: error)
             } else {

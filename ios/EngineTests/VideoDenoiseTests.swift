@@ -19,10 +19,11 @@ final class VideoDenoiseTests: XCTestCase {
     }
 
     /** Grey with a slow gradient, a step at [edge] of the width and noise of [sigma] in every channel. */
-    private func frame(sigma: Float, seed: UInt64, edge: Double = 0.5) throws -> CVPixelBuffer {
+    private func frame(sigma: Float, seed: UInt64, edge: Double = 0.5, width: Int? = nil, height: Int? = nil) throws -> CVPixelBuffer {
+        let width = width ?? self.width, height = height ?? self.height
         var made: CVPixelBuffer?
         CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA,
-                            [kCVPixelBufferMetalCompatibilityKey: true] as CFDictionary, &made)
+                            [kCVPixelBufferMetalCompatibilityKey: true, kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary] as CFDictionary, &made)
         let buffer = try XCTUnwrap(made)
         CVPixelBufferLockBaseAddress(buffer, [])
         defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
@@ -58,15 +59,14 @@ final class VideoDenoiseTests: XCTestCase {
         let denoiser = try VideoClipDenoiser(device: device)
         var cache: CVMetalTextureCache?
         CVMetalTextureCacheCreate(nil, nil, device, nil, &cache)
-        let clip = UUID()
-        var out: MTLTexture?
+                var out: MTLTexture?
         let read = try XCTUnwrap(device.makeBuffer(length: width * height * 8, options: .storageModeShared))
         for (i, buffer) in buffers.enumerated() {
             var cv: CVMetalTexture?
             CVMetalTextureCacheCreateTextureFromImage(nil, try XCTUnwrap(cache), buffer, nil, .bgra8Unorm, width, height, 0, &cv)
             let picture = try XCTUnwrap(cv.flatMap(CVMetalTextureGetTexture))
             let commands = try XCTUnwrap(queue.makeCommandBuffer())
-            out = denoiser.encode(commands, picture: picture, buffer: buffer, frame: VideoDenoiseFrame(clip: clip, time: Double(i) * step),
+            out = denoiser.encode(commands, picture: picture, buffer: buffer, frame: VideoDenoiseFrame(source: "a", time: Double(i) * step),
                                   settings: settings, stream: nil)
             if i == buffers.count - 1 {
                 let blit = try XCTUnwrap(commands.makeBlitCommandEncoder())
@@ -127,21 +127,34 @@ final class VideoDenoiseTests: XCTestCase {
             let before = try XCTUnwrap(VideoNoiseLevel.estimate(plain)), after = try XCTUnwrap(VideoNoiseLevel.estimate(cleaned))
             if sigma > 0 { XCTAssertLessThan(after.luma, 0.6 * before.luma) } else { XCTAssertLessThan(after.luma, 0.002) }
         }
-        var made: CVPixelBuffer?
-        CVPixelBufferCreate(nil, 3840, 2160, kCVPixelFormatType_32BGRA,
-                            [kCVPixelBufferMetalCompatibilityKey: true, kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary] as CFDictionary, &made)
-        let large = try XCTUnwrap(made)
-        var draw = VideoLayerDraw(source: .frame(large))
-        func time() -> Double {
-            _ = renderer.still([draw], width: 3840, height: 2160)
-            let start = Date()
-            for _ in 0..<10 { _ = renderer.still([draw], width: 3840, height: 2160) }
-            return Date().timeIntervalSince(start) / 10
+        // Noisy frames, one after another, as playback has them.
+        let large = try [60, 61].map { try frame(sigma: 0.03, seed: $0, width: 3840, height: 2160) }
+        var count = 0
+        func time(_ settings: VideoClipDenoise) -> Double {
+            var total = 0.0
+            for i in 0..<11 {
+                var draw = VideoLayerDraw(source: .frame(large[i % 2]))
+                draw.denoise = settings
+                draw.denoiseFrame = VideoDenoiseFrame(source: "4k", time: Double(count) / 30)
+                count += 1
+                let start = Date()
+                _ = renderer.still([draw], width: 3840, height: 2160)
+                if i > 0 { total += Date().timeIntervalSince(start) }
+            }
+            return total / 10
         }
-        let off = time()
-        draw.denoise = VideoClipDenoise(mode: .auto)
-        draw.denoiseFrame = nil
-        print(String(format: "4K frame: %.1f ms, denoised %.1f ms", off * 1000, time() * 1000))
+        let measureStart = Date()
+        for i in 0..<10 { _ = VideoNoiseLevel.estimate(large[i % 2]) }
+        print(String(format: "4K noise estimate: %.1f ms", Date().timeIntervalSince(measureStart) * 100))
+        let off = time(VideoClipDenoise())
+        print(String(format: "4K frame: %.1f ms, denoised %.1f ms", off * 1000, time(VideoClipDenoise(mode: .auto)) * 1000))
+    }
+
+    func testTheSameFrameAgainIsNotFilteredTwice() throws {
+        let buffers = try (0..<3).map { try frame(sigma: 0.03, seed: UInt64($0 + 70)) }
+        let once = try denoised(buffers, VideoClipDenoise(mode: .auto))
+        let held = try denoised(buffers + [buffers[2], buffers[2]], VideoClipDenoise(mode: .auto))
+        XCTAssertEqual(once, held)
     }
 
     func testSettingsAreReadWithDefaults() throws {

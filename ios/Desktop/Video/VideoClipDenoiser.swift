@@ -4,7 +4,8 @@ import Metal
 
 /** Which frame a layer is, for the denoise to know the one before it. */
 struct VideoDenoiseFrame: Equatable, Sendable {
-    var clip: UUID
+    /** The clip's file: the two halves of a split clip follow on from each other. */
+    var source: String
     /** Seconds into the file. */
     var time: Double
 }
@@ -22,27 +23,36 @@ final class VideoClipDenoiser {
         var history: Float
     }
 
-    private struct Key: Hashable {
-        /** The player or export the frame is for: each follows its own frames. */
-        var stream: ObjectIdentifier?
-        var clip: UUID
-    }
-
     private struct History {
+        /** The player or export the frame is for: each follows its own frames. */
+        var stream: UUID?
+        var source: String
         /** The last output and the one to write next. */
         var textures: [MTLTexture]
         var last = 0
-        var time: Double
+        var time = -Double.infinity
         var settings: VideoClipDenoise
-        var used: Int
+        /** The decoded frame behind the last output. Held, so its pool can't fill it anew: the same one is the same picture. */
+        var buffer: CVPixelBuffer?
+        var used = 0
+
+        func made(from other: CVPixelBuffer) -> Bool {
+            guard let buffer else { return false }
+            if buffer === other { return true }
+            guard let a = CVPixelBufferGetIOSurface(buffer)?.takeUnretainedValue(),
+                  let b = CVPixelBufferGetIOSurface(other)?.takeUnretainedValue() else { return false }
+            return IOSurfaceGetID(a) == IOSurfaceGetID(b)
+        }
     }
 
     /** A later frame than this (seconds of the file) starts afresh: a jump, not the next frame. */
     static let follows = 0.25
+    /** What the kept frames may take; two are kept whatever their size. */
+    private static let budget = 560_000_000
 
     private let device: MTLDevice
     private let pipeline: MTLRenderPipelineState
-    private var histories: [Key: History] = [:]
+    private var histories: [History] = []
     private var uses = 0
 
     init(device: MTLDevice) throws {
@@ -55,23 +65,44 @@ final class VideoClipDenoiser {
         pipeline = try device.makeRenderPipelineState(descriptor: d)
     }
 
+    /** Frees what was kept for a player or export that is gone. */
+    func forget(_ stream: UUID) { histories.removeAll { $0.stream == stream } }
+
     /** [picture] ([buffer]'s texture) denoised, encoded into [commands]; [picture] itself when it can't be. */
     func encode(_ commands: MTLCommandBuffer, picture: MTLTexture, buffer: CVPixelBuffer, frame: VideoDenoiseFrame,
-                settings: VideoClipDenoise, stream: ObjectIdentifier?) -> MTLTexture {
-        let key = Key(stream: stream, clip: frame.clip)
+                settings: VideoClipDenoise, stream: UUID?) -> MTLTexture {
         uses += 1
-        var h = histories[key]
-        if h?.textures.first.map({ $0.width != picture.width || $0.height != picture.height }) == true { h = nil }
-        // The same frame again: a held frame, slow motion, or the blurred fill behind the picture.
-        if let h, h.time == frame.time, h.settings == settings { return h.textures[h.last] }
-        if h == nil {
+        func mine(_ h: History) -> Bool {
+            h.stream == stream && h.source == frame.source && h.textures[0].width == picture.width && h.textures[0].height == picture.height
+        }
+        // The same decoded frame again: held, slowed down, or the blurred fill behind the picture.
+        if let i = histories.firstIndex(where: { mine($0) && $0.made(from: buffer) && $0.settings == settings }) {
+            histories[i].time = frame.time
+            histories[i].used = uses
+            return histories[i].textures[histories[i].last]
+        }
+        guard let noise = VideoNoiseLevel.estimate(buffer) else { return picture }
+        let before = histories.indices
+            .filter { mine(histories[$0]) && histories[$0].settings == settings && frame.time > histories[$0].time
+                && frame.time - histories[$0].time <= Self.follows }
+            .max { histories[$0].time < histories[$1].time }
+        let slot: Int
+        if let i = before ?? histories.firstIndex(where: { mine($0) && $0.made(from: buffer) }) {
+            slot = i
+        } else {
+            // 8 bytes a pixel, two textures.
+            let most = min(6, max(2, Self.budget / max(1, picture.width * picture.height * 16)))
+            while histories.count >= most, let oldest = histories.indices.min(by: { histories[$0].used < histories[$1].used }) {
+                histories.remove(at: oldest)
+            }
             let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: picture.width, height: picture.height, mipmapped: false)
             d.usage = [.renderTarget, .shaderRead]
             d.storageMode = .private
             guard let a = device.makeTexture(descriptor: d), let b = device.makeTexture(descriptor: d) else { return picture }
-            h = History(textures: [a, b], time: -.infinity, settings: settings, used: uses)
+            histories.append(History(stream: stream, source: frame.source, textures: [a, b], settings: settings))
+            slot = histories.count - 1
         }
-        guard var h, let noise = VideoNoiseLevel.estimate(buffer) else { return picture }
+        var h = histories[slot]
         let next = 1 - h.last
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = h.textures[next]
@@ -79,9 +110,8 @@ final class VideoClipDenoiser {
         pass.colorAttachments[0].storeAction = .store
         guard let encoder = commands.makeRenderCommandEncoder(descriptor: pass) else { return picture }
         let amounts = settings.amounts
-        let goesOn = h.settings == settings && frame.time > h.time && frame.time - h.time <= Self.follows
         var u = Uniforms(sigmaL: max(noise.luma, 1e-4), sigmaC: max(noise.chroma, 1e-4), luma: Float(amounts.luma),
-                         color: Float(amounts.color), temporal: Float(amounts.temporal), history: goesOn ? 1 : 0)
+                         color: Float(amounts.color), temporal: Float(amounts.temporal), history: before == nil ? 0 : 1)
         encoder.setRenderPipelineState(pipeline)
         encoder.setFragmentTexture(picture, index: 0)
         encoder.setFragmentTexture(h.textures[h.last], index: 1)
@@ -91,10 +121,9 @@ final class VideoClipDenoiser {
         h.last = next
         h.time = frame.time
         h.settings = settings
+        h.buffer = buffer
         h.used = uses
-        histories[key] = h
-        // Frames of clips long gone.
-        if histories.count > 6, let oldest = histories.min(by: { $0.value.used < $1.value.used })?.key { histories[oldest] = nil }
+        histories[slot] = h
         return h.textures[next]
     }
 

@@ -275,6 +275,9 @@ final class VideoGradeRenderer: @unchecked Sendable {
         emptyPicture = blank
     }
 
+    /** Frees what was kept for a compositor that is gone. */
+    func forget(_ stream: UUID) { lock.withLock { denoiser.forget(stream) } }
+
     /** Loads the LUTs [grade] needs now, so the first frame that uses them doesn't wait (call off the main thread). */
     func preload(_ grade: ResolvedVideoGrade) {
         lock.lock()
@@ -289,7 +292,7 @@ final class VideoGradeRenderer: @unchecked Sendable {
      * grain. Calls [done] once the GPU has finished (nil error = drawn).
      */
     func render(layers: [VideoLayerDraw], into destination: CVPixelBuffer, frame: Int, aids: VideoPreviewAids = VideoPreviewAids(),
-                stream: ObjectIdentifier? = nil, done: @escaping @Sendable (Error?) -> Void) {
+                stream: UUID? = nil, done: @escaping @Sendable (Error?) -> Void) {
         lock.lock()
         defer { lock.unlock() }
         guard let cache else { return done(Failure(message: "No texture cache")) }
@@ -328,7 +331,7 @@ final class VideoGradeRenderer: @unchecked Sendable {
                 keep.append(cvSrc)
                 picture = t
                 if layer.denoise.isOn {
-                    let at = layer.denoiseFrame ?? VideoDenoiseFrame(clip: UUID(), time: 0)
+                    let at = layer.denoiseFrame ?? VideoDenoiseFrame(source: "", time: 0)
                     picture = denoiser.encode(commands, picture: t, buffer: buffer, frame: at, settings: layer.denoise, stream: stream)
                 }
             }

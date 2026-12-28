@@ -41,42 +41,55 @@ struct VideoNoiseLevel: Equatable, Sendable {
      */
     static func estimate(width: Int, height: Int, pixel: (Int, Int) -> (Float, Float, Float)) -> VideoNoiseLevel {
         // Colour is stored at half size in video files: its second difference is taken two pixels apart.
-        let side = 8, colourSide = 16, across = 32, down = 18
+        // Plain loops over plain memory: this runs for every frame, and in a debug build too.
+        let side = 8, colourSide = 16, across = 24, down = 14
         guard width >= colourSide, height >= colourSide else { return VideoNoiseLevel(luma: 0, chroma: 0) }
         var lumas: [Float] = [], chromas: [Float] = []
-        var block = [(Float, Float, Float)](repeating: (0, 0, 0), count: side * side)
+        // Three planes of one block: brightness and the two colour differences.
+        let planes = UnsafeMutablePointer<Float>.allocate(capacity: 3 * side * side)
+        defer { planes.deallocate() }
+        func second(_ plane: Int) -> Float {
+            let v = planes + plane * side * side
+            var sum: Float = 0
+            var y = 1
+            while y < side - 1 {
+                var i = y * side + 1
+                let end = i + side - 2
+                while i < end {
+                    let corners = v[i - side - 1] + v[i - side + 1] + v[i + side - 1] + v[i + side + 1]
+                    let sides = v[i - 1] + v[i + 1] + v[i - side] + v[i + side]
+                    sum += abs(corners - 2 * sides + 4 * v[i])
+                    i += 1
+                }
+                y += 1
+            }
+            // sqrt(pi / 2) / 6, over the block's inner points.
+            return sum * 0.20888 / Float((side - 2) * (side - 2))
+        }
         for j in 0..<down {
             for i in 0..<across {
                 let x0 = (width - colourSide) * i / (across - 1), y0 = (height - colourSide) * j / (down - 1)
+                var total: Float = 0
                 func read(_ step: Int) {
-                    for y in 0..<side {
-                        for x in 0..<side {
-                            let (r, g, b) = pixel(x0 + x * step, y0 + y * step)
-                            let l = 0.2126 * r + 0.7152 * g + 0.0722 * b
-                            block[y * side + x] = (l, r - l, b - l)
-                        }
+                    total = 0
+                    var k = 0
+                    while k < side * side {
+                        let (r, g, b) = pixel(x0 + (k % side) * step, y0 + (k / side) * step)
+                        let l = 0.2126 * r + 0.7152 * g + 0.0722 * b
+                        planes[k] = l
+                        planes[side * side + k] = r - l
+                        planes[2 * side * side + k] = b - l
+                        total += l
+                        k += 1
                     }
-                }
-                func second(_ channel: KeyPath<(Float, Float, Float), Float>) -> Float {
-                    var sum: Float = 0
-                    for y in 1..<(side - 1) {
-                        for x in 1..<(side - 1) {
-                            func at(_ dx: Int, _ dy: Int) -> Float { block[(y + dy) * side + x + dx][keyPath: channel] }
-                            let corners = at(-1, -1) + at(1, -1) + at(-1, 1) + at(1, 1)
-                            let sides = at(-1, 0) + at(1, 0) + at(0, -1) + at(0, 1)
-                            sum += abs(corners - 2 * sides + 4 * at(0, 0))
-                        }
-                    }
-                    // sqrt(pi / 2) / 6, over the block's inner points.
-                    return sum * 0.20888 / Float((side - 2) * (side - 2))
                 }
                 read(1)
-                let mean = block.reduce(0) { $0 + $1.0 } / Float(block.count)
+                let mean = total / Float(side * side)
                 // Black and burnt-out parts have their noise cut off.
                 guard mean > 0.03, mean < 0.97 else { continue }
-                lumas.append(second(\.0))
+                lumas.append(second(0))
                 read(2)
-                chromas.append((second(\.1) + second(\.2)) / 2)
+                chromas.append((second(1) + second(2)) / 2)
             }
         }
         func quiet(_ v: [Float]) -> Float {
