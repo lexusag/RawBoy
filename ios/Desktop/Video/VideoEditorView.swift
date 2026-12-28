@@ -365,7 +365,11 @@ struct VideoProgressButton: View {
     private var lines: [Line] {
         var out: [Line] = []
         if let busy = model.busy { out.append(Line(id: Self.importing, name: busy, progress: nil) { model.cancelImport() }) }
-        out += model.works.map { w in Line(id: w.id, name: w.name, progress: w.progress) { w.work.cancel() } }
+        out += model.works.map { w in
+            // The frame jobs behind the running one have no line of their own yet.
+            let behind = model.frameQueue.first === w.work ? model.frameQueue.dropFirst().filter { !$0.isCancelled }.count : 0
+            return Line(id: w.id, name: behind == 0 ? w.name : "\(w.name), \(behind) more after it", progress: w.progress) { w.work.cancel() }
+        }
         let waiting = model.jobs.filter { $0.state == .waiting }.count
         for j in model.jobs {
             guard case .running(let p, let pass) = j.state else { continue }

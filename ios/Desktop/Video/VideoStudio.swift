@@ -43,6 +43,17 @@ extension VideoEditorModel {
         }
     }
 
+    /**
+     * Runs [body] once the frame jobs asked for before it are done: side by side they only take each other's time and memory.
+     * nil when [work] was cancelled while waiting.
+     */
+    func inTurn<T>(_ work: VideoWork, _ body: @MainActor () async -> T) async -> T? {
+        frameQueue.append(work)
+        defer { if let i = frameQueue.firstIndex(where: { $0 === work }) { frameQueue.remove(at: i) } }
+        while frameQueue.first !== work, !work.isCancelled { try? await Task.sleep(nanoseconds: 100_000_000) }
+        return work.isCancelled ? nil : await body()
+    }
+
     // MARK: Following and covering
 
     /** Starts choosing what to follow or cover: people and faces in the frame are outlined, a box can be drawn. */
@@ -500,14 +511,19 @@ extension VideoEditorModel {
 
     private func writeCopy(_ clip: VideoClip, _ copy: VideoSmoothCopy, _ media: VideoMedia, _ times: [Double], _ work: VideoWork) async -> Bool {
         let url = URL(fileURLWithPath: copy.path), between = clip.between, holes = clip.patches ? drops[clip.path]?.holes ?? [] : []
-        let done: Bool? = await perform(between == .drawn ? "Drawing frames for \(clip.name)" : "Blending \(clip.name)", work: work) { work in
-            try await VideoRetime.make(media, between, times: times, from: copy.from, to: copy.to, holes: holes, to: url, work: work)
+        let done = await inTurn(work) { () -> Bool in
+            // Another clip with the same part may have had it made while this one waited.
+            if VideoCache.isFresh(url, from: media.url) { return true }
+            let made: Bool? = await perform(between == .drawn ? "Drawing frames for \(clip.name)" : "Blending \(clip.name)", work: work) { work in
+                try await VideoRetime.make(media, between, times: times, from: copy.from, to: copy.to, holes: holes, to: url, work: work)
+                return true
+            }
+            guard made == true else { return false }
+            material.media[copy.path] = nil
+            betweenMade.insert(copy.path)
             return true
         }
-        guard done == true else { return false }
-        material.media[copy.path] = nil
-        betweenMade.insert(copy.path)
-        return true
+        return done == true
     }
 
     private func take(_ copy: VideoSmoothCopy, for id: UUID) {
@@ -753,14 +769,18 @@ extension VideoEditorModel {
 
     private func writePatch(_ copy: VideoPatchCopy, _ media: VideoMedia, _ work: VideoWork) async -> Bool {
         let url = URL(fileURLWithPath: copy.path)
-        let done: Bool? = await perform("Patching dropped frames in \(media.url.lastPathComponent)", work: work) { work in
-            try await VideoRetime.patch(media, copy, to: url, work: work)
+        let done = await inTurn(work) { () -> Bool in
+            if VideoCache.isFresh(url, from: media.url) { return true }
+            let made: Bool? = await perform("Patching dropped frames in \(media.url.lastPathComponent)", work: work) { work in
+                try await VideoRetime.patch(media, copy, to: url, work: work)
+                return true
+            }
+            guard made == true else { return false }
+            material.media[copy.path] = nil
+            betweenMade.insert(copy.path)
             return true
         }
-        guard done == true else { return false }
-        material.media[copy.path] = nil
-        betweenMade.insert(copy.path)
-        return true
+        return done == true
     }
 
     /** Gives [copy] to every clip it was made for; it belongs to them, not to an undo step. */

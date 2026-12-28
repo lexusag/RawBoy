@@ -936,6 +936,30 @@ final class VideoEditorUITests: XCTestCase {
         XCTAssertNil(m.message)
     }
 
+    func testFrameJobsRunOneAtATime() async throws {
+        let m = model()
+        let works = (0..<4).map { _ in VideoWork() }
+        var running = 0, most = 0, ran: [Int] = []
+        let jobs = works.indices.map { i in
+            Task {
+                await m.inTurn(works[i]) {
+                    running += 1
+                    most = max(most, running)
+                    try? await Task.sleep(nanoseconds: 200_000_000)
+                    ran.append(i)
+                    running -= 1
+                }
+            }
+        }
+        try await wait("all four to line up") { m.frameQueue.count == 4 }
+        // Cancelled while waiting: it never runs, and the others still do.
+        works[2].cancel()
+        for job in jobs { _ = await job.value }
+        XCTAssertEqual(most, 1)
+        XCTAssertEqual(ran.sorted(), [0, 1, 3])
+        XCTAssertTrue(m.frameQueue.isEmpty)
+    }
+
     /** Faces are looked for once retouch is on, an export waits for them, and a cancelled look switches it off. */
     func testSkinRetouchFindsTheFacesItself() async throws {
         let m = model()
