@@ -50,8 +50,8 @@ extension VideoEditorModel {
     func inTurn<T>(_ work: VideoWork, _ body: @MainActor () async throws -> T) async rethrows -> T? {
         frameQueue.append(work)
         defer { if let i = frameQueue.firstIndex(where: { $0 === work }) { frameQueue.remove(at: i) } }
-        while frameQueue.first !== work, !work.isCancelled { try? await Task.sleep(nanoseconds: 100_000_000) }
-        return work.isCancelled ? nil : try await body()
+        while frameQueue.first !== work, !work.isCancelled, !Task.isCancelled { try? await Task.sleep(nanoseconds: 100_000_000) }
+        return work.isCancelled || Task.isCancelled ? nil : try await body()
     }
 
     // MARK: Following and covering
@@ -460,6 +460,8 @@ extension VideoEditorModel {
             job.work.cancel()
             betweenJobs[id] = nil
         }
+        // Switched off, or made after all: the next time is told of again.
+        noRoomBetween = noRoomBetween.filter { id, _ in wanting.contains { $0.id == id } }
         for clip in wanting where betweenJobs[clip.id] == nil {
             guard let w = wantedCopy(clip, fps: fps, material) else { continue }
             let url = URL(fileURLWithPath: w.copy.path)
@@ -480,7 +482,7 @@ extension VideoEditorModel {
                     // No room: the clip keeps what was asked for, and it is tried again after a later change.
                     if betweenJobs[clip.id]?.work === work {
                         betweenJobs[clip.id] = nil
-                        message = error.localizedDescription
+                        if noRoomBetween.updateValue(w.copy.path, forKey: clip.id) != w.copy.path { message = error.localizedDescription }
                     }
                     return
                 }
@@ -760,6 +762,7 @@ extension VideoEditorModel {
             work.cancel()
             patchJobs[path] = nil
         }
+        noRoomPatches.formIntersection(wanted.map(\.copy.path))
         for w in wanted where patchJobs[w.copy.path] == nil {
             if VideoCache.isFresh(URL(fileURLWithPath: w.copy.path), from: w.media.url) {
                 take(w.copy)
@@ -777,7 +780,7 @@ extension VideoEditorModel {
                 } catch {
                     if patchJobs[w.copy.path] === work {
                         patchJobs[w.copy.path] = nil
-                        message = error.localizedDescription
+                        if noRoomPatches.insert(w.copy.path).inserted { message = error.localizedDescription }
                     }
                     return
                 }
@@ -793,7 +796,7 @@ extension VideoEditorModel {
         let done = try await inTurn(work) { () -> Bool in
             if VideoCache.isFresh(url, from: media.url) { return true }
             let seconds = copy.stretches.reduce(0) { $0 + $1.to - $1.from }
-            let size = VideoRetime.bytes(width: media.width, height: media.height, frames: seconds * max(1, media.fps))
+            let size = VideoRetime.bytes(width: media.width, height: media.height, frames: seconds * (media.fps > 0 ? media.fps : 30))
             try VideoRetime.checkRoom(size, free: freeSpace(url.deletingLastPathComponent()), for: media.url.lastPathComponent)
             let made: Bool? = await perform("Patching dropped frames in \(media.url.lastPathComponent)", work: work) { work in
                 try await VideoRetime.patch(media, copy, to: url, work: work)

@@ -971,6 +971,11 @@ final class VideoEditorUITests: XCTestCase {
         try await wait("the message") { m.message?.contains("not enough free space") == true }
         XCTAssertEqual(m.project.clips[0].between, .blend)
         XCTAssertNil(m.project.clips[0].smooth)
+        // Said once, not after every edit.
+        m.message = nil
+        m.editSelected { $0.volume = 0.5 }
+        try await Task.sleep(nanoseconds: 1_500_000_000)
+        XCTAssertNil(m.message)
         do {
             _ = try await m.withCopies(m.project, m.material, work: VideoWork())
             XCTFail("The export went on")

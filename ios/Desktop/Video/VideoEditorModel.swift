@@ -191,6 +191,9 @@ final class VideoEditorModel: ObservableObject {
     @Published var frameQueue: [VideoWork] = []
     /** The free bytes where such a copy goes: replaced in tests. */
     var freeSpace: (URL) -> Int64? = VideoRetime.freeSpace
+    /** The copies already said not to fit, so that it isn't said again after every edit: by clip, and the patches by path. */
+    var noRoomBetween: [UUID: String] = [:]
+    var noRoomPatches = Set<String>()
     /** Auto Cover is looking through a clip. */
     var coveringByItself = false
     /** What it found, by clip file and stretch, so that undoing something doesn't have it look again; and the searches going on. */
