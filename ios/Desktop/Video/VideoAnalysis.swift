@@ -241,15 +241,23 @@ enum VideoFinder {
 
 /** How a handheld clip moves, for the steady frame. */
 enum VideoShake {
-    /** The whole file's movement against a smooth one, in the upright picture (kept in Caches, like thumbnails). */
+    /**
+     * The whole file's movement against a smooth one, in the upright picture: from the motion data the phone kept beside it,
+     * else from the picture (kept in Caches, like thumbnails).
+     */
     static func analyse(_ media: VideoMedia, work: VideoWork) throws -> VideoStabiliser {
-        let kept = VideoCache.file(for: media.url, kind: "steady-v1", extension: "json")
+        let aspect = media.width / max(1, media.height)
+        if let motion = VideoMotionData.beside(media.url, duration: media.duration, width: media.width, height: media.height),
+           let times = VideoDropFinder.times(media), times.count > 2 {
+            return VideoStabiliser(times: times, steps: motion.steps(at: times).map { $0.turned(media.turns) }, aspect: aspect)
+        }
+        // v1 took pixels for fractions of the picture.
+        let kept = VideoCache.file(for: media.url, kind: "steady-v2", extension: "json")
         if let data = try? Data(contentsOf: kept), let s = try? JSONDecoder().decode(VideoStabiliser.self, from: data) { return s }
         var times: [Double] = []
-        var shifts: [(dx: Double, dy: Double)] = []
-        var before: [UInt8] = []
-        let turns = ((media.turns % 4) + 4) % 4
-        try VideoFrames.read(media, from: 0, to: media.duration, longSide: VideoStabiliser.analysisWidth,
+        var steps: [VideoShakeStep] = []
+        var finder = VideoShakeFinder.Follower()
+        try VideoFrames.read(media, from: 0, to: media.duration, longSide: VideoShakeFinder.side,
                              format: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange) { b, t in
             try work.check()
             CVPixelBufferLockBaseAddress(b, .readOnly)
@@ -260,16 +268,12 @@ enum VideoShake {
             grey.withUnsafeMutableBytes { out in
                 for y in 0..<h { memcpy(out.baseAddress! + y * w, base + y * row, w) }
             }
-            var d = (dx: 0.0, dy: 0.0)
-            if before.count == grey.count { d = VideoStabiliser.estimateShift(before, grey, w, h) }
-            for _ in 0..<turns { d = (-d.dy, d.dx) }
-            before = grey
+            steps.append(finder.step(to: grey, w, h, at: t).turned(media.turns))
             times.append(t)
-            shifts.append(d)
             work.progress = t / max(0.1, media.duration)
             return true
         }
-        let s = VideoStabiliser(times: times, shifts: shifts)
+        let s = VideoStabiliser(times: times, steps: steps, aspect: aspect)
         if let data = try? JSONEncoder().encode(s) { try? data.write(to: kept, options: .atomic) }
         return s
     }
@@ -297,14 +301,17 @@ enum VideoDropFinder {
     }
 
     /** What the frames' times alone tell: read from the file's table in a moment, no picture is decoded. Nil when it has none. */
-    static func gaps(_ media: VideoMedia) -> VideoDrops? {
+    static func gaps(_ media: VideoMedia) -> VideoDrops? { times(media).map { VideoDrops(times: $0) } }
+
+    /** When each frame of the file shows, from the same table. */
+    static func times(_ media: VideoMedia) -> [Double]? {
         guard let track = media.video, track.canProvideSampleCursors, let c = track.makeSampleCursorAtFirstSampleInDecodeOrder() else { return nil }
         var times: [Double] = []
         repeat {
             let t = c.presentationTimeStamp.seconds
             if t.isFinite { times.append(t) }
         } while c.stepInDecodeOrder(byCount: 1) == 1
-        return VideoDrops(times: times.sorted())
+        return times.sorted()
     }
 }
 

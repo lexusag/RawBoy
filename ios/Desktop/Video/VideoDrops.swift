@@ -179,11 +179,12 @@ struct VideoPatchCopy: Codable, Equatable, Sendable {
 extension VideoStabiliser {
     /** The same with the frames that fill [holes]: each is steadied by its place between the recorded ones round it. */
     func filled(_ holes: [VideoHole]) -> VideoStabiliser {
-        guard !holes.isEmpty, x.count == times.count, y.count == times.count else { return self }
+        guard !holes.isEmpty, x.count == times.count, y.count == times.count, turn.count == times.count else { return self }
         var out = self
         out.times = []
         out.x = []
         out.y = []
+        out.turn = []
         var next = holes[...]
         for i in times.indices {
             let t = times[i]
@@ -191,17 +192,19 @@ extension VideoStabiliser {
             // A repeated frame isn't shown any more.
             if let h = next.first, t > h.from + VideoDrops.same, t < h.to - VideoDrops.same { continue }
             if let h = next.first, abs(h.to - t) < VideoDrops.same, let a = out.times.last, abs(a - h.from) < VideoDrops.same,
-               let ax = out.x.last, let ay = out.y.last {
+               let ax = out.x.last, let ay = out.y.last, let turned = out.turn.last {
                 for m in h.moments {
                     let k = (m - h.from) / (h.to - h.from)
                     out.times.append(m)
                     out.x.append(ax + (x[i] - ax) * k)
                     out.y.append(ay + (y[i] - ay) * k)
+                    out.turn.append(turned + (turn[i] - turned) * k)
                 }
             }
             out.times.append(t)
             out.x.append(x[i])
             out.y.append(y[i])
+            out.turn.append(turn[i])
         }
         return out
     }

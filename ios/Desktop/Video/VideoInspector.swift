@@ -264,7 +264,7 @@ struct VideoInspector: View {
                 }
                 .controlSize(.small)
                 Toggle("Steady the picture", isOn: Binding(get: { clip.stabilise }, set: { model.setStabilise($0) }))
-                    .help("Takes the shake out of hand-held clips; the frame zooms in by a tenth. Turning of the camera isn't corrected")
+                    .help("Takes the shake out of hand-held clips; the frame zooms in by a tenth. Goes by the phone's motion data (.motion) where that lies beside the clip, else by the picture")
             }
             HStack {
                 Button { model.rotateSelected(-1) } label: { Image(systemName: "rotate.left") }.help("Turn left").accessibilityLabel("Turn left")
