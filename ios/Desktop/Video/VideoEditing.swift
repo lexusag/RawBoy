@@ -62,6 +62,8 @@ extension VideoEditorModel {
     func deleteSelected() {
         let ids = selection
         guard !ids.isEmpty else { return }
+        let removed = shown.clips.firstIndex { !$0.hidden && ids.contains($0.id) }
+        let next = removed.flatMap { i in shown.clips.dropFirst(i + 1).first { !$0.hidden && !ids.contains($0.id) }?.id }
         edit { p in
             p.clips.removeAll { ids.contains($0.id) }
             p.titles.removeAll { ids.contains($0.id) }
@@ -69,7 +71,12 @@ extension VideoEditorModel {
             p.audio.removeAll { ids.contains($0.id) }
         }
         selected = nil
-        seek(to: min(currentTime, shown.duration))
+        if removed != nil {
+            let at = next.flatMap { id in shown.clips.firstIndex { $0.id == id } }.map { shown.starts[$0] } ?? shown.duration
+            seek(to: at)
+        } else if currentTime > shown.duration {
+            seek(to: shown.duration)
+        }
     }
 
     /** The selected clips one place on ([by] 1) or back (-1), together. */
