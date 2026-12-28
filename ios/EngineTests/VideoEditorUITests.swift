@@ -163,6 +163,62 @@ final class VideoEditorUITests: XCTestCase {
         XCTAssertEqual(m.project.clips.count, 3)
     }
 
+    /** Deleting a clip puts the playhead on the start of the next one (or the end); titles and hidden clips leave it where it is. */
+    func testDeletingAClipMovesThePlayheadToTheNext() async throws {
+        let m = model()
+        try await three(m)
+        try await wait("the player's timeline") { !m.isRebuilding && m.built != nil }
+
+        // Middle clip: playhead jumps to the start of the clip that followed it, and stays there once rebuilt.
+        m.seek(to: 0.5)
+        m.selected = m.project.clips[1].id
+        m.deleteSelected()
+        XCTAssertEqual(m.currentTime, 2, accuracy: 0.001)
+        try await wait("rebuilt after middle delete") { !m.isRebuilding }
+        XCTAssertEqual(m.currentTime, 2, accuracy: 0.001)
+
+        // Same while playing: the old timeline doesn't pull the playhead back during the rebuild.
+        m.undo()
+        try await wait("rebuilt after undo") { !m.isRebuilding }
+        m.seek(to: 0.5)
+        m.player.play()
+        m.selected = m.project.clips[1].id
+        m.deleteSelected()
+        XCTAssertEqual(m.currentTime, 2, accuracy: 0.001)
+        try await wait("rebuilt while playing") { !m.isRebuilding }
+        m.pause()
+        XCTAssertGreaterThanOrEqual(m.currentTime, 2 - 0.001)
+
+        // Last clip: nothing follows, so the playhead goes to the end of the timeline.
+        m.undo()
+        try await wait("rebuilt before last delete") { !m.isRebuilding }
+        m.seek(to: 0.5)
+        m.selected = m.project.clips[2].id
+        m.deleteSelected()
+        XCTAssertEqual(m.currentTime, 4, accuracy: 0.001)
+        try await wait("rebuilt after last delete") { !m.isRebuilding }
+        XCTAssertEqual(m.currentTime, 4, accuracy: 0.001)
+
+        // A title: playhead stays where it is.
+        m.addTitle(.headline)
+        m.typingTitle = nil
+        m.seek(to: 1.2)
+        m.selected = m.project.titles[0].id
+        m.deleteSelected()
+        XCTAssertEqual(m.currentTime, 1.2, accuracy: 0.001)
+        try await wait("rebuilt after title delete") { !m.isRebuilding }
+        XCTAssertEqual(m.currentTime, 1.2, accuracy: 0.001)
+
+        // A hidden clip: playhead stays where it is.
+        m.toggleHidden(m.project.clips[1].id)
+        m.seek(to: 0.7)
+        m.selected = m.project.clips[1].id
+        m.deleteSelected()
+        XCTAssertEqual(m.currentTime, 0.7, accuracy: 0.001)
+        try await wait("rebuilt after hidden delete") { !m.isRebuilding }
+        XCTAssertEqual(m.currentTime, 0.7, accuracy: 0.001)
+    }
+
     /** Where two clips overlap in a transition, the end of the one that is selected is the one that is dragged. */
     func testTheSelectedClipsEndIsDraggedAtATransition() async throws {
         let m = model()

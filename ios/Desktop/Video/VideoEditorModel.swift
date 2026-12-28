@@ -209,6 +209,8 @@ final class VideoEditorModel: ObservableObject {
     private var rebuildWanted = false
     private var keptCaptions: (of: VideoProject, captions: [VideoCaption])?
     private var rebuilding = false
+    /** The player still holds an older composition, so its clock isn't the edit's until [rebuild] puts the new one in place. */
+    private var replacing = false
     var saveTask: Task<Void, Never>?
     var peekTask: Task<Void, Never>?
     /** The playhead stands on an edge being dragged; the player doesn't. */
@@ -287,8 +289,8 @@ final class VideoEditorModel: ObservableObject {
         recovery = VideoRecovery.newest(in: folder)
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 30), queue: .main) { [weak self] t in
             MainActor.assumeIsolated {
-                // While an edge is dragged the playhead is on it, not where the player stands.
-                guard let self, !self.onEdge, t.isValid, t.seconds.isFinite else { return }
+                // While an edge is dragged or a new composition is on the way, the player stands on the old timeline.
+                guard let self, !self.onEdge, !self.replacing, t.isValid, t.seconds.isFinite else { return }
                 // A new timeline starts at 0 before it is taken to the playhead.
                 guard self.player.rate != 0 || (!self.rebuilding && abs(t.seconds - self.clock.time) > 0.5) else { return }
                 self.clock.time = min(t.seconds, max(self.shown.duration, 0))
@@ -890,6 +892,7 @@ final class VideoEditorModel: ObservableObject {
     func seek(to seconds: Double) {
         let t = min(max(seconds, 0), shown.duration)
         clock.time = t
+        guard !replacing else { return }
         // While the mouse drags the playhead a new place overtakes the last one.
         player.seek(to: VideoTimeline.time(t), toleranceBefore: .zero, toleranceAfter: .zero)
     }
@@ -903,6 +906,7 @@ final class VideoEditorModel: ObservableObject {
     /** Lays the preview out again soon; changes that come meanwhile are taken in one go. */
     func scheduleRebuild() {
         rebuildWanted = true
+        if !replacing, Structure(shown) != builtStructure { replacing = true }
         guard !rebuilding else { return }
         rebuilding = true
         Task { [weak self] in
@@ -911,12 +915,14 @@ final class VideoEditorModel: ObservableObject {
                 try? await Task.sleep(nanoseconds: 25_000_000)
                 // A new composition replaces what plays: it waits until the changes pause.
                 while Structure(self.shown) != self.builtStructure {
+                    self.replacing = true
                     self.rebuildWanted = false
                     try? await Task.sleep(nanoseconds: 90_000_000)
                     if !self.rebuildWanted { break }
                 }
                 await self.rebuild()
             }
+            self?.replacing = false
             self?.rebuilding = false
         }
     }
@@ -971,20 +977,26 @@ final class VideoEditorModel: ObservableObject {
             self.built = BuiltTimeline(composition: built.composition, videoComposition: video, audioMix: built.audioMix,
                                        videoTracks: built.videoTracks, trackIDs: built.trackIDs, overlayIDs: built.overlayIDs,
                                        audioTracks: built.audioTracks, duration: built.duration)
-            if player.rate == 0 { await player.seek(to: VideoTimeline.time(currentTime), toleranceBefore: .zero, toleranceAfter: .zero) }
+            let stale = replacing
+            // The player's timeline is the edit's again: a seek made while this one waits has to reach it.
+            replacing = false
+            if player.rate == 0 || stale { await player.seek(to: VideoTimeline.time(currentTime), toleranceBefore: .zero, toleranceAfter: .zero) }
             return
         }
         do {
             let b = try VideoTimeline.build(p, material, aids: aids)
             let at = min(VideoTimeline.time(currentTime), b.duration)
             let playing = player.rate
+            if playing != 0 { player.pause() }
             let item = AVPlayerItem(asset: b.composition)
             item.videoComposition = b.videoComposition
             item.audioMix = b.audioMix
             item.audioTimePitchAlgorithm = .spectral
             player.replaceCurrentItem(with: item)
+            // Set again by an edit made from here on; a seek made while this one waits has to reach the new item.
+            replacing = false
             await player.seek(to: at, toleranceBefore: .zero, toleranceAfter: .zero)
-            if playing != 0 { player.rate = playing }
+            if playing != 0, playing < 0 || CMTimeCompare(at, b.duration) < 0 { player.rate = playing }
             built = b
             builtStructure = structure
         } catch {
