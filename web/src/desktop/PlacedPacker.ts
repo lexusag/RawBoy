@@ -28,14 +28,20 @@ export class PlacedPacker implements PackerEngine {
     if (output.kind !== 'placed') return this.engine.pack(file, options, output, nameFor, running);
     const source = pathOf(file);
     await this.mustBeHere(source);
+    running.signal?.throwIfAborted();
     const folder = await this.folderFor(source, output, running.under);
+    running.signal?.throwIfAborted();
     const packed = await this.engine.pack(file, options, { kind: 'folder', folder }, nameFor, running);
     const path = this.files.paths.join(folder.path, packed.name);
-    const notes = [
-      output.copySidecars && (await this.copySidecar(source, path)),
-      output.recycleSources && packed.size > 0 && (await this.recycle(source)),
-    ];
-    return { ...packed, path, notes: notes.filter((n): n is string => !!n) };
+    const dng = await PathFile.open(this.files, path).catch(() => undefined);
+    const notes = [output.copySidecars && (await this.copySidecar(source, path))];
+    let recycled = false;
+    if (output.recycleSources) {
+      const problem = await this.recycle(source, packed.size > 0 && dng?.size === packed.size, running.signal);
+      recycled = problem == null;
+      notes.push(problem);
+    }
+    return { ...packed, path, dng, recycled, notes: notes.filter((n): n is string => !!n) };
   }
 
   terminate() {
@@ -74,7 +80,10 @@ export class PlacedPacker implements PackerEngine {
     return null;
   }
 
-  private async recycle(source: string): Promise<string | null> {
+  /** Moves [source] into the Recycle Bin, but only if its DNG is whole on the disk ([isSafe]) and nobody pressed Stop meanwhile. */
+  private async recycle(source: string, isSafe: boolean, signal?: AbortSignal): Promise<string | null> {
+    if (!isSafe) return 'the raw stayed: its DNG couldn’t be checked';
+    if (signal?.aborted) return 'the raw stayed: packing was stopped';
     try {
       const { failed: [failed] } = await this.files.recycle([source]);
       if (!failed) return null;

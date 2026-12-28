@@ -4,7 +4,7 @@ import { CrashReport } from '@rawboy/viewer/ui';
 import type { CrashReports, MenuChanges, QuitQuestion, ShellHost } from '@rawboy/viewer/host';
 import type { DesktopParts } from '../App';
 import { LutRepository } from '../engine/lut/LutRepository';
-import { runProgress, type PackerStore } from '../packer/PackerStore';
+import type { PackerStore } from '../packer/PackerStore';
 import type { DesktopPlatform } from '../platform/DesktopPlatform';
 import { PathFile } from '../platform/PathFile';
 import type { ProStore } from '../ui/pro/ProStore';
@@ -26,6 +26,7 @@ import { rawsIn } from './packFiles';
 import { PackTab } from './PackTab';
 import { ProBatchExport } from './ProBatchExport';
 import { quitQuestion } from './quitWork';
+import { followWork } from './workProgress';
 import { SettingsDialog } from './SettingsDialog';
 import { UpdateOffer, Updates } from './Updates';
 
@@ -228,26 +229,9 @@ function DesktopShell({ shell, platform, crashes, updates, settings, report, str
 
   useEffect(() => shell.confirmQuit(() => whatWouldBeLost(latest.current)), [shell]);
 
-  // Batch exports and packing: how far on the taskbar button; and a notification when an export ends behind another window.
   useEffect(() => {
-    const { stores: { pro, auto }, batch: picked, packer } = latest.current;
-    let shown: number | null = null;
-    let total = 0;
-    let autos = false;
-    const look = () => {
-      const batch = picked.progress ?? auto.state.export;
-      const pack = packer.getState();
-      const fraction = batch ? (batch.done + batch.current) / batch.total : pack.running ? runProgress(pack).fraction : null;
-      const percent = fraction == null ? null : Math.round(fraction * 100);
-      if (percent === shown) return;
-      const finished = shown != null && percent == null;
-      shown = percent;
-      if (percent != null) [total, autos] = [batch?.total ?? 0, !picked.progress]; // the Packer tells of its end itself
-      void shell.setProgress(percent == null ? null : percent / 100);
-      if (finished && total > 1 && !document.hasFocus()) void shell.notify(autos ? 'RawBoy Auto: export finished' : 'RawBoy: export finished', (autos ? auto : pro).state.message ?? '');
-    };
-    const stops = [auto, picked, packer].map((store) => store.subscribe(look));
-    return () => stops.forEach((stop) => stop());
+    const { stores: { pro, auto }, batch, packer } = latest.current;
+    return followWork(shell, { pro, auto, batch, packer });
   }, [shell]);
 
   // The page's links lead to websites; the pages about RawBoy are on its own.

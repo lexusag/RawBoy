@@ -167,6 +167,26 @@ test('the Packer packs by path and drops what it cannot name', async () => {
   expect(calls.at(-1)).toEqual(['drop_file', { file: 8 }, undefined]);
 });
 
+test('the Packer gives no name to a file that was finished as Stop was pressed', async () => {
+  answers.engine = () => ({ dngSdk: true });
+  const packer = new NativePacker({ files } as unknown as Platform);
+  const raw = await PathFile.open(files, 'D:\\a.ARW');
+  // While its answer is on the way, and between two names.
+  for (const during of ['pack_raw', 'keep_file']) {
+    const stopping = new AbortController();
+    const answer = (command: string, value: unknown) => () => {
+      if (command === during) stopping.abort();
+      return value;
+    };
+    answers.pack_raw = answer('pack_raw', { file: 8, size: 123, info: {} });
+    answers.keep_file = answer('keep_file', false);
+    calls = [];
+    await expect(packer.pack(raw, {} as never, { kind: 'folder', folder }, nameFor, { signal: stopping.signal })).rejects.toMatchObject({ name: 'AbortError' });
+    expect(names().filter((n) => n === 'keep_file')).toHaveLength(during === 'keep_file' ? 1 : 0);
+    expect(calls.at(-1)).toEqual(['drop_file', { file: 8 }, undefined]);
+  }
+});
+
 test('the Packer tells how far it is, and stops when asked', async () => {
   answers.engine = () => ({ dngSdk: true });
   let stop = () => {};

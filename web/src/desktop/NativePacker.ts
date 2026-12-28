@@ -36,7 +36,7 @@ export class NativePacker implements PackerEngine {
       })
       .finally(() => signal?.removeEventListener('abort', stop));
     try {
-      return { name: await keep(this.platform.files, folder, nameFor, written), size, info };
+      return { name: await keep(this.platform.files, folder, nameFor, written, signal), size, info };
     } catch (e) {
       await call('drop_file', { file: written.file });
       throw e;
@@ -48,7 +48,7 @@ export class NativePacker implements PackerEngine {
 
 /** The native engine once [native] says it is there, else the website's. */
 export function packerEngine(native: Promise<boolean>, platform: Platform): PackerEngine {
-  const engine = native.then((is): PackerEngine => new PlacedPacker(is ? new NativePacker(platform) : new PackerWorker(), platform.files));
+  const engine = native.then((is): PackerEngine => new PlacedPacker(is ? new NativePacker(platform) : new PackerWorker(true), platform.files));
   return {
     ready: engine.then((e) => e.ready),
     inspect: async (file) => (await engine).inspect(file),

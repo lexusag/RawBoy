@@ -3,7 +3,7 @@ import type { ShellHost } from '@rawboy/viewer/host';
 import { useMemo, useRef, type ReactNode } from 'react';
 import { cleanSubfolder } from '../engine/export/Subfolder';
 import { PackerApp, Row, Segmented, type PackerHost, type RowActions } from '../packer/PackerApp';
-import type { PackerStore, PackItem } from '../packer/PackerStore';
+import { canPackAgain, type PackerStore, type PackItem } from '../packer/PackerStore';
 import type { PackSettings } from '../packer/settings';
 import type { DesktopPlatform } from '../platform/DesktopPlatform';
 import { AppSwitcher, HelpButton } from '../ui/common/AppNav';
@@ -74,7 +74,7 @@ export function menuOf(items: readonly PackItem[], actions: RowActions, reveal: 
     { label: 'Show in Explorer', run: reveal },
     ...(items.length === 1 && !items[0].onlineOnly ? [{ label: 'Preview', run: actions.preview }] : []),
     ...(has('error') ? [{ label: 'Retry', run: actions.retry }] : []),
-    ...(has('done') ? [{ label: 'Pack Again', run: actions.packAgain }] : []),
+    ...(items.some(canPackAgain) ? [{ label: 'Pack Again', run: actions.packAgain }] : []),
     ...(items.every((it) => it.status === 'packing') ? [] : [null, { label: 'Remove', run: actions.remove }]),
   ];
 }

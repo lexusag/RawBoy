@@ -667,10 +667,23 @@ struct MaskFrame: Equatable, Codable {
                     t.points[i] = p.x
                     t.points[i + 1] = p.y
                 }
+                t.id = Self.carriedId(t)
                 return t
             }
             return out
         }
+    }
+
+    /**
+     * Another stroke for the raster, which draws only what is new under an id it knows (`MaskMath.moved`). The same place gives
+     * the same id, or a paste of what a photo has already would look like a change.
+     */
+    private static func carriedId(_ s: BrushStroke) -> String {
+        var hash: UInt64 = 0xcbf2_9ce4_8422_2325  // FNV-1a
+        func add(_ byte: UInt8) { hash = (hash ^ UInt64(byte)) &* 0x100_0000_01b3 }
+        s.id.utf8.forEach(add)
+        for v in [s.radius] + s.points { withUnsafeBytes(of: v.bitPattern.littleEndian) { $0.forEach(add) } }
+        return "carried-" + String(hash, radix: 16)
     }
 
     /** Image pixels to an output pixel, and the angle of the output's x axis in the image, at the frame's middle. */

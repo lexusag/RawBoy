@@ -636,6 +636,51 @@ final class VideoBodyTests: XCTestCase {
         XCTAssertEqual(p.clips[0].unsearched([.groin]), [.groin])
     }
 
+    /** Projects of earlier versions: copies of something in the row above had the same clip id. */
+    func testCopiesThatShareAnIdAreSeparated() throws {
+        let intimate = VideoBodySearch.intimate.parts
+        var p = VideoProject()
+        var a = clip(6, 10)
+        a.cover([found(.chest, x: 0.5)], parts: intimate, from: 0, to: 10)
+        var b = a, other = clip(0, 2)
+        (b.sourceIn, b.sourceOut) = (0, 3)
+        other.cover([], parts: intimate, from: 0, to: 3)
+        p.clips = [a, other, b]
+        p.overlays = [VideoOverlay(start: 1, clip: b)]
+        var v = VideoVersion(name: "Tall", width: 1080, height: 1920)
+        v.hidden = [a.id.uuidString]
+        p.versions = [v]
+        p.setAutoCover(.intimate, look: found(.chest, x: 0))
+        XCTAssertTrue(p.unsearched.isEmpty)
+        let back = try VideoProject.decode(p.encoded())
+        let ids = back.clips.map(\.id) + back.overlays.map(\.clip.id)
+        XCTAssertEqual(Set(ids).count, 4)
+        XCTAssertEqual(back.clips[0].id, a.id, "the first keeps its id")
+        XCTAssertEqual(back.unsearched.map(\.clip.id), [ids[0], ids[2], ids[3]], "whose covers they are isn't known")
+        XCTAssertEqual(back.versions[0].hidden, [ids[0].uuidString, ids[2].uuidString])
+        XCTAssertEqual(try VideoProject.decode(back.encoded()), back, "once")
+    }
+
+    /** Earlier versions turned the covers of a mirrored clip the wrong way. */
+    func testCoversThatMayHaveBeenTurnedAwayAreLookedForAgain() {
+        let intimate = VideoBodySearch.intimate.parts
+        for (turns, flip) in [(0, true), (1, true), (1, false)] {
+            var c = clip(3, 5)
+            (c.turns, c.flip) = (turns, flip)
+            c.cover([found(.chest, x: 0.2)], parts: intimate, from: 2, to: 6)
+            XCTAssertTrue(c.unsearched(intimate).isEmpty)
+            c.searched?.way = 3
+            XCTAssertEqual(c.unsearched(intimate), intimate)
+            c.cover([found(.chest, x: 0.8)], parts: intimate, from: 2, to: 6)
+            XCTAssertTrue(c.unsearched(intimate).isEmpty)
+            XCTAssertEqual(c.covers.count, 1)
+        }
+        var plain = clip(3, 5)
+        plain.cover([], parts: intimate, from: 2, to: 6)
+        plain.searched?.way = 3
+        XCTAssertTrue(plain.unsearched(intimate).isEmpty)
+    }
+
     func testALookIsTheSameWhicheverWayItPoints() {
         let a = found(.chest, x: 0.3)
         var b = found(.groin, x: 0.6)

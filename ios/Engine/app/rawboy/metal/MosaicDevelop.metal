@@ -230,6 +230,7 @@ fragment float4 mosaicTurnFragment(MosaicPass in [[stage_in]], texture2d<float> 
 struct MosaicCopy {
     int2 size;
     int boost;  // 1: as rawboy::downsample's boosted copies, for bloom and halation
+    float unit;  // the light that counts as clipped: 1, or kDisplayScatterWhite for a finished photo, whose white is far above it
 };
 
 /** Area averages, as rawboy::downsample's; of a large picture four pixels are read at once, by the sampler. */
@@ -249,6 +250,11 @@ kernel void mosaicCopy(texture2d<float> src [[texture(0)]], device packed_half3*
             float3 c = src.sample(s, at / float2(whole), level(0)).rgb;
             if (u.boost != 0) {
                 float m = max(c.r, max(c.g, c.b));
+                if (u.unit > 1.0 && m > u.unit) {
+                    c *= u.unit / m;
+                    m = u.unit;
+                }
+                m /= u.unit;
                 if (m > 0.6) {
                     float t = min((m - 0.6) / 0.4, 1.25);
                     c *= 1.0 + 6.0 * t * t;

@@ -61,7 +61,8 @@ lock screen one is set, a double press on a locked phone asks for the passcode f
 Turning on or installing another camera app (Pixel Camera, say) clears both choices: set them again, or keep Pixel
 Camera disabled. If another camera was set to always open, clear it first (*Settings → Apps → that camera → Open by
 default*). On a locked phone it opens over the lock screen without the photos taken before: the thumbnail opens the internal
-gallery showing only the shots from this locked session (asking to unlock only for external handoffs such as Share,
+gallery showing only the shots from this locked session, without your presets, earlier timelapses and their exports, or
+what is kept Only in RawBoy (asking to unlock only for external handoffs such as Share,
 Edit in RawBoy or Open in Photos), and the camera closes when the screen turns off (also if
 it was unlocked since, so the next double press on a locked phone always starts a fresh camera; any shot just taken
 still finishes saving in the background). Unlocked
@@ -218,14 +219,14 @@ correctly); **Settings › Mirror selfies** (Android; iOS: *Mirror front camera*
   a shot still being developed goes where it was meant to, also after a crash. A small box on the gallery button shows that it is on.
   - In the gallery these shots stand among the others with the same box beside the format, and **Only in RawBoy** in the filters shows them alone. Edit, share, Keep and Reject work as for any photo.
   - **To Photos** under the photo, or for several with **Select**, saves copies into **Photos › RawBoy Camera**: an edited photo as it looks here, and the RAW with it. The shot and its edits stay in RawBoy, shown once and
-    without the box; if the copy is deleted in Photos, the box is back.
+    without the box; if the copy is deleted in Photos, the box is back. A shot that is only partly in Photos, because the saving was cut short, keeps the box.
   - Deleting asks first, and it is for good: there is no Recently Deleted for them. A copy in Photos stays.
   - **Settings › Saving › In RawBoy now** counts them with the space they take, and saves all of them to Photos. The files are in Files › On My iPhone › RawBoy Camera and in the
     phone's backup. Deleting RawBoy deletes them.
   - It hides nothing: whoever opens the app or Files sees them.
   - Without access to Photos a shot meant for Photos waits in RawBoy; **Keep here** on the message leaves it there and switches to Only in RawBoy.
 - **Only in RawBoy on Android** (2026-12-27): the switch **Settings › Saving › Only in RawBoy** keeps new photos and RAWs in the app's own gallery; **videos always go to the phone's gallery**. The same box
-  and filter show them. **To Photos** *moves* a shot to the phone's gallery, with its edits, and **Move all to Photos** in Settings moves all of them. They are not in the phone's backup, and uninstalling
+  and filter show them. **To Photos** *moves* a shot to the phone's gallery, with its edits, and **Move all to Photos** in Settings moves all of them (not over the lock screen). A photo is deleted in RawBoy only after its copy is checked to be whole. They are not in the phone's backup, and uninstalling
   RawBoy Camera deletes them.
 - **Keep and Reject** (iOS, 2026-12-24; Android, 2026-12-27): two buttons in the gallery's viewer. Either one marks the photo and goes on to the next; the same button again takes
   the mark off. In the grid a kept photo has a tick, a rejected one a cross and is dimmed, and **Kept** shows only the kept ones. A mark is a note in the app.
@@ -349,7 +350,8 @@ correctly); **Settings › Mirror selfies** (Android; iOS: *Mirror front camera*
     large photo about 10%); for several photos it is their sum.
   - **Save to Photos** saves finished copies, **Share** gives them to another app. The same photo with the same edits and settings isn't saved twice. A JPEG or HEIC
     without edits is copied as it is when that is what the settings ask for (same format, whole size, quality 90 or more); only the place is wiped from it.
-    Videos among the chosen go along with **Share**.
+    Videos among the chosen go along with **Share**, as they are; without **Include location** the place is wiped from the copy too, with nothing encoded again. A video whose
+    place can't be taken out (one that records it all along, as some action cameras do) isn't shared then, and a message says so.
   - **RAW + edits**, the last format, gives the RAW files with an XMP file of the edits beside each, which RawBoy on a computer opens: **Save to Files** or **Share**.
     Photos without a RAW are left out, and the sheet says how many.
   - The sheet then shows **Exporting 2 of 4** with **Stop**, which acts at once and keeps the photos already exported. Pulled down it becomes a small card, and you go on

@@ -93,8 +93,14 @@ extension GalleryStore {
     }
 
     func facts(_ shot: InAppLibrary.Shot, raw: Bool) -> PhotoFacts? {
-        guard let file = raw ? shot.raw : shot.photo else { return nil }
+        guard let file = raw ? shot.raw : shot.photo ?? shot.video else { return nil }
         if let known = inAppFacts[file] { return known }
+        if file == shot.video {
+            // Its size is asked for nowhere.
+            let facts = PhotoFacts(width: 0, height: 0, hasPlace: VideoLocationEraser.hasPlace(file), created: shot.date)
+            inAppFacts[file] = facts
+            return facts
+        }
         let props = Self.properties(file)
         let size = Self.size(props) ?? (0, 0)
         let facts = PhotoFacts(width: size.width, height: size.height, hasPlace: props[kCGImagePropertyGPSDictionary] != nil, created: shot.date)
@@ -292,7 +298,7 @@ extension GalleryStore {
         if let photo, let raw {
             do {
                 let asset = try await PhotoLibraryOutput.savePair(photo: photo, raw: raw, albums: [CameraViewModel.jpegNaming.folder, CameraViewModel.rawNaming.folder],
-                                                                  created: date) { library.setCopies(id, [$0], done: false) }
+                                                                  created: date) { [more = edited != nil] in library.setCopies(id, [$0], done: false, partial: more) }
                 if let asset { assets.append(asset) }
                 paired = true
             } catch where !(error is PhotoLibraryOutput.Failure || UnsavedStore.stopsRetry(error)) {
@@ -302,11 +308,11 @@ extension GalleryStore {
         // All or none: with only some of them there the shot still counts as only here, and the next try makes them again.
         var files: [(URL?, OutputNaming)] = paired ? [] : [(raw, CameraViewModel.rawNaming), (photo, CameraViewModel.jpegNaming)]
         files.append((edited, CameraViewModel.jpegNaming))
-        for (file, naming) in files {
-            guard let file else { continue }
-            let before = assets
+        let left = files.compactMap { file, naming in file.map { ($0, naming) } }
+        for (i, (file, naming)) in left.enumerated() {
+            let before = assets, more = i + 1 < left.count
             if let asset = try await PhotoLibraryOutput.save(file, naming: naming, created: date, onPlaceholder: {
-                library.setCopies(id, before + [$0], done: false)
+                library.setCopies(id, before + [$0], done: false, partial: more)
             }) { assets.append(asset) }
         }
         library.setCopies(id, assets, done: true)

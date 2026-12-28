@@ -83,8 +83,8 @@ internal object SeriesExports {
         val fraction: Float get() = done.toFloat() / max(1, total)
     }
 
-    /** A finished file to be saved or shared, under the [name] other apps show. */
-    data class Ready(val file: File, val name: String, val kind: SeriesExportKind, val saved: Boolean = false)
+    /** A finished file of [series] to be saved or shared, under the [name] other apps show. */
+    data class Ready(val series: String, val file: File, val name: String, val kind: SeriesExportKind, val saved: Boolean = false)
 
     private val _job = MutableStateFlow<Job?>(null)
     val job: StateFlow<Job?> = _job.asStateFlow()
@@ -95,9 +95,12 @@ internal object SeriesExports {
     /** The [ready] file's sheet is open; else only a message says that it is there. */
     val offered = MutableStateFlow(false)
 
+    /** Something to say about the export of [series]. */
+    data class Notice(val series: String, val text: String)
+
     /** What went wrong, for whichever screen is open. */
-    private val _notices = MutableStateFlow<List<String>>(emptyList())
-    val notices: StateFlow<List<String>> = _notices.asStateFlow()
+    private val _notices = MutableStateFlow<List<Notice>>(emptyList())
+    val notices: StateFlow<List<Notice>> = _notices.asStateFlow()
 
     /** Counts the packages changed here, so that the gallery's list is read again. */
     private val _changes = MutableStateFlow(0)
@@ -116,7 +119,7 @@ internal object SeriesExports {
         else -> tr("Copying the originals")
     }
 
-    fun closeNotice(text: String) = _notices.update { it - text }
+    fun closeNotice(notice: Notice) = _notices.update { it - notice }
 
     fun closeReady() {
         offered.value = false
@@ -154,7 +157,7 @@ internal object SeriesExports {
         val app = context.applicationContext
         val series = manifest.series ?: return
         if (_job.value != null) {
-            notice(tr("Another series is being exported. Start this one when it ends."))
+            notice(tr("Another series is being exported. Start this one when it ends."), manifest.id)
             return
         }
         closeReady()
@@ -180,9 +183,9 @@ internal object SeriesExports {
                         if (!part.renameTo(file)) throw IOException("Could not name ${file.name}")
                         store.update(manifest.id) { m -> m.copy(series = m.series?.let { it.copy(made = it.made + (kind.id to edits(series, state, opened.count))) }) }
                     }
-                    if (missing > 0) notice(tr("Frames that couldn't be read: %s. A neighbouring frame stands in for each.", missing))
+                    if (missing > 0) notice(tr("Frames that couldn't be read: %s. A neighbouring frame stands in for each.", missing), manifest.id)
                 }
-                _ready.value = Ready(file, shareName(manifest.created, kind), kind)
+                _ready.value = Ready(manifest.id, file, shareName(manifest.created, kind), kind)
                 offered.value = watched
                 SeriesExportService.done(app, tr(if (kind == SeriesExportKind.GIF) "The GIF is ready" else "The video is ready"))
             } catch (e: CancellationException) {
@@ -190,7 +193,7 @@ internal object SeriesExports {
             } catch (e: Throwable) {
                 Log.e(TAG, "series export", e)
                 val text = tr("Export failed: %s", e.message ?: e.javaClass.simpleName)
-                notice(text)
+                notice(text, manifest.id)
                 SeriesExportService.done(app, text)
             } finally {
                 part.delete()
@@ -207,7 +210,7 @@ internal object SeriesExports {
         val app = context.applicationContext
         val series = manifest.series ?: return
         if (_job.value != null) {
-            notice(tr("Another series is being exported. Start this one when it ends."))
+            notice(tr("Another series is being exported. Start this one when it ends."), manifest.id)
             return
         }
         _job.value = Job(manifest.id, null, max(1, manifest.frameCount))
@@ -232,13 +235,13 @@ internal object SeriesExports {
                     }
                 }
                 val text = tr("The originals are copied: %s", IntervalText.frames(files.size))
-                notice(text)
+                notice(text, manifest.id)
                 SeriesExportService.done(app, text)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
                 Log.e(TAG, "originals", e)
-                notice(tr("Export failed: %s", e.message ?: e.javaClass.simpleName))
+                notice(tr("Export failed: %s", e.message ?: e.javaClass.simpleName), manifest.id)
             } finally {
                 work = null
                 _job.value = null
@@ -248,11 +251,11 @@ internal object SeriesExports {
 
     /** A video that is all that is left of its series ([TimelapseManifest.Kind.VIDEO]). */
     fun offer(store: TimelapseStore, manifest: TimelapseManifest) {
-        _ready.value = Ready(store.videoFile(manifest.id), shareName(manifest.created, null), SeriesExportKind.FINAL)
+        _ready.value = Ready(manifest.id, store.videoFile(manifest.id), shareName(manifest.created, null), SeriesExportKind.FINAL)
         offered.value = true
     }
 
-    private fun notice(text: String) = _notices.update { if (text in it) it else it + text }
+    private fun notice(text: String, series: String) = Notice(series, text).let { n -> _notices.update { if (n in it) it else it + n } }
 
     fun uriOf(context: Context, ready: Ready): Uri = FileProvider.getUriForFile(context, "${context.packageName}.reports", ready.file, ready.name)
 
@@ -261,7 +264,7 @@ internal object SeriesExports {
         val app = context.applicationContext
         val saved = withContext(Dispatchers.IO) { runCatching { copyToGallery(app, ready) }.onFailure { Log.e(TAG, "save", it) } }
         saved.onSuccess { _ready.update { r -> if (r?.file == ready.file) r.copy(saved = true) else r } }
-        saved.onFailure { notice(tr("Couldn't save: %s", it.message ?: it.javaClass.simpleName)) }
+        saved.onFailure { notice(tr("Couldn't save: %s", it.message ?: it.javaClass.simpleName), ready.series) }
         return saved.isSuccess
     }
 
@@ -468,6 +471,9 @@ class SeriesExportService : Service() {
                     }
                 }
             }
+        } else if (SeriesExports.job.value == null) {
+            // An export that was over before this call came: the flow has nothing new to tell the collector.
+            stopSelf(startId)
         }
         return START_NOT_STICKY
     }

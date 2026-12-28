@@ -104,7 +104,11 @@ private struct ExportSheet: View {
     private var photos: [PhotoExporter.Photo] { request.photos }
     private var several: Bool { photos.count > 1 }
     private var rawFiles: [PhotoExporter.Photo] { photos.compactMap(exports.rawFile) }
-    private var hasPlace: Bool { photos.contains { gallery.facts($0.item, raw: $0.raw)?.hasPlace == true } }
+    /** Of the photos, or of the videos that go along with Share. */
+    private var hasPlace: Bool {
+        photos.contains { gallery.facts($0.item, raw: $0.raw)?.hasPlace == true }
+            || !raws && request.videos.contains { gallery.facts($0, raw: false)?.hasPlace == true }
+    }
 
     var body: some View {
         Group { if room == .compact { sideways } else { upright } }

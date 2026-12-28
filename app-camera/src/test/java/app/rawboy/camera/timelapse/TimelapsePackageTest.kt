@@ -14,6 +14,9 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
+import kotlin.concurrent.thread
 
 /** A timelapse's package on disk (iOS `TimelapsePackageTests`). */
 class TimelapsePackageTest {
@@ -148,5 +151,33 @@ class TimelapsePackageTest {
         val shot = raw.copy(shot = "shot", look = "film:a@100", context = "context", ended = IntervalEnd.DONE)
         val editor = raw.copy(edited = "edited", fps = 24, every = 2, trimStart = 0.1, trimEnd = 0.9)
         assertEquals(shot.copy(edited = "edited", fps = 24, every = 2, trimStart = 0.1, trimEnd = 0.9), shot.takingEdits(editor))
+    }
+
+    /** The editor, an export and the camera each have a store of their own over the same folder. */
+    @Test
+    fun storesOfOneFolderDoNotLoseEachOthersChanges() {
+        val id = series(1).id
+        store.update(id) { it.copy(state = State.READY) }
+        val rounds = 60
+        val failed = ConcurrentLinkedQueue<Throwable>()
+        val start = CountDownLatch(1)
+        val writers = (0 until 4).map { w ->
+            thread {
+                val own = TimelapseStore(File(temp.root, "timelapses"))
+                start.await()
+                try {
+                    repeat(rounds) { n ->
+                        own.update(id) { m -> m.copy(series = m.series?.let { it.copy(made = it.made + ("$w-$n" to "x")) }) }
+                        assertEquals("never unreadable", listOf(id), own.list().map { it.id })
+                    }
+                } catch (t: Throwable) {
+                    failed += t
+                }
+            }
+        }
+        start.countDown()
+        writers.forEach { it.join() }
+        assertEquals(emptyList<Throwable>(), failed.toList())
+        assertEquals(4 * rounds, store.load(id)!!.series!!.made.size)
     }
 }

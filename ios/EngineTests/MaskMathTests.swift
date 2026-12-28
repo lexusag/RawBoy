@@ -279,4 +279,21 @@ final class MaskMathTests: XCTestCase {
         let layers = try XCTUnwrap(all.layers)
         XCTAssertEqual(try JSONDecoder().decode(CopiedLayers.self, from: JSONEncoder().encode(layers)).layers.map(\.id), ["r", "w"])
     }
+
+
+    /** A brush's raster draws only the strokes it doesn't know: carried to another place, they are others. */
+    func testStrokesCarriedElsewhereAreDrawnAnew() throws {
+        let (from, _) = frame((400, 300)), (to, _) = frame((400, 300)) { $0.cropLeft = 0.3; $0.cropTop = 0.1; $0.cropRight = 0.9; $0.cropBottom = 0.8 }
+        var l = MaskLayer(id: "b", name: "b", shape: .brush)
+        l.strokes = [BrushStroke(id: "s", erase: false, auto: false, radius: 0.05, hardness: 50, flow: 100, points: [0.2, 0.3, 0.4, 0.3])]
+        let there = from.carried([l], to: to)[0].strokes
+        XCTAssertNotEqual(there[0].points, l.strokes[0].points)
+        XCTAssertNotEqual(there[0].id, "s")
+        // The same paste again changes nothing.
+        XCTAssertEqual(from.carried([l], to: to)[0].strokes, there)
+        let raster = BrushRaster(width: 40, height: 30) { fatalError("no auto mask") }
+        raster.sync(l.strokes)
+        XCTAssertTrue(raster.shows(l.strokes))
+        XCTAssertFalse(raster.shows(there))
+    }
 }

@@ -385,6 +385,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private val _sessionGalleryUris = MutableStateFlow<Set<Uri>>(emptySet())
     val sessionGalleryUris = _sessionGalleryUris.asStateFlow()
 
+    /** The series begun since the lock screen camera was opened: the only ones it may show. */
+    private val _sessionSeries = MutableStateFlow<Set<String>>(emptySet())
+    val sessionSeries = _sessionSeries.asStateFlow()
+
     private val hiddenUpToId = MutableStateFlow(0L)
     private val _lastShot = MutableStateFlow<LastShot?>(null)
     val lastShot: StateFlow<LastShot?> = _lastShot.asStateFlow()
@@ -424,6 +428,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     fun forgetLastShot() {
         hiddenUpToId.value = ShotSaver.latestId
         _sessionGalleryUris.value = emptySet()
+        _sessionSeries.value = emptySet()
+        _lastSeries.value = null
+        _seriesNote.value = null
         _lastShot.value = null
         gallery.restrictTo(emptySet())
     }
@@ -861,6 +868,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         interval.onEnd = ::seriesEnded
         try {
             interval.start(camera, smooth)
+            interval.run.value?.let { run -> _sessionSeries.update { it + run.id } }
         } catch (e: Exception) {
             Log.w(TAG, "series start", e)
             _message.value = tr("Could not start the series: %s", e.message ?: e.javaClass.simpleName)
@@ -889,6 +897,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun seriesEnded(m: TimelapseManifest?, end: IntervalEnd) {
         releaseSeries()
+        // Begun before the lock screen camera was opened: its cover and editor wait in the gallery until the phone is unlocked.
+        if (m != null && _sessionOnlyGallery.value && m.id !in _sessionSeries.value) return
         if (m == null) {
             _seriesNote.value = SeriesNote(tr("Not one frame was taken: the series is not kept"), true, null)
             return
@@ -4275,11 +4285,19 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch { _privateSpace.value = withContext(Dispatchers.IO) { PrivatePhotos.space(app) } }
     }
 
-    /** Moves everything that is only in RawBoy to the phone's gallery. */
+    /** Moves everything that is only in RawBoy to the phone's gallery; never over the lock screen, where earlier photos stay private. */
     fun movePrivateToPhotos() {
+        if (_sessionOnlyGallery.value) return
         viewModelScope.launch {
             val all = withContext(Dispatchers.IO) { GalleryPairing.pair(PrivatePhotos.entries(app), Edition.JPEG_SUFFIX) }
-            val moved = gallery.moveToPhotos(all, if (_sessionOnlyGallery.value) _sessionGalleryUris.value else null)
+            // The wait may be long: the camera may have been opened over the lock screen meanwhile.
+            ShotSaver.pending.first { it == 0 }
+            if (_sessionOnlyGallery.value) return@launch
+            val moved = gallery.moveToPhotos(all)
+            if (_sessionOnlyGallery.value) {
+                gallery.restrictTo(_sessionGalleryUris.value)
+                return@launch
+            }
             _message.value = if (moved == all.size) tr("Moved to Photos: %s", moved) else tr("Moved to Photos: %s of %s", moved, all.size)
             countPrivate()
         }

@@ -73,13 +73,16 @@ extension VideoEditorModel {
         coveringByItself = true
         Task {
             defer { coveringByItself = false }
+            var taken = Set<String>()
             while let next = waiting(shown, material).first(where: { coverTrouble[$0.clip.path] == nil }) {
                 do {
                     let bareOnly = project.autoCover?.bareOnly ?? false
                     let finds = try await finds(next.parts, in: next.clip, bareOnly: bareOnly)
-                    // Switched meanwhile: once more.
-                    guard project.autoCover?.bareOnly ?? bareOnly == bareOnly else { continue }
-                    if project.autoCover != nil { take(finds, for: next.clip, next.parts, bareOnly: bareOnly) }
+                    // Switched off or to something else meanwhile: once more, for what is wanted now.
+                    guard let auto = project.autoCover, auto.bareOnly == bareOnly, auto.search.parts.isSuperset(of: next.parts) else { continue }
+                    take(finds, for: next.clip, next.parts, bareOnly: bareOnly)
+                    // What is known already comes back at once: the same thing over and over mustn't keep the app from doing anything else.
+                    if !taken.insert("\(next.clip.id)|\(Self.key(next.parts, next.clip, bareOnly))").inserted { try await Task.sleep(nanoseconds: 100_000_000) }
                     // What came of it has to be in the project, or this would go on for ever.
                     if let now = project.clip(next.clip.id), now == next.clip { return }
                 } catch is CancellationError {
@@ -98,9 +101,14 @@ extension VideoEditorModel {
         }
     }
 
+    /** What a search depends on. */
+    private static func key(_ parts: Set<VideoBodyPart>, _ clip: VideoClip, _ bareOnly: Bool) -> String {
+        "\(bareOnly)|\(clip.path)|\(clip.turns)|\(clip.flip)|\(clip.sourceIn)|\(clip.sourceOut)|\(clip.hold != nil)|\(parts.map(\.rawValue).sorted())"
+    }
+
     /** [parts] in all of [clip], from an earlier search if there was one, else looked for now. */
     private func finds(_ parts: Set<VideoBodyPart>, in clip: VideoClip, bareOnly: Bool, work: VideoWork = VideoWork()) async throws -> VideoCoverFinds {
-        let key = "\(bareOnly)|\(clip.path)|\(clip.turns)|\(clip.flip)|\(clip.sourceIn)|\(clip.sourceOut)|\(clip.hold != nil)|\(parts.map(\.rawValue).sorted())"
+        let key = Self.key(parts, clip, bareOnly)
         // The export and the preview may want the same clip.
         while coverSearches.contains(key) {
             try work.check()
@@ -109,8 +117,7 @@ extension VideoEditorModel {
         if let known = coverFinds[key] { return known }
         coverSearches.insert(key)
         defer { coverSearches.remove(key) }
-        let finds: VideoCoverFinds
-        if let coverFinder { finds = try await coverFinder(clip, parts) } else { finds = try await find(parts, in: clip, fabric: bareOnly, work: work) }
+        let finds = try await find(parts, in: clip, fabric: bareOnly, work: work)
         coverFinds[key] = finds
         return finds
     }
@@ -120,7 +127,7 @@ extension VideoEditorModel {
         guard let look = project.autoCover?.look else { return }
         learn { p in
             p.changeClip(clip.id) { c in
-                guard c.path == clip.path, c.turns == clip.turns, c.flip == clip.flip else { return }
+                guard c.hasPicture(of: clip) else { return }
                 c.cover(covers(finds, in: clip, bareOnly: bareOnly) { look }, parts: parts, from: finds.from, to: finds.to, bareOnly: bareOnly)
             }
         }
@@ -140,16 +147,25 @@ extension VideoEditorModel {
             let made = covers(found, in: next.clip, bareOnly: auto.bareOnly) { auto.look }
             p.changeClip(next.clip.id) { $0.cover(made, parts: next.parts, from: found.from, to: found.to, bareOnly: auto.bareOnly) }
         }
+        if let left = waiting(p, m).first {
+            throw VideoFinder.Trouble(message: "Auto Cover couldn't cover all of \(left.clip.name), so nothing was written.")
+        }
         return p
     }
 
-    /** Waits until nothing in the picture is left to be covered; false when that can't be. */
-    func untilCovered() async -> Bool {
+    /** Waits until nothing in the picture is left to be covered; throws when that can't be, or when it was switched off meanwhile. */
+    func untilCovered() async throws {
+        guard !waiting(shown, material).isEmpty, let asked = shown.autoCover else { return }
         while !waiting(shown, material).isEmpty {
-            guard waiting(shown, material).contains(where: { coverTrouble[$0.clip.path] == nil }) else { return false }
+            guard waiting(shown, material).contains(where: { coverTrouble[$0.clip.path] == nil }) else {
+                throw VideoFinder.Trouble(message: "Auto Cover couldn't look through every clip.")
+            }
             coverByItself()
-            try? await Task.sleep(nanoseconds: 100_000_000)
+            try await Task.sleep(nanoseconds: 100_000_000)
         }
-        return true
+        // Nothing waits any more when it is off, but nothing is covered either: that isn't what was asked for.
+        guard shown.coversShown, let now = shown.autoCover, now.search.parts.isSuperset(of: asked.search.parts) else {
+            throw VideoFinder.Trouble(message: "Auto Cover was switched off or changed before every clip was looked through.")
+        }
     }
 }

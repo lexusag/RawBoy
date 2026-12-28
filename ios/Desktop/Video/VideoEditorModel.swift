@@ -1002,8 +1002,10 @@ final class VideoEditorModel: ObservableObject {
     /** Writes the frame under the playhead to [url], without what only the preview shows. */
     func writeFrame(to url: URL, quiet: Bool) async {
         let t = currentTime
-        guard await untilCovered() else {
-            message = "The frame isn't saved: Auto Cover couldn't look through every clip."
+        do {
+            try await untilCovered()
+        } catch {
+            message = "The frame isn't saved: \(error.localizedDescription)"
             return
         }
         if let note = crowdedNote(shown, from: t, to: t + 0.001) {

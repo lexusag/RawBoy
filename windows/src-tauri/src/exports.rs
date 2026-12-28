@@ -2,7 +2,7 @@
 //! packed raws (`NativePacker.ts`). Each is written under a temporary name in its folder and only takes its own name when it is
 //! whole; nothing is overwritten.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{File, FileTimes};
 use std::os::windows::fs::FileTimesExt;
 use std::path::{Path, PathBuf};
@@ -75,15 +75,26 @@ impl Exports {
 /// The packs under way, by the ids the page gave them.
 #[derive(Default)]
 struct Packs {
-    running: Mutex<HashMap<String, CancelToken>>,
+    ids: Mutex<PackIds>,
     ended: Condvar,
+}
+
+#[derive(Default)]
+struct PackIds {
+    running: HashMap<String, CancelToken>,
+    /// Asked to stop while they weren't running: their call is still to come, or they have just ended. Nothing waits for these.
+    stopped: HashSet<String>,
 }
 
 impl Packs {
     /// Notes the pack [id] until what this returns is dropped.
     fn begin(&self, id: String) -> Packing<'_> {
-        let mut running = self.running.lock().unwrap();
-        let token = running.entry(id.clone()).or_default().clone();
+        let mut ids = self.ids.lock().unwrap();
+        let token = CancelToken::new();
+        if ids.stopped.remove(&id) {
+            token.cancel();
+        }
+        ids.running.insert(id.clone(), token.clone());
         Packing {
             packs: self,
             id,
@@ -93,20 +104,26 @@ impl Packs {
 
     /// Stops the pack [id], also when its call only arrives after this one.
     fn stop(&self, id: String) {
-        self.running.lock().unwrap().entry(id).or_default().cancel();
+        let mut ids = self.ids.lock().unwrap();
+        match ids.running.get(&id) {
+            Some(token) => token.cancel(),
+            None => {
+                ids.stopped.insert(id);
+            }
+        }
     }
 
     fn stop_all(&self) {
-        for token in self.running.lock().unwrap().values() {
+        for token in self.ids.lock().unwrap().running.values() {
             token.cancel();
         }
     }
 
     fn wait(&self, at_most: Duration) {
-        let running = self.running.lock().unwrap();
+        let ids = self.ids.lock().unwrap();
         let _ = self
             .ended
-            .wait_timeout_while(running, at_most, |running| !running.is_empty());
+            .wait_timeout_while(ids, at_most, |ids| !ids.running.is_empty());
     }
 }
 
@@ -118,7 +135,7 @@ struct Packing<'a> {
 
 impl Drop for Packing<'_> {
     fn drop(&mut self) {
-        self.packs.running.lock().unwrap().remove(&self.id);
+        self.packs.ids.lock().unwrap().running.remove(&self.id);
         self.packs.ended.notify_all();
     }
 }
@@ -581,7 +598,17 @@ mod tests {
             packs.stop_all();
             packs.wait(Duration::from_secs(60));
         });
-        assert!(packs.running.lock().unwrap().is_empty());
+        assert!(packs.ids.lock().unwrap().running.is_empty());
+    }
+
+    #[test]
+    fn a_stop_that_comes_too_late_holds_up_nothing() {
+        let packs = Packs::default();
+        drop(packs.begin("a".into()));
+        packs.stop("a".into());
+        let start = std::time::Instant::now();
+        packs.wait(Duration::from_secs(60));
+        assert!(start.elapsed() < Duration::from_secs(30));
     }
 
     #[test]

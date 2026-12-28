@@ -22,6 +22,45 @@ final class TimelapseFramesTests: XCTestCase {
         try? FileManager.default.removeItem(at: dir)
     }
 
+    // MARK: - Threads
+
+    /** What waits in line for a stopped export, or while the app is away, isn't worked through. */
+    func testFrameLanesDropWhatNobodyWaitsFor() async throws {
+        final class Count: @unchecked Sendable {
+            private let lock = NSLock()
+            private var n = 0
+            func add() -> Int { lock.withLock { n += 1; return n } }
+            var value: Int { lock.withLock { n } }
+        }
+        let lanes = FrameLanes("test"), ran = Count(), gate = DispatchSemaphore(value: 0)
+        let first = Task { try await lanes.run(1) { gate.wait() } }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        let waiting = (0..<5).map { _ in Task { try await lanes.run(1) { _ = ran.add() } } }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        waiting.forEach { $0.cancel() }
+        gate.signal()
+        try await first.value
+        for task in waiting {
+            do { try await task.value; XCTFail("ran") } catch { XCTAssertTrue(error is CancellationError) }
+        }
+        XCTAssertEqual(ran.value, 0)
+
+        lanes.away = true
+        do { try await lanes.run(1) { _ = ran.add() }; XCTFail("ran") } catch { XCTAssertTrue(error is FrameLanes.Away) }
+        XCTAssertEqual(ran.value, 0)
+        lanes.away = false
+        // Once more after a failure, and only once.
+        struct Short: Error {}
+        let second = try await lanes.run(1) { () throws -> Int in
+            let n = ran.add()
+            if n == 1 { throw Short() }
+            return n
+        }
+        XCTAssertEqual(second, 2)
+        do { try await lanes.run(1) { _ = ran.add(); throw Short() }; XCTFail("no error") } catch { XCTAssertTrue(error is Short) }
+        XCTAssertEqual(ran.value, 4)
+    }
+
     // MARK: - Edits
 
     func testEditsWrittenBeforeTheEffectsStillDecode() throws {

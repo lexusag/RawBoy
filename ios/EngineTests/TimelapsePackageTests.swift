@@ -234,6 +234,23 @@ final class TimelapsePackageTests: XCTestCase {
         XCTAssertEqual(TimelapseStore.load(m.id), kept)
     }
 
+    /** The manifest can't be written: the series is as it was, with its frames and its video. */
+    func testKeepOnlyVideoThatFailsChangesNothing() throws {
+        var m = try series(3)
+        m.state = .ready
+        try TimelapseStore.save(m)
+        let clip = TimelapseStore.clipURL(m.id), folder = TimelapseStore.folder(m.id)
+        try Data([1, 2, 3, 4]).write(to: clip)
+        let manifest = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).first { $0.pathExtension == "json" && TimelapseStore.frameLogName != $0.lastPathComponent })
+        try FileManager.default.setAttributes([.immutable: true], ofItemAtPath: manifest.path)
+        defer { try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: manifest.path) }
+        XCTAssertThrowsError(try TimelapseStore.keepOnlyVideo(m.id, duration: 1, fps: 30, frames: 3, width: 4, height: 3))
+        XCTAssertEqual(try Data(contentsOf: clip).count, 4)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: TimelapseStore.sourceURL(m.id).path))
+        XCTAssertEqual(TimelapseStore.load(m.id)?.kind, .rawFrames)
+        XCTAssertEqual(TimelapseStore.frames(in: TimelapseStore.framesURL(m.id)).count, 3)
+    }
+
     func testTheVideoKeptIsTheFinalOneUnlessTheFastOneIsNewer() throws {
         var m = try series(1)
         let final = TimelapseStore.madeURL(m.id, .final), fast = TimelapseStore.madeURL(m.id, .fast)

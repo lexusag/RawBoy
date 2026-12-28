@@ -90,9 +90,9 @@ export function getCachedThumbnail(itemId: number, file: File): CachedThumb | nu
 /**
  * Loads a thumbnail for [file] attached to [itemId].
  * Concurrency is capped. If [itemId] is removed while waiting in queue or during decode,
- * the task is dropped immediately without wasting work.
+ * the task is dropped immediately without wasting work. [source] says what to read once it is its turn.
  */
-export function requestThumbnail(itemId: number, file: File): Promise<CachedThumb | null> {
+export function requestThumbnail(itemId: number, file: File, source: () => File = () => file): Promise<CachedThumb | null> {
   const key = fileCacheKey(file);
 
   const existing = thumbCache.get(key);
@@ -125,7 +125,7 @@ export function requestThumbnail(itemId: number, file: File): Promise<CachedThum
       }
 
       try {
-        const decoded = await decodeAndDownscale(file);
+        const decoded = await decodeAndDownscale(source());
         inFlight.delete(key);
 
         if (!decoded || itemIds.size === 0) {
@@ -211,6 +211,9 @@ export function ItemThumbnail({ item, onClick }: { item: PackItem; onClick?: () 
   const [loading, setLoading] = useState(() => !thumb && !item.onlineOnly);
   const [inView, setInView] = useState(false);
   const containerRef = useRef<HTMLButtonElement>(null);
+  // A raw in the Recycle Bin can't be read, but its DNG has the same picture. The one that shows stays: only a new one is read from there.
+  const source = useRef(item.file);
+  source.current = (item.recycled && item.dng) || item.file;
 
   // Lazy loading: only trigger decode when visible on screen (or within 200px margin)
   useEffect(() => {
@@ -236,7 +239,7 @@ export function ItemThumbnail({ item, onClick }: { item: PackItem; onClick?: () 
     if (!inView || item.onlineOnly) return;
 
     let active = true;
-    requestThumbnail(item.id, item.file).then((t) => {
+    requestThumbnail(item.id, item.file, () => source.current).then((t) => {
       if (!active) return;
       setThumb(t);
       setLoading(false);

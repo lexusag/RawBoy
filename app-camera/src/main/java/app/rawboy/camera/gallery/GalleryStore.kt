@@ -147,7 +147,8 @@ class GalleryStore(private val app: Context) {
 
     /** Moves photos that are only in RawBoy to the phone's gallery; how many made it. */
     suspend fun moveToPhotos(items: List<GalleryItemGroup>, sessionOnlyUris: Set<Uri>? = null): Int {
-        // A DNG is written again after its shot is developed: not while it is copied.
+        // A DNG is written again after its shot is developed: moved after that. The compression while charging isn't counted
+        // here; PrivatePhotos.alone keeps it off the files being moved.
         ShotSaver.pending.first { it == 0 }
         return withContext(Dispatchers.IO) { PrivatePhotos.moveToPhotos(app, items).also { _items.value = queryPaired(sessionOnlyUris) } }
     }

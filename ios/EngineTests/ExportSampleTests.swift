@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreLocation
 import ImageIO
 import XCTest
@@ -286,5 +287,107 @@ final class ExportSampleTests: XCTestCase {
         XCTAssertNotNil(try RawImage.open(url: tiff).metadata.gps)
         XCTAssertTrue(try LocationEraser.erase(tiff))
         XCTAssertNil(try RawImage.open(url: tiff).metadata.gps)
+    }
+
+
+    // MARK: - Videos
+
+    private func box(_ type: String, _ body: [UInt8]) -> [UInt8] {
+        let n = UInt32(body.count + 8)
+        return [UInt8(n >> 24), UInt8(n >> 16 & 255), UInt8(n >> 8 & 255), UInt8(n & 255)] + type.unicodeScalars.map { UInt8($0.value) } + body
+    }
+
+    /** A real video of a few frames with [metadata]. */
+    private func video(_ type: AVFileType, _ metadata: [AVMetadataItem]) async throws -> URL {
+        let url = ProcessScratch.temporary.appendingPathComponent("placed-\(UUID().uuidString).\(type == .mov ? "mov" : "mp4")")
+        let writer = try AVAssetWriter(outputURL: url, fileType: type)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 64, AVVideoHeightKey: 64])
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: nil)
+        writer.metadata = metadata
+        writer.add(input)
+        XCTAssertTrue(writer.startWriting())
+        writer.startSession(atSourceTime: .zero)
+        for i in 0..<5 {
+            var buffer: CVPixelBuffer?
+            CVPixelBufferCreate(nil, 64, 64, kCVPixelFormatType_32BGRA, nil, &buffer)
+            while !input.isReadyForMoreMediaData { try await Task.sleep(nanoseconds: 2_000_000) }
+            XCTAssertTrue(adaptor.append(try XCTUnwrap(buffer), withPresentationTime: CMTime(value: Int64(i), timescale: 30)))
+        }
+        input.markAsFinished()
+        await writer.finishWriting()
+        XCTAssertEqual(writer.status, .completed)
+        return url
+    }
+
+    private func item(_ id: AVMetadataIdentifier, _ value: String) -> AVMetadataItem {
+        let item = AVMutableMetadataItem()
+        item.identifier = id
+        item.value = value as NSString
+        item.dataType = kCMMetadataBaseDataType_UTF8 as String
+        return item
+    }
+
+    /** Wiped where it stands: the same length, the same pictures, the camera's name still there. */
+    func testAVideosPlaceIsWipedAndNothingElse() async throws {
+        let place = "+50.4501+030.5234+179.000/"
+        let cases: [(AVFileType, [AVMetadataItem])] = [
+            (.mov, [item(.quickTimeMetadataLocationISO6709, place), item(.quickTimeMetadataModel, "iPhone 15 Pro Max")]),
+            (.mov, [item(.quickTimeUserDataLocationISO6709, place), item(.quickTimeUserDataModel, "iPhone 15 Pro Max")]),
+        ]
+        for (type, metadata) in cases {
+            let file = try await video(type, metadata)
+            defer { try? FileManager.default.removeItem(at: file) }
+            let before = try Data(contentsOf: file)
+            XCTAssertNotNil(before.range(of: Data("+50.4501".utf8)), "the place is in the file to begin with")
+            XCTAssertTrue(VideoLocationEraser.hasPlace(file))
+            XCTAssertEqual(try Data(contentsOf: file), before, "only asked")
+            XCTAssertTrue(VideoLocationEraser.clear(file))
+            XCTAssertFalse(VideoLocationEraser.hasPlace(file))
+            let after = try Data(contentsOf: file)
+            XCTAssertEqual(after.count, before.count)
+            XCTAssertNil(after.range(of: Data("50.4501".utf8)))
+            XCTAssertLessThan(zip(before, after).filter { $0 != $1 }.count, 200)
+            let asset = AVURLAsset(url: file)
+            var values: [String] = []
+            for format in try await asset.load(.availableMetadataFormats) {
+                for item in try await asset.loadMetadata(for: format) { if let v = try await item.load(.stringValue) { values.append(v) } }
+            }
+            XCTAssertFalse(values.contains { $0.contains("50.45") })
+            XCTAssertTrue(values.contains("iPhone 15 Pro Max"))
+            let duration = try await asset.load(.duration).seconds
+            XCTAssertEqual(duration, 5.0 / 30, accuracy: 0.05)
+        }
+    }
+
+    func testAVideosPlaceInOtherBoxes() throws {
+        func file(_ bytes: [UInt8]) throws -> URL {
+            let url = ProcessScratch.temporary.appendingPathComponent("boxes-\(UUID().uuidString).mp4")
+            try Data(bytes).write(to: url)
+            return url
+        }
+        let ftyp = box("ftyp", Array("isom".utf8)), place = Array("+50.4501+030.5234/".utf8)
+        // Android's and 3GPP's tags, a terminated list, the index after a box with a 64 bit size.
+        let long: [UInt8] = [0, 0, 0, 1] + Array("mdat".utf8) + [0, 0, 0, 0, 0, 0, 0, 20] + [1, 2, 3, 4]
+        let tags = box("udta", box("\u{A9}xyz", [0, 18, 0x15, 0xC7] + place) + box("loci", [0, 0, 0, 0] + place) + box("name", [7, 7]) + [0, 0, 0, 0])
+        var url = try file(ftyp + long + box("moov", box("trak", tags) + tags))
+        XCTAssertTrue(VideoLocationEraser.clear(url))
+        var after = try Data(contentsOf: url)
+        XCTAssertNil(after.range(of: Data("50.45".utf8)))
+        XCTAssertNil(after.range(of: Data("loci".utf8)))
+        XCTAssertNotNil(after.range(of: Data(box("name", [7, 7]))))
+        // Nothing to wipe: not a byte changes.
+        let clean = ftyp + box("moov", box("udta", box("name", [1])))
+        url = try file(clean)
+        XCTAssertFalse(VideoLocationEraser.hasPlace(url))
+        XCTAssertTrue(VideoLocationEraser.clear(url))
+        after = try Data(contentsOf: url)
+        XCTAssertEqual(after, Data(clean))
+        // What can't be wiped is said: a track of places, XMP, half a file, no video at all.
+        let stsd = box("trak", box("mdia", box("minf", box("stbl", box("stsd", [0, 0, 0, 0, 0, 0, 0, 1] + box("gpmd", [0, 0, 0, 0]))))))
+        for bad in [ftyp + box("moov", stsd), clean + box("uuid", Array("<exif:GPSLatitude>50".utf8)), Array(clean.dropLast(3)), Array("no video here".utf8), []] {
+            url = try file(bad)
+            XCTAssertFalse(VideoLocationEraser.clear(url))
+            XCTAssertTrue(VideoLocationEraser.hasPlace(url))
+        }
     }
 }

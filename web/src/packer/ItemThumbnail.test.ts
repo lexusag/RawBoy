@@ -57,6 +57,14 @@ function mockRawFile(name = 'sample.dng'): File {
 }
 
 describe('ItemThumbnail', () => {
+  it('reads what stands for the file when its turn comes', async () => {
+    const embedded = vi.spyOn(EmbeddedPreviewModule, 'findEmbeddedPreview').mockResolvedValue(null);
+    const [raw, dng] = [mockRawFile('gone.arw'), mockRawFile('gone-packed.dng')];
+    await requestThumbnail(1, raw, () => dng);
+    expect(embedded).toHaveBeenCalledWith(dng);
+    embedded.mockRestore();
+  });
+
   const createdUrls: string[] = [];
   const revokedUrls: string[] = [];
 

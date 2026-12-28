@@ -11,7 +11,12 @@ interface PreviewModalProps {
   hasNext?: boolean;
 }
 
+/** What to show of a file: the DNG once it is packed, as the Mac does, else the raw while it is there. */
+export const previewSources = ({ file, dng, recycled }: Pick<PackItem, 'file' | 'dng' | 'recycled'>): File[] =>
+  [dng, recycled ? undefined : file].filter((f) => f != null);
+
 interface LoadedPreview {
+  file: File;
   url: string;
   width: number;
   height: number;
@@ -29,19 +34,19 @@ export function PreviewModal({ item, onClose, onPrev, onNext, hasPrev, hasNext }
     setLoading(true);
     setData(null);
 
-    const load = async () => {
+    /** Shows the picture in [file]; false when it has none. */
+    const show = async (file: File): Promise<boolean> => {
       // 1. Try JXL preview first (for DNGs where JXL preview has the real high-res preview)
       try {
         const { jxlViewImageOf } = await import('../ui/browser/Previews');
-        if (!active) return;
-        const jxl = await jxlViewImageOf(item.file, 2560);
-        if (!active) return;
+        if (!active) return true;
+        const jxl = await jxlViewImageOf(file, 2560);
+        if (!active) return true;
         if (jxl) {
           objectUrl = URL.createObjectURL(jxl.blob);
           const [w, h] = jxl.size.split(' × ').map(Number);
-          setData({ url: objectUrl, width: w || 0, height: h || 0 });
-          setLoading(false);
-          return;
+          setData({ file, url: objectUrl, width: w || 0, height: h || 0 });
+          return true;
         }
       } catch {
         // Fall through to standard embedded preview
@@ -49,16 +54,24 @@ export function PreviewModal({ item, onClose, onPrev, onNext, hasPrev, hasNext }
 
       // 2. Standard embedded preview
       try {
-        const prev = await findEmbeddedPreview(item.file);
-        if (!active) return;
+        const prev = await findEmbeddedPreview(file);
+        if (!active) return true;
         if (prev) {
           objectUrl = URL.createObjectURL(prev.jpeg);
-          setData({ url: objectUrl, width: prev.width, height: prev.height });
+          setData({ file, url: objectUrl, width: prev.width, height: prev.height });
+          return true;
         }
-        setLoading(false);
       } catch {
-        if (active) setLoading(false);
+        // Nothing to show in this one
       }
+      return false;
+    };
+
+    const load = async () => {
+      for (const file of previewSources({ file: item.file, dng: item.dng, recycled: item.recycled })) {
+        if (!active || (await show(file))) break;
+      }
+      if (active) setLoading(false);
     };
 
     void load();
@@ -67,7 +80,7 @@ export function PreviewModal({ item, onClose, onPrev, onNext, hasPrev, hasNext }
       active = false;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [item.file]);
+  }, [item.file, item.dng, item.recycled]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -109,6 +122,7 @@ export function PreviewModal({ item, onClose, onPrev, onNext, hasPrev, hasNext }
 
   const i = item.info;
   const camera = i ? `${i.make} ${i.model}`.trim() : '';
+  const shown = data?.file ?? previewSources(item)[0] ?? item.file;
 
   return (
     <div
@@ -116,16 +130,16 @@ export function PreviewModal({ item, onClose, onPrev, onNext, hasPrev, hasNext }
       onClick={onClose}
       role="dialog"
       aria-modal="true"
-      aria-label={`Preview of ${item.file.name}`}
+      aria-label={`Preview of ${shown.name}`}
     >
       <div className="packer-preview-dialog" onClick={(e) => e.stopPropagation()}>
         <div className="packer-preview-header">
           <div className="packer-preview-meta">
-            <span className="packer-preview-name">{item.file.name}</span>
+            <span className="packer-preview-name">{shown.name}</span>
             <span className="packer-preview-sub">
               {camera ? `${camera} · ` : ''}
               {data ? `${data.width} × ${data.height} px · ` : ''}
-              {(item.file.size / 1e6).toFixed(1)} MB
+              {(shown.size / 1e6).toFixed(1)} MB
             </span>
           </div>
           <button type="button" className="packer-preview-close text" onClick={onClose} aria-label="Close preview">
@@ -140,7 +154,7 @@ export function PreviewModal({ item, onClose, onPrev, onNext, hasPrev, hasNext }
         >
           {loading && <div className="packer-preview-loading">Loading preview…</div>}
           {!loading && data && (
-            <img src={data.url} alt={item.file.name} className="packer-preview-image" />
+            <img src={data.url} alt={shown.name} className="packer-preview-image" />
           )}
           {!loading && !data && (
             <div className="packer-preview-empty">No embedded preview found in this file.</div>

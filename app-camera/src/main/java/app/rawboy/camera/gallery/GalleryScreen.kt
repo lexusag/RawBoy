@@ -166,6 +166,8 @@ fun GalleryScreen(
     onStabilize: (GalleryItemGroup, java.io.File) -> Unit = { _, _ -> },
     onSaved: (Uri) -> Unit = {},
     openSeries: String? = null,
+    /** Over the lock screen, the series begun since it was opened; null: all may be shown. */
+    sessionSeries: Set<String>? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -185,7 +187,7 @@ fun GalleryScreen(
     var openTake by remember { mutableStateOf<Pair<TimelapseManifest, Boolean>?>(null) }
     LaunchedEffect(exports, takesChanged) { takes = withContext(Dispatchers.IO) { timelapses.list() } }
     LaunchedEffect(openSeries) {
-        val id = openSeries ?: return@LaunchedEffect
+        val id = openSeries?.takeIf(sessionSeries::allows) ?: return@LaunchedEffect
         withContext(Dispatchers.IO) { timelapses.load(id) }?.takeIf { it.series != null }?.let { openTake = it to false }
     }
     var selecting by remember { mutableStateOf(false) }
@@ -382,6 +384,7 @@ fun GalleryScreen(
                     }
                 },
                 onClose = { editing = null },
+                presets = !sessionOnly,
             )
         }
         series.progress?.let { (done, of) ->
@@ -419,14 +422,14 @@ fun GalleryScreen(
         exporting?.let { ExportSheet(it) { exporting = null } }
         val take = openTake
         if (take != null) {
-            SeriesEditorView(take.first, take.second) {
+            SeriesEditorView(take.first, take.second, sessionSeries) {
                 openTake = null
                 takesChanged++
             }
         } else {
-            SeriesNotices(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 60.dp, start = 16.dp, end = 16.dp))
+            SeriesNotices(sessionSeries, Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 60.dp, start = 16.dp, end = 16.dp))
         }
-        SeriesReadySheet()
+        SeriesReadySheet(sessionSeries)
     }
 
     fun selected() = visibleItems.filter { it.id in selectedIds && !it.primary.isVideo }
@@ -441,7 +444,7 @@ fun GalleryScreen(
             put(edits.taking(parts), preset = false)
         }
     }
-    if (pickingPreset) {
+    if (pickingPreset && !sessionOnly) {
         PresetPickerSheet({ pickingPreset = false }) {
             pickingPreset = false
             put(it.edits, preset = true)
@@ -1482,7 +1485,8 @@ private fun GalleryGridView(
         if (selecting && items.any { it.id in selectedIds && !it.primary.isVideo }) {
             Row(Modifier.fillMaxWidth().background(GallerySurface).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (EditClipboard.edits != null) TextButton(onPaste) { Text(tr("Paste edits"), color = Color.White, fontWeight = FontWeight.SemiBold) }
-                TextButton(onPresets) { Text(tr("Presets"), color = Color.White, fontWeight = FontWeight.SemiBold) }
+                // Their names and pictures come from earlier photos.
+                if (!sessionOnly) TextButton(onPresets) { Text(tr("Presets"), color = Color.White, fontWeight = FontWeight.SemiBold) }
                 if (items.any { it.id in selectedIds && PrivatePhotos.isPrivate(it) }) {
                     TextButton(onToPhotos) { Text(tr("To Photos"), color = Color.White, fontWeight = FontWeight.SemiBold) }
                 }

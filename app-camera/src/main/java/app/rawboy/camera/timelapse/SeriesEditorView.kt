@@ -101,6 +101,7 @@ import app.rawboy.camera.edit.DialButton
 import app.rawboy.camera.edit.EditRuler
 import app.rawboy.camera.edit.LookCard
 import app.rawboy.camera.edit.PlateButton
+import app.rawboy.camera.gallery.allows
 import app.rawboy.camera.i18n.tr
 import app.rawboy.camera.ui.HeldYellow
 import app.rawboy.camera.ui.NoticeCritical
@@ -128,10 +129,10 @@ private val Figures = TextStyle(fontFeatureSettings = "tnum")
 
 /**
  * "The whole series": the picture, the strip with its trim, and four tabs. One edit is every frame's. [exports]: opened from the
- * tile's menu for its export alone. Port of iOS `SeriesEditorView`.
+ * tile's menu for its export alone. [sessionSeries] as in [SeriesNotices]. Port of iOS `SeriesEditorView`.
  */
 @Composable
-internal fun SeriesEditorView(manifest: TimelapseManifest, exports: Boolean, onClose: () -> Unit) {
+internal fun SeriesEditorView(manifest: TimelapseManifest, exports: Boolean, sessionSeries: Set<String>?, onClose: () -> Unit) {
     val context = LocalContext.current
     val model = remember(manifest.id) { SeriesEditorModel(context, manifest) }
     DisposableEffect(model) { onDispose { model.close() } }
@@ -169,7 +170,7 @@ internal fun SeriesEditorView(manifest: TimelapseManifest, exports: Boolean, onC
                 }
                 Tabs(model)
             }
-            SeriesNotices(Modifier.align(Alignment.TopCenter).padding(top = BAR + 8.dp, start = 16.dp, end = 16.dp))
+            SeriesNotices(sessionSeries, Modifier.align(Alignment.TopCenter).padding(top = BAR + 8.dp, start = 16.dp, end = 16.dp))
         }
     }
     if (exporting) {
@@ -581,12 +582,12 @@ private fun ProgressSheet(job: SeriesExports.Job, fps: Int, onHide: () -> Unit) 
     }
 }
 
-/** The finished file: into the phone's gallery, or to another app. Closed without a choice nothing is lost: it is kept with the series. */
+/** The finished file: into the phone's gallery, or to another app. Closed without a choice nothing is lost: it is kept with the series. [sessionSeries] as in [SeriesNotices]. */
 @Composable
-internal fun SeriesReadySheet() {
+internal fun SeriesReadySheet(sessionSeries: Set<String>?) {
     val ready by SeriesExports.ready.collectAsStateWithLifecycle()
     val offered by SeriesExports.offered.collectAsStateWithLifecycle()
-    val file = ready?.takeIf { offered } ?: return
+    val file = ready?.takeIf { offered && sessionSeries.allows(it.series) } ?: return
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var saving by remember(file.file) { mutableStateOf(false) }
@@ -612,17 +613,20 @@ private fun share(context: Context, ready: SeriesExports.Ready) {
     context.startActivity(Intent.createChooser(send, null))
 }
 
-/** What a series' export has to say: that the file is ready, or why it isn't. Stays until it is closed. */
+/**
+ * What a series' export has to say: that the file is ready, or why it isn't. Stays until it is closed. [sessionSeries]: over the
+ * lock screen, the series it may speak of; null: all.
+ */
 @Composable
-internal fun SeriesNotices(modifier: Modifier = Modifier) {
+internal fun SeriesNotices(sessionSeries: Set<String>?, modifier: Modifier = Modifier) {
     val notices by SeriesExports.notices.collectAsStateWithLifecycle()
     val ready by SeriesExports.ready.collectAsStateWithLifecycle()
     val offered by SeriesExports.offered.collectAsStateWithLifecycle()
     Column(modifier.widthIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        ready?.takeIf { !offered }?.let { file ->
+        ready?.takeIf { !offered && sessionSeries.allows(it.series) }?.let { file ->
             Card(tr(if (file.kind == SeriesExportKind.GIF) "The GIF is ready" else "The video is ready"), tr("Save or share"), { SeriesExports.offered.value = true }, SeriesExports::closeReady)
         }
-        for (text in notices) Card(text, null, {}) { SeriesExports.closeNotice(text) }
+        for (notice in notices) if (sessionSeries.allows(notice.series)) Card(notice.text, null, {}) { SeriesExports.closeNotice(notice) }
     }
 }
 
