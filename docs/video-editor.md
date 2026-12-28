@@ -194,7 +194,7 @@ captions goes above them.
 ### Projects
 
 `.rbvideo` files (JSON, version 3; older ones open), next to the media by default, with paths relative to the project
-file. Once saved, a project **saves its changes by itself**. A video that was never saved, or was open when RawBoy ended,
+file. Once saved, a project **saves its changes by itself**. If a save fails, RawBoy offers **Save As…** or **Save Anyway**, which makes a missing folder again. A video that was never saved, or was open when RawBoy ended,
 is offered the next time. Files that were moved or renamed are looked for by name and length next to the project and next
 to the other clips; **Locate…** searches another folder.
 

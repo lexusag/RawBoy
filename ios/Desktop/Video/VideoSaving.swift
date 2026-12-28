@@ -37,6 +37,12 @@ struct VideoRecovery: Codable, Equatable {
     }
 }
 
+/** A project file that couldn't be written, and why. */
+struct VideoSaveFailure: Equatable {
+    var url: URL
+    var reason: String
+}
+
 // Projects as files: opening, saving, saving by itself, and finding clips that were moved.
 extension VideoEditorModel {
     private static let autosaveKey = "desktop.video.autosave"
@@ -90,23 +96,40 @@ extension VideoEditorModel {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [UTType(filenameExtension: VideoProject.fileExtension) ?? .json]
         panel.nameFieldStringValue = (projectURL?.deletingPathExtension().lastPathComponent ?? "Untitled video") + "." + VideoProject.fileExtension
-        // Next to the media: the first clip's folder.
-        if let first = project.clips.first { panel.directoryURL = URL(fileURLWithPath: first.path).deletingLastPathComponent() }
+        // Next to the media: the first clip's folder, if it is still there.
+        if let first = project.clips.first {
+            let folder = URL(fileURLWithPath: first.path).deletingLastPathComponent()
+            if FileManager.default.fileExists(atPath: folder.path) { panel.directoryURL = folder }
+        }
         panel.message = "Projects are saved next to the clips, which they name by relative path"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         _ = write(to: url)
     }
 
-    func write(to url: URL) -> Bool {
+    /**
+     * Writes the project to [url]; when that fails, [saveFailure] asks what to do (not when [quiet]). [force] makes the
+     * folders that are missing and, where the file can't be swapped in whole, writes straight into it.
+     */
+    func write(to url: URL, force: Bool = false, quiet: Bool = false) -> Bool {
         do {
-            try project.relativized(to: url.deletingLastPathComponent()).encoded().write(to: url, options: .atomic)
+            let folder = url.deletingLastPathComponent()
+            let data = try project.relativized(to: folder).encoded()
+            if force {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                do { try data.write(to: url, options: .atomic) } catch { try data.write(to: url) }
+            } else {
+                try data.write(to: url, options: .atomic)
+            }
             projectURL = url
             dirty = false
+            unsaved = nil
             dropRecoveryFile()
             noteRecent(url)
             return true
         } catch {
-            message = "Cannot save \(url.lastPathComponent): \(error.localizedDescription)"
+            // A save by itself runs after every change: it asks once, not each time.
+            if !(quiet && unsaved == url) { saveFailure = VideoSaveFailure(url: url, reason: error.localizedDescription) }
+            unsaved = url
             return false
         }
     }
@@ -146,7 +169,7 @@ extension VideoEditorModel {
         saveTask = nil
         guard dirty, !isDragging else { return }
         guard !project.clips.isEmpty else { return dropRecoveryFile() }
-        if let url = projectURL, autosaves, FileManager.default.isWritableFile(atPath: url.path), write(to: url) { return }
+        if let url = projectURL, autosaves, FileManager.default.isWritableFile(atPath: url.path), write(to: url, quiet: true) { return }
         try? FileManager.default.createDirectory(at: recoveryFile.deletingLastPathComponent(), withIntermediateDirectories: true)
         let kept = VideoRecovery(project: project, path: projectURL?.path)
         try? JSONEncoder().encode(kept).write(to: recoveryFile, options: .atomic)

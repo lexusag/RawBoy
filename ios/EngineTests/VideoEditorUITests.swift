@@ -393,6 +393,22 @@ final class VideoEditorUITests: XCTestCase {
         XCTAssertFalse(next.dirty)
     }
 
+    func testAFailedSaveAsksAndCanBeForced() async throws {
+        let m = model()
+        try await three(m)
+        let gone = folder.appendingPathComponent("Gone", isDirectory: true)
+        let file = gone.appendingPathComponent("Reel.rbvideo")
+        XCTAssertFalse(m.write(to: file))
+        XCTAssertEqual(m.saveFailure?.url, file)
+        // A save by itself asks once, not after every change.
+        m.saveFailure = nil
+        XCTAssertFalse(m.write(to: file, quiet: true))
+        XCTAssertNil(m.saveFailure)
+        XCTAssertTrue(m.write(to: file, force: true))
+        XCTAssertEqual(m.projectURL, file)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+    }
+
     func testFindsMovedAndRenamedFiles() async throws {
         let m = model()
         try await three(m)
