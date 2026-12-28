@@ -32,6 +32,11 @@ packages:
   WhisperKitPackage:
     url: https://github.com/argmaxinc/argmax-oss-swift.git
     exactVersion: 1.2.0
+  # Generate Music in RawBoy Desktop's Video mode (MIT; Desktop/Music is the only code that uses it). Pinned below 0.31.5,
+  # whose manifest needs Swift tools 6.3.
+  MLXSwift:
+    url: https://github.com/ml-explore/mlx-swift
+    exactVersion: 0.31.4
 targets:
   RawBoyEngine:
     type: framework
@@ -276,6 +281,7 @@ targets:
           - VideoRulesTests.swift
           - VideoPipelineTests.swift
           - VideoEditorUITests.swift
+          - VideoMusicTests.swift
       # Camera's orientation tracker and rotation math (pure Foundation).
       - path: Camera/capture/CameraOrientation.swift
       # Camera's picture and column rects (pure, CoreGraphics).
@@ -499,6 +505,8 @@ targets:
         product: ViewerUI
       - package: WhisperKitPackage
         product: WhisperKit
+      - package: MLXSwift
+        product: MLX
       - target: RawBoyEngineMac
       - framework: native/out/RawBoyNative.xcframework
       - framework: native/out/RawBoyJpeg.xcframework

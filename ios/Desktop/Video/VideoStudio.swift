@@ -369,6 +369,12 @@ extension VideoEditorModel {
         }
     }
 
+    /** Where sound made here is kept: beside the project, else beside the first clip. */
+    var recordingFolder: URL {
+        projectURL?.deletingLastPathComponent() ?? project.clips.first.map { URL(fileURLWithPath: $0.path).deletingLastPathComponent() }
+            ?? FileManager.default.temporaryDirectory
+    }
+
     /** Starts or ends recording a voice-over from the playhead on; the video plays meanwhile. */
     func toggleVoiceOver() {
         if let from = recordingFrom {
@@ -378,8 +384,7 @@ extension VideoEditorModel {
             return
         }
         guard shown.duration > 0 else { return }
-        let folder = projectURL?.deletingLastPathComponent() ?? project.clips.first.map { URL(fileURLWithPath: $0.path).deletingLastPathComponent() }
-            ?? FileManager.default.temporaryDirectory
+        let folder = recordingFolder
         var n = 1
         var url = folder.appendingPathComponent("Voice-over 1.m4a")
         while FileManager.default.fileExists(atPath: url.path) {
@@ -808,7 +813,7 @@ extension VideoEditorModel {
         }
     }
 
-    private func renameWork(_ work: VideoWork, _ name: String) {
+    func renameWork(_ work: VideoWork, _ name: String) {
         guard let i = works.firstIndex(where: { $0.work === work }) else { return }
         works[i].name = name
     }

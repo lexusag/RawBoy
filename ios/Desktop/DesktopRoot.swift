@@ -28,6 +28,10 @@ struct DesktopRoot: View {
         }
         .navigationTitle(title)
         .toolbar {
+            // Beside the window's title, which is the project's name.
+            if model.mode == .video {
+                ToolbarItem(placement: .navigation) { NewProjectButton(video: model.video) }
+            }
             // The mode switch: one photo in the full editor, or a batch developed automatically.
             ToolbarItem(placement: .principal) {
                 Picker("Mode", selection: $model.mode) {
@@ -104,6 +108,20 @@ struct DesktopRoot: View {
         await withCheckedContinuation { continuation in
             _ = provider.loadObject(ofClass: URL.self) { url, _ in continuation.resume(returning: url) }
         }
+    }
+}
+
+/** Video mode's New Project, in the title bar. The menu's command and ⌘N do the same. */
+struct NewProjectButton: View {
+    @ObservedObject var video: VideoEditorModel
+
+    var body: some View {
+        Button { video.newProject() } label: {
+            Label("New Project", systemImage: "doc.badge.plus").labelStyle(.titleAndIcon)
+        }
+        .disabled(!video.canStartNew)
+        .help("New project (⌘N)")
+        .accessibilityLabel("New Project")
     }
 }
 

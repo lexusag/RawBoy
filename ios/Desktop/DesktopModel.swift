@@ -101,6 +101,7 @@ final class DesktopModel: ObservableObject {
         w.autoPhotosInProgress = auto.photos.filter { [.queued, .analyzing, .exporting].contains($0.status) }.count
         w.packerRunning = PackerModel.shared.running
         w.videoExporting = video.exporting
+        w.videoMusic = video.music.work != nil
         if video.dirty && !video.project.clips.isEmpty { w.unsavedVideoProject = video.projectURL?.lastPathComponent ?? "Untitled" }
         return w
     }
@@ -112,6 +113,7 @@ final class DesktopModel: ObservableObject {
         // Photos the viewer or the browser hand over open here, with no round trip through the system.
         ViewerHost.handOff = DesktopHandOff(model: self)
         video.captioner = VideoCaptioner()
+        video.musicMaker = MusicMaker()
         vm.persistence = sidecars
         sidecars.onError = { [weak vm] in vm?.fail($0) }
         auto.persistence = autoSidecars

@@ -1105,6 +1105,26 @@ final class VideoEditorUITests: XCTestCase {
         window.close()
     }
 
+    /** Generate Music's sheet before the model is there and with a take to listen to. */
+    func testMusicSheet() async throws {
+        final class Silent: VideoMusicMaking, @unchecked Sendable {
+            var unavailable: String? { nil }
+            func make(_ request: VideoMusicRequest, models: URL, work: VideoWork) async throws -> VideoMusicAudio {
+                VideoMusicAudio(left: [], right: [])
+            }
+        }
+        let m = model()
+        m.musicMaker = Silent()
+        m.musicFolder = folder.appendingPathComponent("Music", isDirectory: true)
+        m.showMusic()
+        m.music.description = VideoMusicRules.starts[1].text
+        m.music.tempo = "85"
+        try await show("10-music-first-time", CGSize(width: 500, height: 420), VideoMusicSheet(model: m))
+        m.musicModel = VideoMusicModel(files: [])
+        m.music.take = (folder.appendingPathComponent("take.wav"), 30)
+        try await show("11-music-take", CGSize(width: 500, height: 420), VideoMusicSheet(model: m))
+    }
+
     private func show<V: View>(_ name: String, _ size: CGSize, _ view: V, then act: () -> Void = {}) async throws {
         let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height).background(Color(nsColor: .windowBackgroundColor))
             .environment(\.colorScheme, .dark).tint(RawBoyColors.amber))
