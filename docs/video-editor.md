@@ -45,6 +45,8 @@ timeline and the sheets; the picture stays sharp.
   it, **F** fills the screen, and **View** in the bar above shows the histogram and clipping, and each site's **safe area**. Nothing
   else lies on the picture: what RawBoy is working on is behind the progress button in the bar, notes stand in a line under it.
 
+**?** (beside Export and on the empty screen, or ⌘/) explains the window and lists every shortcut.
+
 | Key | Does |
 |---|---|
 | Space | Play / pause |
@@ -70,6 +72,7 @@ timeline and the sheets; the picture stays sharp.
 | ⌘Z / ⇧⌘Z | Undo / redo (a drag is one step) |
 | ⌘S / ⇧⌘S | Save the project / save as |
 | ⌘E | Export |
+| ⌘/ | Help |
 
 ### A clip
 

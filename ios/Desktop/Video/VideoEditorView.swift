@@ -196,6 +196,7 @@ struct VideoTopBar: View {
             Spacer(minLength: 0)
             tools(words: words)
             VideoProgressButton(model: model, words: words)
+            VideoHelpButton(model: model)
             Button("Export…") { model.showingExport = true }
                 .buttonStyle(.rawboyPrimary).foregroundStyle(RawBoyColors.amberInk).fixedSize()
                 .disabled(model.project.clips.isEmpty)

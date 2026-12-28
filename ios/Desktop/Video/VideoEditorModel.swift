@@ -95,6 +95,8 @@ final class VideoEditorModel: ObservableObject {
     @Published var showingExport = false
     @Published var showingMontage = false
     @Published var showingPaste = false
+    /** The "?" sheet. */
+    @Published var showingHelp = false
     @Published var jobs: [VideoExportJob] = []
     @Published var lastExport: URL?
     /** What a long import is doing ("Developing VID_… 40 %"), nil when idle. */

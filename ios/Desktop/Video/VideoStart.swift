@@ -71,6 +71,7 @@ struct VideoStartView: View {
             Spacer(minLength: 20)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay(alignment: .topTrailing) { VideoHelpButton(model: model).padding(12) }
         .background(Color(white: 0.07))
     }
 

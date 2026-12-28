@@ -253,7 +253,7 @@ flat clips quickly on a phone; editing moves to **RawBoy Desktop's Video mode** 
 [video-editor.md](video-editor.md)):
 
 - **Timeline:** drag to trim, move and slip, several clips at once, thumbnails and waveforms, transitions chosen at the cut, snapping,
-  markers, insert / replace / duplicate / leave out / freeze frame, J/K/L, frame grabs, undo, New Project in the title bar; projects as `.rbvideo` that save themselves, offer the last state after a
+  markers, insert / replace / duplicate / leave out / freeze frame, J/K/L, frame grabs, undo, New Project in the title bar, a “?” help sheet with every shortcut (⌘/); projects as `.rbvideo` that save themselves, offer the last state after a
   crash and find moved files.
 - **Versions:** 16:9, 9:16, 4:5, 1:1 or any size from one edit, each with its own framing; follow the subject, steady the
   picture (with the phone's motion data or without), whole picture over a blurred copy, safe areas; covers with Censor's looks (lens blur, light leaks, lens
