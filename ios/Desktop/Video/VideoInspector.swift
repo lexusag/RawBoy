@@ -168,7 +168,10 @@ struct VideoInspector: View {
         case .look: VideoLooks(model: model, clip: clip).id(clip.id)
         case .light:
             colour(clip)
-            if !clip.isPhoto { skin(clip) }
+            if !clip.isPhoto {
+                denoise(clip)
+                skin(clip)
+            }
         case .frame: framing(clip)
         case .covers: VideoCoversSection(model: model, clip: clip)
         case .speed:
@@ -208,6 +211,31 @@ struct VideoInspector: View {
                 }
                 .controlSize(.small).fixedSize()
                 .help("Sets this clip's exposure, warmth and tint so that its middle tones match the other clip's")
+            }
+        }
+    }
+
+    private func denoise(_ clip: VideoClip) -> some View {
+        let d = clip.denoise
+        return VideoSection("Denoise", edited: d.mode != .off, onReset: { model.editSelected { $0.denoise = VideoClipDenoise() } }) {
+            Picker("Denoise", selection: Binding(get: { d.mode }, set: { v in model.editSelected { $0.denoise.mode = v } })) {
+                Text("Off").tag(VideoClipDenoise.Mode.off)
+                Text("Auto").tag(VideoClipDenoise.Mode.auto)
+                Text("Manual").tag(VideoClipDenoise.Mode.manual)
+            }
+            .pickerStyle(.segmented).labelsHidden().controlSize(.small)
+            .help("Takes noise out of the clip. Auto measures each frame's noise and picks the amounts")
+            if d.mode == .manual {
+                VideoSlider("Brightness", bind("denoiseLuma", d.luma * 100) { $0.denoise.luma = $1 / 100 }, 0...100,
+                            reset: VideoClipDenoise.picked.luma * 100, format: VideoSlider.number)
+                VideoSlider("Colour", bind("denoiseColor", d.color * 100) { $0.denoise.color = $1 / 100 }, 0...100,
+                            reset: VideoClipDenoise.picked.color * 100, format: VideoSlider.number)
+                VideoSlider("Over time", bind("denoiseTemporal", d.temporal * 100) { $0.denoise.temporal = $1 / 100 }, 0...100,
+                            reset: VideoClipDenoise.picked.temporal * 100, format: VideoSlider.number)
+                    .help("Blends each still part with the frames before it. Seen while playing and in the export")
+            }
+            if d.mode != .off, model.project.clips.contains(where: { !$0.isPhoto && $0.denoise != d }) {
+                Button("In All Clips") { model.denoiseAll(d) }.controlSize(.small).help("Denoises every clip like this one")
             }
         }
     }

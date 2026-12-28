@@ -80,6 +80,10 @@ clip's name has what concerns its file: **Recorded As**, **Patch Dropped Frames*
   set its strength. **Onto All Clips** gives it to every clip.
 - **Light:** exposure, contrast, highlights, shadows, warmth, tint, saturation, grain. **Match to…** brings the
   exposure and white balance to another clip's.
+- **Denoise:** off until you pick **Auto** or **Manual**, per clip. RawBoy measures each frame's noise, so a clean clip is left
+  nearly as it is. Auto picks the amounts. Manual has **Brightness** (grain), **Colour** (blotches) and **Over time**: still
+  parts are blended with the frames before them, which you see while playing and in the export. **In All Clips** gives every
+  clip the same. Photos are denoised in Pro. A 4K frame takes about 16 ms more on an Apple chip.
 - **Skin retouch:** one slider, **Smooth skin**, off until you move it. RawBoy finds the faces in the clip (Apple's Vision, on
   this Mac) and evens out their skin; pores, eyes, brows, lips and hair stay as recorded. **In All Clips** gives every clip the
   same amount.
@@ -254,6 +258,9 @@ the timeline's mouse methods and the screens in `VideoEditorUITests.swift`; `RAW
   (blended, or drawn by VideoToolbox's frame interpolation); `VideoClip.shownMoments` says which moments they hold.
   `VideoDrops.swift` (pure) finds missing frames by the frames' times and by how much each differs from the one before, and
   says which pieces of a clip the timeline takes from the file `VideoRetime.patch` made.
+  Denoise (`VideoClip.denoise`): `VideoNoise.swift` (pure) measures each decoded frame's noise on the CPU,
+  `VideoClipDenoiser.swift` filters it before the grade, the ground copy and the covers, with the last output kept per clip
+  and per player or export.
   `VideoFaces.swift` (pure) follows the faces `VideoFaceFinder` finds, 15 times a second, in the stored frame's own
   coordinates; `vgRetouch` in the renderer's shader smooths them before covers and grade.
   A file's sound is read only through `VideoSoundReader`: AVFoundation makes its caller wait, and with as many waiting tasks as Swift
@@ -274,6 +281,6 @@ the timeline's mouse methods and the screens in `VideoEditorUITests.swift`; `RAW
 
 ## Not yet
 
-Temporal denoise of RAW takes (the web Video page and the app have it),
+Denoise from the sensor's noise profile before RAW takes become ProRes (Denoise measures the noise from the picture instead),
 editing by the text of what is said, shortening pauses, the montage's smart edit, DNG frame grabs, HDR export, the full
 Pro develop per clip, iPad, Windows. Not planned: AV1.

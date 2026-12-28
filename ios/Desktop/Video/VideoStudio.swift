@@ -592,6 +592,13 @@ extension VideoEditorModel {
         return (p, m)
     }
 
+    // MARK: Denoise
+
+    /** Gives every clip the same denoise. */
+    func denoiseAll(_ denoise: VideoClipDenoise) {
+        edit { p in for i in p.clips.indices where !p.clips[i].isPhoto { p.clips[i].denoise = denoise } }
+    }
+
     // MARK: Skin retouch
 
     /** Gives every clip the same retouch. */

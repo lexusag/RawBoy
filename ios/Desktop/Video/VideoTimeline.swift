@@ -203,6 +203,12 @@ struct VideoLayerSpec: @unchecked Sendable {
         return steady.steadied(p, at: source, between: between, aspect: width / max(1, height))
     }
 
+    /** Sets [draw] to be denoised as the clip says, as its frame at timeline time [t]. */
+    func denoise(_ draw: inout VideoLayerDraw, at t: Double) {
+        draw.denoise = clip.denoise
+        draw.denoiseFrame = VideoDenoiseFrame(clip: clip.id, time: clip.sourceTime(at: t - start))
+    }
+
     /** The faces to retouch at timeline time [t]. */
     func faces(at t: Double) -> [VideoFaceDraw] { faces?.at(clip.sourceTime(at: t - start)) ?? [] }
 
@@ -315,7 +321,8 @@ class VideoGradeCompositor: NSObject, AVVideoCompositing, @unchecked Sendable {
         CVBufferSetAttachment(out, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2, .shouldPropagate)
         let t = request.compositionTime.seconds
         let draws = Self.draws(inst, at: t, renderer: renderer) { request.sourceFrame(byTrackID: $0) }
-        renderer.render(layers: draws, into: out, frame: Int((t * inst.fps).rounded()), aids: inst.stage.aids) { error in
+        renderer.render(layers: draws, into: out, frame: Int((t * inst.fps).rounded()), aids: inst.stage.aids,
+                        stream: ObjectIdentifier(self)) { error in
             if let error {
                 request.finish(with: error)
             } else {
@@ -362,6 +369,7 @@ class VideoGradeCompositor: NSObject, AVVideoCompositing, @unchecked Sendable {
                     behind = VideoLayerDraw(source: source, grade: layer.grade, turns: layer.turns, flip: layer.clip.flip,
                                             rect: SIMD4(Float(r.x), Float(r.y), Float(r.width), Float(r.height)))
                     behind.blurred = true
+                    layer.denoise(&behind, at: t)
                     behind.covers = covers
                 }
                 behind.place = moved(.full)
@@ -378,6 +386,7 @@ class VideoGradeCompositor: NSObject, AVVideoCompositing, @unchecked Sendable {
             d.covers = covers
             d.faces = layer.faces(at: t)
             d.retouch = Float(layer.clip.retouch)
+            layer.denoise(&d, at: t)
             finish(&d)
             draws.append(d)
         }
@@ -409,6 +418,7 @@ class VideoGradeCompositor: NSObject, AVVideoCompositing, @unchecked Sendable {
             d.covers = layer.covers(at: t)
             d.faces = layer.faces(at: t)
             d.retouch = Float(layer.clip.retouch)
+            layer.denoise(&d, at: t)
             d.opacity = Float(opacity)
             d.gain = fade
             d.screen = o.blend == .screen

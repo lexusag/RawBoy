@@ -131,6 +131,9 @@ struct VideoLayerDraw {
     /** Faces whose skin is smoothed, by [retouch] (0..1). */
     var faces: [VideoFaceDraw] = []
     var retouch: Float = 0
+    var denoise = VideoClipDenoise()
+    /** Which frame this is, for the denoise over time; nil = a still picture, denoised by itself. */
+    var denoiseFrame: VideoDenoiseFrame?
 
     init(source: VideoLayerSource, grade: ResolvedVideoGrade = ResolvedVideoGrade(VideoGrade(), source: .rec709), turns: Int = 0,
          flip: Bool = false, rect: SIMD4<Float> = SIMD4(0, 0, 1, 1)) {
@@ -190,6 +193,7 @@ final class VideoGradeRenderer: @unchecked Sendable {
     private let groundPipeline: MTLRenderPipelineState
     private let groundSampler: MTLSamplerState
     private let coverLight: CoverLight
+    private let denoiser: VideoClipDenoiser
     /** Small copies are used within one frame; a few turn round. */
     private var smalls = CopyRing()
     private var grounds = CopyRing()
@@ -240,6 +244,7 @@ final class VideoGradeRenderer: @unchecked Sendable {
         smallPipeline = try pipeline("vgSmall", .rgba16Float, blend: false)
         groundPipeline = try pipeline("vgGround", .rgba16Float, blend: false)
         coverLight = try CoverLight(device: device, formats: [.bgra8Unorm, .rgba16Float])
+        denoiser = try VideoClipDenoiser(device: device)
         let s = MTLSamplerDescriptor()
         s.minFilter = .linear
         s.magFilter = .linear
@@ -284,7 +289,7 @@ final class VideoGradeRenderer: @unchecked Sendable {
      * grain. Calls [done] once the GPU has finished (nil error = drawn).
      */
     func render(layers: [VideoLayerDraw], into destination: CVPixelBuffer, frame: Int, aids: VideoPreviewAids = VideoPreviewAids(),
-                done: @escaping @Sendable (Error?) -> Void) {
+                stream: ObjectIdentifier? = nil, done: @escaping @Sendable (Error?) -> Void) {
         lock.lock()
         defer { lock.unlock() }
         guard let cache else { return done(Failure(message: "No texture cache")) }
@@ -322,6 +327,10 @@ final class VideoGradeRenderer: @unchecked Sendable {
                 guard let cvSrc, let t = CVMetalTextureGetTexture(cvSrc) else { continue }
                 keep.append(cvSrc)
                 picture = t
+                if layer.denoise.isOn {
+                    let at = layer.denoiseFrame ?? VideoDenoiseFrame(clip: UUID(), time: 0)
+                    picture = denoiser.encode(commands, picture: t, buffer: buffer, frame: at, settings: layer.denoise, stream: stream)
+                }
             }
             var small: MTLTexture?, ground: MTLTexture?
             if let picture, layer.blurred {

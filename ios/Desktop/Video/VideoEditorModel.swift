@@ -238,6 +238,7 @@ final class VideoEditorModel: ObservableObject {
                 c.searched = nil
                 c.stabilise = false
                 c.retouch = 0
+                c.denoise = VideoClipDenoise()
                 c.turns = 0
                 c.flip = false
             }
