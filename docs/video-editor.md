@@ -10,6 +10,7 @@ An empty project shows how to begin: drop files, **Add Clips…**, **Open Projec
 used last. Then the window has the bar with the versions, what the picture shows and Export; the picture; the bar for adding, playing
 and cutting; the timeline; and at the right the side panel. **Interface size** (Browse's Settings) sizes the bars, the panel, the
 timeline and the sheets; the picture stays sharp.
+**New Project**, in the title bar beside the project's name (⌘N), starts another; it asks before dropping unsaved changes.
 
 - **Add media:** the toolbar's **Add Clips**, Video › Add Clips, Photos and RAW Takes…, or drop files on the window.
   - Clips: anything AVFoundation opens (MOV, MP4, M4V, phone and camera clips).

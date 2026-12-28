@@ -175,6 +175,22 @@ final class VideoMusicTests: XCTestCase {
         }
     }
 
+    /** The title bar's New Project: off on an empty, never-saved project; its action leaves an empty one. */
+    @MainActor
+    func testNewProjectButton() throws {
+        let store = try XCTUnwrap(UserDefaults(suiteName: folder.lastPathComponent))
+        defer { store.removePersistentDomain(forName: folder.lastPathComponent) }
+        let model = VideoEditorModel(store: store, recovery: folder.appendingPathComponent("Autosave"))
+        XCTAssertFalse(model.canStartNew)
+        model.edit { $0.fadeIn = 1 }
+        XCTAssertNotEqual(model.project, VideoProject())
+        XCTAssertTrue(model.canStartNew)
+        model.newProject()
+        XCTAssertEqual(model.project, VideoProject())
+        XCTAssertNil(model.projectURL)
+        XCTAssertFalse(model.canStartNew)
+    }
+
     @MainActor
     func testGenerateAddAndUndo() async throws {
         let store = try XCTUnwrap(UserDefaults(suiteName: folder.lastPathComponent))

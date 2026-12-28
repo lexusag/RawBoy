@@ -51,6 +51,9 @@ extension VideoEditorModel {
         }
     }
 
+    /** Whether New Project would change anything: not on an empty project that was never saved. */
+    var canStartNew: Bool { projectURL != nil || project != VideoProject() }
+
     func newProject() {
         guard confirmDiscard() else { return }
         dropRecoveryFile()
