@@ -32,8 +32,8 @@ enum CensorTool: CaseIterable, Equatable {
 /** What new Censor strokes start with (the panel's brush settings; never changes strokes already painted). */
 struct CensorBrush: Equatable {
     /** Fraction of the long side. */
-    var radius: Float = 0.03
-    var hardness: Float = 50
+    var radius: Float = Censor.radiusMax
+    var hardness: Float = 5
     /** 0..100: how far the drawn line trails the pointer (a steadier line for a mouse). */
     var smoothing: Float = 50
     /** Display sRGB "#rrggbb", or nil: the area's own colours. */

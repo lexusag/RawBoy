@@ -51,8 +51,8 @@ const blurSize = logScale(CENSOR_BLUR_MIN, CENSOR_SIZE_MAX);
 const blurOf = (l: CensorLayer, size: number) => blurRadius(size, coverRadius(l) * 1e4, 1e4) / 1e4;
 
 export const DEFAULT_CENSOR_BRUSH: CensorBrush = {
-  radius: 0.03,
-  hardness: 50,
+  radius: CENSOR_RADIUS_MAX,
+  hardness: 5,
   smoothing: 50,
   colour: null,
   colourMix: 100,
