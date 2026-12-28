@@ -27,6 +27,27 @@ enum VideoRetime {
     /** A moment this near a recorded frame (in frames) shows that frame. */
     static let near = 0.02
 
+    /** What a job leaves free on the disk it writes to. */
+    static let spare: Int64 = 2_000_000_000
+
+    /** About how large [frames] frames of this size are as a copy: ProRes 422 takes some 0.3 bytes a pixel. */
+    static func bytes(width: Double, height: Double, frames: Double) -> Int64 { Int64(width * height * frames * 0.35) }
+
+    /** The free bytes on the disk that holds [folder]; nil when it can't be told. */
+    static func freeSpace(_ folder: URL) -> Int64? {
+        let values = try? folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey])
+        // The first counts what macOS would clear away for it, and says 0 on many external disks.
+        if let n = values?.volumeAvailableCapacityForImportantUsage, n > 0 { return n }
+        return values?.volumeAvailableCapacity.map(Int64.init)
+    }
+
+    /** Throws when a copy of [bytes] doesn't fit into [free] with [spare] left over. */
+    static func checkRoom(_ bytes: Int64, free: Int64?, for name: String) throws {
+        guard let free, free < bytes + spare else { return }
+        func text(_ n: Int64) -> String { ByteCountFormatter.string(fromByteCount: n, countStyle: .file) }
+        throw VideoFrames.Failure(message: "\(name): not enough free space. It needs \(text(bytes + spare)) and the disk has \(text(free)).")
+    }
+
     /**
      * Writes the frames of [media] at [times] (ascending) to [url]; its 0 is [from] in the file. Where frames are missing in
      * it ([holes]), those round them stand in as they do anywhere between two recorded ones.

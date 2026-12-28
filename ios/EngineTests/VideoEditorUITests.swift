@@ -960,6 +960,26 @@ final class VideoEditorUITests: XCTestCase {
         XCTAssertTrue(m.frameQueue.isEmpty)
     }
 
+    func testNoRoomKeepsTheSettingAndStopsAnExport() async throws {
+        let m = model()
+        m.freeSpace = { _ in 1_000_000 }
+        m.addFiles([try await clip("Walk.mov", SIMD3(0.8, 0.7, 0.6))])
+        try await wait("the clip") { m.project.clips.count == 1 }
+        m.edit { $0.fps = 30 }
+        m.selected = m.project.clips[0].id
+        m.editSelected { $0.speed = 0.5; $0.between = .blend }
+        try await wait("the message") { m.message?.contains("not enough free space") == true }
+        XCTAssertEqual(m.project.clips[0].between, .blend)
+        XCTAssertNil(m.project.clips[0].smooth)
+        do {
+            _ = try await m.withCopies(m.project, m.material, work: VideoWork())
+            XCTFail("The export went on")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("not enough free space"))
+        }
+        XCTAssertTrue(m.frameQueue.isEmpty)
+    }
+
     /** Faces are looked for once retouch is on, an export waits for them, and a cancelled look switches it off. */
     func testSkinRetouchFindsTheFacesItself() async throws {
         let m = model()

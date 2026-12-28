@@ -189,6 +189,8 @@ final class VideoEditorModel: ObservableObject {
     var patchJobs: [String: VideoWork] = [:]
     /** The jobs that make such frames, in the order they were asked for: the first one runs, the others wait. */
     @Published var frameQueue: [VideoWork] = []
+    /** The free bytes where such a copy goes: replaced in tests. */
+    var freeSpace: (URL) -> Int64? = VideoRetime.freeSpace
     /** Auto Cover is looking through a clip. */
     var coveringByItself = false
     /** What it found, by clip file and stretch, so that undoing something doesn't have it look again; and the searches going on. */

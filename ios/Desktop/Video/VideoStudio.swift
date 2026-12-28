@@ -47,11 +47,11 @@ extension VideoEditorModel {
      * Runs [body] once the frame jobs asked for before it are done: side by side they only take each other's time and memory.
      * nil when [work] was cancelled while waiting.
      */
-    func inTurn<T>(_ work: VideoWork, _ body: @MainActor () async -> T) async -> T? {
+    func inTurn<T>(_ work: VideoWork, _ body: @MainActor () async throws -> T) async rethrows -> T? {
         frameQueue.append(work)
         defer { if let i = frameQueue.firstIndex(where: { $0 === work }) { frameQueue.remove(at: i) } }
         while frameQueue.first !== work, !work.isCancelled { try? await Task.sleep(nanoseconds: 100_000_000) }
-        return work.isCancelled ? nil : await body()
+        return work.isCancelled ? nil : try await body()
     }
 
     // MARK: Following and covering
@@ -473,7 +473,17 @@ extension VideoEditorModel {
                 // A slider may still be moving.
                 try? await Task.sleep(nanoseconds: 700_000_000)
                 guard betweenJobs[clip.id]?.work === work else { return }
-                let made = await writeCopy(clip, w.copy, w.media, w.times, work)
+                let made: Bool
+                do {
+                    made = try await writeCopy(clip, w.copy, w.media, w.times, work)
+                } catch {
+                    // No room: the clip keeps what was asked for, and it is tried again after a later change.
+                    if betweenJobs[clip.id]?.work === work {
+                        betweenJobs[clip.id] = nil
+                        message = error.localizedDescription
+                    }
+                    return
+                }
                 // Overtaken by another change, or the clip is gone.
                 guard betweenJobs[clip.id]?.work === work else { return }
                 betweenJobs[clip.id] = nil
@@ -509,11 +519,13 @@ extension VideoEditorModel {
         }
     }
 
-    private func writeCopy(_ clip: VideoClip, _ copy: VideoSmoothCopy, _ media: VideoMedia, _ times: [Double], _ work: VideoWork) async -> Bool {
+    private func writeCopy(_ clip: VideoClip, _ copy: VideoSmoothCopy, _ media: VideoMedia, _ times: [Double], _ work: VideoWork) async throws -> Bool {
         let url = URL(fileURLWithPath: copy.path), between = clip.between, holes = clip.patches ? drops[clip.path]?.holes ?? [] : []
-        let done = await inTurn(work) { () -> Bool in
+        let done = try await inTurn(work) { () -> Bool in
             // Another clip with the same part may have had it made while this one waited.
             if VideoCache.isFresh(url, from: media.url) { return true }
+            let size = VideoRetime.bytes(width: media.width, height: media.height, frames: Double(times.count))
+            try VideoRetime.checkRoom(size, free: freeSpace(url.deletingLastPathComponent()), for: clip.name)
             let made: Bool? = await perform(between == .drawn ? "Drawing frames for \(clip.name)" : "Blending \(clip.name)", work: work) { work in
                 try await VideoRetime.make(media, between, times: times, from: copy.from, to: copy.to, holes: holes, to: url, work: work)
                 return true
@@ -583,7 +595,7 @@ extension VideoEditorModel {
                     try await Task.sleep(nanoseconds: 100_000_000)
                 }
                 if !VideoCache.isFresh(URL(fileURLWithPath: w.copy.path), from: w.media.url) {
-                    guard await writeCopy(clip, w.copy, w.media, w.times, work) else { throw CancellationError() }
+                    guard try await writeCopy(clip, w.copy, w.media, w.times, work) else { throw CancellationError() }
                 }
                 p.clips[i].smooth = w.copy
             }
@@ -597,7 +609,7 @@ extension VideoEditorModel {
                     try await Task.sleep(nanoseconds: 100_000_000)
                 }
                 if !VideoCache.isFresh(URL(fileURLWithPath: w.copy.path), from: w.media.url) {
-                    guard await writePatch(w.copy, w.media, work) else { throw CancellationError() }
+                    guard try await writePatch(w.copy, w.media, work) else { throw CancellationError() }
                 }
                 p.clips[i].patched = w.copy
             }
@@ -759,7 +771,16 @@ extension VideoEditorModel {
                 // An edge may still be moving.
                 try? await Task.sleep(nanoseconds: 700_000_000)
                 guard patchJobs[w.copy.path] === work else { return }
-                let made = await writePatch(w.copy, w.media, work)
+                let made: Bool
+                do {
+                    made = try await writePatch(w.copy, w.media, work)
+                } catch {
+                    if patchJobs[w.copy.path] === work {
+                        patchJobs[w.copy.path] = nil
+                        message = error.localizedDescription
+                    }
+                    return
+                }
                 guard patchJobs[w.copy.path] === work else { return }
                 patchJobs[w.copy.path] = nil
                 if made { take(w.copy) } else { leaveDrops(in: w.media.url.path) }
@@ -767,10 +788,13 @@ extension VideoEditorModel {
         }
     }
 
-    private func writePatch(_ copy: VideoPatchCopy, _ media: VideoMedia, _ work: VideoWork) async -> Bool {
+    private func writePatch(_ copy: VideoPatchCopy, _ media: VideoMedia, _ work: VideoWork) async throws -> Bool {
         let url = URL(fileURLWithPath: copy.path)
-        let done = await inTurn(work) { () -> Bool in
+        let done = try await inTurn(work) { () -> Bool in
             if VideoCache.isFresh(url, from: media.url) { return true }
+            let seconds = copy.stretches.reduce(0) { $0 + $1.to - $1.from }
+            let size = VideoRetime.bytes(width: media.width, height: media.height, frames: seconds * max(1, media.fps))
+            try VideoRetime.checkRoom(size, free: freeSpace(url.deletingLastPathComponent()), for: media.url.lastPathComponent)
             let made: Bool? = await perform("Patching dropped frames in \(media.url.lastPathComponent)", work: work) { work in
                 try await VideoRetime.patch(media, copy, to: url, work: work)
                 return true
