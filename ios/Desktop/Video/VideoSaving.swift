@@ -196,6 +196,57 @@ extension VideoEditorModel {
         recovery = nil
     }
 
+    /**
+     * Reads and decodes a `.rbvideo` project file off `@MainActor`, resolving relative clip paths
+     * from its containing folder. Refuses files exceeding [maxBytes].
+     */
+    nonisolated static func decodeProject(at url: URL, maxBytes: Int = 64 * 1024 * 1024) throws -> VideoProject {
+        let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
+        if let size = (attrs[.size] as? NSNumber)?.intValue, size > maxBytes {
+            throw CocoaError(.fileReadTooLarge)
+        }
+        let data = try Data(contentsOf: url)
+        return try VideoProject.decode(data).resolved(from: url.deletingLastPathComponent())
+    }
+
+    /**
+     * Writes to an existing project file silently (no panels, no `saveFailure` alert, no `message`).
+     * Returns true iff the file was written and `dirty` was cleared.
+     */
+    func writeSilently(to url: URL) -> Bool {
+        guard FileManager.default.isWritableFile(atPath: url.path) else { return false }
+        do {
+            let folder = url.deletingLastPathComponent()
+            let data = try project.relativized(to: folder).encoded()
+            try data.write(to: url, options: .atomic)
+            projectURL = url
+            dirty = false
+            unsaved = nil
+            dropRecoveryFile()
+            noteRecent(url)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    /**
+     * Flushes what autosave would save without showing any panel or alert. Returns `nil` when no
+     * unsaved changes remain; otherwise returns a clear reason why work would be lost.
+     */
+    func flushForProjectSwitch() -> String? {
+        guard dirty else { return nil }
+        if projectURL == nil, isEmpty, project.versions.isEmpty, project.markers.isEmpty { return nil }
+        if let url = projectURL, autosaves {
+            if writeSilently(to: url) { return nil }
+            return "The current project '\(url.lastPathComponent)' has unsaved changes that could not be written to disk."
+        }
+        if projectURL == nil {
+            return "The current project has never been saved."
+        }
+        return "Autosave is switched off and the current project has unsaved changes."
+    }
+
     /** True when there is nothing unsaved, or the person chose to discard it. */
     func confirmDiscard() -> Bool {
         if projectURL != nil, autosaves { saveNow() }

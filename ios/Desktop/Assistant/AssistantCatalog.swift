@@ -51,6 +51,42 @@ enum AssistantCatalog {
         "transcribe",
     ]
 
+    static let mediaKinds: [String] = [
+        "video",
+        "photo",
+        "audio",
+    ]
+
+    static let maxImportPaths = 500
+
+    static let projectActions: [String] = [
+        "new",
+        "open",
+        "save_as",
+    ]
+
+    static let exportSites: [String] = [
+        "youtube",
+        "shorts",
+        "reels",
+        "tiktok",
+        "patreon",
+    ]
+
+    static let exportCodecs: [String] = [
+        "h264",
+        "hevc",
+        "proRes422HQ",
+    ]
+
+    static let exportRateModes: [String] = [
+        "quality",
+        "bitrate",
+        "fileSize",
+    ]
+
+    static let exportAudioKbps: [Int] = [128, 192, 256, 320]
+
     private static let instanceProperty: AssistantJSON = .object([
         "type": .string("string"),
         "description": .string("Optional RawBoy Desktop instance id from rawboy_status. Optional when one instance is running."),
@@ -184,7 +220,7 @@ enum AssistantCatalog {
         AssistantToolSpec(
             name: "rawboy_jobs",
             title: "RawBoy Jobs",
-            description: "List, wait on, or cancel background assistant jobs started by video_describe or video_analyse. At most 4 background jobs run at once; wait for or cancel running jobs before starting more. 'wait' suspends up to 'seconds' (default 25, max 40) and returns the job's current state and result once done. \(dataNotice)",
+            description: "List, wait on, or cancel background assistant jobs started by video_describe, video_analyse, video_import or video_export. At most 4 background jobs run at once; wait for or cancel running jobs before starting more. 'wait' suspends up to 'seconds' (default 25, max 40) and returns the job's current state and result once done. Cancelling an export job cancels only that client export, never the user's own exports. \(dataNotice)",
             readOnly: false,
             destructive: false,
             idempotent: false,
@@ -199,7 +235,7 @@ enum AssistantCatalog {
                     ]),
                     "job": .object([
                         "type": .string("string"),
-                        "description": .string("Job id returned by video_describe or video_analyse. Required for 'wait' and 'cancel'; omit for 'list'."),
+                        "description": .string("Job id returned by a background tool. Required for 'wait' and 'cancel'; omit for 'list'."),
                     ]),
                     "seconds": .object([
                         "type": .string("number"),
@@ -341,6 +377,216 @@ enum AssistantCatalog {
                     ]),
                 ]),
                 "required": .array([.string("clip")]),
+                "additionalProperties": .bool(false),
+            ])
+        ),
+        AssistantToolSpec(
+            name: "rawboy_find_media",
+            title: "Find Media in Folder",
+            description: "List video, photo and audio files in an approved folder (recursively, skipping hidden files and packages, never following symbolic links outside the folder). If the folder is not approved yet, returns 'needs_approval' and shows a non-modal prompt in the Video window; ask the user to allow it and call again. Each entry in 'files' is a row [relative_path, kind, size_bytes, modified_iso8601]. Paginated at up to 200 rows per call; 'stopped_counting' is true if the folder exceeded the scan limit; 'unreadable_folders' counts folders inside it that could not be opened. \(pictureRule) \(dataNotice)",
+            readOnly: true,
+            destructive: false,
+            idempotent: true,
+            inputSchema: .object([
+                "type": .string("object"),
+                "properties": .object([
+                    "instance": instanceProperty,
+                    "folder": .object([
+                        "type": .string("string"),
+                        "description": .string("Absolute path to an approved folder to search."),
+                    ]),
+                    "kinds": .object([
+                        "type": .string("array"),
+                        "minItems": .int(1),
+                        "items": .object([
+                            "type": .string("string"),
+                            "enum": .array(mediaKinds.map { .string($0) }),
+                        ]),
+                        "description": .string("Optional media kinds to include ('video', 'photo', 'audio'). Omit to include all three."),
+                    ]),
+                    "cursor": .object([
+                        "type": .string("string"),
+                        "description": .string("Optional pagination cursor returned as 'next' by a previous rawboy_find_media call."),
+                    ]),
+                ]),
+                "required": .array([.string("folder")]),
+                "additionalProperties": .bool(false),
+            ])
+        ),
+        AssistantToolSpec(
+            name: "video_import",
+            title: "Import Media into Video Project",
+            description: "Start a background job that imports video clips, photos, RAW takes (.rbraw) and sound files into the open video project as one labelled undo step in the order given. Each path must be an absolute path inside an approved folder, or a file already in the project; an unapproved folder returns 'needs_approval'. Requires 'expected_revision'. Does not change selection or playhead. Files that cannot be read are listed in 'problems' while readable files still go in. If the project is edited while importing, the clips still go in when 'at' is omitted or still exists; otherwise the job fails with 'stale'. \(dataNotice)",
+            readOnly: false,
+            destructive: false,
+            idempotent: false,
+            inputSchema: .object([
+                "type": .string("object"),
+                "properties": .object([
+                    "instance": instanceProperty,
+                    "paths": .object([
+                        "type": .string("array"),
+                        "minItems": .int(1),
+                        "maxItems": .int(maxImportPaths),
+                        "items": .object([
+                            "type": .string("string"),
+                        ]),
+                        "description": .string("Ordered list of absolute file paths to import (videos, photos, .rbraw takes or sound files), at most \(maxImportPaths). Clips go into the row in this order; sound files become sound tracks that start at 0, and the first one repeats when the project has no music yet."),
+                    ]),
+                    "at": .object([
+                        "type": .string("string"),
+                        "description": .string("Optional clip UUID that imported clips are inserted before. Omit to append to the end."),
+                    ]),
+                    "expected_revision": .object([
+                        "type": .string("integer"),
+                        "description": .string("Revision number from the latest video_timeline, rawboy_status or video_edit response."),
+                    ]),
+                ]),
+                "required": .array([.string("paths"), .string("expected_revision")]),
+                "additionalProperties": .bool(false),
+            ])
+        ),
+        AssistantToolSpec(
+            name: "video_project",
+            title: "Manage Video Project",
+            description: "Create a new video project ('new'), open an existing .rbvideo project ('open'), or save the open project to a new path ('save_as'), without modal panels or alerts. Never discards unsaved work: 'new' and 'open' first flush what autosave would save, and return 'not_allowed' if unsaved changes remain (ask the user to save or call save_as). 'open' and 'save_as' require an absolute path in an approved folder (returns 'needs_approval' otherwise). 'save_as' appends '.rbvideo' only if the path has no extension, and never overwrites an existing file. Switches RawBoy Desktop to Video mode. \(dataNotice)",
+            readOnly: false,
+            destructive: false,
+            idempotent: false,
+            inputSchema: .object([
+                "type": .string("object"),
+                "properties": .object([
+                    "instance": instanceProperty,
+                    "action": .object([
+                        "type": .string("string"),
+                        "enum": .array(projectActions.map { .string($0) }),
+                        "description": .string("Project action: 'new', 'open' or 'save_as'."),
+                    ]),
+                    "path": .object([
+                        "type": .string("string"),
+                        "description": .string("Absolute path to a .rbvideo file. Required for 'open' and 'save_as'; omit for 'new'."),
+                    ]),
+                ]),
+                "required": .array([.string("action")]),
+                "additionalProperties": .bool(false),
+            ])
+        ),
+        AssistantToolSpec(
+            name: "video_export",
+            title: "Export Video",
+            description: "Start one background export job that renders video files (and optional extras) into an approved folder, using an immutable snapshot of the timeline taken at call time. Pass either 'sites' (destination ids from video_catalog) or 'settings' (custom encoder settings), never both. Never overwrites existing files: collides pick 'Name 2.mp4', 'Name 3.mp4', etc. (including extras). Covers still run through Auto Cover and crowded-cover checks; one failing file does not stop the others and is reported with its reason. Cancel only this client export via rawboy_jobs. \(pictureRule) \(dataNotice)",
+            readOnly: false,
+            destructive: false,
+            idempotent: false,
+            inputSchema: .object([
+                "type": .string("object"),
+                "properties": .object([
+                    "instance": instanceProperty,
+                    "folder": .object([
+                        "type": .string("string"),
+                        "description": .string("Absolute path to an approved destination folder."),
+                    ]),
+                    "name": .object([
+                        "type": .string("string"),
+                        "description": .string("Optional base file name without extension (max 120 chars; defaults to the project name)."),
+                    ]),
+                    "version": .object([
+                        "type": .string("string"),
+                        "description": .string("Optional version UUID. With 'settings', exports that version; with 'sites', only that version is used, and sites that don't take its shape are reported as failed. Without it, every site gets the version that fits it best."),
+                    ]),
+                    "sites": .object([
+                        "type": .string("array"),
+                        "minItems": .int(1),
+                        "items": .object([
+                            "type": .string("string"),
+                            "enum": .array(exportSites.map { .string($0) }),
+                        ]),
+                        "description": .string("Destination site ids from video_catalog ('destinations'). Mutually exclusive with 'settings'."),
+                    ]),
+                    "settings": .object([
+                        "type": .string("object"),
+                        "description": .string("Single-file encoder settings. Mutually exclusive with 'sites'."),
+                        "properties": .object([
+                            "codec": .object([
+                                "type": .string("string"),
+                                "enum": .array(exportCodecs.map { .string($0) }),
+                                "description": .string("Video codec (default 'hevc')."),
+                            ]),
+                            "rate_mode": .object([
+                                "type": .string("string"),
+                                "enum": .array(exportRateModes.map { .string($0) }),
+                                "description": .string("Rate control mode (default 'quality'; not for proRes422HQ)."),
+                            ]),
+                            "quality": .object([
+                                "type": .string("number"),
+                                "minimum": .double(0.3),
+                                "maximum": .double(1.0),
+                                "description": .string("Encoder quality when rate_mode is 'quality' (0.3 to 1.0, default 0.75)."),
+                            ]),
+                            "bitrate_mbps": .object([
+                                "type": .string("number"),
+                                "minimum": .double(0.1),
+                                "maximum": .double(500.0),
+                                "description": .string("Average video bitrate in Mbit/s when rate_mode is 'bitrate' (0.1 to 500, default 20)."),
+                            ]),
+                            "target_mb": .object([
+                                "type": .string("number"),
+                                "minimum": .double(0.5),
+                                "maximum": .double(100_000.0),
+                                "description": .string("Target file size in MB when rate_mode is 'fileSize' (0.5 to 100000, default 100)."),
+                            ]),
+                            "audio_kbps": .object([
+                                "type": .string("integer"),
+                                "enum": .array(exportAudioKbps.map { .int($0) }),
+                                "description": .string("AAC audio bitrate in kbit/s (128, 192, 256 or 320; default 192)."),
+                            ]),
+                            "multi_pass": .object([
+                                "type": .string("boolean"),
+                                "description": .string("Enable multi-pass encoding for 'bitrate' or 'fileSize' mode (default false)."),
+                            ]),
+                            "ten_bit": .object([
+                                "type": .string("boolean"),
+                                "description": .string("10-bit colour for HEVC (default true; H.264 is always 8-bit, ProRes is always 10-bit)."),
+                            ]),
+                        ]),
+                        "additionalProperties": .bool(false),
+                    ]),
+                    "extras": .object([
+                        "type": .string("object"),
+                        "description": .string("Optional extra files to write alongside the video(s)."),
+                        "properties": .object([
+                            "without_music": .object([
+                                "type": .string("boolean"),
+                                "description": .string("Also export a version without music tracks (default false)."),
+                            ]),
+                            "preview": .object([
+                                "type": .string("number"),
+                                "minimum": .double(10.0),
+                                "maximum": .double(120.0),
+                                "description": .string("Also export a preview clip of this many seconds (10 to 120) from the start of the export range."),
+                            ]),
+                            "chapters": .object([
+                                "type": .string("boolean"),
+                                "description": .string("Write YouTube chapters text file from named markers (default false)."),
+                            ]),
+                            "captions": .object([
+                                "type": .string("boolean"),
+                                "description": .string("Write SRT and VTT caption files (default false)."),
+                            ]),
+                            "cover": .object([
+                                "type": .string("boolean"),
+                                "description": .string("Write a JPEG cover frame (default false)."),
+                            ]),
+                            "cover_at": .object([
+                                "type": .string("number"),
+                                "minimum": .double(0.0),
+                                "description": .string("Timeline seconds within the exported range for the cover picture (requires cover: true; defaults to the first frame of the exported range)."),
+                            ]),
+                        ]),
+                        "additionalProperties": .bool(false),
+                    ]),
+                ]),
+                "required": .array([.string("folder")]),
                 "additionalProperties": .bool(false),
             ])
         ),

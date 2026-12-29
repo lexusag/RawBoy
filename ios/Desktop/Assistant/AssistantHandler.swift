@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import RawBoyEngine
 
@@ -12,6 +13,8 @@ protocol AssistantHost: AnyObject {
     var videoModel: VideoEditorModel { get }
     var describeModelInstalled: Bool { get }
     var jobs: AssistantJobs { get }
+    var approvals: AssistantFolderApprovals { get }
+    var mediaFinder: any AssistantMediaFinding { get }
     var describer: (any FrameDescribing)? { get }
     var describeCache: FrameDescriptionCache { get }
     var describeFreely: Bool { get }
@@ -19,6 +22,7 @@ protocol AssistantHost: AnyObject {
     var isStopped: Bool { get }
     func beginCall(label: String) -> UUID
     func endCall(_ token: UUID)
+    func switchToVideoMode()
 }
 
 /**
@@ -29,10 +33,13 @@ protocol AssistantHost: AnyObject {
 @MainActor
 final class AssistantHandler {
     static let timelinePageLimit = 200
+    static let findMediaPageLimit = 200
+    nonisolated static let defaultFindMediaMaxEntries = 10_000
     static let transcriptPageLimit = 1500
     static let defaultMinPause = 0.5
     /** The most rows of one kind `video_moments` gives; `truncated` names the kinds that had more. */
     static let momentLimit = 1000
+    nonisolated static let maxErrorListEntries = 40
 
     static let defaultWaitSeconds = 25.0
     static let maxWaitSeconds = 40.0
@@ -53,14 +60,24 @@ final class AssistantHandler {
         "video_edit",
         "video_undo",
         "video_show",
+        "rawboy_find_media",
+        "video_import",
+        "video_project",
+        "video_export",
     ]
 
     private weak var host: AssistantHost?
     private let dragWaitSeconds: TimeInterval
+    private let findMediaMaxEntries: Int
 
-    init(host: AssistantHost, dragWaitSeconds: TimeInterval = defaultDragWaitSeconds) {
+    init(
+        host: AssistantHost,
+        dragWaitSeconds: TimeInterval = defaultDragWaitSeconds,
+        findMediaMaxEntries: Int = defaultFindMediaMaxEntries
+    ) {
         self.host = host
         self.dragWaitSeconds = dragWaitSeconds
+        self.findMediaMaxEntries = findMediaMaxEntries
     }
 
     private func requireHost() throws -> AssistantHost {
@@ -104,6 +121,14 @@ final class AssistantHandler {
                 result = try await handleUndo(request.arguments)
             case "video_show":
                 result = try handleShow(request.arguments)
+            case "rawboy_find_media":
+                result = try await handleFindMedia(request.arguments)
+            case "video_import":
+                result = try await handleImport(request.arguments)
+            case "video_project":
+                result = try await handleProject(request.arguments)
+            case "video_export":
+                result = try await handleExport(request.arguments)
             default:
                 throw AssistantError(
                     code: .not_found,
@@ -1641,5 +1666,1303 @@ final class AssistantHandler {
             out["warnings"] = .array([.string("RawBoy Desktop isn't showing its Video page: ask the user to open it (⌘4).")])
         }
         return .object(out)
+    }
+
+    // MARK: - Path & folder approval helpers
+
+    private func requireApprovedFolder(_ rawFolder: String, host: AssistantHost) throws -> AssistantPaths.ResolvedPath {
+        let resolved: AssistantPaths.ResolvedPath
+        do {
+            resolved = try AssistantPaths.resolve(rawFolder)
+        } catch {
+            throw AssistantError(code: .invalid, message: error.localizedDescription)
+        }
+
+        // Before a look at the disk: nothing is said about what is in there.
+        if !host.approvals.isAllowed(resolved), let reason = AssistantPaths.approvalRefusalReason(for: resolved) {
+            throw AssistantError(code: .not_allowed, message: reason)
+        }
+        guard let entry = AssistantPaths.statEntry(atPath: resolved.path) else {
+            throw AssistantError(code: .not_found, message: "Folder '\(resolved.lastComponent)' does not exist.")
+        }
+        guard entry == .directory else {
+            throw AssistantError(code: .invalid, message: "'\(resolved.lastComponent)' is not a folder.")
+        }
+
+        switch host.approvals.requestApproval(for: resolved.path) {
+        case .alreadyApproved:
+            return resolved
+        case .queued(let req), .alreadyWaiting(let req):
+            let modeNote = host.modeName == "video" ? "" : " (RawBoy Desktop is currently in \(host.modeName) mode; ask the user to switch to Video mode.)"
+            throw AssistantError(
+                code: .needs_approval,
+                message: "Folder '\(req.folderName)' is not approved yet. RawBoy Desktop is asking the user in the Video window. Ask the user to click Allow, then call this tool again.\(modeNote)"
+            )
+        case .queueFull(let name):
+            throw AssistantError(
+                code: .needs_approval,
+                message: "Folder '\(name)' is not approved yet, and \(AssistantFolderApprovals.maxWaitingRequests) folder requests are already waiting in RawBoy Desktop. Ask the user to answer them in the Video window, then call this tool again."
+            )
+        case .deniedPreviously(let name):
+            throw AssistantError(
+                code: .not_allowed,
+                message: "The user declined access to folder '\(name)' in RawBoy Desktop."
+            )
+        case .forbidden(let reason):
+            throw AssistantError(code: .not_allowed, message: reason)
+        }
+    }
+
+    /** Its folder is approved and it still isn't allowed: it is hidden, or inside a library or an app. */
+    private static func hiddenFile(_ file: AssistantPaths.ResolvedPath) -> AssistantError {
+        AssistantError(code: .not_allowed, message: "'\(AssistantSanitize.cleanSingleLine(file.lastComponent))' is hidden or inside a library or an app; Claude can't use it.")
+    }
+
+    private func requireApprovedFile(
+        _ rawPath: String,
+        mustExist: Bool,
+        host: AssistantHost
+    ) throws -> AssistantPaths.ResolvedPath {
+        let resolved: AssistantPaths.ResolvedPath
+        do {
+            resolved = try AssistantPaths.resolve(rawPath)
+        } catch {
+            throw AssistantError(code: .invalid, message: error.localizedDescription)
+        }
+
+        if !host.approvals.isAllowed(resolved) {
+            _ = try requireApprovedFolder(resolved.parent.path, host: host)
+            throw Self.hiddenFile(resolved)
+        }
+
+        if mustExist {
+            guard let entry = AssistantPaths.statEntry(atPath: resolved.path) else {
+                throw AssistantError(code: .not_found, message: "File '\(resolved.lastComponent)' does not exist.")
+            }
+            guard entry == .regular else {
+                throw AssistantError(code: .invalid, message: "'\(resolved.lastComponent)' is not a regular file.")
+            }
+        } else {
+            guard AssistantPaths.statEntry(atPath: resolved.parent.path) == .directory else {
+                throw AssistantError(code: .not_found, message: "Parent folder '\(resolved.parent.lastComponent)' does not exist.")
+            }
+        }
+        return resolved
+    }
+
+    // MARK: - rawboy_find_media
+
+    private func handleFindMedia(_ args: [String: AssistantJSON]) async throws -> AssistantJSON {
+        try validateKeys(args, allowed: ["folder", "kinds", "cursor"])
+        let host = try requireHost()
+        let folderArg = try requiredString(args, "folder")
+        let offset = try optionalCursor(args)
+
+        var kindSet = Set(AssistantCatalog.mediaKinds)
+        if let rawKinds = args["kinds"], rawKinds != .null {
+            guard let arr = rawKinds.arrayValue, !arr.isEmpty else {
+                throw AssistantError(
+                    code: .invalid,
+                    message: "Argument 'kinds' must be a non-empty array of strings.",
+                    allowed: AssistantCatalog.mediaKinds
+                )
+            }
+            var parsed = Set<String>()
+            for item in arr {
+                guard let s = item.stringValue, AssistantCatalog.mediaKinds.contains(s) else {
+                    throw AssistantError(
+                        code: .invalid,
+                        message: "Invalid media kind in 'kinds'.",
+                        allowed: AssistantCatalog.mediaKinds
+                    )
+                }
+                parsed.insert(s)
+            }
+            kindSet = parsed
+        }
+
+        let resolvedFolder = try requireApprovedFolder(folderArg, host: host)
+        let finder = host.mediaFinder
+        let approvals = host.approvals
+        let maxEntries = self.findMediaMaxEntries
+
+        let walk = Task.detached(priority: .userInitiated) {
+            try finder.findMedia(in: resolvedFolder, kinds: kindSet, maxEntries: maxEntries) {
+                approvals.isAllowedOffMain(resolvedFolder.path)
+            }
+        }
+        let scan = try await withTaskCancellationHandler { try await walk.value } onCancel: { walk.cancel() }
+
+        guard host.isAssistantEnabled else {
+            throw AssistantError(code: .off, message: AssistantPreferences.offMessage)
+        }
+        guard !host.isStopped else {
+            throw AssistantError(code: .not_allowed, message: Self.stoppedMessage)
+        }
+        guard host.approvals.isAllowed(resolvedFolder) else {
+            throw AssistantError(code: .not_allowed, message: "Folder is no longer approved for Claude.")
+        }
+
+        let total = scan.entries.count
+        let sliceEnd = min(total, offset + Self.findMediaPageLimit)
+        var rows: [AssistantJSON] = []
+        if offset < sliceEnd {
+            rows.reserveCapacity(sliceEnd - offset)
+            for i in offset..<sliceEnd {
+                let e = scan.entries[i]
+                rows.append(.array([
+                    .string(e.relativePath),
+                    .string(e.kind),
+                    .int(Int(e.bytes)),
+                    .string(e.modified),
+                ]))
+            }
+        }
+
+        var out: [String: AssistantJSON] = [
+            "folder": .string(resolvedFolder.path),
+            "columns": .array([.string("path"), .string("kind"), .string("bytes"), .string("modified")]),
+            "files": .array(rows),
+            "total": .int(total),
+        ]
+        if sliceEnd < total {
+            out["next"] = .string(String(sliceEnd))
+        }
+        if scan.stoppedCounting {
+            out["stopped_counting"] = .bool(true)
+        }
+        if scan.unreadableFolders > 0 {
+            out["unreadable_folders"] = .int(scan.unreadableFolders)
+        }
+        return .object(out)
+    }
+
+    // MARK: - video_import
+
+    private func handleImport(_ args: [String: AssistantJSON]) async throws -> AssistantJSON {
+        try validateKeys(args, allowed: ["paths", "at", "expected_revision"])
+        let host = try requireHost()
+        let video = host.videoModel
+        let expectedRevision = try requiredInt(args, "expected_revision")
+
+        guard let rawPaths = args["paths"], rawPaths != .null, let pathItems = rawPaths.arrayValue, !pathItems.isEmpty else {
+            throw AssistantError(code: .invalid, message: "Argument 'paths' must be a non-empty array of absolute file paths.")
+        }
+        guard pathItems.count <= AssistantCatalog.maxImportPaths else {
+            throw AssistantError(code: .invalid, message: "Argument 'paths' has \(pathItems.count) entries; import at most \(AssistantCatalog.maxImportPaths) files at once.")
+        }
+        var rawPathStrings: [String] = []
+        rawPathStrings.reserveCapacity(pathItems.count)
+        for item in pathItems {
+            guard let s = item.stringValue, !s.isEmpty else {
+                throw AssistantError(code: .invalid, message: "Each entry in 'paths' must be a non-empty string.")
+            }
+            rawPathStrings.append(s)
+        }
+
+        var atUUID: UUID?
+        if let atStr = try optionalString(args, "at") {
+            let uuid = try parseUUID(atStr, field: "clip")
+            guard video.project.clips.contains(where: { $0.id == uuid }) else {
+                throw AssistantError(
+                    code: .not_found,
+                    message: "No clip with id '\(atStr)'.",
+                    allowed: video.project.clips.prefix(Self.maxErrorListEntries).map { $0.id.uuidString }
+                )
+            }
+            atUUID = uuid
+        }
+
+        guard video.revision == expectedRevision else {
+            throw AssistantError(
+                code: .stale,
+                message: "Project changed since revision \(expectedRevision); current revision is \(video.revision). Read the timeline again before retrying."
+            )
+        }
+
+        let startToken = video.projectToken
+        let approvals = host.approvals
+
+        // Every path is looked at before the job starts, away from the main actor: hundreds of them read the disk a lot.
+        let sourcePaths = video.project.sourcePaths
+        let (projectFiles, files) = try await Task.detached(priority: .userInitiated) {
+            let known = AssistantPaths.ProjectFiles(sourcePaths)
+            var files: [(file: AssistantPaths.ResolvedPath, allowed: Bool)] = []
+            for raw in rawPathStrings {
+                let file: AssistantPaths.ResolvedPath
+                do { file = try AssistantPaths.resolve(raw) } catch {
+                    throw AssistantError(code: .invalid, message: "\(error.localizedDescription) ('\((raw as NSString).lastPathComponent)')")
+                }
+                let allowed = known.contains(file) || approvals.isAllowedOffMain(file.path)
+                if allowed {
+                    switch AssistantPaths.statEntry(atPath: file.path) {
+                    case .regular: break
+                    case nil: throw AssistantError(code: .not_found, message: "File '\(file.lastComponent)' does not exist.")
+                    default: throw AssistantError(code: .invalid, message: "'\(file.lastComponent)' is not a regular file.")
+                    }
+                }
+                files.append((file, allowed))
+            }
+            return (known, files)
+        }.value
+        guard host.isAssistantEnabled else { throw AssistantError(code: .off, message: AssistantPreferences.offMessage) }
+        guard !host.isStopped else { throw AssistantError(code: .not_allowed, message: Self.stoppedMessage) }
+
+        // All folders that are missing are asked for in one go; the first answer goes to the client.
+        var folders: [AssistantPaths.ResolvedPath] = []
+        for f in files where !f.allowed && !folders.contains(f.file.parent) { folders.append(f.file.parent) }
+        var refusal: AssistantError?
+        for folder in folders.prefix(AssistantFolderApprovals.maxWaitingRequests) {
+            do { _ = try requireApprovedFolder(folder.path, host: host) } catch let e as AssistantError { refusal = refusal ?? e }
+        }
+        if let refusal { throw refusal }
+        if folders.count <= AssistantFolderApprovals.maxWaitingRequests, let hidden = files.first(where: { !$0.allowed && !approvals.isAllowed($0.file) }) {
+            throw Self.hiddenFile(hidden.file)
+        }
+        let resolvedURLs = files.map(\.file.url)
+
+        let jobs = host.jobs
+        try checkRoom(jobs)
+
+        let startRevision = expectedRevision
+        let existingMedia = video.material.media
+        let existingStills = video.material.stills
+        let capturedURLs = resolvedURLs
+        let capturedAt = atUUID
+        let jobLabel = "Import \(capturedURLs.count) file\(capturedURLs.count == 1 ? "" : "s")"
+
+        let snap = jobs.start(kind: "import", label: jobLabel) { [weak self] jobID, work in
+            var combined = VideoImportBatch()
+            var loadedMedia = existingMedia
+            var loadedStills = existingStills
+            var revokedCount = 0
+
+            for (idx, url) in capturedURLs.enumerated() {
+                try work.check()
+                let base = Double(idx) / Double(max(1, capturedURLs.count))
+                jobs.updateProgress(id: jobID, progress: base, detail: "Importing \(url.lastPathComponent) (\(idx + 1)/\(capturedURLs.count))")
+
+                // Re-check approval right before using each file.
+                let allowedNow = approvals.isAllowedOffMain(url.path)
+                    || projectFiles.contains(url.path)
+                guard allowedNow else {
+                    revokedCount += 1
+                    combined.problems.append(VideoImportProblem(path: url.path, message: "Folder is no longer approved for Claude."))
+                    continue
+                }
+
+                let one = await VideoEditorModel.loadImportBatch(
+                    [url],
+                    existingMedia: loadedMedia,
+                    existingStills: loadedStills,
+                    isCancelled: { work.isCancelled },
+                    onStatus: { text in
+                        jobs.updateProgress(id: jobID, progress: base, detail: text)
+                    }
+                )
+                try work.check()
+                for (k, v) in one.media { loadedMedia[k] = v; combined.media[k] = v }
+                for (k, v) in one.stills { loadedStills[k] = v; combined.stills[k] = v }
+                if combined.firstSize == nil { combined.firstSize = one.firstSize }
+                combined.clips.append(contentsOf: one.clips)
+                combined.sounds.append(contentsOf: one.sounds)
+                combined.problems.append(contentsOf: one.problems)
+            }
+
+            try work.check()
+            if combined.clips.isEmpty && combined.sounds.isEmpty {
+                let capped = combined.problems.prefix(Self.maxErrorListEntries)
+                    .map { "\((($0.path as NSString).lastPathComponent)): \($0.message)" }
+                    .joined(separator: "; ")
+                let code: AssistantErrorCode = revokedCount == capturedURLs.count ? .not_allowed : .failed
+                throw AssistantError(code: code, message: "Nothing could be imported: \(capped)")
+            }
+
+            let finalBatch = combined
+            let attempt: @MainActor @Sendable () -> Result<AssistantJSON, AssistantError>? = { [weak self] in
+                guard jobs.snapshot(id: jobID)?.state == .running else {
+                    return .failure(AssistantError(code: .failed, message: "Job was cancelled."))
+                }
+                guard let host = self?.host else {
+                    return .failure(AssistantError(code: .unavailable, message: "RawBoy Desktop is shutting down."))
+                }
+                guard host.isAssistantEnabled else {
+                    return .failure(AssistantError(code: .off, message: AssistantPreferences.offMessage))
+                }
+                guard !host.isStopped else {
+                    return .failure(AssistantError(code: .not_allowed, message: Self.stoppedMessage))
+                }
+                let video = host.videoModel
+                if video.isDragging { return nil }
+                guard video.projectToken == startToken else {
+                    return .failure(AssistantError(
+                        code: .stale,
+                        message: "A different project was opened while import was running; nothing was imported."
+                    ))
+                }
+
+                let insertIndex: Int
+                if let capturedAt {
+                    guard let idx = video.project.clips.firstIndex(where: { $0.id == capturedAt }) else {
+                        return .failure(AssistantError(
+                            code: .stale,
+                            message: "Clip '\(capturedAt.uuidString)' for 'at' is no longer in the project (current revision is \(video.revision)); nothing was imported."
+                        ))
+                    }
+                    insertIndex = idx
+                } else {
+                    insertIndex = video.project.clips.count
+                }
+
+                let changedMeanwhile = video.revision != startRevision
+                video.mergeImportedMaterial(finalBatch)
+
+                let totalAdded = finalBatch.clips.count + finalBatch.sounds.count
+                let undoLabel = "Claude: import \(totalAdded) file\(totalAdded == 1 ? "" : "s")"
+                let wasEmpty = video.project.clips.isEmpty
+
+                var preparedSounds = finalBatch.sounds
+                var hasNonVoice = video.project.audio.contains { !$0.isVoice }
+                for i in preparedSounds.indices {
+                    let isFirst = !hasNonVoice
+                    preparedSounds[i].start = 0
+                    preparedSounds[i].loop = isFirst
+                    hasNonVoice = true
+                }
+
+                video.edit(nil, label: undoLabel, byAssistant: true) { p in
+                    if wasEmpty, p.automaticSize, let f = finalBatch.firstSize,
+                       let size = VideoProject.automaticSize(forPicture: f.width, f.height) {
+                        p.width = size.width
+                        p.height = size.height
+                        if f.fps > 0 { p.fps = VideoRate.nearest(f.fps) }
+                    }
+                    if !finalBatch.clips.isEmpty {
+                        p.clips.insert(contentsOf: finalBatch.clips, at: min(insertIndex, p.clips.count))
+                    }
+                    if !preparedSounds.isEmpty {
+                        p.audio.append(contentsOf: preparedSounds)
+                    }
+                }
+
+                let clipRows: [AssistantJSON] = finalBatch.clips.map { c in
+                    .object([
+                        "id": .string(c.id.uuidString),
+                        "name": .string(c.name),
+                        "kind": .string(c.kind.rawValue),
+                        "duration": .seconds(c.duration),
+                    ])
+                }
+                var out: [String: AssistantJSON] = [
+                    "revision": .int(video.revision),
+                    "duration": .seconds(video.project.duration),
+                    "label": .string(undoLabel),
+                    "clips": .array(clipRows),
+                ]
+                if !preparedSounds.isEmpty {
+                    out["audio"] = .array(preparedSounds.map { a in
+                        .object(["id": .string(a.id.uuidString), "name": .string(a.name)])
+                    })
+                }
+                if !finalBatch.problems.isEmpty {
+                    out["problems"] = .array(finalBatch.problems.prefix(Self.maxErrorListEntries).map { p in
+                        .object(["name": .string((p.path as NSString).lastPathComponent), "message": .string(p.message)])
+                    })
+                    if finalBatch.problems.count > Self.maxErrorListEntries {
+                        out["problems_truncated"] = .int(finalBatch.problems.count - Self.maxErrorListEntries)
+                    }
+                }
+                if changedMeanwhile {
+                    out["warnings"] = .array([.string("The project was edited while importing; the files were added to revision \(video.revision).")])
+                }
+                jobs.finish(id: jobID, result: .object(out))
+                return .success(.object(out))
+            }
+
+            var commit = await attempt()
+            while commit == nil {
+                try work.check()
+                try await Task.sleep(nanoseconds: 100_000_000)
+                commit = await attempt()
+            }
+            switch commit! {
+            case .success(let json): return json
+            case .failure(let err): throw err
+            }
+        }
+
+        return .object([
+            "job": .string(snap.id),
+            "state": .string(snap.state.rawValue),
+            "files": .int(resolvedURLs.count),
+        ])
+    }
+
+    // MARK: - video_project
+
+    /** The user's own import or montage puts its clips into the open project when it is done: that must stay the same one. */
+    private func refuseWhileBusy(_ video: VideoEditorModel) throws {
+        guard video.busy == nil else {
+            throw AssistantError(code: .app_busy, message: "RawBoy Desktop is importing files for the user; wait until that is done and try again.")
+        }
+    }
+
+    private func handleProject(_ args: [String: AssistantJSON]) async throws -> AssistantJSON {
+        try validateKeys(args, allowed: ["action", "path"])
+        let host = try requireHost()
+        let action = try requiredString(args, "action", allowed: AssistantCatalog.projectActions)
+
+        let callToken = host.beginCall(label: "Claude: \(action == "new" ? "new project" : action == "open" ? "opening project" : "saving project")")
+        defer { host.endCall(callToken) }
+
+        try await waitForDragToEnd(host: host)
+        guard host.isAssistantEnabled else { throw AssistantError(code: .off, message: AssistantPreferences.offMessage) }
+        guard !host.isStopped else { throw AssistantError(code: .not_allowed, message: Self.stoppedMessage) }
+
+        let video = host.videoModel
+
+        switch action {
+        case "new":
+            if let rawPath = args["path"], rawPath != .null {
+                throw AssistantError(code: .invalid, message: "Argument 'path' is not allowed when action is 'new'.")
+            }
+            try refuseWhileBusy(video)
+            if let reason = video.flushForProjectSwitch() {
+                throw AssistantError(
+                    code: .not_allowed,
+                    message: "\(reason) Ask the user to save it in RawBoy Desktop, or call video_project with action 'save_as'."
+                )
+            }
+            video.dropRecoveryFile()
+            video.use(VideoProject(), url: nil, dirty: false)
+            host.switchToVideoMode()
+            return .object([
+                "action": .string("new"),
+                "project": .string("Untitled"),
+                "revision": .int(video.revision),
+                "duration": .seconds(0),
+            ])
+
+        case "open":
+            let rawPath = try requiredString(args, "path")
+            let ext = URL(fileURLWithPath: rawPath).pathExtension.lowercased()
+            guard ext == VideoProject.fileExtension else {
+                throw AssistantError(code: .invalid, message: "Only '.\(VideoProject.fileExtension)' project files can be opened.")
+            }
+            let resolved = try requireApprovedFile(rawPath, mustExist: true, host: host)
+            try refuseWhileBusy(video)
+            if let reason = video.flushForProjectSwitch() {
+                throw AssistantError(
+                    code: .not_allowed,
+                    message: "\(reason) Ask the user to save it in RawBoy Desktop, or call video_project with action 'save_as'."
+                )
+            }
+
+            let approvals = host.approvals
+            let decoded: VideoProject = try await Task.detached(priority: .userInitiated) {
+                guard approvals.isAllowedOffMain(resolved.path) else {
+                    throw AssistantError(code: .not_allowed, message: "Folder is no longer approved for Claude.")
+                }
+                do {
+                    return try VideoEditorModel.decodeProject(at: resolved.url)
+                } catch let err as AssistantError {
+                    throw err
+                } catch {
+                    throw AssistantError(code: .failed, message: "Cannot open '\(resolved.lastComponent)': \(error.localizedDescription)")
+                }
+            }.value
+
+            try await waitForDragToEnd(host: host)
+            guard host.isAssistantEnabled else { throw AssistantError(code: .off, message: AssistantPreferences.offMessage) }
+            guard !host.isStopped else { throw AssistantError(code: .not_allowed, message: Self.stoppedMessage) }
+            guard host.approvals.isAllowed(resolved) else {
+                throw AssistantError(code: .not_allowed, message: "Folder is no longer approved for Claude.")
+            }
+            try refuseWhileBusy(video)
+            if let reason = video.flushForProjectSwitch() {
+                throw AssistantError(
+                    code: .not_allowed,
+                    message: "\(reason) Ask the user to save it in RawBoy Desktop, or call video_project with action 'save_as'."
+                )
+            }
+
+            video.dropRecoveryFile()
+            video.use(decoded, url: resolved.url, dirty: false)
+            video.noteRecent(resolved.url)
+            host.switchToVideoMode()
+            return .object([
+                "action": .string("open"),
+                "project": .string(resolved.url.deletingPathExtension().lastPathComponent),
+                "revision": .int(video.revision),
+                "clip_count": .int(decoded.clips.count),
+                "duration": .seconds(decoded.duration),
+            ])
+
+        case "save_as":
+            let rawPath = try requiredString(args, "path")
+            guard rawPath.hasPrefix("/"), !rawPath.contains("\0") else {
+                throw AssistantError(code: .invalid, message: "Path must be an absolute path starting with '/'.")
+            }
+            guard !rawPath.hasSuffix("/") else {
+                throw AssistantError(code: .invalid, message: "Argument 'path' must name a file, not a folder.")
+            }
+            let rawURL = URL(fileURLWithPath: rawPath)
+            let normalizedPath: String
+            let ext = rawURL.pathExtension
+            if ext.isEmpty {
+                guard !rawURL.lastPathComponent.isEmpty, rawURL.lastPathComponent != "/" else {
+                    throw AssistantError(code: .invalid, message: "Argument 'path' must name a file.")
+                }
+                normalizedPath = rawURL.path + "." + VideoProject.fileExtension
+            } else if ext.lowercased() == VideoProject.fileExtension {
+                normalizedPath = rawPath
+            } else {
+                throw AssistantError(code: .invalid, message: "Project path must end with '.\(VideoProject.fileExtension)' or omit the extension.")
+            }
+
+            let resolved = try requireApprovedFile(normalizedPath, mustExist: false, host: host)
+            if AssistantPaths.entryExists(atPath: resolved.path) {
+                throw AssistantError(
+                    code: .not_allowed,
+                    message: "File '\(resolved.lastComponent)' already exists; save_as never overwrites an existing file."
+                )
+            }
+
+            let snapshot = video.project
+            let startToken = video.projectToken
+            let approvals = host.approvals
+
+            try await Task.detached(priority: .userInitiated) {
+                guard approvals.isAllowedOffMain(resolved.path) else {
+                    throw AssistantError(code: .not_allowed, message: "Folder is no longer approved for Claude.")
+                }
+                let data = try snapshot.relativized(to: resolved.url.deletingLastPathComponent()).encoded()
+                do {
+                    try AssistantPaths.writeExclusive(data, to: resolved.url)
+                } catch let posix as POSIXError where posix.code == .EEXIST {
+                    throw AssistantError(
+                        code: .not_allowed,
+                        message: "File '\(resolved.lastComponent)' already exists; save_as never overwrites an existing file."
+                    )
+                } catch {
+                    throw AssistantError(code: .failed, message: "Cannot save '\(resolved.lastComponent)': \(error.localizedDescription)")
+                }
+            }.value
+
+            let sameProject = video.projectToken == startToken
+            if sameProject {
+                video.projectURL = resolved.url
+                video.dirty = (video.project != snapshot)
+                video.unsaved = nil
+                video.dropRecoveryFile()
+                video.noteRecent(resolved.url)
+                // Edits made while it was written.
+                if video.dirty { video.scheduleSave() }
+            }
+            host.switchToVideoMode()
+            var out: [String: AssistantJSON] = [
+                "action": .string("save_as"),
+                "project": .string(resolved.url.deletingPathExtension().lastPathComponent),
+                "file": .string(resolved.lastComponent),
+                "revision": .int(video.revision),
+            ]
+            if !sameProject {
+                out["warnings"] = .array([.string("The file was written, but the user opened another project meanwhile; that one is open now.")])
+            }
+            return .object(out)
+
+        default:
+            throw AssistantError(code: .invalid, message: "Invalid action '\(action)'.", allowed: AssistantCatalog.projectActions)
+        }
+    }
+
+    // MARK: - video_export
+
+    /** Thread-safe tracker tying one client `video_export` job to its queued `VideoExportJob` IDs. */
+    private final class ExportSubJobTracker: @unchecked Sendable {
+        private let lock = NSLock()
+        private var subJobIDs: [UUID] = []
+        private var cancelled = false
+
+        func register(_ id: UUID) -> Bool {
+            lock.withLock {
+                if cancelled { return false }
+                subJobIDs.append(id)
+                return true
+            }
+        }
+
+        func markCancelled() -> [UUID] {
+            lock.withLock {
+                cancelled = true
+                return subJobIDs
+            }
+        }
+
+        var isCancelled: Bool { lock.withLock { cancelled } }
+    }
+
+    private func parseExportSettings(_ raw: AssistantJSON) throws -> VideoExportSettings {
+        guard let obj = raw.objectValue else {
+            throw AssistantError(code: .invalid, message: "Argument 'settings' must be an object.")
+        }
+        let allowedKeys = ["codec", "rate_mode", "quality", "bitrate_mbps", "target_mb", "audio_kbps", "multi_pass", "ten_bit"]
+        let allowedSet = Set(allowedKeys)
+        for key in obj.keys.sorted() where !allowedSet.contains(key) {
+            throw AssistantError(code: .invalid, message: "Unknown field '\(key)' in 'settings'.", allowed: allowedKeys.sorted())
+        }
+
+        var s = VideoExportSettings()
+        if let rawCodec = obj["codec"], rawCodec != .null {
+            guard let str = rawCodec.stringValue, let codec = VideoCodecChoice(rawValue: str) else {
+                throw AssistantError(code: .invalid, message: "Invalid 'settings.codec'.", allowed: AssistantCatalog.exportCodecs)
+            }
+            s.codec = codec
+        }
+
+        let explicitRateMode = obj["rate_mode"] != nil && obj["rate_mode"] != .null
+        if let rawRate = obj["rate_mode"], rawRate != .null {
+            guard let str = rawRate.stringValue, let mode = VideoRateMode(rawValue: str) else {
+                throw AssistantError(code: .invalid, message: "Invalid 'settings.rate_mode'.", allowed: AssistantCatalog.exportRateModes)
+            }
+            s.rateMode = mode
+        }
+
+        if let rawTenBit = obj["ten_bit"], rawTenBit != .null {
+            guard let b = rawTenBit.boolValue else {
+                throw AssistantError(code: .invalid, message: "Field 'settings.ten_bit' must be a boolean.")
+            }
+            if s.codec == .h264 && b {
+                throw AssistantError(code: .invalid, message: "H.264 supports 8-bit only ('ten_bit' cannot be true for h264).")
+            }
+            if s.codec == .proRes422HQ && !b {
+                throw AssistantError(code: .invalid, message: "ProRes 422 HQ is always 10-bit ('ten_bit' cannot be false).")
+            }
+            s.tenBit = b
+        } else if s.codec == .h264 {
+            s.tenBit = false
+        }
+
+        if !s.codec.hasRateControl {
+            if explicitRateMode && s.rateMode != .quality {
+                throw AssistantError(code: .invalid, message: "ProRes 422 HQ does not use 'rate_mode'.")
+            }
+            for key in ["quality", "bitrate_mbps", "target_mb", "multi_pass"] {
+                if let v = obj[key], v != .null {
+                    throw AssistantError(code: .invalid, message: "Field 'settings.\(key)' is not used with ProRes 422 HQ.")
+                }
+            }
+        } else {
+            if let rawQuality = obj["quality"], rawQuality != .null {
+                guard s.rateMode == .quality else {
+                    throw AssistantError(code: .invalid, message: "Field 'settings.quality' is only valid when rate_mode is 'quality'.")
+                }
+                guard let q = rawQuality.doubleValue, q >= 0.3, q <= 1.0 else {
+                    throw AssistantError(code: .invalid, message: "Field 'settings.quality' must be a number between 0.3 and 1.0.")
+                }
+                s.quality = q
+            }
+            if let rawBitrate = obj["bitrate_mbps"], rawBitrate != .null {
+                guard s.rateMode == .bitrate else {
+                    throw AssistantError(code: .invalid, message: "Field 'settings.bitrate_mbps' is only valid when rate_mode is 'bitrate'.")
+                }
+                guard let b = rawBitrate.doubleValue, b >= 0.1, b <= 500 else {
+                    throw AssistantError(code: .invalid, message: "Field 'settings.bitrate_mbps' must be a number between 0.1 and 500.")
+                }
+                s.bitrateMbps = b
+            }
+            if let rawTarget = obj["target_mb"], rawTarget != .null {
+                guard s.rateMode == .fileSize else {
+                    throw AssistantError(code: .invalid, message: "Field 'settings.target_mb' is only valid when rate_mode is 'fileSize'.")
+                }
+                guard let t = rawTarget.doubleValue, t >= 0.5, t <= 100_000 else {
+                    throw AssistantError(code: .invalid, message: "Field 'settings.target_mb' must be a number between 0.5 and 100000.")
+                }
+                s.targetMB = t
+            }
+            if let rawMulti = obj["multi_pass"], rawMulti != .null {
+                guard let b = rawMulti.boolValue else {
+                    throw AssistantError(code: .invalid, message: "Field 'settings.multi_pass' must be a boolean.")
+                }
+                if b && s.rateMode == .quality {
+                    throw AssistantError(code: .invalid, message: "Field 'settings.multi_pass' is only valid for 'bitrate' or 'fileSize' mode.")
+                }
+                s.multiPass = b
+            }
+        }
+
+        if let rawAudio = obj["audio_kbps"], rawAudio != .null {
+            guard let kbps = rawAudio.intValue, AssistantCatalog.exportAudioKbps.contains(kbps) else {
+                throw AssistantError(
+                    code: .invalid,
+                    message: "Field 'settings.audio_kbps' must be one of 128, 192, 256 or 320.",
+                    allowed: AssistantCatalog.exportAudioKbps.map(String.init)
+                )
+            }
+            s.audioKbps = Double(kbps)
+        }
+        return s
+    }
+
+    private struct ParsedExtras {
+        var withoutMusic = false
+        var preview: Double = 0
+        var chapters = false
+        var captions = false
+        var cover = false
+        var coverAt: Double?
+    }
+
+    private func parseExportExtras(_ raw: AssistantJSON?) throws -> ParsedExtras {
+        guard let raw, raw != .null else { return ParsedExtras() }
+        guard let obj = raw.objectValue else {
+            throw AssistantError(code: .invalid, message: "Argument 'extras' must be an object.")
+        }
+        let allowedKeys = ["without_music", "preview", "chapters", "captions", "cover", "cover_at"]
+        let allowedSet = Set(allowedKeys)
+        for key in obj.keys.sorted() where !allowedSet.contains(key) {
+            throw AssistantError(code: .invalid, message: "Unknown field '\(key)' in 'extras'.", allowed: allowedKeys.sorted())
+        }
+        var out = ParsedExtras()
+        func optBool(_ k: String) throws -> Bool {
+            guard let v = obj[k], v != .null else { return false }
+            guard let b = v.boolValue else { throw AssistantError(code: .invalid, message: "Field 'extras.\(k)' must be a boolean.") }
+            return b
+        }
+        out.withoutMusic = try optBool("without_music")
+        out.chapters = try optBool("chapters")
+        out.captions = try optBool("captions")
+        out.cover = try optBool("cover")
+        if let rawPreview = obj["preview"], rawPreview != .null {
+            guard let p = rawPreview.doubleValue, p >= 10, p <= 120 else {
+                throw AssistantError(code: .invalid, message: "Field 'extras.preview' must be a number between 10 and 120 seconds.")
+            }
+            out.preview = p
+        }
+        if let rawCoverAt = obj["cover_at"], rawCoverAt != .null {
+            guard out.cover else {
+                throw AssistantError(code: .invalid, message: "Field 'extras.cover_at' requires 'extras.cover' to be true.")
+            }
+            guard let t = rawCoverAt.doubleValue, t >= 0 else {
+                throw AssistantError(code: .invalid, message: "Field 'extras.cover_at' must be a number >= 0.")
+            }
+            out.coverAt = t
+        }
+        return out
+    }
+
+    private func handleExport(_ args: [String: AssistantJSON]) async throws -> AssistantJSON {
+        try validateKeys(args, allowed: ["folder", "name", "version", "sites", "settings", "extras"])
+        let host = try requireHost()
+        let video = host.videoModel
+
+        let folderArg = try requiredString(args, "folder")
+        let hasSites = args["sites"] != nil && args["sites"] != .null
+        let hasSettings = args["settings"] != nil && args["settings"] != .null
+        guard hasSites != hasSettings else {
+            throw AssistantError(code: .invalid, message: "Pass either 'sites' or 'settings', not both and not neither.")
+        }
+
+        var siteSet = Set<String>()
+        if hasSites {
+            guard let arr = args["sites"]?.arrayValue, !arr.isEmpty else {
+                throw AssistantError(code: .invalid, message: "Argument 'sites' must be a non-empty array of site ids.", allowed: AssistantCatalog.exportSites)
+            }
+            for item in arr {
+                guard let id = item.stringValue, AssistantCatalog.exportSites.contains(id) else {
+                    throw AssistantError(code: .invalid, message: "Invalid site id in 'sites'.", allowed: AssistantCatalog.exportSites)
+                }
+                siteSet.insert(id)
+            }
+        }
+        let customSettings = hasSettings ? try parseExportSettings(args["settings"]!) : nil
+        let extras = try parseExportExtras(args["extras"])
+
+        var baseName = video.projectURL?.deletingPathExtension().lastPathComponent ?? "RawBoy video"
+        if let rawName = try optionalString(args, "name") {
+            let clean = AssistantSanitize.cleanSingleLine(rawName)
+                .map { "/:\\".contains($0) ? "-" : String($0) }.joined()
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            // A name on disk has 255 bytes at most, and each file adds its own ending.
+            guard !clean.isEmpty, clean.count <= 120, clean.utf8.count <= 200, !clean.hasPrefix(".") else {
+                throw AssistantError(code: .invalid, message: "Argument 'name' must be a file name of 1 to 120 characters (200 bytes) that doesn't start with a dot.")
+            }
+            baseName = clean
+        }
+
+        // Files of a project opened a moment ago may not be open yet: without them its clips would come out black.
+        var lost: [String] = []
+        var seen = -1
+        for _ in 0..<5 where seen != video.revision {
+            try await waitForDragToEnd(host: host)
+            seen = video.revision
+            lost = await video.openAll()
+        }
+        try await waitForDragToEnd(host: host)
+        guard host.isAssistantEnabled else { throw AssistantError(code: .off, message: AssistantPreferences.offMessage) }
+        guard !host.isStopped else { throw AssistantError(code: .not_allowed, message: Self.stoppedMessage) }
+
+        // Snapshot timeline ONCE so later edits never alter this export.
+        let projectSnapshot = video.project
+        let materialSnapshot = video.material
+        let startRevision = video.revision
+
+        var versionUUID: UUID?
+        if let versionStr = try optionalString(args, "version") {
+            let uuid = try parseUUID(versionStr, field: "version")
+            guard projectSnapshot.versions.contains(where: { $0.id == uuid }) else {
+                throw AssistantError(
+                    code: .not_found,
+                    message: "No version with id '\(versionStr)'.",
+                    allowed: projectSnapshot.versions.prefix(Self.maxErrorListEntries).map { $0.id.uuidString }
+                )
+            }
+            versionUUID = uuid
+        }
+
+        let targetProject = projectSnapshot.applied(versionUUID)
+        guard targetProject.duration > 0 else {
+            throw AssistantError(code: .invalid, message: "The timeline has no visible clips to export.")
+        }
+
+        let plan: VideoExportPlan
+        if hasSites {
+            plan = VideoEditorModel.planForSites(
+                sites: siteSet,
+                in: projectSnapshot,
+                preferredVersion: versionUUID,
+                only: versionUUID != nil,
+                baseName: baseName,
+                fallbackSettings: VideoExportSettings(),
+                withoutMusic: extras.withoutMusic,
+                previewSeconds: extras.preview,
+                chapters: extras.chapters,
+                captions: extras.captions,
+                cover: extras.cover,
+                coverTime: extras.coverAt
+            )
+            if plan.videos.isEmpty {
+                let reasons = plan.skippedSites.map { "\($0.site): \($0.reason)" }.joined(separator: " ")
+                throw AssistantError(code: .invalid, message: "None of the requested sites match a version in this project. \(reasons)")
+            }
+        } else {
+            plan = VideoEditorModel.planForSettings(
+                customSettings!,
+                in: projectSnapshot,
+                versionID: versionUUID,
+                baseName: baseName,
+                withoutMusic: extras.withoutMusic,
+                previewSeconds: extras.preview,
+                chapters: extras.chapters,
+                captions: extras.captions,
+                cover: extras.cover,
+                coverTime: extras.coverAt
+            )
+        }
+
+        if let cover = plan.cover, let coverAt = extras.coverAt {
+            let r = cover.project.exportRange
+            guard coverAt >= r.start - 1e-6 && coverAt < r.end else {
+                throw AssistantError(
+                    code: .invalid,
+                    message: "Field 'extras.cover_at' (\(AssistantJSON.round3(coverAt))) is outside the exported range: from \(AssistantJSON.round3(r.start)) to before \(AssistantJSON.round3(r.end)) s."
+                )
+            }
+        }
+
+        // Check destination folder approval AFTER validating arguments.
+        let resolvedFolder = try requireApprovedFolder(folderArg, host: host)
+
+        let jobs = host.jobs
+        try checkRoom(jobs)
+
+        // Collect warnings (covers switched off, Detection == 0, site problems).
+        var warnings: [String] = []
+        func addWarning(_ w: String) { if !warnings.contains(w) { warnings.append(w) } }
+        func checkCoverWarnings(_ p: VideoProject, versionID: UUID?) {
+            if !p.coversShown {
+                let vName = versionID.flatMap { id in projectSnapshot.versions.first { $0.id == id }?.name } ?? "Main"
+                addWarning("Covers are switched off in version '\(vName)'.")
+            }
+            if let auto = p.autoCover, VideoCoverDetection(auto.detection).isOff {
+                addWarning("Auto Cover Detection is 0%, so automatic covers are not applied.")
+            }
+        }
+        if !lost.isEmpty {
+            let names = lost.prefix(5).map { AssistantSanitize.cleanSingleLine(($0 as NSString).lastPathComponent) }.joined(separator: ", ")
+            addWarning("\(lost.count) file\(lost.count == 1 ? " isn't" : "s aren't") where the project expects them, so their picture or sound is missing: \(names)\(lost.count > 5 ? "…" : "").")
+        }
+        if let chapters = plan.chapters, chapters.text != nil, let problem = chapters.problem { addWarning(problem) }
+        for item in plan.videos {
+            checkCoverWarnings(item.project, versionID: item.versionID)
+            for w in item.warnings { addWarning(w) }
+        }
+        if let cov = plan.cover {
+            checkCoverWarnings(cov.project, versionID: cov.versionID)
+        }
+
+        let totalFiles = plan.videos.count
+            + (plan.chapters != nil ? 1 : 0)
+            + (extras.captions ? 2 : 0)
+            + (plan.cover != nil ? 1 : 0)
+
+        let tracker = ExportSubJobTracker()
+        let approvals = host.approvals
+        let capturedWarnings = warnings
+        let versionNames: [UUID?: String] = Dictionary(
+            projectSnapshot.versions.map { (UUID?.some($0.id), AssistantSanitize.cleanSingleLine($0.name)) }, uniquingKeysWith: { a, _ in a }
+        )
+        let capturedPlan = plan
+        let capturedBaseName = baseName
+        let folderURL = resolvedFolder.url
+        let folderPath = resolvedFolder.path
+        let jobLabel = totalFiles == 1
+            ? "Export \(plan.videos.first?.fileName ?? baseName)"
+            : "Export \(totalFiles) files"
+
+        let snap = jobs.start(
+            kind: "export",
+            label: jobLabel,
+            onCancel: { [weak video] in
+                let ids = tracker.markCancelled()
+                guard !ids.isEmpty, let video else { return }
+                Task { @MainActor in
+                    for id in ids { video.cancelExport(id: id) }
+                }
+            }
+        ) { [weak video] jobID, work in
+            guard let video else {
+                throw AssistantError(code: .unavailable, message: "RawBoy Desktop is shutting down.")
+            }
+            let canWrite: @Sendable () -> Bool = { approvals.isAllowedOffMain(folderPath) }
+            let videoCount = capturedPlan.videos.count
+            let extraCount = (capturedPlan.chapters != nil ? 1 : 0) + (extras.captions ? 2 : 0) + (capturedPlan.cover != nil ? 1 : 0)
+            let totalWeight = Double(videoCount) + Double(extraCount) * 0.25
+
+            var written: [AssistantJSON] = []
+            var failed: [AssistantJSON] = []
+            for skipped in capturedPlan.skippedSites {
+                failed.append(.object([
+                    "kind": .string(skipped.site),
+                    "reason": .string(skipped.reason),
+                ]))
+            }
+
+            // 1. Queue all video files on VideoEditorModel's export queue (shares beforeExport/afterExports with user exports).
+            final class VideoWaiter: @unchecked Sendable {
+                private let lock = NSLock()
+                private var result: VideoExportJob?
+                private var continuation: CheckedContinuation<VideoExportJob?, Never>?
+
+                func finish(_ job: VideoExportJob) {
+                    let cont: CheckedContinuation<VideoExportJob?, Never>? = lock.withLock {
+                        if result != nil { return nil }
+                        result = job
+                        let c = continuation
+                        continuation = nil
+                        return c
+                    }
+                    cont?.resume(returning: job)
+                }
+
+                func cancelWait() {
+                    let cont: CheckedContinuation<VideoExportJob?, Never>? = lock.withLock {
+                        let c = continuation
+                        continuation = nil
+                        return c
+                    }
+                    cont?.resume(returning: nil)
+                }
+
+                func wait() async -> VideoExportJob? {
+                    await withTaskCancellationHandler {
+                        await withCheckedContinuation { c in
+                            let immediate: VideoExportJob?? = lock.withLock {
+                                if let r = result { return .some(r) }
+                                if Task.isCancelled { return .some(nil) }
+                                continuation = c
+                                return nil
+                            }
+                            if let immediate { c.resume(returning: immediate) }
+                        }
+                    } onCancel: {
+                        self.cancelWait()
+                    }
+                }
+            }
+
+            final class ProgressTracker: @unchecked Sendable {
+                private let lock = NSLock()
+                private var perVideo: [Double]
+                private var extraDone = 0.0
+                init(videoCount: Int) { perVideo = Array(repeating: 0, count: videoCount) }
+                func setVideo(_ i: Int, _ p: Double) -> Double {
+                    lock.withLock {
+                        if perVideo.indices.contains(i) { perVideo[i] = min(1, max(0, p)) }
+                        return perVideo.reduce(0, +) + extraDone
+                    }
+                }
+                func addExtra(_ delta: Double) -> Double {
+                    lock.withLock {
+                        extraDone += delta
+                        return perVideo.reduce(0, +) + extraDone
+                    }
+                }
+            }
+            let progressTracker = ProgressTracker(videoCount: videoCount)
+
+            var queuedItems: [(index: Int, item: VideoExportPlan.VideoItem, waiter: VideoWaiter)] = []
+            for (index, item) in capturedPlan.videos.enumerated() {
+                try work.check()
+                let waiter = VideoWaiter()
+                let desired = folderURL.appendingPathComponent(item.fileName)
+                let queued: (id: UUID, url: URL)? = await MainActor.run {
+                    if tracker.isCancelled { return nil }
+                    return video.queueClientExport(
+                        item.project,
+                        item.settings,
+                        item.range,
+                        desiredURL: desired,
+                        material: materialSnapshot,
+                        assistantJobID: jobID,
+                        canWriteToFolder: canWrite
+                    ) { updated in
+                        switch updated.state {
+                        case .running(let p, _):
+                            let done = progressTracker.setVideo(index, p)
+                            jobs.updateProgress(
+                                id: jobID,
+                                progress: totalWeight > 0 ? done / totalWeight : 0,
+                                detail: "Exporting \(updated.url.lastPathComponent) (\(index + 1)/\(totalFiles))"
+                            )
+                        case .done, .failed, .cancelled:
+                            let done = progressTracker.setVideo(index, 1)
+                            jobs.updateProgress(
+                                id: jobID,
+                                progress: totalWeight > 0 ? done / totalWeight : 1,
+                                detail: "Exported \(updated.url.lastPathComponent)"
+                            )
+                            waiter.finish(updated)
+                        case .waiting:
+                            break
+                        }
+                    }
+                }
+                if let queued {
+                    if !tracker.register(queued.id) {
+                        await MainActor.run { video.cancelExport(id: queued.id) }
+                        throw CancellationError()
+                    }
+                    queuedItems.append((index, item, waiter))
+                } else {
+                    if tracker.isCancelled || work.isCancelled { throw CancellationError() }
+                    failed.append(.object([
+                        "kind": .string(item.kind),
+                        "name": .string(item.fileName),
+                        "reason": .string("Could not find a free file name in the destination folder."),
+                    ]))
+                }
+            }
+
+            // Await every queued video item; one failure never stops the others.
+            var cancelledByExportPanel = 0
+            for entry in queuedItems {
+                guard let finalJob = await entry.waiter.wait() else {
+                    throw CancellationError()
+                }
+                switch finalJob.state {
+                case .done(let detail):
+                    let bytes = ((try? FileManager.default.attributesOfItem(atPath: finalJob.url.path)[.size]) as? NSNumber)?.int64Value ?? 0
+                    written.append(.object([
+                        "kind": .string(entry.item.kind),
+                        "file": .string(finalJob.url.lastPathComponent),
+                        "version": .string(versionNames[entry.item.versionID] ?? "Main"),
+                        "bytes": .int(Int(bytes)),
+                        "detail": .string(detail),
+                    ]))
+                case .failed(let why):
+                    failed.append(.object([
+                        "kind": .string(entry.item.kind),
+                        "name": .string(entry.item.fileName),
+                        "reason": .string(why),
+                    ]))
+                case .cancelled:
+                    cancelledByExportPanel += 1
+                    if work.isCancelled || tracker.isCancelled { throw CancellationError() }
+                    failed.append(.object([
+                        "kind": .string(entry.item.kind),
+                        "name": .string(entry.item.fileName),
+                        "reason": .string("Cancelled in the Export panel."),
+                    ]))
+                case .waiting, .running:
+                    break
+                }
+            }
+
+            try work.check()
+            if cancelledByExportPanel > 0 && cancelledByExportPanel == queuedItems.count && written.isEmpty {
+                throw CancellationError()
+            }
+
+            // Helper to write a text extra atomically into a free name, reserving against concurrent jobs.
+            func writeTextExtra(kind: String, fileName: String, text: String) async {
+                let desired = folderURL.appendingPathComponent(fileName)
+                let reservedURL: URL? = await MainActor.run {
+                    guard let free = AssistantPaths.pickFreeURL(desired: desired, reserved: video.activeExportPaths) else { return nil }
+                    video.reserveExportPath(free.path)
+                    return free
+                }
+                guard let reservedURL else {
+                    failed.append(.object(["kind": .string(kind), "name": .string(fileName), "reason": .string("Could not find a free file name.")]))
+                    return
+                }
+                defer {
+                    Task { @MainActor in video.releaseExportPath(reservedURL.path) }
+                }
+                do {
+                    guard canWrite() else {
+                        throw AssistantError(code: .not_allowed, message: "Folder is no longer approved for Claude.")
+                    }
+                    let temp = folderURL.appendingPathComponent(".rawboy-extra-\(UUID().uuidString).part")
+                    try Data(text.utf8).write(to: temp, options: .atomic)
+                    let finalURL = try AssistantPaths.moveIntoFreeURL(from: temp, desired: desired, startingAt: reservedURL, canProceed: canWrite)
+                    let bytes = ((try? FileManager.default.attributesOfItem(atPath: finalURL.path)[.size]) as? NSNumber)?.int64Value ?? 0
+                    written.append(.object([
+                        "kind": .string(kind),
+                        "file": .string(finalURL.lastPathComponent),
+                        "bytes": .int(Int(bytes)),
+                    ]))
+                } catch {
+                    failed.append(.object([
+                        "kind": .string(kind),
+                        "name": .string(fileName),
+                        "reason": .string(error.localizedDescription),
+                    ]))
+                }
+                let done = progressTracker.addExtra(0.25)
+                jobs.updateProgress(id: jobID, progress: totalWeight > 0 ? done / totalWeight : 1)
+            }
+
+            // 2. Write extras (chapters, captions, cover).
+            if let ch = capturedPlan.chapters {
+                try work.check()
+                if let text = ch.text {
+                    await writeTextExtra(kind: "chapters", fileName: ch.fileName, text: text)
+                } else {
+                    failed.append(.object([
+                        "kind": .string("chapters"),
+                        "name": .string(ch.fileName),
+                        "reason": .string(ch.problem ?? "Could not build chapters."),
+                    ]))
+                    let done = progressTracker.addExtra(0.25)
+                    jobs.updateProgress(id: jobID, progress: totalWeight > 0 ? done / totalWeight : 1)
+                }
+            }
+
+            if extras.captions {
+                try work.check()
+                let hasAnyText = capturedPlan.captions.contains { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+                if !hasAnyText {
+                    failed.append(.object([
+                        "kind": .string("captions"),
+                        "name": .string("\(capturedBaseName).srt"),
+                        "reason": .string("There are no captions in the exported range."),
+                    ]))
+                    let done = progressTracker.addExtra(0.5)
+                    jobs.updateProgress(id: jobID, progress: totalWeight > 0 ? done / totalWeight : 1)
+                } else {
+                    for cap in capturedPlan.captions {
+                        try work.check()
+                        let kind = cap.fileName.hasSuffix(".vtt") ? "captions_vtt" : "captions_srt"
+                        await writeTextExtra(kind: kind, fileName: cap.fileName, text: cap.text)
+                    }
+                }
+            }
+
+            if let cov = capturedPlan.cover {
+                try work.check()
+                jobs.updateProgress(id: jobID, progress: min(0.99, progressTracker.addExtra(0) / max(1, totalWeight)), detail: "Writing cover \(cov.fileName)")
+                let desired = folderURL.appendingPathComponent(cov.fileName)
+                let reservedURL: URL? = await MainActor.run {
+                    guard let free = AssistantPaths.pickFreeURL(desired: desired, reserved: video.activeExportPaths) else { return nil }
+                    video.reserveExportPath(free.path)
+                    return free
+                }
+                if let reservedURL {
+                    defer {
+                        Task { @MainActor in video.releaseExportPath(reservedURL.path) }
+                    }
+                    do {
+                        guard canWrite() else {
+                            throw AssistantError(code: .not_allowed, message: "Folder is no longer approved for Claude.")
+                        }
+                        let (finalURL, bytes) = try await video.writeCoverFrame(
+                            project: cov.project,
+                            material: materialSnapshot,
+                            at: cov.time,
+                            to: desired,
+                            startingAt: reservedURL,
+                            canWrite: canWrite,
+                            work: work
+                        )
+                        written.append(.object([
+                            "kind": .string("cover"),
+                            "file": .string(finalURL.lastPathComponent),
+                            "bytes": .int(Int(bytes)),
+                        ]))
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        failed.append(.object([
+                            "kind": .string("cover"),
+                            "name": .string(cov.fileName),
+                            "reason": .string(error.localizedDescription),
+                        ]))
+                    }
+                } else {
+                    failed.append(.object([
+                        "kind": .string("cover"),
+                        "name": .string(cov.fileName),
+                        "reason": .string("Could not find a free file name."),
+                    ]))
+                }
+                let done = progressTracker.addExtra(0.25)
+                jobs.updateProgress(id: jobID, progress: totalWeight > 0 ? done / totalWeight : 1)
+            }
+
+            try work.check()
+            if written.isEmpty && !failed.isEmpty {
+                let reasons = failed.prefix(Self.maxErrorListEntries).compactMap { entry -> String? in
+                    guard let obj = entry.objectValue else { return nil }
+                    let label = obj["name"]?.stringValue ?? obj["kind"]?.stringValue ?? "export"
+                    let reason = obj["reason"]?.stringValue ?? "failed"
+                    return "\(label): \(reason)"
+                }.joined(separator: "; ")
+                throw AssistantError(code: .failed, message: "Export failed: \(reasons)")
+            }
+
+            var out: [String: AssistantJSON] = [
+                "revision": .int(startRevision),
+                "folder": .string(folderPath),
+                "written": .array(written),
+            ]
+            if !failed.isEmpty {
+                out["failed"] = .array(Array(failed.prefix(Self.maxErrorListEntries)))
+                if failed.count > Self.maxErrorListEntries {
+                    out["failed_truncated"] = .int(failed.count - Self.maxErrorListEntries)
+                }
+            }
+            if !capturedWarnings.isEmpty {
+                out["warnings"] = .array(capturedWarnings.map { .string($0) })
+            }
+            return .object(out)
+        }
+
+        return .object([
+            "job": .string(snap.id),
+            "state": .string(snap.state.rawValue),
+            "files": .int(totalFiles),
+            "revision": .int(startRevision),
+        ])
     }
 }

@@ -399,7 +399,7 @@ final class DesktopModel: ObservableObject {
     // MARK: Auto: adding photos
 
     /** The photo files among [urls], folders searched (hidden files and packages skipped), in name order within a folder. */
-    static func photoFiles(in urls: [URL]) -> [URL] {
+    nonisolated static func photoFiles(in urls: [URL]) -> [URL] {
         func isPhoto(_ u: URL) -> Bool {
             guard let t = UTType(filenameExtension: u.pathExtension.lowercased()) else { return false }
             // Not photoFileTypes' catch-all `.data` (some providers report raws as plain data): a folder holds notes and sidecars too.
@@ -458,7 +458,7 @@ final class DesktopModel: ObservableObject {
     }
 
     /** The video files among [urls] (folders searched, hidden files skipped), in name order within a folder. */
-    static func videoFiles(in urls: [URL]) -> [URL] {
+    nonisolated static func videoFiles(in urls: [URL]) -> [URL] {
         func isVideo(_ u: URL) -> Bool {
             let ext = u.pathExtension.lowercased()
             if ext == "rbraw" || VideoConverter.isForeign(u) { return true }

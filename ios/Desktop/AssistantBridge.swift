@@ -1,10 +1,16 @@
 import Combine
 import Foundation
 
+/** Reuses `DesktopModel.videoFiles(in:)` and `photoFiles(in:)` behind `AssistantMediaFinding`. */
+private struct DesktopMediaFinder: AssistantMediaFinding {
+    func filterVideos(_ files: [URL]) -> [URL] { DesktopModel.videoFiles(in: files) }
+    func filterPhotos(_ files: [URL]) -> [URL] { DesktopModel.photoFiles(in: files) }
+}
+
 /**
- * Connects `DesktopModel` to `AssistantServer`, `AssistantHandler`, `AssistantJobs` and `DescribeEngine`,
- * starting or stopping the Unix socket as the *Let Claude edit* preference changes, and managing the
- * local description model's download/removal lifecycle. Compiled into `RawBoyDesktop` only.
+ * Connects `DesktopModel` to `AssistantServer`, `AssistantHandler`, `AssistantJobs`, `AssistantFolderApprovals`
+ * and `DescribeEngine`, starting or stopping the Unix socket as the *Let Claude edit* preference changes, and
+ * managing the local description model's download/removal lifecycle. Compiled into `RawBoyDesktop` only.
  */
 @MainActor
 final class AssistantBridge: ObservableObject, AssistantHost {
@@ -12,8 +18,11 @@ final class AssistantBridge: ObservableObject, AssistantHost {
     private var server: AssistantServer?
     private var handler: AssistantHandler?
     private var defaultsObserver: AnyCancellable?
+    private var approvalsObserver: AnyCancellable?
 
     let jobs = AssistantJobs()
+    let approvals = AssistantFolderApprovals()
+    let mediaFinder: any AssistantMediaFinding = DesktopMediaFinder()
     let describeCache = FrameDescriptionCache()
     private let describeEngine = DescribeEngine()
     private var downloadWork: VideoWork?
@@ -36,12 +45,21 @@ final class AssistantBridge: ObservableObject, AssistantHost {
         self.handler = AssistantHandler(host: self)
 
         desktop.video.onProjectReplaced = { [weak self] in
-            self?.jobs.cancelAll(reason: "A different project was opened.")
+            // Exports hold their own immutable snapshot and keep running; imports, describe and transcribe stop.
+            self?.jobs.cancelAll(exceptKind: "export", reason: "A different project was opened.")
             self?.describeCache.clear()
         }
         desktop.video.beforeExport = { [weak self] in await self?.describeEngine.hold() }
         desktop.video.afterExports = { [weak self] in self?.describeEngine.resume() }
+        desktop.video.onAnswerFolderRequest = { [weak self] id, allow in
+            self?.approvals.answer(id: id, allow: allow)
+        }
+        approvals.onPendingChange = { [weak self] _ in self?.showFolderRequests() }
+        approvalsObserver = approvals.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
         activity.onStoppedChange = { [weak self] in self?.stoppedByUser = $0 }
+        activity.onStop = { [weak self] in self?.approvals.clearPending() }
 
         self.defaultsObserver = NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
             .receive(on: DispatchQueue.main)
@@ -58,13 +76,30 @@ final class AssistantBridge: ObservableObject, AssistantHost {
     var describeModelUnavailableReason: String? { describeEngine.unavailableReason }
     var describeFreely: Bool { UserDefaults.standard.bool(forKey: AssistantPreferences.describeFreelyKey) }
     var isAssistantEnabled: Bool {
-        AssistantPreferences.available && UserDefaults.standard.bool(forKey: AssistantPreferences.enabledKey)
+        UserDefaults.standard.bool(forKey: AssistantPreferences.enabledKey)
     }
     var isStopped: Bool { activity.isStopped }
+    var approvedFolders: [String] { approvals.approvedFolders }
 
     func beginCall(label: String) -> UUID { activity.begin(label: label) }
     func endCall(_ token: UUID) { activity.end(token) }
     func allowAgain() { activity.allowAgain() }
+    func removeApprovedFolder(_ path: String) { approvals.removeApproved(path) }
+    func switchToVideoMode() {
+        if desktop.mode != .video { desktop.mode = .video }
+    }
+
+    /** The line takes room above the timeline, which must not move under the mouse: it waits for the end of a drag. */
+    private func showFolderRequests() {
+        guard desktop.video.isDragging else {
+            desktop.video.assistantFolderRequests = approvals.pendingRequests
+            return
+        }
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            self?.showFolderRequests()
+        }
+    }
 
     func setEnabled(_ enabled: Bool) {
         UserDefaults.standard.set(enabled, forKey: AssistantPreferences.enabledKey)
@@ -80,6 +115,7 @@ final class AssistantBridge: ObservableObject, AssistantHost {
 
     func stop() {
         jobs.cancelAll(reason: "RawBoy Desktop stopped the assistant.")
+        approvals.clearPending()
         describeCache.clear()
         downloadWork?.cancel()
         downloadTask?.cancel()
@@ -172,9 +208,10 @@ final class AssistantBridge: ObservableObject, AssistantHost {
     }
 
     private func apply(enabled: Bool) {
-        if enabled && AssistantPreferences.available {
+        if enabled {
             guard server == nil else { return }
             guard let handler else { return }
+            approvals.resetSession()
             let srv = AssistantServer { request in
                 await handler.handle(request)
             }
@@ -192,6 +229,7 @@ final class AssistantBridge: ObservableObject, AssistantHost {
             if lastError != nil { lastError = nil }
             guard server != nil else { return }
             jobs.cancelAll(reason: "Assistant was switched off.")
+            approvals.resetSession()
             describeCache.clear()
             describeEngine.unload()
             server?.stop()

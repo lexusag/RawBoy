@@ -14,13 +14,21 @@ struct VideoExportJob: Identifiable, Sendable {
     }
 
     let id = UUID()
-    let url: URL
+    var url: URL
     /** The version as it is written, in the size it is written at. */
     let project: VideoProject
     let settings: VideoExportSettings
     let material: VideoMaterial
     let range: (start: Double, end: Double)
     var state: State = .waiting
+    /** Non-nil when queued by the MCP assistant (`video_export`); nil for user exports. */
+    var assistantJobID: String? = nil
+    /** True for client exports: writes to a temp file and moves into a free name (`Name 2.mp4`), never overwriting. */
+    var preserveExisting: Bool = false
+    /** The name asked for, before a number was put after it; the numbers go on from it if [url] gets taken. */
+    var desiredURL: URL? = nil
+    /** Re-checked before encoding and before moving into place so revoked folder approvals stop the write. */
+    var canWriteToFolder: (@Sendable () -> Bool)? = nil
 
     var isActive: Bool {
         switch state {
@@ -28,6 +36,25 @@ struct VideoExportJob: Identifiable, Sendable {
         default: false
         }
     }
+}
+
+/** Planned video jobs and extras for a site or single-file export (shared by UI and MCP assistant). */
+struct VideoExportPlan {
+    struct VideoItem {
+        let kind: String
+        let fileName: String
+        let project: VideoProject
+        let settings: VideoExportSettings
+        let range: (start: Double, end: Double)
+        let versionID: UUID?
+        let warnings: [String]
+    }
+
+    var videos: [VideoItem] = []
+    var chapters: (fileName: String, text: String?, problem: String?)?
+    var captions: [(fileName: String, text: String)] = []
+    var cover: (fileName: String, project: VideoProject, versionID: UUID?, time: Double)?
+    var skippedSites: [(site: String, reason: String)] = []
 }
 
 /** What goes out besides the videos when exporting for sites. */
@@ -100,16 +127,77 @@ extension VideoEditorModel {
         jobs.append(VideoExportJob(url: url, project: p, settings: s, material: material, range: range))
     }
 
+    /** Paths currently targeted by waiting/running exports or in-flight client extra writes. */
+    var activeExportPaths: [String] {
+        jobs.filter(\.isActive).map(\.url.path) + Array(reservedExportPaths)
+    }
+
+    func reserveExportPath(_ path: String) { reservedExportPaths.insert(path) }
+    func releaseExportPath(_ path: String) { reservedExportPaths.remove(path) }
+
+    /**
+     * Queues one client export job using an immutable [project] and [material] snapshot. Picks a free
+     * URL against disk and every waiting/running job, writes to a temp file and moves atomically into
+     * place without ever overwriting. Returns nil only if no free filename can be chosen.
+     */
+    func queueClientExport(
+        _ p: VideoProject,
+        _ s: VideoExportSettings,
+        _ range: (start: Double, end: Double),
+        desiredURL: URL,
+        material mat: VideoMaterial,
+        assistantJobID: String,
+        canWriteToFolder: @escaping @Sendable () -> Bool,
+        observer: @escaping @MainActor (VideoExportJob) -> Void
+    ) -> (id: UUID, url: URL)? {
+        guard let freeURL = AssistantPaths.pickFreeURL(desired: desiredURL, reserved: activeExportPaths) else {
+            return nil
+        }
+        let job = VideoExportJob(
+            url: freeURL,
+            project: p,
+            settings: s,
+            material: mat,
+            range: range,
+            state: .waiting,
+            assistantJobID: assistantJobID,
+            preserveExisting: true,
+            desiredURL: desiredURL,
+            canWriteToFolder: canWriteToFolder
+        )
+        jobs.append(job)
+        exportObservers[job.id] = observer
+        runQueue()
+        return (job.id, freeURL)
+    }
+
     // MARK: For the sites
 
-    /** The version [site] gets: the one on screen if it fits, else the first that does (without an id: the main one); nil when none does. */
-    func version(for site: VideoDestination) -> (id: UUID?, project: VideoProject)? {
-        let all: [(id: UUID?, project: VideoProject)] = [(versionID, shown), (nil, project)] + project.versions.map { ($0.id, project.applied($0.id)) }
-        // The shape it shows largest first, then what is on screen.
+    /**
+     * Pure version selection for [site] inside [project]: considers [preferredVersion] (the one on
+     * screen for UI calls, or the client's chosen version) first on ties, then main and every other
+     * version (none of them with [only]); returns the closest aspect ratio that [site] accepts, or nil when none fits.
+     */
+    static func version(for site: VideoDestination, in project: VideoProject, preferredVersion: UUID? = nil, only: Bool = false) -> (id: UUID?, project: VideoProject)? {
+        var all: [(id: UUID?, project: VideoProject)] = []
+        if let preferredVersion, project.versions.contains(where: { $0.id == preferredVersion }) {
+            all.append((preferredVersion, project.applied(preferredVersion)))
+        }
+        if !only {
+            all.append((nil, project))
+            for v in project.versions where v.id != preferredVersion {
+                all.append((v.id, project.applied(v.id)))
+            }
+        }
         let best = Double(site.bestWidth) / Double(site.bestHeight)
         func off(_ p: VideoProject) -> Double { abs(log(Double(p.width) / Double(p.height) / best)) }
         return all.filter { site.accepts(width: $0.project.width, height: $0.project.height) && $0.project.duration > 0 }
             .min { off($0.project) < off($1.project) - 1e-6 }
+    }
+
+    /** The version [site] gets: the one on screen if it fits, else the first that does (without an id: the main one); nil when none does. */
+    func version(for site: VideoDestination) -> (id: UUID?, project: VideoProject)? {
+        Self.version(for: site, in: project, preferredVersion: versionID)
     }
 
     func project(for site: VideoDestination) -> VideoProject? { version(for: site)?.project }
@@ -117,14 +205,170 @@ extension VideoEditorModel {
     /** The name of version [id], as the versions' menu has it. */
     func versionName(_ id: UUID?) -> String { project.versions.first { $0.id == id }?.name ?? "Main" }
 
-    /** What [site]'s file is made of: the version in the size it is sent in, and its settings. */
-    func siteExport(_ site: VideoDestination) -> (project: VideoProject, settings: VideoExportSettings)? {
-        guard var p = project(for: site) else { return nil }
+    /** Pure `siteExport`: the version in the size [site] wants, and its settings. */
+    static func siteExport(_ site: VideoDestination, in project: VideoProject, preferredVersion: UUID? = nil, only: Bool = false) -> (id: UUID?, project: VideoProject, settings: VideoExportSettings)? {
+        guard let picked = version(for: site, in: project, preferredVersion: preferredVersion, only: only) else { return nil }
+        var p = picked.project
         let size = site.size(p.width, p.height)
         p.width = size.width
         p.height = size.height
         if p.fps > site.maxFps + 0.01 { p.fps = site.maxFps }
-        return (p, site.settings(width: size.width, height: size.height, fps: p.fps))
+        return (picked.id, p, site.settings(width: size.width, height: size.height, fps: p.fps))
+    }
+
+    /** What [site]'s file is made of: the version in the size it is sent in, and its settings. */
+    func siteExport(_ site: VideoDestination) -> (project: VideoProject, settings: VideoExportSettings)? {
+        Self.siteExport(site, in: project, preferredVersion: versionID).map { ($0.project, $0.settings) }
+    }
+
+    /** Shared extras rules used by both `exportForSites(_:to:)` and `video_export`. */
+    private static func appendExtras(
+        to plan: inout VideoExportPlan,
+        baseProject p: VideoProject,
+        baseSettings s: VideoExportSettings,
+        versionID: UUID?,
+        baseName: String,
+        withoutMusic: Bool,
+        previewSeconds: Double,
+        chapters: Bool,
+        captions: Bool,
+        cover: Bool,
+        coverTime: Double
+    ) {
+        let ext = s.codec.fileExtension
+        if withoutMusic {
+            plan.videos.append(VideoExportPlan.VideoItem(
+                kind: "without_music",
+                fileName: "\(baseName) (no music).\(ext)",
+                project: p.withoutMusic,
+                settings: s,
+                range: p.exportRange,
+                versionID: versionID,
+                warnings: []
+            ))
+        }
+        if previewSeconds > 0 {
+            plan.videos.append(VideoExportPlan.VideoItem(
+                kind: "preview",
+                fileName: "\(baseName) (preview).\(ext)",
+                project: p,
+                settings: s,
+                range: VideoExtras.preview(p, seconds: previewSeconds),
+                versionID: versionID,
+                warnings: []
+            ))
+        }
+        if chapters {
+            let c = VideoExtras.chapters(p.markers, range: p.exportRange)
+            plan.chapters = ("\(baseName) chapters.txt", c.text, c.problem)
+        }
+        if captions {
+            let caps = VideoCaptions.of(p)
+            for vtt in [false, true] {
+                let text = VideoCaptions.file(caps, vtt: vtt, range: p.exportRange)
+                plan.captions.append(("\(baseName).\(vtt ? "vtt" : "srt")", text))
+            }
+        }
+        if cover {
+            plan.cover = ("\(baseName) cover.jpg", p, versionID, coverTime)
+        }
+    }
+
+    /** Shared plan builder for site exports (used by both UI `exportForSites` and MCP `video_export`). */
+    static func planForSites(
+        sites: Set<String>,
+        in project: VideoProject,
+        preferredVersion: UUID?,
+        only: Bool = false,
+        baseName: String,
+        fallbackSettings: VideoExportSettings,
+        withoutMusic: Bool,
+        previewSeconds: Double,
+        chapters: Bool,
+        captions: Bool,
+        cover: Bool,
+        coverTime: Double?
+    ) -> VideoExportPlan {
+        var plan = VideoExportPlan()
+        for site in VideoDestination.all where sites.contains(site.id) {
+            guard let made = siteExport(site, in: project, preferredVersion: preferredVersion, only: only) else {
+                let shape = site.bestWidth > site.bestHeight ? "a wide (16:9)" : "an upright (9:16)"
+                plan.skippedSites.append((site.id, "\(only ? "The version asked for doesn't have" : "No version has") a shape \(site.name) takes (needs \(shape) version)."))
+                continue
+            }
+            plan.videos.append(VideoExportPlan.VideoItem(
+                kind: site.id,
+                fileName: site.fileName(baseName),
+                project: made.project,
+                settings: made.settings,
+                range: made.project.exportRange,
+                versionID: made.id,
+                warnings: site.problems(made.project)
+            ))
+        }
+        let firstSite = VideoDestination.all.first(where: { sites.contains($0.id) && version(for: $0, in: project, preferredVersion: preferredVersion, only: only) != nil })
+            ?? VideoDestination.all.first
+        let baseExport: (id: UUID?, project: VideoProject, settings: VideoExportSettings)
+        if let firstSite, let made = siteExport(firstSite, in: project, preferredVersion: preferredVersion, only: only) {
+            baseExport = made
+        } else {
+            baseExport = (preferredVersion, project.applied(preferredVersion), fallbackSettings)
+        }
+        appendExtras(
+            to: &plan,
+            baseProject: baseExport.project,
+            baseSettings: baseExport.settings,
+            versionID: baseExport.id,
+            baseName: baseName,
+            withoutMusic: withoutMusic,
+            previewSeconds: previewSeconds,
+            chapters: chapters,
+            captions: captions,
+            cover: cover,
+            coverTime: coverTime ?? baseExport.project.exportRange.start
+        )
+        return plan
+    }
+
+    /** Shared plan builder for single-file (`settings`) exports with optional extras. */
+    static func planForSettings(
+        _ settings: VideoExportSettings,
+        in project: VideoProject,
+        versionID: UUID?,
+        baseName: String,
+        withoutMusic: Bool,
+        previewSeconds: Double,
+        chapters: Bool,
+        captions: Bool,
+        cover: Bool,
+        coverTime: Double?
+    ) -> VideoExportPlan {
+        let p = project.applied(versionID)
+        var plan = VideoExportPlan()
+        let ext = settings.codec.fileExtension
+        plan.videos.append(VideoExportPlan.VideoItem(
+            kind: "video",
+            fileName: "\(baseName).\(ext)",
+            project: p,
+            settings: settings,
+            range: p.exportRange,
+            versionID: versionID,
+            warnings: []
+        ))
+        appendExtras(
+            to: &plan,
+            baseProject: p,
+            baseSettings: settings,
+            versionID: versionID,
+            baseName: baseName,
+            withoutMusic: withoutMusic,
+            previewSeconds: previewSeconds,
+            chapters: chapters,
+            captions: captions,
+            cover: cover,
+            coverTime: coverTime ?? p.exportRange.start
+        )
+        return plan
     }
 
     /** Asks for a folder and writes a file for every ticked site, and the extras. */
@@ -144,36 +388,35 @@ extension VideoEditorModel {
     }
 
     func exportForSites(_ choice: VideoSiteChoice, to folder: URL) {
-        for site in VideoDestination.all where choice.sites.contains(site.id) {
-            guard let (p, s) = siteExport(site) else { continue }
-            queue(p, s, p.exportRange, to: folder.appendingPathComponent(site.fileName(exportName)))
-        }
-        guard let first = VideoDestination.all.first(where: { choice.sites.contains($0.id) && project(for: $0) != nil }) ?? VideoDestination.all.first,
-              let (p, s) = siteExport(first) ?? Optional((shown, exportSettings)) else { return }
-        let ext = s.codec.fileExtension
-        if choice.withoutMusic {
-            queue(p.withoutMusic, s, p.exportRange, to: folder.appendingPathComponent("\(exportName) (no music).\(ext)"))
-        }
-        if choice.preview > 0 {
-            queue(p, s, VideoExtras.preview(p, seconds: choice.preview), to: folder.appendingPathComponent("\(exportName) (preview).\(ext)"))
+        let plan = Self.planForSites(
+            sites: choice.sites,
+            in: project,
+            preferredVersion: versionID,
+            baseName: exportName,
+            fallbackSettings: exportSettings,
+            withoutMusic: choice.withoutMusic,
+            previewSeconds: choice.preview,
+            chapters: choice.chapters,
+            captions: choice.captions,
+            cover: choice.cover,
+            coverTime: currentTime
+        )
+        for item in plan.videos {
+            queue(item.project, item.settings, item.range, to: folder.appendingPathComponent(item.fileName))
         }
         do {
-            if choice.chapters {
-                let c = VideoExtras.chapters(p.markers, range: p.exportRange)
-                if let text = c.text { try Data(text.utf8).write(to: folder.appendingPathComponent("\(exportName) chapters.txt"), options: .atomic) }
-                if let problem = c.problem { message = problem }
+            if let ch = plan.chapters {
+                if let text = ch.text { try Data(text.utf8).write(to: folder.appendingPathComponent(ch.fileName), options: .atomic) }
+                if let problem = ch.problem { message = problem }
             }
-            if choice.captions {
-                for vtt in [false, true] {
-                    let text = VideoCaptions.file(VideoCaptions.of(p), vtt: vtt, range: p.exportRange)
-                    try Data(text.utf8).write(to: folder.appendingPathComponent("\(exportName).\(vtt ? "vtt" : "srt")"), options: .atomic)
-                }
+            for cap in plan.captions {
+                try Data(cap.text.utf8).write(to: folder.appendingPathComponent(cap.fileName), options: .atomic)
             }
         } catch {
             message = "Cannot write there: \(error.localizedDescription)"
         }
-        if choice.cover {
-            Task { await writeFrame(to: folder.appendingPathComponent("\(exportName) cover.jpg"), quiet: true) }
+        if let cov = plan.cover {
+            Task { await writeFrame(to: folder.appendingPathComponent(cov.fileName), quiet: true) }
         }
     }
 
@@ -197,35 +440,48 @@ extension VideoEditorModel {
     // MARK: The queue
 
     func runQueue() {
-        guard !queueRunning, let job = jobs.first(where: { $0.state == .waiting }) else { return }
+        guard !queueRunning, jobs.contains(where: { $0.state == .waiting }) else { return }
         queueRunning = true
         Task {
             await beforeExport?()
-            // It may have been cancelled meanwhile.
-            if jobs.contains(where: { $0.id == job.id && $0.state == .waiting }) { await run(job) }
+            while let job = jobs.first(where: { $0.state == .waiting }) {
+                await run(job)
+            }
             queueRunning = false
-            runQueue()
-            if !queueRunning { afterExports?() }
+            afterExports?()
         }
     }
 
-    private func setState(_ id: UUID, _ state: VideoExportJob.State) {
+    private func setState(_ id: UUID, _ state: VideoExportJob.State, url: URL? = nil) {
         guard let i = jobs.firstIndex(where: { $0.id == id }) else { return }
         // A cancelled job stays cancelled.
-        if jobs[i].state == .cancelled, state != .cancelled { return }
+        if jobs[i].state == .cancelled { return }
+        if let url { jobs[i].url = url }
         jobs[i].state = state
+        let updated = jobs[i]
+        if let observer = exportObservers[id] {
+            if !updated.isActive { exportObservers.removeValue(forKey: id) }
+            observer(updated)
+        }
     }
 
     private func run(_ job: VideoExportJob) async {
         let id = job.id
+        runningJobID = id
         setState(id, .running(progress: 0, pass: 1))
         let exporter = VideoExporter()
         self.exporter = exporter
         let work = VideoWork()
         exportWork = work
+        let tempURL: URL? = job.preserveExisting
+            ? job.url.deletingLastPathComponent().appendingPathComponent(".rawboy-export-\(id.uuidString).part.\(job.settings.codec.fileExtension)")
+            : nil
+        var movedTemp = false
         defer {
             self.exporter = nil
             exportWork = nil
+            if runningJobID == id { runningJobID = nil }
+            if let tempURL, !movedTemp { try? FileManager.default.removeItem(at: tempURL) }
         }
         let report: @Sendable (Double, Int) -> Void = { p, pass in
             Task { @MainActor [weak self] in
@@ -234,16 +490,23 @@ extension VideoEditorModel {
             }
         }
         do {
+            if let canWrite = job.canWriteToFolder, !canWrite() {
+                throw VideoExporter.Failure(message: "Folder is no longer approved for Claude exports.")
+            }
             // A timeline of its own: the player keeps its composition.
             let covered = try await withCovers(job.project, job.material, work: work)
             if let note = crowdedNote(covered, from: job.range.start, to: job.range.end) { throw VideoFinder.Trouble(message: "Nothing was written. \(note)") }
             let (p, m) = try await withCopies(covered, job.material, work: work)
+            if let canWrite = job.canWriteToFolder, !canWrite() {
+                throw VideoExporter.Failure(message: "Folder is no longer approved for Claude exports.")
+            }
             let s = job.settings, even = p.evenLoudness
             let timeline = try VideoTimeline.build(p, m, deep: s.writesTenBit)
             let end = min(job.range.end, timeline.duration.seconds)
             let range = CMTimeRange(start: VideoTimeline.time(job.range.start), end: VideoTimeline.time(end))
+            let writeTarget = tempURL ?? job.url
             var result = try await exporter.export(timeline, project: p, settings: s, range: range, evenLoudness: even,
-                                                   to: job.url, onProgress: report)
+                                                   to: writeTarget, onProgress: report)
             var passes = "\(result.passes) pass\(result.passes == 1 ? "" : "es")"
             // A size target the encoder could do in one pass only: RawBoy's own second pass corrects the bitrate.
             if s.multiPass, s.codec.hasRateControl, s.rateMode == .fileSize, result.passes <= 1 {
@@ -257,13 +520,28 @@ extension VideoEditorModel {
                     let again = try VideoTimeline.build(p, m, deep: s.writesTenBit)
                     let second: @Sendable (Double, Int) -> Void = { p, _ in report(p, 2) }
                     result = try await exporter.export(again, project: p, settings: s, range: range,
-                                                       bitrate: corrected, evenLoudness: even, to: job.url, onProgress: second)
+                                                       bitrate: corrected, evenLoudness: even, to: writeTarget, onProgress: second)
                     passes = "2 passes"
                 }
             }
+            if work.isCancelled || jobs.first(where: { $0.id == id })?.state == .cancelled {
+                throw CancellationError()
+            }
+            var finalURL = job.url
+            if let tempURL {
+                let picked = job.url, desired = job.desiredURL ?? job.url
+                let allowed = job.canWriteToFolder ?? { true }
+                // From here on the file is finished: a Cancel comes too late, so that none is left behind by a "cancelled" job.
+                finishingJobID = id
+                defer { finishingJobID = nil }
+                finalURL = try await Task.detached(priority: .userInitiated) {
+                    try AssistantPaths.moveIntoFreeURL(from: tempURL, desired: desired, startingAt: picked, canProceed: allowed)
+                }.value
+                movedTemp = true
+            }
             let mb = Double(result.bytes) / 1_000_000
-            setState(id, .done(String(format: "%.1f MB", mb) + ", " + passes))
-            lastExport = job.url
+            setState(id, .done(String(format: "%.1f MB", mb) + ", " + passes), url: finalURL)
+            lastExport = finalURL
         } catch is CancellationError {
             setState(id, .cancelled)
         } catch {
@@ -272,9 +550,20 @@ extension VideoEditorModel {
         }
     }
 
+    /** Stops one active export job (waiting or running) without touching any other job in the queue. */
+    func cancelExport(id: UUID) {
+        guard let i = jobs.firstIndex(where: { $0.id == id }), jobs[i].isActive, id != finishingJobID else { return }
+        setState(id, .cancelled)
+        if runningJobID == id {
+            exportWork?.cancel()
+            exporter?.cancel()
+        }
+    }
+
     /** Stops the running export and drops the waiting ones. */
     func cancelExport() {
-        for i in jobs.indices where jobs[i].isActive { jobs[i].state = .cancelled }
+        let activeIDs = jobs.filter(\.isActive).map(\.id).filter { $0 != finishingJobID }
+        for id in activeIDs { setState(id, .cancelled) }
         exportWork?.cancel()
         exporter?.cancel()
     }

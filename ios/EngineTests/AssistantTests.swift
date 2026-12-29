@@ -10,27 +10,47 @@ private final class FakeAssistantHost: AssistantHost {
     var modeName = "video"
     let videoModel: VideoEditorModel
     let jobs = AssistantJobs()
+    let approvals: AssistantFolderApprovals
+    var mediaFinder: any AssistantMediaFinding = DefaultAssistantMediaFinder()
     let describeCache = FrameDescriptionCache()
     var describer: (any FrameDescribing)?
     var describeFreely = false
     var isAssistantEnabled = true
+    var switchToVideoCount = 0
     /** The app's own line and Stop, as `AssistantBridge` uses them. */
     let activity: AssistantActivity
     var isStopped: Bool { activity.isStopped }
 
     var describeModelInstalled: Bool { describer?.isModelInstalled ?? false }
 
-    init(videoModel: VideoEditorModel) {
+    init(videoModel: VideoEditorModel, store: UserDefaults = .standard, homeDirectory: String? = nil) {
         self.videoModel = videoModel
+        self.approvals = AssistantFolderApprovals(
+            store: store,
+            homeDirectory: homeDirectory ?? FileManager.default.homeDirectoryForCurrentUser.path
+        )
         activity = AssistantActivity(video: videoModel, jobs: jobs, linger: 0.15)
         videoModel.onProjectReplaced = { [weak self] in
-            self?.jobs.cancelAll(reason: "A different project was opened.")
+            self?.jobs.cancelAll(exceptKind: "export", reason: "A different project was opened.")
             self?.describeCache.clear()
+        }
+        videoModel.onAnswerFolderRequest = { [weak self] id, allow in
+            self?.approvals.answer(id: id, allow: allow)
+        }
+        approvals.onPendingChange = { [weak videoModel] pending in
+            videoModel?.assistantFolderRequests = pending
+        }
+        activity.onStop = { [weak self] in
+            self?.approvals.clearPending()
         }
     }
 
     func beginCall(label: String) -> UUID { activity.begin(label: label) }
     func endCall(_ token: UUID) { activity.end(token) }
+    func switchToVideoMode() {
+        switchToVideoCount += 1
+        modeName = "video"
+    }
 }
 
 private final class FakeFrameDescriber: FrameDescribing, @unchecked Sendable {
@@ -105,11 +125,14 @@ final class AssistantTests: XCTestCase {
     }
 
     @MainActor
-    private func makeHarness() -> (VideoEditorModel, FakeAssistantHost, AssistantHandler) {
+    private func makeHarness(
+        findMediaMaxEntries: Int = AssistantHandler.defaultFindMediaMaxEntries,
+        homeDirectory: String? = nil
+    ) -> (VideoEditorModel, FakeAssistantHost, AssistantHandler) {
         let recovery = tempDir.appendingPathComponent("autosave", isDirectory: true)
         let vm = VideoEditorModel(store: store, recovery: recovery)
-        let host = FakeAssistantHost(videoModel: vm)
-        let handler = AssistantHandler(host: host)
+        let host = FakeAssistantHost(videoModel: vm, store: store, homeDirectory: homeDirectory)
+        let handler = AssistantHandler(host: host, findMediaMaxEntries: findMediaMaxEntries)
         return (vm, host, handler)
     }
 
@@ -163,12 +186,17 @@ final class AssistantTests: XCTestCase {
             "video_edit",
             "video_undo",
             "video_show",
+            "rawboy_find_media",
+            "video_import",
+            "video_project",
+            "video_export",
         ])
         XCTAssertEqual(Set(names).count, names.count, "tool names must be unique")
         XCTAssertEqual(Set(names), AssistantHandler.supportedTools, "every catalog tool must have a handler and vice versa")
 
         let readOnlyTools: Set<String> = [
             "rawboy_status", "video_timeline", "video_catalog", "video_transcript", "video_moments", "video_describe",
+            "rawboy_find_media",
         ]
         for spec in AssistantCatalog.tools {
             XCTAssertEqual(spec.readOnly, readOnlyTools.contains(spec.name), "\(spec.name) readOnlyHint mismatch")
@@ -297,7 +325,7 @@ final class AssistantTests: XCTestCase {
         XCTAssertEqual(badType.error?.code, .invalid)
 
         // Unknown tool rejected.
-        let unknownTool = await handler.handle(AssistantRequest(id: "4", tool: "video_export"))
+        let unknownTool = await handler.handle(AssistantRequest(id: "4", tool: "video_no_such_tool"))
         XCTAssertEqual(unknownTool.error?.code, .not_found)
         XCTAssertEqual(unknownTool.error?.allowed, AssistantCatalog.tools.map(\.name))
     }
@@ -2148,6 +2176,1012 @@ final class AssistantTests: XCTestCase {
         let took = Date().timeIntervalSince(from)
         print("EDIT 200 operations: \(took) s")
         XCTAssertLessThan(took, 3)
+    }
+
+    // MARK: - PR 4: Schemas, Paths, Approvals, Find Media, Import, Project, Export
+
+    @MainActor
+    func testPR4SchemasMatchHandlerAndTypes() async throws {
+        let (_, host, handler) = makeHarness()
+        defer { _ = host }
+
+        func schemaKeys(_ tool: String, nested: String? = nil) throws -> [String] {
+            let spec = try XCTUnwrap(AssistantCatalog.spec(named: tool))
+            var props = try XCTUnwrap(spec.inputSchema.objectValue?["properties"]?.objectValue)
+            if let nested {
+                props = try XCTUnwrap(props[nested]?.objectValue?["properties"]?.objectValue)
+            }
+            return props.keys.sorted()
+        }
+
+        // Top-level unknown field check holds schema properties equal to handler's allowed keys.
+        for tool in ["rawboy_find_media", "video_import", "video_project", "video_export"] {
+            let resp = await handler.handle(AssistantRequest(id: "s-\(tool)", tool: tool, arguments: ["no_such_field": .int(1)]))
+            XCTAssertEqual(resp.error?.code, .invalid, tool)
+            XCTAssertEqual(resp.error?.allowed, try schemaKeys(tool), tool)
+        }
+
+        // Nested video_export.settings and video_export.extras fields match schema.
+        let settingsResp = await handler.handle(AssistantRequest(id: "s-set", tool: "video_export", arguments: [
+            "folder": .string(tempDir.path),
+            "settings": .object(["no_such_field": .int(1)]),
+        ]))
+        XCTAssertEqual(settingsResp.error?.code, .invalid)
+        XCTAssertEqual(settingsResp.error?.allowed, try schemaKeys("video_export", nested: "settings"))
+
+        let extrasResp = await handler.handle(AssistantRequest(id: "s-ext", tool: "video_export", arguments: [
+            "folder": .string(tempDir.path),
+            "settings": .object([:]),
+            "extras": .object(["no_such_field": .int(1)]),
+        ]))
+        XCTAssertEqual(extrasResp.error?.code, .invalid)
+        XCTAssertEqual(extrasResp.error?.allowed, try schemaKeys("video_export", nested: "extras"))
+
+        // Enum values in catalog match VideoDestination / VideoCodecChoice / VideoRateMode.
+        XCTAssertEqual(AssistantCatalog.exportSites, VideoDestination.all.map(\.id))
+        XCTAssertEqual(AssistantCatalog.exportCodecs, VideoCodecChoice.allCases.map(\.rawValue))
+        XCTAssertEqual(AssistantCatalog.exportRateModes, VideoRateMode.allCases.map(\.rawValue))
+    }
+
+    func testAssistantPathsSecurityRules() throws {
+        let fm = FileManager.default
+        let fakeHome = tempDir.appendingPathComponent("Home", isDirectory: true)
+        let movies = fakeHome.appendingPathComponent("Movies", isDirectory: true)
+        let trip = movies.appendingPathComponent("Trip", isDirectory: true)
+        let tripSibling = movies.appendingPathComponent("Trip2", isDirectory: true)
+        let outside = tempDir.appendingPathComponent("Outside", isDirectory: true)
+        let hidden = movies.appendingPathComponent(".secret", isDirectory: true)
+        let hiddenSub = hidden.appendingPathComponent("sub", isDirectory: true)
+        let lib = fakeHome.appendingPathComponent("Library", isDirectory: true)
+        let libSub = lib.appendingPathComponent("Caches", isDirectory: true)
+        for dir in [trip, tripSibling, outside, hiddenSub, libSub] {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        let insideFile = trip.appendingPathComponent("clip.mov")
+        let siblingFile = tripSibling.appendingPathComponent("clip.mov")
+        let outsideFile = outside.appendingPathComponent("private.mov")
+        try Data("a".utf8).write(to: insideFile)
+        try Data("b".utf8).write(to: siblingFile)
+        try Data("c".utf8).write(to: outsideFile)
+
+        // Symlinks pointing outside (existing target, relative escape, dangling target, loop).
+        let linkOut = trip.appendingPathComponent("link_out.mov")
+        try fm.createSymbolicLink(at: linkOut, withDestinationURL: outsideFile)
+        let relLinkOut = trip.appendingPathComponent("rel_out.mov")
+        try fm.createSymbolicLink(atPath: relLinkOut.path, withDestinationPath: "../../Outside/private.mov")
+        let danglingOut = trip.appendingPathComponent("dangling_out.mp4")
+        try fm.createSymbolicLink(atPath: danglingOut.path, withDestinationPath: outside.appendingPathComponent("future.mp4").path)
+        let loopA = trip.appendingPathComponent("loopA")
+        let loopB = trip.appendingPathComponent("loopB")
+        try fm.createSymbolicLink(atPath: loopA.path, withDestinationPath: loopB.path)
+        try fm.createSymbolicLink(atPath: loopB.path, withDestinationPath: loopA.path)
+        let linkIn = trip.appendingPathComponent("link_in.mov")
+        try fm.createSymbolicLink(at: linkIn, withDestinationURL: insideFile)
+
+        let approved = [trip.path]
+
+        // Relative, tilde, empty, NUL rejected.
+        XCTAssertThrowsError(try AssistantPaths.resolve(""))
+        XCTAssertThrowsError(try AssistantPaths.resolve("relative/path.mov"))
+        XCTAssertThrowsError(try AssistantPaths.resolve("~/Movies/Trip"))
+        XCTAssertThrowsError(try AssistantPaths.resolve("/tmp/\0bad"))
+        XCTAssertThrowsError(try AssistantPaths.resolve(loopA.path))
+
+        // Allowed inside approved folder (existing and non-existing children, symlink staying inside).
+        XCTAssertTrue(AssistantPaths.isAllowed(insideFile.path, approvedFolders: approved, homeDirectory: fakeHome.path))
+        XCTAssertTrue(AssistantPaths.isAllowed(trip.appendingPathComponent("new/future.mp4").path, approvedFolders: approved, homeDirectory: fakeHome.path))
+        XCTAssertTrue(AssistantPaths.isAllowed(linkIn.path, approvedFolders: approved, homeDirectory: fakeHome.path))
+
+        // Sibling with same prefix, `..` traversal (existing and non-existing), links leading outside rejected.
+        XCTAssertFalse(AssistantPaths.isAllowed(siblingFile.path, approvedFolders: approved, homeDirectory: fakeHome.path))
+        XCTAssertFalse(AssistantPaths.isAllowed(trip.path + "/../Trip2/clip.mov", approvedFolders: approved, homeDirectory: fakeHome.path))
+        XCTAssertFalse(AssistantPaths.isAllowed(trip.path + "/missing/../../Trip2/clip.mov", approvedFolders: approved, homeDirectory: fakeHome.path))
+        XCTAssertFalse(AssistantPaths.isAllowed(linkOut.path, approvedFolders: approved, homeDirectory: fakeHome.path))
+        XCTAssertFalse(AssistantPaths.isAllowed(relLinkOut.path, approvedFolders: approved, homeDirectory: fakeHome.path))
+        XCTAssertFalse(AssistantPaths.isAllowed(danglingOut.path, approvedFolders: approved, homeDirectory: fakeHome.path))
+        XCTAssertFalse(AssistantPaths.isAllowed(loopA.path, approvedFolders: approved, homeDirectory: fakeHome.path))
+
+        // Case-insensitive vs case-sensitive comparison on both existing (on case-insensitive macOS disk) and non-existing components.
+        let lowerExisting = trip.path.replacingOccurrences(of: "/Trip", with: "/trip") + "/Future.mp4"
+        XCTAssertTrue(AssistantPaths.isAllowed(lowerExisting, approvedFolders: approved, homeDirectory: fakeHome.path, caseSensitiveOverride: false))
+        let futureApproved = [movies.appendingPathComponent("NewTrip").path]
+        let lowerFuture = movies.appendingPathComponent("newtrip/Future.mp4").path
+        XCTAssertTrue(AssistantPaths.isAllowed(lowerFuture, approvedFolders: futureApproved, homeDirectory: fakeHome.path, caseSensitiveOverride: false))
+        XCTAssertFalse(AssistantPaths.isAllowed(lowerFuture, approvedFolders: futureApproved, homeDirectory: fakeHome.path, caseSensitiveOverride: true))
+
+        // Forbidden folders can never be approved (and are ignored even if placed in approvedFolders).
+        for forbidden in ["/", fakeHome.path, "/Users", "/Volumes", lib.path, libSub.path, hidden.path, hiddenSub.path] {
+            let resolved = try AssistantPaths.resolve(forbidden)
+            XCTAssertFalse(AssistantPaths.canApprove(resolved, homeDirectory: fakeHome.path), "\(forbidden) must not be approvable")
+            XCTAssertFalse(AssistantPaths.isAllowed(forbidden, approvedFolders: [forbidden], homeDirectory: fakeHome.path))
+        }
+        // Subfolder of home (e.g. Movies/Trip) IS approvable.
+        XCTAssertTrue(AssistantPaths.canApprove(try AssistantPaths.resolve(trip.path), homeDirectory: fakeHome.path))
+
+        // Files already in the project are found again, whatever way they are named.
+        let known = AssistantPaths.ProjectFiles([outsideFile.path])
+        XCTAssertTrue(known.contains(outsideFile.path))
+        XCTAssertTrue(known.contains(linkOut.path))
+        XCTAssertFalse(known.contains(siblingFile.path))
+
+        // Nor can a folder be allowed that holds the home folder, or the other way round to it.
+        for path in [tempDir.path, "/System/Volumes/Data/Users", "/System"] {
+            XCTAssertNotNil(AssistantPaths.approvalRefusalReason(for: try AssistantPaths.resolve(path), homeDirectory: fakeHome.path), path)
+        }
+
+        // Exclusive writes & free-name moves never overwrite existing files or dangling symlinks.
+        let target = trip.appendingPathComponent("out.rbvideo")
+        try AssistantPaths.writeExclusive(Data("first".utf8), to: target)
+        XCTAssertThrowsError(try AssistantPaths.writeExclusive(Data("second".utf8), to: target)) { err in
+            XCTAssertEqual((err as? POSIXError)?.code, .EEXIST)
+        }
+        XCTAssertEqual(try Data(contentsOf: target), Data("first".utf8))
+        XCTAssertThrowsError(try AssistantPaths.writeExclusive(Data("x".utf8), to: danglingOut))
+
+        let part1 = trip.appendingPathComponent(".part1")
+        let part2 = trip.appendingPathComponent(".part2")
+        try Data("v1".utf8).write(to: part1)
+        try Data("v2".utf8).write(to: part2)
+        let desired = trip.appendingPathComponent("Export.mp4")
+        let final1 = try AssistantPaths.moveIntoFreeURL(from: part1, desired: desired)
+        let final2 = try AssistantPaths.moveIntoFreeURL(from: part2, desired: desired)
+        XCTAssertEqual(final1.lastPathComponent, "Export.mp4")
+        XCTAssertEqual(final2.lastPathComponent, "Export 2.mp4")
+        XCTAssertEqual(try Data(contentsOf: final1), Data("v1".utf8))
+        XCTAssertEqual(try Data(contentsOf: final2), Data("v2".utf8))
+        XCTAssertFalse(fm.fileExists(atPath: part1.path))
+        XCTAssertFalse(fm.fileExists(atPath: part2.path))
+    }
+
+    @MainActor
+    func testFolderApprovalLifecycleAndLimits() async throws {
+        let fm = FileManager.default
+        let movies = tempDir.appendingPathComponent("Movies", isDirectory: true)
+        let folders = ["Trip", "Beach", "City", "Forest"].map { movies.appendingPathComponent($0, isDirectory: true) }
+        for f in folders { try fm.createDirectory(at: f, withIntermediateDirectories: true) }
+        let hidden = movies.appendingPathComponent(".hidden", isDirectory: true)
+        try fm.createDirectory(at: hidden, withIntermediateDirectories: true)
+
+        let (vm, host, handler) = makeHarness(homeDirectory: tempDir.path)
+
+        // Forbidden folder returns not_allowed and creates no prompt.
+        let hiddenResp = await handler.handle(AssistantRequest(id: "1", tool: "rawboy_find_media", arguments: ["folder": .string(hidden.path)]))
+        XCTAssertEqual(hiddenResp.error?.code, .not_allowed)
+        XCTAssertTrue(vm.assistantFolderRequests.isEmpty)
+
+        // Unknown folder returns needs_approval and shows one line in the Video window.
+        let r1 = await handler.handle(AssistantRequest(id: "2", tool: "rawboy_find_media", arguments: ["folder": .string(folders[0].path)]))
+        XCTAssertEqual(r1.error?.code, .needs_approval)
+        XCTAssertEqual(vm.assistantFolderRequests.count, 1)
+        XCTAssertEqual(vm.assistantFolderRequests[0].promptText, "Claude asks to use the folder \u{201C}Trip\u{201D} (in Movies)")
+        XCTAssertEqual(vm.assistantFolderRequests[0].folderPath, try AssistantPaths.resolve(folders[0].path).path)
+
+        // Same folder asked again: still only one request.
+        let r1Again = await handler.handle(AssistantRequest(id: "3", tool: "rawboy_find_media", arguments: ["folder": .string(folders[0].path)]))
+        XCTAssertEqual(r1Again.error?.code, .needs_approval)
+        XCTAssertEqual(vm.assistantFolderRequests.count, 1)
+
+        // Up to 3 waiting requests; a 4th does not exceed 3.
+        for i in 1...3 {
+            let resp = await handler.handle(AssistantRequest(id: "q-\(i)", tool: "rawboy_find_media", arguments: ["folder": .string(folders[i].path)]))
+            XCTAssertEqual(resp.error?.code, .needs_approval)
+        }
+        XCTAssertEqual(vm.assistantFolderRequests.count, 3)
+
+        // Clicking Don't Allow removes the request and prevents re-asking until switch off/on.
+        let beachReq = try XCTUnwrap(vm.assistantFolderRequests.first { $0.folderName == "Beach" })
+        vm.onAnswerFolderRequest?(beachReq.id, false)
+        XCTAssertEqual(vm.assistantFolderRequests.count, 2)
+        let deniedAgain = await handler.handle(AssistantRequest(id: "d-1", tool: "rawboy_find_media", arguments: ["folder": .string(folders[1].path)]))
+        XCTAssertEqual(deniedAgain.error?.code, .not_allowed)
+        XCTAssertEqual(vm.assistantFolderRequests.count, 2)
+
+        // Stop clears waiting requests, while previously denied folder stays denied until switch off/on.
+        host.activity.stop()
+        XCTAssertTrue(vm.assistantFolderRequests.isEmpty)
+        host.activity.allowAgain()
+        let stillDenied = await handler.handle(AssistantRequest(id: "d-2", tool: "rawboy_find_media", arguments: ["folder": .string(folders[1].path)]))
+        XCTAssertEqual(stillDenied.error?.code, .not_allowed)
+
+        // Switch off and on (resetSession) clears denials so Beach can be requested again.
+        host.approvals.resetSession()
+        let reAsked = await handler.handle(AssistantRequest(id: "d-3", tool: "rawboy_find_media", arguments: ["folder": .string(folders[1].path)]))
+        XCTAssertEqual(reAsked.error?.code, .needs_approval)
+        XCTAssertEqual(vm.assistantFolderRequests.count, 1)
+
+        // Clicking Allow approves, persists in injected store, and allows calls immediately.
+        vm.onAnswerFolderRequest?(vm.assistantFolderRequests[0].id, true)
+        XCTAssertTrue(vm.assistantFolderRequests.isEmpty)
+        let ok = try await callObj(handler, "rawboy_find_media", ["folder": .string(folders[1].path)])
+        XCTAssertEqual(ok["total"]?.intValue, 0)
+
+        // Persistence check with a fresh AssistantFolderApprovals instance on the same store.
+        let reloaded = AssistantFolderApprovals(store: store, homeDirectory: tempDir.path)
+        XCTAssertTrue(reloaded.isAllowed(folders[1].path))
+
+        // Removing approval revokes access immediately.
+        host.approvals.removeApproved(folders[1].path)
+        let revoked = await handler.handle(AssistantRequest(id: "rev", tool: "rawboy_find_media", arguments: ["folder": .string(folders[1].path)]))
+        XCTAssertEqual(revoked.error?.code, .needs_approval)
+    }
+
+    private func writeTinyPNG(to url: URL) throws {
+        let cs = CGColorSpaceCreateDeviceRGB()
+        let ctx = try XCTUnwrap(CGContext(
+            data: nil, width: 16, height: 16, bitsPerComponent: 8, bytesPerRow: 16 * 4,
+            space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        ctx.setFillColor(red: 0.2, green: 0.5, blue: 0.8, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: 16, height: 16))
+        let img = try XCTUnwrap(ctx.makeImage())
+        let dest = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil))
+        CGImageDestinationAddImage(dest, img, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(dest))
+    }
+
+    private func writeTinyWAV(to url: URL, seconds: Double = 0.5) throws {
+        let sampleRate: UInt32 = 48_000
+        let channels: UInt16 = 2
+        let bitsPerSample: UInt16 = 16
+        let frameCount = Int(Double(sampleRate) * seconds)
+        let dataBytes = UInt32(frameCount * Int(channels) * Int(bitsPerSample / 8))
+        var data = Data()
+        func appendLE<T: FixedWidthInteger>(_ v: T) {
+            var le = v.littleEndian
+            withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+        }
+        data.append(contentsOf: "RIFF".utf8)
+        appendLE(UInt32(36 + dataBytes))
+        data.append(contentsOf: "WAVE".utf8)
+        data.append(contentsOf: "fmt ".utf8)
+        appendLE(UInt32(16))
+        appendLE(UInt16(1)) // PCM
+        appendLE(channels)
+        appendLE(sampleRate)
+        appendLE(sampleRate * UInt32(channels) * UInt32(bitsPerSample / 8))
+        appendLE(channels * (bitsPerSample / 8))
+        appendLE(bitsPerSample)
+        data.append(contentsOf: "data".utf8)
+        appendLE(dataBytes)
+        for i in 0..<frameCount {
+            let s = Int16(sin(2 * .pi * 440 * Double(i) / Double(sampleRate)) * 8000)
+            appendLE(s)
+            appendLE(s)
+        }
+        try data.write(to: url)
+    }
+
+    @MainActor
+    private func approveFolder(_ folder: URL, host: FakeAssistantHost) {
+        let outcome = host.approvals.requestApproval(for: folder.path)
+        if case .queued(let req) = outcome {
+            host.approvals.answer(id: req.id, allow: true)
+        }
+    }
+
+    @MainActor
+    func testFindMediaWalkSymlinksKindsPaginationAndCap() async throws {
+        let fm = FileManager.default
+        let mediaDir = tempDir.appendingPathComponent("Media", isDirectory: true)
+        let subDir = mediaDir.appendingPathComponent("Day1", isDirectory: true)
+        let hiddenDir = mediaDir.appendingPathComponent(".hidden", isDirectory: true)
+        let outsideDir = tempDir.appendingPathComponent("OutsideMedia", isDirectory: true)
+        for d in [subDir, hiddenDir, outsideDir] { try fm.createDirectory(at: d, withIntermediateDirectories: true) }
+
+        try Data("v".utf8).write(to: mediaDir.appendingPathComponent("a.mov"))
+        try Data("p".utf8).write(to: subDir.appendingPathComponent("b.jpg"))
+        try Data("s".utf8).write(to: subDir.appendingPathComponent("c.wav"))
+        try Data("txt".utf8).write(to: mediaDir.appendingPathComponent("notes.txt"))
+        try Data("hid".utf8).write(to: hiddenDir.appendingPathComponent("secret.mov"))
+        try Data("out".utf8).write(to: outsideDir.appendingPathComponent("outside.mov"))
+
+        // Symlink to outside file and symlink to outside directory must NOT be followed.
+        try fm.createSymbolicLink(at: mediaDir.appendingPathComponent("escape.mov"), withDestinationURL: outsideDir.appendingPathComponent("outside.mov"))
+        try fm.createSymbolicLink(at: mediaDir.appendingPathComponent("escape_dir"), withDestinationURL: outsideDir)
+
+        let (_, host, handler) = makeHarness()
+        approveFolder(mediaDir, host: host)
+
+        let all = try await callObj(handler, "rawboy_find_media", ["folder": .string(mediaDir.path)])
+        XCTAssertEqual(all["total"]?.intValue, 3)
+        XCTAssertNil(all["stopped_counting"])
+        let rows = try XCTUnwrap(all["files"]?.arrayValue)
+        XCTAssertEqual(rows.map { $0.arrayValue?[0].stringValue }, ["Day1/b.jpg", "Day1/c.wav", "a.mov"])
+        XCTAssertEqual(rows.map { $0.arrayValue?[1].stringValue }, ["photo", "audio", "video"])
+
+        // Filter by kinds.
+        let audioOnly = try await callObj(handler, "rawboy_find_media", [
+            "folder": .string(mediaDir.path),
+            "kinds": .array([.string("audio")]),
+        ])
+        XCTAssertEqual(audioOnly["total"]?.intValue, 1)
+        XCTAssertEqual(audioOnly["files"]?.arrayValue?[0].arrayValue?[0].stringValue, "Day1/c.wav")
+
+        // Cap test: maxEntries = 2 triggers stopped_counting = true.
+        let (_, cappedHost, cappedHandler) = makeHarness(findMediaMaxEntries: 2)
+        approveFolder(mediaDir, host: cappedHost)
+        let capped = try await callObj(cappedHandler, "rawboy_find_media", ["folder": .string(mediaDir.path)])
+        XCTAssertEqual(capped["stopped_counting"]?.boolValue, true)
+
+        // Pagination test (> 200 items).
+        let manyDir = tempDir.appendingPathComponent("Many", isDirectory: true)
+        try fm.createDirectory(at: manyDir, withIntermediateDirectories: true)
+        for i in 0..<205 {
+            try Data("x".utf8).write(to: manyDir.appendingPathComponent(String(format: "f_%03d.wav", i)))
+        }
+        approveFolder(manyDir, host: host)
+        let p1 = try await callObj(handler, "rawboy_find_media", ["folder": .string(manyDir.path)])
+        XCTAssertEqual(p1["total"]?.intValue, 205)
+        XCTAssertEqual(p1["files"]?.arrayValue?.count, 200)
+        let cursor = try XCTUnwrap(p1["next"]?.stringValue)
+        let p2 = try await callObj(handler, "rawboy_find_media", ["folder": .string(manyDir.path), "cursor": .string(cursor)])
+        XCTAssertEqual(p2["files"]?.arrayValue?.count, 5)
+        XCTAssertNil(p2["next"])
+    }
+
+    @MainActor
+    func testVideoImportJobOrderAtUndoAutoCoverAndStale() async throws {
+        let fm = FileManager.default
+        let mediaDir = tempDir.appendingPathComponent("ImportMedia", isDirectory: true)
+        let unapprovedDir = tempDir.appendingPathComponent("UnapprovedMedia", isDirectory: true)
+        try fm.createDirectory(at: mediaDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: unapprovedDir, withIntermediateDirectories: true)
+
+        let clip1 = try await VideoTestClip.make(in: mediaDir, "01.mov", width: 320, height: 180, fps: 30, seconds: 0.6) { _, _, _ in SIMD3(0.5, 0.2, 0.2) }
+        let clip2 = try await VideoTestClip.make(in: mediaDir, "02.mov", width: 320, height: 180, fps: 30, seconds: 0.6) { _, _, _ in SIMD3(0.2, 0.5, 0.2) }
+        let photo = mediaDir.appendingPathComponent("03.png")
+        try writeTinyPNG(to: photo)
+        let sound = mediaDir.appendingPathComponent("04.wav")
+        try writeTinyWAV(to: sound, seconds: 0.5)
+        let badFile = mediaDir.appendingPathComponent("05_corrupt.png")
+        try Data("not a png".utf8).write(to: badFile)
+        let existingOutside = try await VideoTestClip.make(in: unapprovedDir, "existing.mov", width: 320, height: 180, fps: 30, seconds: 0.5) { _, _, _ in SIMD3(0.2, 0.2, 0.6) }
+
+        let (vm, host, handler) = makeHarness()
+        approveFolder(mediaDir, host: host)
+
+        // Start with an empty automatic project; import clip1, photo, sound, and badFile in one job.
+        let initialProject = vm.project
+        let startRev = vm.revision
+        let started = try await callObj(handler, "video_import", [
+            "paths": .array([.string(clip1.path), .string(photo.path), .string(sound.path), .string(badFile.path)]),
+            "expected_revision": .int(startRev),
+        ])
+        let jobID = try XCTUnwrap(started["job"]?.stringValue)
+        let done = try await callObj(handler, "rawboy_jobs", ["action": .string("wait"), "job": .string(jobID), "seconds": .double(15)])
+        XCTAssertEqual(done["state"]?.stringValue, "done")
+        let res = try XCTUnwrap(done["result"]?.objectValue)
+        XCTAssertEqual(res["label"]?.stringValue, "Claude: import 3 files")
+        XCTAssertEqual(res["clips"]?.arrayValue?.count, 2)
+        XCTAssertEqual(res["audio"]?.arrayValue?.count, 1)
+        XCTAssertEqual(res["problems"]?.arrayValue?.count, 1)
+
+        // Automatic project size was set from first clip, exact order preserved, UI state untouched.
+        XCTAssertEqual(vm.project.width, 320)
+        XCTAssertEqual(vm.project.height, 180)
+        XCTAssertEqual(vm.project.clips.map(\.name), ["01.mov", "03.png"])
+        XCTAssertEqual(vm.project.audio.map(\.name), ["04.wav"])
+        XCTAssertNil(vm.selected)
+        XCTAssertEqual(vm.currentTime, 0)
+        XCTAssertNil(vm.message)
+        XCTAssertNil(vm.busy)
+        XCTAssertEqual(vm.undoLabel, "Claude: import 3 files")
+        XCTAssertTrue(vm.canUndoAssistant)
+
+        // One undo restores the empty project completely.
+        _ = try await callObj(handler, "video_undo", ["expected_revision": .int(vm.revision)])
+        XCTAssertEqual(vm.project, initialProject)
+
+        // Redo and test `at` insertion before second clip.
+        vm.redo()
+        let secondID = vm.project.clips[1].id
+        let atStart = try await callObj(handler, "video_import", [
+            "paths": .array([.string(clip2.path)]),
+            "at": .string(secondID.uuidString),
+            "expected_revision": .int(vm.revision),
+        ])
+        let atDone = try await callObj(handler, "rawboy_jobs", [
+            "action": .string("wait"),
+            "job": .string(try XCTUnwrap(atStart["job"]?.stringValue)),
+            "seconds": .double(15),
+        ])
+        XCTAssertEqual(atDone["state"]?.stringValue, "done")
+        XCTAssertEqual(vm.project.clips.map(\.name), ["01.mov", "02.mov", "03.png"])
+
+        // Stale revision at start is refused.
+        let staleStart = await callErr(handler, "video_import", [
+            "paths": .array([.string(clip1.path)]),
+            "expected_revision": .int(vm.revision - 1),
+        ])
+        XCTAssertEqual(staleStart, .stale)
+
+        // File already in the project may be imported again WITHOUT folder approval.
+        vm.edit { $0.clips.append(VideoClip(path: existingOutside.path, sourceDuration: 0.5)) }
+        let reimport = try await callObj(handler, "video_import", [
+            "paths": .array([.string(existingOutside.path)]),
+            "expected_revision": .int(vm.revision),
+        ])
+        let reimportDone = try await callObj(handler, "rawboy_jobs", [
+            "action": .string("wait"),
+            "job": .string(try XCTUnwrap(reimport["job"]?.stringValue)),
+            "seconds": .double(15),
+        ])
+        XCTAssertEqual(reimportDone["state"]?.stringValue, "done")
+        XCTAssertEqual(vm.project.clips.filter { $0.name == "existing.mov" }.count, 2)
+
+        // Auto Cover applies to clips imported via video_import just like hand-added clips.
+        let coverCalled = AsyncGate()
+        vm.coverFinder = { clip, _ in
+            if clip.name == "02.mov" { coverCalled.open() }
+            return VideoCoverFinds(found: [], from: clip.sourceIn, to: clip.sourceOut)
+        }
+        vm.use(VideoProject(), url: nil, dirty: false)
+        vm.setAutoCover(.faces)
+        let acStart = try await callObj(handler, "video_import", [
+            "paths": .array([.string(clip2.path)]),
+            "expected_revision": .int(vm.revision),
+        ])
+        let acDone = try await callObj(handler, "rawboy_jobs", [
+            "action": .string("wait"),
+            "job": .string(try XCTUnwrap(acStart["job"]?.stringValue)),
+            "seconds": .double(15),
+        ])
+        XCTAssertEqual(acDone["state"]?.stringValue, "done")
+        await coverCalled.wait()
+        XCTAssertEqual(vm.project.clips.count, 1)
+    }
+
+    @MainActor
+    func testVideoProjectNewOpenSaveAsAndUnsavedProtection() async throws {
+        let fm = FileManager.default
+        let projDir = tempDir.appendingPathComponent("Projects", isDirectory: true)
+        try fm.createDirectory(at: projDir, withIntermediateDirectories: true)
+
+        let (vm, host, handler) = makeHarness()
+        host.modeName = "browse"
+        approveFolder(projDir, host: host)
+
+        // Dirty untitled project: `new` refuses with not_allowed without discarding work or setting alerts.
+        vm.use(sampleProject(), url: nil, dirty: true)
+        let original = vm.project
+        let newRefused = await handler.handle(AssistantRequest(id: "p1", tool: "video_project", arguments: ["action": .string("new")]))
+        XCTAssertEqual(newRefused.error?.code, .not_allowed)
+        XCTAssertTrue(newRefused.error?.message.contains("save_as") == true)
+        XCTAssertEqual(vm.project, original)
+        XCTAssertNil(vm.saveFailure)
+        XCTAssertNil(vm.message)
+
+        // `save_as` adds missing `.rbvideo` extension, switches to Video mode, and clears dirty.
+        let saveBase = projDir.appendingPathComponent("MyCut").path
+        let saved = try await callObj(handler, "video_project", ["action": .string("save_as"), "path": .string(saveBase)])
+        XCTAssertEqual(saved["file"]?.stringValue, "MyCut.rbvideo")
+        XCTAssertEqual(host.modeName, "video")
+        XCTAssertEqual(host.switchToVideoCount, 1)
+        XCTAssertFalse(vm.dirty)
+        let savedURL = projDir.appendingPathComponent("MyCut.rbvideo")
+        XCTAssertTrue(fm.fileExists(atPath: savedURL.path))
+
+        // `save_as` refuses existing file and refuses non-rbvideo extension.
+        let overwriteErr = await callErr(handler, "video_project", ["action": .string("save_as"), "path": .string(savedURL.path)])
+        XCTAssertEqual(overwriteErr, .not_allowed)
+        let badExtErr = await callErr(handler, "video_project", ["action": .string("save_as"), "path": .string(projDir.appendingPathComponent("bad.txt").path)])
+        XCTAssertEqual(badExtErr, .invalid)
+
+        // Dirty saved project with autosave OFF: `new` refuses with not_allowed.
+        vm.autosaves = false
+        vm.edit { $0.fadeIn = 1.0 }
+        XCTAssertTrue(vm.dirty)
+        let noAutoErr = await callErr(handler, "video_project", ["action": .string("new")])
+        XCTAssertEqual(noAutoErr, .not_allowed)
+        XCTAssertEqual(vm.project.fadeIn, 1.0)
+        // The copy kept for a crash is still on its way.
+        XCTAssertNotNil(vm.saveTask)
+
+        // With autosave ON, `new` flushes autosave first and succeeds without losing fadeIn!
+        vm.autosaves = true
+        let newOK = try await callObj(handler, "video_project", ["action": .string("new")])
+        XCTAssertEqual(newOK["project"]?.stringValue, "Untitled")
+        XCTAssertTrue(vm.project.clips.isEmpty)
+        XCTAssertFalse(vm.dirty)
+
+        // `open` refuses non-.rbvideo files.
+        let fakeTxt = projDir.appendingPathComponent("readme.txt")
+        try Data("hi".utf8).write(to: fakeTxt)
+        let badOpenErr = await callErr(handler, "video_project", ["action": .string("open"), "path": .string(fakeTxt.path)])
+        XCTAssertEqual(badOpenErr, .invalid)
+
+        // `open` decodes saved project (including the autosaved fadeIn = 1.0) and switches to Video mode.
+        host.modeName = "pro"
+        let opened = try await callObj(handler, "video_project", ["action": .string("open"), "path": .string(savedURL.path)])
+        XCTAssertEqual(opened["project"]?.stringValue, "MyCut")
+        XCTAssertEqual(opened["clip_count"]?.intValue, 2)
+        XCTAssertEqual(vm.project.fadeIn, 1.0)
+        XCTAssertEqual(host.modeName, "video")
+        XCTAssertFalse(vm.dirty)
+
+        // Read-only saved file that cannot be written: `new` refuses with not_allowed without setting saveFailure.
+        try fm.setAttributes([.posixPermissions: 0o444], ofItemAtPath: savedURL.path)
+        defer { try? fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: savedURL.path) }
+        vm.edit { $0.fadeOut = 1.5 }
+        let roErr = await callErr(handler, "video_project", ["action": .string("new")])
+        XCTAssertEqual(roErr, .not_allowed)
+        XCTAssertNil(vm.saveFailure)
+    }
+
+    @MainActor
+    func testVideoExportSitesFreeNamesExtrasWarningsCancelAndMix() async throws {
+        guard VideoGradeRenderer.shared != nil else { throw XCTSkip("No Metal device") }
+
+        let fm = FileManager.default
+        let workDir = tempDir.appendingPathComponent("ExportWork", isDirectory: true)
+        let outDir = tempDir.appendingPathComponent("ExportOut", isDirectory: true)
+        try fm.createDirectory(at: workDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: outDir, withIntermediateDirectories: true)
+
+        let clipURL = try await VideoTestClip.make(in: workDir, "scene.mov", width: 320, height: 180, fps: 30, seconds: 0.5, volume: 0.2) { x, y, _ in
+            SIMD3(x, y, 0.4)
+        }
+        let musicURL = workDir.appendingPathComponent("bg.wav")
+        try writeTinyWAV(to: musicURL, seconds: 0.5)
+
+        let (vm, host, handler) = makeHarness()
+        approveFolder(outDir, host: host)
+
+        // Build project with Main 16:9 + Vertical 9:16 version, music, transcript, and coversShown off in Vertical to test warnings.
+        var p = VideoProject()
+        p.width = 320
+        p.height = 180
+        p.fps = 30
+        let clip = VideoClip(path: clipURL.path, sourceDuration: 0.5)
+        p.clips = [clip]
+        var music = VideoAudio(path: musicURL.path)
+        music.start = 0
+        p.audio = [music]
+        p.transcripts[clipURL.path] = VideoTranscript(language: "en", words: [VideoWord(from: 0.0, to: 0.4, text: "Hello")])
+        p.markers = [VideoMarker(time: 0.0, name: "Intro")] // < 3 markers -> chapters fails cleanly while videos still succeed!
+        var vertical = VideoVersion(name: "Vertical 9:16", width: 180, height: 320)
+        vertical.coversShown = false
+        p.versions = [vertical]
+        p.autoCover = VideoAutoCover(search: .faces, look: .automatic(.blur), bareOnly: false, detection: 0)
+        vm.use(p, url: workDir.appendingPathComponent("Trip.rbvideo"), dirty: false)
+        _ = try await vm.load(clipURL)
+        _ = try await vm.load(musicURL)
+
+        // Track beforeExport / afterExports pairing.
+        var holdCalls = 0
+        var resumeCalls = 0
+        vm.beforeExport = { holdCalls += 1 }
+        vm.afterExports = { resumeCalls += 1 }
+
+        // Mutual exclusion & validation checks.
+        let bothErr = await callErr(handler, "video_export", [
+            "folder": .string(outDir.path),
+            "sites": .array([.string("reels")]),
+            "settings": .object([:]),
+        ])
+        XCTAssertEqual(bothErr, .invalid)
+        let h264TenBitErr = await callErr(handler, "video_export", [
+            "folder": .string(outDir.path),
+            "settings": .object(["codec": .string("h264"), "ten_bit": .bool(true)]),
+        ])
+        XCTAssertEqual(h264TenBitErr, .invalid)
+        let lowQualErr = await callErr(handler, "video_export", [
+            "folder": .string(outDir.path),
+            "settings": .object(["quality": .double(0.1)]),
+        ])
+        XCTAssertEqual(lowQualErr, .invalid)
+
+        let exportRev = vm.revision
+
+        // 1. Export Reels + Shorts + extras (first run).
+        let run1 = try await callObj(handler, "video_export", [
+            "folder": .string(outDir.path),
+            "name": .string("Trip"),
+            "sites": .array([.string("reels"), .string("shorts")]),
+            "extras": .object([
+                "without_music": .bool(true),
+                "chapters": .bool(true),
+                "captions": .bool(true),
+                "cover": .bool(true),
+                "cover_at": .double(0.1),
+            ]),
+        ])
+        let job1 = try XCTUnwrap(run1["job"]?.stringValue)
+
+        // Edit the live timeline WHILE export runs — export must stay on its snapshot and report exportRev!
+        vm.edit { $0.clips[0].grade.exposureEv = 2.0 }
+
+        let done1 = try await callObj(handler, "rawboy_jobs", ["action": .string("wait"), "job": .string(job1), "seconds": .double(35)])
+        XCTAssertEqual(done1["state"]?.stringValue, "done")
+        let res1 = try XCTUnwrap(done1["result"]?.objectValue)
+        XCTAssertEqual(res1["revision"]?.intValue, exportRev)
+
+        let written1 = Set((res1["written"]?.arrayValue ?? []).compactMap { $0.objectValue?["file"]?.stringValue })
+        XCTAssertEqual(written1, [
+            "Trip - Reels.mp4",
+            "Trip - Shorts.mp4",
+            "Trip (no music).mp4",
+            "Trip.srt",
+            "Trip.vtt",
+            "Trip cover.jpg",
+        ])
+        // Chapters failed (< 3 markers) without stopping any other file.
+        let failed1 = res1["failed"]?.arrayValue ?? []
+        XCTAssertEqual(failed1.count, 1)
+        XCTAssertEqual(failed1[0].objectValue?["kind"]?.stringValue, "chapters")
+
+        // Warnings report both coversSwitchedOff and Detection == 0.
+        let warnings1 = (res1["warnings"]?.arrayValue ?? []).compactMap(\.stringValue)
+        XCTAssertTrue(warnings1.contains { $0.contains("Covers are switched off") })
+        XCTAssertTrue(warnings1.contains { $0.contains("Detection is 0%") })
+
+        // 2. Second identical export writes free names ("... 2.ext") and never overwrites first run!
+        let originalReelsBytes = try Data(contentsOf: outDir.appendingPathComponent("Trip - Reels.mp4"))
+        let run2 = try await callObj(handler, "video_export", [
+            "folder": .string(outDir.path),
+            "name": .string("Trip"),
+            "sites": .array([.string("reels"), .string("shorts")]),
+            "extras": .object([
+                "without_music": .bool(true),
+                "captions": .bool(true),
+                "cover": .bool(true),
+            ]),
+        ])
+        let done2 = try await callObj(handler, "rawboy_jobs", [
+            "action": .string("wait"),
+            "job": .string(try XCTUnwrap(run2["job"]?.stringValue)),
+            "seconds": .double(35),
+        ])
+        XCTAssertEqual(done2["state"]?.stringValue, "done")
+        let res2 = try XCTUnwrap(done2["result"]?.objectValue)
+        let written2 = Set((res2["written"]?.arrayValue ?? []).compactMap { $0.objectValue?["file"]?.stringValue })
+        XCTAssertEqual(written2, [
+            "Trip - Reels 2.mp4",
+            "Trip - Shorts 2.mp4",
+            "Trip (no music) 2.mp4",
+            "Trip 2.srt",
+            "Trip 2.vtt",
+            "Trip cover 2.jpg",
+        ])
+        XCTAssertEqual(try Data(contentsOf: outDir.appendingPathComponent("Trip - Reels.mp4")), originalReelsBytes)
+
+        // beforeExport / afterExports were strictly balanced.
+        XCTAssertEqual(holdCalls, resumeCalls)
+        XCTAssertGreaterThanOrEqual(holdCalls, 1)
+
+        // 3. Cancelling a client export does NOT cancel a user export and leaves no .part file behind.
+        // Queue a user export first, then a client export; cancel client export immediately.
+        let userOut = outDir.appendingPathComponent("UserExport.mp4")
+        let userJob = VideoExportJob(
+            url: userOut,
+            project: vm.project,
+            settings: VideoExportSettings(codec: .h264, rateMode: .quality, quality: 0.7),
+            material: vm.material,
+            range: vm.project.exportRange
+        )
+        vm.jobs.append(userJob)
+        vm.runQueue()
+
+        let clientRun = try await callObj(handler, "video_export", [
+            "folder": .string(outDir.path),
+            "name": .string("ClientCancelled"),
+            "settings": .object(["codec": .string("h264"), "rate_mode": .string("quality"), "quality": .double(0.7)]),
+        ])
+        let clientJobID = try XCTUnwrap(clientRun["job"]?.stringValue)
+        let cancelledSnap = try await callObj(handler, "rawboy_jobs", ["action": .string("cancel"), "job": .string(clientJobID)])
+        XCTAssertEqual(cancelledSnap["state"]?.stringValue, "cancelled")
+
+        // Wait for user export to finish — it must complete untouched!
+        let deadline = Date().addingTimeInterval(20)
+        while vm.exporting && Date() < deadline {
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        let finalUser = try XCTUnwrap(vm.jobs.first { $0.id == userJob.id })
+        if case .done = finalUser.state {
+            XCTAssertTrue(fm.fileExists(atPath: userOut.path))
+        } else {
+            XCTFail("User export should have completed untouched, got \(finalUser.state)")
+        }
+        XCTAssertFalse(fm.fileExists(atPath: outDir.appendingPathComponent("ClientCancelled.mp4").path))
+        let leftovers = try fm.contentsOfDirectory(atPath: outDir.path).filter { $0.contains(".part") }
+        XCTAssertTrue(leftovers.isEmpty, "No partial files left behind: \(leftovers)")
+        XCTAssertEqual(holdCalls, resumeCalls)
+
+        // 4. Replacing the open project while a client export is running lets the export finish (keeps its own copy),
+        //    while cancelling non-export jobs!
+        let keepRun = try await callObj(handler, "video_export", [
+            "folder": .string(outDir.path),
+            "name": .string("SurvivesSwitch"),
+            "settings": .object(["codec": .string("h264"), "rate_mode": .string("quality"), "quality": .double(0.7)]),
+        ])
+        let keepJobID = try XCTUnwrap(keepRun["job"]?.stringValue)
+        let fakeImportJob = host.jobs.start(kind: "import", label: "Import wait") { _, work in
+            while !work.isCancelled { try await Task.sleep(nanoseconds: 50_000_000) }
+            throw CancellationError()
+        }
+        vm.use(VideoProject(), url: nil, dirty: false)
+        XCTAssertEqual(host.jobs.snapshot(id: fakeImportJob.id)?.state, .cancelled)
+        let keepDone = try await callObj(handler, "rawboy_jobs", ["action": .string("wait"), "job": .string(keepJobID), "seconds": .double(25)])
+        XCTAssertEqual(keepDone["state"]?.stringValue, "done")
+        XCTAssertTrue(fm.fileExists(atPath: outDir.appendingPathComponent("SurvivesSwitch.mp4").path))
+    }
+
+    @MainActor
+    func testVideoExportCrowdedCoversAndExportPanelCancel() async throws {
+        guard VideoGradeRenderer.shared != nil else { throw XCTSkip("No Metal device") }
+
+        let fm = FileManager.default
+        let workDir = tempDir.appendingPathComponent("ExportEdgeWork", isDirectory: true)
+        let outDir = tempDir.appendingPathComponent("ExportEdgeOut", isDirectory: true)
+        try fm.createDirectory(at: workDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: outDir, withIntermediateDirectories: true)
+
+        let clipURL = try await VideoTestClip.make(in: workDir, "crowded.mov", width: 320, height: 180, fps: 30, seconds: 0.5) { x, y, _ in
+            SIMD3(x, y, 0.5)
+        }
+        let (vm, host, handler) = makeHarness()
+        approveFolder(outDir, host: host)
+
+        var p = VideoProject()
+        p.width = 320
+        p.height = 180
+        p.fps = 30
+        var c = VideoClip(path: clipURL.path, sourceDuration: 0.5)
+        // 17 overlapping covers (> VideoCover.most = 16) triggers crowdedNote on both video and cover frame!
+        c.covers = (0..<17).map { _ in
+            VideoCover(kind: .blur, track: VideoTrack(points: [
+                VideoTrackPoint(t: 0, x: 0.5, y: 0.5, w: 0.1, h: 0.1),
+                VideoTrackPoint(t: 0.5, x: 0.5, y: 0.5, w: 0.1, h: 0.1),
+            ]))
+        }
+        p.clips = [c]
+        vm.use(p, url: nil, dirty: false)
+        _ = try await vm.load(clipURL)
+
+        let crowded = try await callObj(handler, "video_export", [
+            "folder": .string(outDir.path),
+            "name": .string("Crowded"),
+            "settings": .object(["codec": .string("h264"), "rate_mode": .string("quality"), "quality": .double(0.7)]),
+            "extras": .object(["cover": .bool(true), "cover_at": .double(0.1)]),
+        ])
+        let crowdedDone = try await callObj(handler, "rawboy_jobs", [
+            "action": .string("wait"),
+            "job": .string(try XCTUnwrap(crowded["job"]?.stringValue)),
+            "seconds": .double(20),
+        ])
+        XCTAssertEqual(crowdedDone["state"]?.stringValue, "failed")
+        XCTAssertTrue(crowdedDone["error"]?.objectValue?["message"]?.stringValue?.contains("16") == true)
+        XCTAssertTrue((try fm.contentsOfDirectory(atPath: outDir.path)).isEmpty)
+
+        // User cancelling a client export via Export panel (`vm.cancelExport(id:)`) cancels the assistant job cleanly.
+        var clean = p
+        clean.clips[0].covers = []
+        vm.use(clean, url: nil, dirty: false)
+        // Hold beforeExport with a gate so the queued client export stays `.waiting` while user cancels it.
+        let gate = AsyncGate()
+        vm.beforeExport = { await gate.wait() }
+        let run = try await callObj(handler, "video_export", [
+            "folder": .string(outDir.path),
+            "name": .string("PanelCancel"),
+            "settings": .object(["codec": .string("h264"), "rate_mode": .string("quality"), "quality": .double(0.7)]),
+        ])
+        let jobID = try XCTUnwrap(run["job"]?.stringValue)
+        let deadline = Date().addingTimeInterval(5)
+        while !vm.jobs.contains(where: { $0.assistantJobID == jobID }) && Date() < deadline {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let subJob = try XCTUnwrap(vm.jobs.first { $0.assistantJobID == jobID })
+        vm.cancelExport(id: subJob.id)
+        gate.open()
+        let panelDone = try await callObj(handler, "rawboy_jobs", ["action": .string("wait"), "job": .string(jobID), "seconds": .double(10)])
+        XCTAssertEqual(panelDone["state"]?.stringValue, "cancelled")
+        XCTAssertTrue((try fm.contentsOfDirectory(atPath: outDir.path)).isEmpty)
+    }
+
+    @MainActor
+    func testApprovalsHoldForTheFolderThatWasShown() async throws {
+        let fm = FileManager.default
+        let trip = tempDir.appendingPathComponent("Trip", isDirectory: true)
+        let private1 = tempDir.appendingPathComponent("Private", isDirectory: true)
+        let library = trip.appendingPathComponent("Mine.photoslibrary", isDirectory: true)
+        let hidden = trip.appendingPathComponent(".hidden", isDirectory: true)
+        for f in [trip, private1, library, hidden] { try fm.createDirectory(at: f, withIntermediateDirectories: true) }
+        try writeTinyPNG(to: private1.appendingPathComponent("one.png"))
+        let home = tempDir.appendingPathComponent("SomeHome").path
+        let first = AssistantFolderApprovals(store: store, homeDirectory: home)
+        let second = AssistantFolderApprovals(store: store, homeDirectory: home)
+        guard case .queued(let request) = first.requestApproval(for: trip.path) else { return XCTFail("not asked") }
+        first.answer(id: request.id, allow: true)
+        XCTAssertTrue(first.isAllowed(trip.appendingPathComponent("a.mov").path))
+        XCTAssertTrue(second.isAllowedOffMain(trip.appendingPathComponent("a.mov").path), "Allowed in one copy of the app, allowed in the other")
+
+        // Hidden things and libraries inside it stay out.
+        for f in [hidden.appendingPathComponent("a.mov"), trip.appendingPathComponent(".a.mov"), library.appendingPathComponent("originals/a.jpg")] {
+            XCTAssertFalse(first.isAllowed(f.path), f.path)
+        }
+        XCTAssertNotNil(AssistantPaths.approvalRefusalReason(for: try AssistantPaths.resolve(library.path), homeDirectory: home))
+        for path in ["/Library/Fonts", "/usr/local", "/private", "/etc", "/Applications"] {
+            XCTAssertNotNil(AssistantPaths.approvalRefusalReason(for: try AssistantPaths.resolve(path), homeDirectory: home), path)
+        }
+
+        // The folder is swapped for a link to another one: neither place is allowed.
+        try fm.moveItem(at: trip, to: tempDir.appendingPathComponent("Moved"))
+        try fm.createSymbolicLink(at: trip, withDestinationURL: private1)
+        XCTAssertFalse(first.isAllowed(trip.appendingPathComponent("one.png").path))
+        XCTAssertFalse(first.isAllowedOffMain(private1.appendingPathComponent("one.png").path))
+
+        // The same between the question and the answer.
+        let beach = tempDir.appendingPathComponent("Beach", isDirectory: true)
+        try fm.createDirectory(at: beach, withIntermediateDirectories: true)
+        guard case .queued(let asked) = first.requestApproval(for: beach.path) else { return XCTFail("not asked") }
+        try fm.moveItem(at: beach, to: tempDir.appendingPathComponent("Beach gone"))
+        try fm.createSymbolicLink(at: beach, withDestinationURL: private1)
+        first.answer(id: asked.id, allow: true)
+        XCTAssertFalse(first.isAllowed(private1.path))
+
+        // Removed in one, gone in the other.
+        guard case .queued(let again) = second.requestApproval(for: private1.path) else { return XCTFail("not asked") }
+        second.answer(id: again.id, allow: true)
+        XCTAssertTrue(first.isAllowed(private1.path))
+        second.removeApproved(private1.path)
+        XCTAssertFalse(first.isAllowedOffMain(private1.path))
+    }
+
+    func testNumbersGoOnFromTheNameAskedFor() throws {
+        let desired = tempDir.appendingPathComponent("Film.mp4"), temp = tempDir.appendingPathComponent(".film.part")
+        for name in ["Film.mp4", "Film 2.mp4"] { try Data("old".utf8).write(to: tempDir.appendingPathComponent(name)) }
+        try Data("new".utf8).write(to: temp)
+        // "Film 2" was free when it was picked and has been taken since.
+        let made = try AssistantPaths.moveIntoFreeURL(from: temp, desired: desired, startingAt: tempDir.appendingPathComponent("Film 2.mp4"))
+        XCTAssertEqual(made.lastPathComponent, "Film 3.mp4")
+    }
+
+    /** Opened and exported at once: the clips' files aren't open yet, and still the picture isn't black. */
+    @MainActor
+    func testExportRightAfterOpenHasItsPicture() async throws {
+        guard VideoGradeRenderer.shared != nil else { throw XCTSkip("No Metal device") }
+        let folder = tempDir.appendingPathComponent("Quick", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let url = try await VideoTestClip.make(in: folder, "white.mov", width: 160, height: 90, fps: 30, seconds: 0.5, volume: 0) { _, _, _ in SIMD3(0.8, 0.8, 0.8) }
+        let (vm, host, handler) = makeHarness()
+        approveFolder(folder, host: host)
+        var p = VideoProject()
+        p.width = 160; p.height = 90; p.fps = 30
+        p.clips = [VideoClip(path: url.path, sourceDuration: 0.5)]
+        let tall = VideoVersion(name: "Tall", width: 90, height: 160)
+        p.versions = [tall]
+        let file = folder.appendingPathComponent("Quick.rbvideo")
+        try p.relativized(to: folder).encoded().write(to: file)
+        _ = try await callObj(handler, "video_project", ["action": .string("open"), "path": .string(file.path)])
+        XCTAssertTrue(vm.material.media.isEmpty, "nothing is open yet, or this tests nothing")
+
+        // The version asked for is the one used: YouTube takes no upright one.
+        let run = try await callObj(handler, "video_export", [
+            "folder": .string(folder.path), "sites": .array([.string("youtube"), .string("reels")]), "version": .string(tall.id.uuidString),
+            "extras": .object(["cover": .bool(true)]),
+        ])
+        let done = try await callObj(handler, "rawboy_jobs", ["action": .string("wait"), "job": .string(try XCTUnwrap(run["job"]?.stringValue)), "seconds": .double(35)])
+        let result = try XCTUnwrap(done["result"]?.objectValue)
+        let written = (result["written"]?.arrayValue ?? []).compactMap(\.objectValue)
+        XCTAssertEqual(written.first?["version"]?.stringValue, "Tall")
+        XCTAssertEqual((result["failed"]?.arrayValue ?? []).compactMap { $0.objectValue?["kind"]?.stringValue }, ["youtube"])
+        let cover = try XCTUnwrap(written.first { $0["kind"]?.stringValue == "cover" }?["file"]?.stringValue)
+        let source = try XCTUnwrap(CGImageSourceCreateWithURL(folder.appendingPathComponent(cover) as CFURL, nil))
+        let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        var pixel = [UInt8](repeating: 0, count: 4)
+        let context = try XCTUnwrap(CGContext(data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                              space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        XCTAssertGreaterThan(pixel[0], 30, "the cover picture is black")
+    }
+
+    @MainActor
+    func testProjectStaysWhileTheUsersFilesAreComing() async throws {
+        let (vm, host, handler) = makeHarness()
+        defer { withExtendedLifetime(host) {} }
+        vm.busy = "Developing a take…"
+        let refused = await callErr(handler, "video_project", ["action": .string("new")])
+        XCTAssertEqual(refused, .app_busy)
+        vm.busy = nil
+        // Markers alone are work too.
+        vm.edit { $0.markers = [VideoMarker(time: 0, name: "Plan")] }
+        let kept = await callErr(handler, "video_project", ["action": .string("new")])
+        XCTAssertEqual(kept, .not_allowed)
+        XCTAssertEqual(vm.project.markers.count, 1)
+    }
+
+    /** Where a file can't have two names (ExFAT, network drives): still nothing replaced, nothing copied, nothing left over. */
+    func testNamesOnDrivesWithoutLinks() throws {
+        let fm = FileManager.default
+        let temp = tempDir.appendingPathComponent(".made.part"), target = tempDir.appendingPathComponent("Film.mp4")
+        try Data("new".utf8).write(to: temp)
+        try AssistantPaths.claimAndRename(temp, to: target)
+        XCTAssertEqual(try Data(contentsOf: target), Data("new".utf8))
+        XCTAssertFalse(fm.fileExists(atPath: temp.path))
+
+        try Data("newer".utf8).write(to: temp)
+        XCTAssertThrowsError(try AssistantPaths.claimAndRename(temp, to: target)) { XCTAssertEqual(($0 as? POSIXError)?.code, .EEXIST) }
+        XCTAssertEqual(try Data(contentsOf: target), Data("new".utf8))
+
+        let gone = tempDir.appendingPathComponent(".gone.part"), other = tempDir.appendingPathComponent("Other.mp4")
+        XCTAssertThrowsError(try AssistantPaths.claimAndRename(gone, to: other))
+        XCTAssertFalse(fm.fileExists(atPath: other.path))
+    }
+
+    @MainActor
+    func testImportAsksForAllItsFoldersAndHasALimit() async throws {
+        let fm = FileManager.default
+        var paths: [AssistantJSON] = []
+        for name in ["A", "B"] {
+            let folder = tempDir.appendingPathComponent(name, isDirectory: true)
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+            try writeTinyPNG(to: folder.appendingPathComponent("one.png"))
+            paths.append(.string(folder.appendingPathComponent("one.png").path))
+        }
+        let (vm, host, handler) = makeHarness()
+        let refused = await callErr(handler, "video_import", ["paths": .array(paths), "expected_revision": .int(vm.revision)])
+        XCTAssertEqual(refused, .needs_approval)
+        XCTAssertEqual(host.approvals.pendingRequests.map(\.folderName), ["A", "B"])
+        XCTAssertTrue(host.jobs.list().isEmpty)
+
+        let many = Array(repeating: paths[0], count: AssistantCatalog.maxImportPaths + 1)
+        let tooMany = await callErr(handler, "video_import", ["paths": .array(many), "expected_revision": .int(vm.revision)])
+        XCTAssertEqual(tooMany, .invalid)
+    }
+
+    @MainActor
+    func testFindMediaSaysWhatItCouldNotRead() async throws {
+        let fm = FileManager.default
+        let folder = tempDir.appendingPathComponent("Locked", isDirectory: true)
+        let inner = folder.appendingPathComponent("inner", isDirectory: true)
+        try fm.createDirectory(at: inner, withIntermediateDirectories: true)
+        try writeTinyPNG(to: folder.appendingPathComponent("one.png"))
+        let (_, host, handler) = makeHarness()
+        approveFolder(folder, host: host)
+
+        try fm.setAttributes([.posixPermissions: 0o000], ofItemAtPath: inner.path)
+        defer { for f in [folder, inner] { try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: f.path) } }
+        let found = try await callObj(handler, "rawboy_find_media", ["folder": .string(folder.path)])
+        XCTAssertEqual(found["total"]?.intValue, 1)
+        XCTAssertEqual(found["unreadable_folders"]?.intValue, 1)
+
+        try fm.setAttributes([.posixPermissions: 0o000], ofItemAtPath: folder.path)
+        let locked = await callErr(handler, "rawboy_find_media", ["folder": .string(folder.path)])
+        XCTAssertEqual(locked, .failed)
+    }
+
+    @MainActor
+    func testVideoImportStaleWhenAtClipDeletedMidImport() async throws {
+        let fm = FileManager.default
+        let mediaDir = tempDir.appendingPathComponent("StaleImport", isDirectory: true)
+        try fm.createDirectory(at: mediaDir, withIntermediateDirectories: true)
+        let c1 = try await VideoTestClip.make(in: mediaDir, "a.mov", width: 320, height: 180, fps: 30, seconds: 0.5) { _, _, _ in SIMD3(0.4, 0.4, 0.4) }
+        let c2 = try await VideoTestClip.make(in: mediaDir, "b.mov", width: 320, height: 180, fps: 30, seconds: 0.5) { _, _, _ in SIMD3(0.6, 0.4, 0.4) }
+
+        let (vm, host, handler) = makeHarness()
+        approveFolder(mediaDir, host: host)
+
+        var p = VideoProject()
+        let existing = VideoClip(path: c1.path, sourceDuration: 0.5)
+        p.clips = [existing]
+        vm.use(p, url: nil, dirty: false)
+
+        // Start a drag so the import job waits on commit while we delete the `at` clip!
+        vm.beginDrag()
+        let started = try await callObj(handler, "video_import", [
+            "paths": .array([.string(c2.path)]),
+            "at": .string(existing.id.uuidString),
+            "expected_revision": .int(vm.revision),
+        ])
+        let jobID = try XCTUnwrap(started["job"]?.stringValue)
+        // Delete the target clip and finish the drag.
+        vm.drag { $0.clips.removeAll() }
+        vm.endDrag()
+
+        let done = try await callObj(handler, "rawboy_jobs", ["action": .string("wait"), "job": .string(jobID), "seconds": .double(15)])
+        XCTAssertEqual(done["state"]?.stringValue, "failed")
+        XCTAssertEqual(done["error"]?.objectValue?["code"]?.stringValue, "stale")
+        XCTAssertTrue(vm.project.clips.isEmpty)
     }
 }
 

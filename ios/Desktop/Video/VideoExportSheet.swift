@@ -152,10 +152,13 @@ struct VideoExportSheet: View {
                     Text(job.url.lastPathComponent).lineLimit(1)
                     Spacer()
                     switch job.state {
-                    case .waiting: Text("Waiting").foregroundStyle(.secondary)
+                    case .waiting:
+                        Text("Waiting").foregroundStyle(.secondary)
+                        Button("Cancel") { model.cancelExport(id: job.id) }.controlSize(.mini)
                     case .running(let p, let pass):
                         ProgressView(value: p).frame(width: 90)
                         Text("\(Int((p * 100).rounded())) %\(pass > 1 ? ", pass \(pass)" : "")").monospacedDigit()
+                        Button("Cancel") { model.cancelExport(id: job.id) }.controlSize(.mini)
                     case .done(let line): Text(line).foregroundStyle(.secondary)
                     case .failed(let why): Text(why).foregroundStyle(RawBoyColors.danger).lineLimit(2)
                     case .cancelled: Text("Cancelled").foregroundStyle(.secondary)

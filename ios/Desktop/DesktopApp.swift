@@ -38,11 +38,11 @@ struct RawBoyDesktopApp: App {
                     .tabItem { Label("General", systemImage: "gearshape") }
                 VideoScratchSettings()
                     .tabItem { Label("Video", systemImage: "film") }
-                #if DEBUG
                 AssistantSettingsView(
                     listening: model.assistant.listening,
                     stoppedByUser: model.assistant.stoppedByUser,
                     statusError: model.assistant.lastError,
+                    approvedFolders: model.assistant.approvedFolders,
                     modelInstalled: model.assistant.describeModelInstalled,
                     modelDownloading: model.assistant.describeModelDownloading,
                     modelDownloadProgress: model.assistant.describeModelDownloadProgress,
@@ -50,12 +50,13 @@ struct RawBoyDesktopApp: App {
                     modelError: model.assistant.describeModelError,
                     onToggle: { model.assistant.setEnabled($0) },
                     onAllowAgain: { model.assistant.allowAgain() },
+                    onRemoveApprovedFolder: { model.assistant.removeApprovedFolder($0) },
                     onDownloadModel: { model.assistant.downloadDescribeModel() },
                     onCancelDownload: { model.assistant.cancelDescribeModelDownload() },
                     onRemoveModel: { model.assistant.removeDescribeModel() }
                 )
+                .onAppear { model.assistant.approvals.refresh() }
                 .tabItem { Label("Claude", systemImage: "sparkles") }
-                #endif
             }
             .tint(DesktopTheme.amber)
         }
