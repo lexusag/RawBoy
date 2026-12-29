@@ -14,16 +14,23 @@ private final class FakeAssistantHost: AssistantHost {
     var describer: (any FrameDescribing)?
     var describeFreely = false
     var isAssistantEnabled = true
+    /** The app's own line and Stop, as `AssistantBridge` uses them. */
+    let activity: AssistantActivity
+    var isStopped: Bool { activity.isStopped }
 
     var describeModelInstalled: Bool { describer?.isModelInstalled ?? false }
 
     init(videoModel: VideoEditorModel) {
         self.videoModel = videoModel
+        activity = AssistantActivity(video: videoModel, jobs: jobs, linger: 0.15)
         videoModel.onProjectReplaced = { [weak self] in
             self?.jobs.cancelAll(reason: "A different project was opened.")
             self?.describeCache.clear()
         }
     }
+
+    func beginCall(label: String) -> UUID { activity.begin(label: label) }
+    func endCall(_ token: UUID) { activity.end(token) }
 }
 
 private final class FakeFrameDescriber: FrameDescribing, @unchecked Sendable {
@@ -153,6 +160,9 @@ final class AssistantTests: XCTestCase {
             "rawboy_jobs",
             "video_describe",
             "video_analyse",
+            "video_edit",
+            "video_undo",
+            "video_show",
         ])
         XCTAssertEqual(Set(names).count, names.count, "tool names must be unique")
         XCTAssertEqual(Set(names), AssistantHandler.supportedTools, "every catalog tool must have a handler and vice versa")
@@ -189,8 +199,13 @@ final class AssistantTests: XCTestCase {
             XCTAssertNoThrow(try JSONEncoder().encode(spec.inputSchema))
         }
 
-        // Reliability warnings on model-derived tools.
-        XCTAssertTrue(AssistantCatalog.spec(named: "video_describe")!.description.contains("may miss or misread"))
+        // Reliability warnings and PR 2 trial findings in tool descriptions.
+        let describeDesc = AssistantCatalog.spec(named: "video_describe")!.description
+        let jobsDesc = AssistantCatalog.spec(named: "rawboy_jobs")!.description
+        XCTAssertTrue(describeDesc.contains("may miss or misread"))
+        XCTAssertTrue(describeDesc.contains("at most 4"))
+        XCTAssertTrue(describeDesc.contains("whole timeline"))
+        XCTAssertTrue(jobsDesc.contains("At most 4"))
         XCTAssertTrue(AssistantCatalog.spec(named: "video_analyse")!.description.contains("can mishear"))
     }
 
@@ -282,7 +297,7 @@ final class AssistantTests: XCTestCase {
         XCTAssertEqual(badType.error?.code, .invalid)
 
         // Unknown tool rejected.
-        let unknownTool = await handler.handle(AssistantRequest(id: "4", tool: "video_edit"))
+        let unknownTool = await handler.handle(AssistantRequest(id: "4", tool: "video_export"))
         XCTAssertEqual(unknownTool.error?.code, .not_found)
         XCTAssertEqual(unknownTool.error?.allowed, AssistantCatalog.tools.map(\.name))
     }
@@ -1275,7 +1290,7 @@ final class AssistantTests: XCTestCase {
         p.clips = [VideoClip(photo: photo.path, seconds: 4)]
         vm.use(p, url: nil, dirty: false)
         let plain = try await finished(handler, "video_describe")
-        XCTAssertEqual(notes(plain), ["Words"])
+        XCTAssertEqual(notes(plain), ["Words"], "\(plain)")
 
         // A covered picture laid over an uncovered clip.
         var laid = VideoClip(photo: photo.path, seconds: 4)
@@ -1303,6 +1318,836 @@ final class AssistantTests: XCTestCase {
         let more = await callErr(handler, "video_analyse", ["what": .string("transcribe")])
         XCTAssertEqual(more, .app_busy)
         host.jobs.cancelAll(reason: "test")
+    }
+
+    // MARK: - PR 3: video_edit (all operations, named results, undo, UI invariants)
+
+    @MainActor
+    func testVideoEditAllOperationsNamedResultsUIInvariantsAndExactUndo() async throws {
+        let (vm, host, handler) = makeHarness()
+        defer { _ = host }
+
+        var p = VideoProject()
+        p.width = 1920
+        p.height = 1080
+        p.fps = 30
+        let c1 = VideoClip(path: "/clips/a.mov", sourceDuration: 10.0)
+        let c2 = VideoClip(path: "/clips/b.mov", sourceDuration: 8.0)
+        var photo = VideoClip(photo: "/clips/p.png", seconds: 4.0)
+        photo.sourceOut = 4.0
+        var holdClip = VideoClip(path: "/clips/a.mov", sourceDuration: 10.0)
+        holdClip.sourceIn = 2.0
+        holdClip.hold = 2.0
+        var music = VideoAudio(path: "/clips/song.wav")
+        music.volume = 1.0
+        music.fadeIn = 0
+        music.fadeOut = 2
+        p.clips = [c1, c2, photo, holdClip]
+        p.audio = [music]
+        p.transcripts[c1.path] = VideoTranscript(language: "en", words: [VideoWord(from: 0, to: 2, text: "Hello")])
+        vm.use(p, url: nil, dirty: false)
+
+        // Pin UI state before edit to verify video_edit NEVER touches selected, also, playhead or versionID.
+        vm.selected = c2.id
+        vm.also = [photo.id]
+        vm.seek(to: 3.5)
+        let beforeProject = vm.project
+        let rev0 = vm.revision
+
+        let editRes = try await callObj(handler, "video_edit", [
+            "expected_revision": .int(rev0),
+            "label": .string("assemble rough cut"),
+            "operations": .array([
+                // 0: version ("as": "reel") — must NOT switch vm.versionID!
+                .object(["op": .string("version"), "name": .string("Reels 9:16"), "width": .int(1080), "height": .int(1920), "as": .string("reel")]),
+                // 1: split c1 at 4.0 ("as": "c1b")
+                .object(["op": .string("split"), "clip": .string(c1.id.uuidString), "at": .double(4.0), "as": .string("c1b")]),
+                // 2: trim $c1b to [5.0, 9.0]
+                .object(["op": .string("trim"), "clip": .string("$c1b"), "from": .double(5.0), "to": .double(9.0)]),
+                // 3: move c2 before $c1b
+                .object(["op": .string("move"), "clip": .string(c2.id.uuidString), "before": .string("$c1b")]),
+                // 4: hide photo in $reel
+                .object(["op": .string("hide"), "clip": .string(photo.id.uuidString), "hidden": .bool(true), "version": .string("$reel")]),
+                // 5: speed on $c1b (2x + ramp), photo (length 6), holdClip (length 3.5)
+                .object(["op": .string("speed"), "clip": .string("$c1b"), "speed": .double(2.0), "ramp": .object(["shape": .string("slowMiddle"), "factor": .double(0.5)])]),
+                .object(["op": .string("speed"), "clip": .string(photo.id.uuidString), "length": .double(6.0)]),
+                .object(["op": .string("speed"), "clip": .string(holdClip.id.uuidString), "length": .double(3.5)]),
+                // 8: transition on c2
+                .object(["op": .string("transition"), "clip": .string(c2.id.uuidString), "kind": .string("fade"), "seconds": .double(0.6)]),
+                // 9: grade named clip (with source) and all clips (without source)
+                .object(["op": .string("grade"), "clips": .array([.string(c1.id.uuidString)]), "source": .string("appleLog"), "exposure_ev": .double(0.5), "contrast": .double(1.15)]),
+                .object(["op": .string("grade"), "all": .bool(true), "saturation": .double(1.1), "grain": .double(0.2)]),
+                // 11: captions on
+                .object(["op": .string("captions"), "on": .bool(true), "style": .string("bold"), "y": .double(0.75), "scale": .double(1.2), "highlight": .bool(true)]),
+                // 12: title create ("as": "intro") — gets freeWords & liftOverCaptions
+                .object(["op": .string("title"), "text": .string("Welcome"), "style": .string("caption"), "start": .double(0.2), "seconds": .double(3.0), "as": .string("intro")]),
+                // 13: title update ($intro)
+                .object(["op": .string("title"), "id": .string("$intro"), "text": .string("Welcome!"), "colour": .string("#ffeeaa")]),
+                // 14: sound on clip c1 and audio track music
+                .object(["op": .string("sound"), "clip": .string(c1.id.uuidString), "volume": .double(0.8), "fade_in": .double(0.3), "fade_out": .double(0.4)]),
+                .object(["op": .string("sound"), "id": .string(music.id.uuidString), "volume": .double(0.4), "fade_in": .double(1.0), "fade_out": .double(3.0)]),
+                // 16: framing on c1 in $reel
+                .object(["op": .string("framing"), "clip": .string(c1.id.uuidString), "version": .string("$reel"), "crop": .object(["zoom": .double(1.5), "center_x": .double(0.4), "center_y": .double(0.6)]), "fill": .string("blur")]),
+                // 17: marker add, rename, add+remove
+                .object(["op": .string("marker"), "at": .double(1.0), "name": .string("Intro")]),
+                .object(["op": .string("marker"), "at": .double(1.0), "name": .string("Opening")]),
+                .object(["op": .string("marker"), "at": .double(2.5), "name": .string("Temp")]),
+                .object(["op": .string("marker"), "at": .double(2.5), "remove": .bool(true)]),
+                // 21: remove holdClip
+                .object(["op": .string("remove"), "ids": .array([.string(holdClip.id.uuidString)])]),
+            ]),
+        ])
+
+        XCTAssertEqual(editRes["revision"]?.intValue, rev0 + 1)
+        XCTAssertEqual(editRes["label"]?.stringValue, "Claude: assemble rough cut")
+        XCTAssertEqual(editRes["changed"]?.boolValue, true)
+        XCTAssertEqual(vm.undoLabel, "Claude: assemble rough cut")
+        XCTAssertTrue(vm.canUndoAssistant)
+
+        // UI state untouched by video_edit!
+        XCTAssertEqual(vm.selected, c2.id)
+        XCTAssertEqual(vm.also, [photo.id])
+        XCTAssertEqual(vm.currentTime, 3.5, accuracy: 1e-6)
+        XCTAssertNil(vm.versionID, "version op must NOT switch active versionID")
+
+        // Verify named results and exact edited state.
+        let named = try XCTUnwrap(editRes["named"]?.objectValue)
+        let reelID = try XCTUnwrap(named["reel"]?.stringValue.flatMap(UUID.init))
+        let c1bID = try XCTUnwrap(named["c1b"]?.stringValue.flatMap(UUID.init))
+        let introID = try XCTUnwrap(named["intro"]?.stringValue.flatMap(UUID.init))
+
+        XCTAssertEqual(vm.project.clips.map(\.id), [c1.id, c2.id, c1bID, photo.id])
+        XCTAssertEqual(vm.project.clips[0].sourceIn, 0, accuracy: 1e-6)
+        XCTAssertEqual(vm.project.clips[0].sourceOut, 4, accuracy: 1e-6)
+        XCTAssertEqual(vm.project.clips[0].grade.source, .appleLog)
+        XCTAssertEqual(vm.project.clips[0].grade.exposureEv, 0.5, accuracy: 1e-6)
+        XCTAssertEqual(vm.project.clips[0].grade.saturation, 1.1, accuracy: 1e-6)
+        XCTAssertEqual(vm.project.clips[0].volume, 0.8, accuracy: 1e-6)
+        XCTAssertEqual(vm.project.clips[1].transition, VideoTransition(kind: .fade, duration: 0.6))
+        XCTAssertEqual(vm.project.clips[2].sourceIn, 5, accuracy: 1e-6)
+        XCTAssertEqual(vm.project.clips[2].sourceOut, 9, accuracy: 1e-6)
+        XCTAssertEqual(vm.project.clips[2].speed, 2.0, accuracy: 1e-6)
+        XCTAssertEqual(vm.project.clips[2].ramp?.shape, .slowMiddle)
+        XCTAssertEqual(vm.project.clips[3].duration, 6.0, accuracy: 1e-6)
+        XCTAssertEqual(vm.project.audio[0].volume, 0.4, accuracy: 1e-6)
+        XCTAssertEqual(vm.project.audio[0].fadeOut, 3.0, accuracy: 1e-6)
+        XCTAssertEqual(vm.project.captions.burnIn, true)
+        XCTAssertEqual(vm.project.captions.style, .bold)
+        XCTAssertEqual(vm.project.captions.y, 0.75, accuracy: 1e-6)
+        XCTAssertEqual(vm.project.markers, [VideoMarker(time: 1.0, name: "Opening")])
+        let createdTitle = try XCTUnwrap(vm.project.titles.first { $0.id == introID })
+        XCTAssertEqual(createdTitle.text, "Welcome!")
+        XCTAssertEqual(createdTitle.colour, "#FFEEAA")
+        // Title style `.caption` starts at y = 0.9, so liftOverCaptions/freeWords lifted it above captions in upright version.
+        let reelProj = vm.project.applied(reelID)
+        XCTAssertEqual(reelProj.width, 1080)
+        XCTAssertEqual(reelProj.height, 1920)
+        XCTAssertTrue(reelProj.clips[3].hidden)
+        XCTAssertEqual(reelProj.clips[0].crop, VideoCrop(zoom: 1.5, centerX: 0.4, centerY: 0.6))
+        XCTAssertEqual(reelProj.clips[0].fill, .blur)
+
+        // One video_undo restores the ENTIRE project bit-for-bit!
+        let undoRes = try await callObj(handler, "video_undo", ["expected_revision": .int(vm.revision)])
+        XCTAssertEqual(undoRes["undone"]?.stringValue, "Claude: assemble rough cut")
+        XCTAssertEqual(undoRes["revision"]?.intValue, rev0 + 2)
+        XCTAssertEqual(undoRes["can_undo_more"]?.boolValue, false)
+        XCTAssertEqual(vm.project, beforeProject)
+    }
+
+    @MainActor
+    func testKeepRangesSpeedRampCoversVersionTransitionAndCarry() async throws {
+        let (vm, host, handler) = makeHarness()
+        defer { _ = host }
+
+        var p = VideoProject()
+        p.fps = 30
+        var c1 = VideoClip(path: "/clips/talk.mov", sourceDuration: 12.0)
+        c1.sourceIn = 1.0
+        c1.sourceOut = 11.0
+        c1.speed = 2.0
+        c1.setRamp(.slowMiddle, factor: 0.5)
+        let cover = VideoCover(kind: .blur, track: VideoTrack(points: [
+            VideoTrackPoint(t: 0.0, x: 0.5, y: 0.5, w: 0.2, h: 0.2),
+            VideoTrackPoint(t: 12.0, x: 0.5, y: 0.5, w: 0.2, h: 0.2),
+        ]))
+        c1.covers = [cover]
+        c1.searched = VideoCoverSearch(parts: [.face], from: 0.0, to: 12.0)
+
+        var c2 = VideoClip(path: "/clips/end.mov", sourceDuration: 4.0)
+        c2.transition = VideoTransition(kind: .fade, duration: 0.5)
+
+        p.clips = [c1, c2]
+        let v = p.addVersion(name: "Square", width: 1080, height: 1080)
+        p.setFraming(c1.id, in: v.id) { $0.crop = VideoCrop(zoom: 1.8, centerX: 0.3, centerY: 0.4) }
+        let c2OriginalStart = p.starts[1]
+        p.titles = [VideoTitle(start: c2OriginalStart + 1.0, text: "End card", style: .plain)]
+        p.markers = [VideoMarker(time: c2OriginalStart + 0.5, name: "Outro")]
+        vm.use(p, url: nil, dirty: false)
+        let before = vm.project
+
+        // Keep unsorted, overlapping/touching ranges: [7, 10] and [1, 3] + [3, 4.5] -> merged [[1, 4.5], [7, 10]].
+        let res = try await callObj(handler, "video_edit", [
+            "expected_revision": .int(vm.revision),
+            "label": .string("cut pause"),
+            "operations": .array([
+                .object([
+                    "op": .string("keep_ranges"),
+                    "clip": .string(c1.id.uuidString),
+                    "ranges": .array([
+                        .array([.double(7.0), .double(10.0)]),
+                        .array([.double(1.0), .double(3.0)]),
+                        .array([.double(3.0), .double(4.5)]),
+                    ]),
+                ]),
+            ]),
+        ])
+
+        let parts = try XCTUnwrap(res["results"]?.arrayValue?.first?.objectValue?["parts"]?.arrayValue)
+        XCTAssertEqual(parts.count, 2)
+        // First kept part starts at original sourceIn (1.0), so it keeps c1.id!
+        XCTAssertEqual(parts[0].arrayValue?[0].stringValue, c1.id.uuidString)
+        XCTAssertEqual(parts[0].arrayValue?[1].doubleValue ?? -1, 1.0, accuracy: 1e-3)
+        XCTAssertEqual(parts[0].arrayValue?[2].doubleValue ?? -1, 4.5, accuracy: 1e-3)
+
+        let secondID = try XCTUnwrap(parts[1].arrayValue?[0].stringValue.flatMap(UUID.init))
+        XCTAssertNotEqual(secondID, c1.id)
+        XCTAssertEqual(parts[1].arrayValue?[1].doubleValue ?? -1, 7.0, accuracy: 1e-3)
+        XCTAssertEqual(parts[1].arrayValue?[2].doubleValue ?? -1, 10.0, accuracy: 1e-3)
+
+        XCTAssertEqual(vm.project.clips.count, 3)
+        // Both kept parts keep ramp, speed, covers, and version framing!
+        for k in 0..<2 {
+            XCTAssertEqual(vm.project.clips[k].speed, 2.0, accuracy: 1e-6)
+            XCTAssertEqual(vm.project.clips[k].ramp, c1.ramp)
+            XCTAssertEqual(vm.project.clips[k].covers, [cover])
+            XCTAssertEqual(vm.project.applied(v.id).clips[k].crop, VideoCrop(zoom: 1.8, centerX: 0.3, centerY: 0.4))
+        }
+        // Neighbour c2 keeps its transition overlapping the last kept part.
+        XCTAssertEqual(vm.project.clips[2].id, c2.id)
+        XCTAssertEqual(vm.project.clips[2].transition, VideoTransition(kind: .fade, duration: 0.5))
+        XCTAssertGreaterThan(vm.project.overlap(2), 0)
+
+        // Title and marker on c2 were carried to c2's new timeline start!
+        let c2NewStart = vm.project.starts[2]
+        XCTAssertLessThan(c2NewStart, c2OriginalStart)
+        XCTAssertEqual(vm.project.titles[0].start, c2NewStart + 1.0, accuracy: 1e-3)
+        XCTAssertEqual(vm.project.markers[0].time, c2NewStart + 0.5, accuracy: 1e-3)
+
+        // Undo restores everything exactly.
+        vm.undo()
+        XCTAssertEqual(vm.project, before)
+
+        // When first kept range does NOT start at sourceIn, it gets a NEW id (original clip id is discarded).
+        let res2 = try await callObj(handler, "video_edit", [
+            "expected_revision": .int(vm.revision),
+            "label": .string("keep middle"),
+            "operations": .array([
+                .object([
+                    "op": .string("keep_ranges"),
+                    "clip": .string(c1.id.uuidString),
+                    "ranges": .array([.array([.double(2.0), .double(5.0)])]),
+                    "as": .string("mid"),
+                ]),
+            ]),
+        ])
+        let midID = try XCTUnwrap(res2["named"]?.objectValue?["mid"]?.stringValue.flatMap(UUID.init))
+        XCTAssertNotEqual(midID, c1.id)
+        XCTAssertEqual(vm.project.clips[0].id, midID)
+        XCTAssertEqual(vm.project.clips[0].sourceIn, 2.0, accuracy: 1e-3)
+        XCTAssertEqual(vm.project.clips[0].sourceOut, 5.0, accuracy: 1e-3)
+
+        // Error cases for keep_ranges: out-of-range (no clamping!), too short (< minimumClip), photo, freeze frame.
+        vm.use(before, url: nil, dirty: false)
+        var photoProj = before
+        let ph = VideoClip(photo: "/p.png", seconds: 4)
+        var hz = VideoClip(path: "/h.mov", sourceDuration: 5)
+        hz.hold = 2
+        photoProj.clips.append(contentsOf: [ph, hz])
+        vm.use(photoProj, url: nil, dirty: false)
+
+        let outOfRange = await handler.handle(AssistantRequest(id: "kr1", tool: "video_edit", arguments: [
+            "expected_revision": .int(vm.revision), "label": .string("bad"),
+            "operations": .array([.object(["op": .string("keep_ranges"), "clip": .string(c1.id.uuidString), "ranges": .array([.array([.double(0.5), .double(3.0)])])])]),
+        ]))
+        XCTAssertEqual(outOfRange.error?.code, .invalid)
+        XCTAssertTrue(outOfRange.error?.message.contains("Operation 0") == true)
+
+        // At 2x speed, 0.04s source = 0.02s timeline < 1/30s (0.033s) -> rejected!
+        let tooShort = await handler.handle(AssistantRequest(id: "kr2", tool: "video_edit", arguments: [
+            "expected_revision": .int(vm.revision), "label": .string("short"),
+            "operations": .array([.object(["op": .string("keep_ranges"), "clip": .string(c1.id.uuidString), "ranges": .array([.array([.double(1.0), .double(1.04)])])])]),
+        ]))
+        XCTAssertEqual(tooShort.error?.code, .invalid)
+        XCTAssertTrue(tooShort.error?.message.contains("Operation 0") == true)
+
+        let onPhoto = await callErr(handler, "video_edit", [
+            "expected_revision": .int(vm.revision), "label": .string("photo"),
+            "operations": .array([.object(["op": .string("keep_ranges"), "clip": .string(ph.id.uuidString), "ranges": .array([.array([.double(0), .double(2)])])])]),
+        ])
+        XCTAssertEqual(onPhoto, .invalid)
+
+        let onHold = await callErr(handler, "video_edit", [
+            "expected_revision": .int(vm.revision), "label": .string("hold"),
+            "operations": .array([.object(["op": .string("keep_ranges"), "clip": .string(hz.id.uuidString), "ranges": .array([.array([.double(0), .double(1)])])])]),
+        ])
+        XCTAssertEqual(onHold, .invalid)
+    }
+
+    @MainActor
+    func testVideoEditInvalidMiddleOperationNamesIndexAndChangesNothing() async throws {
+        let (vm, host, handler) = makeHarness()
+        defer { _ = host }
+        let p = sampleProject()
+        let c1 = p.clips[0], c2 = p.clips[1]
+        vm.use(p, url: nil, dirty: false)
+        let before = vm.project
+        let rev = vm.revision
+
+        // 1. Unknown id in remove at operation 1 -> error names "Operation 1", nothing changes.
+        let r1 = await handler.handle(AssistantRequest(id: "e1", tool: "video_edit", arguments: [
+            "expected_revision": .int(rev),
+            "label": .string("bad remove"),
+            "operations": .array([
+                .object(["op": .string("grade"), "clips": .array([.string(c1.id.uuidString)]), "exposure_ev": .double(0.5)]),
+                .object(["op": .string("remove"), "ids": .array([.string(UUID().uuidString)])]),
+            ]),
+        ]))
+        XCTAssertEqual(r1.error?.code, .not_found)
+        XCTAssertTrue(r1.error?.message.contains("Operation 1") == true)
+        XCTAssertEqual(vm.project, before)
+        XCTAssertEqual(vm.revision, rev)
+
+        // 2. Undefined $name at operation 1 -> error names "Operation 1", nothing changes.
+        let r2 = await handler.handle(AssistantRequest(id: "e2", tool: "video_edit", arguments: [
+            "expected_revision": .int(rev),
+            "label": .string("undef ref"),
+            "operations": .array([
+                .object(["op": .string("grade"), "clips": .array([.string(c1.id.uuidString)]), "exposure_ev": .double(0.5)]),
+                .object(["op": .string("move"), "clip": .string("$missing"), "to_end": .bool(true)]),
+            ]),
+        ]))
+        XCTAssertEqual(r2.error?.code, .not_found)
+        XCTAssertTrue(r2.error?.message.contains("Operation 1") == true)
+        XCTAssertEqual(vm.project, before)
+
+        // 3. Duplicate "as" name at operation 1 -> error names "Operation 1", nothing changes.
+        let r3 = await handler.handle(AssistantRequest(id: "e3", tool: "video_edit", arguments: [
+            "expected_revision": .int(rev),
+            "label": .string("dup as"),
+            "operations": .array([
+                .object(["op": .string("version"), "name": .string("A"), "width": .int(1080), "height": .int(1920), "as": .string("v")]),
+                .object(["op": .string("version"), "name": .string("B"), "width": .int(1080), "height": .int(1080), "as": .string("v")]),
+            ]),
+        ]))
+        XCTAssertEqual(r3.error?.code, .invalid)
+        XCTAssertTrue(r3.error?.message.contains("Operation 1") == true)
+        XCTAssertEqual(vm.project, before)
+
+        // 4. Referencing a clip removed by an earlier operation -> error names "Operation 1", nothing changes.
+        let r4 = await handler.handle(AssistantRequest(id: "e4", tool: "video_edit", arguments: [
+            "expected_revision": .int(rev),
+            "label": .string("use removed"),
+            "operations": .array([
+                .object(["op": .string("remove"), "ids": .array([.string(c2.id.uuidString)])]),
+                .object(["op": .string("grade"), "clips": .array([.string(c2.id.uuidString)]), "exposure_ev": .double(0.2)]),
+            ]),
+        ]))
+        XCTAssertEqual(r4.error?.code, .not_found)
+        XCTAssertTrue(r4.error?.message.contains("Operation 1") == true)
+        XCTAssertEqual(vm.project, before)
+    }
+
+    @MainActor
+    func testVideoEditRangesSourceRuleAndLabelSanitization() async throws {
+        let (vm, host, handler) = makeHarness()
+        defer { _ = host }
+        let p = sampleProject()
+        let c1 = p.clips[0], c2 = p.clips[1], music = p.audio[0]
+        vm.use(p, url: nil, dirty: false)
+        let rev = vm.revision
+
+        let badOps: [[String: AssistantJSON]] = [
+            ["op": .string("speed"), "clip": .string(c1.id.uuidString), "speed": .double(25.0)],
+            ["op": .string("speed"), "clip": .string(c1.id.uuidString), "speed": .double(0.05)],
+            ["op": .string("speed"), "clip": .string(c1.id.uuidString), "length": .double(0.01)],
+            ["op": .string("speed"), "clip": .string(c1.id.uuidString), "ramp": .object(["shape": .string("slowMiddle"), "factor": .double(9.0)])],
+            ["op": .string("sound"), "clip": .string(c1.id.uuidString), "volume": .double(2.0)],
+            ["op": .string("sound"), "clip": .string(c1.id.uuidString), "fade_in": .double(6.0)],
+            ["op": .string("sound"), "id": .string(music.id.uuidString), "fade_out": .double(12.0)],
+            ["op": .string("grade"), "clips": .array([.string(c1.id.uuidString)]), "exposure_ev": .double(4.0)],
+            ["op": .string("grade"), "clips": .array([.string(c1.id.uuidString)]), "contrast": .double(0.2)],
+            ["op": .string("grade"), "clips": .array([.string(c1.id.uuidString)]), "saturation": .double(3.0)],
+            ["op": .string("grade"), "all": .bool(true), "source": .string("appleLog")],
+            ["op": .string("transition"), "clip": .string(c2.id.uuidString), "kind": .string("fade"), "seconds": .double(5.0)],
+            ["op": .string("transition"), "clip": .string(c1.id.uuidString), "kind": .string("fade")],
+            ["op": .string("framing"), "clip": .string(c1.id.uuidString), "crop": .object(["zoom": .double(5.0)])],
+            ["op": .string("title"), "text": .string("Hi"), "style": .string("plain"), "start": .double(0), "seconds": .double(30.0)],
+            ["op": .string("captions"), "on": .bool(true), "y": .double(0.01)],
+            ["op": .string("version"), "name": .string("Odd"), "width": .int(1081), "height": .int(1920)],
+        ]
+        for (i, op) in badOps.enumerated() {
+            let err = await callErr(handler, "video_edit", [
+                "expected_revision": .int(rev),
+                "label": .string("range test \(i)"),
+                "operations": .array([.object(op)]),
+            ])
+            XCTAssertEqual(err, .invalid, "case \(i) (\(op["op"] ?? .null)) must be rejected")
+        }
+        XCTAssertEqual(vm.revision, rev)
+
+        // Label with newlines and control characters is cleaned; overly long or empty labels are rejected.
+        let badLong = await callErr(handler, "video_edit", [
+            "expected_revision": .int(rev),
+            "label": .string(String(repeating: "a", count: 81)),
+            "operations": .array([.object(["op": .string("marker"), "at": .double(1.0)])]),
+        ])
+        XCTAssertEqual(badLong, .invalid)
+
+        let badEmpty = await callErr(handler, "video_edit", [
+            "expected_revision": .int(rev),
+            "label": .string("\n\t\u{0007}  "),
+            "operations": .array([.object(["op": .string("marker"), "at": .double(1.0)])]),
+        ])
+        XCTAssertEqual(badEmpty, .invalid)
+
+        let cleaned = try await callObj(handler, "video_edit", [
+            "expected_revision": .int(rev),
+            "label": .string("cut\n14\r\tpauses\u{0007}!"),
+            "operations": .array([.object(["op": .string("marker"), "at": .double(1.0)])]),
+        ])
+        XCTAssertEqual(cleaned["label"]?.stringValue, "Claude: cut 14 pauses!")
+        XCTAssertEqual(vm.undoLabel, "Claude: cut 14 pauses!")
+    }
+
+    // MARK: - PR 3: Section 7 Cover Protection
+
+    @MainActor
+    func testCoverProtectionAcrossEveryOperationAndVersion() async throws {
+        let (vm, host, handler) = makeHarness()
+        defer { _ = host }
+
+        var p = VideoProject()
+        p.fps = 30
+        var c1 = VideoClip(path: "/clips/covered.mov", sourceDuration: 10.0)
+        c1.sourceIn = 2.0
+        c1.sourceOut = 8.0
+        let cover = VideoCover(kind: .blur, track: VideoTrack(points: [
+            VideoTrackPoint(t: 2.0, x: 0.5, y: 0.5, w: 0.2, h: 0.2),
+            VideoTrackPoint(t: 8.0, x: 0.5, y: 0.5, w: 0.2, h: 0.2),
+        ]))
+        c1.covers = [cover]
+        c1.searched = VideoCoverSearch(parts: [.face], from: 2.0, to: 8.0)
+
+        let c2 = VideoClip(path: "/clips/plain.mov", sourceDuration: 5.0)
+        p.clips = [c1, c2]
+        p.autoCover = VideoAutoCover(search: .faces, look: VideoCover(kind: .blur, track: VideoTrack(points: [])), bareOnly: false, detection: 70)
+        let ver = p.addVersion(name: "Reels", width: 1080, height: 1920)
+        vm.use(p, url: nil, dirty: false)
+        let before = vm.project
+
+        // 1. Unknown cover/Auto Cover/Detection/coversShown fields are rejected on every op.
+        for op: [String: AssistantJSON] in [
+            ["op": .string("grade"), "clips": .array([.string(c1.id.uuidString)]), "exposure_ev": .double(0.1), "covers_shown": .bool(false)],
+            ["op": .string("version"), "name": .string("X"), "width": .int(1080), "height": .int(1920), "covers_shown": .bool(false)],
+            ["op": .string("framing"), "clip": .string(c1.id.uuidString), "fill": .string("blur"), "auto_cover": .null],
+            ["op": .string("captions"), "on": .bool(false), "detection": .int(0)],
+            ["op": .string("hide"), "clip": .string(c1.id.uuidString), "hidden": .bool(true), "bare_only": .bool(true)],
+        ] {
+            let err = await callErr(handler, "video_edit", [
+                "expected_revision": .int(vm.revision), "label": .string("try cover field"),
+                "operations": .array([.object(op)]),
+            ])
+            XCTAssertEqual(err, .invalid)
+        }
+
+        // 2. Trying to remove a cover UUID directly is refused with not_allowed.
+        let rmCov = await callErr(handler, "video_edit", [
+            "expected_revision": .int(vm.revision), "label": .string("remove cover"),
+            "operations": .array([.object(["op": .string("remove"), "ids": .array([.string(cover.id.uuidString)])])]),
+        ])
+        XCTAssertEqual(rmCov, .not_allowed)
+
+        // 3. Trimming a covered clip LONGER past its cover's [2, 8] span is refused with not_allowed.
+        let extLeft = await callErr(handler, "video_edit", [
+            "expected_revision": .int(vm.revision), "label": .string("extend left"),
+            "operations": .array([.object(["op": .string("trim"), "clip": .string(c1.id.uuidString), "from": .double(1.0)])]),
+        ])
+        XCTAssertEqual(extLeft, .not_allowed)
+
+        let extRight = await callErr(handler, "video_edit", [
+            "expected_revision": .int(vm.revision), "label": .string("extend right"),
+            "operations": .array([.object(["op": .string("trim"), "clip": .string(c1.id.uuidString), "to": .double(9.0)])]),
+        ])
+        XCTAssertEqual(extRight, .not_allowed)
+
+        // 4. A transition lays the used parts of two clips over each other and shows nothing beyond them: a cover that follows
+        // something for a part of its clip only is no reason to refuse one, and stays as it is.
+        var partialProj = p
+        partialProj.clips[0].sourceIn = 1.0
+        partialProj.clips[0].sourceOut = 9.0
+        vm.use(partialProj, url: nil, dirty: false)
+        _ = try await callObj(handler, "video_edit", [
+            "expected_revision": .int(vm.revision), "label": .string("transition"),
+            "operations": .array([.object(["op": .string("transition"), "clip": .string(c2.id.uuidString), "kind": .string("fade"), "seconds": .double(0.5)])]),
+        ])
+        XCTAssertEqual(vm.project.clips[0].covers, [cover])
+        XCTAssertEqual(vm.project.duration, partialProj.duration - 0.5, accuracy: 1e-9)
+
+        // 5. Safe operations on covered footage (trim shorter, split, speed, move, hide, reframe, transition within cover range) ALL succeed and keep covers identical!
+        vm.use(before, url: nil, dirty: false)
+        _ = try await callObj(handler, "video_edit", [
+            "expected_revision": .int(vm.revision),
+            "label": .string("safe edits on covered clip"),
+            "operations": .array([
+                .object(["op": .string("trim"), "clip": .string(c1.id.uuidString), "from": .double(2.5), "to": .double(7.5)]),
+                .object(["op": .string("split"), "clip": .string(c1.id.uuidString), "at": .double(5.0), "as": .string("half2")]),
+                .object(["op": .string("speed"), "clip": .string("$half2"), "speed": .double(1.5)]),
+                .object(["op": .string("framing"), "clip": .string(c1.id.uuidString), "version": .string(ver.id.uuidString), "crop": .object(["zoom": .double(2.0)])]),
+                .object(["op": .string("hide"), "clip": .string("$half2"), "hidden": .bool(true), "version": .string(ver.id.uuidString)]),
+                .object(["op": .string("transition"), "clip": .string(c2.id.uuidString), "kind": .string("fade"), "seconds": .double(0.5)]),
+            ]),
+        ])
+        XCTAssertEqual(vm.project.clips[0].covers, [cover])
+        XCTAssertEqual(vm.project.clips[1].covers, [cover])
+        XCTAssertEqual(vm.project.autoCover, before.autoCover)
+        XCTAssertTrue(vm.project.coversShown)
+        XCTAssertTrue(vm.project.versions[0].coversShown)
+
+        // 6. Cutting away a covered clip completely (remove) IS allowed.
+        _ = try await callObj(handler, "video_edit", [
+            "expected_revision": .int(vm.revision),
+            "label": .string("remove covered clip"),
+            "operations": .array([.object(["op": .string("remove"), "ids": .array([.string(c1.id.uuidString)])])]),
+        ])
+        XCTAssertFalse(vm.project.clips.contains { $0.id == c1.id })
+
+        // 7. Direct unit tests on AssistantEdits.verifyCovers for every mutation kind.
+        let lineage = Dictionary(uniqueKeysWithValues: before.clips.map { ($0.id, $0) })
+        let mutations: [(String, (inout VideoProject) -> Void)] = [
+            ("autoCover off", { $0.autoCover = nil }),
+            ("lower detection", { $0.autoCover?.detection = 50 }),
+            ("toggle bareOnly", { $0.autoCover?.bareOnly = true }),
+            ("main coversShown off", { $0.coversShown = false }),
+            ("version coversShown off", { $0.versions[0].coversShown = false }),
+            ("new version coversShown off", { var nv = VideoVersion(name: "Sneaky", width: 1080, height: 1080); nv.coversShown = false; $0.versions.append(nv) }),
+            ("remove cover", { $0.clips[0].covers.removeAll() }),
+            ("shrink cover", { $0.clips[0].covers[0].size = 0.8 }),
+            ("move cover", { $0.clips[0].covers[0].track.points[0].x = 0.1 }),
+            ("change cover look", { $0.clips[0].covers[0].kind = .leak }),
+            ("modify cover on hidden clip", { $0.clips[0].hidden = true; $0.clips[0].covers[0].size = 0.7 }),
+        ]
+        for (name, mutate) in mutations {
+            var tampered = before
+            mutate(&tampered)
+            XCTAssertThrowsError(try AssistantEdits.verifyCovers(before: before, after: tampered, lineage: lineage, opIndex: 0), "\(name) must be refused") { err in
+                XCTAssertEqual((err as? AssistantError)?.code, .not_allowed, name)
+            }
+        }
+    }
+
+    // MARK: - PR 3: video_undo, video_show, stale revision, dragging, visible status & Stop
+
+    @MainActor
+    func testVideoUndoOwnershipStaleAndDragWaiting() async throws {
+        let recovery = tempDir.appendingPathComponent("drag-autosave", isDirectory: true)
+        let vm = VideoEditorModel(store: store, recovery: recovery)
+        let host = FakeAssistantHost(videoModel: vm)
+        let handler = AssistantHandler(host: host, dragWaitSeconds: 0.25)
+
+        vm.use(sampleProject(), url: nil, dirty: false)
+        let c1 = vm.project.clips[0]
+
+        // Nothing to undo -> invalid.
+        let emptyUndo = await callErr(handler, "video_undo", ["expected_revision": .int(vm.revision)])
+        XCTAssertEqual(emptyUndo, .invalid)
+
+        // User edit -> video_undo refuses (not Claude's step).
+        vm.edit { $0.fadeIn = 0.5 }
+        XCTAssertFalse(vm.canUndoAssistant)
+        let userStep = await callErr(handler, "video_undo", ["expected_revision": .int(vm.revision)])
+        XCTAssertEqual(userStep, .not_allowed)
+
+        // Claude edit -> video_undo succeeds; second video_undo refuses (back to user step).
+        _ = try await callObj(handler, "video_edit", [
+            "expected_revision": .int(vm.revision),
+            "label": .string("trim start"),
+            "operations": .array([.object(["op": .string("trim"), "clip": .string(c1.id.uuidString), "from": .double(2.0)])]),
+        ])
+        let staleEdit = await callErr(handler, "video_edit", [
+            "expected_revision": .int(vm.revision - 1),
+            "label": .string("stale"),
+            "operations": .array([.object(["op": .string("marker"), "at": .double(1.0)])]),
+        ])
+        XCTAssertEqual(staleEdit, .stale)
+
+        let staleUndo = await callErr(handler, "video_undo", ["expected_revision": .int(vm.revision - 1)])
+        XCTAssertEqual(staleUndo, .stale)
+
+        let undone = try await callObj(handler, "video_undo", ["expected_revision": .int(vm.revision)])
+        XCTAssertEqual(undone["can_undo_more"]?.boolValue, false)
+        XCTAssertEqual(vm.project.clips[0].sourceIn, 1.0004, accuracy: 1e-4)
+
+        let afterUndo = await callErr(handler, "video_undo", ["expected_revision": .int(vm.revision)])
+        XCTAssertEqual(afterUndo, .not_allowed)
+
+        // While dragging: times out with app_busy if drag doesn't end within dragWaitSeconds.
+        vm.beginDrag()
+        let busyDrag = await callErr(handler, "video_edit", [
+            "expected_revision": .int(vm.revision),
+            "label": .string("during drag"),
+            "operations": .array([.object(["op": .string("marker"), "at": .double(1.0)])]),
+        ])
+        XCTAssertEqual(busyDrag, .app_busy)
+        vm.cancelDrag()
+
+        // Drag that finishes before timeout lets the edit proceed cleanly.
+        vm.beginDrag()
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 60_000_000)
+            vm.cancelDrag()
+        }
+        let afterDrag = try await callObj(handler, "video_edit", [
+            "expected_revision": .int(vm.revision),
+            "label": .string("after drag"),
+            "operations": .array([.object(["op": .string("marker"), "at": .double(1.5), "name": .string("Beat")])]),
+        ])
+        XCTAssertEqual(afterDrag["changed"]?.boolValue, true)
+    }
+
+    @MainActor
+    func testVideoShowSelectsAndSeeksWithoutChangingRevision() async throws {
+        let (vm, host, handler) = makeHarness()
+        defer { _ = host }
+        var p = sampleProject()
+        p.clips[0].speed = 2.0
+        vm.use(p, url: nil, dirty: false)
+        let c1 = p.clips[0], c2 = p.clips[1]
+        let rev = vm.revision
+
+        let shown1 = try await callObj(handler, "video_show", ["clip": .string(c1.id.uuidString), "at": .double(5.0)])
+        XCTAssertEqual(vm.selected, c1.id)
+        XCTAssertEqual(vm.currentTime, c1.offset(ofSource: 5.0), accuracy: 1e-3)
+        XCTAssertEqual(shown1["timeline_time"]?.doubleValue ?? -1, c1.offset(ofSource: 5.0), accuracy: 1e-3)
+        XCTAssertEqual(vm.revision, rev, "video_show must not bump revision")
+        XCTAssertFalse(vm.canUndo)
+
+        // Default `at` seeks to clip start.
+        _ = try await callObj(handler, "video_show", ["clip": .string(c2.id.uuidString)])
+        XCTAssertEqual(vm.selected, c2.id)
+        XCTAssertEqual(vm.currentTime, vm.shown.starts[1], accuracy: 1e-3)
+
+        // Invalid `at` outside source range and unknown clip id.
+        let badAt = await callErr(handler, "video_show", ["clip": .string(c1.id.uuidString), "at": .double(99.0)])
+        XCTAssertEqual(badAt, .invalid)
+        let badClip = await callErr(handler, "video_show", ["clip": .string(UUID().uuidString)])
+        XCTAssertEqual(badClip, .not_found)
+        let badExtra = await callErr(handler, "video_show", ["clip": .string(c1.id.uuidString), "extra": .bool(true)])
+        XCTAssertEqual(badExtra, .invalid)
+    }
+
+    @MainActor
+    func testVisibleLineAndStopCancelsJobsAbortsWaitingEditAndRefusesUntilAllowed() async throws {
+        let recovery = tempDir.appendingPathComponent("stop-autosave", isDirectory: true)
+        let vm = VideoEditorModel(store: store, recovery: recovery)
+        let host = FakeAssistantHost(videoModel: vm)
+        let handler = AssistantHandler(host: host, dragWaitSeconds: 2.0)
+
+        let p = sampleProject()
+        vm.use(p, url: nil, dirty: false)
+        let before = vm.project
+
+        // 1. Running background job updates Video window's visible status line; Stop cancels it and sets .stopped.
+        let started = expectation(description: "job started")
+        vm.captioner = FakeCaptioner { _, _, work in
+            started.fulfill()
+            while !work.isCancelled { try await Task.sleep(nanoseconds: 15_000_000) }
+            throw CancellationError()
+        }
+        let jobStart = try await callObj(handler, "video_analyse", ["what": .string("transcribe"), "clip": .string(p.clips[0].id.uuidString)])
+        let jobID = try XCTUnwrap(jobStart["job"]?.stringValue)
+        await fulfillment(of: [started], timeout: 2)
+        // Let onChange task flush on MainActor.
+        try await Task.sleep(nanoseconds: 30_000_000)
+        if case .working(let line) = vm.assistantStatus {
+            XCTAssertTrue(line.hasPrefix("Claude: "), "unexpected status line: \(line)")
+        } else {
+            XCTFail("expected .working status while job runs, got \(String(describing: vm.assistantStatus))")
+        }
+
+        // Click Stop in the Video window.
+        vm.onStopAssistant?()
+        XCTAssertEqual(vm.assistantStatus, .stopped)
+        let jobFinal = await host.jobs.wait(id: jobID, seconds: 2)
+        XCTAssertEqual(jobFinal?.state, .cancelled)
+        XCTAssertTrue(vm.project.transcripts.isEmpty)
+
+        // All further calls are refused while stopped.
+        let refusedStatus = await callErr(handler, "rawboy_status")
+        XCTAssertEqual(refusedStatus, .not_allowed)
+        let refusedEdit = await callErr(handler, "video_edit", [
+            "expected_revision": .int(vm.revision),
+            "label": .string("blocked"),
+            "operations": .array([.object(["op": .string("marker"), "at": .double(1.0)])]),
+        ])
+        XCTAssertEqual(refusedEdit, .not_allowed)
+
+        // Click Allow Again -> status clears and calls work again.
+        vm.onAllowAssistant?()
+        XCTAssertNil(vm.assistantStatus)
+        _ = try await callObj(handler, "rawboy_status")
+
+        // 2. Stop during a waiting video_edit (held by drag): visible line shows label, Stop aborts cleanly with nothing changed.
+        vm.beginDrag()
+        let editTask = Task { @MainActor in
+            await handler.handle(AssistantRequest(id: "s1", tool: "video_edit", arguments: [
+                "expected_revision": .int(vm.revision),
+                "label": .string("cutting 14 pauses"),
+                "operations": .array([.object(["op": .string("marker"), "at": .double(1.0), "name": .string("ShouldNotApply")])]),
+            ]))
+        }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        // The line would push the timeline down under the mouse: it waits for the drag to end.
+        XCTAssertNil(vm.assistantStatus)
+
+        vm.onStopAssistant?()
+        let resp = await editTask.value
+        vm.cancelDrag()
+        XCTAssertEqual(resp.error?.code, .not_allowed)
+        XCTAssertTrue(resp.error?.message.contains("nothing changed") == true)
+        XCTAssertEqual(vm.project, before, "stopped edit must not mutate the project")
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(vm.assistantStatus, .stopped)
+
+        // 3. After an edit the line stays for a moment, so that it can be read and Stop be pressed.
+        vm.onAllowAssistant?()
+        _ = try await callObj(handler, "video_edit", [
+            "expected_revision": .int(vm.revision), "label": .string("mark the start"),
+            "operations": .array([.object(["op": .string("marker"), "at": .double(1.0)])]),
+        ])
+        XCTAssertEqual(vm.assistantStatus, .working("Claude: mark the start"))
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertNil(vm.assistantStatus)
+    }
+
+    /** The preview and a described frame ask for it at the same moment on a Mac that hasn't made it yet. */
+    @MainActor
+    func testTheClipUnderPhotosIsThereForAllWhoAskAtOnce() async throws {
+        let folder = tempDir.appendingPathComponent("filler", isDirectory: true)
+        var asked: [Task<Bool, Never>] = []
+        for _ in 0..<60 {
+            asked.append(Task { await VideoFiller.media(in: folder) != nil })
+            try await Task.sleep(nanoseconds: 1_000_000)
+        }
+        for one in asked {
+            let got = await one.value
+            XCTAssertTrue(got)
+        }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), ["video-filler-v1.mov"])
+    }
+
+    func testTheClientIsToldEveryOperationsFieldsAndValues() throws {
+        XCTAssertEqual(AssistantEditSchema.operations.count, AssistantEdits.allowedOps.count)
+        for op in AssistantEdits.allowedOps {
+            XCTAssertThrowsError(try AssistantEdits.apply([.object(["op": .string(op), "no_such_field": .int(1)])], to: sampleProject())) { e in
+                XCTAssertEqual((e as? AssistantError)?.allowed, AssistantEditSchema.fields[op], op)
+            }
+        }
+        func values(_ op: String, _ path: String...) -> [String] {
+            var at: AssistantJSON? = AssistantEditSchema.operations.first {
+                $0.objectValue?["properties"]?.objectValue?["op"]?.objectValue?["enum"] == .array([.string(op)])
+            }
+            for name in path { at = at?.objectValue?["properties"]?.objectValue?[name] }
+            return at?.objectValue?["enum"]?.arrayValue?.compactMap(\.stringValue) ?? []
+        }
+        XCTAssertEqual(values("speed", "ramp", "shape"), ["none"] + VideoRampShape.allCases.map(\.rawValue))
+        XCTAssertEqual(values("transition", "kind"), VideoTransitionKind.allCases.map(\.rawValue))
+        XCTAssertEqual(values("grade", "source"), VideoSourceFormat.allCases.map(\.rawValue))
+        XCTAssertEqual(values("grade", "kind"), VideoLookKind.allCases.map(\.rawValue))
+        XCTAssertEqual(values("title", "style"), VideoTitleStyle.allCases.map(\.rawValue))
+        XCTAssertEqual(values("title", "move"), VideoTitleMove.allCases.map(\.rawValue))
+        XCTAssertEqual(values("framing", "fill"), VideoFill.allCases.map(\.rawValue))
+        XCTAssertEqual(values("captions", "style"), VideoCaptionStyle.allCases.map(\.rawValue))
+    }
+
+    func testWhatLiesOverTheClipsMovesWithEachOperation() throws {
+        var p = VideoProject()
+        p.fps = 30
+        let a = VideoClip(path: "/clips/a.mov", sourceDuration: 10), b = VideoClip(path: "/clips/b.mov", sourceDuration: 10)
+        p.clips = [a, b]
+        p.titles = [VideoTitle(start: 12, text: "Old", style: .plain)]
+        p.markers = [VideoMarker(time: 15, name: "old")]
+        let cut: AssistantJSON = .object(["op": .string("trim"), "clip": .string(a.id.uuidString), "to": .double(6)])
+        func marker(_ at: Double) -> AssistantJSON { .object(["op": .string("marker"), "at": .double(at), "name": .string("new")]) }
+        func title(_ at: Double) -> AssistantJSON {
+            .object(["op": .string("title"), "text": .string("New"), "style": .string("plain"), "start": .double(at), "seconds": .double(1)])
+        }
+
+        // Before the cut a time means the timeline as it was, after it the shorter one; what was there moves either way.
+        for ops in [[marker(13), title(13), cut], [cut, marker(9), title(9)]] {
+            let q = try AssistantEdits.apply(ops, to: p).project
+            XCTAssertEqual(q.markers.map(\.time), [9, 11])
+            XCTAssertEqual(q.markers.map(\.name), ["new", "old"])
+            XCTAssertEqual(q.titles.map(\.start), [8, 9])
+        }
+        // Past the end nobody would see them.
+        for op in [marker(17), title(17)] {
+            XCTAssertThrowsError(try AssistantEdits.apply([cut, op], to: p)) { XCTAssertEqual(($0 as? AssistantError)?.code, .invalid) }
+        }
+    }
+
+    @MainActor
+    func testAnEditThatIsOvertakenChangesNothingAndLosesNothing() async throws {
+        let (vm, host, handler) = makeHarness()
+        defer { _ = host }
+        var p = VideoProject()
+        p.clips = (0..<60).map { VideoClip(path: "/clips/\($0).mov", sourceDuration: 20) }
+        vm.use(p, url: nil, dirty: false)
+        let ids = p.clips.map(\.id)
+        func cutAll() -> Task<AssistantResponse, Never> {
+            let args: [String: AssistantJSON] = [
+                "expected_revision": .int(vm.revision), "label": .string("cut"),
+                "operations": .array(ids.map { .object(["op": .string("trim"), "clip": .string($0.uuidString), "to": .double(5)]) }),
+            ]
+            return Task { await handler.handle(AssistantRequest(id: "x", tool: "video_edit", arguments: args)) }
+        }
+
+        // What the background finds out while the edit is worked out stays, and the edit still happens.
+        var task = cutAll()
+        await Task.yield()
+        vm.learn { $0.clips[0].searched = VideoCoverSearch(parts: [.face], from: 0, to: 20) }
+        var answer = await task.value
+        XCTAssertNil(answer.error)
+        XCTAssertNotNil(vm.project.clips[0].searched)
+        XCTAssertEqual(vm.project.duration, 300, accuracy: 1e-6)
+
+        // The user's own edit wins.
+        vm.undo()
+        task = cutAll()
+        await Task.yield()
+        vm.edit { $0.clips[1].volume = 0.5 }
+        let mine = vm.project
+        answer = await task.value
+        XCTAssertEqual(answer.error?.code, .stale)
+        XCTAssertEqual(vm.project, mine)
+    }
+
+    func testALongProjectIsEditedQuickly() throws {
+        var p = VideoProject()
+        p.fps = 30
+        p.clips = (0..<200).map { VideoClip(path: "/clips/\($0).mov", sourceDuration: 20) }
+        for i in p.clips.indices {
+            p.clips[i].covers = [VideoCover(kind: .blur, track: VideoTrack(points: (0...200).map { VideoTrackPoint(t: Double($0) / 10, x: 0.5, y: 0.5, w: 0.2, h: 0.2) }))]
+        }
+        p.addVersion(name: "Reels", width: 1080, height: 1920)
+        p.addVersion(name: "Square", width: 1080, height: 1080)
+        let ops: [AssistantJSON] = p.clips.map {
+            .object(["op": .string("keep_ranges"), "clip": .string($0.id.uuidString), "ranges": .array((0..<5).map { .array([.double(Double($0) * 4), .double(Double($0) * 4 + 3)]) })])
+        }
+        let from = Date()
+        XCTAssertEqual(try AssistantEdits.apply(ops, to: p).project.clips.count, 1000)
+        let took = Date().timeIntervalSince(from)
+        print("EDIT 200 operations: \(took) s")
+        XCTAssertLessThan(took, 3)
     }
 }
 

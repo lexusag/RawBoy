@@ -35,6 +35,14 @@ enum VideoPick: Equatable {
     case cover(VideoCoverKind)
 }
 
+/** Visible line shown in the Video window while Claude is working or after the user clicked Stop. */
+enum VideoAssistantStatus: Equatable, Sendable {
+    /** A client call or background job is active (e.g. "Claude: cutting 14 pauses"). */
+    case working(String)
+    /** The user clicked Stop: jobs were cancelled and further calls are refused until allowed again. */
+    case stopped
+}
+
 /**
  * Video mode's state (RawBoy Desktop, ⌘4): the open `.rbvideo` project, the selection, the player that previews the
  * timeline through the grade compositor, undo, imports (photos, RAW takes, other formats) and the auto montage. Every
@@ -108,9 +116,15 @@ final class VideoEditorModel: ObservableObject {
     @Published var works: [VideoTaskLine] = []
     @Published private(set) var canUndo = false
     @Published private(set) var canRedo = false
-    /** Optional label of the newest undo / redo step (e.g. "Claude: transcribe …") for the Edit menu. */
+    /** Optional label of the newest undo / redo step (e.g. "Claude: cut 14 pauses") for the Edit menu. */
     @Published private(set) var undoLabel: String?
     @Published private(set) var redoLabel: String?
+    /** True when the newest undo step was made by the MCP assistant (so `video_undo` may undo it). */
+    @Published private(set) var canUndoAssistant = false
+    /** Visible activity / Stop banner for the Video window, driven by `AssistantBridge`. */
+    @Published var assistantStatus: VideoAssistantStatus?
+    var onStopAssistant: (() -> Void)?
+    var onAllowAssistant: (() -> Void)?
     /** Increments on user/project edits (`edit`, `endDrag`, `undo`, `redo`, `use`), never on background `learn`. */
     @Published private(set) var revision = 0
     /** Changes whenever `use(_:url:dirty:)` opens a different project so background jobs never write into another project. */
@@ -227,10 +241,14 @@ final class VideoEditorModel: ObservableObject {
     @Published var coverTrouble: [String: String] = [:]
     private(set) var built: BuiltTimeline?
     private var builtStructure: Structure?
+    private struct UndoMeta {
+        var label: String?
+        var byAssistant: Bool
+    }
     private var undoStack: [VideoProject] = []
     private var redoStack: [VideoProject] = []
-    private var undoLabels: [String?] = []
-    private var redoLabels: [String?] = []
+    private var undoMeta: [UndoMeta] = []
+    private var redoMeta: [UndoMeta] = []
     private var coalesceKey: String?
     private var coalesceAt = Date.distantPast
     private var dragBase: VideoProject?
@@ -394,15 +412,18 @@ final class VideoEditorModel: ObservableObject {
 
     /**
      * Applies [change] as one undo step. Changes with the same [key] within 1.5 s (one slider drag) merge into one step.
-     * Pass [carry] false when [change] has already carried items itself. [label] names the step in the Edit menu when set.
+     * Pass [carry] false when [change] has already carried items itself. [label] names the step in the Edit menu when set;
+     * [byAssistant] marks whether the step belongs to the MCP assistant (only its own newest step may be undone via `video_undo`).
      */
-    func edit(_ key: String? = nil, carry: Bool = true, label: String? = nil, _ change: (inout VideoProject) -> Void) {
+    func edit(_ key: String? = nil, carry: Bool = true, label: String? = nil, byAssistant: Bool = false, _ change: (inout VideoProject) -> Void) {
         var next = project
         change(&next)
         guard next != project else { return }
         if carry { next.carry(from: project) }
         let now = Date()
-        if key == nil || key != coalesceKey || now.timeIntervalSince(coalesceAt) > 1.5 { remember(project, label: label) }
+        if key == nil || key != coalesceKey || now.timeIntervalSince(coalesceAt) > 1.5 {
+            remember(project, label: label, byAssistant: byAssistant)
+        }
         coalesceKey = key
         coalesceAt = now
         project = next
@@ -420,15 +441,15 @@ final class VideoEditorModel: ObservableObject {
         scheduleSave()
     }
 
-    private func remember(_ p: VideoProject, label: String? = nil) {
+    private func remember(_ p: VideoProject, label: String? = nil, byAssistant: Bool = false) {
         undoStack.append(p)
-        undoLabels.append(label)
+        undoMeta.append(UndoMeta(label: label, byAssistant: byAssistant))
         if undoStack.count > 200 {
             undoStack.removeFirst()
-            undoLabels.removeFirst()
+            undoMeta.removeFirst()
         }
         redoStack.removeAll()
-        redoLabels.removeAll()
+        redoMeta.removeAll()
     }
 
     private func changed() {
@@ -509,17 +530,17 @@ final class VideoEditorModel: ObservableObject {
 
     func undo() {
         guard let previous = undoStack.popLast() else { return }
-        let label = undoLabels.popLast() ?? nil
+        let meta = undoMeta.popLast() ?? UndoMeta(label: nil, byAssistant: false)
         redoStack.append(project)
-        redoLabels.append(label)
+        redoMeta.append(meta)
         restore(previous)
     }
 
     func redo() {
         guard let next = redoStack.popLast() else { return }
-        let label = redoLabels.popLast() ?? nil
+        let meta = redoMeta.popLast() ?? UndoMeta(label: nil, byAssistant: false)
         undoStack.append(project)
-        undoLabels.append(label)
+        undoMeta.append(meta)
         restore(next)
     }
 
@@ -538,8 +559,9 @@ final class VideoEditorModel: ObservableObject {
     private func updateUndoState() {
         canUndo = !undoStack.isEmpty
         canRedo = !redoStack.isEmpty
-        undoLabel = undoLabels.last ?? nil
-        redoLabel = redoLabels.last ?? nil
+        undoLabel = undoMeta.last?.label
+        redoLabel = redoMeta.last?.label
+        canUndoAssistant = undoMeta.last?.byAssistant ?? false
     }
 
     func setFrameSize(_ size: VideoFrameSize) {
@@ -905,8 +927,8 @@ final class VideoEditorModel: ObservableObject {
         revision += 1
         undoStack.removeAll()
         redoStack.removeAll()
-        undoLabels.removeAll()
-        redoLabels.removeAll()
+        undoMeta.removeAll()
+        redoMeta.removeAll()
         updateUndoState()
         built = nil
         builtStructure = nil

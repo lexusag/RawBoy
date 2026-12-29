@@ -73,6 +73,18 @@ final class AssistantJobs: @unchecked Sendable {
     private var entries: [String: Entry] = [:]
     private var order: [String] = []
     private var waiters: [String: [UUID: CheckedContinuation<AssistantJobSnapshot, Never>]] = [:]
+    private var _onChange: (@Sendable () -> Void)?
+
+    /** Notified off-lock whenever a job starts, finishes, fails, cancels or updates its detail text. */
+    var onChange: (@Sendable () -> Void)? {
+        get { lock.withLock { _onChange } }
+        set { lock.withLock { _onChange = newValue } }
+    }
+
+    private func notifyChange() {
+        let cb = lock.withLock { _onChange }
+        cb?()
+    }
 
     /**
      * Registers and starts a new running job. [body] runs off `@MainActor` and calls `finish`/`fail`
@@ -135,16 +147,22 @@ final class AssistantJobs: @unchecked Sendable {
         if shouldCancelTask {
             task.cancel()
         }
+        notifyChange()
         return initial
     }
 
     func updateProgress(id: String, progress: Double, detail: String? = nil) {
+        var detailChanged = false
         lock.withLock {
             guard var entry = entries[id], entry.snapshot.state == .running else { return }
             entry.snapshot.progress = min(1, max(0, progress))
-            if let detail { entry.snapshot.detail = detail }
+            if let detail, entry.snapshot.detail != detail {
+                entry.snapshot.detail = detail
+                detailChanged = true
+            }
             entries[id] = entry
         }
+        if detailChanged { notifyChange() }
     }
 
     /** Transitions a running job to `.done`. Returns `true` iff this call won the terminal transition. */
@@ -168,6 +186,7 @@ final class AssistantJobs: @unchecked Sendable {
         }
         if let finalSnapshot {
             for c in toWake { c.resume(returning: finalSnapshot) }
+            notifyChange()
             return true
         }
         return false
@@ -192,6 +211,7 @@ final class AssistantJobs: @unchecked Sendable {
         }
         if let finalSnapshot {
             for c in toWake { c.resume(returning: finalSnapshot) }
+            notifyChange()
             return true
         }
         return false
@@ -226,6 +246,7 @@ final class AssistantJobs: @unchecked Sendable {
         if let (work, task) = toCancel {
             work.cancel()
             task?.cancel()
+            notifyChange()
         }
         if let snapshot {
             for c in toWake { c.resume(returning: snapshot) }
@@ -260,6 +281,7 @@ final class AssistantJobs: @unchecked Sendable {
         for (snap, list) in toWake {
             for c in list { c.resume(returning: snap) }
         }
+        if !toCancel.isEmpty { notifyChange() }
     }
 
     func snapshot(id: String) -> AssistantJobSnapshot? {

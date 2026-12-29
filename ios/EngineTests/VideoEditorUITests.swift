@@ -1856,6 +1856,16 @@ final class VideoEditorUITests: XCTestCase {
         try await show("11-music-take", CGSize(width: 500, height: 420), VideoMusicSheet(model: m))
     }
 
+    /** The line that says what Claude is doing, with Stop, and what it says once stopped. */
+    func testClaudeLine() async throws {
+        let m = model()
+        try await three(m)
+        m.assistantStatus = .working("Claude: cut 14 pauses")
+        try await show("12-claude-working", CGSize(width: 1280, height: 800), VideoEditorView(model: m))
+        m.assistantStatus = .stopped
+        try await show("13-claude-stopped", CGSize(width: 900, height: 600), VideoEditorView(model: m))
+    }
+
     private func show<V: View>(_ name: String, _ size: CGSize, _ view: V, then act: () -> Void = {}) async throws {
         let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height).background(Color(nsColor: .windowBackgroundColor))
             .environment(\.colorScheme, .dark).tint(RawBoyColors.amber))

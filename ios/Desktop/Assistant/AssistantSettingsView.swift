@@ -38,6 +38,7 @@ struct AssistantSettingsView: View {
     @AppStorage(AssistantPreferences.enabledKey) private var enabled = false
     @AppStorage(AssistantPreferences.describeFreelyKey) private var describeFreely = false
     let listening: Bool
+    let stoppedByUser: Bool
     let statusError: String?
     let modelInstalled: Bool
     let modelDownloading: Bool
@@ -45,6 +46,7 @@ struct AssistantSettingsView: View {
     let modelUnavailableReason: String?
     let modelError: String?
     let onToggle: (Bool) -> Void
+    let onAllowAgain: () -> Void
     let onDownloadModel: () -> Void
     let onCancelDownload: () -> Void
     let onRemoveModel: () -> Void
@@ -72,6 +74,16 @@ struct AssistantSettingsView: View {
                         .font(.caption)
                         .foregroundStyle(.red)
                         .fixedSize(horizontal: false, vertical: true)
+                } else if enabled && stoppedByUser {
+                    HStack {
+                        Text("Claude was stopped from the Video window. Calls are refused until you allow them again.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer()
+                        Button("Allow Again") { onAllowAgain() }
+                            .controlSize(.small)
+                    }
                 } else if enabled {
                     Text(listening ? "Listening for Claude on this Mac." : "Starting assistant socket…")
                         .font(.caption)

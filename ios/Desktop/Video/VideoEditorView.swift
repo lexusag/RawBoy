@@ -24,7 +24,14 @@ struct VideoEditorView: View {
             // The panel never takes more than its share of the window.
             let size = max(min(scale, 1), min(scale, 0.45 * geo.size.width / Self.sideWidth))
             Group {
-                if model.isEmpty { VideoStartView(model: model).interfaceScaled() } else { editor(geo.size, size) }
+                if model.isEmpty {
+                    VStack(spacing: 0) {
+                        VideoAssistantNotice(model: model).interfaceScaled()
+                        VideoStartView(model: model).interfaceScaled()
+                    }
+                } else {
+                    editor(geo.size, size)
+                }
             }
             .environment(\.interfaceScale, size)
         }
@@ -272,8 +279,8 @@ struct VideoTopBar: View {
 
     @ViewBuilder
     private func tools(words: Bool) -> some View {
-        VideoTool("arrow.uturn.backward", "Undo", "Undo (⌘Z)", words: words) { model.undo() }.disabled(!model.canUndo)
-        VideoTool("arrow.uturn.forward", "Redo", "Redo (⇧⌘Z)", words: words) { model.redo() }.disabled(!model.canRedo)
+        VideoTool("arrow.uturn.backward", "Undo", model.undoLabel.map { "Undo \($0) (⌘Z)" } ?? "Undo (⌘Z)", words: words) { model.undo() }.disabled(!model.canUndo)
+        VideoTool("arrow.uturn.forward", "Redo", model.redoLabel.map { "Redo \($0) (⇧⌘Z)" } ?? "Redo (⇧⌘Z)", words: words) { model.redo() }.disabled(!model.canRedo)
         Divider().frame(height: 26)
         VideoTool("square.split.2x1", "Compare", "Before and after: drag the line (B)", words: words, on: model.aids.divider > 0) { model.toggleDivider() }
         VideoToolMenu(icon: "iphone", label: "Safe area", help: "Show what an app's buttons and text cover", words: words, on: model.safeAreaOf != nil) {
@@ -386,6 +393,7 @@ struct VideoNotices: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            VideoAssistantNotice(model: model)
             if model.recovery != nil { VideoRecoveryNotice(model: model) }
             if !model.missing.isEmpty {
                 VideoNotice {
@@ -419,6 +427,32 @@ struct VideoNotice<Content: View>: View {
             .font(.callout).controlSize(.small)
             .padding(.horizontal, 14).frame(height: 34)
             .background(Color.white.opacity(0.07))
+    }
+}
+
+/** Visible line while Claude is working ("Claude: cutting 14 pauses" + Stop) or paused after Stop (+ Allow Again). */
+struct VideoAssistantNotice: View {
+    @ObservedObject var model: VideoEditorModel
+
+    var body: some View {
+        if let status = model.assistantStatus {
+            switch status {
+            case .working(let text):
+                VideoNotice {
+                    ProgressView().controlSize(.small)
+                    Text(text).lineLimit(1).truncationMode(.tail)
+                    Spacer(minLength: 4)
+                    Button("Stop") { model.onStopAssistant?() }
+                }
+            case .stopped:
+                VideoNotice {
+                    Image(systemName: "hand.raised.fill").foregroundStyle(RawBoyColors.amber)
+                    Text("Claude is stopped.").lineLimit(1)
+                    Spacer(minLength: 4)
+                    Button("Allow Again") { model.onAllowAssistant?() }
+                }
+            }
+        }
     }
 }
 

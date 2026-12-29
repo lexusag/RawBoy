@@ -41,6 +41,7 @@ struct RawBoyDesktopApp: App {
                 #if DEBUG
                 AssistantSettingsView(
                     listening: model.assistant.listening,
+                    stoppedByUser: model.assistant.stoppedByUser,
                     statusError: model.assistant.lastError,
                     modelInstalled: model.assistant.describeModelInstalled,
                     modelDownloading: model.assistant.describeModelDownloading,
@@ -48,6 +49,7 @@ struct RawBoyDesktopApp: App {
                     modelUnavailableReason: model.assistant.describeModelUnavailableReason,
                     modelError: model.assistant.describeModelError,
                     onToggle: { model.assistant.setEnabled($0) },
+                    onAllowAgain: { model.assistant.allowAgain() },
                     onDownloadModel: { model.assistant.downloadDescribeModel() },
                     onCancelDownload: { model.assistant.cancelDescribeModelDownload() },
                     onRemoveModel: { model.assistant.removeDescribeModel() }
@@ -90,8 +92,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             model.mode = .browse
             model.browse.open(url)
         }
+        // `--video project.rbvideo|clips...`: Video mode on a project or clips (for scripts and tests).
+        let videoArgs = Self.launchFiles(after: "--video")
+        if let first = videoArgs.first {
+            model.mode = .video
+            if first.pathExtension.lowercased() == VideoProject.fileExtension {
+                model.video.open(first)
+            } else {
+                model.addToVideo(videoArgs)
+            }
+        }
         // A plain launch: Browse back in the folder the last session left (the Viewer's "Open the last folder at launch" setting).
-        if Self.launchFiles().isEmpty && Self.launchFiles(after: "--browse").isEmpty && Self.launchFiles(after: "--auto").isEmpty {
+        if Self.launchFiles().isEmpty && Self.launchFiles(after: "--browse").isEmpty && Self.launchFiles(after: "--auto").isEmpty && videoArgs.isEmpty {
             model.browse.openLastFolderIfWanted()
         }
         let batch = Self.launchFiles(after: "--auto")

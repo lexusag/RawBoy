@@ -745,6 +745,48 @@ struct VideoProject: Codable, Equatable, Sendable {
         clips.insert(clip, at: min(max(to, 0), clips.count))
     }
 
+    /** Removes timeline items (clips, titles, overlays, audio tracks) matching [ids]; never touches files. */
+    mutating func removeItems(_ ids: Set<UUID>) {
+        clips.removeAll { ids.contains($0.id) }
+        titles.removeAll { ids.contains($0.id) }
+        overlays.removeAll { ids.contains($0.id) }
+        audio.removeAll { ids.contains($0.id) }
+    }
+
+    /** Sets the incoming transition of clip [id] (`.cut` clears it). */
+    mutating func setTransition(_ id: UUID, kind: VideoTransitionKind, duration: Double? = nil) {
+        changeClip(id) { c in
+            c.transition = kind == .cut ? nil : VideoTransition(
+                kind: kind,
+                duration: duration ?? c.transition?.duration ?? (kind == .leak || kind == .flare ? 1 : 0.5)
+            )
+        }
+    }
+
+    /** Appends [title]; when [autoPlace] is true, moves it clear of upright safe areas and captions in every version. */
+    mutating func addTitle(_ title: VideoTitle, autoPlace: Bool = true) {
+        titles.append(title)
+        guard autoPlace else { return }
+        // Under an app's buttons nobody would read it.
+        for v in [nil] + versions.map(\.id) where applied(v).isUpright { freeWords(in: v, from: .upright, only: title.id) }
+        for v in [nil] + versions.map(\.id) { liftOverCaptions(title.id, in: v) }
+    }
+
+    /** Adds a new version with the given dimensions and places upright words/captions clear of app buttons. */
+    @discardableResult
+    mutating func addVersion(name: String, width: Int, height: Int) -> VideoVersion {
+        let v = VideoVersion(name: name, width: width, height: height)
+        versions.append(v)
+        if applied(v.id).isUpright {
+            freeWords(in: v.id, from: .upright)
+            // Captions that are still to be written start free of the apps' buttons as well.
+            if versions[versions.count - 1].captionY == nil, transcripts.isEmpty || !captions.burnIn {
+                setCaptionY(min(captions.y, VideoCaptionSettings.uprightY), in: v.id)
+            }
+        }
+        return v
+    }
+
     /** Adds a marker at [t], or removes the one within half a frame of it. */
     mutating func toggleMarker(at t: Double) {
         let half = 0.5 * minimumClip
