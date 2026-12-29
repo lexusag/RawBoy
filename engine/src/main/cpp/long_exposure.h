@@ -86,14 +86,23 @@ public:
         }
     }
 
+    /**
+     * As [BurstMerger::detectClip]: the highlight frames take over at the level the first frame really clips at. Call
+     * before the first frame; only matters with extendHighlights.
+     */
+    void detectClip() {
+        if (frames_ == 0) detectClip_ = extendHighlights_;
+    }
+
     /** Folds one 0 EV 16-bit Bayer plane (rowStride bytes per row) in; returns total normal frame count. */
     int addFrame(const uint8_t* plane, int rowStride) {
         if (!plane || rowStride < width_ * 2 || finished_) return frames_;
+        if (frames_ == 0 && detectClip_) clip_ = findSensorClip(plane, rowStride, width_, height_, black_, white_);
 
         int sx = 0, sy = 0;
         if (alignMicroShake_) {
             if (frames_ == 0) {
-                refPyr_ = buildGreyPyramid(plane, rowStride, width_, height_, black_, white_, 1.0f, extendHighlights_);
+                refPyr_ = buildGreyPyramid(plane, rowStride, width_, height_, black_, white_, 1.0f, extendHighlights_, clip_);
             } else if (!refPyr_.empty()) {
                 auto altPyr = buildGreyPyramid(plane, rowStride, width_, height_, black_, white_, 1.0f, false);
                 const auto s = alignGlobalPyramid(refPyr_, altPyr, false);
@@ -241,7 +250,7 @@ public:
 
         int sx = 0, sy = 0;
         if (alignMicroShake_ && !refPyr_.empty()) {
-            auto altPyr = buildGreyPyramid(plane, rowStride, width_, height_, black_, white_, relGain, true);
+            auto altPyr = buildGreyPyramid(plane, rowStride, width_, height_, black_, white_, relGain, true, clip_);
             const auto s = alignGlobalPyramid(refPyr_, altPyr, true);
             sx = s.dx * 2;
             sy = s.dy * 2;
@@ -396,10 +405,14 @@ private:
 
         const float outPedestal = 256.0f;
         const float outWhite = 65535.0f;
-        const float outScale = (outWhite - outPedestal) / (headroom * range);
-        const float satLo = 0.85f;
-        const float satHi = 0.96f;
-        const float hlClipCut = white_ - std::max(4.0f, 0.02f * range);
+        // Where samples really clip; without [detectClip] the white level.
+        const float top = detectClip_ ? clip_ : white_;
+        const float clipFrac = detectClip_ ? std::max(1.0f, top - bMean) / range : 1.0f;
+        const float ceiling = std::max(1.01f, headroom * clipFrac);  // above 1: see BurstMerger::finish
+        const float outScale = (outWhite - outPedestal) / (ceiling * range);
+        const float satLo = 0.85f * clipFrac;
+        const float satHi = 0.96f * clipFrac;
+        const float hlClipCut = top - std::max(4.0f, 0.02f * range);
 
         const int bw = width_ / 2;
         const int bh = height_ / 2;
@@ -433,8 +446,8 @@ private:
                     if (uBase < 1.0f) {
                         const float hlRaw = static_cast<float>(hlSum_[idx[k]]) / static_cast<float>(hlCount_[idx[k]]);
                         float hlSig = (hlRaw - black_[k]) * avgGain;
-                        if (hlRaw >= hlClipCut) hlSig = headroom * range;
-                        hlSig = std::clamp(hlSig, 0.0f, headroom * range);
+                        if (hlRaw >= hlClipCut) hlSig = ceiling * range;
+                        hlSig = std::clamp(hlSig, 0.0f, ceiling * range);
                         // Ensure static highlight recovery never dims a bright pixel below its unclipped 0 EV reading.
                         hlSig = std::max(hlSig, std::min(baseSig[k], range));
                         sig = uBase * baseSig[k] + (1.0f - uBase) * hlSig;
@@ -447,7 +460,7 @@ private:
 
         for (int k = 0; k < 4; ++k) outputLevels_.black[k] = outPedestal;
         outputLevels_.white = outWhite;
-        outputLevels_.extraBaselineEv = std::log2(headroom);
+        outputLevels_.extraBaselineEv = std::log2(ceiling);
         std::vector<uint32_t>().swap(hlSum_);
         std::vector<uint16_t>().swap(hlCount_);
     }
@@ -456,6 +469,8 @@ private:
     LongExposureMode mode_;
     float black_[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     float white_ = 0.0f;
+    float clip_ = 0.0f;
+    bool detectClip_ = false;
     float noiseScale_ = 0.0f;
     float noiseOffset_ = 0.0f;
     bool alignMicroShake_ = false;

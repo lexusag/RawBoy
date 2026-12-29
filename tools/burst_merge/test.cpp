@@ -4,6 +4,7 @@
 #include <chrono>
 #include <thread>
 #include "burst_merge.h"
+#include "long_exposure.h"
 
 #include <algorithm>
 #include <cmath>
@@ -89,7 +90,168 @@ void check(bool ok, const char* what) {
 
 }  // namespace
 
+/**
+ * An iPhone-like Bayer sensor that clips at raw 3567 although the DNG says 4095: a window (only green clipped at 0 EV)
+ * and a lamp (clipped in the -2 EV frames too), merged with the highlight bracket through both mergers.
+ */
+void sensorClipTests() {
+    constexpr int w = 512, h = 384;
+    constexpr float black4[4] = {528, 528, 528, 528};
+    constexpr float black = 528, white = 4095, clip = 3567, range = white - black;
+    const int cfa[4] = {0, 1, 1, 2};
+    const float neutral[3] = {0.5f, 1.0f, 0.6f};
+    const float channel[4] = {0.5f, 1.0f, 1.0f, 0.6f};
+    std::mt19937 rng(7);
+    std::normal_distribution<float> g(0.0f, 1.0f);
+    // Light in green, in units of the white-black range.
+    auto light = [](int x, int y) {
+        if (x >= 64 && x < 224 && y >= 64 && y < 192) return 1.2f;   // window
+        if (x >= 320 && x < 416 && y >= 64 && y < 192) return 8.0f;  // lamp
+        return 0.2f + 0.05f * static_cast<float>(std::sin(x * 0.11) * std::cos(y * 0.07));
+    };
+    auto shot = [&](float exposure) {
+        std::vector<uint16_t> f(w * h);
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x) {
+                const float v = light(x, y) * channel[(y & 1) * 2 + (x & 1)] * exposure * range;
+                const float raw = black + v + 3.0f * g(rng);
+                f[y * w + x] = static_cast<uint16_t>(std::lround(std::clamp(raw, 0.0f, clip)));
+            }
+        return f;
+    };
+    std::vector<std::vector<uint16_t>> normal, dark;
+    for (int i = 0; i < 4; ++i) normal.push_back(shot(1.0f));
+    for (int i = 0; i < 2; ++i) dark.push_back(shot(0.25f));
+    auto bytes = [](const std::vector<uint16_t>& v) { return reinterpret_cast<const uint8_t*>(v.data()); };
+
+    // Mean R, G, B of a box, linear in units of the white-black range at 0 EV.
+    auto rgb = [&](const uint16_t* px, const BurstMerger::OutputLevels& lv, int x0, int y0, float out[3]) {
+        double s[4] = {};
+        for (int y = y0; y < y0 + 32; ++y)
+            for (int x = x0; x < x0 + 32; ++x) s[(y & 1) * 2 + (x & 1)] += px[y * w + x];
+        float n[4];
+        for (int k = 0; k < 4; ++k)
+            n[k] = static_cast<float>((s[k] / 256 - lv.black[k]) / (lv.white - lv.black[k]) *
+                                      std::exp2(lv.extraBaselineEv));
+        out[0] = n[0];
+        out[1] = 0.5f * (n[1] + n[2]);
+        out[2] = n[3];
+    };
+    auto verify = [&](const char* name, const uint16_t* px, const BurstMerger::OutputLevels& lv) {
+        float win[3], mid[3], lamp[3];
+        rgb(px, lv, 128, 112, win);
+        rgb(px, lv, 240, 250, mid);
+        rgb(px, lv, 352, 112, lamp);
+        std::printf("sensor clip %s: window %.3f %.3f %.3f, lamp %.3f %.3f %.3f, extraEv %.2f\n", name, win[0], win[1],
+                    win[2], lamp[0], lamp[1], lamp[2], lv.extraBaselineEv);
+        check(std::abs(win[1] - 1.2f) < 0.03f && std::abs(win[0] / win[1] - 0.5f) < 0.02f &&
+                  std::abs(win[2] / win[1] - 0.6f) < 0.02f,
+              "sensor clip: window keeps its colour and level (not pink)");
+        check(px[112 * w + 353] >= 65530, "sensor clip: lamp clipped in every frame sits at WhiteLevel");
+        check(std::abs(mid[1] - 0.2f) < 0.06f && std::abs(mid[0] / mid[1] - 0.5f) < 0.02f,
+              "sensor clip: midtones unchanged");
+    };
+
+    BurstMerger m(w, h, black4, white, 1e-6f, 1e-7f, true, true);
+    m.setColor(cfa, neutral);
+    m.detectClip();
+    for (const auto& f : normal) m.addFrame(bytes(f), w * 2, 1.0);
+    for (const auto& f : dark) m.addFrame(bytes(f), w * 2, 0.25);
+    const uint16_t* merged = m.finish();
+    verify("burst", merged, m.outputLevels());
+    // The DR curve goes by what the -2 EV frames won over the 0 EV ones, not by where that lies under WhiteLevel.
+    check(std::abs(m.outputLevels().recoveredEv - 2.0f) < 0.01f && m.outputLevels().extraBaselineEv < 1.8f,
+          "sensor clip: the highlight frames still recover 2 EV");
+
+    rawboy::LongExposure le(w, h, rawboy::LongExposureMode::Average, black4, white, 1e-6f, 1e-7f, false, true);
+    le.detectClip();
+    for (const auto& f : normal) le.addFrame(bytes(f), w * 2);
+    for (const auto& f : dark) le.addHighlightFrame(bytes(f), w * 2, 4.0f);
+    const uint16_t* stacked = le.finish();
+    verify("long exposure", stacked, le.outputLevels());
+
+    check(rawboy::findSensorClip(bytes(normal[0]), w * 2, w, h, black4, white) == clip, "sensor clip: found at 3567");
+    // Nothing clipped: a noisy bright wall, a flat bright field, a dark frame and a uniform bright thing under brighter ones.
+    auto none = [&](float level, float noise, float gradient, const char* what) {
+        std::vector<uint16_t> f(w * h);
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x) {
+                const float v = black + (level + gradient * x / w) * range + noise * g(rng);
+                f[y * w + x] = static_cast<uint16_t>(std::lround(std::clamp(v, 0.0f, white)));
+            }
+        check(rawboy::findSensorClip(bytes(f), w * 2, w, h, black4, white) == white, what);
+    };
+    none(0.6f, 40.0f, 0.3f, "sensor clip: none on a smooth bright wall");
+    none(0.78f, 10.0f, 0.0f, "sensor clip: none on a noisy flat bright field");
+    none(0.0f, 4.0f, 0.0f, "sensor clip: none on a dark frame");
+    none(0.3f, 0.0f, 0.0f, "sensor clip: none on a flat grey");
+
+    // A flat bright unclipped area through both mergers: detectClip() must change nothing. The noise is a very clean
+    // sensor's (variance 2e-5 x + 1e-6 of the range, about 15 levels here). With a lamp clipped at 3567 beside it,
+    // the clip is still found and the area keeps its level and colour.
+    auto flat = [&](float level, bool lamp, float exposure) {
+        std::vector<uint16_t> f(w * h);
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x) {
+                const bool isLamp = lamp && x >= 320 && x < 416 && y >= 64 && y < 192;
+                const float l = isLamp ? 8.0f : x < 256 ? level : 0.2f;
+                const float s = l * channel[(y & 1) * 2 + (x & 1)] * exposure;
+                const float v = black + s * range + std::sqrt(2e-5f * std::min(s, 1.0f) + 1e-6f) * range * g(rng);
+                f[y * w + x] = static_cast<uint16_t>(std::lround(std::clamp(v, 0.0f, lamp ? clip : white)));
+            }
+        return f;
+    };
+    for (const float level : {0.75f, 0.8f, 0.9f, 0.95f}) {
+        for (const bool lamp : {false, true}) {
+            if (lamp && level > 0.8f) continue;  // the area has to stay under the lamp's clip
+            std::vector<std::vector<uint16_t>> n4, d2;
+            for (int i = 0; i < 4; ++i) n4.push_back(flat(level, lamp, 1.0f));
+            for (int i = 0; i < 2; ++i) d2.push_back(flat(level, lamp, 0.25f));
+            check(rawboy::findSensorClip(bytes(n4[0]), w * 2, w, h, black4, white) == (lamp ? clip : white),
+                  "flat bright: clip found only with the lamp");
+            auto run = [&](bool longExposure, bool detect, BurstMerger::OutputLevels& lv) {
+                if (!longExposure) {
+                    BurstMerger bm(w, h, black4, white, 2e-5f, 1e-6f, true, true);
+                    bm.setColor(cfa, neutral);
+                    if (detect) bm.detectClip();
+                    for (const auto& f : n4) bm.addFrame(bytes(f), w * 2, 1.0);
+                    for (const auto& f : d2) bm.addFrame(bytes(f), w * 2, 0.25);
+                    const uint16_t* px = bm.finish();
+                    lv = bm.outputLevels();
+                    return std::vector<uint16_t>(px, px + w * h);
+                }
+                rawboy::LongExposure l(w, h, rawboy::LongExposureMode::Average, black4, white, 2e-5f, 1e-6f, false, true);
+                if (detect) l.detectClip();
+                for (const auto& f : n4) l.addFrame(bytes(f), w * 2);
+                for (const auto& f : d2) l.addHighlightFrame(bytes(f), w * 2, 4.0f);
+                const uint16_t* px = l.finish();
+                lv = l.outputLevels();
+                return std::vector<uint16_t>(px, px + w * h);
+            };
+            for (const bool longExposure : {false, true}) {
+                BurstMerger::OutputLevels lv{}, plainLv{};
+                const auto px = run(longExposure, true, lv);
+                const auto plain = run(longExposure, false, plainLv);
+                float area[3], was[3];
+                rgb(px.data(), lv, 112, 250, area);
+                rgb(plain.data(), plainLv, 112, 250, was);
+                std::printf("flat bright %.2f%s %s: %.3f %.3f %.3f, without detection %.3f %.3f %.3f\n", level,
+                            lamp ? " + lamp" : "", longExposure ? "long exposure" : "burst", area[0], area[1], area[2],
+                            was[0], was[1], was[2]);
+                check(std::abs(area[1] - level) < 0.01f && std::abs(area[0] / area[1] - 0.5f) < 0.01f &&
+                          std::abs(area[2] / area[1] - 0.6f) < 0.01f,
+                      "flat bright: area keeps its level and colour");
+                if (!lamp) {
+                    check(px == plain && lv.white == plainLv.white && lv.extraBaselineEv == plainLv.extraBaselineEv,
+                          "flat bright: detection changes nothing without a clip");
+                }
+            }
+        }
+    }
+}
+
 int main() {
+    sensorClipTests();
     std::mt19937 rng(7);
     std::uniform_real_distribution<double> shake(-6.0, 6.0);
     const float black[4] = {BLACK, BLACK, BLACK, BLACK};

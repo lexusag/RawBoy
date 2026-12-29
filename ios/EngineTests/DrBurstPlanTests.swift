@@ -37,11 +37,11 @@ final class DrBurstPlanTests: XCTestCase {
     }
 
     func testCurveLevelIsWhatWasReachedNeverMoreThanAsked() {
-        XCTAssertEqual(DrBurstPlan.curveEv(tailCarriesDr: true, requested: 2, appliedDrEv: 0, extraBaselineEv: 1.5), 1.5)
-        XCTAssertEqual(DrBurstPlan.curveEv(tailCarriesDr: true, requested: 1, appliedDrEv: 0, extraBaselineEv: 2.1), 1)
-        XCTAssertEqual(DrBurstPlan.curveEv(tailCarriesDr: true, requested: 2, appliedDrEv: 0, extraBaselineEv: 0), 0, "tail did not help")
-        XCTAssertEqual(DrBurstPlan.curveEv(tailCarriesDr: false, requested: 2, appliedDrEv: 1.4, extraBaselineEv: 0), 1.4)
-        XCTAssertEqual(DrBurstPlan.curveEv(tailCarriesDr: false, requested: 0, appliedDrEv: 1, extraBaselineEv: 0), 0)
-        XCTAssertEqual(DrBurstPlan.curveEv(tailCarriesDr: true, requested: 2, appliedDrEv: 0, extraBaselineEv: .nan), 0)
+        XCTAssertEqual(DrBurstPlan.curveEv(tailCarriesDr: true, requested: 2, appliedDrEv: 0, recoveredEv: 1.5), 1.5)
+        XCTAssertEqual(DrBurstPlan.curveEv(tailCarriesDr: true, requested: 1, appliedDrEv: 0, recoveredEv: 2.1), 1)
+        XCTAssertEqual(DrBurstPlan.curveEv(tailCarriesDr: true, requested: 2, appliedDrEv: 0, recoveredEv: 0), 0, "tail did not help")
+        XCTAssertEqual(DrBurstPlan.curveEv(tailCarriesDr: false, requested: 2, appliedDrEv: 1.4, recoveredEv: 0), 1.4)
+        XCTAssertEqual(DrBurstPlan.curveEv(tailCarriesDr: false, requested: 0, appliedDrEv: 1, recoveredEv: 0), 0)
+        XCTAssertEqual(DrBurstPlan.curveEv(tailCarriesDr: true, requested: 2, appliedDrEv: 0, recoveredEv: .nan), 0)
     }
 }

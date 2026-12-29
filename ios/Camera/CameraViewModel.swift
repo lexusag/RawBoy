@@ -5459,7 +5459,7 @@ final class CameraViewModel: ObservableObject {
                         digitalZoom: shotZoom, setKelvin: setKelvin, byHand: manual != nil, matchKey: nil,
                         effectiveFrames: result.effectiveFrames, burstExtraBaselineEv: result.extraBaselineEv,
                         drCurveEv: DrBurstPlan.curveEv(tailCarriesDr: drTail, requested: effectiveDrEv,
-                                                       appliedDrEv: result.drEv, extraBaselineEv: result.extraBaselineEv)
+                                                       appliedDrEv: result.drEv, recoveredEv: result.recoveredEv)
                     ))
                 } catch {
                     finishBurstUI()

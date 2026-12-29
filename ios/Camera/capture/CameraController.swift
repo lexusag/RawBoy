@@ -103,6 +103,8 @@ final class CameraController: NSObject, @unchecked Sendable {
         let frameWeights: [Float]
         /** Extra EV added to DNG `BaselineExposure` (non-zero when highlight bracket extended range). */
         let extraBaselineEv: Float
+        /** Highlight range the tail frames won over the base frames, EV (`BurstMerger.recoveredEv`). */
+        let recoveredEv: Float
         let iso: Float
         let exposureSeconds: Float
         let compensationEv: Float
@@ -3215,6 +3217,7 @@ final class CameraController: NSObject, @unchecked Sendable {
                 effectiveFrames: 1,
                 frameWeights: [],
                 extraBaselineEv: 0,
+                recoveredEv: 0,
                 iso: single.iso,
                 exposureSeconds: single.exposureSeconds,
                 compensationEv: single.compensationEv,
@@ -3330,6 +3333,7 @@ final class CameraController: NSObject, @unchecked Sendable {
             effectiveFrames: finished.effectiveFrames,
             frameWeights: finished.weights,
             extraBaselineEv: finished.extraBaselineEv,
+            recoveredEv: finished.recoveredEv,
             iso: baseSpec.iso,
             exposureSeconds: Float(Double(baseSpec.exposureNs) / 1e9),
             compensationEv: compEv,
@@ -3801,6 +3805,7 @@ let gate = ChunkGate()
             let effectiveFrames: Float
             let weights: [Float]
             let extraBaselineEv: Float
+            var recoveredEv: Float = 0
         }
 
         private static let finishQueue = DispatchQueue(label: "app.rawboy.camera.burstFinish", qos: .userInitiated)
@@ -3861,7 +3866,8 @@ let gate = ChunkGate()
                 framesCaptured: count,
                 effectiveFrames: eff,
                 weights: weights,
-                extraBaselineEv: levels.extraBaselineEv
+                extraBaselineEv: levels.extraBaselineEv,
+                recoveredEv: m.recoveredEv
             )
         }
 
