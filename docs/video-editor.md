@@ -180,7 +180,8 @@ clip's name has what concerns its file: **Recorded As**, **Patch Dropped Frames*
 - **Captions** are written down from the speech on this Mac, in Ukrainian or English (or let it decide), word by word; correct the text in the
   list, colour the word being said, burn them in (white with a thin outline, yellow with a black outline as in films, on a
   dark panel, or large and bold) or save SRT / VTT. The first time, a speech model of about 0.6 GB is
-  downloaded (into Application Support); no sound and no text leaves the Mac.
+  downloaded (into Application Support); generating captions sends no sound and no text off the Mac (if you switch on
+  *Let Claude edit* in Settings › Claude, Claude can read the transcripts through the MCP helper).
 
 ### Sound
 
@@ -329,11 +330,18 @@ the timeline's mouse methods and the screens in `VideoEditorUITests.swift`; `RAW
   demosaic, lens shading, white balance, clipped highlights to neutral, camera → Rec.2020, the app's base exposure) into
   Apple Log, ProRes 422 HQ. The shading map holds R, G, B, 1 over the whole sensor, a take is a crop of it (`ShadingArea`).
   Raise `developVersion` when the picture changes: files made before are developed again.
-- `VideoEditorModel.swift` (state, undo, the player) with `VideoEditing` (timeline edits), `VideoStudio` (analyses,
+- `VideoEditorModel.swift` (state, undo, `revision`, the player) with `VideoEditing` (timeline edits), `VideoStudio` (analyses,
   captions, voice), `VideoAutoCovering` (Auto Cover's work in the background and before an export), `VideoSaving`, `VideoExporting`; what is selected and the panel's parts are in `VideoSelection`; the screens are
   `VideoEditorView` (the bars, the panel's place), `VideoStart` (an empty project), `VideoPreview`,
   `VideoTimelineView` (one AppKit canvas, magnified by its scroll view for Interface size), `VideoInspector` + `VideoInspectorParts` + `VideoCoverPanel`, `VideoExportSheet`,
   `VideoMontageSheet`.
+- **MCP assistant (prototype, Debug builds only in Settings):** `ios/DesktopMCP/main.swift` (`rawboy-mcp`, embedded at
+  `Contents/Helpers/rawboy-mcp`, built with MCP Swift SDK 1.0.0) speaks MCP over stdio and forwards calls over a private
+  per-process Unix socket (`~/Library/Application Support/RawBoy Desktop/Assistant/<pid>.sock`, mode `0600` in a `0700`
+  folder, peer UID verified via `getpeereid`) to `ios/Desktop/Assistant/` (`AssistantWire`, `AssistantCatalog`,
+  `AssistantServer`, `AssistantHandler`, `AssistantSettingsView`) and `Desktop/AssistantBridge.swift`. Off by default
+  until switched on in Settings › *Claude*; currently exposes five read-only tools (`rawboy_status`, `video_timeline`,
+  `video_catalog`, `video_transcript`, `video_moments`). No images are sent, and no edits are made yet.
 
 ## Not yet
 

@@ -349,16 +349,19 @@ extension VideoEditorModel {
     /** The beats of the music, on the timeline. */
     var beatTimes: [Double] {
         let end = shown.duration
-        return shown.audio.filter { !$0.isVoice }.flatMap { a -> [Double] in
-            guard let b = beats[a.path] else { return [] }
-            let used = soundLength(a)
-            var out: [Double] = [], at = a.start
-            repeat {
-                out += b.filter { $0 >= a.sourceIn && $0 < a.sourceIn + used }.map { at + $0 - a.sourceIn }.filter { $0 < end }
-                at += max(1, used)
-            } while a.loop && at < end
-            return out
-        }.sorted()
+        return shown.audio.filter { !$0.isVoice }.flatMap { beatTimes(of: $0, until: end) }.sorted()
+    }
+
+    /** The beats of one track, on a timeline that ends at [end]. */
+    func beatTimes(of a: VideoAudio, until end: Double) -> [Double] {
+        guard let b = beats[a.path] else { return [] }
+        let used = soundLength(a)
+        var out: [Double] = [], at = a.start
+        repeat {
+            out += b.filter { $0 >= a.sourceIn && $0 < a.sourceIn + used }.map { at + $0 - a.sourceIn }.filter { $0 < end }
+            at += max(1, used)
+        } while a.loop && at < end
+        return out
     }
 
     /** Whether there are at least two shown clips (at least one cut to align). */

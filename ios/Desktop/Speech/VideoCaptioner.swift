@@ -3,8 +3,9 @@ import WhisperKit
 
 /**
  * Writes down speech with Whisper (large-v3 turbo, compressed to about 0.6 GB) through WhisperKit, on this Mac's own
- * Neural Engine. Apple's speech recognition has no Ukrainian model that runs on the device. The only thing that goes over
- * the network is the model, once, the first time captions are made; no sound and no text ever leaves the Mac.
+ * Neural Engine. Apple's speech recognition has no Ukrainian model that runs on the device. Generating captions never
+ * sends sound or text over the network (only the model download on first use); transcripts stay on the Mac unless you
+ * switch on *Let Claude edit* in Settings › Claude, in which case Claude can read them through the MCP helper.
  *
  * Kept in a folder of its own: everything else of Video mode builds without WhisperKit (the engine's tests do).
  */

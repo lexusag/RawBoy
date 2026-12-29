@@ -126,6 +126,16 @@ A glow leak (Light tool) shows 8 hollow dots on its outline: drag one with the m
 The clip editor has its own page: [video-editor.md](video-editor.md). Its **Generate Music…** runs Stable Audio 3 Small in
 MLX; the model is downloaded on first use into `~/Library/Application Support/RawBoy Desktop/Music`.
 
+## Claude / MCP helper (in development, Debug builds)
+
+RawBoy Desktop bundles a stdio MCP helper at `RawBoy Desktop.app/Contents/Helpers/rawboy-mcp` so Claude Code or Claude
+Desktop on the same Mac can inspect the open video project over a private Unix socket
+(`~/Library/Application Support/RawBoy Desktop/Assistant/<pid>.sock`, mode `0600`, peer UID checked; no network port).
+Everything stays off until switched on in **Settings › Claude** (*Let Claude edit*; Release builds don't have the tab yet, and there the switch counts as off),
+which also provides Copy buttons for Claude Code and Claude Desktop using the running app's path. When enabled, Claude
+can read the project structure, transcripts and detected moments (pauses, speech, beats, dropped frames), which are sent
+to Anthropic; no pictures are sent and no editing tools are active yet.
+
 ## Not in yet
 a folder browser, Intel Macs and sandboxing (the app writes next to your photos, so it is not sandboxed).
 
