@@ -190,6 +190,22 @@ bool ownLensOpcodes(const dng_opcode_list& list) {
     return true;
 }
 
+/** Stage 2's samples no further below its black than [footroom] of the range. */
+void cutBelowBlack(dng_negative& negative, float footroom) {
+    dng_image* stage2 = const_cast<dng_image*>(negative.Stage2Image());
+    if (stage2->PixelType() != ttShort || stage2->Planes() != 1) return;
+    const double black = negative.Stage3BlackLevel();
+    const uint16_t least = static_cast<uint16_t>(std::max(0.0, std::round(black - footroom * (65535.0 - black))));
+    const dng_rect bounds = stage2->Bounds();
+    std::vector<uint16_t> row(bounds.W());
+    for (int32 y = bounds.t; y < bounds.b; ++y) {
+        dng_pixel_buffer buffer(dng_rect(y, bounds.l, y + 1, bounds.r), 0, 1, ttShort, pcInterleaved, row.data());
+        stage2->Get(buffer);
+        for (uint16_t& v : row) v = std::max(v, least);
+        stage2->Put(buffer);
+    }
+}
+
 /** How far lossy JPEG XL spreads the pile of clipped samples, of 65535 (distance 0.2, an iPhone's Bayer raw). */
 constexpr float kLossySpread = 240.0f;
 
@@ -317,6 +333,11 @@ bool decodeWithDngSdk(const uint8_t* data, size_t size, DecodedImage& out, std::
             out.lens = std::move(lens);
             negative->OpcodeList3().Clear();
         }
+        // LibRaw takes black off the mosaic and cuts there (at the pedestal) before it demosaics, so RawBoy Camera's own
+        // compressed raws are cut there too: noise cut only afterwards averages lower, red and blue most, and a dark
+        // frame opened in another colour than its original.
+        if (asLibRaw && cfa && negative->Stage3BlackLevel() > 0)
+            cutBelowBlack(*negative, black.pedestal < 0.0f ? 0.0025f : 0.0f);
         negative->BuildStage3Image(host);  // demosaiced, linear camera RGB
 
         const dng_image* stage3 = negative->Stage3Image();
