@@ -7,7 +7,7 @@ import VideoToolbox
  * Exports a [BuiltTimeline]: AVAssetReader runs the composition through the grade compositor and mixes the sound,
  * AVAssetWriter encodes with VideoToolbox (H.264 / HEVC with a quality or an average bitrate, or ProRes 422 HQ) and AAC.
  * Multi-pass asks VideoToolbox for as many passes as it wants (`performsMultiPassEncodingIfSupported`), re-reading the
- * time ranges it names, each with a reader of its own ([PassFrames]); where the encoder does only one, the editor's own second pass corrects a size target
+ * time ranges it names ([PassFrames]); where the encoder does only one, the editor's own second pass corrects a size target
  * ([VideoExportMath.correctedBitrate]). 10-bit exports take the compositor's half-float frames and only the encoder cuts
  * them. With even loudness the mix is listened to once first, then brought to the target with its peaks held.
  */
@@ -17,17 +17,22 @@ final class VideoExporter: @unchecked Sendable {
         var errorDescription: String? { message }
     }
 
-    /** The reader stopped answering: worth another try, unlike a [Failure]. */
+    /** The reader stopped answering, and new ones did too. */
     struct Stalled: LocalizedError {
-        var errorDescription: String? { "The export stopped moving." }
+        var errorDescription: String? { "The export stopped moving. Try it again." }
     }
 
     private let lock = NSLock()
     private var cancelled = false
     /** One pump was given up: the other has to end too. */
     private var stopped = false
-    /** How many seconds one frame may take, and how long a cancelled export waits for the frame it is at. */
-    var patience = 60.0, cancelPatience = 5.0
+    /**
+     * How many seconds a reader may take for one frame before a new one takes over from it, for each new one; longer each time, so
+     * that a frame that is only slow gets through. Afterwards the export fails.
+     */
+    var waits = [10.0, 20, 40]
+    /** How long the sound may take for one buffer, and a cancelled export for the frame it is at. */
+    var patience = 90.0, cancelPatience = 5.0
 
     func cancel() { lock.withLock { cancelled = true } }
     private var isCancelled: Bool { lock.withLock { cancelled } }
@@ -77,6 +82,8 @@ final class VideoExporter: @unchecked Sendable {
     struct Result: Sendable {
         let passes: Int
         let bytes: Int64
+        /** How often a reader stopped answering and was replaced. */
+        let replaced: Int
     }
 
     /**
@@ -104,7 +111,7 @@ final class VideoExporter: @unchecked Sendable {
 
         let format = !settings.writesTenBit ? kCVPixelFormatType_32BGRA
             : settings.codec == .proRes422HQ ? kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
-        let pictures = try PassFrames(range: range) { part in
+        let pictures = try PassFrames(range: range, waits: waits, isStopped: { [weak self] in self?.isStopped ?? true }) { part in
             let reader = try AVAssetReader(asset: timeline.composition)
             reader.timeRange = part
             let out = AVAssetReaderVideoCompositionOutput(
@@ -139,6 +146,8 @@ final class VideoExporter: @unchecked Sendable {
         }
         let videoIn = AVAssetWriterInput(mediaType: .video, outputSettings: vSettings)
         videoIn.expectsMediaDataInRealTime = false
+        // The usual 600 ticks a second put some frames at 23.976 fps beside their moment.
+        videoIn.mediaTimeScale = VideoTimeline.timescale
         videoIn.performsMultiPassEncodingIfSupported = multiPass
         guard writer.canAdd(videoIn) else { throw Failure(message: "Cannot write the video track") }
         writer.add(videoIn)
@@ -217,7 +226,7 @@ final class VideoExporter: @unchecked Sendable {
         }
         onProgress(1, passes.count)
         let bytes = ((try? FileManager.default.attributesOfItem(atPath: url.path)[.size]) as? NSNumber)?.int64Value ?? 0
-        return Result(passes: max(1, passes.count), bytes: bytes)
+        return Result(passes: max(1, passes.count), bytes: bytes, replaced: pictures.replaced)
     }
 
     /** The timeline's mixed sound, 48 kHz stereo. */
@@ -436,14 +445,31 @@ final class VideoExporter: @unchecked Sendable {
     }
 
     /**
-     * The timeline's frames, for one pass after another. Every pass, and every range of it, gets a new reader. Two exports stood still
-     * for good in `copyNextSampleBuffer` of a reader that `reset(forReadingTimeRanges:)` had sent back, one of them after the pass's
-     * last frame. So nothing is sent back here, and a later pass, whose frames are known from the first, never asks for one more.
+     * The timeline's frames, for one pass after another, each pass and each range of it from a new reader.
+     *
+     * About one export in some thousands stood still for good in `copyNextSampleBuffer`, in any pass, once although every frame had
+     * been drawn and delivered: the wait is inside AVFoundation. So each frame is waited for on a queue of the reader's own. A reader that
+     * doesn't answer is left behind (`cancelReading` must not be called while a thread waits in it), and a new one carries on from the last
+     * frame that came.
      */
     private final class PassFrames: @unchecked Sendable {
-        typealias Open = (reader: AVAssetReader, output: AVAssetReaderOutput)
+        private struct Open: @unchecked Sendable {
+            let reader: AVAssetReader
+            let output: AVAssetReaderOutput
+            let end: CMTime
+            let queue = DispatchQueue(label: "RawBoy-video-export-read")
+        }
+
+        /** What a reader answered; nobody looks any more if it comes too late. */
+        private final class Answer: @unchecked Sendable {
+            var sample: CMSampleBuffer?
+            let came = DispatchSemaphore(value: 0)
+        }
+
         private let range: CMTimeRange
-        private let make: (CMTimeRange) throws -> Open
+        private let waits: [Double]
+        private let isStopped: () -> Bool
+        private let make: (CMTimeRange) throws -> (AVAssetReader, AVAssetReaderOutput)
         private var open: Open?
         /** When the first pass's frames were. */
         private var times: [CMTime] = []
@@ -451,19 +477,31 @@ final class VideoExporter: @unchecked Sendable {
         /** The runs of [times] still to be read in this pass, and how many frames the open reader still owes. */
         private var runs: [Range<Int>] = []
         private var owed = 0
+        /** Where the open reader's part starts, or the last frame that came from it. */
+        private var at: CMTime
+        /** The frame at [at] has been handed out: a new reader gives it once more. */
+        private var hasLast = false
+        /** How many readers in a row gave nothing new. */
+        private var tries = 0
+        private(set) var replaced = 0
         private(set) var error: Error?
 
         /** Starts reading [range] for the first pass. */
-        init(range: CMTimeRange, make: @escaping (CMTimeRange) throws -> Open) throws {
+        init(range: CMTimeRange, waits: [Double], isStopped: @escaping () -> Bool,
+             make: @escaping (CMTimeRange) throws -> (AVAssetReader, AVAssetReaderOutput)) throws {
             self.range = range
+            self.waits = waits
+            self.isStopped = isStopped
             self.make = make
-            open = try start(range)
+            at = range.start
+            open = try start(to: range.end)
         }
 
-        private func start(_ part: CMTimeRange) throws -> Open {
-            let o = try make(part)
-            guard o.reader.startReading() else { throw o.reader.error ?? Failure(message: "Cannot start reading") }
-            return o
+        /** A reader from [at] to [end]. */
+        private func start(to end: CMTime) throws -> Open {
+            let (reader, output) = try make(CMTimeRange(start: at, end: end))
+            guard reader.startReading() else { throw reader.error ?? Failure(message: "Cannot start reading") }
+            return Open(reader: reader, output: output, end: end)
         }
 
         /** The next pass reads the frames in [ranges]; false if there are none. */
@@ -483,22 +521,45 @@ final class VideoExporter: @unchecked Sendable {
         /** The pass's next frame; nil at its end, or when reading failed ([error]). */
         func next() -> CMSampleBuffer? {
             while error == nil {
-                if open == nil {
+                guard let open else {
                     guard !runs.isEmpty else { return nil }
                     let run = runs.removeFirst()
                     owed = run.count
-                    let end = run.upperBound < times.count ? times[run.upperBound] : range.end
-                    do { open = try start(CMTimeRange(start: times[run.lowerBound], end: end)) } catch { self.error = error }
+                    at = times[run.lowerBound]
+                    hasLast = false
+                    restart(to: run.upperBound < times.count ? times[run.upperBound] : range.end)
                     continue
                 }
-                guard let (reader, output) = open else { return nil }
-                guard let sample = output.copyNextSampleBuffer() else {
-                    if reader.status == .failed { error = reader.error ?? Failure(message: "Reading the timeline failed") }
-                    open = nil
+                let answer = Answer()
+                open.queue.async {
+                    answer.sample = open.output.copyNextSampleBuffer()
+                    answer.came.signal()
+                }
+                guard answer.came.wait(timeout: .now() + waits[min(tries, waits.count - 1)]) == .success else {
+                    self.open = nil
+                    if isStopped() { return nil }
+                    tries += 1
+                    if tries >= waits.count {
+                        error = Stalled()
+                    } else {
+                        replaced += 1
+                        restart(to: open.end)
+                    }
                     continue
                 }
+                guard let sample = answer.sample else {
+                    if open.reader.status == .failed { error = open.reader.error ?? Failure(message: "Reading the timeline failed") }
+                    self.open = nil
+                    tries = 0
+                    continue
+                }
+                let time = CMSampleBufferGetPresentationTimeStamp(sample)
+                if hasLast, CMTimeCompare(time, at) <= 0 { continue }
+                at = time
+                hasLast = true
+                tries = 0
                 if isFirst {
-                    times.append(CMSampleBufferGetPresentationTimeStamp(sample))
+                    times.append(time)
                 } else {
                     owed -= 1
                     if owed == 0 { close() }
@@ -506,6 +567,10 @@ final class VideoExporter: @unchecked Sendable {
                 return sample
             }
             return nil
+        }
+
+        private func restart(to end: CMTime) {
+            do { open = try start(to: end) } catch { self.error = error }
         }
 
         func close() {

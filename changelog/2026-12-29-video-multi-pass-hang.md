@@ -1,5 +1,5 @@
-**Video mode: exports that stopped near the end (Desktop, 2026-12-29)**
+**Video mode: exports that stood still (Desktop, 2026-12-29)**
 
-- Multi-pass exports, which **For sites** always uses, could stop for good, seen at the end of the second pass. The later passes now read the timeline in a different way that leaves out the step it stopped in.
-- An export that gets no frame for a minute is started again by itself, once. If that stands still too, it fails with a message and the next one in the queue runs.
-- **Cancel** also works on an export that is stuck.
+- Now and then macOS stops handing out frames in the middle or at the end of an export, which then never finished. It was seen in exports with several passes, as **For sites** makes them. After 10 seconds without a frame the export now carries on by itself from the frame it had reached.
+- **Cancel** also works on an export that is stuck, and one that can't be got going again fails with a message, so that the next in the queue runs.
+- Frames at 23.976, 29.97 and 59.94 fps are written at their exact times; some were up to 1/600 s off.

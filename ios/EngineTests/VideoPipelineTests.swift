@@ -1082,32 +1082,82 @@ final class VideoPipelineTests: XCTestCase {
         }
     }
 
-    /** Draws grey, and never answers for the frames after half a second: what a reader that stands still looks like from outside. */
+    /** Draws nothing much, and in the readers named in [silent] never answers after half a second: a reader that stands still, from outside. */
     private final class SilentCompositor: NSObject, AVVideoCompositing, @unchecked Sendable {
+        private static let lock = NSLock()
+        /** Unanswered, as long as the tests run. */
+        nonisolated(unsafe) private static var kept: [AVAsynchronousVideoCompositionRequest] = []
+        nonisolated(unsafe) private static var silent: @Sendable (Int) -> Bool = { _ in false }
+        nonisolated(unsafe) private static var readers = 0
+        private var number: Int?
+
+        /** Counts the readers from 1 again; [silent] says which of them stop. */
+        static func start(silent: @escaping @Sendable (Int) -> Bool) {
+            lock.withLock {
+                self.silent = silent
+                readers = 0
+            }
+        }
+
         var sourcePixelBufferAttributes: [String: any Sendable]? { [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA] }
         var requiredPixelBufferAttributesForRenderContext: [String: any Sendable] { [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA] }
         func renderContextChanged(_ newRenderContext: AVVideoCompositionRenderContext) {}
         func startRequest(_ request: AVAsynchronousVideoCompositionRequest) {
-            guard request.compositionTime.seconds < 0.5, let out = request.renderContext.newPixelBuffer() else { return Self.lock.withLock { Self.kept.append(request) } }
+            let stops = Self.lock.withLock { () -> Bool in
+                if number == nil {
+                    Self.readers += 1
+                    number = Self.readers
+                }
+                guard request.compositionTime.seconds >= 0.5, Self.silent(number ?? 0) else { return false }
+                Self.kept.append(request)
+                return true
+            }
+            if stops { return }
+            guard let out = request.renderContext.newPixelBuffer() else { return request.finish(with: VideoTestClip.Stuck()) }
             request.finish(withComposedVideoFrame: out)
         }
-
-        private static let lock = NSLock()
-        /** Unanswered, as long as the tests run. */
-        nonisolated(unsafe) private static var kept: [AVAsynchronousVideoCompositionRequest] = []
     }
 
-    /** An export whose reader stopped answering ends by itself, and at once when it is cancelled; either way no file stays. */
+    /** A reader that stops answering, in the first pass or a later one, is replaced, and every frame is in the file once. */
+    func testAStuckReaderIsReplaced() async throws {
+        let a = try await makeClip("replaced.mov", width: 160, height: 90, seconds: 2, volume: 0.2) { _, _, _ in SIMD3(repeating: 0.4) }
+        let m = try await material([a])
+        for fps in [30, 24_000 / 1001.0] {
+            var p = project([a], m, width: 160, height: 90)
+            p.fps = fps
+            var whole: [Double] = []
+            // None, the first pass's, the second pass's, and two in a row.
+            for silent in [[], [1], [2], [1, 2]] as [Set<Int>] {
+                SilentCompositor.start { silent.contains($0) }
+                let t = try VideoTimeline.build(p, m)
+                t.videoComposition?.customVideoCompositorClass = SilentCompositor.self
+                let url = folder.appendingPathComponent("replaced.mp4"), exporter = VideoExporter()
+                exporter.waits = [1, 1, 5]
+                let result = try await exporter.export(t, project: p, settings: VideoExportSettings(codec: .h264, rateMode: .bitrate, bitrateMbps: 2, multiPass: true),
+                                                       range: CMTimeRange(start: .zero, duration: t.duration), to: url) { _, _ in }
+                let times = try await read(url).frames.map(\.time)
+                if silent.isEmpty { whole = times }
+                XCTAssertGreaterThan(times.count, 40)
+                XCTAssertEqual(times.count, whole.count, "\(fps) fps, \(silent)")
+                for (one, other) in zip(times, whole) { XCTAssertEqual(one, other, accuracy: 0.0005) }
+                // An encoder that is content with one pass never opens a second reader.
+                if result.passes > 1 || !silent.contains(2) { XCTAssertEqual(result.replaced, silent.count, "\(fps) fps, \(silent)") }
+            }
+        }
+    }
+
+    /** An export whose readers all stop answering ends by itself, and at once when it is cancelled; either way no file stays. */
     func testAStuckExportEnds() async throws {
         let a = try await makeClip("stuck.mov", width: 160, height: 90, seconds: 2, volume: 0.2) { _, _, _ in SIMD3(repeating: 0.4) }
         let m = try await material([a])
         let p = project([a], m, width: 160, height: 90)
         for multiPass in [false, true] {
             for cancels in [false, true] {
+                SilentCompositor.start { _ in true }
                 let t = try VideoTimeline.build(p, m)
                 t.videoComposition?.customVideoCompositorClass = SilentCompositor.self
                 let url = folder.appendingPathComponent("stuck.mp4"), exporter = VideoExporter()
-                exporter.patience = cancels ? 600 : 3
+                exporter.waits = cancels ? [600] : [1, 1, 1]
                 exporter.cancelPatience = 1
                 let ended = expectation(description: "ended, passes \(multiPass), cancelled \(cancels)")
                 Task {
