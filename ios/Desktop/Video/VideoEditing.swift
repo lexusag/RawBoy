@@ -361,6 +361,85 @@ extension VideoEditorModel {
         }.sorted()
     }
 
+    /** Whether there are at least two shown clips (at least one cut to align). */
+    var hasCutsToAlign: Bool { project.clips.filter { !$0.hidden }.count >= 2 }
+
+    /** The music track Align Cuts to Beat will use: the selected music track, else the longest music track. */
+    var songForBeatAlign: VideoAudio? {
+        VideoBeatAlign.chooseSong(in: project, selected: selected) { material.media[$0.path]?.duration ?? 0 }
+    }
+
+    /** Tooltip for the Align Cuts to Beat button. */
+    func alignBeatsHelp(for song: VideoAudio?) -> String {
+        guard hasCutsToAlign else { return "Needs at least two clips on the timeline." }
+        guard let song else { return "Add a music track first to align cuts to the beat." }
+        if beats[song.path]?.isEmpty == true { return "No beats were found in \(song.name)." }
+        return "Trims or extends each clip within its material so cuts land on the beat of \(song.name); longer shots prefer bar lines"
+    }
+
+    /**
+     * Moves each cut between shown clips to a nearby beat of [songID] (else the selected or longest music track), in
+     * one undo step. Runs immediately when the song's beats are already cached; otherwise detects them first.
+     */
+    func alignCutsToBeat(using songID: UUID? = nil) {
+        guard let song = VideoBeatAlign.chooseSong(in: project, selected: songID ?? selected, fileDuration: { material.media[$0.path]?.duration ?? 0 }) else {
+            message = "Add a music track first to align cuts to the beat."
+            return
+        }
+        guard hasCutsToAlign else {
+            message = "There are no cuts to align yet."
+            return
+        }
+        if let grid = beatGrids[song.path] {
+            applyBeatAlign(song: song, grid: grid)
+            return
+        }
+        if beats[song.path]?.isEmpty == true {
+            message = "No beats were found in \(song.name)."
+            return
+        }
+        let path = song.path, name = song.name, id = song.id
+        Task {
+            let url = URL(fileURLWithPath: path)
+            if material.media[path] == nil { _ = try? await load(url) }
+            let found: BeatGrid?? = await perform("Finding the beats in \(name)") { _ -> BeatGrid? in
+                let samples = try await VideoTimeline.monoSamples(url)
+                guard samples.count > 44_100 else { return nil }
+                return MontageBeats.detect([samples], sampleRate: 44_100)
+            }
+            guard let unwrapped = found else { return }
+            guard let grid = unwrapped else {
+                beats[path] = []
+                objectWillChange.send()
+                message = "No beats were found in \(name)."
+                return
+            }
+            beatGrids[path] = grid
+            beats[path] = grid.beats
+            objectWillChange.send()
+            guard let current = project.audio.first(where: { $0.id == id && !$0.isVoice }) else { return }
+            applyBeatAlign(song: current, grid: grid)
+        }
+    }
+
+    private func applyBeatAlign(song: VideoAudio, grid: BeatGrid) {
+        let fileDuration = material.media[song.path]?.duration ?? 0
+        guard let period = VideoBeatAlign.beatPeriod(of: grid),
+              !VideoBeatAlign.timelineBeats(
+                  for: song, grid: grid, fileDuration: fileDuration,
+                  until: project.duration + Double(project.clips.count + 2) * period
+              ).isEmpty
+        else {
+            message = "No beats were found in \(song.name)."
+            return
+        }
+        var result: VideoBeatAlign.Result?
+        edit(carry: false) { p in
+            result = VideoBeatAlign.align(&p, song: song, grid: grid, fileDuration: fileDuration)
+        }
+        if let result { message = result.summary(songName: song.name) }
+    }
+
     // MARK: Copy and paste
 
     /** ⌘C: the selected clip's settings. */

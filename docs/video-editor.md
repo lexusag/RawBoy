@@ -181,7 +181,13 @@ clip's name has what concerns its file: **Recorded As**, **Patch Dropped Frames*
 
 Any number of sound tracks. Music goes down only **while someone speaks** in the clips or the voice-over. **Even loudness**
 brings the whole video to -14 LUFS with peaks below -1 dB, what the sites play at. **Record a Voice-over** records the
-microphone while the video plays. **Markers on the Beats** marks a song's beats.
+microphone while the video plays. **Markers on the Beats** marks a song's beats. **Align Cuts to Beat** (the sound's
+panel and right-click menu, the whole-video panel's *Music and voice* section, or Video › Align Cuts to Beat) moves each
+cut between clips onto a nearby beat of the selected music track (or the longest music track, ignoring voice-overs) in
+one undo step: longer shots prefer 4/4 bar lines, transitions align by their midpoint, clips only trim or extend within
+their available material (photos and freeze frames lengthen or shorten freely) without changing speed or clip order, the
+song itself stays pinned while titles, markers and other sounds follow, and any cut that cannot reach a beat stays as it
+was (the action reports how many were left).
 
 **Generate Music…** (the Add menu, the panel's *Music and voice* section, the Video menu) makes an instrumental track
 from a description, on this Mac: **Stable Audio 3 Small** (Stability AI). Pick a starting point or write your own (in English),
@@ -257,7 +263,8 @@ exact ones: 23.976, 24, 25, 29.97, 30, 50, 59.94, 60.
 - `VideoProject.swift`: clips, sound tracks, the export range, timeline edits (`starts` with overlaps, `locate`, `split`,
   trims), relative paths, the `.rbvideo` coding. `VideoTime.swift`: exact frame rates, speed ramps, markers, snapping,
   dragging, finding files again (`VideoRelink`). `VideoFrameRateDetect.swift`: detecting the project's frame rate from the
-  clips on the clip row or from one clip. `VideoTape.swift`: sound whose pitch goes with the speed, resampled here
+  clips on the clip row or from one clip. `VideoBeatAlign.swift`: aligning timeline cuts to a music track's beats and bar
+  lines within each clip's material. `VideoTape.swift`: sound whose pitch goes with the speed, resampled here
   because AVFoundation's own (`.varispeed`) never ends when an `AVAssetReader` reads it. `VideoFraming.swift`: crops, fills, tracks (follow, covers).
   `VideoSteady.swift`: how a picture moved from frame to frame (`VideoShakeFinder`, by its patches, those on a moving subject
   left out) and the path that is taken out (`VideoStabiliser`); all shifts are fractions of the picture, never pixels.

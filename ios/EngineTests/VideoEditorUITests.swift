@@ -1233,6 +1233,71 @@ final class VideoEditorUITests: XCTestCase {
         XCTAssertFalse(try titles(for: m.project.clips[3].id).contains { $0.hasPrefix("Use This Clip's Frame Rate") })
     }
 
+    /** Align Cuts to Beat runs in one undo step, leaves the beat song in place, explains missing music/beats, and sits in the sound menu. */
+    func testAlignCutsToBeatUndoContextMenuAndEmptyState() async throws {
+        let m = model()
+        try await three(m)
+        // Without music, aligning explains why.
+        XCTAssertNil(m.songForBeatAlign)
+        m.alignCutsToBeat()
+        XCTAssertTrue(m.message?.contains("music track") == true, m.message ?? "")
+        m.message = nil
+
+        // Trim clips off-beat, add a non-looped music track starting at 0.5 s and a title + voice-over after cut 1.
+        let musicPath = m.project.clips[1].path
+        var song = VideoAudio(path: musicPath)
+        song.start = 0.5
+        song.loop = false
+        var voice = VideoAudio(path: musicPath)
+        voice.isVoice = true
+        voice.loop = false
+        voice.start = 2.2
+        m.edit { p in
+            p.clips[0].sourceOut = 1.2
+            p.clips[1].sourceOut = 1.65
+            p.audio = [song, voice]
+            p.titles = [VideoTitle(start: 2.2, text: "Mid")]
+        }
+        m.beatGrids[musicPath] = MontageBeats.steady(bpm: 120, duration: 10)
+        m.beats[musicPath] = m.beatGrids[musicPath]?.beats ?? []
+
+        // Context menu offers Align Cuts to Beat on music, disabled on voice.
+        let c = canvas(m)
+        m.selected = song.id
+        let songItem = try XCTUnwrap(c.layout.items.first { $0.id == song.id })
+        let songAlign = try XCTUnwrap(c.menu(for: songItem).items.first { $0.title == "Align Cuts to Beat" })
+        XCTAssertTrue(songAlign.isEnabled)
+        m.selected = voice.id
+        let voiceItem = try XCTUnwrap(c.layout.items.first { $0.id == voice.id })
+        let voiceAlign = try XCTUnwrap(c.menu(for: voiceItem).items.first { $0.title == "Align Cuts to Beat" })
+        XCTAssertFalse(voiceAlign.isEnabled)
+
+        // Align: cuts land on beats, song stays at 0.5 s, title and voice follow, and one undo restores everything.
+        let before = m.project
+        m.alignCutsToBeat()
+        XCTAssertEqual(m.project.starts[1], 1.0, accuracy: 1e-6)
+        XCTAssertEqual(m.project.audio[0].start, 0.5, accuracy: 1e-9)
+        XCTAssertEqual(m.project.audio[1].start, 2.0, accuracy: 1e-6)
+        XCTAssertEqual(m.project.titles[0].start, 2.0, accuracy: 1e-6)
+        XCTAssertNotNil(m.message)
+        let after = m.project
+        m.undo()
+        XCTAssertEqual(m.project, before)
+        m.redo()
+        XCTAssertEqual(m.project, after)
+
+        // Running it twice changes nothing more.
+        m.alignCutsToBeat()
+        XCTAssertEqual(m.project, after)
+
+        // Known-empty beats explain instead of editing.
+        m.beatGrids[musicPath] = nil
+        m.beats[musicPath] = []
+        m.message = nil
+        m.alignCutsToBeat()
+        XCTAssertTrue(m.message?.contains("No beats") == true, m.message ?? "")
+    }
+
     /** Conformed clips follow any fps change in one undo step, survive split/duplicate/paste, and leave manual speeds alone. */
     func testConformedClipsFollowFrameRateAndUndoTogether() async throws {
         let m = model()

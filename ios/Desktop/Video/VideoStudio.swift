@@ -359,11 +359,13 @@ extension VideoEditorModel {
         guard lookingInto.insert("beats|\(path)").inserted else { return }
         let url = URL(fileURLWithPath: path)
         Task {
-            let found = await Task.detached(priority: .utility) { () -> [Double] in
-                guard let samples = try? await VideoTimeline.monoSamples(url), samples.count > 44_100 else { return [] }
-                return MontageBeats.detect([samples], sampleRate: 44_100).beats
+            let found = await Task.detached(priority: .utility) { () -> BeatGrid? in
+                guard let samples = try? await VideoTimeline.monoSamples(url), samples.count > 44_100 else { return nil }
+                return MontageBeats.detect([samples], sampleRate: 44_100)
             }.value
-            beats[path] = found
+            beatGrids[path] = found
+            beats[path] = found?.beats ?? []
+            objectWillChange.send()
         }
     }
 

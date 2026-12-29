@@ -1143,6 +1143,9 @@ final class VideoTimelineCanvas: NSView {
         case .sound:
             add("Split at Playhead") { model.splitAtPlayhead() }
             add("Markers on the Beats", model.selectedSound?.isVoice == false) { model.markBeats() }
+            add("Align Cuts to Beat", model.selectedSound?.isVoice == false && model.hasCutsToAlign) {
+                if let id = model.selectedSound?.id { model.alignCutsToBeat(using: id) }
+            }
             add("Duplicate") { model.duplicateSelected() }
         case .caption: break
         }

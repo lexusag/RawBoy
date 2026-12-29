@@ -315,6 +315,9 @@ struct DesktopCommands: Commands {
             Button("Split at Playhead (S)") { video.splitAtPlayhead() }.disabled(!hasVideo)
             Button("Trim Start to Playhead (Q)") { video.trimStartAtPlayhead() }.disabled(!hasVideo)
             Button("Trim End to Playhead (W)") { video.trimEndAtPlayhead() }.disabled(!hasVideo)
+            Button("Align Cuts to Beat") { video.alignCutsToBeat() }
+                .disabled(!hasVideo || !video.hasCutsToAlign || video.songForBeatAlign == nil
+                    || video.songForBeatAlign.flatMap { video.beats[$0.path]?.isEmpty } == true)
             Button("Freeze Frame") { video.freezeFrame() }.disabled(!hasVideo)
             Button("Duplicate (⌘D)") { video.duplicateSelected() }.disabled(!videoReady || video.selected == nil)
             Button("Select All Clips (⌘A)") { video.selectAllClips() }.disabled(!videoReady || !hasClips)

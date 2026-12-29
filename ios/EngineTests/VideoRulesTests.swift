@@ -1133,4 +1133,279 @@ final class VideoRulesTests: XCTestCase {
         XCTAssertFalse(c.usesSmoothCopy(sourceFps: 30, fps: 30, canDraw: false, allowStale: true))
         XCTAssertTrue(c.usesSmoothCopy(sourceFps: 30, fps: 30, canDraw: true, allowStale: true))
     }
+
+    // MARK: Align cuts to beat
+
+    func testBeatAlignMovesCutsOntoBeatsInOrderAndIsIdempotent() {
+        var p = VideoProject()
+        var c0 = VideoClip(path: "/clips/c0.mov", sourceDuration: 4)
+        c0.sourceOut = 1.15
+        var c1 = VideoClip(path: "/clips/c1.mov", sourceDuration: 4)
+        c1.sourceOut = 1.4
+        c1.speed = 2 // 0.70 s on timeline
+        var c2 = VideoClip(path: "/clips/c2.mov", sourceDuration: 6)
+        c2.sourceOut = 2
+        c2.ramp = VideoSpeedRamp(shape: .slowMiddle, factor: 0.5, from: 0, to: 6)
+        let c3 = VideoClip(path: "/clips/c3.mov", sourceDuration: 3)
+        p.clips = [c0, c1, c2, c3]
+        let originalIDs = p.clips.map(\.id)
+        let originalRamp = c2.ramp
+        let song = VideoAudio(path: "/music/song.mp3")
+        p.audio = [song]
+
+        let grid = MontageBeats.steady(bpm: 120, duration: 20)
+        let first = VideoBeatAlign.align(&p, song: song, grid: grid, fileDuration: 20)
+        XCTAssertEqual(first.moved, 3)
+        XCTAssertEqual(first.left, 0)
+        XCTAssertEqual(p.clips.map(\.id), originalIDs, "clip order stays")
+        XCTAssertEqual(p.clips.map(\.speed), [1, 2, 1, 1], "speeds never change")
+        XCTAssertEqual(p.clips[2].ramp, originalRamp, "speed ramp stays")
+
+        // Cut 1 moved 1.15 -> 1.0; cut 2 shifted from 1.85 to 1.70 and therefore snapped to 1.5 (not 2.0).
+        XCTAssertEqual(p.starts[1], 1.0, accuracy: 1e-6)
+        XCTAssertEqual(p.starts[2], 1.5, accuracy: 1e-6)
+        XCTAssertEqual(p.clips[1].sourceOut, 1.0, accuracy: 1e-6)
+        for cut in p.starts.dropFirst() {
+            let nearest = grid.beats.map { abs($0 - cut) }.min() ?? .infinity
+            XCTAssertLessThan(nearest, 1e-6, "cut \(cut) lands on a beat")
+        }
+
+        // Running it twice changes nothing more.
+        let afterFirst = p
+        let second = VideoBeatAlign.align(&p, song: song, grid: grid, fileDuration: 20)
+        XCTAssertEqual(second.moved, 0)
+        XCTAssertEqual(second.alreadyAligned, 3)
+        XCTAssertEqual(second.left, 0)
+        XCTAssertEqual(p, afterFirst)
+    }
+
+    func testBeatAlignPrefersBarLinesForLongShots() {
+        var grid = MontageBeats.steady(bpm: 120, duration: 20)
+        grid.downbeat = 1 // bar lines at 0.5, 2.5, 4.5, 6.5, ...
+        let song = VideoAudio(path: "/music/song.mp3")
+
+        // Long shot (2.15 s >= 3.5 beats): closer to off-bar 2.0 (0.15 s) than bar 2.5 (0.35 s), prefers bar 2.5.
+        var longP = VideoProject()
+        var longClip = VideoClip(path: "/clips/a.mov", sourceDuration: 5)
+        longClip.sourceOut = 2.15
+        longP.clips = [longClip, VideoClip(path: "/clips/b.mov", sourceDuration: 2)]
+        longP.audio = [song]
+        let longRes = VideoBeatAlign.align(&longP, song: song, grid: grid, fileDuration: 20)
+        XCTAssertEqual(longRes.moved, 1)
+        XCTAssertEqual(longP.starts[1], 2.5, accuracy: 1e-6)
+
+        // Short shot (1.15 s < 3.5 beats) ending at the same 2.15 s: snaps to the closer off-bar beat 2.0.
+        var shortP = VideoProject()
+        var lead = VideoClip(path: "/clips/lead.mov", sourceDuration: 5)
+        lead.sourceOut = 1.0
+        var shortClip = VideoClip(path: "/clips/short.mov", sourceDuration: 5)
+        shortClip.sourceOut = 1.15
+        shortP.clips = [lead, shortClip, VideoClip(path: "/clips/end.mov", sourceDuration: 2)]
+        shortP.audio = [song]
+        let shortRes = VideoBeatAlign.align(&shortP, song: song, grid: grid, fileDuration: 20)
+        XCTAssertEqual(shortRes.alreadyAligned, 1)
+        XCTAssertEqual(shortRes.moved, 1)
+        XCTAssertEqual(shortP.starts[2], 2.0, accuracy: 1e-6)
+
+        // Long shot whose bar line is past sourceDuration falls back to the reachable off-bar beat, and stays there on a second run.
+        var capped = VideoProject()
+        var tight = VideoClip(path: "/clips/tight.mov", sourceDuration: 2.2)
+        tight.sourceOut = 2.15
+        capped.clips = [tight, VideoClip(path: "/clips/b.mov", sourceDuration: 2)]
+        capped.audio = [song]
+        XCTAssertEqual(VideoBeatAlign.align(&capped, song: song, grid: grid, fileDuration: 20).moved, 1)
+        XCTAssertEqual(capped.starts[1], 2.0, accuracy: 1e-6)
+        let snapshot = capped
+        XCTAssertEqual(VideoBeatAlign.align(&capped, song: song, grid: grid, fileDuration: 20).moved, 0)
+        XCTAssertEqual(capped, snapshot)
+    }
+
+    func testBeatAlignRespectsMaterialLimitsPhotosAndFreezeFrames() {
+        let grid = MontageBeats.steady(bpm: 120, duration: 30)
+        let song = VideoAudio(path: "/music/song.mp3")
+
+        // No tail handle, but head handle (sourceIn > 0): extends by pulling sourceIn earlier within 0...sourceDuration.
+        var headP = VideoProject()
+        var tailFull = VideoClip(path: "/clips/h.mov", sourceDuration: 5)
+        tailFull.sourceIn = 3.15
+        tailFull.sourceOut = 5.0
+        headP.clips = [tailFull, VideoClip(path: "/clips/end.mov", sourceDuration: 2)]
+        headP.audio = [song]
+        XCTAssertEqual(VideoBeatAlign.align(&headP, song: song, grid: grid, fileDuration: 30).moved, 1)
+        XCTAssertEqual(headP.starts[1], 2.0, accuracy: 1e-6)
+        XCTAssertEqual(headP.clips[0].sourceIn, 3.0, accuracy: 1e-6)
+        XCTAssertEqual(headP.clips[0].sourceOut, 5.0, accuracy: 1e-6)
+
+        // Unreachable video clip (cannot extend to 0.5, cannot shorten to 0.0) stays and increments left; photo and freeze frame resize freely; hidden clip stays untouched.
+        var mix = VideoProject()
+        let tiny = VideoClip(path: "/clips/tiny.mov", sourceDuration: 0.3)
+        let photo = VideoClip(photo: "/clips/p.jpg", seconds: 1.35)
+        var hold = VideoClip(path: "/clips/f.mov", sourceDuration: 5)
+        hold.sourceIn = 1
+        hold.hold = 0.85
+        var hidden = VideoClip(path: "/clips/hidden.mov", sourceDuration: 2)
+        hidden.hidden = true
+        let tail = VideoClip(path: "/clips/tail.mov", sourceDuration: 2)
+        mix.clips = [tiny, photo, hold, hidden, tail]
+        mix.audio = [song]
+
+        let res = VideoBeatAlign.align(&mix, song: song, grid: grid, fileDuration: 30)
+        XCTAssertEqual(res.moved, 2)
+        XCTAssertEqual(res.left, 1)
+        XCTAssertEqual(mix.clips[0].sourceIn, 0, accuracy: 1e-9)
+        XCTAssertEqual(mix.clips[0].sourceOut, 0.3, accuracy: 1e-9)
+        XCTAssertEqual(mix.starts[2], 1.5, accuracy: 1e-6)
+        XCTAssertEqual(mix.clips[2].hold ?? 0, 1.0, accuracy: 1e-6)
+        XCTAssertEqual(mix.starts[4], 2.5, accuracy: 1e-6)
+        XCTAssertEqual(mix.clips[3], hidden)
+
+        let afterFirst = mix
+        let again = VideoBeatAlign.align(&mix, song: song, grid: grid, fileDuration: 30)
+        XCTAssertEqual(again.moved, 0)
+        XCTAssertEqual(again.alreadyAligned, 2)
+        XCTAssertEqual(again.left, 1)
+        XCTAssertEqual(mix, afterFirst)
+    }
+
+    func testBeatAlignRespectsTransitionOverlaps() {
+        let grid = MontageBeats.steady(bpm: 120, duration: 20)
+        let song = VideoAudio(path: "/music/song.mp3")
+
+        var p = VideoProject()
+        var c0 = VideoClip(path: "/clips/c0.mov", sourceDuration: 5)
+        c0.sourceOut = 3.15
+        var c1 = VideoClip(path: "/clips/c1.mov", sourceDuration: 5)
+        c1.sourceOut = 2.2
+        c1.transition = VideoTransition(kind: .fade, duration: 0.5)
+        var c2 = VideoClip(path: "/clips/c2.mov", sourceDuration: 5)
+        c2.sourceOut = 2
+        c2.transition = VideoTransition(kind: .dip, duration: 0.4)
+        p.clips = [c0, c1, c2]
+        p.audio = [song]
+
+        let res = VideoBeatAlign.align(&p, song: song, grid: grid, fileDuration: 20)
+        XCTAssertEqual(res.moved, 2)
+        XCTAssertEqual(res.left, 0)
+        // Each transition's midpoint sits on a beat.
+        XCTAssertEqual(p.starts[1] + p.overlap(1) / 2, 3.0, accuracy: 1e-6)
+        XCTAssertEqual(p.starts[2] + p.overlap(2) / 2, 4.5, accuracy: 1e-6)
+        XCTAssertEqual(p.overlap(1), 0.5, accuracy: 1e-6)
+        XCTAssertEqual(p.overlap(2), 0.4, accuracy: 1e-6)
+        let snap = p
+        XCTAssertEqual(VideoBeatAlign.align(&p, song: song, grid: grid, fileDuration: 20).moved, 0)
+        XCTAssertEqual(p, snap)
+
+        // A clip after a transition cannot shorten below twice that overlap (which would move the already-aligned transition).
+        var guardP = VideoProject()
+        var a = VideoClip(path: "/clips/a.mov", sourceDuration: 5)
+        a.sourceOut = 2.5
+        var b = VideoClip(path: "/clips/b.mov", sourceDuration: 1.2)
+        b.sourceOut = 1.05
+        b.transition = VideoTransition(kind: .fade, duration: 0.5)
+        let c = VideoClip(path: "/clips/c.mov", sourceDuration: 2)
+        guardP.clips = [a, b, c]
+        guardP.audio = [song]
+        let guardRes = VideoBeatAlign.align(&guardP, song: song, grid: grid, fileDuration: 20)
+        XCTAssertEqual(guardRes.moved, 1)
+        XCTAssertEqual(guardRes.left, 1)
+        XCTAssertEqual(guardP.starts[1] + guardP.overlap(1) / 2, 2.0, accuracy: 1e-6)
+        XCTAssertEqual(guardP.overlap(1), 0.5, accuracy: 1e-6)
+        XCTAssertEqual(guardP.clips[1].duration, 1.05, accuracy: 1e-6)
+    }
+
+    func testBeatAlignAccountsForStartTrimAndLoopOfSong() {
+        let grid = MontageBeats.steady(bpm: 120, duration: 10)
+        var song = VideoAudio(path: "/music/song.mp3")
+        song.start = 2.0
+        song.sourceIn = 1.0
+        song.length = 4.0
+        song.loop = true
+
+        func makeTimeline(_ audio: VideoAudio) -> VideoProject {
+            var p = VideoProject()
+            var c0 = VideoClip(path: "/clips/c0.mov", sourceDuration: 3)
+            c0.sourceOut = 1.2
+            var c1 = VideoClip(path: "/clips/c1.mov", sourceDuration: 4)
+            c1.sourceOut = 2.05
+            var c2 = VideoClip(path: "/clips/c2.mov", sourceDuration: 5)
+            c2.sourceOut = 3.7
+            let c3 = VideoClip(path: "/clips/c3.mov", sourceDuration: 2)
+            p.clips = [c0, c1, c2, c3]
+            p.audio = [audio]
+            return p
+        }
+
+        // Looped: cut 1 at 1.2 is > 1 beat before song.start (left); cut 2 snaps to bar 3.0; cut 3 snaps to looped bar 7.0.
+        var looped = makeTimeline(song)
+        let loopedRes = VideoBeatAlign.align(&looped, song: song, grid: grid, fileDuration: 10)
+        XCTAssertEqual(loopedRes.moved, 2)
+        XCTAssertEqual(loopedRes.left, 1)
+        XCTAssertEqual(looped.starts[1], 1.2, accuracy: 1e-6)
+        XCTAssertEqual(looped.starts[2], 3.0, accuracy: 1e-6)
+        XCTAssertEqual(looped.starts[3], 7.0, accuracy: 1e-6)
+
+        // Not looped: beats end before 6.0, so cut 3 at 6.70 cannot reach any beat and is left.
+        song.loop = false
+        var unlooped = makeTimeline(song)
+        let unloopedRes = VideoBeatAlign.align(&unlooped, song: song, grid: grid, fileDuration: 10)
+        XCTAssertEqual(unloopedRes.moved, 1)
+        XCTAssertEqual(unloopedRes.left, 2)
+        XCTAssertEqual(unlooped.starts[2], 3.0, accuracy: 1e-6)
+        XCTAssertEqual(unlooped.starts[3], 6.7, accuracy: 1e-6)
+
+        // Song choice: selected music wins; voice is ignored; otherwise the track covering the most timeline time wins.
+        var pick = project([12])
+        XCTAssertNil(VideoBeatAlign.chooseSong(in: pick) { _ in 10 })
+        var voice = VideoAudio(path: "/v.m4a")
+        voice.isVoice = true
+        voice.loop = false
+        var shortSong = VideoAudio(path: "/short.mp3")
+        shortSong.loop = false
+        var loopedShort = VideoAudio(path: "/loop.mp3")
+        loopedShort.loop = true
+        pick.audio = [voice]
+        XCTAssertNil(VideoBeatAlign.chooseSong(in: pick, selected: voice.id) { _ in 60 })
+        pick.audio = [voice, shortSong, loopedShort]
+        let durations = ["/v.m4a": 60.0, "/short.mp3": 6.0, "/loop.mp3": 4.0]
+        XCTAssertEqual(VideoBeatAlign.chooseSong(in: pick, selected: voice.id) { durations[$0.path] ?? 0 }?.id, loopedShort.id)
+        XCTAssertEqual(VideoBeatAlign.chooseSong(in: pick, selected: shortSong.id) { durations[$0.path] ?? 0 }?.id, shortSong.id)
+        loopedShort.loop = false
+        pick.audio = [voice, shortSong, loopedShort]
+        XCTAssertEqual(VideoBeatAlign.chooseSong(in: pick) { durations[$0.path] ?? 0 }?.id, shortSong.id)
+    }
+
+    func testBeatAlignCarriesItemsWithoutMovingBeatSong() {
+        var p = VideoProject()
+        var c0 = VideoClip(path: "/clips/c0.mov", sourceDuration: 4)
+        c0.sourceOut = 1.2
+        var c1 = VideoClip(path: "/clips/c1.mov", sourceDuration: 4)
+        c1.sourceOut = 2.0
+        var c2 = VideoClip(path: "/clips/c2.mov", sourceDuration: 4)
+        c2.sourceOut = 2.0
+        p.clips = [c0, c1, c2]
+        var song = VideoAudio(path: "/music/song.mp3")
+        song.start = 1.0
+        song.loop = false
+        var voice = VideoAudio(path: "/voice.m4a")
+        voice.isVoice = true
+        voice.loop = false
+        voice.start = 2.2
+        p.audio = [song, voice]
+        p.titles = [VideoTitle(start: 2.2, text: "Mid")]
+        p.overlays = [VideoOverlay(light: .leak, start: 3.5, seconds: 1, seed: 1)]
+        p.markers = [VideoMarker(time: 2.2, name: "Note")]
+
+        let grid = MontageBeats.steady(bpm: 120, duration: 10)
+        let res = VideoBeatAlign.align(&p, song: song, grid: grid, fileDuration: 10)
+        XCTAssertEqual(res.moved, 1)
+        XCTAssertEqual(res.alreadyAligned, 1)
+        XCTAssertEqual(p.starts[1], 1.0, accuracy: 1e-6)
+        XCTAssertEqual(p.starts[2], 3.0, accuracy: 1e-6)
+        // The beat song stays pinned while titles, overlays, markers and other sounds follow the -0.2 s shift.
+        XCTAssertEqual(p.audio[0].start, 1.0, accuracy: 1e-9)
+        XCTAssertEqual(p.audio[1].start, 2.0, accuracy: 1e-6)
+        XCTAssertEqual(p.titles[0].start, 2.0, accuracy: 1e-6)
+        XCTAssertEqual(p.overlays[0].start, 3.3, accuracy: 1e-6)
+        XCTAssertEqual(p.markers[0].time, 2.0, accuracy: 1e-6)
+    }
 }

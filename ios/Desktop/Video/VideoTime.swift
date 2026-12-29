@@ -318,10 +318,10 @@ extension VideoProject {
 
     /**
      * After an edit of the clips: titles, pictures above, markers and placed sounds move with the clip they lay on in
-     * [old]. What the edit itself moved, and looped music, stays where it is. An item whose clip went away goes to where
-     * the next clip now starts.
+     * [old]. What the edit itself moved, looped music, and any sound listed in [keepingAudio] stay where they are. An
+     * item whose clip went away goes to where the next clip now starts.
      */
-    mutating func carry(from old: VideoProject) {
+    mutating func carry(from old: VideoProject, keepingAudio: Set<UUID> = []) {
         guard old.clips != clips else { return }
         func moved(_ t: Double) -> Double { self.moved(t, from: old) }
         for i in titles.indices {
@@ -332,7 +332,7 @@ extension VideoProject {
             guard let before = old.overlays.first(where: { $0.id == overlays[i].id }), before.start == overlays[i].start else { continue }
             overlays[i].start = moved(before.start)
         }
-        for i in audio.indices where !audio[i].loop {
+        for i in audio.indices where !audio[i].loop && !keepingAudio.contains(audio[i].id) {
             guard let before = old.audio.first(where: { $0.id == audio[i].id }), before.start == audio[i].start else { continue }
             // Music that starts with the video stays with its start.
             if before.start > 0 { audio[i].start = moved(before.start) }

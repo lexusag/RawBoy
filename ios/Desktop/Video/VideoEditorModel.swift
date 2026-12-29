@@ -176,6 +176,8 @@ final class VideoEditorModel: ObservableObject {
     var material = VideoMaterial()
     /** Beats of each sound file, for snapping. */
     var beats: [String: [Double]] = [:]
+    /** Full beat grids of each sound file (tempo, beats, downbeat), for aligning cuts to the beat. */
+    var beatGrids: [String: BeatGrid] = [:]
     /** Files being looked into for speech, beats or movement, so none is twice. */
     var lookingInto = Set<String>()
     /** The copies with frames in between that are being made, by clip. */
@@ -378,12 +380,13 @@ final class VideoEditorModel: ObservableObject {
 
     /**
      * Applies [change] as one undo step. Changes with the same [key] within 1.5 s (one slider drag) merge into one step.
+     * Pass [carry] false when [change] has already carried items itself.
      */
-    func edit(_ key: String? = nil, _ change: (inout VideoProject) -> Void) {
+    func edit(_ key: String? = nil, carry: Bool = true, _ change: (inout VideoProject) -> Void) {
         var next = project
         change(&next)
         guard next != project else { return }
-        next.carry(from: project)
+        if carry { next.carry(from: project) }
         let now = Date()
         if key == nil || key != coalesceKey || now.timeIntervalSince(coalesceAt) > 1.5 { remember(project) }
         coalesceKey = key

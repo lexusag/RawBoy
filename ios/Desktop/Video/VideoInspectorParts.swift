@@ -429,8 +429,15 @@ struct VideoSoundPanel: View {
                     $0 >= 100 ? "As loud" : VideoSlider.percent($0)
                 }
                 Toggle("Repeat to the end", isOn: bind("loop", sound.loop) { $0.loop = $1 })
-                Button("Markers on the Beats") { model.markBeats() }.controlSize(.small)
-                    .disabled(model.beatTimes.isEmpty)
+                VideoRow {
+                    Button("Markers on the Beats") { model.markBeats() }
+                        .disabled(model.beatTimes.isEmpty)
+                    Button("Align Cuts to Beat") { model.alignCutsToBeat(using: sound.id) }
+                        .disabled(!model.hasCutsToAlign || model.beats[sound.path]?.isEmpty == true)
+                        .help(model.alignBeatsHelp(for: sound))
+                }
+                .controlSize(.small)
+                if model.beats[sound.path]?.isEmpty == true { VideoHint("No beats were found in this track.") }
                 VideoHint("The music only goes down where speech is heard in the clips or the voice-over.")
             }
             VideoTip("Drag it on the timeline to move it, its ends to trim it.", about: "sound", used: sound.start > 0 || sound.length != nil)

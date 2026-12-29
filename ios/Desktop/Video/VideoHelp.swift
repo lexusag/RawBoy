@@ -9,6 +9,7 @@ let videoHelp: [HelpSection] = [
     HelpSection("Basics", [
         HelpItem("Add media", "Add, or drop files on the window: clips, photos, RAW takes and sound. The first clips set the video's size and frame rate."),
         HelpItem("Cut", "Put the playhead where you want it, then Split, Start here or End here. The timeline closes its own gaps."),
+        HelpItem("Align to beat", "Move cuts onto nearby beats of a music track (longer shots prefer bar lines), from the sound's panel or right-click menu, the whole-video panel, or the Video menu."),
         HelpItem("Side panel", "The settings of what is selected, or of the whole video: look, light, frame, covers, speed, sound, and frame rate detection from the clips."),
         HelpItem("Auto Cover", "Covers private parts or faces in every clip by itself (whole video panel, or Cover in the bar). Detection runs from 0% (nothing covered) through 70% (default) to 100% (catches more)."),
         HelpItem("Versions", "The tabs over the picture: the same edit in another shape (16:9, 9:16, 4:5, 1:1), each with its own framing."),
@@ -25,7 +26,7 @@ let videoHelp: [HelpSection] = [
         HelpItem("Drop files", "Between clips to insert, above them to lay over, with ⌥ onto a clip to replace it."),
         HelpItem("Drag the ruler", "Scrub."),
         HelpItem("Pinch or ⌘ and the wheel", "Zoom the timeline."),
-        HelpItem("Right-click", "Replace, duplicate, leave out, freeze frame, lift above the clips, use a clip's frame rate, name a marker and more."),
+        HelpItem("Right-click", "Replace, duplicate, leave out, freeze frame, lift above the clips, use a clip's frame rate, mark beats or align cuts to the beat, name a marker and more."),
     ]),
     HelpSection("Picture", [
         HelpItem("Drag / pinch", "Frame the selected clip / zoom it."),
