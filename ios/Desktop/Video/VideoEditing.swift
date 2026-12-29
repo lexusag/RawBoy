@@ -153,6 +153,7 @@ extension VideoEditorModel {
             hold.id = UUID()
             hold.sourceIn = s
             hold.hold = 2
+            hold.conformed = false
             hold.transition = nil
             hold.fadeIn = 0
             hold.fadeOut = 0
@@ -218,6 +219,7 @@ extension VideoEditorModel {
                 // What was found in the old picture means nothing in this one.
                 c.ramp = nil
                 c.hold = nil
+                c.conformed = false
                 c.follow = nil
                 c.followOn = false
                 c.covers = []
@@ -359,6 +361,97 @@ extension VideoEditorModel {
         }.sorted()
     }
 
+    /** Whether there are at least two shown clips (at least one cut to align). */
+    var hasCutsToAlign: Bool { project.clips.filter { !$0.hidden }.count >= 2 }
+
+    /** The music track Align Cuts to Beat will use: the selected music track, else the longest music track. */
+    var songForBeatAlign: VideoAudio? {
+        VideoBeatAlign.chooseSong(in: project, selected: selected) { material.media[$0.path]?.duration ?? 0 }
+    }
+
+    /** Whether Align Cuts to Beat can run on [song] right now (main edit only, at least one cut, non-voice song with beats). */
+    func canAlignBeats(for song: VideoAudio?) -> Bool {
+        guard versionID == nil, hasCutsToAlign, let song, !song.isVoice else { return false }
+        return beats[song.path]?.isEmpty != true
+    }
+
+    /** Tooltip for the Align Cuts to Beat button. */
+    func alignBeatsHelp(for song: VideoAudio?) -> String {
+        guard versionID == nil else { return "Switch to the Main version to align cuts to the beat." }
+        guard hasCutsToAlign else { return "Needs at least two clips on the timeline." }
+        guard let song else { return "Add a music track first to align cuts to the beat." }
+        if beats[song.path]?.isEmpty == true { return "No beats were found in \(song.name)." }
+        return "Trims or extends each clip within its material so cuts land on the beat of \(song.name); longer shots prefer bar lines"
+    }
+
+    /**
+     * Moves each cut between shown clips to a nearby beat of [songID] (else the selected or longest music track), in
+     * one undo step. Runs immediately when the song's beats are already cached; otherwise detects them first.
+     */
+    func alignCutsToBeat(using songID: UUID? = nil) {
+        guard versionID == nil else {
+            message = "Switch to the Main version to align cuts to the beat."
+            return
+        }
+        guard let song = VideoBeatAlign.chooseSong(in: project, selected: songID ?? selected, fileDuration: { material.media[$0.path]?.duration ?? 0 }) else {
+            message = "Add a music track first to align cuts to the beat."
+            return
+        }
+        guard hasCutsToAlign else {
+            message = "There are no cuts to align yet."
+            return
+        }
+        if let grid = beatGrids[song.path] {
+            applyBeatAlign(song: song, grid: grid)
+            return
+        }
+        if beats[song.path]?.isEmpty == true {
+            message = "No beats were found in \(song.name)."
+            return
+        }
+        let path = song.path, name = song.name, id = song.id
+        Task {
+            let url = URL(fileURLWithPath: path)
+            if material.media[path] == nil { _ = try? await load(url) }
+            let found: BeatGrid?? = await perform("Finding the beats in \(name)") { _ -> BeatGrid? in
+                let samples = try await VideoTimeline.monoSamples(url)
+                guard samples.count > 44_100 else { return nil }
+                return MontageBeats.detect([samples], sampleRate: 44_100)
+            }
+            guard let unwrapped = found else { return }
+            guard let grid = unwrapped else {
+                beats[path] = []
+                objectWillChange.send()
+                message = "No beats were found in \(name)."
+                return
+            }
+            beatGrids[path] = grid
+            beats[path] = grid.beats
+            objectWillChange.send()
+            guard versionID == nil, let current = project.audio.first(where: { $0.id == id && !$0.isVoice }) else { return }
+            applyBeatAlign(song: current, grid: grid)
+        }
+    }
+
+    private func applyBeatAlign(song: VideoAudio, grid: BeatGrid) {
+        let fileDuration = material.media[song.path]?.duration ?? 0
+        let pieces = project.audio.filter { !$0.isVoice && $0.path == song.path }
+        guard let period = VideoBeatAlign.beatPeriod(of: grid),
+              !VideoBeatAlign.timelineBeats(
+                  for: pieces.isEmpty ? [song] : pieces, grid: grid, fileDuration: fileDuration,
+                  until: project.duration + Double(project.clips.count + 2) * period
+              ).isEmpty
+        else {
+            message = "No beats were found in \(song.name)."
+            return
+        }
+        var result: VideoBeatAlign.Result?
+        edit(carry: false) { p in
+            result = VideoBeatAlign.align(&p, song: song, grid: grid, fileDuration: fileDuration)
+        }
+        if let result { message = result.summary(songName: song.name) }
+    }
+
     // MARK: Copy and paste
 
     /** ⌘C: the selected clip's settings. */
@@ -392,6 +485,8 @@ extension VideoEditorModel {
                     p.clips[i].between = from.between
                     p.clips[i].keepPitch = from.keepPitch
                     if let ramp = from.ramp { Self.setRamp(&p.clips[i], ramp.shape, ramp.factor) } else { p.clips[i].ramp = nil }
+                    p.clips[i].conformed = from.isConformed(sourceFps: sourceFps(from), fps: p.fps)
+                    if !p.clips[i].isConformed(sourceFps: sourceFps(p.clips[i]), fps: p.fps) { p.clips[i].conformed = false }
                 }
                 if parts.sound {
                     p.clips[i].volume = from.volume
@@ -451,6 +546,7 @@ extension VideoEditorModel {
     /** A speed that changes along the used part of [c]; nil shape = the same speed throughout. */
     static func setRamp(_ c: inout VideoClip, _ shape: VideoRampShape?, _ factor: Double) {
         c.ramp = shape.map { VideoSpeedRamp(shape: $0, factor: factor, from: c.sourceIn, to: c.sourceOut) }
+        c.conformed = false
     }
 
     /** How the clips [ids] come in, each over the one before it. */
@@ -561,7 +657,7 @@ extension VideoEditorModel {
     /** One finished frame of [p], off the main thread. */
     private nonisolated static func frame(_ p: VideoProject, _ material: VideoMaterial, _ aids: VideoPreviewAids, at t: Double) async -> CGImage? {
         await Task.detached(priority: .userInitiated) {
-            guard let b = try? VideoTimeline.build(p, material, aids: aids) else { return nil }
+            guard let b = try? VideoTimeline.build(p, material, aids: aids, allowStaleBetween: true) else { return nil }
             let g = AVAssetImageGenerator(asset: b.composition)
             g.videoComposition = b.videoComposition
             g.maximumSize = CGSize(width: 1280, height: 1280)

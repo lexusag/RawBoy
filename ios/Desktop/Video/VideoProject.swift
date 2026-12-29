@@ -300,6 +300,8 @@ struct VideoClip: Codable, Equatable, Identifiable, Sendable {
     var denoise = VideoClipDenoise()
     /** Slowed or hurried sound keeps its pitch; otherwise it goes deep or high, as a tape does. */
     var keepPitch = true
+    /** True while [speed] was set by "Every Recorded Frame" to follow the sequence's frame rate. */
+    var conformed = false
 
     /** Seconds the clip lasts on the timeline. */
     var duration: Double {
@@ -365,7 +367,7 @@ struct VideoClip: Codable, Equatable, Identifiable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, path, kind, sourceIn, sourceOut, sourceDuration, grade, crop, motion, volume, fadeIn, fadeOut, speed, turns,
-             flip, transition, ramp, hold, hidden, fill, follow, followOn, covers, searched, stabilise, voice, smooth, between, patches, patched, retouch, denoise, keepPitch
+             flip, transition, ramp, hold, hidden, fill, follow, followOn, covers, searched, stabilise, voice, smooth, between, patches, patched, retouch, denoise, keepPitch, conformed
     }
 
     init(from decoder: Decoder) throws {
@@ -404,6 +406,7 @@ struct VideoClip: Codable, Equatable, Identifiable, Sendable {
         retouch = min(1, max(0, c.value(.retouch, 0)))
         denoise = c.value(.denoise, VideoClipDenoise())
         keepPitch = c.value(.keepPitch, true)
+        conformed = c.value(.conformed, false)
     }
 }
 

@@ -176,6 +176,8 @@ final class VideoEditorModel: ObservableObject {
     var material = VideoMaterial()
     /** Beats of each sound file, for snapping. */
     var beats: [String: [Double]] = [:]
+    /** Full beat grids of each sound file (tempo, beats, downbeat), for aligning cuts to the beat. */
+    var beatGrids: [String: BeatGrid] = [:]
     /** Files being looked into for speech, beats or movement, so none is twice. */
     var lookingInto = Set<String>()
     /** The copies with frames in between that are being made, by clip. */
@@ -196,6 +198,9 @@ final class VideoEditorModel: ObservableObject {
     var noRoomPatches = Set<String>()
     /** Auto Cover is looking through a clip. */
     var coveringByItself = false
+    /** The background Auto Cover search currently running, and any cancelled only because settings changed. */
+    var autoCoverWork: VideoWork?
+    var supersededCoverWorks = Set<ObjectIdentifier>()
     /** What it found, by clip file and stretch, so that undoing something doesn't have it look again; and the searches going on. */
     var coverFinds: [String: VideoCoverFinds] = [:]
     var coverSearches = Set<String>()
@@ -204,6 +209,8 @@ final class VideoEditorModel: ObservableObject {
         try VideoFaceFinder.analyse($0, from: $1, to: $2, known: $3, work: $4)
     }
     var coverFinder: ((VideoClip, Set<VideoBodyPart>) async throws -> VideoCoverFinds)?
+    /** Optional test hook that also sees the detection level; falls back to [coverFinder]. */
+    var coverFinderWithDetection: ((VideoClip, Set<VideoBodyPart>, VideoCoverDetection) async throws -> VideoCoverFinds)?
     /** The files it couldn't look through, and why. */
     @Published var coverTrouble: [String: String] = [:]
     private(set) var built: BuiltTimeline?
@@ -263,6 +270,7 @@ final class VideoEditorModel: ObservableObject {
                 c.denoise = VideoClipDenoise()
                 c.turns = 0
                 c.flip = false
+                c.conformed = false
             }
             for i in p.clips.indices { plain(&p.clips[i]) }
             p.overlays.removeAll { $0.light != nil }
@@ -273,6 +281,7 @@ final class VideoEditorModel: ObservableObject {
                 p.overlays[i].blend = .normal
             }
             var bare = VideoProject()
+            bare.fps = p.fps
             bare.clips = p.clips
             bare.audio = p.audio
             bare.overlays = p.overlays
@@ -371,12 +380,13 @@ final class VideoEditorModel: ObservableObject {
 
     /**
      * Applies [change] as one undo step. Changes with the same [key] within 1.5 s (one slider drag) merge into one step.
+     * Pass [carry] false when [change] has already carried items itself.
      */
-    func edit(_ key: String? = nil, _ change: (inout VideoProject) -> Void) {
+    func edit(_ key: String? = nil, carry: Bool = true, _ change: (inout VideoProject) -> Void) {
         var next = project
         change(&next)
         guard next != project else { return }
-        next.carry(from: project)
+        if carry { next.carry(from: project) }
         let now = Date()
         if key == nil || key != coalesceKey || now.timeIntervalSince(coalesceAt) > 1.5 { remember(project) }
         coalesceKey = key
@@ -519,7 +529,25 @@ final class VideoEditorModel: ObservableObject {
         }
     }
 
-    func setFps(_ fps: Double) { edit { $0.fps = fps } }
+    func setFps(_ fps: Double) {
+        edit { p in p.setFps(fps) { sourceFps($0) } }
+    }
+
+    /** The offered frame rate covering the most timeline time on the clip row, or nil when none is known. */
+    var detectedFps: Double? { VideoFrameRateDetect.detect(from: project) { sourceFps($0) } }
+
+    /** The offered frame rate for [clip]'s file, or nil for photos and unknown rates. */
+    func detectedFps(for clip: VideoClip) -> Double? { VideoFrameRateDetect.rate(for: clip, sourceFps: sourceFps(clip)) }
+
+    /** Sets the project's frame rate to what covers the most time on the clip row (one undo step, size untouched). */
+    func detectFpsFromClips() {
+        if let fps = detectedFps { setFps(fps) }
+    }
+
+    /** Sets the project's frame rate to [clip]'s nearest offered rate (one undo step, size untouched). */
+    func useClipFps(_ clip: VideoClip) {
+        if let fps = detectedFps(for: clip) { setFps(fps) }
+    }
 
     /** Gives the selected photos a Ken Burns move each (a new one each time), or takes it away. */
     func toggleKenBurns() {
@@ -547,11 +575,7 @@ final class VideoEditorModel: ObservableObject {
         let ids = alike(clip)
         edit { p in
             for i in p.clips.indices where ids.contains(p.clips[i].id) {
-                let fps = sourceFps(p.clips[i])
-                guard fps > p.fps * 1.2 else { continue }
-                p.clips[i].speed = VideoRate.exact(p.fps) / fps
-                p.clips[i].ramp = nil
-                p.clips[i].volume = 0
+                p.clips[i].conform(sourceFps: sourceFps(p.clips[i]), fps: p.fps)
             }
         }
     }
@@ -774,6 +798,8 @@ final class VideoEditorModel: ObservableObject {
     func load(_ url: URL) async throws -> VideoMedia {
         if let m = material.media[url.path] { return m }
         let m = try await VideoMedia.load(url)
+        // Media metadata isn't published; notify so panel readouts and frame rate detection update once files open.
+        objectWillChange.send()
         material.media[url.path] = m
         return m
     }
@@ -979,11 +1005,12 @@ final class VideoEditorModel: ObservableObject {
         lookInto(p)
         let structure = Structure(p)
         if structure == builtStructure, let built, let item = player.currentItem {
-            let video = VideoTimeline.videoComposition(p, material, trackIDs: built.trackIDs, overlayIDs: built.overlayIDs, aids: aids)
+            let video = VideoTimeline.videoComposition(p, material, trackIDs: built.trackIDs, overlayIDs: built.overlayIDs, aids: aids,
+                                                       allowStaleBetween: built.allowStaleBetween)
             item.videoComposition = video
             self.built = BuiltTimeline(composition: built.composition, videoComposition: video, audioMix: built.audioMix,
                                        videoTracks: built.videoTracks, trackIDs: built.trackIDs, overlayIDs: built.overlayIDs,
-                                       audioTracks: built.audioTracks, duration: built.duration)
+                                       audioTracks: built.audioTracks, duration: built.duration, allowStaleBetween: built.allowStaleBetween)
             let stale = replacing
             // The player's timeline is the edit's again: a seek made while this one waits has to reach it.
             replacing = false
@@ -991,7 +1018,7 @@ final class VideoEditorModel: ObservableObject {
             return
         }
         do {
-            let b = try VideoTimeline.build(p, material, aids: aids)
+            let b = try VideoTimeline.build(p, material, aids: aids, allowStaleBetween: true)
             let at = min(VideoTimeline.time(currentTime), b.duration)
             let playing = player.rate
             if playing != 0 { player.pause() }
@@ -1050,13 +1077,15 @@ final class VideoEditorModel: ObservableObject {
             message = "The frame isn't saved. \(note)"
             return
         }
-        guard let built, built.videoComposition != nil else { return }
-        let generator = AVAssetImageGenerator(asset: built.composition)
-        generator.videoComposition = VideoTimeline.videoComposition(shown, material, trackIDs: built.trackIDs, overlayIDs: built.overlayIDs)
-        generator.requestedTimeToleranceBefore = .zero
-        generator.requestedTimeToleranceAfter = .zero
-        generator.appliesPreferredTrackTransform = false
+        guard !shown.playing.clips.isEmpty else { return }
         do {
+            let timeline = try VideoTimeline.build(shown, material, allowStaleBetween: false)
+            guard let videoComposition = timeline.videoComposition else { return }
+            let generator = AVAssetImageGenerator(asset: timeline.composition)
+            generator.videoComposition = videoComposition
+            generator.requestedTimeToleranceBefore = .zero
+            generator.requestedTimeToleranceAfter = .zero
+            generator.appliesPreferredTrackTransform = false
             // Denoise over time wants the frames before this one, through the same compositor.
             if (shown.clips + shown.overlays.map(\.clip)).contains(where: { $0.denoise.isOn }) {
                 for back in stride(from: 4, to: 0, by: -1) where t >= Double(back) / shown.fps {

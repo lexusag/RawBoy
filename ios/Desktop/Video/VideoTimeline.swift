@@ -490,6 +490,7 @@ struct BuiltTimeline: @unchecked Sendable {
     let overlayIDs: [UUID: CMPersistentTrackID]
     let audioTracks: [AVMutableCompositionTrack]
     let duration: CMTime
+    let allowStaleBetween: Bool
 }
 
 enum VideoTimeline {
@@ -551,18 +552,18 @@ enum VideoTimeline {
 
     /**
      * The file a clip's frames come from and how its source times map into it: its copy with the frames in between where that
-     * has them all. One made for another speed still shows more than the recording does, until the new one is there. The
-     * recording comes with the frames for what is missing in it.
+     * applies at [fps] and has all of the clip's span. With [allowStale], a usable copy made for another speed or rate stands
+     * in while a new one is being made. The recording comes with the frames for what is missing in it.
      */
-    private static func pictureFile(_ clip: VideoClip, _ m: VideoMaterial) -> (media: VideoMedia, shift: Double, patch: Lane.Patch?)? {
-        if hasBetween(clip, m), let s = clip.smooth, let copy = m.media[s.path] { return (copy, -s.from, nil) }
+    private static func pictureFile(_ clip: VideoClip, _ m: VideoMaterial, fps: Double, allowStale: Bool) -> (media: VideoMedia, shift: Double, patch: Lane.Patch?)? {
+        if hasBetween(clip, m, fps: fps, allowStale: allowStale), let s = clip.smooth, let copy = m.media[s.path] { return (copy, -s.from, nil) }
         return m.media[clip.path].map { ($0, 0, patch(clip, m)) }
     }
 
-    /** Whether [clip] plays from its copy with the frames in between. */
-    private static func hasBetween(_ clip: VideoClip, _ m: VideoMaterial) -> Bool {
-        guard clip.between != .recorded, let s = clip.smooth, clip.hold == nil else { return false }
-        return s.covers(clip.sourceIn, clip.sourceOut) && m.media[s.path]?.video != nil
+    /** Whether [clip] plays from its copy with the frames in between at sequence [fps]. */
+    static func hasBetween(_ clip: VideoClip, _ m: VideoMaterial, fps: Double, allowStale: Bool = false) -> Bool {
+        guard let source = m.media[clip.path], let s = clip.smooth, m.media[s.path]?.video != nil else { return false }
+        return clip.usesSmoothCopy(sourceFps: source.fps, fps: fps, canDraw: VideoRetime.canDraw, allowStale: allowStale)
     }
 
     /** The file with frames for what is missing in [clip], where it is wanted and open. */
@@ -642,7 +643,7 @@ enum VideoTimeline {
      * under speech. With [deep] the picture leaves the compositor in half floats.
      */
     static func build(_ project: VideoProject, _ material: VideoMaterial, deep: Bool = false,
-                      aids: VideoPreviewAids = VideoPreviewAids()) throws -> BuiltTimeline {
+                      aids: VideoPreviewAids = VideoPreviewAids(), allowStaleBetween: Bool = false) throws -> BuiltTimeline {
         let project = project.playing
         let media = material.media
         let composition = AVMutableComposition()
@@ -660,7 +661,7 @@ enum VideoTimeline {
         let starts = project.starts
         for (i, clip) in project.clips.enumerated() {
             let k = i % 2, span = spans[i]
-            let picture = clip.isPhoto ? nil : pictureFile(clip, material)
+            let picture = clip.isPhoto ? nil : pictureFile(clip, material, fps: project.fps, allowStale: allowStaleBetween)
             if let picture, let v = picture.media.video {
                 try pictures[k].add(clip, v, over: span, shift: picture.shift, length: picture.media.duration,
                                     frame: 1 / max(1, picture.media.fps > 0 ? picture.media.fps : 30), patch: picture.patch)
@@ -702,7 +703,7 @@ enum VideoTimeline {
         var aboveKeys: [Int: [(time: Double, level: Double)]] = [:]
         for (o, row) in zip(files, rows) {
             while above.count <= row { above.append(Lane(track: try newTrack(.video))) }
-            guard let picture = pictureFile(o.clip, material), let v = picture.media.video else { continue }
+            guard let picture = pictureFile(o.clip, material, fps: project.fps, allowStale: allowStaleBetween), let v = picture.media.video else { continue }
             var clip = o.clip
             let room = totalSeconds - o.start
             if clip.duration > room { clip.sourceOut = clip.sourceTime(at: room) }
@@ -758,9 +759,10 @@ enum VideoTimeline {
         let ids = project.clips.indices.map { i in pictures[i % 2].track.segments.isEmpty ? kCMPersistentTrackID_Invalid : pictures[i % 2].track.trackID }
         for lane in pictures + above where lane.track.segments.isEmpty { composition.removeTrack(lane.track) }
         let used = (pictures + above).map(\.track).filter { !$0.segments.isEmpty }
-        let video = used.isEmpty ? nil : videoComposition(project, material, trackIDs: ids, overlayIDs: overlayIDs, deep: deep, aids: aids)
+        let video = used.isEmpty ? nil : videoComposition(project, material, trackIDs: ids, overlayIDs: overlayIDs, deep: deep, aids: aids,
+                                                          allowStaleBetween: allowStaleBetween)
         return BuiltTimeline(composition: composition, videoComposition: video, audioMix: mix, videoTracks: used,
-                             trackIDs: ids, overlayIDs: overlayIDs, audioTracks: audioTracks, duration: total)
+                             trackIDs: ids, overlayIDs: overlayIDs, audioTracks: audioTracks, duration: total, allowStaleBetween: allowStaleBetween)
     }
 
     /** Volume keyframes onto a track's mix parameters: held levels and linear ramps between them. */
@@ -787,7 +789,7 @@ enum VideoTimeline {
 
     /** How a clip is drawn in [project]'s frame. */
     static func layer(_ clip: VideoClip, _ project: VideoProject, _ material: VideoMaterial, track: CMPersistentTrackID,
-                              start: Double) -> VideoLayerSpec {
+                      start: Double, allowStaleBetween: Bool = false) -> VideoLayerSpec {
         let outW = Double(project.width), outH = Double(project.height)
         let size = pictureSize(clip, media: material.media, stills: material.stills)
         let (w, h) = size ?? (outW, outH)
@@ -816,7 +818,7 @@ enum VideoTimeline {
             steady: clip.stabilise && !clip.isPhoto ? material.steady[clip.path].map {
                 $0.filled(patch(clip, material)?.copy.holes ?? []).displayed(turns: clip.turns, flip: clip.flip)
             } : nil,
-            between: hasBetween(clip, material),
+            between: hasBetween(clip, material, fps: project.fps, allowStale: allowStaleBetween),
             faces: clip.isRetouched ? material.faces[clip.path] : nil,
             covers: covers, lights: covers.map { $0.kind == .blur ? $0.path : $0.path.steadied(seconds: 0.15) }, start: start, end: start + clip.duration)
     }
@@ -828,13 +830,14 @@ enum VideoTimeline {
      */
     static func videoComposition(_ project: VideoProject, _ material: VideoMaterial, trackIDs: [CMPersistentTrackID],
                                  overlayIDs: [UUID: CMPersistentTrackID], deep: Bool = false,
-                                 aids: VideoPreviewAids = VideoPreviewAids()) -> AVMutableVideoComposition {
+                                 aids: VideoPreviewAids = VideoPreviewAids(), allowStaleBetween: Bool = false) -> AVMutableVideoComposition {
         let project = project.playing
         let spans = spans(project)
         let starts = project.starts
         let total = project.duration
         let layers = project.clips.enumerated().map { i, clip in
-            layer(clip, project, material, track: trackIDs.indices.contains(i) ? trackIDs[i] : kCMPersistentTrackID_Invalid, start: starts[i])
+            layer(clip, project, material, track: trackIDs.indices.contains(i) ? trackIDs[i] : kCMPersistentTrackID_Invalid, start: starts[i],
+                  allowStaleBetween: allowStaleBetween)
         }
         let overlays: [(overlay: VideoOverlay, layer: VideoLayerSpec?)] = project.overlays.map { o in
             guard o.light == nil else { return (o, nil) }
@@ -842,7 +845,7 @@ enum VideoTimeline {
             let track = o.clip.isPhoto ? CMPersistentTrackID(1) : overlayIDs[o.id] ?? kCMPersistentTrackID_Invalid
             var scaled = project
             scaled.width = max(2, Int(Double(project.width) * o.place.width))
-            return (o, layer(o.clip, scaled, material, track: track, start: o.start))
+            return (o, layer(o.clip, scaled, material, track: track, start: o.start, allowStaleBetween: allowStaleBetween))
         }
         let stage = VideoStage(overlays: overlays, project: project, aids: aids)
         // Stretches between every clip start and end; each shows the clips that cover it (one, or two in a transition).

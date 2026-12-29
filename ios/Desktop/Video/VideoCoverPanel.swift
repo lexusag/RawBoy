@@ -23,7 +23,8 @@ struct VideoCoverPanel: View {
             }
             .buttonStyle(.borderless)
             VideoSlider("Size throughout", Binding(get: { cover.size * 100 }, set: { v in model.editCover(clip, cover.id, "size") { $0.size = v / 100 } }),
-                        VideoCover.sizes.lowerBound * 100...VideoCover.sizes.upperBound * 100, reset: 140, format: VideoSlider.percent)
+                        VideoCover.sizes.lowerBound * 100...VideoCover.sizes.upperBound * 100,
+                        reset: (cover.found?.coverSize ?? 1.4) * 100, format: VideoSlider.percent)
                 .help("How large the cover is all along. To change it at one moment, drag it or its corner on the picture")
             if open {
                 VideoCoverLookPanel(cover: cover) { key, f in model.editCover(clip, cover.id, key, f) }
@@ -66,9 +67,11 @@ struct VideoCoversSection: View {
     private var content: some View {
         let doubts = model.shown.coverDoubts.filter { $0.clip == clip.id }
         if let auto {
-            if let why = model.coverTrouble[clip.path] {
+            if VideoCoverDetection(auto.detection).isOff {
+                VideoHint("Auto Cover detection is at 0%: nothing is covered automatically.")
+            } else if let why = model.coverTrouble[clip.path] {
                 VideoHint("Auto Cover can't look through this clip: \(why)")
-            } else if !clip.unsearched(auto.search.parts, bareOnly: auto.bareOnly).isEmpty {
+            } else if !clip.unsearched(auto.search.parts, bareOnly: auto.bareOnly, detection: auto.detection).isEmpty {
                 VideoHint("Auto Cover will look through this clip.")
             } else if !clip.covers.contains(where: { $0.found != nil }) {
                 VideoHint("Auto Cover looked through this clip and has nothing covered in it.")
@@ -117,6 +120,7 @@ struct VideoCoversSection: View {
 struct VideoAutoCoverSection: View {
     @ObservedObject var model: VideoEditorModel
     @State private var open = false
+    @State private var draftDetection: Double?
 
     private var auto: VideoAutoCover? { model.project.autoCover }
 
@@ -129,6 +133,17 @@ struct VideoAutoCoverSection: View {
                     Toggle("Bare skin only", isOn: Binding(get: { auto.bareOnly }, set: { model.setBareOnly($0) }))
                         .help("Leaves chests and hips uncovered while they are dressed")
                 }
+                VideoSlider("Detection",
+                            Binding(get: { draftDetection ?? Double(auto.detection) }, set: { draftDetection = $0.rounded() }),
+                            Double(VideoCoverDetection.range.lowerBound)...Double(VideoCoverDetection.range.upperBound),
+                            reset: Double(VideoCoverDetection.standard),
+                            onCommit: { v in
+                                draftDetection = nil
+                                model.setAutoCoverDetection(Int(v.rounded()))
+                            },
+                            format: VideoSlider.percent)
+                    .help("How much Auto Cover detects and covers: 0% covers nothing, 70% is the default, higher catches more")
+                    .onChange(of: auto.detection) { _, _ in draftDetection = nil }
                 HStack {
                     VideoChoice("Look", Binding(get: { auto.look.kind }, set: { v in model.changeAutoLook { $0.kind = v } }), name: \.label)
                     VideoCoverMore(open: $open)
@@ -148,6 +163,7 @@ struct VideoAutoCoverSection: View {
 
     private var state: String {
         if !model.shown.coversShown { return "This version shows everything: its covers are switched off." }
+        if auto.map({ VideoCoverDetection($0.detection).isOff }) == true { return "Detection is at 0%: Auto Cover covers nothing." }
         let left = model.clipsToCover
         if left > 0 { return "\(left) clip\(left == 1 ? "" : "s") to look through. An export waits until that is done." }
         let shown = model.shown.clips.filter { !$0.hidden } + model.shown.overlays.filter { !$0.hidden && $0.light == nil }.map(\.clip)

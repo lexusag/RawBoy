@@ -233,9 +233,10 @@ final class VideoPipelineTests: XCTestCase {
     }
 
     /** The timeline's frame at [t], drawn as the player draws it. */
-    private func frame(_ p: VideoProject, _ m: VideoMaterial, at t: Double, aids: VideoPreviewAids = VideoPreviewAids()) async throws
+    private func frame(_ p: VideoProject, _ m: VideoMaterial, at t: Double, aids: VideoPreviewAids = VideoPreviewAids(),
+                       allowStaleBetween: Bool = false) async throws
         -> (at: (Double, Double) -> SIMD3<Float>, row: (Double) -> [SIMD3<Float>]) {
-        let built = try VideoTimeline.build(p, m, aids: aids)
+        let built = try VideoTimeline.build(p, m, aids: aids, allowStaleBetween: allowStaleBetween)
         let g = AVAssetImageGenerator(asset: built.composition)
         g.videoComposition = built.videoComposition
         g.requestedTimeToleranceBefore = .zero
@@ -1256,6 +1257,46 @@ final class VideoPipelineTests: XCTestCase {
             let f = try await frame(g, h, at: t)
             assertNear(f.at(0.5, 0.5), SIMD3(repeating: 0.5), 0.02, "blurred \(t)")
         }
+    }
+
+    /** After raising the project rate, a stale blended copy is ignored when the recording needs none, while a usable slow-mo copy still stands in for preview. */
+    func testStaleSmoothCopyIsIgnoredWhenRateNoLongerGains() async throws {
+        // 60 fps alternating bright/dark frames: blended at 30 fps they become 0.5 grey; at 60 fps the original alternates 0.8 and 0.2.
+        let flicker = try await makeClip("flicker60.mov", fps: 60, seconds: 1) { _, _, t in
+            SIMD3(repeating: Int((t * 60).rounded()) % 2 == 0 ? 0.8 : 0.2)
+        }
+        let m = try await material([flicker])
+        var p = project([flicker], m)
+        p.fps = 30
+        p.clips[0].between = .blend
+        let (q0, n) = try await withCopy(p, m)
+        var q = q0
+        assertNear(try await frame(q, n, at: 10.5 / 60).at(0.5, 0.5), SIMD3(repeating: 0.5), 0.03, "30 fps blended")
+
+        // Raise project rate to 60 fps while the old 30 fps smooth copy is still attached.
+        q.fps = 60
+        XCTAssertFalse(VideoTimeline.hasBetween(q.clips[0], n, fps: 60, allowStale: false))
+        XCTAssertFalse(VideoTimeline.hasBetween(q.clips[0], n, fps: 60, allowStale: true))
+        for allowStale in [false, true] {
+            assertNear(try await frame(q, n, at: 10.5 / 60, allowStaleBetween: allowStale).at(0.5, 0.5), SIMD3(repeating: 0.8), 0.03, "even frame \(allowStale)")
+            assertNear(try await frame(q, n, at: 11.5 / 60, allowStaleBetween: allowStale).at(0.5, 0.5), SIMD3(repeating: 0.2), 0.03, "odd frame \(allowStale)")
+        }
+
+        // Slow-mo copy made at 24 fps for a 10 fps clip (48 source-fps > 10): still stands in for preview at 30 fps, not for strict export.
+        let rise = try await makeClip("rise10.mov", fps: 10, seconds: 1) { _, _, t in SIMD3(repeating: 0.2 + 0.6 * t) }
+        let rm = try await material([rise])
+        var rp = project([rise], rm)
+        rp.fps = 24
+        rp.clips[0].speed = 0.5
+        rp.clips[0].between = .blend
+        let (rq0, rn) = try await withCopy(rp, rm)
+        var rq = rq0
+        rq.fps = 30
+        // At t = 0.1 s (source 0.05 s, halfway between 0.0 and 0.1 s frames): recording holds 0.20, blended stand-in is ~0.23.
+        let preview = try await frame(rq, rn, at: 0.1 + 0.5 / 30, allowStaleBetween: true).at(0.5, 0.5)
+        let strict = try await frame(rq, rn, at: 0.1 + 0.5 / 30, allowStaleBetween: false).at(0.5, 0.5)
+        XCTAssertGreaterThan(preview.x, strict.x + 0.015)
+        assertNear(strict, SIMD3(repeating: 0.2), 0.012, "strict ignores stale copy")
     }
 
     /** Every third frame of a known movement is kept; what is drawn in between is held against the frames left out. */

@@ -1122,6 +1122,9 @@ final class VideoTimelineCanvas: NSView {
                 m.submenu = kinds
                 menu.addItem(m)
             }
+            if let c, let fps = model.detectedFps(for: c) {
+                add("Use This Clip's Frame Rate (\(VideoRate.label(fps)) fps)") { model.useClipFps(c) }
+            }
             menu.addItem(.separator())
             add("Copy Settings") { model.copyGrade() }
             add("Paste Look", model.copiedClip != nil) { model.pasteGrade() }
@@ -1140,6 +1143,9 @@ final class VideoTimelineCanvas: NSView {
         case .sound:
             add("Split at Playhead") { model.splitAtPlayhead() }
             add("Markers on the Beats", model.selectedSound?.isVoice == false) { model.markBeats() }
+            add("Align Cuts to Beat", model.canAlignBeats(for: model.selectedSound)) {
+                if let id = model.selectedSound?.id { model.alignCutsToBeat(using: id) }
+            }
             add("Duplicate") { model.duplicateSelected() }
         case .caption: break
         }

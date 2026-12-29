@@ -7,26 +7,33 @@ struct VideoSlider: View {
     let value: Binding<Double>
     let range: ClosedRange<Double>
     let reset: Double
+    let onCommit: ((Double) -> Void)?
     let format: (Double) -> String
 
-    init(_ label: String, _ value: Binding<Double>, _ range: ClosedRange<Double>, reset: Double, format: @escaping (Double) -> String) {
+    init(_ label: String, _ value: Binding<Double>, _ range: ClosedRange<Double>, reset: Double,
+         onCommit: ((Double) -> Void)? = nil, format: @escaping (Double) -> String) {
         self.label = label
         self.value = value
         self.range = range
         self.reset = reset
+        self.onCommit = onCommit
         self.format = format
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text(label).onTapGesture(count: 2) { value.wrappedValue = reset }
+                Text(label).onTapGesture(count: 2) {
+                    value.wrappedValue = reset
+                    onCommit?(reset)
+                }
                 Spacer()
                 Text(format(value.wrappedValue)).font(.system(.caption, design: .monospaced))
                     .foregroundStyle(abs(value.wrappedValue - reset) < 1e-4 ? Color.secondary : Color.primary)
             }
             .font(.callout)
-            MacSlider(value: Float(value.wrappedValue), range: Float(range.lowerBound)...Float(range.upperBound), defaultValue: Float(reset)) {
+            MacSlider(value: Float(value.wrappedValue), range: Float(range.lowerBound)...Float(range.upperBound),
+                      defaultValue: Float(reset), onCommit: onCommit.map { commit in { commit(Double($0)) } }) {
                 value.wrappedValue = Double($0)
             }
             .frame(height: 20)
@@ -429,8 +436,15 @@ struct VideoSoundPanel: View {
                     $0 >= 100 ? "As loud" : VideoSlider.percent($0)
                 }
                 Toggle("Repeat to the end", isOn: bind("loop", sound.loop) { $0.loop = $1 })
-                Button("Markers on the Beats") { model.markBeats() }.controlSize(.small)
-                    .disabled(model.beatTimes.isEmpty)
+                VideoRow {
+                    Button("Markers on the Beats") { model.markBeats() }
+                        .disabled(model.beatTimes.isEmpty)
+                    Button("Align Cuts to Beat") { model.alignCutsToBeat(using: sound.id) }
+                        .disabled(!model.canAlignBeats(for: sound))
+                        .help(model.alignBeatsHelp(for: sound))
+                }
+                .controlSize(.small)
+                if model.beats[sound.path]?.isEmpty == true { VideoHint("No beats were found in this track.") }
                 VideoHint("The music only goes down where speech is heard in the clips or the voice-over.")
             }
             VideoTip("Drag it on the timeline to move it, its ends to trim it.", about: "sound", used: sound.start > 0 || sound.length != nil)

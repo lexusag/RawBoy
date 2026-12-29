@@ -111,6 +111,8 @@ struct VideoCover: Codable, Equatable, Identifiable, Sendable {
     var changes: [VideoCoverChange] = []
     /** What it was put on by itself, nil when it was picked by hand. */
     var found: VideoBodyPart?
+    /** True when the person asked for this cover with Find on one clip; Auto Cover skips it. */
+    var own = false
     /** 0...100, how far it fades out past its outline; nil = as the kind has it. What is inside stays covered. */
     var edge: Double?
     /** Lens blur: how strong, and the iris's blades (0 = round). */
@@ -148,6 +150,17 @@ struct VideoCover: Codable, Equatable, Identifiable, Sendable {
         return a == self
     }
 
+    /**
+     * Whether this automatic cover was changed by hand: moved or resized on the picture ([changes]), given another
+     * overall size than [found]'s default, or given a look different from [autoLook] (when provided).
+     */
+    func isHandChanged(autoLook: VideoCover? = nil) -> Bool {
+        if !changes.isEmpty { return true }
+        if let part = found, abs(size - part.coverSize) > 1e-6 { return true }
+        if let autoLook, !looks(like: autoLook) { return true }
+        return false
+    }
+
     /** The cover in the picture turned by [turns] clockwise quarter turns: its light turns with it. */
     func turned(_ turns: Int) -> VideoCover {
         var c = self
@@ -173,7 +186,7 @@ struct VideoCover: Codable, Equatable, Identifiable, Sendable {
         return (d < 0 ? d + 360 : d) - 180
     }
 
-    private enum CodingKeys: String, CodingKey { case id, kind, track, size, changes, found, edge, blur, blades, leak, flare }
+    private enum CodingKeys: String, CodingKey { case id, kind, track, size, changes, found, own, edge, blur, blades, leak, flare }
     /** What covers had before they had looks of their own. */
     private enum OldKeys: String, CodingKey { case seed }
 
@@ -185,6 +198,7 @@ struct VideoCover: Codable, Equatable, Identifiable, Sendable {
         size = c.value(.size, 1.4)
         changes = c.value(.changes, [])
         found = c.value(.found, nil)
+        own = c.value(.own, false)
         edge = c.value(.edge, nil)
         blur = c.value(.blur, 0.022)
         blades = c.value(.blades, 0)
@@ -274,6 +288,8 @@ struct VideoCoverSearch: Codable, Equatable, Sendable {
     var to: Double
     /** Private parts were left uncovered where they are dressed. */
     var bareOnly = false
+    /** Detection level (0...100) the search ran at; missing in older projects reads as 70. */
+    var detection = VideoCoverDetection.standard
     /** Which way of telling that did it. */
     var way = VideoCoverSearch.way
 
@@ -283,8 +299,8 @@ struct VideoCoverSearch: Codable, Equatable, Sendable {
      */
     static let way = 4
 
-    init(parts: [VideoBodyPart], from: Double, to: Double, bareOnly: Bool = false) {
-        (self.parts, self.from, self.to, self.bareOnly) = (parts, from, to, bareOnly)
+    init(parts: [VideoBodyPart], from: Double, to: Double, bareOnly: Bool = false, detection: Int = VideoCoverDetection.standard) {
+        (self.parts, self.from, self.to, self.bareOnly, self.detection) = (parts, from, to, bareOnly, VideoCoverDetection(detection).level)
     }
 
     init(from decoder: Decoder) throws {
@@ -293,12 +309,14 @@ struct VideoCoverSearch: Codable, Equatable, Sendable {
         from = try c.decode(Double.self, forKey: .from)
         to = try c.decode(Double.self, forKey: .to)
         bareOnly = c.value(.bareOnly, false)
+        detection = VideoCoverDetection(c.value(.detection, VideoCoverDetection.standard)).level
         way = c.value(.way, 1)
     }
 
-    /** What it says about [parts], when private parts are wanted only where they are bare, or not. */
-    func known(bareOnly: Bool) -> Set<VideoBodyPart> {
-        Set(parts.filter { $0 == .face || (self.bareOnly == bareOnly && (!bareOnly || way >= 2)) })
+    /** What it says about [parts], when private parts are wanted only where they are bare, or not, at [detection]. */
+    func known(bareOnly: Bool, detection: Int = VideoCoverDetection.standard) -> Set<VideoBodyPart> {
+        guard self.detection == VideoCoverDetection(detection).level else { return [] }
+        return Set(parts.filter { $0 == .face || (self.bareOnly == bareOnly && (!bareOnly || way >= 2)) })
     }
 }
 
@@ -311,14 +329,19 @@ struct VideoAutoCover: Codable, Equatable, Sendable {
     var look: VideoCover
     /** Private parts aren't covered where they are dressed. */
     var bareOnly = false
+    /** How much it detects and covers, 0...100 (70 = default, 0 = nothing covered). */
+    var detection = VideoCoverDetection.standard
 
-    init(search: VideoBodySearch, look: VideoCover, bareOnly: Bool = false) { (self.search, self.look, self.bareOnly) = (search, look, bareOnly) }
+    init(search: VideoBodySearch, look: VideoCover, bareOnly: Bool = false, detection: Int = VideoCoverDetection.standard) {
+        (self.search, self.look, self.bareOnly, self.detection) = (search, look, bareOnly, VideoCoverDetection(detection).level)
+    }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         search = try c.decode(VideoBodySearch.self, forKey: .search)
         look = try c.decode(VideoCover.self, forKey: .look)
         bareOnly = c.value(.bareOnly, false)
+        detection = VideoCoverDetection(c.value(.detection, VideoCoverDetection.standard)).level
     }
 }
 
@@ -332,25 +355,31 @@ extension VideoClip {
     /** Whether it shows the same file the same way round as [other], so that places in one are places in the other. */
     func hasPicture(of other: VideoClip) -> Bool { path == other.path && turns == other.turns && flip == other.flip }
 
-    /** Which of [parts] the shown part of the clip has yet to be looked through for. */
-    func unsearched(_ parts: Set<VideoBodyPart>, bareOnly: Bool = false) -> Set<VideoBodyPart> {
+    /** Which of [parts] the shown part of the clip has yet to be looked through for at [detection]. */
+    func unsearched(_ parts: Set<VideoBodyPart>, bareOnly: Bool = false, detection: Int = VideoCoverDetection.standard) -> Set<VideoBodyPart> {
+        guard !VideoCoverDetection(detection).isOff else { return [] }
         guard let s = searched else { return parts }
         if wasCutShort || mayBeMisplaced { return parts }
         // A hundredth of a second: times in files are rounded.
         let whole = isPhoto || (s.from <= sourceIn + 0.01 && (hold != nil ? sourceIn : sourceOut) <= s.to + 0.01)
-        return whole ? parts.subtracting(s.known(bareOnly: bareOnly)) : parts
+        return whole ? parts.subtracting(s.known(bareOnly: bareOnly, detection: detection)) : parts
     }
 
     /**
-     * Puts [new], what a search for [parts] between [from] and [to] found, in place of what an earlier one had found. A
-     * cover that is still about the same thing keeps its look, its size and what was changed by hand.
+     * Puts [new], what a search for [parts] between [from] and [to] at [detection] found, in place of what an earlier one had
+     * found. A cover that is still about the same thing keeps its look, its size and what was changed by hand.
+     * When [automatic] is true (Auto Cover), covers made by Find ([VideoCover.own]) are left alone, and an unmatched
+     * hand-changed cover stays only when the detection level differs from the previous search or the part was cleared at 0%
+     * (never when the earlier search was cut short or misplaced).
      */
-    mutating func cover(_ new: [VideoCover], parts: Set<VideoBodyPart>, from: Double, to: Double, bareOnly: Bool = false) {
-        func isOld(_ c: VideoCover) -> Bool { c.found.map(parts.contains) ?? false }
+    mutating func cover(_ new: [VideoCover], parts: Set<VideoBodyPart>, from: Double, to: Double, bareOnly: Bool = false,
+                        detection: Int = VideoCoverDetection.standard, autoLook: VideoCover? = nil, automatic: Bool = true) {
+        let level = VideoCoverDetection(detection).level
+        func isOld(_ c: VideoCover) -> Bool { (!automatic || !c.own) && (c.found.map(parts.contains) ?? false) }
         let cut = wasCutShort || mayBeMisplaced
         var old = covers.filter(isOld)
         covers.removeAll(where: isOld)
-        covers += new.map { c in
+        let made = new.map { c in
             guard let k = old.firstIndex(where: { $0.found == c.found && $0.track.meets(c.track) }) else { return c }
             var c = c
             let was = old.remove(at: k)
@@ -360,15 +389,41 @@ extension VideoClip {
             c.takeLook(of: was)
             return c
         }
+        let keepUnmatched: (VideoCover) -> Bool = { c in
+            guard automatic, !cut, let part = c.found, let s = searched else { return false }
+            guard s.detection != level || !s.parts.contains(part) else { return false }
+            return c.isHandChanged(autoLook: autoLook)
+        }
+        // What Find already covers just so is not covered a second time.
+        let fresh = made.filter { n in
+            !covers.contains { $0.own && $0.found == n.found && $0.changes.isEmpty && $0.size >= n.size && $0.track == n.track }
+        }
+        covers += old.filter(keepUnmatched) + fresh
         // A search for faces says nothing about whether private parts were left out where they are dressed.
         let bare = parts == [.face] ? searched?.bareOnly ?? bareOnly : bareOnly
-        let before = searched.map { !cut && $0.from <= from + 0.01 && $0.to >= to - 0.01 ? $0.known(bareOnly: bare) : [] } ?? []
-        searched = VideoCoverSearch(parts: VideoBodyPart.allCases.filter(before.union(parts).contains), from: from, to: to, bareOnly: bare)
+        let before = searched.map { !cut && $0.from <= from + 0.01 && $0.to >= to - 0.01 ? $0.known(bareOnly: bare, detection: level) : [] } ?? []
+        searched = VideoCoverSearch(parts: VideoBodyPart.allCases.filter(before.union(parts).contains), from: from, to: to, bareOnly: bare, detection: level)
     }
 
-    /** Takes away the covers that were found for [parts], as if nobody had looked. */
+    /** Whether the clip still holds untouched automatic covers for [parts]. */
+    func hasUntouchedAutoCovers(_ parts: Set<VideoBodyPart>, autoLook: VideoCover? = nil) -> Bool {
+        covers.contains { !$0.own && ($0.found.map(parts.contains) ?? false) && !$0.isHandChanged(autoLook: autoLook) }
+    }
+
+    /** Removes untouched automatic covers for [parts] while keeping Find covers and covers made or changed by hand. */
+    mutating func clearAutoCovers(_ parts: Set<VideoBodyPart>, autoLook: VideoCover? = nil) {
+        covers.removeAll { !$0.own && ($0.found.map(parts.contains) ?? false) && !$0.isHandChanged(autoLook: autoLook) }
+        if var s = searched {
+            s.parts.removeAll(where: parts.contains)
+            searched = s
+        } else if covers.contains(where: { !$0.own && ($0.found.map(parts.contains) ?? false) }) {
+            searched = VideoCoverSearch(parts: [], from: sourceIn, to: sourceOut, detection: 0)
+        }
+    }
+
+    /** Takes away the automatic covers that were found for [parts], as if nobody had looked; Find covers stay. */
     mutating func uncover(_ parts: Set<VideoBodyPart>) {
-        covers.removeAll { $0.found.map(parts.contains) ?? false }
+        covers.removeAll { !$0.own && ($0.found.map(parts.contains) ?? false) }
         searched?.parts.removeAll(where: parts.contains)
     }
 }
@@ -439,20 +494,34 @@ extension VideoProject {
 
     /** What Auto Cover still has to do before nothing uncovered can be in the video. */
     var unsearched: [(clip: VideoClip, parts: Set<VideoBodyPart>)] {
-        guard let auto = autoCover, coversShown else { return [] }
+        guard let auto = autoCover, coversShown, !VideoCoverDetection(auto.detection).isOff else { return [] }
         let all = clips.filter { !$0.hidden } + overlays.filter { !$0.hidden && $0.light == nil }.map(\.clip)
-        return all.map { ($0, $0.unsearched(auto.search.parts, bareOnly: auto.bareOnly)) }.filter { !$0.1.isEmpty }
+        return all.map { ($0, $0.unsearched(auto.search.parts, bareOnly: auto.bareOnly, detection: auto.detection)) }.filter { !$0.1.isEmpty }
     }
 
-    /** Switches Auto Cover to [search], or off; covers that it isn't there for any more go. [look] and [bareOnly] are for its first time. */
-    mutating func setAutoCover(_ search: VideoBodySearch?, look: @autoclosure () -> VideoCover, bareOnly: Bool = false) {
+    /** Switches Auto Cover to [search], or off; covers that it isn't there for any more go. [look], [bareOnly] and [detection] are for its first time. */
+    mutating func setAutoCover(_ search: VideoBodySearch?, look: @autoclosure () -> VideoCover, bareOnly: Bool = false,
+                               detection: Int = VideoCoverDetection.standard) {
         let gone = (autoCover?.search.parts ?? []).subtracting(search?.parts ?? [])
         if !gone.isEmpty { changeClips { $0.uncover(gone) } }
-        autoCover = search.map { VideoAutoCover(search: $0, look: autoCover?.look ?? look(), bareOnly: autoCover?.bareOnly ?? bareOnly) }
+        autoCover = search.map {
+            VideoAutoCover(search: $0, look: autoCover?.look ?? look(), bareOnly: autoCover?.bareOnly ?? bareOnly,
+                           detection: autoCover?.detection ?? detection)
+        }
         guard search != nil else { return }
         // Covered everywhere to begin with; a version can still be told to show everything.
         coversShown = true
         for v in versions.indices { versions[v].coversShown = true }
+    }
+
+    /** Sets Auto Cover's detection level (0...100); changing to 0% clears untouched automatic covers while hand edits and Find covers stay. */
+    mutating func setAutoCoverDetection(_ level: Int) {
+        let clamped = VideoCoverDetection(level).level
+        guard let auto = autoCover, auto.detection != clamped else { return }
+        autoCover?.detection = clamped
+        if VideoCoverDetection(clamped).isOff {
+            changeClips { $0.clearAutoCovers(auto.search.parts, autoLook: auto.look) }
+        }
     }
 }
 

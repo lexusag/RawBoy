@@ -95,19 +95,21 @@ extension VideoEditorModel {
     }
 
     /** The [parts] in one frame or photo of [clip]. */
-    private func inFrame(_ clip: VideoClip, at t: Double, _ parts: Set<VideoBodyPart>, fabric: Bool = false) async throws -> [VideoSighting] {
+    private func inFrame(_ clip: VideoClip, at t: Double, _ parts: Set<VideoBodyPart>, fabric: Bool = false,
+                         detection: VideoCoverDetection = VideoCoverDetection()) async throws -> [VideoSighting] {
+        guard !detection.isOff else { return [] }
         let m = material.media[clip.path]
         return try await Task.detached(priority: .userInitiated) { () -> [VideoSighting] in
             if clip.isPhoto {
                 guard let image = VideoStill.image(URL(fileURLWithPath: clip.path), maxSide: 1280) else {
                     throw VideoFinder.Trouble(message: "The photo can't be opened.")
                 }
-                return try VideoFinder.sightings(in: image, turns: clip.turns, flip: clip.flip, parts, fabric: fabric)
+                return try VideoFinder.sightings(in: image, turns: clip.turns, flip: clip.flip, parts, fabric: fabric, detection: detection)
             }
             guard let m, let frame = VideoFrames.one(m, at: t, longSide: 1280, format: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange) else {
                 throw VideoFinder.Trouble(message: "The frame can't be read.")
             }
-            return try VideoFinder.sightings(in: frame, turns: m.turns + clip.turns, flip: clip.flip, parts, fabric: fabric)
+            return try VideoFinder.sightings(in: frame, turns: m.turns + clip.turns, flip: clip.flip, parts, fabric: fabric, detection: detection)
         }.value
     }
 
@@ -205,11 +207,16 @@ extension VideoEditorModel {
     }
 
     /** Every face or part of [parts] in all of [clip], a little past both ends for trims that open them again. */
-    func find(_ parts: Set<VideoBodyPart>, in clip: VideoClip, fabric: Bool = false, work: VideoWork = VideoWork()) async throws -> VideoCoverFinds {
+    func find(_ parts: Set<VideoBodyPart>, in clip: VideoClip, fabric: Bool = false,
+              detection: VideoCoverDetection = VideoCoverDetection(), work: VideoWork = VideoWork()) async throws -> VideoCoverFinds {
+        if detection.isOff {
+            return VideoCoverFinds(found: [], from: clip.sourceIn, to: clip.hold != nil ? clip.sourceIn : clip.sourceOut)
+        }
+        if let coverFinderWithDetection { return try await coverFinderWithDetection(clip, parts, detection) }
         if let coverFinder { return try await coverFinder(clip, parts) }
         guard !clip.isPhoto, clip.hold == nil, let m = material.media[clip.path] else {
             let t = clip.sourceIn
-            return VideoCoverFinds(found: try await inFrame(clip, at: t, parts, fabric: fabric).map { s in
+            return VideoCoverFinds(found: try await inFrame(clip, at: t, parts, fabric: fabric, detection: detection).map { s in
                 VideoFound(part: s.part, track: VideoTrack(points: [VideoTrackPoint(t: t, x: s.rect.midX, y: s.rect.midY, w: s.rect.w, h: s.rect.h)]),
                            fabric: s.fabric.map { [VideoFabric(t: t, share: $0)] } ?? [])
             }, from: t, to: t)
@@ -218,7 +225,8 @@ extension VideoEditorModel {
         // Its trouble is the caller's to tell.
         let found = await perform("Looking through \(clip.name)", work: work) { work -> Result<[VideoFound], VideoFinder.Trouble> in
             do {
-                return .success(try VideoFinder.find(parts, in: m, turns: clip.turns, flip: clip.flip, from: from, to: to, fabric: fabric, work: work))
+                return .success(try VideoFinder.find(parts, in: m, turns: clip.turns, flip: clip.flip, from: from, to: to, fabric: fabric,
+                                                     detection: detection, work: work))
             } catch let e where !(e is CancellationError) {
                 return .failure(VideoFinder.Trouble(message: e.localizedDescription))
             }
@@ -229,8 +237,10 @@ extension VideoEditorModel {
     }
 
     /** Covers with [look] for what was found in [clip]; with [bareOnly] none where a private part is dressed. */
-    func covers(_ finds: VideoCoverFinds, in clip: VideoClip, bareOnly: Bool = false, _ look: () -> VideoCover) -> [VideoCover] {
-        let paths = finds.found.compactMap { f in (bareOnly ? f.bare : f.track).map { VideoCoverPath(part: f.part, track: $0) } }
+    func covers(_ finds: VideoCoverFinds, in clip: VideoClip, bareOnly: Bool = false,
+                detection: VideoCoverDetection = VideoCoverDetection(), _ look: () -> VideoCover) -> [VideoCover] {
+        guard !detection.isOff else { return [] }
+        let paths = finds.found.compactMap { f in (bareOnly ? f.bare(detection: detection) : f.track).map { VideoCoverPath(part: f.part, track: $0) } }
         return VideoCoverPath.tidied(paths).map { f in
             var c = VideoCover(kind: .blur, track: f.track)
             c.takeLook(of: look())
@@ -265,9 +275,13 @@ extension VideoEditorModel {
             guard stillShows(clip) else { return }
             if finds.found.isEmpty { message = "\(search.nothing) in \(clip.name). Use Cover Something… to cover by hand." }
             let kind = coverKind
-            let covers = covers(finds, in: clip) { .automatic(kind) }
+            let covers = covers(finds, in: clip) { .automatic(kind) }.map { cover -> VideoCover in
+                var cover = cover
+                cover.own = true
+                return cover
+            }
             edit { p in
-                p.changeClip(id) { $0.cover(covers, parts: search.parts, from: finds.from, to: finds.to) }
+                p.changeClip(id) { $0.cover(covers, parts: search.parts, from: finds.from, to: finds.to, automatic: false) }
                 if !covers.isEmpty { showCovers(&p) }
             }
         }
@@ -349,11 +363,13 @@ extension VideoEditorModel {
         guard lookingInto.insert("beats|\(path)").inserted else { return }
         let url = URL(fileURLWithPath: path)
         Task {
-            let found = await Task.detached(priority: .utility) { () -> [Double] in
-                guard let samples = try? await VideoTimeline.monoSamples(url), samples.count > 44_100 else { return [] }
-                return MontageBeats.detect([samples], sampleRate: 44_100).beats
+            let found = await Task.detached(priority: .utility) { () -> BeatGrid? in
+                guard let samples = try? await VideoTimeline.monoSamples(url), samples.count > 44_100 else { return nil }
+                return MontageBeats.detect([samples], sampleRate: 44_100)
             }.value
-            beats[path] = found
+            beatGrids[path] = found
+            beats[path] = found?.beats ?? []
+            objectWillChange.send()
         }
     }
 
@@ -453,7 +469,12 @@ extension VideoEditorModel {
      */
     func makeBetween() {
         let fps = project.fps
-        let wanting = project.clips.filter { !$0.hidden && $0.between != .recorded && !hasCopy($0, fps: fps) }
+        let all = project.clips.filter { !$0.hidden } + project.overlays.filter { !$0.hidden && $0.light == nil }.map(\.clip)
+        let wanting = all.filter { clip in
+            guard clip.between != .recorded, !hasCopy(clip, fps: fps),
+                  let media = material.media[clip.path] else { return false }
+            return takesFramesFromCopy(clip, fps: fps, media)
+        }
         for (id, job) in betweenJobs where !wanting.contains(where: {
             $0.id == id && $0.betweenRecipe(fps: fps) == job.copy.recipe && job.copy.covers($0.sourceIn, $0.sourceOut)
         }) {
@@ -493,7 +514,7 @@ extension VideoEditorModel {
                     take(w.copy, for: clip.id)
                 } else {
                     // Cancelled or impossible: the recorded frames, rather than starting once more.
-                    edit { p in if let i = p.clips.firstIndex(where: { $0.id == clip.id }) { p.clips[i].between = .recorded } }
+                    edit { p in p.changeClip(clip.id) { $0.between = .recorded } }
                 }
             }
         }
@@ -541,8 +562,12 @@ extension VideoEditorModel {
     }
 
     private func take(_ copy: VideoSmoothCopy, for id: UUID) {
-        guard let i = project.clips.firstIndex(where: { $0.id == id }) else { return }
-        project.clips[i].smooth = copy
+        var found = false
+        project.changeClip(id) {
+            $0.smooth = copy
+            found = true
+        }
+        guard found else { return }
         rebuildAnew()
         dropOldCopies()
     }
@@ -566,7 +591,8 @@ extension VideoEditorModel {
     /** [p] with every copy its clips' speeds need, made now where they aren't there yet, and opened: for an export. */
     func withCopies(_ p: VideoProject, _ m: VideoMaterial, work: VideoWork) async throws -> (VideoProject, VideoMaterial) {
         var p = p, m = m
-        for clip in p.clips where !clip.hidden && clip.patches && !clip.isPhoto && clip.hold == nil && drops[clip.path] == nil {
+        let allClips = p.clips.filter { !$0.hidden } + p.overlays.filter { !$0.hidden && $0.light == nil }.map(\.clip)
+        for clip in allClips where clip.patches && !clip.isPhoto && clip.hold == nil && drops[clip.path] == nil {
             guard let media = m.media[clip.path] else { continue }
             guard let found = await lookForDrops(media, work: work) else { throw CancellationError() }
             drops[clip.path] = found
@@ -588,10 +614,12 @@ extension VideoEditorModel {
             guard let found = await lookForFaces(media, span, known: m.faces[clip.path], work: work) else { throw CancellationError() }
             m.faces[clip.path] = found
         }
-        for i in p.clips.indices where !p.clips[i].hidden && p.clips[i].between != .recorded {
-            let clip = p.clips[i]
-            if !hasCopy(clip, fps: p.fps) {
-                guard let w = wantedCopy(clip, fps: p.fps, m) else { continue }
+        let fps = p.fps
+        func ensureSmooth(_ clip: inout VideoClip, material m: inout VideoMaterial) async throws {
+            guard clip.between != .recorded, let media = m.media[clip.path],
+                  clip.gains(from: clip.between, sourceFps: media.fps, fps: fps) else { return }
+            if !hasCopy(clip, fps: fps) {
+                guard let w = wantedCopy(clip, fps: fps, m) else { return }
                 while betweenJobs.values.contains(where: { $0.copy.path == w.copy.path }) {
                     try work.check()
                     try await Task.sleep(nanoseconds: 100_000_000)
@@ -599,10 +627,12 @@ extension VideoEditorModel {
                 if !VideoCache.isFresh(URL(fileURLWithPath: w.copy.path), from: w.media.url) {
                     guard try await writeCopy(clip, w.copy, w.media, w.times, work) else { throw CancellationError() }
                 }
-                p.clips[i].smooth = w.copy
+                clip.smooth = w.copy
             }
-            if let path = p.clips[i].smooth?.path, m.media[path] == nil { m.media[path] = try await VideoMedia.load(URL(fileURLWithPath: path)) }
+            if let path = clip.smooth?.path, m.media[path] == nil { m.media[path] = try await VideoMedia.load(URL(fileURLWithPath: path)) }
         }
+        for i in p.clips.indices where !p.clips[i].hidden { try await ensureSmooth(&p.clips[i], material: &m) }
+        for i in p.overlays.indices where !p.overlays[i].hidden && p.overlays[i].light == nil { try await ensureSmooth(&p.overlays[i].clip, material: &m) }
         for i in p.clips.indices where !p.clips[i].hidden && p.clips[i].patches {
             guard let w = wantedPatch(p.clips[i], fps: p.fps, m) else { continue }
             if !hasPatchFile(p.clips[i]) {

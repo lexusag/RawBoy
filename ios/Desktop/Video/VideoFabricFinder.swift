@@ -57,7 +57,8 @@ struct VideoFabricFinder {
     }
 
     /** How far [part] in [rect] (fractions of the picture, mirrored if that is) is dressed; [seen]: a body was found there. */
-    func share(_ part: VideoBodyPart, _ rect: VideoRect, seen: Bool) -> Double? {
+    func share(_ part: VideoBodyPart, _ rect: VideoRect, seen: Bool,
+               detection: VideoCoverDetection = VideoCoverDetection()) -> Double? {
         let w = Double(picture.extent.width), h = Double(picture.extent.height)
         guard Self.model != nil, w > 0, h > 0, rect.w > 0, rect.h > 0 else { return nil }
         // The picture itself isn't mirrored.
@@ -93,7 +94,7 @@ struct VideoFabricFinder {
             }
         }
         func kinds(_ p: (x: Double, y: Double)) -> [VideoSkinKind] { seenAs.compactMap { s in s.look.place(p.x, p.y).map { s.kinds[$0] } } }
-        return VideoFabric.share(middle: middle.map(kinds), around: around.map(kinds), seen: seen)
+        return VideoFabric.share(middle: middle.map(kinds), around: around.map(kinds), seen: seen, detection: detection)
     }
 
     private func look(_ midX: Double, _ midY: Double, _ edge: Double, _ w: Double, _ h: Double) -> Look {
