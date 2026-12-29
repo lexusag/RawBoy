@@ -4,3 +4,4 @@
 - Added `video_undo` (undoes only Claude's own newest undo step, with revision check) and `video_show` (selects a clip and moves the playhead to inspect it).
 - Added a visible `"Claude: …"` status line in the Video window while a call or job runs and for 10 s after a call, with a **Stop** button that cancels Claude's running jobs and refuses further calls until you click **Allow Again** (in the Video window or Settings › *Claude*).
 - Updated `video_describe` and `rawboy_jobs` descriptions to note the 4-job concurrency cap and that a single `video_describe` call without `clip` covers the whole timeline.
+- Fixed: on a Mac where RawBoy Desktop had not shown a photo in a video yet, the preview or a described frame could fail the first time, because two parts of the app made the same helper file at once.

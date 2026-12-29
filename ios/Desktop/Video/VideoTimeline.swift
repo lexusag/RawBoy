@@ -100,20 +100,36 @@ enum VideoFiller {
     @MainActor
     static func media() async -> VideoMedia? {
         if let cached { return cached }
-        let folder = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("RawBoy Desktop", isDirectory: true)
-        let url = folder.appendingPathComponent("video-filler-v1.mov")
-        if !FileManager.default.fileExists(atPath: url.path) {
-            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            guard (try? await write(url)) != nil else { return nil }
-        }
-        guard let m = try? await VideoMedia.load(url), m.video != nil else {
-            try? FileManager.default.removeItem(at: url)
-            return nil
-        }
+        let m = await media(in: FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("RawBoy Desktop", isDirectory: true))
         cached = m
         return m
     }
+
+    /**
+     * The clip in [folder], made there if it isn't yet. The preview and a described or exported frame can ask at the same moment,
+     * and so can two RawBoys: each writes under a name of its own and moves the whole file into place, so nobody ever reads a
+     * half-written one (or takes it for broken and deletes it).
+     */
+    @MainActor
+    static func media(in folder: URL) async -> VideoMedia? {
+        if let m = making[folder] { return await m.value }
+        let task = Task { () -> VideoMedia? in
+            let url = folder.appendingPathComponent("video-filler-v1.mov")
+            if let m = try? await VideoMedia.load(url), m.video != nil { return m }
+            let own = folder.appendingPathComponent("video-filler-\(UUID().uuidString).mov")
+            defer { try? FileManager.default.removeItem(at: own) }
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            guard (try? await write(own)) != nil, rename(own.path, url.path) == 0,
+                  let m = try? await VideoMedia.load(url), m.video != nil else { return nil }
+            return m
+        }
+        making[folder] = task
+        defer { making[folder] = nil }
+        return await task.value
+    }
+
+    @MainActor private static var making: [URL: Task<VideoMedia?, Never>] = [:]
 
     /** 2 s of 64 x 64 black at 30 fps, H.264. */
     private static func write(_ url: URL) async throws {

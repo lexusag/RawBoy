@@ -1290,7 +1290,7 @@ final class AssistantTests: XCTestCase {
         p.clips = [VideoClip(photo: photo.path, seconds: 4)]
         vm.use(p, url: nil, dirty: false)
         let plain = try await finished(handler, "video_describe")
-        XCTAssertEqual(notes(plain), ["Words"])
+        XCTAssertEqual(notes(plain), ["Words"], "\(plain)")
 
         // A covered picture laid over an uncovered clip.
         var laid = VideoClip(photo: photo.path, seconds: 4)
@@ -2027,6 +2027,22 @@ final class AssistantTests: XCTestCase {
         XCTAssertEqual(vm.assistantStatus, .working("Claude: mark the start"))
         try await Task.sleep(nanoseconds: 300_000_000)
         XCTAssertNil(vm.assistantStatus)
+    }
+
+    /** The preview and a described frame ask for it at the same moment on a Mac that hasn't made it yet. */
+    @MainActor
+    func testTheClipUnderPhotosIsThereForAllWhoAskAtOnce() async throws {
+        let folder = tempDir.appendingPathComponent("filler", isDirectory: true)
+        var asked: [Task<Bool, Never>] = []
+        for _ in 0..<60 {
+            asked.append(Task { await VideoFiller.media(in: folder) != nil })
+            try await Task.sleep(nanoseconds: 1_000_000)
+        }
+        for one in asked {
+            let got = await one.value
+            XCTAssertTrue(got)
+        }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), ["video-filler-v1.mov"])
     }
 
     func testTheClientIsToldEveryOperationsFieldsAndValues() throws {

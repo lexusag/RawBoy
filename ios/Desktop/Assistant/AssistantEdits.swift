@@ -1706,6 +1706,10 @@ enum AssistantEdits {
         for overlay in after.overlays where overlay.light == nil { try checkClip(overlay.clip) }
 
         // 3. Per-version check (main edit + every version): covers on shown clips, transitions & crowded covers.
+        // A version has no covers of its own, so between operations only a crowd can be new in one, and only on a clip with more
+        // covers than are drawn. The check at the end always looks at every version.
+        let mayCrowd = (after.clips + after.overlays.map(\.clip)).contains { $0.covers.count > VideoCover.most }
+        guard opIndex == nil || mayCrowd else { return }
         let versionIDs: [UUID?] = [nil] + after.versions.map { Optional($0.id) }
         for vID in versionIDs {
             let pAfter = after.applied(vID)
