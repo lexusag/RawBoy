@@ -196,6 +196,9 @@ final class VideoEditorModel: ObservableObject {
     var noRoomPatches = Set<String>()
     /** Auto Cover is looking through a clip. */
     var coveringByItself = false
+    /** The background Auto Cover search currently running, and any cancelled only because settings changed. */
+    var autoCoverWork: VideoWork?
+    var supersededCoverWorks = Set<ObjectIdentifier>()
     /** What it found, by clip file and stretch, so that undoing something doesn't have it look again; and the searches going on. */
     var coverFinds: [String: VideoCoverFinds] = [:]
     var coverSearches = Set<String>()
@@ -204,6 +207,8 @@ final class VideoEditorModel: ObservableObject {
         try VideoFaceFinder.analyse($0, from: $1, to: $2, known: $3, work: $4)
     }
     var coverFinder: ((VideoClip, Set<VideoBodyPart>) async throws -> VideoCoverFinds)?
+    /** Optional test hook that also sees the detection level; falls back to [coverFinder]. */
+    var coverFinderWithDetection: ((VideoClip, Set<VideoBodyPart>, VideoCoverDetection) async throws -> VideoCoverFinds)?
     /** The files it couldn't look through, and why. */
     @Published var coverTrouble: [String: String] = [:]
     private(set) var built: BuiltTimeline?

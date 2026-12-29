@@ -884,6 +884,82 @@ final class VideoEditorUITests: XCTestCase {
         XCTAssertEqual(m.project.clips.map(\.covers.count), [1, 0, 0])
     }
 
+    /** Changing Detection re-searches, respects exports (withCovers), is undoable, and at 0% covers nothing automatically while keeping hand edits. */
+    func testAutoCoverDetectionChangesSearchExportAndZeroCoversNothing() async throws {
+        let m = model()
+        var asked: [(name: String, level: Int)] = []
+        m.coverFinderWithDetection = { clip, _, detection in
+            asked.append((clip.name, detection.level))
+            let count = detection.level < 70 ? 1 : detection.level == 70 ? 2 : 3
+            let found = (0..<count).map { i in
+                let x = 0.2 + 0.3 * Double(i)
+                return VideoFound(part: .chest, track: VideoTrack(points: [VideoTrackPoint(t: 0, x: x, y: 0.5, w: 0.1, h: 0.1)]))
+            }
+            return VideoCoverFinds(found: found, from: 0, to: 2)
+        }
+        try await three(m)
+        m.setAutoCover(.intimate)
+        XCTAssertEqual(m.project.autoCover?.detection, 70)
+        try await wait("70% covers") { m.project.unsearched.isEmpty && !m.isRebuilding }
+        XCTAssertEqual(m.project.clips.map(\.covers.count), [2, 2, 2])
+        XCTAssertEqual(asked.map(\.level), [70, 70, 70])
+
+        // Raising detection re-searches at 90% and is undoable in one step.
+        m.setAutoCoverDetection(90)
+        try await wait("90% covers") { m.project.unsearched.isEmpty && !m.isRebuilding }
+        XCTAssertEqual(m.project.clips.map(\.covers.count), [3, 3, 3])
+        XCTAssertEqual(asked.suffix(3).map(\.level), [90, 90, 90])
+        m.undo()
+        XCTAssertEqual(m.project.autoCover?.detection, 70)
+        XCTAssertEqual(m.project.clips.map(\.covers.count), [2, 2, 2])
+
+        // Changing level and exporting immediately via withCovers uses the new level, never stale covers.
+        m.setAutoCoverDetection(40)
+        let exported = try await m.withCovers(m.project, m.material, work: VideoWork())
+        XCTAssertTrue(exported.unsearched.isEmpty)
+        XCTAssertEqual(exported.clips.map(\.covers.count), [1, 1, 1])
+        try await wait("40% settled") { m.project.unsearched.isEmpty && !m.coveringByItself && !m.isRebuilding }
+        XCTAssertEqual(m.project.clips.map(\.covers.count), [1, 1, 1])
+
+        // Add a hand-made cover and hand-adjust the automatic cover on clip 0, then drop to 0%.
+        let hand = VideoCover.new(.blur, VideoTrack(points: [VideoTrackPoint(t: 0, x: 0.8, y: 0.2, w: 0.1, h: 0.1)]), at: 0)
+        m.edit { p in
+            p.clips[0].covers[0].change(at: 0, dx: 0.05)
+            p.clips[0].covers.append(hand)
+        }
+        let beforeZero = m.project
+        let askedBeforeZero = asked.count
+        m.setAutoCoverDetection(0)
+        XCTAssertEqual(m.project.autoCover?.detection, 0)
+        XCTAssertTrue(m.project.unsearched.isEmpty)
+        XCTAssertEqual(m.project.clips[0].covers.count, 2, "hand-made and hand-changed covers stay at 0%")
+        XCTAssertEqual(m.project.clips[1].covers.count, 0)
+        XCTAssertEqual(m.project.clips[2].covers.count, 0)
+        XCTAssertEqual(asked.count, askedBeforeZero, "0% runs no search")
+
+        // withCovers also strips stale untouched automatic covers if a snapshot has detection = 0.
+        var stale = beforeZero
+        stale.autoCover?.detection = 0
+        let cleaned = try await m.withCovers(stale, m.material, work: VideoWork())
+        XCTAssertEqual(cleaned.clips[0].covers.count, 2)
+        XCTAssertEqual(cleaned.clips[1].covers.count, 0)
+        XCTAssertEqual(cleaned.clips[2].covers.count, 0)
+
+        // Saving a frame at 0% finishes cleanly.
+        try await wait("preview at 0%") { !m.isRebuilding }
+        let frame = folder.appendingPathComponent("zero.png")
+        await m.writeFrame(to: frame, quiet: true)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: frame.path))
+
+        // Raising back to 70% hits the cache and restores automatic covers.
+        let beforeBack = asked.count
+        m.setAutoCoverDetection(70)
+        try await wait("back to 70%") { m.project.unsearched.isEmpty && !m.isRebuilding }
+        XCTAssertEqual(asked.count, beforeBack, "70% comes from the cache")
+        XCTAssertEqual(m.project.clips[1].covers.count, 2)
+        XCTAssertEqual(m.project.clips[2].covers.count, 2)
+    }
+
     // MARK: Screens
 
     /** How wide [view] makes itself when it is offered [width]. */
@@ -1319,6 +1395,10 @@ final class VideoEditorUITests: XCTestCase {
         m.setBareOnly(true)
         try await wait("bare skin only") { m.project.unsearched.isEmpty }
         check("the video with bare skin only", nil)
+        m.setAutoCoverDetection(0)
+        check("the video with Auto Cover at 0%", nil)
+        m.setAutoCoverDetection(70)
+        try await wait("Auto Cover back at 70%") { m.project.unsearched.isEmpty }
         for kind in VideoCoverKind.allCases {
             m.changeAutoLook { $0.kind = kind }
             check("the video with Auto Cover's \(kind)", nil)

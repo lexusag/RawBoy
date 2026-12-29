@@ -122,6 +122,13 @@ clip's name has what concerns its file: **Recorded As**, **Patch Dropped Frames*
   it isn't put back unless the clip is trimmed longer. Its look can be changed for all covers at once; a cover with a look of
   its own keeps it.
 
+  **Detection** (0–100 %, default 70 %; in the whole-video panel, with a shortcut in the bar's Cover menu) sets how much
+  Auto Cover detects and covers. **70 %** is the standard setting; **0 %** covers nothing automatically (covers made or
+  adjusted by hand stay); lower values require stronger detections and shorter holds so less is covered; higher values up
+  to 100 % lower body-joint and tracking thresholds, add contrast- and shadow-lifted passes for dark or flat footage,
+  hold covers longer, and require more fabric under *Bare skin only*. Changing Detection looks through clips again as
+  needed, and exports and saved frames wait for it.
+
   **Bare skin only** leaves chests and hips uncovered while they are dressed. A model that tells skin from clothes looks at them
   twice a second, close up and from further away, as they are and with the light levelled; if one of these looks sees skin, it
   counts. It also checks places where a tracker only believes somebody still is. The cover comes on a moment before the clothes
@@ -255,7 +262,7 @@ exact ones: 23.976, 24, 25, 29.97, 30, 50, 59.94, 60.
   `VideoSteady.swift`: how a picture moved from frame to frame (`VideoShakeFinder`, by its patches, those on a moving subject
   left out) and the path that is taken out (`VideoStabiliser`); all shifts are fractions of the picture, never pixels.
   `VideoMotionData.swift`: the same steps from a `.motion` file's gyro and lens stabilisation (`VideoSteadyTests.swift`). `VideoCovers.swift`: covers and their looks, Auto Cover's rules (what has been looked through, what an export
-  still waits for). `VideoBody.swift`: private parts and faces from a body's joints, and what is seen frame by frame linked
+  still waits for). `VideoBody.swift`: private parts and faces from a body's joints, the `VideoCoverDetection` percentage-to-threshold mapping, and what is seen frame by frame linked
   into tracks (`VideoBodyTests.swift`). `VideoWords.swift`: titles, pictures above, lights, transcripts, captions, SRT / VTT.
   `VideoVersions.swift`: versions (`applied(_:)` = the project as a version shows it), sites, extras.
 - `VideoLogCurve.swift` (the camera makers' published formulas), `VideoLoudness.swift` (BS.1770 loudness, limiter, where

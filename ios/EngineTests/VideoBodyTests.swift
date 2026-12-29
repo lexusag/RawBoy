@@ -691,4 +691,172 @@ final class VideoBodyTests: XCTestCase {
         b.leak.palette = "cool"
         XCTAssertFalse(a.looks(like: b))
     }
+
+    // MARK: Detection level
+
+    func testDetectionMappingMatchesDefaultAndIsMonotonic() {
+        XCTAssertEqual(VideoCoverDetection.standard, 70)
+        XCTAssertEqual(VideoCoverDetection(-10).level, 0)
+        XCTAssertEqual(VideoCoverDetection(150).level, 100)
+        XCTAssertEqual(VideoCoverDetection(69.6).level, 70)
+        XCTAssertTrue(VideoCoverDetection(0).isOff)
+        XCTAssertFalse(VideoCoverDetection(1).isOff)
+
+        // 70% gives today's exact constants.
+        let d70 = VideoCoverDetection(70)
+        XCTAssertFalse(d70.isOff)
+        XCTAssertEqual(d70.faceConfidence, 0)
+        XCTAssertTrue(d70.useBodyFace)
+        XCTAssertEqual(d70.jointConfidence, 0.15)
+        XCTAssertEqual(d70.extraLooks, 0)
+        XCTAssertEqual(d70.trackConfidence, 0.4)
+        XCTAssertEqual(d70.minSeen, 2)
+        XCTAssertEqual(d70.lead, VideoSightings.lead)
+        XCTAssertEqual(d70.patience, VideoSightings.patience)
+        XCTAssertEqual(d70.trust, VideoSightings.trust)
+        XCTAssertEqual(d70.dressed, VideoFabric.dressed)
+        XCTAssertEqual(d70.noSkin, VideoFabric.noSkin)
+        XCTAssertEqual(d70.fabricGap, VideoFabric.gap)
+        XCTAssertEqual(d70.fabricLeast, VideoFabric.least)
+
+        // Higher level never covers less across the whole 1...100 range.
+        for level in 2...100 {
+            let prev = VideoCoverDetection(level - 1), curr = VideoCoverDetection(level)
+            XCTAssertLessThanOrEqual(curr.faceConfidence, prev.faceConfidence, "faceConfidence at \(level)")
+            if prev.useBodyFace { XCTAssertTrue(curr.useBodyFace, "useBodyFace at \(level)") }
+            XCTAssertLessThanOrEqual(curr.jointConfidence, prev.jointConfidence, "jointConfidence at \(level)")
+            XCTAssertGreaterThanOrEqual(curr.extraLooks, prev.extraLooks, "extraLooks at \(level)")
+            XCTAssertLessThanOrEqual(curr.trackConfidence, prev.trackConfidence, "trackConfidence at \(level)")
+            XCTAssertLessThanOrEqual(curr.minSeen, prev.minSeen, "minSeen at \(level)")
+            XCTAssertGreaterThanOrEqual(curr.lead, prev.lead, "lead at \(level)")
+            XCTAssertGreaterThanOrEqual(curr.patience, prev.patience, "patience at \(level)")
+            XCTAssertGreaterThanOrEqual(curr.trust, prev.trust, "trust at \(level)")
+            XCTAssertGreaterThanOrEqual(curr.dressed, prev.dressed, "dressed at \(level)")
+            XCTAssertLessThanOrEqual(curr.noSkin, prev.noSkin, "noSkin at \(level)")
+            XCTAssertLessThanOrEqual(curr.fabricGap, prev.fabricGap, "fabricGap at \(level)")
+            XCTAssertGreaterThanOrEqual(curr.fabricLeast, prev.fabricLeast, "fabricLeast at \(level)")
+        }
+
+        // Strict movement on both sides of 70%.
+        let low = VideoCoverDetection(10), high = VideoCoverDetection(100)
+        XCTAssertGreaterThan(low.faceConfidence, d70.faceConfidence)
+        XCTAssertFalse(low.useBodyFace)
+        XCTAssertGreaterThan(low.jointConfidence, d70.jointConfidence)
+        XCTAssertGreaterThan(low.trackConfidence, d70.trackConfidence)
+        XCTAssertGreaterThan(low.minSeen, d70.minSeen)
+        XCTAssertLessThan(low.lead, d70.lead)
+        XCTAssertLessThan(low.patience, d70.patience)
+        XCTAssertLessThan(low.trust, d70.trust)
+        XCTAssertLessThan(low.dressed, d70.dressed)
+        XCTAssertGreaterThan(low.noSkin, d70.noSkin)
+        XCTAssertGreaterThan(low.fabricGap, d70.fabricGap)
+        XCTAssertLessThan(low.fabricLeast, d70.fabricLeast)
+
+        XCTAssertLessThan(high.jointConfidence, d70.jointConfidence)
+        XCTAssertGreaterThan(high.extraLooks, d70.extraLooks)
+        XCTAssertLessThan(high.trackConfidence, d70.trackConfidence)
+        XCTAssertLessThan(high.minSeen, d70.minSeen)
+        XCTAssertGreaterThan(high.lead, d70.lead)
+        XCTAssertGreaterThan(high.patience, d70.patience)
+        XCTAssertGreaterThan(high.trust, d70.trust)
+        XCTAssertGreaterThan(high.dressed, d70.dressed)
+        XCTAssertLessThan(high.noSkin, d70.noSkin)
+        XCTAssertLessThan(high.fabricGap, d70.fabricGap)
+        XCTAssertGreaterThan(high.fabricLeast, d70.fabricLeast)
+    }
+
+    func testDetectionZeroCoversNothingAndHigherCoversMore() {
+        func run(_ level: Int, _ frames: (Double) -> [VideoSighting]) -> [VideoFound] {
+            var s = VideoSightings(aspect: 16.0 / 9, from: 0, to: 5, detection: VideoCoverDetection(level))
+            for i in 0...50 {
+                let t = Double(i) / 10
+                for m in s.add(frames(t), at: t) { s.follow(m, nil, at: t) }
+            }
+            return s.tracks()
+        }
+        // 0% produces nothing even when a subject is clearly present all along.
+        XCTAssertTrue(run(0) { _ in [self.sight(.face, 0.5)] }.isEmpty)
+        // A single-frame glimpse is ignored at 70% and caught at 95%.
+        XCTAssertTrue(run(70) { t in abs(t - 2) < 0.01 ? [self.sight(.face, 0.5)] : [] }.isEmpty)
+        XCTAssertEqual(run(95) { t in abs(t - 2) < 0.01 ? [self.sight(.face, 0.5)] : [] }.count, 1)
+        // A 3-frame sighting is dropped at 10%, kept at 70%, and held longer at 100%.
+        let brief: (Double) -> [VideoSighting] = { t in t >= 2.0 - 0.01 && t <= 2.21 ? [self.sight(.chest, 0.5)] : [] }
+        XCTAssertTrue(run(10, brief).isEmpty)
+        let at70 = run(70, brief)
+        let at100 = run(100, brief)
+        XCTAssertEqual(at70.count, 1)
+        XCTAssertEqual(at100.count, 1)
+        XCTAssertTrue(at70[0].track.at(1.2)?.isAbsent == true)
+        XCTAssertTrue(at100[0].track.at(1.2)?.isAbsent == false, "longer lead at 100%")
+        XCTAssertTrue(at70[0].track.at(3.6)?.isAbsent == true)
+        XCTAssertTrue(at100[0].track.at(3.6)?.isAbsent == false, "longer patience at 100%")
+
+        // Bare-skin-only thresholds: 0% covers nothing, higher level covers more.
+        let bareChest = chest(4, every(4) { _ in 0 })
+        XCTAssertNil(bareChest.bare(detection: VideoCoverDetection(0)))
+        var face = bareChest
+        face.part = .face
+        XCTAssertNil(face.bare(detection: VideoCoverDetection(0)))
+
+        let mid = chest(4, every(4) { _ in 0.5 })
+        XCTAssertNil(mid.bare(detection: VideoCoverDetection(20)), "50% fabric counts as dressed at low detection")
+        XCTAssertNotNil(mid.bare(detection: VideoCoverDetection(70)))
+
+        let mostlyDressed = chest(4, every(4) { _ in 0.75 })
+        XCTAssertNil(mostlyDressed.bare(detection: VideoCoverDetection(70)))
+        XCTAssertNotNil(mostlyDressed.bare(detection: VideoCoverDetection(95)), "requires more fabric at high detection")
+
+        // Skin fraction around the part: 2% skin is ignored as noSkin at 70% (0.03) but counts at 100% (0.005).
+        let middle = [[VideoSkinKind]](repeating: [.bodySkin], count: 50) + [[VideoSkinKind]](repeating: [.clothes], count: 50)
+        let around = [[VideoSkinKind]](repeating: [.bodySkin], count: 2) + [[VideoSkinKind]](repeating: [.clothes], count: 98)
+        XCTAssertEqual(VideoFabric.share(middle: middle, around: around, seen: true, detection: VideoCoverDetection(70)), 1)
+        XCTAssertEqual(VideoFabric.share(middle: middle, around: around, seen: true, detection: VideoCoverDetection(100)) ?? 1, 0.5, accuracy: 1e-9)
+    }
+
+    func testDetectionCodingDefaultAndUnsearchedAfterLevelChange() throws {
+        // Older project JSON without detection decodes as 70 and does not invalidate finds already made at 70.
+        let legacy = #"{"version":3,"autoCover":{"search":"intimate","look":{"kind":"leak","track":{"points":[]}},"bareOnly":false},"clips":[{"path":"a.mov","sourceIn":0,"sourceOut":4,"sourceDuration":4,"searched":{"parts":["chest","groin"],"from":0,"to":4,"bareOnly":false,"way":4}}]}"#
+        let decoded = try VideoProject.decode(Data(legacy.utf8))
+        XCTAssertEqual(decoded.autoCover?.detection, 70)
+        XCTAssertEqual(decoded.clips[0].searched?.detection, 70)
+        XCTAssertTrue(decoded.unsearched.isEmpty)
+
+        // Out-of-range detection values clamp on decode.
+        let clamped = try JSONDecoder().decode(VideoCoverSearch.self, from: Data(#"{"parts":["face"],"from":0,"to":2,"detection":180,"way":4}"#.utf8))
+        XCTAssertEqual(clamped.detection, 100)
+
+        // Changing detection invalidates unsearched and round-trips through JSON.
+        var p = decoded
+        p.setAutoCoverDetection(85)
+        XCTAssertEqual(p.autoCover?.detection, 85)
+        XCTAssertEqual(p.unsearched.first?.parts, VideoBodySearch.intimate.parts)
+        let back = try VideoProject.decode(p.encoded())
+        XCTAssertEqual(back.autoCover?.detection, 85)
+        XCTAssertEqual(back.unsearched.first?.parts, VideoBodySearch.intimate.parts)
+
+        // Searching at the new level clears unsearched, replaces untouched auto covers, and keeps hand-made / hand-changed covers.
+        var hand = found(.chest, x: 0.9)
+        hand.found = nil
+        var tweaked = found(.chest, x: 0.2)
+        tweaked.change(at: 0, dx: 0.05)
+        let untouched = found(.groin, x: 0.5)
+        p.clips[0].covers = [hand, tweaked, untouched]
+        p.clips[0].cover([found(.chest, x: 0.7)], parts: VideoBodySearch.intimate.parts, from: 0, to: 4, detection: 85)
+        XCTAssertTrue(p.unsearched.isEmpty)
+        XCTAssertEqual(p.clips[0].searched?.detection, 85)
+        XCTAssertEqual(p.clips[0].covers.count, 3, "hand-made, hand-changed, and newly found cover")
+        XCTAssertTrue(p.clips[0].covers.contains { $0.id == hand.id })
+        XCTAssertTrue(p.clips[0].covers.contains { $0.id == tweaked.id })
+        XCTAssertFalse(p.clips[0].covers.contains { $0.id == untouched.id })
+
+        // 0% clears untouched automatic covers, keeps hand-made and hand-changed covers, and requires no search.
+        p.setAutoCoverDetection(0)
+        XCTAssertEqual(p.autoCover?.detection, 0)
+        XCTAssertTrue(p.unsearched.isEmpty)
+        XCTAssertEqual(p.clips[0].covers.map(\.id), [hand.id, tweaked.id])
+
+        // Raising back to 70% schedules a search again rather than pretending the clip is already covered.
+        p.setAutoCoverDetection(70)
+        XCTAssertEqual(p.unsearched.first?.parts, VideoBodySearch.intimate.parts)
+    }
 }

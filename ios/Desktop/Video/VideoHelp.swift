@@ -10,6 +10,7 @@ let videoHelp: [HelpSection] = [
         HelpItem("Add media", "Add, or drop files on the window: clips, photos, RAW takes and sound. The first clips set the video's size and frame rate."),
         HelpItem("Cut", "Put the playhead where you want it, then Split, Start here or End here. The timeline closes its own gaps."),
         HelpItem("Side panel", "The settings of what is selected, or of the whole video: look, light, frame, covers, speed, sound, and frame rate detection from the clips."),
+        HelpItem("Auto Cover", "Covers private parts or faces in every clip by itself (whole video panel, or Cover in the bar). Detection runs from 0% (nothing covered) through 70% (default) to 100% (catches more)."),
         HelpItem("Versions", "The tabs over the picture: the same edit in another shape (16:9, 9:16, 4:5, 1:1), each with its own framing."),
         HelpItem("Export", "Files for YouTube, Reels and the others, several at once, or one with your own settings."),
         HelpItem("Projects", "Saved as .rbvideo. Once saved, a project saves its changes by itself."),

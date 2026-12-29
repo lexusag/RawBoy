@@ -71,6 +71,101 @@ enum VideoSkinKind: Int, CaseIterable, Sendable {
     var isSkin: Bool { self == .bodySkin || self == .faceSkin }
 }
 
+/**
+ * How much Auto Cover detects and covers, from 0 (nothing) through 70 (the default, unchanged from before the slider) to
+ * 100 (catches more). Pure Foundation, so Windows can share the exact mapping.
+ */
+struct VideoCoverDetection: Equatable, Sendable {
+    static let standard = 70
+    static let range = 0...100
+
+    /** Whole percentage, clamped to 0...100. */
+    let level: Int
+
+    init(_ level: Int = VideoCoverDetection.standard) {
+        self.level = min(Self.range.upperBound, max(Self.range.lowerBound, level))
+    }
+
+    init(_ level: Double) { self.init(Int(level.rounded())) }
+
+    var isOff: Bool { level <= 0 }
+
+    /// 0 at 70, 1 at 1 (how far below the default).
+    private var below: Double { level < Self.standard ? Double(Self.standard - level) / Double(Self.standard - 1) : 0 }
+    /// 0 at 70, 1 at 100 (how far above the default).
+    private var above: Double { level > Self.standard ? Double(level - Self.standard) / Double(Self.range.upperBound - Self.standard) : 0 }
+
+    /** Minimum Vision face confidence (0...1). At 70 and above every face Vision finds counts. */
+    var faceConfidence: Double { level >= Self.standard ? 0 : 0.95 * pow(below, 0.45) }
+
+    /** Whether a face can also be placed from the body pose's head joints when the face detector misses it. */
+    var useBodyFace: Bool { level >= 50 }
+
+    /** Minimum Vision body-pose joint confidence (0...1). 0.15 at 70. */
+    var jointConfidence: Double {
+        if level == Self.standard { return 0.15 }
+        return level < Self.standard ? 0.15 + 0.60 * below : 0.15 - 0.12 * above
+    }
+
+    /** Extra contrast- and shadow-lifted Vision passes unioned onto the base frame (0 at <=70, 1 at 80+, 2 at 90+). */
+    var extraLooks: Int { level >= 90 ? 2 : level >= 80 ? 1 : 0 }
+
+    /** Minimum Vision object-tracker confidence (0...1) while a part is unseen. 0.4 at 70. */
+    var trackConfidence: Double {
+        if level == Self.standard { return 0.4 }
+        return level < Self.standard ? 0.4 + 0.45 * below : 0.4 - 0.2 * above
+    }
+
+    /** Minimum frames a sighting must appear in before becoming a cover (clamped by the clip's frames). 2 at 70. */
+    var minSeen: Int {
+        if level >= 90 { return 1 }
+        if level >= 55 { return 2 }
+        return 2 + Int((6 * Double(55 - level) / 54).rounded())
+    }
+
+    /** Seconds before a part is first seen that its cover already begins. 0.5 at 70. */
+    var lead: Double {
+        if level == Self.standard { return VideoSightings.lead }
+        return level < Self.standard ? VideoSightings.lead * (1 - below) : VideoSightings.lead + 0.5 * above
+    }
+
+    /** Seconds a path stays held after its subject was last seen or followed. 1.0 at 70. */
+    var patience: Double {
+        if level == Self.standard { return VideoSightings.patience }
+        return level < Self.standard ? VideoSightings.patience - 0.8 * below : VideoSightings.patience + 1.0 * above
+    }
+
+    /** Seconds an object tracker is believed on its own without a fresh detection. 6.0 at 70. */
+    var trust: Double {
+        if level == Self.standard { return VideoSightings.trust }
+        return level < Self.standard ? VideoSightings.trust - 5.0 * below : VideoSightings.trust + 4.0 * above
+    }
+
+    /** Bare-skin-only: share of a part that must be under fabric to count as dressed. 0.6 at 70. */
+    var dressed: Double {
+        if level == Self.standard { return VideoFabric.dressed }
+        return level < Self.standard ? VideoFabric.dressed - 0.35 * below : VideoFabric.dressed + 0.30 * above
+    }
+
+    /** Bare-skin-only: fraction of skin pixels around the part below which it counts as having no skin. 0.03 at 70. */
+    var noSkin: Double {
+        if level == Self.standard { return VideoFabric.noSkin }
+        return level < Self.standard ? VideoFabric.noSkin + 0.15 * below : VideoFabric.noSkin - 0.025 * above
+    }
+
+    /** Bare-skin-only: seconds between two dressed moments bridged as dressed. 3.0 at 70. */
+    var fabricGap: Double {
+        if level == Self.standard { return VideoFabric.gap }
+        return level < Self.standard ? VideoFabric.gap + 2.0 * below : VideoFabric.gap - 1.5 * above
+    }
+
+    /** Bare-skin-only: shortest dressed stretch (seconds) allowed to uncover. 1.0 at 70. */
+    var fabricLeast: Double {
+        if level == Self.standard { return VideoFabric.least }
+        return level < Self.standard ? VideoFabric.least - 0.6 * below : VideoFabric.least + 1.0 * above
+    }
+}
+
 /** How much of a part was under fabric at one moment. */
 struct VideoFabric: Equatable, Sendable {
     var t: Double
@@ -78,6 +173,8 @@ struct VideoFabric: Equatable, Sendable {
 
     /** From here on the part is dressed. Less may be a low neckline, or half of it bare. */
     static let dressed = 0.6
+    /** Fraction of skin pixels around the part below which it counts as having no skin at the default level. */
+    static let noSkin = 0.03
     /** Seconds between two moments that are both dressed for which it is taken to be dressed in between. */
     static let gap = 3.0
     /** The shortest time a cover is left out for, so that it doesn't flicker. */
@@ -89,10 +186,11 @@ struct VideoFabric: Equatable, Sendable {
      * One look that sees skin is enough: close up the model takes white clothes before a white wall for the wall, in the dark
      * skin for nothing. [seen] says that a body was found here; else a tracker was only believed to follow one.
      */
-    static func share(middle: [[VideoSkinKind]], around: [[VideoSkinKind]], seen: Bool) -> Double? {
+    static func share(middle: [[VideoSkinKind]], around: [[VideoSkinKind]], seen: Bool,
+                      detection: VideoCoverDetection = VideoCoverDetection()) -> Double? {
         guard !middle.isEmpty, !around.isEmpty else { return nil }
         func isSkin(_ p: [VideoSkinKind]) -> Bool { p.contains(where: \.isSkin) }
-        let noSkin = Double(around.filter(isSkin).count) < 0.03 * Double(around.count)
+        let noSkin = Double(around.filter(isSkin).count) < detection.noSkin * Double(around.count)
         let body = middle.filter { $0.contains { $0 != .background } }
         // Mostly wall: whoever was here has gone, or the model misses somebody.
         guard Double(body.count) >= 0.4 * Double(middle.count) else { return seen || !noSkin ? nil : 1 }
@@ -112,13 +210,16 @@ struct VideoFound: Sendable {
      * The path only where the part is bare, or may be: it has nothing to cover while everything that was seen of it was
      * fabric. nil when it is dressed all along.
      */
-    var bare: VideoTrack? {
+    var bare: VideoTrack? { bare(detection: VideoCoverDetection()) }
+
+    func bare(detection: VideoCoverDetection) -> VideoTrack? {
+        guard !detection.isOff else { return nil }
         guard part != .face else { return track }
         var points: [VideoTrackPoint] = []
         let moment = 0.002
         for stretch in track.points.split(whereSeparator: \.isAbsent) {
             let a = stretch[stretch.startIndex].t, b = stretch[stretch.endIndex - 1].t
-            let spans = dressed(from: a, to: b)
+            let spans = dressed(from: a, to: b, detection: detection)
             func isBare(_ t: Double) -> Bool { !spans.contains { $0.from <= t && t <= $0.to } }
             var own = stretch.filter { isBare($0.t) }
             for s in spans {
@@ -149,23 +250,23 @@ struct VideoFound: Sendable {
     }
 
     /** When the part is dressed between [a] and [b], where it is in the picture without a break. */
-    private func dressed(from a: Double, to b: Double) -> [(from: Double, to: Double)] {
+    private func dressed(from a: Double, to b: Double, detection: VideoCoverDetection) -> [(from: Double, to: Double)] {
         let looks = fabric.filter { $0.t >= a - 0.01 && $0.t <= b + 0.01 }.sorted { $0.t < $1.t }
         var spans: [(from: Double, to: Double)] = []
         var before: VideoFabric?
         for l in looks {
             defer { before = l }
-            guard l.share >= VideoFabric.dressed else { continue }
-            if let p = before, p.share >= VideoFabric.dressed, l.t - p.t <= VideoFabric.gap {
+            guard l.share >= detection.dressed else { continue }
+            if let p = before, p.share >= detection.dressed, l.t - p.t <= detection.fabricGap {
                 spans[spans.count - 1].to = l.t
             } else {
                 spans.append((l.t, l.t))
             }
         }
         // To its ends, if nothing else was seen there: a path starts before it was first seen and stays a while.
-        if let first = looks.first, first.share >= VideoFabric.dressed, first.t - a <= VideoFabric.gap { spans[0].from = a }
-        if let last = looks.last, last.share >= VideoFabric.dressed, b - last.t <= VideoFabric.gap { spans[spans.count - 1].to = b }
-        return spans.filter { ($0.from <= a && $0.to >= b) || $0.to - $0.from >= VideoFabric.least }
+        if let first = looks.first, first.share >= detection.dressed, first.t - a <= detection.fabricGap { spans[0].from = a }
+        if let last = looks.last, last.share >= detection.dressed, b - last.t <= detection.fabricGap { spans[spans.count - 1].to = b }
+        return spans.filter { ($0.from <= a && $0.to >= b) || $0.to - $0.from >= detection.fabricLeast }
     }
 }
 
@@ -314,13 +415,15 @@ struct VideoSightings {
     let aspect: Double
     let from: Double
     let to: Double
+    let detection: VideoCoverDetection
     private(set) var paths: [Path] = []
     private var frames = 0
 
-    init(aspect: Double, from: Double, to: Double) {
+    init(aspect: Double, from: Double, to: Double, detection: VideoCoverDetection = VideoCoverDetection()) {
         self.aspect = aspect
         self.from = from
         self.to = to
+        self.detection = detection
     }
 
     /** The frame at [t] shows [found]. The paths that nothing was found for are returned: ask a tracker, then call [follow]. */
@@ -349,7 +452,7 @@ struct VideoSightings {
         for (k, s) in found.enumerated() where !used.contains(k) {
             var points: [VideoTrackPoint] = []
             // It was there before the first frame that shows it clearly.
-            let start = max(from, t - Self.lead)
+            let start = max(from, t - detection.lead)
             if start < t - 0.01 { points.append(Self.point(s.rect, Self.held, start)) }
             points.append(Self.point(s.rect, s.sure, t))
             paths.append(Path(part: s.part, points: points, last: t, fabric: s.fabric.map { [VideoFabric(t: t, share: $0)] } ?? []))
@@ -361,13 +464,13 @@ struct VideoSightings {
     mutating func follow(_ i: Int, _ rect: VideoRect?, fabric: Double? = nil, at t: Double) {
         if let fabric { paths[i].fabric.append(VideoFabric(t: t, share: fabric)) }
         let unseen = t - paths[i].last
-        if let rect, unseen < Self.trust {
+        if let rect, unseen < detection.trust {
             paths[i].points.append(Self.point(rect, Self.followed, t))
             return
         }
         // Held from the last point that anybody saw or followed.
         let since = paths[i].points.last { $0.sure > Self.held }?.t ?? paths[i].last
-        if t - since > Self.patience { paths[i].open = false } else { paths[i].points.append(Self.point(paths[i].box, Self.held, t)) }
+        if t - since > detection.patience { paths[i].open = false } else { paths[i].points.append(Self.point(paths[i].box, Self.held, t)) }
     }
 
     private static func point(_ r: VideoRect, _ sure: Double, _ t: Double) -> VideoTrackPoint {
@@ -380,9 +483,10 @@ struct VideoSightings {
      * in the picture at once. Those that are covered longest come first.
      */
     func tracks() -> [VideoFound] {
+        guard !detection.isOff else { return [] }
         let gap = 0.002
         var lanes: [(part: VideoBodyPart, points: [VideoTrackPoint], shown: Double, fabric: [VideoFabric])] = []
-        for p in paths.filter({ $0.seen >= min(2, frames) }).sorted(by: { $0.points[0].t < $1.points[0].t }) {
+        for p in paths.filter({ $0.seen >= min(detection.minSeen, frames) }).sorted(by: { $0.points[0].t < $1.points[0].t }) {
             let start = p.points[0], end = p.points[p.points.count - 1]
             var points = p.points
             if start.t > from + 0.1 { points.insert(.absent(start, at: start.t - gap), at: 0) }

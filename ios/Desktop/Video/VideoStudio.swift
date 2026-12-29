@@ -95,19 +95,21 @@ extension VideoEditorModel {
     }
 
     /** The [parts] in one frame or photo of [clip]. */
-    private func inFrame(_ clip: VideoClip, at t: Double, _ parts: Set<VideoBodyPart>, fabric: Bool = false) async throws -> [VideoSighting] {
+    private func inFrame(_ clip: VideoClip, at t: Double, _ parts: Set<VideoBodyPart>, fabric: Bool = false,
+                         detection: VideoCoverDetection = VideoCoverDetection()) async throws -> [VideoSighting] {
+        guard !detection.isOff else { return [] }
         let m = material.media[clip.path]
         return try await Task.detached(priority: .userInitiated) { () -> [VideoSighting] in
             if clip.isPhoto {
                 guard let image = VideoStill.image(URL(fileURLWithPath: clip.path), maxSide: 1280) else {
                     throw VideoFinder.Trouble(message: "The photo can't be opened.")
                 }
-                return try VideoFinder.sightings(in: image, turns: clip.turns, flip: clip.flip, parts, fabric: fabric)
+                return try VideoFinder.sightings(in: image, turns: clip.turns, flip: clip.flip, parts, fabric: fabric, detection: detection)
             }
             guard let m, let frame = VideoFrames.one(m, at: t, longSide: 1280, format: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange) else {
                 throw VideoFinder.Trouble(message: "The frame can't be read.")
             }
-            return try VideoFinder.sightings(in: frame, turns: m.turns + clip.turns, flip: clip.flip, parts, fabric: fabric)
+            return try VideoFinder.sightings(in: frame, turns: m.turns + clip.turns, flip: clip.flip, parts, fabric: fabric, detection: detection)
         }.value
     }
 
@@ -205,11 +207,16 @@ extension VideoEditorModel {
     }
 
     /** Every face or part of [parts] in all of [clip], a little past both ends for trims that open them again. */
-    func find(_ parts: Set<VideoBodyPart>, in clip: VideoClip, fabric: Bool = false, work: VideoWork = VideoWork()) async throws -> VideoCoverFinds {
+    func find(_ parts: Set<VideoBodyPart>, in clip: VideoClip, fabric: Bool = false,
+              detection: VideoCoverDetection = VideoCoverDetection(), work: VideoWork = VideoWork()) async throws -> VideoCoverFinds {
+        if detection.isOff {
+            return VideoCoverFinds(found: [], from: clip.sourceIn, to: clip.hold != nil ? clip.sourceIn : clip.sourceOut)
+        }
+        if let coverFinderWithDetection { return try await coverFinderWithDetection(clip, parts, detection) }
         if let coverFinder { return try await coverFinder(clip, parts) }
         guard !clip.isPhoto, clip.hold == nil, let m = material.media[clip.path] else {
             let t = clip.sourceIn
-            return VideoCoverFinds(found: try await inFrame(clip, at: t, parts, fabric: fabric).map { s in
+            return VideoCoverFinds(found: try await inFrame(clip, at: t, parts, fabric: fabric, detection: detection).map { s in
                 VideoFound(part: s.part, track: VideoTrack(points: [VideoTrackPoint(t: t, x: s.rect.midX, y: s.rect.midY, w: s.rect.w, h: s.rect.h)]),
                            fabric: s.fabric.map { [VideoFabric(t: t, share: $0)] } ?? [])
             }, from: t, to: t)
@@ -218,7 +225,8 @@ extension VideoEditorModel {
         // Its trouble is the caller's to tell.
         let found = await perform("Looking through \(clip.name)", work: work) { work -> Result<[VideoFound], VideoFinder.Trouble> in
             do {
-                return .success(try VideoFinder.find(parts, in: m, turns: clip.turns, flip: clip.flip, from: from, to: to, fabric: fabric, work: work))
+                return .success(try VideoFinder.find(parts, in: m, turns: clip.turns, flip: clip.flip, from: from, to: to, fabric: fabric,
+                                                     detection: detection, work: work))
             } catch let e where !(e is CancellationError) {
                 return .failure(VideoFinder.Trouble(message: e.localizedDescription))
             }
@@ -229,8 +237,10 @@ extension VideoEditorModel {
     }
 
     /** Covers with [look] for what was found in [clip]; with [bareOnly] none where a private part is dressed. */
-    func covers(_ finds: VideoCoverFinds, in clip: VideoClip, bareOnly: Bool = false, _ look: () -> VideoCover) -> [VideoCover] {
-        let paths = finds.found.compactMap { f in (bareOnly ? f.bare : f.track).map { VideoCoverPath(part: f.part, track: $0) } }
+    func covers(_ finds: VideoCoverFinds, in clip: VideoClip, bareOnly: Bool = false,
+                detection: VideoCoverDetection = VideoCoverDetection(), _ look: () -> VideoCover) -> [VideoCover] {
+        guard !detection.isOff else { return [] }
+        let paths = finds.found.compactMap { f in (bareOnly ? f.bare(detection: detection) : f.track).map { VideoCoverPath(part: f.part, track: $0) } }
         return VideoCoverPath.tidied(paths).map { f in
             var c = VideoCover(kind: .blur, track: f.track)
             c.takeLook(of: look())

@@ -257,7 +257,7 @@ flat clips quickly on a phone; editing moves to **RawBoy Desktop's Video mode** 
   crash and find moved files.
 - **Versions:** 16:9, 9:16, 4:5, 1:1 or any size from one edit, each with its own framing; follow the subject, steady the
   picture (with the phone's motion data or without), whole picture over a blurred copy, safe areas; covers with Censor's looks (lens blur, light leaks, lens
-  flares) that follow what they hide, 16 on the picture at once; **Auto Cover** finds and covers private parts, faces or both in every clip, on request only bare skin.
+  flares) that follow what they hide, 16 on the picture at once; **Auto Cover** finds and covers private parts, faces or both in every clip, on request only bare skin, with a **Detection** slider (0–100 %, default 70 %, 0 % covers nothing).
 - **Words and sound:** titles, pictures and clips above, captions in Ukrainian and English written on the Mac (SRT / VTT),
   music that goes down under speech, instrumental music made from a description on the Mac (Stable Audio 3 Small, an optional
   1.7 GB download), even loudness (-14 LUFS), voice clean-up, voice-over.
