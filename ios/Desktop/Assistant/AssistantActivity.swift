@@ -14,6 +14,7 @@ final class AssistantActivity {
 
     private(set) var isStopped = false { didSet { if isStopped != oldValue { onStoppedChange?(isStopped) } } }
     var onStoppedChange: ((Bool) -> Void)?
+    var onStop: (() -> Void)?
 
     private weak var video: VideoEditorModel?
     private let jobs: AssistantJobs
@@ -51,6 +52,7 @@ final class AssistantActivity {
         isStopped = true
         last = nil
         jobs.cancelAll(reason: "Stopped by the user in RawBoy Desktop.")
+        onStop?()
         refresh()
     }
 

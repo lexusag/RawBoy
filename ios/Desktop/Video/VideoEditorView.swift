@@ -430,27 +430,40 @@ struct VideoNotice<Content: View>: View {
     }
 }
 
-/** Visible line while Claude is working ("Claude: cutting 14 pauses" + Stop) or paused after Stop (+ Allow Again). */
+/** Visible line while Claude is working ("Claude: cutting 14 pauses" + Stop), paused after Stop, or asking to use a folder. */
 struct VideoAssistantNotice: View {
     @ObservedObject var model: VideoEditorModel
 
     var body: some View {
-        if let status = model.assistantStatus {
-            switch status {
-            case .working(let text):
-                VideoNotice {
-                    ProgressView().controlSize(.small)
-                    Text(text).lineLimit(1).truncationMode(.tail)
-                    Spacer(minLength: 4)
-                    Button("Stop") { model.onStopAssistant?() }
+        VStack(spacing: 0) {
+            if let status = model.assistantStatus {
+                switch status {
+                case .working(let text):
+                    VideoNotice {
+                        ProgressView().controlSize(.small)
+                        Text(text).lineLimit(1).truncationMode(.tail)
+                        Spacer(minLength: 4)
+                        Button("Stop") { model.onStopAssistant?() }
+                    }
+                case .stopped:
+                    VideoNotice {
+                        Image(systemName: "hand.raised.fill").foregroundStyle(RawBoyColors.amber)
+                        Text("Claude is stopped.").lineLimit(1)
+                        Spacer(minLength: 4)
+                        Button("Allow Again") { model.onAllowAssistant?() }
+                    }
                 }
-            case .stopped:
+            }
+            ForEach(model.assistantFolderRequests) { req in
                 VideoNotice {
-                    Image(systemName: "hand.raised.fill").foregroundStyle(RawBoyColors.amber)
-                    Text("Claude is stopped.").lineLimit(1)
+                    Image(systemName: "folder.badge.questionmark").foregroundStyle(RawBoyColors.amber)
+                    Text(req.promptText).lineLimit(1).truncationMode(.middle)
                     Spacer(minLength: 4)
-                    Button("Allow Again") { model.onAllowAssistant?() }
+                    Button("Don't Allow") { model.onAnswerFolderRequest?(req.id, false) }
+                    Button("Allow") { model.onAnswerFolderRequest?(req.id, true) }
+                        .buttonStyle(.rawboyPrimary)
                 }
+                .help(req.folderPath)
             }
         }
     }

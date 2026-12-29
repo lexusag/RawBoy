@@ -1864,6 +1864,16 @@ final class VideoEditorUITests: XCTestCase {
         try await show("12-claude-working", CGSize(width: 1280, height: 800), VideoEditorView(model: m))
         m.assistantStatus = .stopped
         try await show("13-claude-stopped", CGSize(width: 900, height: 600), VideoEditorView(model: m))
+        m.assistantStatus = nil
+        m.assistantFolderRequests = [
+            VideoFolderRequest(id: UUID(), folderPath: "/Users/me/Movies/Trip", folderName: "Trip", parentName: "Movies"),
+            VideoFolderRequest(id: UUID(), folderPath: "/Volumes/SSD/Everything from the long weekend by the sea in September", folderName: "Everything from the long weekend by the sea in September", parentName: "SSD"),
+        ]
+        try await show("14-claude-folder", CGSize(width: 900, height: 600), VideoEditorView(model: m))
+        try await show("15-claude-settings", CGSize(width: 560, height: 900), AssistantSettingsView(
+            listening: true, stoppedByUser: false, statusError: nil, approvedFolders: ["/Users/me/Movies/Trip", "/Volumes/SSD/Clips"],
+            modelInstalled: false, modelDownloading: false, modelDownloadProgress: 0, modelUnavailableReason: nil, modelError: nil,
+            onToggle: { _ in }, onAllowAgain: {}, onRemoveApprovedFolder: { _ in }, onDownloadModel: {}, onCancelDownload: {}, onRemoveModel: {}))
     }
 
     private func show<V: View>(_ name: String, _ size: CGSize, _ view: V, then act: () -> Void = {}) async throws {

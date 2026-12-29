@@ -43,6 +43,34 @@ enum VideoAssistantStatus: Equatable, Sendable {
     case stopped
 }
 
+/** One non-modal folder access request shown in the Video window when Claude asks for an unapproved folder. */
+struct VideoFolderRequest: Identifiable, Equatable, Sendable {
+    let id: UUID
+    let folderPath: String
+    let folderName: String
+    let parentName: String
+
+    var promptText: String {
+        "Claude asks to use the folder \u{201C}\(folderName)\u{201D} (in \(parentName))"
+    }
+}
+
+/** A file that could not be imported into the video project, with why. */
+struct VideoImportProblem: Equatable, Sendable {
+    let path: String
+    let message: String
+}
+
+/** Media loaded off `@MainActor` ready to be inserted into a `VideoProject` in one undo step. */
+struct VideoImportBatch: Sendable {
+    var clips: [VideoClip] = []
+    var sounds: [VideoAudio] = []
+    var problems: [VideoImportProblem] = []
+    var media: [String: VideoMedia] = [:]
+    var stills: [String: VideoStill] = [:]
+    var firstSize: (width: Double, height: Double, fps: Double)?
+}
+
 /**
  * Video mode's state (RawBoy Desktop, ⌘4): the open `.rbvideo` project, the selection, the player that previews the
  * timeline through the grade compositor, undo, imports (photos, RAW takes, other formats) and the auto montage. Every
@@ -111,7 +139,7 @@ final class VideoEditorModel: ObservableObject {
     @Published var jobs: [VideoExportJob] = []
     @Published var lastExport: URL?
     /** What a long import is doing ("Developing VID_… 40 %"), nil when idle. */
-    @Published private(set) var busy: String?
+    @Published var busy: String?
     /** Long jobs running beside the editing. */
     @Published var works: [VideoTaskLine] = []
     @Published private(set) var canUndo = false
@@ -123,8 +151,11 @@ final class VideoEditorModel: ObservableObject {
     @Published private(set) var canUndoAssistant = false
     /** Visible activity / Stop banner for the Video window, driven by `AssistantBridge`. */
     @Published var assistantStatus: VideoAssistantStatus?
+    /** Non-modal folder approval prompts shown in the Video window, driven by `AssistantBridge`. */
+    @Published var assistantFolderRequests: [VideoFolderRequest] = []
     var onStopAssistant: (() -> Void)?
     var onAllowAssistant: (() -> Void)?
+    var onAnswerFolderRequest: ((UUID, Bool) -> Void)?
     /** Increments on user/project edits (`edit`, `endDrag`, `undo`, `redo`, `use`), never on background `learn`. */
     @Published private(set) var revision = 0
     /** Changes whenever `use(_:url:dirty:)` opens a different project so background jobs never write into another project. */
@@ -269,6 +300,14 @@ final class VideoEditorModel: ObservableObject {
     var exporter: VideoExporter?
     /** What an export has made before it can start (frames in between); cancelled with it. */
     var exportWork: VideoWork?
+    /** The job currently running in `run(_:)`, for single-job cancellation. */
+    var runningJobID: UUID?
+    /** The export whose finished file is being given its name. */
+    var finishingJobID: UUID?
+    /** Per-job state observers for client exports (cleared when each job finishes). */
+    var exportObservers: [UUID: @MainActor (VideoExportJob) -> Void] = [:]
+    /** Paths reserved by in-flight client extra writes (chapters, captions, covers) so concurrent jobs never collide. */
+    var reservedExportPaths = Set<String>()
     var queueRunning = false
     private var timeObserver: Any?
     private let importCancel = CancelFlag()
@@ -722,24 +761,227 @@ final class VideoEditorModel: ObservableObject {
 
     func addMusicPanel() { addSoundPanel() }
 
+    /** Opens a video or sound file, converting it through ffmpeg first when AVFoundation can't show its picture. */
+    nonisolated static func openMedia(
+        _ url: URL,
+        loaded: [String: VideoMedia] = [:],
+        onStatus: (@Sendable (String) -> Void)? = nil
+    ) async throws -> VideoMedia {
+        func load(_ u: URL) async throws -> VideoMedia {
+            if let m = loaded[u.path] { return m }
+            return try await VideoMedia.load(u)
+        }
+        if !VideoConverter.isForeign(url), let m = try? await load(url) {
+            // (`await` can't go on the right of `||`: that side is an autoclosure.)
+            guard let track = m.video else { return m }
+            let decodable = (try? await track.load(.isDecodable)) ?? false
+            if decodable { return m }
+        }
+        try Task.checkCancellation()
+        onStatus?("Converting \(url.lastPathComponent) with ffmpeg…")
+        return try await load(try await VideoConverter.convert(url))
+    }
+
+    /**
+     * Loads [urls] (videos, photos, RAW takes and sound files) off `@MainActor` without touching UI state
+     * (`busy`, `importCancel`, `selected`, playhead or `message`). [canRead], if given, is checked right
+     * before each file is opened (returning an error reason if refused).
+     */
+    nonisolated static func loadImportBatch(
+        _ urls: [URL],
+        existingMedia: [String: VideoMedia] = [:],
+        existingStills: [String: VideoStill] = [:],
+        isCancelled: @escaping @Sendable () -> Bool = { false },
+        canRead: (@Sendable (URL) -> String?)? = nil,
+        onStatus: (@Sendable (String) -> Void)? = nil
+    ) async -> VideoImportBatch {
+        var batch = VideoImportBatch()
+        var loadedMedia = existingMedia
+        var loadedStills = existingStills
+
+        func loadMedia(_ url: URL) async throws -> VideoMedia {
+            if let existing = loadedMedia[url.path] { return existing }
+            let m = try await VideoMedia.load(url)
+            loadedMedia[url.path] = m
+            batch.media[url.path] = m
+            return m
+        }
+
+        for url in urls {
+            if isCancelled() || Task.isCancelled { break }
+            if let refusal = canRead?(url) {
+                batch.problems.append(VideoImportProblem(path: url.path, message: refusal))
+                continue
+            }
+
+            if url.pathExtension.lowercased() == "rbraw" {
+                let output = RawTakeConverter.outputURL(for: url)
+                let fm = FileManager.default
+                let made = (try? fm.attributesOfItem(atPath: output.path))?[.modificationDate] as? Date
+                let original = (try? fm.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
+                var stale = made == nil || original.map({ made! < $0 }) == true
+                if !stale { stale = await !RawTakeConverter.isCurrent(output) }
+                let name = url.deletingLastPathComponent().lastPathComponent
+                if stale {
+                    onStatus?("Developing \(name)…")
+                    let progress = ProgressBox()
+                    let ticker = Task {
+                        while !Task.isCancelled {
+                            try? await Task.sleep(nanoseconds: 300_000_000)
+                            if Task.isCancelled || isCancelled() { return }
+                            onStatus?("Developing \(name): \(Int((progress.value * 100).rounded())) %")
+                        }
+                    }
+                    defer { ticker.cancel() }
+                    do {
+                        try await Task.detached(priority: .userInitiated) {
+                            try await RawTakeConverter.convert(url, to: output, progress: { progress.value = $0 },
+                                                               isCancelled: isCancelled)
+                        }.value
+                    } catch is CancellationError {
+                        break
+                    } catch {
+                        batch.problems.append(VideoImportProblem(path: url.path, message: "Cannot develop \(name): \(error.localizedDescription)"))
+                        continue
+                    }
+                }
+                guard let m = try? await loadMedia(output) else {
+                    batch.problems.append(VideoImportProblem(path: url.path, message: "Cannot open the developed take \(output.lastPathComponent)."))
+                    continue
+                }
+                var clip = VideoClip(path: output.path, sourceDuration: m.duration)
+                clip.grade.source = .appleLog
+                if batch.firstSize == nil, let size = VideoTimeline.pictureSize(clip, media: loadedMedia, stills: loadedStills) {
+                    batch.firstSize = (size.0, size.1, m.fps)
+                }
+                batch.clips.append(clip)
+                continue
+            }
+
+            if VideoStill.isPhoto(url) {
+                let still: VideoStill?
+                if let existing = loadedStills[url.path] {
+                    still = existing
+                } else {
+                    still = await Task.detached(priority: .userInitiated) { VideoStill.load(url) }.value
+                    if let still {
+                        loadedStills[url.path] = still
+                        batch.stills[url.path] = still
+                    }
+                }
+                guard let still else {
+                    batch.problems.append(VideoImportProblem(path: url.path, message: "Cannot read \(url.lastPathComponent)."))
+                    continue
+                }
+                let clip = VideoClip(photo: url.path, seconds: 3)
+                if batch.firstSize == nil {
+                    batch.firstSize = (still.width, still.height, 0)
+                }
+                batch.clips.append(clip)
+                continue
+            }
+
+            let m: VideoMedia
+            do {
+                if isCancelled() || Task.isCancelled { break }
+                m = try await openMedia(url, loaded: loadedMedia, onStatus: onStatus)
+                if loadedMedia[m.url.path] == nil {
+                    loadedMedia[m.url.path] = m
+                    batch.media[m.url.path] = m
+                }
+            } catch is CancellationError {
+                break
+            } catch {
+                batch.problems.append(VideoImportProblem(path: url.path, message: error.localizedDescription))
+                continue
+            }
+            if m.video == nil {
+                if m.audio != nil {
+                    batch.sounds.append(VideoAudio(path: m.url.path))
+                } else {
+                    batch.problems.append(VideoImportProblem(path: url.path, message: "\(url.lastPathComponent) has no picture or sound."))
+                }
+                continue
+            }
+            let clip = VideoClip(path: m.url.path, sourceDuration: m.duration)
+            if batch.firstSize == nil, let size = VideoTimeline.pictureSize(clip, media: loadedMedia, stills: loadedStills) {
+                batch.firstSize = (size.0, size.1, m.fps)
+            }
+            batch.clips.append(clip)
+        }
+        return batch
+    }
+
+    /**
+     * Imports [urls] into loaded `clips`, `sounds` and `problems`, updating `material` with any newly
+     * opened media or stills. Called by `addFiles`; never mutates timeline/selection/message itself.
+     */
+    func importClips(
+        _ urls: [URL],
+        isCancelled: @escaping @Sendable () -> Bool = { false },
+        onStatus: (@MainActor @Sendable (String) -> Void)? = nil
+    ) async -> (clips: [VideoClip], sounds: [VideoAudio], problems: [VideoImportProblem]) {
+        let existingMedia = material.media
+        let existingStills = material.stills
+        // A status still on its way when the import is over must not show again.
+        let shown = StatusLine()
+        shown.show = onStatus
+        defer { shown.show = nil }
+        let batch = await Self.loadImportBatch(
+            urls,
+            existingMedia: existingMedia,
+            existingStills: existingStills,
+            isCancelled: isCancelled,
+            onStatus: { text in Task { @MainActor in shown.show?(text) } }
+        )
+        mergeImportedMaterial(batch)
+        return (batch.clips, batch.sounds, batch.problems)
+    }
+
+    @MainActor private final class StatusLine {
+        var show: (@MainActor @Sendable (String) -> Void)?
+    }
+
+    /** Installs media and stills loaded by [batch] into `material`. */
+    func mergeImportedMaterial(_ batch: VideoImportBatch) {
+        if !batch.media.isEmpty {
+            objectWillChange.send()
+            for (k, v) in batch.media where material.media[k] == nil { material.media[k] = v }
+        }
+        for (k, v) in batch.stills where material.stills[k] == nil { material.stills[k] = v }
+    }
+
     /**
      * Video files, photos and RAW takes become clips at the end of the timeline (RAW takes and foreign formats are
      * converted first), or at place [gap] in the row; sound-only files become sound tracks.
      */
     func addFiles(_ urls: [URL], at gap: Int? = nil) {
-        Task {
-            var added: [VideoClip] = []
-            var first: (width: Double, height: Double, fps: Double)?
-            importCancel.set(false)
-            defer { busy = nil }
-            for url in urls {
-                if importCancel.isSet { break }
-                guard let clip = await clip(from: url) else { continue }
-                if first == nil, let size = pictureSize(clip) { first = (size.width, size.height, sourceFps(clip)) }
-                added.append(clip)
+        Task { [weak self] in
+            guard let self else { return }
+            self.importCancel.set(false)
+            let cancel = self.importCancel
+            defer { self.busy = nil }
+            let (added, sounds, problems) = await self.importClips(urls, isCancelled: { cancel.isSet }) { [weak self] status in
+                self?.busy = status
             }
-            guard !added.isEmpty else { return }
+            if let lastProblem = problems.last {
+                message = lastProblem.message
+            }
+            guard !added.isEmpty || !sounds.isEmpty else { return }
+            var first: (width: Double, height: Double, fps: Double)?
+            for clip in added where first == nil {
+                if let size = pictureSize(clip) { first = (size.width, size.height, sourceFps(clip)) }
+            }
             let wasEmpty = project.clips.isEmpty
+            let playhead = editTime(currentTime)
+            var preparedSounds = sounds
+            var hasNonVoice = project.audio.contains { !$0.isVoice }
+            for i in preparedSounds.indices {
+                let isFirst = !hasNonVoice
+                preparedSounds[i].start = isFirst ? 0 : playhead
+                preparedSounds[i].loop = isFirst
+                hasNonVoice = true
+            }
             edit { p in
                 // The first clips set the sequence when Automatic is selected: their picture size (even pixels) and nearest frame rate.
                 if wasEmpty, p.automaticSize, let f = first, let size = VideoProject.automaticSize(forPicture: f.width, f.height) {
@@ -747,88 +989,46 @@ final class VideoEditorModel: ObservableObject {
                     p.height = size.height
                     if f.fps > 0 { p.fps = VideoRate.nearest(f.fps) }
                 }
-                p.clips.insert(contentsOf: added, at: min(gap ?? p.clips.count, p.clips.count))
+                if !added.isEmpty {
+                    p.clips.insert(contentsOf: added, at: min(gap ?? p.clips.count, p.clips.count))
+                }
+                if !preparedSounds.isEmpty {
+                    p.audio.append(contentsOf: preparedSounds)
+                }
             }
-            if selected == nil || gap != nil { selected = added.first?.id }
+            if !added.isEmpty {
+                if selected == nil || gap != nil { selected = added.first?.id }
+            } else if let sound = preparedSounds.first {
+                selected = sound.id
+            }
         }
     }
 
     /** A clip of a whole file or a photo; sound files become sound tracks instead (nil), as do files that can't be read. */
     func clip(from url: URL) async -> VideoClip? {
-        if url.pathExtension.lowercased() == "rbraw" { return await importTake(url) }
-        if VideoStill.isPhoto(url) {
-            guard let still = VideoStill.load(url) else {
-                message = "Cannot read \(url.lastPathComponent)."
-                return nil
-            }
-            material.stills[url.path] = still
-            return VideoClip(photo: url.path, seconds: 3)
+        var showed = false
+        let (clips, sounds, problems) = await importClips([url], isCancelled: { [importCancel] in importCancel.isSet }) { [weak self] status in
+            showed = true
+            self?.busy = status
         }
-        guard let m = await openVideo(url) else { return nil }
-        if m.video == nil {
-            if m.audio != nil { addAudio(m.url) } else { message = "\(url.lastPathComponent) has no picture or sound." }
-            return nil
-        }
-        return VideoClip(path: m.url.path, sourceDuration: m.duration)
+        if showed { busy = nil }
+        if let problem = problems.last { message = problem.message }
+        if let sound = sounds.first { addAudio(URL(fileURLWithPath: sound.path)) }
+        return clips.first
     }
 
-    /** Opens a video file, converting it through ffmpeg first when AVFoundation can't show its picture. */
     private func openVideo(_ url: URL) async -> VideoMedia? {
-        if !VideoConverter.isForeign(url), let m = try? await load(url) {
-            // (`await` can't go on the right of `||`: that side is an autoclosure.)
-            guard let track = m.video else { return m }
-            let decodable = (try? await track.load(.isDecodable)) ?? false
-            if decodable { return m }
-        }
-        busy = "Converting \(url.lastPathComponent) with ffmpeg…"
         do {
-            let proxy = try await VideoConverter.convert(url)
-            return try await load(proxy)
+            let m = try await Self.openMedia(url, loaded: material.media) { text in
+                Task { @MainActor [weak self] in self?.busy = text }
+            }
+            objectWillChange.send()
+            material.media[m.url.path] = m
+            return m
         } catch {
             message = error.localizedDescription
             return nil
         }
-    }
-
-    /** Develops a RawBoy Video take into an Apple Log ProRes file next to it (reused when already there). */
-    private func importTake(_ take: URL) async -> VideoClip? {
-        let output = RawTakeConverter.outputURL(for: take)
-        let fm = FileManager.default
-        let made = (try? fm.attributesOfItem(atPath: output.path))?[.modificationDate] as? Date
-        let original = (try? fm.attributesOfItem(atPath: take.path))?[.modificationDate] as? Date
-        var stale = made == nil || original.map({ made! < $0 }) == true
-        if !stale { stale = await !RawTakeConverter.isCurrent(output) }
-        if stale {
-            let name = take.deletingLastPathComponent().lastPathComponent
-            busy = "Developing \(name)…"
-            let cancel = importCancel
-            let progress = ProgressBox()
-            let ticker = Task { @MainActor [weak self] in
-                while !Task.isCancelled {
-                    try? await Task.sleep(nanoseconds: 300_000_000)
-                    self?.busy = "Developing \(name): \(Int((progress.value * 100).rounded())) %"
-                }
-            }
-            defer { ticker.cancel() }
-            do {
-                try await Task.detached(priority: .userInitiated) {
-                    try await RawTakeConverter.convert(take, to: output, progress: { progress.value = $0 },
-                                                       isCancelled: { cancel.isSet })
-                }.value
-            } catch is CancellationError {
-                return nil
-            } catch {
-                message = "Cannot develop \(name): \(error.localizedDescription)"
-                return nil
-            }
-        }
-        guard let m = try? await load(output) else {
-            message = "Cannot open the developed take \(output.lastPathComponent)."
-            return nil
-        }
-        var clip = VideoClip(path: output.path, sourceDuration: m.duration)
-        clip.grade.source = .appleLog
-        return clip
     }
 
     func cancelImport() { importCancel.set(true) }
@@ -1017,7 +1217,7 @@ final class VideoEditorModel: ObservableObject {
     var isRebuilding: Bool { rebuilding }
 
     /** Opens every file the project names that isn't open yet; returns the paths that couldn't be. */
-    private func openAll() async -> [String] {
+    func openAll() async -> [String] {
         var lost: [String] = []
         for clip in project.clips + project.overlays.filter({ $0.light == nil }).map(\.clip) {
             let url = URL(fileURLWithPath: clip.path)
@@ -1205,6 +1405,55 @@ final class VideoEditorModel: ObservableObject {
         return first
     }
 
+    /**
+     * Writes one finished frame of [snapshot] at timeline time [t] through both safety checks of
+     * `writeFrame` (`withCovers` and `crowdedNote`), rendering and encoding off `@MainActor`.
+     * Writes to a temp file and moves it into the first free
+     * name (`Name.jpg`, `Name 2.jpg`…) after re-checking [canWrite]. Never touches `message` or `lastExport`.
+     */
+    func writeCoverFrame(
+        project snapshot: VideoProject,
+        material mat: VideoMaterial,
+        at t: Double,
+        to desiredURL: URL,
+        startingAt: URL? = nil,
+        canWrite: @escaping @Sendable () -> Bool = { true },
+        work: VideoWork = VideoWork()
+    ) async throws -> (url: URL, bytes: Int64) {
+        let covered = try await withCovers(snapshot, mat, work: work)
+        if let note = crowdedNote(covered, from: t, to: t + 0.001) {
+            throw VideoFinder.Trouble(message: "The frame isn't saved. \(note)")
+        }
+        guard !covered.playing.clips.isEmpty else {
+            throw VideoGradeRenderer.Failure(message: "The timeline has no visible clips.")
+        }
+        return try await Task.detached(priority: .userInitiated) {
+            try work.check()
+            let image = try await Self.renderFrame(project: covered, material: mat, at: t, work: work)
+            try work.check()
+            let folder = desiredURL.deletingLastPathComponent()
+            let ext = desiredURL.pathExtension.lowercased()
+            let tempURL = folder.appendingPathComponent(".rawboy-frame-\(UUID().uuidString).part.\(ext.isEmpty ? "jpg" : ext)")
+            defer { try? FileManager.default.removeItem(at: tempURL) }
+            try Self.encode(image, to: tempURL, named: desiredURL.lastPathComponent)
+            try work.check()
+            let finalURL = try AssistantPaths.moveIntoFreeURL(from: tempURL, desired: desiredURL, startingAt: startingAt, canProceed: canWrite)
+            let bytes = ((try? FileManager.default.attributesOfItem(atPath: finalURL.path)[.size]) as? NSNumber)?.int64Value ?? 0
+            return (finalURL, bytes)
+        }.value
+    }
+
+    /** Writes a picture in the format its file's extension names. */
+    nonisolated private static func encode(_ image: CGImage, to url: URL, named name: String) throws {
+        let ext = url.pathExtension.lowercased()
+        let type: UTType = ext == "png" ? .png : (ext == "jpg" || ext == "jpeg") ? .jpeg : .tiff
+        guard let dest = CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, 1, nil) else {
+            throw VideoGradeRenderer.Failure(message: "Cannot write \(name)")
+        }
+        CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: 0.95] as CFDictionary)
+        guard CGImageDestinationFinalize(dest) else { throw VideoGradeRenderer.Failure(message: "Cannot write \(name)") }
+    }
+
     /** Writes the frame under the playhead to [url], without what only the preview shows. */
     func writeFrame(to url: URL, quiet: Bool) async {
         let t = currentTime
@@ -1226,13 +1475,7 @@ final class VideoEditorModel: ObservableObject {
                 try await Self.renderFrame(project: snapshot, material: mat, at: t)
             }.value
             try await Task.detached(priority: .userInitiated) {
-                let ext = url.pathExtension.lowercased()
-                let type: UTType = ext == "png" ? .png : (ext == "jpg" || ext == "jpeg") ? .jpeg : .tiff
-                guard let dest = CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, 1, nil) else {
-                    throw VideoGradeRenderer.Failure(message: "Cannot write \(url.lastPathComponent)")
-                }
-                CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: 0.95] as CFDictionary)
-                guard CGImageDestinationFinalize(dest) else { throw VideoGradeRenderer.Failure(message: "Cannot write \(url.lastPathComponent)") }
+                try Self.encode(image, to: url, named: url.lastPathComponent)
             }.value
             if !quiet {
                 lastExport = url

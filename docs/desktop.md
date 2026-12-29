@@ -126,28 +126,37 @@ A glow leak (Light tool) shows 8 hollow dots on its outline: drag one with the m
 The clip editor has its own page: [video-editor.md](video-editor.md). Its **Generate Music…** runs Stable Audio 3 Small in
 MLX; the model is downloaded on first use into `~/Library/Application Support/RawBoy Desktop/Music`.
 
-## Claude / MCP helper (in development, Debug builds)
+## Claude / MCP helper
 
 RawBoy Desktop bundles a stdio MCP helper at `RawBoy Desktop.app/Contents/Helpers/rawboy-mcp` so Claude Code or Claude
-Desktop on the same Mac can inspect the open video project over a private Unix socket
+Desktop on the same Mac can work on the open video project over a private Unix socket
 (`~/Library/Application Support/RawBoy Desktop/Assistant/<pid>.sock`, mode `0600`, peer UID checked; no network port).
-Everything stays off until switched on in **Settings › Claude** (*Let Claude edit*; Release builds don't have the tab yet, and there the switch counts as off),
-which also provides Copy buttons for Claude Code and Claude Desktop using the running app's path, a Download / Remove
-control for the optional local vision model (`Qwen3.5 4B (4-bit)`, ~3.05 GB, Apache 2.0, downloaded from Hugging Face on
-request into `~/Library/Application Support/RawBoy Desktop/Describe`, checked by SHA-256, requires a Mac with >= 16 GB RAM),
+Everything stays off by default until switched on in **Settings › Claude** (*Let Claude edit*, available in Release
+builds too), which also provides Copy buttons for Claude Code and Claude Desktop using the running app's path, the
+**Approved folders** list with **Remove**, a Download / Remove control for the optional local vision model
+(`Qwen3.5 4B (4-bit)`, ~3.05 GB, Apache 2.0, downloaded from Hugging Face on request into
+`~/Library/Application Support/RawBoy Desktop/Describe`, checked by SHA-256, requires a Mac with >= 16 GB RAM),
 and the **Describe freely** switch (off by default: leaves free-text notes out whenever Auto Cover is on or a clip has covers).
-When enabled, Claude can read the project structure, transcripts, detected moments (pauses, speech, beats, dropped frames),
-manage background jobs (`rawboy_jobs`, at most 4 running at once), ask the local vision model to describe frames in structured
-words (`video_describe`, up to 40 frames per call, one call without `clip` covers the whole timeline; no pictures leave the
-Mac, only the short text descriptions go to Anthropic), transcribe clips locally (`video_analyse` with `transcribe`, stored as
-one labelled undo step without burning captions in), edit the open video timeline atomically in one labelled undo step
-(`video_edit`: `keep_ranges`, `split`, `trim`, `move`, `remove`, `hide`, `speed`, `transition`, `grade`, `title`, `sound`,
-`framing`, `version`, `captions`, `marker`, with revision checks and strict cover protection across every version), undo its
-own newest step (`video_undo`), and select/seek to a clip for inspection (`video_show`). While Claude is working, the Video
-window shows `"Claude: …"` with a **Stop** button that cancels Claude's jobs and refuses further calls until you click
-**Allow Again** (in the Video window or Settings › *Claude*). What Claude reads (project metadata, transcripts and text frame
-descriptions) is sent to Anthropic; RawBoy sends no pictures (but a Claude that can run commands or read files on the Mac,
-such as Claude Code, can open the videos itself: RawBoy tells it not to and can't prevent it).
+When enabled, Claude can inspect the project structure, transcripts and detected moments (`rawboy_status`,
+`video_timeline`, `video_catalog`, `video_transcript`, `video_moments`), manage background jobs (`rawboy_jobs`, at most
+4 running at once), ask the local vision model to describe frames in structured words (`video_describe`, up to 40 frames
+per call, one call without `clip` covers the whole timeline; no pictures leave the Mac, only the short text descriptions
+go to Anthropic), transcribe clips locally (`video_analyse` with `transcribe`, stored as one labelled undo step without
+burning captions in), edit the open video timeline atomically in one labelled undo step (`video_edit`: `keep_ranges`,
+`split`, `trim`, `move`, `remove`, `hide`, `speed`, `transition`, `grade`, `title`, `sound`, `framing`, `version`,
+`captions`, `marker`, with revision checks and strict cover protection across every version), undo its own newest step
+(`video_undo`), select/seek to a clip for inspection (`video_show`), find media in approved folders (`rawboy_find_media`),
+import clips/photos/takes/sounds in one labelled undo step (`video_import`), create/open/save-as projects without panels
+or discarding unsaved work (`video_project`), and export for sites or custom settings without ever overwriting existing
+files (`video_export`, picking free names like `Name 2.mp4` for videos and extras alike). Any path outside approved
+folders (other than files already in the project) returns `needs_approval` and shows a non-modal one-line request in the
+Video window (*Allow* / *Don't Allow*, with the full path in its tooltip); `/`, the home folder, `/Users`, `/Volumes`,
+`~/Library`, `/System`, `/Library`, `/Applications`, libraries (such as Photos') and hidden folders can never be approved. While Claude is working, the Video window shows `"Claude: …"` with
+a **Stop** button that cancels Claude's jobs, clears waiting folder requests and refuses further calls until you click
+**Allow Again** (in the Video window or Settings › *Claude*). What Claude reads (project metadata, file names in approved
+folders, transcripts and text frame descriptions) is sent to Anthropic; RawBoy sends no pictures (but a Claude that can
+run commands or read files on the Mac, such as Claude Code, can open the videos itself: RawBoy tells it not to and can't
+prevent it).
 
 ## Not in yet
 a folder browser, Intel Macs and sandboxing (the app writes next to your photos, so it is not sandboxed).

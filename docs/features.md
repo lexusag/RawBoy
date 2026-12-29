@@ -269,14 +269,18 @@ flat clips quickly on a phone; editing moves to **RawBoy Desktop's Video mode** 
   H.264 / HEVC (8 or 10 bit) / ProRes 422 HQ by quality, bitrate or file size, multi-pass, presets, queue, In/Out range.
 - An auto montage to music (the web Montage page's planner), RawBoy Video's `.rbraw` takes (developed into Apple Log
   ProRes), other formats (MKV, MPG, AVI…) through ProRes proxies made by a separately installed ffmpeg.
-- **MCP assistant (prototype, Debug Settings tab):** embedded `rawboy-mcp` stdio helper + private Unix socket (off by
-  default in Settings › *Claude*) exposing read-only video tools (`rawboy_status`, `video_timeline`, `video_catalog`,
+- **MCP assistant:** embedded `rawboy-mcp` stdio helper + private Unix socket (off by default in Settings › *Claude*,
+  available in Release builds too) exposing read-only video tools (`rawboy_status`, `video_timeline`, `video_catalog`,
   `video_transcript`, `video_moments`), background job control (`rawboy_jobs`, at most 4 running at once), local frame
   descriptions in words (`video_describe`, optional on-demand Qwen3.5 4B 4-bit MLX model, no pictures sent, *Describe
   freely* off by default), local transcription (`video_analyse` with `transcribe`, one labelled undo step without burning
-  captions in), and revision-checked timeline editing (`video_edit`, `video_undo`, `video_show` — one labelled *Undo Claude: …*
+  captions in), revision-checked timeline editing (`video_edit`, `video_undo`, `video_show` — one labelled *Undo Claude: …*
   step, strict cover preservation across every operation and version, and a visible `"Claude: …"` status line with **Stop**
-  / **Allow Again** in the Video window); no images sent to the client yet.
+  / **Allow Again** in the Video window), approved-folder media discovery (`rawboy_find_media`), background media import
+  (`video_import`), panel-free project management (`video_project`: `new`, `open`, `save_as` without discarding unsaved work
+  or overwriting files), and non-overwriting video exports (`video_export` for sites or custom settings + extras, with free
+  names like `Name 2.mp4`, cover checks and single-job cancel), with non-modal folder approval prompts in the Video window
+  and an *Approved folders* list with **Remove** in Settings › *Claude*; no images sent to the client yet.
 
 Not yet: temporal denoise. Not planned for iOS for now (iPad later). On Android the **RawBoy Video** app (`app-video`, prototype) records and plays RAW video
 ([raw-video.md](raw-video.md)), and RawBoy Camera records graded video ([features-camera.md](features-camera.md)).

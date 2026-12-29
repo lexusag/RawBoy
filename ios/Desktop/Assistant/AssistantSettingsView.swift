@@ -33,13 +33,14 @@ enum AssistantSetupSnippets {
     }
 }
 
-/** Settings › Claude (hidden in Release builds during PRs 1–3). */
+/** Settings › Claude. */
 struct AssistantSettingsView: View {
     @AppStorage(AssistantPreferences.enabledKey) private var enabled = false
     @AppStorage(AssistantPreferences.describeFreelyKey) private var describeFreely = false
     let listening: Bool
     let stoppedByUser: Bool
     let statusError: String?
+    let approvedFolders: [String]
     let modelInstalled: Bool
     let modelDownloading: Bool
     let modelDownloadProgress: Double
@@ -47,6 +48,7 @@ struct AssistantSettingsView: View {
     let modelError: String?
     let onToggle: (Bool) -> Void
     let onAllowAgain: () -> Void
+    let onRemoveApprovedFolder: (String) -> Void
     let onDownloadModel: () -> Void
     let onCancelDownload: () -> Void
     let onRemoveModel: () -> Void
@@ -65,7 +67,7 @@ struct AssistantSettingsView: View {
             Section {
                 Toggle("Let Claude edit", isOn: $enabled)
                     .onChange(of: enabled) { _, next in onToggle(next) }
-                Text("Claude reads the project, what is said in your clips and descriptions of the picture. These go to Anthropic. RawBoy sends no pictures. A Claude that can run commands or read files on this Mac, such as Claude Code, can still open your videos itself: RawBoy asks it not to, but can't prevent it.")
+                Text("Claude reads the project, the names of files in folders you allow, what is said in your clips and descriptions of the picture. These go to Anthropic. RawBoy sends no pictures. A Claude that can run commands or read files on this Mac, such as Claude Code, can still open your videos itself: RawBoy asks it not to, but can't prevent it.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -88,6 +90,34 @@ struct AssistantSettingsView: View {
                     Text(listening ? "Listening for Claude on this Mac." : "Starting assistant socket…")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                }
+            }
+
+            Section("Approved folders") {
+                if approvedFolders.isEmpty {
+                    Text("No folders approved yet. When Claude asks to read or export to a folder, RawBoy Desktop asks you in the Video window.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    ForEach(approvedFolders, id: \.self) { folder in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text((folder as NSString).lastPathComponent)
+                                    .font(.subheadline.weight(.medium))
+                                    .lineLimit(1)
+                                Text((folder as NSString).abbreviatingWithTildeInPath)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
+                            .help(folder)
+                            Spacer()
+                            Button("Remove") { onRemoveApprovedFolder(folder) }
+                                .controlSize(.small)
+                        }
+                    }
                 }
             }
 

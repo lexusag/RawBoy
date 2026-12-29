@@ -335,26 +335,44 @@ the timeline's mouse methods and the screens in `VideoEditorUITests.swift`; `RAW
   `VideoEditorView` (the bars, the panel's place), `VideoStart` (an empty project), `VideoPreview`,
   `VideoTimelineView` (one AppKit canvas, magnified by its scroll view for Interface size), `VideoInspector` + `VideoInspectorParts` + `VideoCoverPanel`, `VideoExportSheet`,
   `VideoMontageSheet`.
-- **MCP assistant (prototype, Debug builds only in Settings):** `ios/DesktopMCP/main.swift` (`rawboy-mcp`, embedded at
+- **MCP assistant:** `ios/DesktopMCP/main.swift` (`rawboy-mcp`, embedded at
   `Contents/Helpers/rawboy-mcp`, built with MCP Swift SDK 1.0.0) speaks MCP over stdio and forwards calls over a private
   per-process Unix socket (`~/Library/Application Support/RawBoy Desktop/Assistant/<pid>.sock`, mode `0600` in a `0700`
   folder, peer UID verified via `getpeereid`) to `ios/Desktop/Assistant/` (`AssistantWire`, `AssistantCatalog`,
-  `AssistantServer`, `AssistantHandler`, `AssistantEdits`, `AssistantEditSchema` (what the client is told about each operation; Foundation only), `AssistantActivity` (the line and Stop), `AssistantJobs`, `FrameDescribing`, `AssistantSettingsView`),
-  `ios/Desktop/Describe/` (`DescribeEngine`, `TransformersTokenizerAdapter`, `DescribeProbe`; app only, `mlx-swift-lm`
-  3.31.3 + `swift-transformers` 1.3.5, taking turns with `MusicMaker` through `MLXShared`: music goes first), and
-  `Desktop/AssistantBridge.swift`. Off by default until switched on in Settings › *Claude*; exposes `rawboy_status`,
-  `video_timeline`, `video_catalog`, `video_transcript`, `video_moments`, `rawboy_jobs` (`list`, `wait`, `cancel`; at most
-  4 background jobs at once), `video_describe` (local Qwen3.5 4B 4-bit VLM downloaded on request into `Application Support/RawBoy Desktop/Describe`,
-  strict JSON schema, one call without `clip` covers the whole timeline, free-text `note` omitted whenever Auto Cover is on or a clip has covers unless *Describe freely* is
-  switched on; requires >= 16 GB RAM, unloads after 60 s idle and on memory pressure; an export stops the frame being described, frees the model and lets describing go on when the last export is over; `RAWBOY_DESCRIBE_PROBE`
-  for local benchmarking), `video_analyse` (`transcribe` only, saving transcripts as one labelled undo step without
-  setting `captions.burnIn`), `video_edit` (pure `AssistantEdits` applying `keep_ranges`, `split`, `trim`, `move`, `remove`,
-  `hide`, `speed`, `transition`, `grade`, `title`, `sound`, `framing`, `version`, `captions`, `marker` with `"as"`/`"$name"`
-  bindings as one labelled undo step shown in the Edit menu as *Undo Claude: …*, worked out on a copy off the main actor and put in only if `expected_revision` still holds, waiting up to 5 s while dragging, never touching selection/playhead/active version, and refusing any edit
-  that weakens covers, Auto Cover, Detection, *Bare skin only* or `coversShown` in any version, or trims a covered clip out past what its cover follows), `video_undo` (undoes only Claude's own newest undo step), and `video_show` (selects a clip and seeks the
-  playhead). While a call or job runs, and for 10 s after a call, the Video window shows `"Claude: …"` with a **Stop** button that cancels client jobs
-  and refuses further calls until the user clicks **Allow Again** (in the Video window or Settings › *Claude*). No images are
-  sent to the client yet.
+  `AssistantPaths` (pure Foundation path policy, symlink/component checks, exclusive/free-name writes, `AssistantFolderApprovals`,
+  `AssistantMediaFinding`), `AssistantServer`, `AssistantHandler`, `AssistantEdits`, `AssistantEditSchema` (what the client
+  is told about each operation; Foundation only), `AssistantActivity` (the line and Stop), `AssistantJobs`, `FrameDescribing`,
+  `AssistantSettingsView`), `ios/Desktop/Describe/` (`DescribeEngine`, `TransformersTokenizerAdapter`, `DescribeProbe`; app
+  only, `mlx-swift-lm` 3.31.3 + `swift-transformers` 1.3.5, taking turns with `MusicMaker` through `MLXShared`: music goes
+  first), and `Desktop/AssistantBridge.swift`. Off by default until switched on in Settings › *Claude* (available in Release
+  builds too); exposes `rawboy_status`, `video_timeline`, `video_catalog`, `video_transcript`, `video_moments`, `rawboy_jobs`
+  (`list`, `wait`, `cancel`; at most 4 background jobs at once), `video_describe` (local Qwen3.5 4B 4-bit VLM downloaded on
+  request into `Application Support/RawBoy Desktop/Describe`, strict JSON schema, one call without `clip` covers the whole
+  timeline, free-text `note` omitted whenever Auto Cover is on or a clip has covers unless *Describe freely* is switched on;
+  requires >= 16 GB RAM, unloads after 60 s idle and on memory pressure; an export stops the frame being described, frees the
+  model and lets describing go on when the last export is over; `RAWBOY_DESCRIBE_PROBE` for local benchmarking),
+  `video_analyse` (`transcribe` only, saving transcripts as one labelled undo step without setting `captions.burnIn`),
+  `video_edit` (pure `AssistantEdits` applying `keep_ranges`, `split`, `trim`, `move`, `remove`, `hide`, `speed`, `transition`,
+  `grade`, `title`, `sound`, `framing`, `version`, `captions`, `marker` with `"as"`/`"$name"` bindings as one labelled undo
+  step shown in the Edit menu as *Undo Claude: …*, worked out on a copy off the main actor and put in only if
+  `expected_revision` still holds, waiting up to 5 s while dragging, never touching selection/playhead/active version, and
+  refusing any edit that weakens covers, Auto Cover, Detection, *Bare skin only* or `coversShown` in any version, or trims a
+  covered clip out past what its cover follows), `video_undo` (undoes only Claude's own newest undo step), `video_show`
+  (selects a clip and seeks the playhead), `rawboy_find_media` (walks approved folders off the main actor via
+  `AssistantMediaFinding`, skipping hidden files and symlinks leading outside, 200 rows/page with cursor and count cap),
+  `video_import` (background job sharing `importClips` with `addFiles`, one labelled undo step for clips and sounds in order,
+  setting an empty automatic project's size, without touching `busy`/selection/playhead/`message`), `video_project` (`new`,
+  `open`, `save_as` without panels or alerts, flushing autosave and refusing to discard unsaved work, exclusive writes on
+  `save_as`, switching to Video mode), and `video_export` (one job per call for `sites` or `settings` + `extras`, sharing
+  `siteExport` and extras rules with `exportForSites`, writing to temp files and moving atomically into free names
+  `Name 2.mp4` without ever overwriting, checking `withCovers` and `crowdedNote`, warning when covers are off or Detection is
+  0, single-job cancel that never cancels the user's exports while letting the user cancel client exports in the Export
+  panel). Unknown folders return `needs_approval` and show a non-modal one-line prompt in the Video window (at most 1 per
+  folder, 3 waiting, persisted in Settings › *Claude* › *Approved folders* with **Remove**; `/`, home, `/Users`, `/Volumes`,
+  `~/Library`, `/System`, `/Library`, `/Applications`, libraries (such as Photos') and hidden folders can never be approved). While a call or job runs, and for 10 s after a call, the Video
+  window shows `"Claude: …"` with a **Stop** button that cancels client jobs, clears waiting folder requests and refuses
+  further calls until the user clicks **Allow Again** (in the Video window or Settings › *Claude*). No images are sent to the
+  client yet.
 
 ## Not yet
 

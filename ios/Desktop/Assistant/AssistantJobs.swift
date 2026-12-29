@@ -67,6 +67,7 @@ final class AssistantJobs: @unchecked Sendable {
         var snapshot: AssistantJobSnapshot
         let work: VideoWork
         var task: Task<Void, Never>?
+        let onCancel: (@Sendable () -> Void)?
     }
 
     private let lock = NSLock()
@@ -94,6 +95,7 @@ final class AssistantJobs: @unchecked Sendable {
         kind: String,
         label: String,
         work: VideoWork = VideoWork(),
+        onCancel: (@Sendable () -> Void)? = nil,
         body: @escaping @Sendable (_ jobID: String, _ work: VideoWork) async throws -> AssistantJSON
     ) -> AssistantJobSnapshot {
         let id = UUID().uuidString
@@ -105,7 +107,7 @@ final class AssistantJobs: @unchecked Sendable {
             progress: 0
         )
         lock.withLock {
-            entries[id] = Entry(snapshot: initial, work: work, task: nil)
+            entries[id] = Entry(snapshot: initial, work: work, task: nil, onCancel: onCancel)
             order.append(id)
         }
 
@@ -223,7 +225,7 @@ final class AssistantJobs: @unchecked Sendable {
      */
     @discardableResult
     func cancel(id: String, reason: String? = nil) -> AssistantJobSnapshot? {
-        var toCancel: (VideoWork, Task<Void, Never>?)?
+        var toCancel: (VideoWork, Task<Void, Never>?, (@Sendable () -> Void)?)?
         var toWake: [CheckedContinuation<AssistantJobSnapshot, Never>] = []
         let snapshot: AssistantJobSnapshot? = lock.withLock {
             guard var entry = entries[id] else { return nil }
@@ -235,7 +237,7 @@ final class AssistantJobs: @unchecked Sendable {
                 let task = entry.task
                 entry.task = nil
                 entries[id] = entry
-                toCancel = (entry.work, task)
+                toCancel = (entry.work, task, entry.onCancel)
                 if let waiting = waiters.removeValue(forKey: id) {
                     toWake = Array(waiting.values)
                 }
@@ -243,9 +245,10 @@ final class AssistantJobs: @unchecked Sendable {
             }
             return entry.snapshot
         }
-        if let (work, task) = toCancel {
+        if let (work, task, onCancel) = toCancel {
             work.cancel()
             task?.cancel()
+            onCancel?()
             notifyChange()
         }
         if let snapshot {
@@ -254,29 +257,31 @@ final class AssistantJobs: @unchecked Sendable {
         return snapshot
     }
 
-    /** Cancels every running job, or only those of one [kind] (switch-off, project change, quit, Remove Model). */
-    func cancelAll(kind: String? = nil, reason: String) {
-        var toCancel: [(VideoWork, Task<Void, Never>?)] = []
+    /** Cancels every running job, or only those of one [kind] (or all except [exceptKind]). */
+    func cancelAll(kind: String? = nil, exceptKind: String? = nil, reason: String) {
+        var toCancel: [(VideoWork, Task<Void, Never>?, (@Sendable () -> Void)?)] = []
         var toWake: [(AssistantJobSnapshot, [CheckedContinuation<AssistantJobSnapshot, Never>])] = []
         lock.withLock {
             for id in order {
                 guard var entry = entries[id], entry.snapshot.state == .running,
-                      kind == nil || entry.snapshot.kind == kind else { continue }
+                      kind == nil || entry.snapshot.kind == kind,
+                      exceptKind == nil || entry.snapshot.kind != exceptKind else { continue }
                 entry.snapshot.state = .cancelled
                 entry.snapshot.detail = reason
                 let task = entry.task
                 entry.task = nil
                 entries[id] = entry
-                toCancel.append((entry.work, task))
+                toCancel.append((entry.work, task, entry.onCancel))
                 if let waiting = waiters.removeValue(forKey: id) {
                     toWake.append((entry.snapshot, Array(waiting.values)))
                 }
             }
             pruneFinishedLocked()
         }
-        for (work, task) in toCancel {
+        for (work, task, onCancel) in toCancel {
             work.cancel()
             task?.cancel()
+            onCancel?()
         }
         for (snap, list) in toWake {
             for c in list { c.resume(returning: snap) }

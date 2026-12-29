@@ -11,18 +11,12 @@ enum AssistantPreferences {
     static let enabledKey = "desktop.assistant.enabled"
     /** Off by default: leaves free-text `note` out whenever Auto Cover is on or a clip has any cover. */
     static let describeFreelyKey = "desktop.assistant.describeFreely"
+    /** Folders the user has approved for Claude to read or export to. */
+    static let approvedFoldersKey = "desktop.assistant.approvedFolders"
     /** Answer returned by the helper without starting the app while the switch is off. */
     static let offMessage = "Switch on *Let Claude edit* in RawBoy Desktop's Settings"
 
-    /** Release builds have no Claude tab yet, so there the switch counts as off: nobody could see or change it. */
-    #if DEBUG
-    static let available = true
-    #else
-    static let available = false
-    #endif
-
     static func isEnabled(suiteName: String = suiteName) -> Bool {
-        guard available else { return false }
         CFPreferencesAppSynchronize(suiteName as CFString)
         return UserDefaults(suiteName: suiteName)?.bool(forKey: enabledKey) ?? false
     }
