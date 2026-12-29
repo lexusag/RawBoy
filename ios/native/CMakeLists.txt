@@ -41,6 +41,8 @@ if(RAWBOY_USE_DNG_SDK AND EXISTS "${RAWBOY_DNG_SDK_ROOT}/dng_sdk/source/dng_host
     message(STATUS "RawBoy: building with Adobe DNG SDK from ${RAWBOY_DNG_SDK_ROOT}")
     set(RAWBOY_WITH_DNG_SDK 1)
     set(RAWBOY_DNG_PLATFORM qiPhone=1)
+    # RawBoy Camera compresses raws here.
+    set(RAWBOY_DNG_FULL_SHADOWS ON)
     include("${ENGINE_CPP}/dng_sdk.cmake")
 endif()
 

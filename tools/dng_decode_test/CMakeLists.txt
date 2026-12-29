@@ -6,6 +6,7 @@ include(FetchContent)
 set(cpp "${CMAKE_CURRENT_SOURCE_DIR}/../../engine/src/main/cpp")
 set(RAWBOY_DNG_SDK_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../third_party/dng_sdk")
 set(RAWBOY_DNG_PLATFORM qLinux=1)
+set(RAWBOY_DNG_FULL_SHADOWS ON)  # as ios/native builds it
 include("${cpp}/dng_sdk.cmake")
 
 # LibRaw, as in the engine's CMakeLists (fetched; FETCHCONTENT_SOURCE_DIR_LIBRAW points at an existing copy).
