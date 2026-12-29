@@ -15,6 +15,7 @@ struct HowToUsePage: View {
             tr("VIDEO and LONG are beside the shutter too. Tap the values at the top to set EV, ISO, shutter and white balance by hand."),
             tr("TIMELAPSE has two ways: Quick takes a short video, Interval takes a frame every few seconds for hours. For Interval put the phone on a tripod and plug it in. Locking the iPhone or leaving RawBoy ends the series."),
             tr("The layers beside the flash are Burst merge: tap for On, Auto (by the light) or Off. When the next photo merges frames, the shutter is amber; hold still until its countdown ends. A red number counts photos not saved yet: press and hold to try again."),
+            tr("Touch and hold RAW at the top to save RAW compressed (JPEG XL) or not."),
             tr("Double exposure (Mix, Lighten, Screen or Darken) lays PHOTO's next two shots in one photo: the first is blended into the picture as the photo will be while you frame the second, with any lens. Hold the chip to pick a blend; ✕ starts over."),
         ]
     }

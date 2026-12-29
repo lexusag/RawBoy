@@ -13,6 +13,11 @@
 #include <iterator>
 #include <vector>
 
+// The depth trailer lives with the decoders (LibRaw), which this test leaves out.
+namespace rawboy {
+void copyDngDepthTrailer(const uint8_t*, size_t, std::vector<uint8_t>&) {}
+}
+
 int main(int argc, char** argv) {
     if (argc < 3) {
         std::fprintf(stderr, "usage: %s in.dng out.dng [distance]\n", argv[0]);
@@ -24,7 +29,7 @@ int main(int argc, char** argv) {
 
     std::vector<uint8_t> out;
     std::string error;
-    const auto r = rawboy::transcodeToLossyJxlDng(data.data(), data.size(), distance, 5, out, error);
+    const auto r = rawboy::rewriteDng(data.data(), data.size(), true, distance, 5, nullptr, 0, out, error, 0.0f, false, true);
     if (r == rawboy::TranscodeResult::NotApplicable) {
         std::printf("not applicable\n");
         return 0;

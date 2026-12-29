@@ -5082,9 +5082,10 @@ let gate = ChunkGate()
             )))
         }
     }
+    #endif
 
     /** Current app physical memory footprint (`phys_footprint`) in MiB, or -1 if unavailable. */
-    private static func processFootprintMB() -> Double {
+    static func processFootprintMB() -> Double {
         var info = task_vm_info_data_t()
         var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
         let kr = withUnsafeMutablePointer(to: &info) { ptr in
@@ -5095,7 +5096,6 @@ let gate = ChunkGate()
         guard kr == KERN_SUCCESS else { return -1 }
         return Double(info.phys_footprint) / 1_048_576.0
     }
-    #endif
 
     /** Remaining app memory headroom (`os_proc_available_memory`) in MiB. */
     static func procAvailableMemoryMB() -> Double {

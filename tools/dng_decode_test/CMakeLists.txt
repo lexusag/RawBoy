@@ -27,3 +27,12 @@ set_source_files_properties("${cpp}/decoder_libraw.cpp" "${cpp}/libraw_parallel.
     "-include;${CMAKE_CURRENT_SOURCE_DIR}/big_stack_thread.h")
 target_include_directories(dng_decode_test PRIVATE "${cpp}")
 target_link_libraries(dng_decode_test PRIVATE dng_sdk libraw_static)
+
+# The camera's multi-frame and linear DNGs re-saved as lossy JPEG XL (merged.cpp).
+add_executable(dng_merge_test merged.cpp "${cpp}/decoder_dng.cpp" "${cpp}/dng_transcode.cpp" "${cpp}/camera_lens_data.cpp"
+               "${cpp}/libraw_parallel.cpp" "${cpp}/decoder_libraw.cpp" "${cpp}/lens_opcodes.cpp"
+               "${cpp}/exif_reader.cpp" "${cpp}/noise.cpp" "${cpp}/orientation.cpp" "${cpp}/image_ops.cpp"
+               "${cpp}/dng_cfa_write.cpp" "${cpp}/dng_linear_write.cpp" "${cpp}/burst_merge.cpp")
+target_compile_definitions(dng_merge_test PRIVATE RAWBOY_WITH_DNG_SDK=1)
+target_include_directories(dng_merge_test PRIVATE "${cpp}")
+target_link_libraries(dng_merge_test PRIVATE dng_sdk libraw_static)

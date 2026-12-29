@@ -494,9 +494,21 @@ struct CameraScreen: View {
             }
     }
 
-    // The body is split in three: as one chain of modifiers, CI's Xcode 26 gives up type-checking it.
-    var body: some View {
+    /** `presented` with the RAW button's menu over it. */
+    private var withRawMenu: some View {
         presented
+            // The menu gives way to whatever else takes the screen, to a turn of the phone and to a shot.
+            .onChange(of: longMenuCovered || !vm.takesPhotos) { _, covered in if covered { rawMenu = false } }
+            .onChange(of: vm.shutterCount) { _, _ in rawMenu = false }
+            .onChange(of: orientation.value) { _, _ in rawMenu = false }
+            .overlayPreferenceValue(RawButtonPlace.self) { place in
+                if rawMenu, let place { rawMenuLayer(place) }
+            }
+    }
+
+    // The body is split in four: as one chain of modifiers, CI's Xcode 26 gives up type-checking it.
+    var body: some View {
+        withRawMenu
             // While a series starts nothing answers a touch but the shutter, which calls it off.
             .overlayPreferenceValue(ShutterPlace.self) { place in
                 if vm.seriesStarting {
@@ -632,6 +644,8 @@ struct CameraScreen: View {
                 "\(vm.longExposureMode)"]
     }
 
+    /** The RAW button's menu: RAW or RAW · JXL. */
+    @State private var rawMenu = false
     /** The menu of a series' formats, opened by the RAW button. */
     @State private var formatMenu = false
     /** IntervalSetup's, which the menu of formats stands on. */
@@ -769,7 +783,7 @@ struct CameraScreen: View {
                     flashButton
                     mergeSlot(onPicture: onPicture)
                     Spacer(minLength: 0)
-                    rawButton
+                    rawButton(inBar: true)
                     settingsButton
                 }
             }
@@ -777,10 +791,11 @@ struct CameraScreen: View {
             // Two buttons on each side, so the text stays centred and clear of them. Three values and the ✕ fit between
             // them in 44 pt targets; a held EV is one more, which on all but the widest phones needs tighter ones.
             readout(infoState, narrow: narrow,
-                    tight: width < Self.centredHeldWidth && (infoState.evHeld || vm.recordingSeconds != nil))
+                    tight: width < Self.centredHeldWidth && (infoState.evHeld || vm.recordingSeconds != nil)
+                        || rawMarkRoom > 0 && infoState.held)
                 .padding(.leading, width < Self.centredHeldWidth && infoState.held && !mergeSlotUsed
-                    ? cameraHitSize : 2 * cameraHitSize + stackCountRoom)
-                .padding(.trailing, 2 * cameraHitSize + stackCountRoom)
+                    ? cameraHitSize : 2 * cameraHitSize + stackCountRoom + (infoState.held ? 0 : rawMarkRoom))
+                .padding(.trailing, 2 * cameraHitSize + stackCountRoom + rawMarkRoom)
         }
         // The buttons' 44 pt boxes already stand clear of the edges.
         .padding(.horizontal, 8)
@@ -1135,29 +1150,115 @@ struct CameraScreen: View {
     /** The camera records another format than the chosen one. Before it is up, `recording` says nothing yet. */
     private var rawMismatch: Bool { vm.status == .ready && vm.recording != vm.settings.rawFormat }
 
-    /** RAW on = white, off = struck through and dim. Not in video mode: its place stays, so Settings doesn't move. */
-    @ViewBuilder private var rawButton: some View {
+    /**
+     * RAW on = white, off = struck through and dim; "RAW JXL" when the next photo's DNG will be compressed. A tap turns
+     * RAW on or off; touch and hold opens the choice of compression (RawMenu). Not in video mode: its place stays, so
+     * Settings doesn't move. `inBar`: in the top bar the longer mark reaches left, clear of the gear.
+     */
+    @ViewBuilder private func rawButton(inBar: Bool) -> some View {
         if vm.intervalOn {
             // The format is beside the interval and the length (IntervalSetup).
             Color.clear.frame(width: cameraHitSize, height: cameraHitSize)
         } else if !vm.videoMode {
-            Button { vm.setKeepDng(!vm.settings.keepDng) } label: {
+            let toggle = { vm.setKeepDng(!vm.settings.keepDng) }
+            let compressed = vm.nextShotCompressesRaw
+            // Typed values: written inline, these made CI's Xcode 26 give up type-checking the label.
+            let keep: Bool = vm.settings.keepDng
+            let proRawInstead: Bool = rawMismatch && vm.recording == .proRaw
+            let title: String = (proRawInstead ? "ProRAW" : "RAW") + (compressed ? " JXL" : "")
+            let tint: Color = rawMismatch && keep ? NoticeColors.warning : Color.white
+            let trailing: Bool = compressed && inBar
+            let textWidth: CGFloat? = compressed ? 58 : nil
+            let textAlignment: Alignment = inBar ? .trailing : .center
+            let boxAlignment: Alignment = trailing ? .trailing : .center
+            let spoken: String = rawSpoken(compressed: compressed)
+            Group {
                 // Orange where the format being recorded isn't the chosen one (the lens has no ProRAW, or no Bayer RAW),
                 // whichever way round. Off records none, so it is only dim.
                 // The merge button and the shutter's badge say when the next shot merges frames.
-                Text(rawMismatch && vm.recording == .proRaw ? "ProRAW" : "RAW").strikethrough(!vm.settings.keepDng)
+                Text(title)
+                    .strikethrough(!keep)
                     .font(.caption.bold())
                     .lineLimit(1).minimumScaleFactor(0.6)
-                    .foregroundStyle((rawMismatch && vm.settings.keepDng ? NoticeColors.warning : Color.white).opacity(vm.settings.keepDng ? 1 : 0.45))
-                    .barHitArea()
+                    .foregroundStyle(tint.opacity(keep ? 1 : 0.45))
+                    // The longer mark reaches past the button's box; the box stays, so nothing moves.
+                    .frame(width: textWidth, alignment: textAlignment)
+                    .padding(.trailing, trailing ? 9 : 0)
+                    .frame(width: cameraHitSize, height: cameraHitSize, alignment: boxAlignment)
+                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            // Exclusive: a hold must not also switch RAW when the finger lifts.
+            .gesture(LongPressGesture(minimumDuration: 0.35).onEnded { _ in openRawMenu() }
+                .exclusively(before: TapGesture().onEnded { toggle() }))
+            .anchorPreference(key: RawButtonPlace.self, value: .bounds) { $0 }
+            .accessibilityElement(children: .ignore)
+            .accessibilityAddTraits(.isButton)
             .accessibilityLabel(tr("Keep RAW (DNG)"))
-            .accessibilityValue((vm.settings.keepDng ? tr("On") : tr("Off"))
-                + (rawMismatch ? ", " + (vm.recording == .proRaw ? "ProRAW" : "RAW") : ""))
+            .accessibilityValue(spoken)
+            .accessibilityAction { toggle() }
+            .accessibilityActions {
+                if rawMenuAvailable { Button(tr("RAW compression")) { openRawMenu() } }
+            }
+            .accessibilityIdentifier("cam.raw")
         } else {
             Color.clear.frame(width: cameraHitSize, height: cameraHitSize)
         }
+    }
+
+    /** The RAW button's state for VoiceOver. */
+    private func rawSpoken(compressed: Bool) -> String {
+        var spoken: String = vm.settings.keepDng ? tr("On") : tr("Off")
+        if rawMismatch { spoken += vm.recording == .proRaw ? ", ProRAW" : ", RAW" }
+        if compressed { spoken += ", JPEG XL" }
+        return spoken
+    }
+
+    /** Not while merging or recording, and not in LONG or DOUBLE (their raws are compressed too, as the setting says). */
+    private var rawMenuAvailable: Bool {
+        !vm.isMerging && vm.recordingSeconds == nil && !vm.longExposureMode && !vm.doubleExposureMode
+    }
+
+    /**
+     * What the readout gives up for "RAW JXL", as for the stack's count: on each side, so it stays centred, but with
+     * values held only on the mark's side, or the values were squeezed.
+     */
+    private var rawMarkRoom: CGFloat { vm.nextShotCompressesRaw ? 20 : 0 }
+
+    private func openRawMenu() {
+        guard rawMenuAvailable else { return }
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        closePanel()
+        withAnimation(.easeOut(duration: 0.16)) {
+            stockTrayOpen = false
+            fxOpen = false
+            longMenu = nil
+            rawMenu = true
+        }
+    }
+
+    private func closeRawMenu() {
+        guard rawMenu else { return }
+        withAnimation(.easeOut(duration: 0.16)) { rawMenu = false }
+    }
+
+    /** The RAW button's menu: under it, upright; beside it in landscape's column. Anywhere else closes it. */
+    private func rawMenuLayer(_ place: Anchor<CGRect>) -> some View {
+        GeometryReader { geo in
+            let button = geo[place]
+            let upright = geo.size.height > geo.size.width
+            let right = button.midX > geo.size.width / 2
+            let width = RawMenu.width
+            let x = upright ? geo.size.width - 8 - width : right ? button.minX - 8 - width : button.maxX + 8
+            let y = upright ? button.maxY : max(8, min(button.minY, geo.size.height - 160))
+            ZStack(alignment: .topLeading) {
+                Color.clear.contentShape(Rectangle())
+                    .onTapGesture { closeRawMenu() }
+                    .accessibilityHidden(true)
+                RawMenu(vm: vm, close: closeRawMenu)
+                    .offset(x: x, y: y)
+            }
+        }
+        .transition(.opacity)
     }
 
     @ViewBuilder private var flashButton: some View {
@@ -2690,7 +2791,7 @@ struct CameraScreen: View {
             VStack(spacing: 11) {
                 flashButton
                 mergeSlot(countBelow: true)
-                rawButton
+                rawButton(inBar: false)
             }
             Spacer(minLength: 0)
             // In a stack of its own: alone beside the spacer it took the whole column as its accessibility frame (VoiceOver
@@ -3719,6 +3820,65 @@ private struct LayerSheet: Shape {
         path.addArc(tangent1End: right, tangent2End: top, radius: corner)
         path.addLine(to: towards(right, top, stub))
         return path
+    }
+}
+
+/** Where the RAW button is: its menu opens beside it. */
+private struct RawButtonPlace: PreferenceKey {
+    static var defaultValue: Anchor<CGRect>? { nil }
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) { value = nextValue() ?? value }
+}
+
+/** How the next raws are kept: as the camera wrote them, or as lossy JPEG XL (design page 45). */
+private struct RawMenu: View {
+    static let width: CGFloat = 304
+    @ObservedObject var vm: CameraViewModel
+    let close: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(verbatim: "RAW")
+                .font(.caption2).foregroundStyle(.white.opacity(0.6))
+                .padding(.horizontal, 12).padding(.vertical, 10)
+            item("RAW", "Original without compression", compressed: false)
+            Rectangle().fill(.white.opacity(0.1)).frame(height: 1).padding(.horizontal, 12)
+            item("RAW · JXL", "Smaller DNG, slight loss", compressed: true)
+        }
+        .padding(.bottom, 6)
+        .frame(width: Self.width)
+        .background(Color(white: 0.13), in: RoundedRectangle(cornerRadius: 14))
+        .shadow(color: .black.opacity(0.5), radius: 12)
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isModal)
+        .accessibilityAction(.escape, close)
+    }
+
+    private func item(_ name: String, _ about: String, compressed: Bool) -> some View {
+        let on = vm.settings.compressRaw == compressed
+        return Button {
+            vm.keepRaw(compressed: compressed)
+            close()
+        } label: {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "checkmark").font(.system(size: 12, weight: .bold)).foregroundStyle(NoticeColors.lock)
+                    .opacity(on ? 1 : 0)
+                    .padding(.top, 3)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: name).font(.subheadline.weight(.semibold))
+                    Text(tr(about)).font(.caption2).foregroundStyle(.white.opacity(0.6))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 12)
+            .frame(minHeight: 52)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(on ? .isSelected : [])
+        .accessibilityIdentifier("cam.raw.\(compressed ? "jxl" : "plain")")
     }
 }
 

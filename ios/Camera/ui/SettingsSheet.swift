@@ -2,11 +2,11 @@ import RawBoyEngine
 import SwiftUI
 
 /** The pages under the Settings root list. */
-enum SettingsPage: Hashable { case photo, video, viewfinder, saving, inApp, general, howTo, about }
+enum SettingsPage: Hashable { case photo, video, viewfinder, saving, raw, burst, range, inApp, general, howTo, about }
 
 /**
  * Settings: a short root list (Photo, Video, Viewfinder, Saving, General; How to use, About) with one page each (design page
- * 16). Dialogs and sheets belong to the page that opens them: attached to the root they don't present from a pushed page.
+ * 16). Saving holds only what is kept and where (page 46): RAW has a page under it, burst merge and DR under Photo. Dialogs and sheets belong to the page that opens them: attached to the root they don't present from a pushed page.
  */
 struct SettingsSheet: View {
     @ObservedObject var vm: CameraViewModel
@@ -42,6 +42,9 @@ struct SettingsSheet: View {
                 case .video: VideoSettingsPage(vm: vm)
                 case .viewfinder: ViewfinderSettingsPage(vm: vm)
                 case .saving: SavingSettingsPage(vm: vm)
+                case .raw: RawSettingsPage(vm: vm)
+                case .burst: BurstSettingsPage(vm: vm)
+                case .range: RangeSettingsPage(vm: vm)
                 case .inApp: InAppSettingsPage(gallery: vm.gallery, onShow: onShowInApp)
                 case .general: GeneralSettingsPage(vm: vm)
                 case .howTo: HowToUsePage()
@@ -149,10 +152,43 @@ private struct PhotoSettingsPage: View {
             Section(tr("Shooting")) {
                 row("Instant capture", "Shoot again without waiting for the last photo",
                     Binding(get: { vm.settings.instantCapture }, set: vm.setInstantCapture))
+                valueLink(.burst, "Burst merge", burstModeName(vm.settings.burstMode))
+                valueLink(.range, "Range (DR)", rangeName)
+                row("Night hint", nil, Binding(get: { vm.settings.nightHint }, set: vm.setNightHint))
             }
         }
         .settingsPage(tr("Photo"))
     }
+
+    private var rangeName: String {
+        switch (vm.settings.drCurve, vm.settings.localTone) {
+        case (true, true): tr("Curve + local tone")
+        case (true, false): tr("Curve")
+        case (false, true): tr("Local tone")
+        case (false, false): tr("Off")
+        }
+    }
+}
+
+private func burstModeName(_ mode: BurstMode) -> String {
+    switch mode {
+    case .off: tr("Off")
+    case .auto: tr("Auto")
+    case .on: tr("On")
+    }
+}
+
+/** A row that opens a page, with what is chosen there. */
+private func valueLink(_ page: SettingsPage, _ title: String, _ value: String) -> some View {
+    NavigationLink(value: page) {
+        HStack {
+            Text(tr(title))
+            Spacer()
+            Text(value).foregroundStyle(.secondary)
+        }
+        .accessibilityElement(children: .combine)
+    }
+    .accessibilityIdentifier("settings.\(page)")
 }
 
 private struct VideoSettingsPage: View {
@@ -255,8 +291,8 @@ private struct SavingSettingsPage: View {
     var body: some View {
         Form {
             Section {
-                place("In Photos", "Album RawBoy Camera, and in iCloud Photos", on: !vm.settings.onlyInRawBoy, id: "photos") { vm.setOnlyInRawBoy(false) }
-                place("Only in RawBoy", "Only in the gallery inside the app", on: vm.settings.onlyInRawBoy, id: "inApp") {
+                place("In Photos", on: !vm.settings.onlyInRawBoy, id: "photos") { vm.setOnlyInRawBoy(false) }
+                place("Only in RawBoy", on: vm.settings.onlyInRawBoy, id: "inApp") {
                     if vm.settings.onlyInRawBoy { return }
                     if CameraSettingsStore.onlyInRawBoyExplained { vm.setOnlyInRawBoy(true) } else { confirmInApp = true }
                 }
@@ -274,78 +310,94 @@ private struct SavingSettingsPage: View {
             } header: {
                 Text(tr("Save to"))
             } footer: {
-                Text(tr("For new photos and videos. What is saved already stays where it is."))
+                Text(tr("For new photos and videos."))
             }
-            Section(tr("Photo")) {
-                row("Save as HEIC", vm.settings.saveHeic ? "About half a JPEG's size, 8-bit" : "Saves JPEG: larger than HEIC, opens everywhere",
-                    Binding(get: { vm.settings.saveHeic }, set: vm.setSaveHeic))
-                captioned("Higher: a better picture and a bigger file") {
-                    slider(vm.settings.saveHeic ? "HEIC quality" : "JPEG quality", value: Double(vm.settings.jpegQuality),
-                           range: Double(CameraSettings.minQuality)...100) {
-                        vm.setJpegQuality(Int($0))
-                    }
+            Section(tr("Files")) {
+                Picker(tr("What to keep"), selection: Binding(get: { vm.settings.savedFiles }, set: vm.setSavedFiles)) {
+                    Text(tr("Photo")).tag(SavedFiles.photo)
+                    Text(tr("RAW")).tag(SavedFiles.raw)
+                    Text(tr("Photo + RAW")).tag(SavedFiles.both)
                 }
-                row("Smaller photos", tr("%s px long side; off saves full size", CameraSettings.smallLongSide),
-                    Binding(get: { vm.settings.smallExport }, set: vm.setSmallExport))
-            }
-            Section(tr("RAW")) {
-                row("Keep raw (DNG)",
-                    vm.settings.onlyInRawBoy ? (vm.settings.rawWithJpeg ? "Kept in RawBoy with the JPEG" : "RAW only, kept in RawBoy")
-                        : vm.settings.rawWithJpeg
-                        ? "Saved to Photos › RawBoy Camera RAW (with JPEG)"
-                        : "RAW only, saved to Photos › RawBoy Camera RAW",
-                    Binding(get: { vm.settings.keepDng }, set: vm.setKeepDng))
-                captioned("Which raw the camera records; fixed while recording or merging") {
-                    Picker(tr("Raw format"), selection: Binding(get: { vm.settings.rawFormat }, set: vm.setRawFormat)) {
-                        Text(tr("ProRAW: cleaner in low light")).tag(RawFormat.proRaw)
-                        Text(tr("RAW: single exposure")).tag(RawFormat.bayer)
-                    }
-                    .disabled(vm.recordingSeconds != nil || vm.isMerging)
-                }
-                VStack(alignment: .leading, spacing: 4) {
-                    Picker(tr("Burst merge"), selection: Binding(get: { vm.settings.burstMode }, set: vm.setBurstMode)) {
-                        Text(tr("Off")).tag(BurstMode.off)
-                        Text(tr("Auto")).tag(BurstMode.auto)
-                        Text(tr("On")).tag(BurstMode.on)
-                    }
-                    .disabled(vm.isMerging)
-                    Text(burstModeSubtitle(vm.settings.burstMode))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                if vm.settings.burstMode != .off {
-                    captioned("More frames: cleaner shadows, a longer wait") {
-                        Picker(tr("Burst frames"), selection: Binding(get: { vm.settings.burstFrameCount }, set: vm.setBurstFrameCount)) {
-                            ForEach(CameraSettings.burstFrameCounts, id: \.self) { count in
-                                Text(trFrames(count)).tag(count)
-                            }
-                        }
-                        .disabled(vm.isMerging)
-                    }
-                    row("Highlight bracket (Experimental)", "Adds two −2 EV frames to recover bright highlights",
-                        Binding(get: { vm.settings.burstHighlightBracket }, set: vm.setBurstHighlightBracket))
-                        .disabled(vm.isMerging)
-                }
-                row("DR curve", "DR Auto picks Off, +1 or +2 for you, only when bright areas are about to clip. Curve: softer highlights and shadows kept down for DR +1 and +2",
-                    Binding(get: { vm.settings.drCurve }, set: vm.setDrCurve))
-                row("Local tone (Experimental)", "Opens dark regions of wide scenes on DR shots. Skipped when the phone is hot",
-                    Binding(get: { vm.settings.localTone }, set: vm.setLocalTone))
-                row("Night hint", "Offers Night in the dark. It never turns itself on",
-                    Binding(get: { vm.settings.nightHint }, set: vm.setNightHint))
-                if vm.settings.keepDng {
-                    row("Also save JPEG", "Save a developed JPEG alongside each DNG",
-                        Binding(get: { vm.settings.rawWithJpeg }, set: vm.setRawWithJpeg))
-                    captioned("The picture inside the DNG that Photos and Files show") {
-                        Picker(tr("Embedded preview"), selection: Binding(get: { vm.settings.rawPreview }, set: vm.setRawPreview)) {
-                            Text(tr("3000 px (Q85)")).tag(RawPreview.p3000)
-                            Text(tr("12 MP (Q85)")).tag(RawPreview.mp12)
-                            Text(tr("Pure RAW (off)")).tag(RawPreview.none)
-                        }
-                    }
-                }
+                .tint(Color.cameraAccent)
+                .accessibilityIdentifier("settings.whatToKeep")
+                // Open with RAW off too: the format and compression are chosen there.
+                valueLink(.raw, "RAW", vm.settings.rawFormat == .proRaw ? "ProRAW" : "RAW")
             }
             Section {
-                row("Geotag", "GPS position in the JPEG and DNG", Binding(get: { vm.settings.geotag }, set: vm.setGeotag))
+                row("HEIC instead of JPEG", nil, Binding(get: { vm.settings.saveHeic }, set: vm.setSaveHeic))
+                slider("Quality", value: Double(vm.settings.jpegQuality), range: Double(CameraSettings.minQuality)...100) {
+                    vm.setJpegQuality(Int($0))
+                }
+                row("Smaller photos", nil, Binding(get: { vm.settings.smallExport }, set: vm.setSmallExport))
+            } header: {
+                Text(tr("Photo"))
+            } footer: {
+                Text(tr("Smaller photos: %s px on the long side.", CameraSettings.smallLongSide))
+            }
+            Section {
+                row("Geotag", nil, Binding(get: { vm.settings.geotag }, set: vm.setGeotag))
+            }
+        }
+        .settingsPage(tr("Saving"))
+        .task { use = await vm.gallery.inAppUse() }
+        .alert(tr("Save only in RawBoy?"), isPresented: $confirmInApp) {
+            Button(tr("Turn on")) { vm.setOnlyInRawBoy(true) }
+            Button(tr("Cancel"), role: .cancel) {}
+        } message: {
+            Text(tr("New photos and videos will be only in RawBoy's gallery. They won't be in Photos or iCloud Photos. If you delete RawBoy, they go with it."))
+        }
+    }
+
+    /** One of the two places, with a check mark when it is the one. */
+    private func place(_ title: String, on: Bool, id: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                Text(tr(title)).foregroundStyle(Color.primary)
+                Spacer()
+                if on { Image(systemName: "checkmark").fontWeight(.semibold).foregroundStyle(Color.cameraAccent) }
+            }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(on ? .isSelected : [])
+        .accessibilityIdentifier("settings.saveTo.\(id)")
+    }
+}
+
+/** Settings › Saving › RAW. */
+private struct RawSettingsPage: View {
+    @ObservedObject var vm: CameraViewModel
+
+    var body: some View {
+        let busy = vm.recordingSeconds != nil || vm.isMerging
+        Form {
+            Section {
+                Picker(tr("Format"), selection: Binding(get: { vm.settings.rawFormat }, set: vm.setRawFormat)) {
+                    Text(verbatim: "ProRAW").tag(RawFormat.proRaw)
+                    Text(verbatim: "RAW").tag(RawFormat.bayer)
+                }
+                .tint(Color.cameraAccent)
+                .disabled(busy)
+            } footer: {
+                Text(tr("ProRAW is cleaner in low light."))
+            }
+            Section {
+                row("Compress (JPEG XL)", nil, Binding(get: { vm.settings.compressRaw }, set: vm.setCompressRaw))
+                    .disabled(busy)
+                    .accessibilityIdentifier("settings.compressRaw")
+            } footer: {
+                Text(tr("Smaller DNG with slight loss. Some apps can't open them. Timelapse and 48 MP ProRAW aren't compressed yet."))
+            }
+            Section {
+                Picker(tr("Embedded preview"), selection: Binding(get: { vm.settings.rawPreview }, set: vm.setRawPreview)) {
+                    Text(tr("3000 px")).tag(RawPreview.p3000)
+                    Text(tr("12 MP")).tag(RawPreview.mp12)
+                    Text(tr("Pure RAW (off)")).tag(RawPreview.none)
+                }
+                .tint(Color.cameraAccent)
+            } footer: {
+                Text(tr("Photos and Files show it."))
             }
             #if DEBUG
             Section {
@@ -375,44 +427,72 @@ private struct SavingSettingsPage: View {
             }
             #endif
         }
-        .settingsPage(tr("Saving"))
-        .task { use = await vm.gallery.inAppUse() }
-        .alert(tr("Save only in RawBoy?"), isPresented: $confirmInApp) {
-            Button(tr("Turn on")) { vm.setOnlyInRawBoy(true) }
-            Button(tr("Cancel"), role: .cancel) {}
-        } message: {
-            Text(tr("New photos and videos will be only in RawBoy's gallery. They won't be in Photos or iCloud Photos. If you delete RawBoy, they go with it."))
-        }
+        .settingsPage("RAW")
     }
+}
 
-    /** One of the two places, with a check mark when it is the one. */
-    private func place(_ title: String, _ hint: String, on: Bool, id: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(tr(title)).foregroundStyle(Color.primary)
-                    Text(tr(hint)).font(.caption).foregroundStyle(.secondary)
+/** Settings › Photo › Burst merge: the same choice as the button on the camera. */
+private struct BurstSettingsPage: View {
+    @ObservedObject var vm: CameraViewModel
+
+    var body: some View {
+        Form {
+            Section {
+                Picker(tr("Burst merge"), selection: Binding(get: { vm.settings.burstMode }, set: vm.setBurstMode)) {
+                    Text(trSwitched(false)).tag(BurstMode.off)
+                    Text(tr("Auto")).tag(BurstMode.auto)
+                    Text(trSwitched(true)).tag(BurstMode.on)
                 }
-                Spacer()
-                if on { Image(systemName: "checkmark").fontWeight(.semibold).foregroundStyle(Color.cameraAccent) }
+                .pickerStyle(.inline)
+                .labelsHidden()
+                .tint(Color.cameraAccent)
+                .disabled(vm.isMerging)
+            } footer: {
+                Text(tr("Auto: 4 frames in dim light, more in the dark."))
             }
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
+            if vm.settings.burstMode != .off {
+                Section {
+                    Picker(tr("Burst frames"), selection: Binding(get: { vm.settings.burstFrameCount }, set: vm.setBurstFrameCount)) {
+                        ForEach(CameraSettings.burstFrameCounts, id: \.self) { count in
+                            Text(verbatim: "\(count)").tag(count)
+                        }
+                    }
+                    .tint(Color.cameraAccent)
+                    .disabled(vm.isMerging)
+                } footer: {
+                    Text(tr("More frames: cleaner shadows, a longer wait."))
+                }
+                Section {
+                    row("Highlight bracket", nil,
+                        Binding(get: { vm.settings.burstHighlightBracket }, set: vm.setBurstHighlightBracket))
+                        .disabled(vm.isMerging)
+                } footer: {
+                    Text(tr("Experimental: two −2 EV frames save bright areas."))
+                }
+            }
         }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(on ? .isSelected : [])
-        .accessibilityIdentifier("settings.saveTo.\(id)")
+        .settingsPage(tr("Burst merge"))
     }
+}
 
-    private func burstModeSubtitle(_ mode: BurstMode) -> String {
-        switch mode {
-        case .off:
-            return tr("Uses the selected RAW format for every shot")
-        case .auto:
-            return tr("Merges 4 Bayer RAW frames in dim light and up to Burst frames in the dark; uses your RAW format in good light")
-        case .on:
-            return tr("Always merges Bayer RAW frames for cleaner shadows (flash off)")
+/** Settings › Photo › Range (DR). */
+private struct RangeSettingsPage: View {
+    @ObservedObject var vm: CameraViewModel
+
+    var body: some View {
+        Form {
+            Section {
+                row("DR curve", nil, Binding(get: { vm.settings.drCurve }, set: vm.setDrCurve))
+            } footer: {
+                Text(tr("Softer highlights for DR +1 and +2. Auto turns DR on only when bright areas are about to clip."))
+            }
+            Section {
+                row("Local tone", nil, Binding(get: { vm.settings.localTone }, set: vm.setLocalTone))
+            } footer: {
+                Text(tr("Experimental: opens dark areas on DR shots. Skipped when the phone is hot."))
+            }
         }
+        .settingsPage(tr("Range (DR)"))
     }
 }
 

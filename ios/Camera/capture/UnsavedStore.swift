@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import Photos
+import RawBoyEngine
 
 /**
  * The shutter presses whose shot isn't in the develop queue yet (the camera is still capturing it): they count against
@@ -143,6 +144,26 @@ enum UnsavedStore {
 
     /** Where the develop writes a file for a shot (see `developed`). */
     static func developedURL(name: String, ext: String) -> URL { developed.appendingPathComponent(name + "." + ext) }
+
+    /**
+     * Writes a shot's compressed DNG into `developed` as [name].dng and returns its place. The original raw is deleted for it, by the
+     * shot's save or by `recoverQueued`, so it gets that name only once it was read back from the disk and decoded, at about [pixels]
+     * (the original's size). Until then it has a name that nothing takes for a shot's file; a file that fails is deleted.
+     */
+    static func storeCompressed(_ dng: Data, name: String, pixels: Int) throws -> URL {
+        let target = developedURL(name: name, ext: "dng")
+        let part = developedURL(name: name, ext: "dng.part")
+        defer { try? FileManager.default.removeItem(at: part) }
+        try dng.write(to: part, options: .atomic)
+        let back = try Data(contentsOf: part, options: .mappedIfSafe)
+        guard back == dng else { throw CocoaError(.fileReadCorruptFile) }
+        let image = try RawImage.open(data: back)
+        let size = image.width * image.height
+        image.close()
+        guard abs(size - pixels) <= pixels / 10 else { throw CocoaError(.fileReadCorruptFile) }
+        guard rename(part.path, target.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
+        return target
+    }
 
     static func kind(of url: URL) -> Kind {
         switch url.pathExtension.lowercased() {

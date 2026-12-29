@@ -240,6 +240,11 @@ struct CameraSettings: Equatable {
     var grain = true
     /** Add one random procedural film light leak (edge burn, blob, sprocket holes, rebate glow, flare, start of roll) to saved JPEGs. */
     var randomLightLeak = false
+    /**
+     * Store a photo's DNG as lossy JPEG XL (DNG 1.7), merged shots, long and double exposures included: Settings › Saving ›
+     * RAW and the RAW button's menu. Off by default. Timelapse and 48 MP ProRAW are never compressed.
+     */
+    var compressRaw = false
     /** How many photos in each `lightLeakSequenceSize`-photo sequence get a leak (1...5; 5 = every shot), at shuffled positions. */
     var randomLightLeakRate = CameraSettings.lightLeakSequenceSize
     /** Also allow sprocket holes on the short edges (off: long edges only). */
@@ -378,6 +383,9 @@ struct CameraSettings: Equatable {
     /** The long side to save at, or nil for full size. */
     var maxLongSide: Int? { smallExport ? Self.smallLongSide : nil }
 
+    /** Which files a photo leaves: keepDng and rawWithJpeg as one choice. */
+    var savedFiles: SavedFiles { !keepDng ? .photo : rawWithJpeg ? .both : .raw }
+
     /** The developed photo's format: HEIC or JPEG (saveHeic). */
     var photoFormat: ExportFormat { saveHeic ? .heic : .jpeg }
 
@@ -417,6 +425,9 @@ struct CameraSettings: Equatable {
     }
 }
 
+/** Settings › Saving › What to keep. */
+enum SavedFiles: CaseIterable { case photo, raw, both }
+
 enum CameraSettingsStore {
     private static let d = UserDefaults.standard
     /** Set once W's preview scales learned with the LiDAR camera have been looked at (LidarChoice.scalesWithoutLidarLearning). */
@@ -454,6 +465,8 @@ enum CameraSettingsStore {
         s.keepDng = o["raw"] as? Bool ?? true
         s.rawPreview = o["pure"] as? Bool == true ? .none : .p3000
         s.rawWithJpeg = o["jpeg"] as? Bool ?? false
+        s.compressRaw = o["jxl"] as? Bool ?? false
+        if let f = (o["format"] as? String).flatMap(RawFormat.init(rawValue:)) { s.rawFormat = f }
         s.onlyInRawBoy = o["inApp"] as? Bool ?? false
         s.highlightProtection = HighlightProtection(rawValue: o["dr"] as? Int ?? 0) ?? .off
         s.strength = (o["strength"] as? NSNumber)?.floatValue ?? 100
@@ -532,6 +545,8 @@ enum CameraSettingsStore {
             .flatMap(ProRawExposureMode.init(rawValue:)) ?? def.proRawExposureMode
         #endif
         s.grain = d.object(forKey: "camera.grain") as? Bool ?? def.grain
+        // bool(forKey:), not object(forKey:) as? Bool: a launch argument arrives as a string.
+        s.compressRaw = d.bool(forKey: "camera.compressRaw")
         s.doubleTapTracking = d.object(forKey: "camera.doubleTapTracking") as? Bool ?? def.doubleTapTracking
         let savedRate = d.object(forKey: "camera.randomLightLeakRate") as? Int ?? def.randomLightLeakRate
         s.randomLightLeakRate = CameraSettings.lightLeakRates.contains(savedRate) ? savedRate : def.randomLightLeakRate
@@ -636,6 +651,7 @@ enum CameraSettingsStore {
         d.set(s.onlyInRawBoy, forKey: "camera.onlyInRawBoy")
         d.set(s.keepDng, forKey: "camera.keepDng")
         d.set(s.rawWithJpeg, forKey: "camera.rawWithJpeg")
+        d.set(s.compressRaw, forKey: "camera.compressRaw")
         d.set(s.rawPreview.rawValue, forKey: "camera.rawPreview")
         d.set(s.smallExport, forKey: "camera.smallExport")
         d.set(s.nonRawLenses, forKey: "camera.nonRawLenses")

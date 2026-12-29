@@ -245,11 +245,14 @@ RB_API void rb_jxl_free(uint8_t* rgba);
  * [baselineExposureDelta] EV (0 = unchanged; quantised to 0.01 EV by the DNG SDK). Note: WriteDNG re-encodes stage-1
  * raw data and drops any previously embedded previews unless [previewJpeg] is supplied in the same call. Preserves
  * orientation and any RawBoy Camera depth trailer ("RBDP").
+ * [lossyJxl] compresses a Bayer mosaic, [lossyLinear] a demosaiced 3-channel raw (ProRAW), both as lossy JPEG XL
+ * (DNG 1.7); without [previewJpeg] and a baseline shift, the source's own JPEG preview is then kept if it has one.
  * Returns 0 on success (*out is a malloc'd buffer of *outSize bytes, free with rb_dng_free),
  * 1 if unchanged, 2 if built without the Adobe DNG SDK, or -1 on error (with [error] populated).
  */
 RB_API int rb_dng_rewrite(const uint8_t* dng, size_t dngSize, const uint8_t* previewJpeg, size_t previewSize,
-                          float baselineExposureDelta, uint8_t** out, size_t* outSize, char* error, size_t errorSize);
+                          float baselineExposureDelta, bool lossyJxl, bool lossyLinear, uint8_t** out, size_t* outSize,
+                          char* error, size_t errorSize);
 
 /**
  * Re-saves [dng] with [previewJpeg] (an sRGB JPEG in the negative's native/sensor orientation, matching IFD0's

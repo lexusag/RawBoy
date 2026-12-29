@@ -92,7 +92,7 @@ struct ShotOutcome {
  */
 @MainActor
 final class PhotoSaver {
-    private static let log = Logger(subsystem: "app.rawboy", category: "RawBoyCamera")
+    private nonisolated static let log = Logger(subsystem: "app.rawboy", category: "RawBoyCamera")
 
     /** Shots allowed to wait for their develop; one more is refused until the queue shrinks. */
     static let maxQueued = 8
@@ -266,28 +266,36 @@ final class PhotoSaver {
     private func process(_ shot: CapturedShot) async {
         let started = Date()
         if shot.settings.pureRaw {
-            // Pure RAW: no standalone JPEG and no embedded preview -> no decode, analysis, GPU develop, or DNG SDK
-            // rewrite (keeps Apple's embedded preview intact; DR BaselineExposure is not patched on Pure RAW or on
-            // crash-recovered queued raws).
+            // Pure RAW: no standalone JPEG and no embedded preview -> no decode, analysis or GPU develop. The raw is saved
+            // as captured, unless it is to be compressed (which keeps Apple's embedded preview); DR BaselineExposure is not
+            // patched on Pure RAW or on crash-recovered queued raws.
             let thumb = await Task.detached(priority: .userInitiated) {
                 shot.viewfinder.flatMap { Self.viewfinderThumbnail($0, exposureEv: shot.viewfinderExposure) }
             }.value
             if let thumb { onThumbnail?(thumb) }
             let s = shot.settings
             let leak = s.randomLightLeak && CameraSettingsStore.nextLightLeak(rate: s.randomLightLeakRate) ? FilmLeaks.newSeed() : nil
-            let recipe = await Task.detached(priority: .userInitiated) {
+            let (recipe, compressed) = await Task.detached(priority: .userInitiated) {
                 let recipe = Self.undeveloped(shot, leakSeed: leak)
-                recipe.put(into: shot.file)
-                return recipe
+                let compressed = Self.compressedRaw(shot)
+                recipe.put(into: compressed ?? shot.file)
+                return (recipe, compressed)
             }.value
             try? gallery.editing.store.saveRecipe(recipe, rawFile: shot.name + ".dng")
             if UnsavedStore.staysInApp(shot.file) {
                 // Not moved, the raw stays where it is: the next start tries again.
-                finish(shot, deleteFile: keepInApp([shot.file]))
+                finish(shot, deleteFile: keepInApp([compressed ?? shot.file]))
                 return
             }
             // Staging moves the raw itself; when it can't, the raw stays in `queued` (recovered on the next start).
-            let raw = stage(shot.file)
+            var raw = compressed.flatMap { stage($0) }
+            if raw != nil {
+                // The compressed one is in `ready`: the original goes before the save to Photos, as in `save`.
+                try? FileManager.default.removeItem(at: shot.file)
+            } else {
+                if compressed != nil { recipe.put(into: shot.file) }
+                raw = stage(shot.file)
+            }
             if let raw, let error = await savePhotos(raw, preview: thumb, staged: true) { failed(shot.name, error) }
             finish(shot, deleteFile: raw != nil)
             Self.log.notice("saved pure RAW \(shot.name, privacy: .public) in \(Int(Date().timeIntervalSince(started) * 1000)) ms")
@@ -313,6 +321,35 @@ final class PhotoSaver {
         let staged = await save(shot, outcome)
         finish(shot, deleteFile: staged)
         Self.log.notice("saved \(shot.name, privacy: .public) in \(Int(Date().timeIntervalSince(started) * 1000)) ms")
+    }
+
+    /**
+     * A Pure RAW shot's raw re-saved as lossy JPEG XL (Settings › Saving › RAW), written whole and opened once beside the folder Photos
+     * saves from; nil leaves the original, which is untouched either way. A developed shot is compressed by its develop.
+     */
+    private nonisolated static func compressedRaw(_ shot: CapturedShot) -> URL? {
+        // The size without a decode; a raw over it (48 MP) or of unknown size stays as it is.
+        guard shot.settings.compressRaw, let source = CGImageSourceCreateWithURL(shot.file as CFURL, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int,
+              width * height <= CameraViewModel.compressRawMaxPixels else { return nil }
+        let started = Date()
+        do {
+            let raw = try Data(contentsOf: shot.file, options: .mappedIfSafe)
+            guard let smaller = try DngPreview.rewrite(dng: raw, compress: true) else { return nil }
+            let target = try UnsavedStore.storeCompressed(smaller, name: shot.name, pixels: width * height)
+            let message = "\(shot.name): compressed pure RAW \(width)x\(height) \(raw.count) -> \(smaller.count) bytes in "
+                + "\(Int(Date().timeIntervalSince(started) * 1000)) ms"
+            log.notice("\(message, privacy: .public)")
+            #if DEBUG
+            DebugSnapshots.log(message)
+            #endif
+            return target
+        } catch {
+            log.error("\(shot.name, privacy: .public): compression failed: \(error.localizedDescription, privacy: .public)")
+            return nil
+        }
     }
 
     /** The record of a shot that isn't developed: the look as picked, what DR did, the leak, frame and crop, for the editor to develop it by. */

@@ -343,6 +343,18 @@ final class CameraViewModel: ObservableObject {
             && (settings.burstMode.merges(lowLight: lowLight) || nightMode.isOn)
             && (info?.hasFlash != true || settings.flash == .off)
     }
+    /**
+     * The next photo's DNG will be stored as lossy JPEG XL: the RAW button says "RAW JXL". The shot's own conditions
+     * (developShot's `compress`), as far as they are known before the shutter.
+     */
+    var nextShotCompressesRaw: Bool {
+        let s = settings
+        // 48 MP ProRAW's zoomed sensor crop is over the size that is compressed (see useHiRes in shutter).
+        let hiRes = !bayerBurstActive && !longExposureMode && !doubleExposureMode && s.zoomMode == .zoom && recording == .proRaw
+            && (info?.maxPhotoPixels ?? 0) >= ZoomPolicy.hiResMinPixels && digitalZoom >= ZoomPolicy.hiResMinDigitalZoom
+        // A timelapse's frames (takesPhotos is false there) aren't compressed.
+        return s.compressRaw && s.keepDng && takesPhotos && !controller.shootsJpeg && !hiRes
+    }
     /** A lens with ProRAW only (chosen: Bayer) has no Bayer frames to merge. */
     private var bayerMissing: Bool { recording == .proRaw && settings.rawFormat == .bayer }
     /** Classified holding stability from CoreMotion (`T3.3`); advisory only, never overrides manual exposure. */
@@ -2863,6 +2875,25 @@ final class CameraViewModel: ObservableObject {
     func setKeepDng(_ keep: Bool) { change { $0.keepDng = keep } }
     func setRawWithJpeg(_ on: Bool) { change { $0.rawWithJpeg = on } }
     func setRawPreview(_ preview: RawPreview) { change { $0.rawPreview = preview } }
+    /** Settings › What to keep. Photo alone leaves "with JPEG" as it was, for the RAW button to come back to. */
+    func setSavedFiles(_ files: SavedFiles) {
+        change {
+            $0.keepDng = files != .photo
+            if files != .photo { $0.rawWithJpeg = files == .both }
+        }
+    }
+    func setCompressRaw(_ on: Bool) {
+        guard !isMerging, recordingSeconds == nil else { return }
+        change { $0.compressRaw = on }
+    }
+    /** The RAW button's menu: how the next raws are kept, so RAW itself is on. */
+    func keepRaw(compressed: Bool) {
+        guard !isMerging, recordingSeconds == nil else { return }
+        change {
+            $0.keepDng = true
+            $0.compressRaw = compressed
+        }
+    }
     func setBurstMode(_ mode: BurstMode) {
         guard !isMerging else { return }
         change { $0.burstMode = mode }
@@ -6084,14 +6115,25 @@ final class CameraViewModel: ObservableObject {
 
                     // The DNG kept: the editor opens the photo from this copy, without decoding it again. Not on a hot
                     // phone or in Low Power Mode, where the editor decodes it when it is opened.
+                    var keepsWorkingCopy = true
+                    #if DEBUG
+                    // Debug: the editor then has to decode the saved DNG, as it does for an old photo.
+                    keepsWorkingCopy = ProcessInfo.processInfo.environment["RAWBOY_NO_WORKING_COPY"] != "1"
+                    #endif
                     if s.keepDng, !displaySource {
                         context.addedBaselineEv = shot.drEv
-                        if ProcessInfo.processInfo.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue,
+                        if keepsWorkingCopy, ProcessInfo.processInfo.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue,
                            !ProcessInfo.processInfo.isLowPowerModeEnabled {
                             editing.keep(WorkingCopy(img, base: a.base, bloom: a.bloom, noise: noise, context: context, skin: a.skin),
                                          id: PhotoEditStore.copyId(rawFile: shot.name + ".dng"))
                         }
                     }
+
+                    // Lossy JPEG XL (Settings › Saving › RAW): not a 48 MP ProRAW, whose memory and time are unmeasured.
+                    let compress = s.compressRaw && s.keepDng && !displaySource
+                        && img.width * img.height <= Self.compressRawMaxPixels
+                    let frameSize = "\(img.width)x\(img.height)"
+                    let pixels = img.width * img.height
 
                     // The full frame (~73 MB at 12 MP) isn't needed past here: freed before the DNG is assembled.
                     img.close()
@@ -6101,23 +6143,48 @@ final class CameraViewModel: ObservableObject {
                     // could save and delete it before the shot's own save). Without a rewrite (no preview/DR or failure)
                     // the original raw goes in as it was captured.
                     var dngFile: URL?
-                    if s.keepDng, previewData != nil || shot.drEv > 0 {
-                        let embedStart = Date()
-                        do {
-                            if let rewritten = try DngPreview.rewrite(dng: raw, previewJpeg: previewData,
-                                                                      baselineExposureDelta: shot.drEv) {
-                                let target = UnsavedStore.developedURL(name: shot.name, ext: "dng")
-                                try rewritten.write(to: target, options: .atomic)
-                                dngFile = target
-                                let rewriteMsg = String(
-                                    format: "%@: rewrote DNG (preview %d KB, baseline +%.2f EV) in %d ms",
-                                    shot.name, (previewData?.count ?? 0) / 1024, shot.drEv,
+                    let needsRewrite = previewData != nil || shot.drEv > 0
+                    if s.keepDng, needsRewrite || compress {
+                        // Writes beside the original, which stays unless the new file was written whole (a compressed one: and opens).
+                        func rewriteTo(compress: Bool) -> Bool {
+                            let embedStart = Date()
+                            let kind = compress ? "lossy JPEG XL " + shot.rawFormat.rawValue + " " + frameSize : "DNG"
+                            do {
+                                let (result, peakMB) = try Self.peakFootprint(sample: compress) {
+                                    try DngPreview.rewrite(dng: raw, previewJpeg: previewData,
+                                                           baselineExposureDelta: shot.drEv, compress: compress)
+                                }
+                                guard let rewritten = result else { return false }
+                                if compress {
+                                    dngFile = try UnsavedStore.storeCompressed(rewritten, name: shot.name, pixels: pixels)
+                                } else {
+                                    let target = UnsavedStore.developedURL(name: shot.name, ext: "dng")
+                                    try rewritten.write(to: target, options: .atomic)
+                                    dngFile = target
+                                }
+                                var rewriteMsg = String(
+                                    format: "%@: rewrote %@ (preview %d KB, baseline +%.2f EV) %d -> %d bytes in %d ms",
+                                    shot.name, kind, (previewData?.count ?? 0) / 1024, shot.drEv, raw.count, rewritten.count,
                                     Int(Date().timeIntervalSince(embedStart) * 1000)
                                 )
+                                if let peakMB { rewriteMsg += String(format: ", footprint %.0f MB before, %.0f MB peak", peakMB.before, peakMB.peak) }
                                 Self.log.notice("\(rewriteMsg, privacy: .public)")
+                                #if DEBUG
+                                DebugSnapshots.log(rewriteMsg)
+                                #endif
+                                return true
+                            } catch {
+                                let failure = "\(shot.name): \(kind) rewrite failed: \(error.localizedDescription)"
+                                Self.log.error("\(failure, privacy: .public)")
+                                #if DEBUG
+                                DebugSnapshots.log(failure)
+                                #endif
+                                return false
                             }
-                        } catch {
-                            Self.log.error("\(shot.name, privacy: .public): DNG rewrite failed: \(error.localizedDescription, privacy: .public)")
+                        }
+                        // A compression that fails must not lose the preview or the DR shift.
+                        if !(compress && rewriteTo(compress: true)), needsRewrite {
+                            _ = rewriteTo(compress: false)
                         }
                     }
                     if s.keepDng, !displaySource {
@@ -6149,6 +6216,28 @@ final class CameraViewModel: ObservableObject {
         }
         if let key = shot.viewfinderKey { calibrate(rawKey: outcome.rawKey, viewfinderKey: key, lens: s.lensKey, scaleAtShutter: s.previewScale) }
         return ShotOutcome(jpeg: outcome.jpeg, dng: outcome.dng, preview: outcome.preview, orientation: outcome.orientation)
+    }
+
+    /** The largest frame that is compressed as lossy JPEG XL: 12 MP with some slack. */
+    nonisolated static let compressRawMaxPixels = 13_000_000
+
+    /**
+     * Runs [work] and, with [sample], reads the app's memory footprint every 10 ms meanwhile: what it was before and the
+     * highest seen, in MiB.
+     */
+    private nonisolated static func peakFootprint<T>(sample: Bool, _ work: () throws -> T) rethrows
+        -> (T, (before: Double, peak: Double)?) {
+        guard sample else { return (try work(), nil) }
+        let before = CameraController.processFootprintMB()
+        var peak = before
+        let queue = DispatchQueue(label: "rawboy.footprint")
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now(), repeating: .milliseconds(10))
+        timer.setEventHandler { peak = max(peak, CameraController.processFootprintMB()) }
+        timer.resume()
+        defer { timer.cancel() }
+        let result = try work()
+        return (result, (before, queue.sync { peak }))
     }
 
     /**

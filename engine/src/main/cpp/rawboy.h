@@ -236,6 +236,12 @@ struct BlackFix {
     float offset[3] = {0.0f, 0.0f, 0.0f};
     /** Find each channel's real clip from the pixels (clip_plateau.h) instead of assuming white level x multiplier; off by default and not part of any(). */
     bool clipPlateau = false;
+    /**
+     * A DNG that RawBoy Camera compressed (it has the kPrivateBrightest note) is converted as decodeWithLibRaw converts the same
+     * photo's original (level, white, matrix, lens corrections left to the GPU): only the DNG SDK reads its JPEG XL, and the saved
+     * edits hold LibRaw's white. DNGs without the note, other apps' JPEG XL included, are not touched by it. Off by default and not part of any(); Apple's portrait CFA DNGs, whose originals the SDK reads too, stay as they were.
+     */
+    bool sdkAsLibRaw = false;
 
     bool any() const { return exact || pedestal != 0.0f || offset[0] != 0.0f || offset[1] != 0.0f || offset[2] != 0.0f; }
 };
@@ -308,7 +314,17 @@ bool readDngDepth(const uint8_t* data, size_t size, DecodedImage::DepthData& out
 void copyDngDepthTrailer(const uint8_t* src, size_t srcSize, std::vector<uint8_t>& dst);
 
 #if RAWBOY_WITH_DNG_SDK
-bool decodeWithDngSdk(const uint8_t* data, size_t size, DecodedImage& out, std::string& error);
+/**
+ * What a [lossyLinear] rewrite keeps in the file's DNGPrivateData: this name (with its 0), then as text the original's brightest
+ * sample and, for a mosaic, the level each colour (R, G, B) piles up at where it clips (clip_plateau.h; 0 = no pile), all as
+ * fractions of its black..white range. The camera opens the original with both, and the compression loses them: it smears a pile,
+ * and a smooth bright wall of a clean frame can then pass for one. The name also marks the file as RawBoy Camera's (BlackFix::sdkAsLibRaw).
+ */
+constexpr char kPrivateBrightest[] = "RawBoy brightest";
+
+/** [black]: only its sdkAsLibRaw and clipPlateau count here. */
+bool decodeWithDngSdk(const uint8_t* data, size_t size, DecodedImage& out, std::string& error,
+                      const BlackFix& black = BlackFix());
 
 enum class TranscodeResult { Done, NotApplicable, Failed };
 
@@ -317,8 +333,11 @@ enum class TranscodeResult { Done, NotApplicable, Failed };
  * [lossyJxl] with libjxl [distance] and [effort] 1..9), embedding an already-encoded sRGB JPEG preview in the negative's
  * native/sensor orientation ([previewJpeg]/[previewSize]), and/or shifting DNG BaselineExposure by
  * [baselineExposureDelta] EV (0 = unchanged; quantised to 0.01 EV by the DNG SDK). Note: WriteDNG re-encodes stage-1
- * raw data and drops any previously embedded previews unless [previewJpeg] is supplied in the same call. Preserves
- * orientation and any RawBoy Camera depth trailer ("RBDP").
+ * raw data and drops any previously embedded previews unless [previewJpeg] is supplied in the same call; a compressing
+ * [lossyLinear] rewrite without one (and without a baseline shift) keeps the source's largest JPEG preview.
+ * [lossyLinear]: RawBoy Camera's compression: also compress a demosaiced 3-channel raw (Apple ProRAW, a video long exposure's
+ * linear DNG) at full size, keep Apple's MakerNote and a mosaic's noise below black (its curve in a LinearizationTable), and note the original's clip levels (kPrivateBrightest).
+ * Preserves orientation and any RawBoy Camera depth trailer ("RBDP").
  * [lossless]: re-save even when nothing else applies. WriteDNG packs integer raw data as lossless JPEG, about half the size of
  * the uncompressed DNGs Android writes.
  * NotApplicable: none of lossy JXL, a valid preview, a non-zero baseline delta or [lossless] applied; [out] is untouched.
@@ -326,7 +345,8 @@ enum class TranscodeResult { Done, NotApplicable, Failed };
  */
 TranscodeResult rewriteDng(const uint8_t* data, size_t size, bool lossyJxl, float distance, int effort,
                            const uint8_t* previewJpeg, size_t previewSize, std::vector<uint8_t>& out,
-                           std::string& error, float baselineExposureDelta = 0.0f, bool lossless = false);
+                           std::string& error, float baselineExposureDelta = 0.0f, bool lossless = false,
+                           bool lossyLinear = false);
 
 /** Convenience wrapper: lossy JPEG XL transcode without an embedded preview. */
 TranscodeResult transcodeToLossyJxlDng(const uint8_t* data, size_t size, float distance, int effort,
