@@ -521,6 +521,22 @@ final class VideoEditorModel: ObservableObject {
 
     func setFps(_ fps: Double) { edit { $0.fps = fps } }
 
+    /** The offered frame rate covering the most timeline time on the clip row, or nil when none is known. */
+    var detectedFps: Double? { VideoFrameRateDetect.detect(from: project) { sourceFps($0) } }
+
+    /** The offered frame rate for [clip]'s file, or nil for photos and unknown rates. */
+    func detectedFps(for clip: VideoClip) -> Double? { VideoFrameRateDetect.rate(for: clip, sourceFps: sourceFps(clip)) }
+
+    /** Sets the project's frame rate to what covers the most time on the clip row (one undo step, size untouched). */
+    func detectFpsFromClips() {
+        if let fps = detectedFps { setFps(fps) }
+    }
+
+    /** Sets the project's frame rate to [clip]'s nearest offered rate (one undo step, size untouched). */
+    func useClipFps(_ clip: VideoClip) {
+        if let fps = detectedFps(for: clip) { setFps(fps) }
+    }
+
     /** Gives the selected photos a Ken Burns move each (a new one each time), or takes it away. */
     func toggleKenBurns() {
         guard let clip = selectedClip, clip.isPhoto else { return }
@@ -774,6 +790,8 @@ final class VideoEditorModel: ObservableObject {
     func load(_ url: URL) async throws -> VideoMedia {
         if let m = material.media[url.path] { return m }
         let m = try await VideoMedia.load(url)
+        // Media metadata isn't published; notify so panel readouts and frame rate detection update once files open.
+        objectWillChange.send()
         material.media[url.path] = m
         return m
     }

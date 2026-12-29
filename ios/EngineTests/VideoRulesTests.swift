@@ -928,4 +928,91 @@ final class VideoRulesTests: XCTestCase {
         p.clips[0].hidden = true
         XCTAssertTrue(p.retouched.isEmpty)
     }
+
+    // MARK: Frame rate detection
+
+    func testFrameRateDetectPicksMostTimelineTime() {
+        var p = project([3, 5, 3])
+        let rates = ["/clips/c0.mov": 24.0, "/clips/c1.mov": 30, "/clips/c2.mov": 24]
+        // Two 24 fps clips (6 s total) beat one 30 fps clip (5 s).
+        XCTAssertEqual(VideoFrameRateDetect.detect(from: p) { rates[$0.path] ?? 0 }, 24)
+        // Trimming a clip reduces the timeline time it contributes.
+        p.clips[0].sourceOut = 1
+        XCTAssertEqual(VideoFrameRateDetect.detect(from: p) { rates[$0.path] ?? 0 }, 30)
+    }
+
+    func testFrameRateDetectCountsSpeedAndRamps() {
+        var p = project([4, 6])
+        let rates = ["/clips/c0.mov": 60.0, "/clips/c1.mov": 30]
+        XCTAssertEqual(VideoFrameRateDetect.detect(from: p) { rates[$0.path] ?? 0 }, 30)
+        // Slowed to half speed, the 4 s clip covers 8 s on the timeline and wins.
+        p.clips[0].speed = 0.5
+        XCTAssertEqual(VideoFrameRateDetect.detect(from: p) { rates[$0.path] ?? 0 }, 60)
+        // Sped up to 2x, it covers only 2 s.
+        p.clips[0].speed = 2
+        XCTAssertEqual(VideoFrameRateDetect.detect(from: p) { rates[$0.path] ?? 0 }, 30)
+        // A slow ramp extends the timeline duration too.
+        p.clips[0].speed = 1
+        p.clips[0].ramp = VideoSpeedRamp(shape: .slowMiddle, factor: 0.25, from: 0, to: 4)
+        XCTAssertGreaterThan(p.clips[0].duration, 6)
+        XCTAssertEqual(VideoFrameRateDetect.detect(from: p) { rates[$0.path] ?? 0 }, 60)
+    }
+
+    func testFrameRateDetectSnapsToNearestOfferedRate() {
+        // Broadcast rates snap cleanly and phone "about 30" clips sum under 30.
+        var p = project([2, 2, 3])
+        var rates = ["/clips/c0.mov": 29.99, "/clips/c1.mov": 30.01, "/clips/c2.mov": 29.97003]
+        XCTAssertEqual(VideoFrameRateDetect.detect(from: p) { rates[$0.path] ?? 0 }, 30)
+        p.clips[2].sourceOut = 5
+        p.clips[2].sourceDuration = 5
+        XCTAssertEqual(VideoFrameRateDetect.detect(from: p) { rates[$0.path] ?? 0 }, 29.97)
+        // 23.976 and 59.94 broadcast rates.
+        let cinema = project([4])
+        XCTAssertEqual(VideoFrameRateDetect.detect(from: cinema) { _ in 23.97602 }, 23.976)
+        XCTAssertEqual(VideoFrameRateDetect.detect(from: cinema) { _ in 59.94006 }, 59.94)
+        rates = ["/clips/c0.mov": 23.976, "/clips/c1.mov": 24, "/clips/c2.mov": 59.94]
+        XCTAssertEqual(VideoFrameRateDetect.detect(from: p) { rates[$0.path] ?? 0 }, 59.94)
+    }
+
+    func testFrameRateDetectBreaksTiesHigher() {
+        var p = project([4, 4])
+        XCTAssertEqual(VideoFrameRateDetect.detect(from: p) { $0.path == "/clips/c0.mov" ? 24 : 30 }, 30)
+        XCTAssertEqual(VideoFrameRateDetect.detect(from: p) { $0.path == "/clips/c0.mov" ? 29.97 : 30 }, 30)
+        XCTAssertEqual(VideoFrameRateDetect.detect(from: p) { $0.path == "/clips/c0.mov" ? 23.976 : 24 }, 24)
+        XCTAssertEqual(VideoFrameRateDetect.detect(from: p) { $0.path == "/clips/c0.mov" ? 59.94 : 60 }, 60)
+        // Within tolerance still counts as a tie and goes to the higher rate.
+        p.clips[0].sourceOut = 4 + VideoFrameRateDetect.tieTolerance * 0.5
+        XCTAssertEqual(VideoFrameRateDetect.detect(from: p) { $0.path == "/clips/c0.mov" ? 24 : 60 }, 60)
+        // Outside tolerance the longer rate wins.
+        p.clips[0].sourceOut = 4 + 0.01
+        XCTAssertEqual(VideoFrameRateDetect.detect(from: p) { $0.path == "/clips/c0.mov" ? 24 : 60 }, 24)
+    }
+
+    func testFrameRateDetectIgnoresPhotosHiddenHeldUnknownAndSound() {
+        var p = VideoProject()
+        let video = VideoClip(path: "/clips/v.mov", sourceDuration: 2)
+        let photo = VideoClip(photo: "/clips/p.jpg", seconds: 30)
+        var hidden = VideoClip(path: "/clips/h.mov", sourceDuration: 30)
+        hidden.hidden = true
+        var held = VideoClip(path: "/clips/f.mov", sourceDuration: 5)
+        held.hold = 30
+        let unknown = VideoClip(path: "/clips/u.mov", sourceDuration: 30)
+        p.clips = [photo, hidden, held, unknown, video]
+        p.overlays = [VideoOverlay(start: 0, clip: VideoClip(path: "/clips/over.mov", sourceDuration: 60))]
+        p.audio = [VideoAudio(path: "/clips/song.mp3")]
+        let rates = ["/clips/v.mov": 25.0, "/clips/h.mov": 60, "/clips/f.mov": 59.94, "/clips/over.mov": 60]
+        XCTAssertEqual(VideoFrameRateDetect.detect(from: p) { rates[$0.path] ?? 0 }, 25)
+
+        // Single-clip rate: video and freeze frame offer it, photo and unknown give nil.
+        XCTAssertEqual(VideoFrameRateDetect.rate(for: video, sourceFps: 25), 25)
+        XCTAssertEqual(VideoFrameRateDetect.rate(for: held, sourceFps: 59.94006), 59.94)
+        XCTAssertNil(VideoFrameRateDetect.rate(for: photo, sourceFps: 30))
+        XCTAssertNil(VideoFrameRateDetect.rate(for: unknown, sourceFps: 0))
+        XCTAssertNil(VideoFrameRateDetect.rate(for: unknown, sourceFps: .nan))
+
+        // Without any usable video clip, detection returns nil.
+        p.clips.removeLast()
+        XCTAssertNil(VideoFrameRateDetect.detect(from: p) { rates[$0.path] ?? 0 })
+        XCTAssertNil(VideoFrameRateDetect.detect(from: VideoProject()) { _ in 30 })
+    }
 }

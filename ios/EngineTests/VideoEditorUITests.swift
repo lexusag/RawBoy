@@ -1105,6 +1105,58 @@ final class VideoEditorUITests: XCTestCase {
         for wrong in ["", "0", "-3", "a", "1:", "inf", "1:2:3:4"] { XCTAssertNil(VideoLengthField.read(wrong), wrong) }
     }
 
+    /** Detecting the rate from clips or using one clip's rate changes only fps in one undo step, and the menu matches. */
+    func testDetectAndUseClipFrameRateUndo() async throws {
+        let m = model()
+        XCTAssertNil(m.detectedFps)
+        let a = try await VideoTestClip.make(in: folder, "Slow.mov", width: 160, height: 90, fps: 24, seconds: 1) { _, _, _ in SIMD3(0.5, 0.5, 0.5) }
+        let b = try await VideoTestClip.make(in: folder, "Fast.mov", width: 160, height: 90, fps: 60, seconds: 2) { _, _, _ in SIMD3(0.4, 0.6, 0.8) }
+        m.addFiles([a, b])
+        try await wait("two clips") { m.project.clips.count == 2 }
+        m.setFrameSize(VideoFrameSize.presets[0])
+        XCTAssertEqual(m.project.fps, 24)
+        XCTAssertEqual(m.detectedFps, 60)
+
+        // Detect from clips: only fps changes, one undo step restores it.
+        m.detectFpsFromClips()
+        XCTAssertEqual(m.project.fps, 60)
+        XCTAssertEqual(m.project.width, 1920)
+        XCTAssertEqual(m.project.height, 1080)
+        XCTAssertFalse(m.project.automaticSize)
+        m.undo()
+        XCTAssertEqual(m.project.fps, 24)
+        m.redo()
+        XCTAssertEqual(m.project.fps, 60)
+
+        // Use one clip's rate: only fps changes, one undo step restores it.
+        let first = m.project.clips[0]
+        XCTAssertEqual(m.detectedFps(for: first), 24)
+        m.useClipFps(first)
+        XCTAssertEqual(m.project.fps, 24)
+        XCTAssertEqual(m.project.width, 1920)
+        XCTAssertEqual(m.project.height, 1080)
+        m.undo()
+        XCTAssertEqual(m.project.fps, 60)
+
+        // Context menu offers it on a video clip and on a freeze frame of it, not on a photo.
+        m.edit { p in
+            var hold = first
+            hold.id = UUID()
+            hold.hold = 2
+            p.clips.append(hold)
+            p.clips.append(VideoClip(photo: "/fake/photo.jpg", seconds: 3))
+        }
+        let c = canvas(m)
+        func titles(for id: UUID) throws -> [String] {
+            m.selected = id
+            let item = try XCTUnwrap(c.layout.items.first { $0.id == id })
+            return c.menu(for: item).items.map(\.title)
+        }
+        XCTAssertTrue(try titles(for: m.project.clips[0].id).contains("Use This Clip's Frame Rate (24 fps)"))
+        XCTAssertTrue(try titles(for: m.project.clips[2].id).contains("Use This Clip's Frame Rate (24 fps)"))
+        XCTAssertFalse(try titles(for: m.project.clips[3].id).contains { $0.hasPrefix("Use This Clip's Frame Rate") })
+    }
+
     /** A side panel wider than its place slid over the picture and was cut off at the window's edge. */
     func testNothingIsWiderThanItsPlace() async throws {
         let m = model()

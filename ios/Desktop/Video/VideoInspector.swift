@@ -100,6 +100,10 @@ private struct VideoClipMenu: View {
                 }))
                 Button("Use the Whole File") { model.editSelected { $0.sourceIn = 0; $0.sourceOut = $0.sourceDuration } }
             }
+            if let fps = model.detectedFps(for: clip) {
+                Button("Use This Clip's Frame Rate (\(VideoRate.label(fps)) fps)") { model.useClipFps(clip) }
+                    .disabled(!model.also.isEmpty)
+            }
             Button("Replace…") { model.replacePanel() }.disabled(!model.also.isEmpty)
             Button(clip.hidden ? "Show Again" : model.versionID == nil ? "Leave Out" : "Leave Out of This Version") { model.toggleHidden() }
             Divider()
@@ -183,6 +187,7 @@ struct VideoInspector: View {
             } else if clip.hold != nil {
                 VideoPart {
                     VideoSlider("Held for", bind("hold", clip.hold ?? 2) { $0.hold = $1 }, 0.2...15, reset: 2, format: VideoSlider.seconds)
+                    useClipRateButton(clip)
                 }
             } else {
                 speed(clip)
@@ -329,10 +334,28 @@ struct VideoInspector: View {
                 .controlSize(.small)
                     .help("Slow motion with nothing made up: \(Int((model.project.fps / fps * 100).rounded()))% speed, sound muted")
             }
+            useClipRateButton(clip)
             if changed, clip.volume > 0 {
                 Toggle("Keep the sound's pitch", isOn: bind("pitch", clip.keepPitch) { $0.keepPitch = $1 })
                     .help("Off: slowed sound goes deep and hurried sound goes high, as on a tape")
             }
+        }
+    }
+
+    /** Sets the project's frame rate to [clip]'s snapped rate; shortens its label rather than widening the panel. */
+    @ViewBuilder
+    private func useClipRateButton(_ clip: VideoClip) -> some View {
+        if model.also.isEmpty, let fps = model.detectedFps(for: clip) {
+            let label = VideoRate.label(fps)
+            Button { model.useClipFps(clip) } label: {
+                ViewThatFits(in: .horizontal) {
+                    Text("Use This Clip's Frame Rate (\(label) fps)").lineLimit(1)
+                    Text("Use Clip's Rate (\(label) fps)").lineLimit(1)
+                    Text("Use \(label) fps").lineLimit(1)
+                }
+            }
+            .controlSize(.small)
+            .help("Sets the project's frame rate to \(label) fps (the frame size stays)")
         }
     }
 
@@ -430,6 +453,21 @@ struct VideoInspector: View {
                     first: (nil, "Automatic, first clip (\(model.project.width) × \(model.project.height))"))
             }
             VideoChoice("Frame rate", Binding(get: { model.project.fps }, set: { model.setFps($0) }), VideoProject.frameRates.map { ($0, "\(VideoRate.label($0)) fps") })
+            let detected = model.detectedFps
+            Button { model.detectFpsFromClips() } label: {
+                if let detected {
+                    let label = VideoRate.label(detected)
+                    ViewThatFits(in: .horizontal) {
+                        Text("Detect from Clips (\(label) fps)").lineLimit(1)
+                        Text("Detect (\(label) fps)").lineLimit(1)
+                    }
+                } else {
+                    Text("Detect from Clips").lineLimit(1)
+                }
+            }
+            .controlSize(.small)
+            .disabled(detected == nil)
+            .help("Sets the project's frame rate to what covers the most time on the clip row (the frame size stays)")
             VideoSlider("Fade from black", all("fade-in", model.project.fadeIn) { $0.fadeIn = $1 }, 0...5, reset: 0, format: VideoSlider.seconds)
             VideoSlider("Fade to black", all("fade-out", model.project.fadeOut) { $0.fadeOut = $1 }, 0...5, reset: 0, format: VideoSlider.seconds)
             VideoHint("\(model.shown.clips.filter { !$0.hidden }.count) clips, \(VideoEditBar.clock(model.shown.duration)).")

@@ -1122,6 +1122,9 @@ final class VideoTimelineCanvas: NSView {
                 m.submenu = kinds
                 menu.addItem(m)
             }
+            if let c, let fps = model.detectedFps(for: c) {
+                add("Use This Clip's Frame Rate (\(VideoRate.label(fps)) fps)") { model.useClipFps(c) }
+            }
             menu.addItem(.separator())
             add("Copy Settings") { model.copyGrade() }
             add("Paste Look", model.copiedClip != nil) { model.pasteGrade() }

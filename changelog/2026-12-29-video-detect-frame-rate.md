@@ -1,0 +1,5 @@
+**Video mode: detect project frame rate from clips or use one clip's rate (RawBoy Desktop, 2026-12-29)**
+
+- **Detect from Clips** under **Video › Frame rate** in the side panel picks the offered frame rate covering the most timeline time across the visible video clips on the clip row (snapping each clip's measured rate to the nearest offered rate first, breaking ties to the higher rate, and ignoring photos, left-out clips, freeze frames, unknown rates and sound tracks). The button shows the detected rate in its title and is disabled when no usable video clip is on the row.
+- **Use This Clip's Frame Rate (N fps)** in a clip's timeline right-click menu, its **…** file menu and its **Speed** panel sets the project's frame rate to that clip's nearest offered rate (also offered for video freeze frames; hidden for photos and unknown rates). Both options change only the frame rate (never the frame size) in one undo step.
+- Code: `VideoFrameRateDetect.swift`, `VideoEditorModel.swift`, `VideoInspector.swift`, `VideoTimelineView.swift`, `VideoHelp.swift`; docs (`docs/video-editor.md`, `docs/features.md`). Tests: `VideoRulesTests.swift`, `VideoEditorUITests.swift`.

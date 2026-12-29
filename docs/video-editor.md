@@ -25,7 +25,7 @@ timeline and the sheets; the picture stays sharp.
     file next to the take (`VID_…-flat.mov`, with `take.wav` at its offset), which then grades like any flat clip.
     The file is used again the next time, unless the take is newer or an older RawBoy developed it.
   - Sound files become sound tracks.
-  The first clips set the sequence's size and frame rate.
+  The first clips set the sequence's size and frame rate. In the side panel under **Whole video › Frame rate**, **Detect from Clips (N fps)** sets the project's frame rate (leaving its size alone) to the offered rate covering the most timeline time on the clip row (ignoring photos, left-out clips, freeze frames, unknown rates and sound; ties go higher).
 - **Timeline:** one row of clips that closes its own gaps, with thumbnails and waveforms; titles, pictures and lights in rows
   above it, captions between, a row for each sound below. The rows are named at the left. Click to select, double-click a title or a
   caption to type in it.
@@ -39,7 +39,7 @@ timeline and the sheets; the picture stays sharp.
   - Drop files between clips to insert them, above the clips to lay them over, with ⌥ onto a clip to replace it (its look,
     framing and length stay).
   - Drag on the ruler to scrub. Pinch, ⌘ and the wheel, `=` and `-` zoom; `0` shows the whole video.
-  - Right-click for the rest: replace, duplicate, leave out, freeze frame, lift above the clips, markers' names…
+  - Right-click for the rest: replace, duplicate, leave out, freeze frame, lift above the clips, **Use This Clip's Frame Rate (N fps)**, markers' names…
 - **Preview:** drag the picture of the selected clip to frame it, pinch to zoom it. Titles, pictures above, captions and
   covers are dragged and resized where they are; a title is typed in the picture. **B** puts a before / after divider across
   it, **F** fills the screen, and **View** in the bar above shows the histogram and clipping, and each site's **safe area**. Nothing
@@ -78,7 +78,7 @@ timeline and the sheets; the picture stays sharp.
 
 The switch at the top of the side panel goes between what is selected and the **whole video**. A clip's settings are in six parts:
 **Look, Light, Frame, Covers, Speed** and **Sound**; a dot marks a part with changes, and each can be reset by itself. The **…** beside the
-clip's name has what concerns its file: **Recorded As**, **Patch Dropped Frames**, **Use the Whole File**, **Replace…**, **Leave Out**.
+clip's name has what concerns its file: **Recorded As**, **Patch Dropped Frames**, **Use the Whole File**, **Use This Clip's Frame Rate (N fps)**, **Replace…**, **Leave Out**.
 
 - **Look:** every look (RawBoy's and your LUTs) or film stock on the clip's own picture, with its light and colour; click one, and
   set its strength. **Onto All Clips** gives it to every clip.
@@ -131,7 +131,7 @@ clip's name has what concerns its file: **Recorded As**, **Patch Dropped Frames*
   men's and women's. **It can miss something:** a close-up that shows no more of the body, somebody small, dark or half
   hidden. Watch a covered video through before you publish it.
 - **Speed:** 10-2000 %, by slider, by step, by typing how long the clip should last, or by ⌥-dragging one of its ends on the
-  timeline; ramps along the clip; **Every Recorded Frame** for high frame rate clips. **Keep the sound's pitch** off lets
+  timeline; ramps along the clip; **Every Recorded Frame** for high frame rate clips; **Use This Clip's Frame Rate (N fps)** to match the project's frame rate to the clip without changing its size (also in the clip's right-click and **…** menus, and for video freeze frames). **Keep the sound's pitch** off lets
   slowed sound go deep and hurried sound high.
 - **Frames in between** (shown where the speed lacks frames or leaves some out):
   - **Recorded ones only** repeats or skips frames. Nothing is made up; slow motion steps.
@@ -249,7 +249,8 @@ exact ones: 23.976, 24, 25, 29.97, 30, 50, 59.94, 60.
 
 - `VideoProject.swift`: clips, sound tracks, the export range, timeline edits (`starts` with overlaps, `locate`, `split`,
   trims), relative paths, the `.rbvideo` coding. `VideoTime.swift`: exact frame rates, speed ramps, markers, snapping,
-  dragging, finding files again (`VideoRelink`). `VideoTape.swift`: sound whose pitch goes with the speed, resampled here
+  dragging, finding files again (`VideoRelink`). `VideoFrameRateDetect.swift`: detecting the project's frame rate from the
+  clips on the clip row or from one clip. `VideoTape.swift`: sound whose pitch goes with the speed, resampled here
   because AVFoundation's own (`.varispeed`) never ends when an `AVAssetReader` reads it. `VideoFraming.swift`: crops, fills, tracks (follow, covers).
   `VideoSteady.swift`: how a picture moved from frame to frame (`VideoShakeFinder`, by its patches, those on a moving subject
   left out) and the path that is taken out (`VideoStabiliser`); all shifts are fractions of the picture, never pixels.
