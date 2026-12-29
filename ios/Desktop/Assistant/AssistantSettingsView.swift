@@ -1,0 +1,207 @@
+import AppKit
+import SwiftUI
+
+/** Builds the Claude Code and Claude Desktop setup snippets for the running app's real helper path. */
+enum AssistantSetupSnippets {
+    static func helperPath(bundleURL: URL = Bundle.main.bundleURL) -> String {
+        bundleURL
+            .appendingPathComponent("Contents", isDirectory: true)
+            .appendingPathComponent("Helpers", isDirectory: true)
+            .appendingPathComponent("rawboy-mcp")
+            .path
+    }
+
+    static func claudeCodeCommand(helperPath: String = helperPath()) -> String {
+        let escaped = helperPath.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+        return "claude mcp add --scope user rawboy -- \"\(escaped)\""
+    }
+
+    static func claudeDesktopConfig(helperPath: String = helperPath()) -> String {
+        let payload: [String: Any] = [
+            "mcpServers": [
+                "rawboy": [
+                    "command": helperPath,
+                ],
+            ],
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys, .withoutEscapingSlashes]),
+              let json = String(data: data, encoding: .utf8)
+        else {
+            return "{\"mcpServers\": {\"rawboy\": {\"command\": \"\(helperPath)\"}}}"
+        }
+        return json
+    }
+}
+
+/** Settings › Claude (hidden in Release builds during PRs 1–3). */
+struct AssistantSettingsView: View {
+    @AppStorage(AssistantPreferences.enabledKey) private var enabled = false
+    @AppStorage(AssistantPreferences.describeFreelyKey) private var describeFreely = false
+    let listening: Bool
+    let stoppedByUser: Bool
+    let statusError: String?
+    let modelInstalled: Bool
+    let modelDownloading: Bool
+    let modelDownloadProgress: Double
+    let modelUnavailableReason: String?
+    let modelError: String?
+    let onToggle: (Bool) -> Void
+    let onAllowAgain: () -> Void
+    let onDownloadModel: () -> Void
+    let onCancelDownload: () -> Void
+    let onRemoveModel: () -> Void
+
+    @State private var copiedCode = false
+    @State private var copiedDesktop = false
+    @State private var confirmingRemove = false
+
+    private var helperPath: String { AssistantSetupSnippets.helperPath() }
+    private var codeCommand: String { AssistantSetupSnippets.claudeCodeCommand(helperPath: helperPath) }
+    private var desktopConfig: String { AssistantSetupSnippets.claudeDesktopConfig(helperPath: helperPath) }
+    private var modelSizeText: String { ModelDownload.text(DescribeModelSpec.standard.size) }
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("Let Claude edit", isOn: $enabled)
+                    .onChange(of: enabled) { _, next in onToggle(next) }
+                Text("Claude reads the project, what is said in your clips and descriptions of the picture. These go to Anthropic. RawBoy sends no pictures. A Claude that can run commands or read files on this Mac, such as Claude Code, can still open your videos itself: RawBoy asks it not to, but can't prevent it.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let statusError {
+                    Text(statusError)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if enabled && stoppedByUser {
+                    HStack {
+                        Text("Claude was stopped from the Video window. Calls are refused until you allow them again.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer()
+                        Button("Allow Again") { onAllowAgain() }
+                            .controlSize(.small)
+                    }
+                } else if enabled {
+                    Text(listening ? "Listening for Claude on this Mac." : "Starting assistant socket…")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Section("Frame descriptions (local model)") {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(DescribeModelSpec.displayName)
+                                .font(.subheadline.weight(.medium))
+                            Text("\(modelSizeText) · Apache 2.0 · runs on this Mac")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if modelDownloading {
+                            Button("Cancel") { onCancelDownload() }
+                                .controlSize(.small)
+                        } else if modelInstalled {
+                            Button("Remove Model") { confirmingRemove = true }
+                                .controlSize(.small)
+                        } else {
+                            Button("Download Model") { onDownloadModel() }
+                                .controlSize(.small)
+                                .disabled(modelUnavailableReason != nil)
+                        }
+                    }
+                    if modelDownloading {
+                        ProgressView(value: modelDownloadProgress)
+                        Text("Downloading \(Int((modelDownloadProgress * 100).rounded())) %")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else if let modelUnavailableReason {
+                        Text(modelUnavailableReason)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else if modelInstalled {
+                        Text("Installed on this Mac. RawBoy gives Claude only the short descriptions, no pictures.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        Text("Optional. Lets Claude understand shots in words without receiving pictures. Downloaded from Hugging Face on request and checked by SHA-256.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if let modelError {
+                        Text(modelError)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+
+                Toggle("Describe freely", isOn: $describeFreely)
+                Text("Off by default: leaves out the free-text note whenever Auto Cover is on or a clip has covers. Switch on to allow notes there too.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Section("Set up") {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("Claude Code")
+                            .font(.subheadline.weight(.medium))
+                        Spacer()
+                        Button(copiedCode ? "Copied" : "Copy") {
+                            copy(codeCommand)
+                            copiedCode = true
+                            copiedDesktop = false
+                        }
+                        .controlSize(.small)
+                    }
+                    Text(codeCommand)
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("Claude Desktop")
+                            .font(.subheadline.weight(.medium))
+                        Spacer()
+                        Button(copiedDesktop ? "Copied" : "Copy") {
+                            copy(desktopConfig)
+                            copiedDesktop = true
+                            copiedCode = false
+                        }
+                        .controlSize(.small)
+                    }
+                    Text(desktopConfig)
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .frame(width: 520)
+        .confirmationDialog("Remove the description model?", isPresented: $confirmingRemove) {
+            Button("Remove Model", role: .destructive) { onRemoveModel() }
+        } message: {
+            Text("Frees \(modelSizeText). Describing frames again requires downloading it again.")
+        }
+    }
+
+    private func copy(_ text: String) {
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(text, forType: .string)
+    }
+}

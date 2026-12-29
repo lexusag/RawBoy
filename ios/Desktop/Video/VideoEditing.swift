@@ -64,12 +64,7 @@ extension VideoEditorModel {
         guard !ids.isEmpty else { return }
         let removed = shown.clips.firstIndex { !$0.hidden && ids.contains($0.id) }
         let next = removed.flatMap { i in shown.clips.dropFirst(i + 1).first { !$0.hidden && !ids.contains($0.id) }?.id }
-        edit { p in
-            p.clips.removeAll { ids.contains($0.id) }
-            p.titles.removeAll { ids.contains($0.id) }
-            p.overlays.removeAll { ids.contains($0.id) }
-            p.audio.removeAll { ids.contains($0.id) }
-        }
+        edit { $0.removeItems(ids) }
         selected = nil
         if removed != nil {
             let at = next.flatMap { id in shown.clips.firstIndex { $0.id == id } }.map { shown.starts[$0] } ?? shown.duration
@@ -271,12 +266,7 @@ extension VideoEditorModel {
     func addTitle(_ style: VideoTitleStyle) {
         var t = VideoTitle(start: editTime(currentTime), text: style == .lowerThird ? "Name\nRole" : "Title", style: style)
         if style == .typewriter { t.move = .letters }
-        edit { p in
-            p.titles.append(t)
-            // Under an app's buttons nobody would read it.
-            for v in [nil] + p.versions.map(\.id) where p.applied(v).isUpright { p.freeWords(in: v, from: .upright, only: t.id) }
-            for v in [nil] + p.versions.map(\.id) { p.liftOverCaptions(t.id, in: v) }
-        }
+        edit { $0.addTitle(t) }
         selected = t.id
         // Where the title is fully there, so it can be typed over.
         if currentTime < t.start + 0.5 { seek(to: min(currentTime + 0.5, shown.duration)) }
@@ -349,16 +339,19 @@ extension VideoEditorModel {
     /** The beats of the music, on the timeline. */
     var beatTimes: [Double] {
         let end = shown.duration
-        return shown.audio.filter { !$0.isVoice }.flatMap { a -> [Double] in
-            guard let b = beats[a.path] else { return [] }
-            let used = soundLength(a)
-            var out: [Double] = [], at = a.start
-            repeat {
-                out += b.filter { $0 >= a.sourceIn && $0 < a.sourceIn + used }.map { at + $0 - a.sourceIn }.filter { $0 < end }
-                at += max(1, used)
-            } while a.loop && at < end
-            return out
-        }.sorted()
+        return shown.audio.filter { !$0.isVoice }.flatMap { beatTimes(of: $0, until: end) }.sorted()
+    }
+
+    /** The beats of one track, on a timeline that ends at [end]. */
+    func beatTimes(of a: VideoAudio, until end: Double) -> [Double] {
+        guard let b = beats[a.path] else { return [] }
+        let used = soundLength(a)
+        var out: [Double] = [], at = a.start
+        repeat {
+            out += b.filter { $0 >= a.sourceIn && $0 < a.sourceIn + used }.map { at + $0 - a.sourceIn }.filter { $0 < end }
+            at += max(1, used)
+        } while a.loop && at < end
+        return out
     }
 
     /** Whether there are at least two shown clips (at least one cut to align). */
@@ -545,18 +538,13 @@ extension VideoEditorModel {
 
     /** A speed that changes along the used part of [c]; nil shape = the same speed throughout. */
     static func setRamp(_ c: inout VideoClip, _ shape: VideoRampShape?, _ factor: Double) {
-        c.ramp = shape.map { VideoSpeedRamp(shape: $0, factor: factor, from: c.sourceIn, to: c.sourceOut) }
-        c.conformed = false
+        c.setRamp(shape, factor: factor)
     }
 
     /** How the clips [ids] come in, each over the one before it. */
     func setTransition(_ kind: VideoTransitionKind, of ids: Set<UUID>) {
         edit { p in
-            for id in ids {
-                p.changeClip(id) { c in
-                    c.transition = kind == .cut ? nil : VideoTransition(kind: kind, duration: c.transition?.duration ?? (kind == .leak || kind == .flare ? 1 : 0.5))
-                }
-            }
+            for id in ids { p.setTransition(id, kind: kind) }
         }
     }
 
@@ -572,17 +560,9 @@ extension VideoEditorModel {
     // MARK: Versions
 
     func addVersion(_ name: String, _ width: Int, _ height: Int) {
-        let v = VideoVersion(name: name, width: width, height: height)
-        edit { p in
-            p.versions.append(v)
-            guard p.applied(v.id).isUpright else { return }
-            p.freeWords(in: v.id, from: .upright)
-            // Captions that are still to be written start free of the apps' buttons as well.
-            if p.versions[p.versions.count - 1].captionY == nil, p.transcripts.isEmpty || !p.captions.burnIn {
-                p.setCaptionY(min(p.captions.y, VideoCaptionSettings.uprightY), in: v.id)
-            }
-        }
-        versionID = v.id
+        var made: VideoVersion?
+        edit { made = $0.addVersion(name: name, width: width, height: height) }
+        if let v = made { versionID = v.id }
     }
 
     /** Moves the words [site] would draw over out of its way, in [version] (nil = the main one). */

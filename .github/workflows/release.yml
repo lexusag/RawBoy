@@ -550,12 +550,15 @@ jobs:
           fi
           echo "Signing with: $identity"
 
-          # Sign inside-out (embedded frameworks first, then the app bundle) with Hardened Runtime and secure timestamps.
+          # Sign inside-out (embedded frameworks and helpers first, then the app bundle) with Hardened Runtime and secure timestamps.
           if [ -d "$app/Contents/Frameworks" ]; then
             find "$app/Contents/Frameworks" -maxdepth 1 \( -name "*.dylib" -o -name "*.framework" \) -print0 | \
               while IFS= read -r -d '' item; do
                 codesign --force --timestamp --options runtime --keychain "$keychain" --sign "$identity" "$item"
               done
+          fi
+          if [ -f "$app/Contents/Helpers/rawboy-mcp" ]; then
+            codesign --force --timestamp --options runtime --keychain "$keychain" --sign "$identity" "$app/Contents/Helpers/rawboy-mcp"
           fi
           # The entitlement is the microphone's (Video mode's voice-over), which the Hardened Runtime closes otherwise.
           codesign --force --timestamp --options runtime --entitlements ios/Desktop.entitlements --keychain "$keychain" --sign "$identity" "$app"

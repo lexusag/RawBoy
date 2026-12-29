@@ -7,8 +7,11 @@ import ViewerUI
 @main
 struct RawBoyDesktopApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
-    /** Before [model]: the music probe runs and quits without the app reading or writing a setting. */
-    private let probes: Void = MusicProbe.runIfRequested()
+    /** Before [model]: the music and describe probes run and quit without the app reading or writing a setting. */
+    private let probes: Void = {
+        MusicProbe.runIfRequested()
+        DescribeProbe.runIfRequested()
+    }()
     @ObservedObject private var model = DesktopModel.shared
 
     init() {
@@ -35,6 +38,24 @@ struct RawBoyDesktopApp: App {
                     .tabItem { Label("General", systemImage: "gearshape") }
                 VideoScratchSettings()
                     .tabItem { Label("Video", systemImage: "film") }
+                #if DEBUG
+                AssistantSettingsView(
+                    listening: model.assistant.listening,
+                    stoppedByUser: model.assistant.stoppedByUser,
+                    statusError: model.assistant.lastError,
+                    modelInstalled: model.assistant.describeModelInstalled,
+                    modelDownloading: model.assistant.describeModelDownloading,
+                    modelDownloadProgress: model.assistant.describeModelDownloadProgress,
+                    modelUnavailableReason: model.assistant.describeModelUnavailableReason,
+                    modelError: model.assistant.describeModelError,
+                    onToggle: { model.assistant.setEnabled($0) },
+                    onAllowAgain: { model.assistant.allowAgain() },
+                    onDownloadModel: { model.assistant.downloadDescribeModel() },
+                    onCancelDownload: { model.assistant.cancelDescribeModelDownload() },
+                    onRemoveModel: { model.assistant.removeDescribeModel() }
+                )
+                .tabItem { Label("Claude", systemImage: "sparkles") }
+                #endif
             }
             .tint(DesktopTheme.amber)
         }
@@ -71,8 +92,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             model.mode = .browse
             model.browse.open(url)
         }
+        // `--video project.rbvideo|clips...`: Video mode on a project or clips (for scripts and tests).
+        let videoArgs = Self.launchFiles(after: "--video")
+        if let first = videoArgs.first {
+            model.mode = .video
+            if first.pathExtension.lowercased() == VideoProject.fileExtension {
+                model.video.open(first)
+            } else {
+                model.addToVideo(videoArgs)
+            }
+        }
         // A plain launch: Browse back in the folder the last session left (the Viewer's "Open the last folder at launch" setting).
-        if Self.launchFiles().isEmpty && Self.launchFiles(after: "--browse").isEmpty && Self.launchFiles(after: "--auto").isEmpty {
+        if Self.launchFiles().isEmpty && Self.launchFiles(after: "--browse").isEmpty && Self.launchFiles(after: "--auto").isEmpty && videoArgs.isEmpty {
             model.browse.openLastFolderIfWanted()
         }
         let batch = Self.launchFiles(after: "--auto")
@@ -160,6 +191,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return alert.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
     }
 
+    @MainActor
+    func applicationWillTerminate(_ notification: Notification) {
+        DesktopModel.shared.assistant.stop()
+    }
+
     /** The value after [flag] on the command line (`--import-as looks|film|plain`, for `--auto`). */
     private static func launchValue(after flag: String) -> String? {
         let args = CommandLine.arguments
@@ -218,9 +254,9 @@ struct DesktopCommands: Commands {
             Button("Show Sidecar in Finder") { model.showSidecarInFinder() }.disabled(model.vm.currentURL == nil || !proMode)
         }
         CommandGroup(replacing: .undoRedo) {
-            Button("Undo") { model.undoOrTextUndo() }.keyboardShortcut("z")
+            Button(videoMode && video.undoLabel != nil ? "Undo \(video.undoLabel!)" : "Undo") { model.undoOrTextUndo() }.keyboardShortcut("z")
                 .disabled(packerMode || (browseMode ? false : videoMode ? !video.canUndo : proMode ? !state.canUndo : !(auto.selected.map(auto.canUndo) ?? false)))
-            Button("Redo") { model.redoOrTextRedo() }.keyboardShortcut("z", modifiers: [.command, .shift])
+            Button(videoMode && video.redoLabel != nil ? "Redo \(video.redoLabel!)" : "Redo") { model.redoOrTextRedo() }.keyboardShortcut("z", modifiers: [.command, .shift])
                 .disabled(packerMode || browseMode || (videoMode ? !video.canRedo : proMode ? !state.canRedo : !(auto.selected.map(auto.canRedo) ?? false)))
             Divider()
             Button("Reset All") { model.vm.reset() }.disabled(!ready)

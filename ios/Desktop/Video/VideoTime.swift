@@ -181,6 +181,12 @@ extension VideoClip {
         conformed = false
     }
 
+    /** A speed that changes along the used part of the clip; nil shape = steady speed throughout. */
+    mutating func setRamp(_ shape: VideoRampShape?, factor: Double) {
+        ramp = shape.map { VideoSpeedRamp(shape: $0, factor: factor, from: sourceIn, to: sourceOut) }
+        conformed = false
+    }
+
     /** Speed that plays one recorded frame per frame of a sequence at [fps]; nil when either rate is unknown. */
     static func conformedSpeed(sourceFps: Double, fps: Double) -> Double? {
         guard sourceFps > 0, sourceFps.isFinite, fps > 0, fps.isFinite else { return nil }

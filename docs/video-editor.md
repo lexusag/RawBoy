@@ -180,7 +180,8 @@ clip's name has what concerns its file: **Recorded As**, **Patch Dropped Frames*
 - **Captions** are written down from the speech on this Mac, in Ukrainian or English (or let it decide), word by word; correct the text in the
   list, colour the word being said, burn them in (white with a thin outline, yellow with a black outline as in films, on a
   dark panel, or large and bold) or save SRT / VTT. The first time, a speech model of about 0.6 GB is
-  downloaded (into Application Support); no sound and no text leaves the Mac.
+  downloaded (into Application Support); generating captions sends no sound and no text off the Mac (if you switch on
+  *Let Claude edit* in Settings › Claude, Claude can read the transcripts through the MCP helper).
 
 ### Sound
 
@@ -329,11 +330,31 @@ the timeline's mouse methods and the screens in `VideoEditorUITests.swift`; `RAW
   demosaic, lens shading, white balance, clipped highlights to neutral, camera → Rec.2020, the app's base exposure) into
   Apple Log, ProRes 422 HQ. The shading map holds R, G, B, 1 over the whole sensor, a take is a crop of it (`ShadingArea`).
   Raise `developVersion` when the picture changes: files made before are developed again.
-- `VideoEditorModel.swift` (state, undo, the player) with `VideoEditing` (timeline edits), `VideoStudio` (analyses,
+- `VideoEditorModel.swift` (state, undo, `revision`, the player) with `VideoEditing` (timeline edits), `VideoStudio` (analyses,
   captions, voice), `VideoAutoCovering` (Auto Cover's work in the background and before an export), `VideoSaving`, `VideoExporting`; what is selected and the panel's parts are in `VideoSelection`; the screens are
   `VideoEditorView` (the bars, the panel's place), `VideoStart` (an empty project), `VideoPreview`,
   `VideoTimelineView` (one AppKit canvas, magnified by its scroll view for Interface size), `VideoInspector` + `VideoInspectorParts` + `VideoCoverPanel`, `VideoExportSheet`,
   `VideoMontageSheet`.
+- **MCP assistant (prototype, Debug builds only in Settings):** `ios/DesktopMCP/main.swift` (`rawboy-mcp`, embedded at
+  `Contents/Helpers/rawboy-mcp`, built with MCP Swift SDK 1.0.0) speaks MCP over stdio and forwards calls over a private
+  per-process Unix socket (`~/Library/Application Support/RawBoy Desktop/Assistant/<pid>.sock`, mode `0600` in a `0700`
+  folder, peer UID verified via `getpeereid`) to `ios/Desktop/Assistant/` (`AssistantWire`, `AssistantCatalog`,
+  `AssistantServer`, `AssistantHandler`, `AssistantEdits`, `AssistantEditSchema` (what the client is told about each operation; Foundation only), `AssistantActivity` (the line and Stop), `AssistantJobs`, `FrameDescribing`, `AssistantSettingsView`),
+  `ios/Desktop/Describe/` (`DescribeEngine`, `TransformersTokenizerAdapter`, `DescribeProbe`; app only, `mlx-swift-lm`
+  3.31.3 + `swift-transformers` 1.3.5, taking turns with `MusicMaker` through `MLXShared`: music goes first), and
+  `Desktop/AssistantBridge.swift`. Off by default until switched on in Settings › *Claude*; exposes `rawboy_status`,
+  `video_timeline`, `video_catalog`, `video_transcript`, `video_moments`, `rawboy_jobs` (`list`, `wait`, `cancel`; at most
+  4 background jobs at once), `video_describe` (local Qwen3.5 4B 4-bit VLM downloaded on request into `Application Support/RawBoy Desktop/Describe`,
+  strict JSON schema, one call without `clip` covers the whole timeline, free-text `note` omitted whenever Auto Cover is on or a clip has covers unless *Describe freely* is
+  switched on; requires >= 16 GB RAM, unloads after 60 s idle and on memory pressure; an export stops the frame being described, frees the model and lets describing go on when the last export is over; `RAWBOY_DESCRIBE_PROBE`
+  for local benchmarking), `video_analyse` (`transcribe` only, saving transcripts as one labelled undo step without
+  setting `captions.burnIn`), `video_edit` (pure `AssistantEdits` applying `keep_ranges`, `split`, `trim`, `move`, `remove`,
+  `hide`, `speed`, `transition`, `grade`, `title`, `sound`, `framing`, `version`, `captions`, `marker` with `"as"`/`"$name"`
+  bindings as one labelled undo step shown in the Edit menu as *Undo Claude: …*, worked out on a copy off the main actor and put in only if `expected_revision` still holds, waiting up to 5 s while dragging, never touching selection/playhead/active version, and refusing any edit
+  that weakens covers, Auto Cover, Detection, *Bare skin only* or `coversShown` in any version, or trims a covered clip out past what its cover follows), `video_undo` (undoes only Claude's own newest undo step), and `video_show` (selects a clip and seeks the
+  playhead). While a call or job runs, and for 10 s after a call, the Video window shows `"Claude: …"` with a **Stop** button that cancels client jobs
+  and refuses further calls until the user clicks **Allow Again** (in the Video window or Settings › *Claude*). No images are
+  sent to the client yet.
 
 ## Not yet
 
