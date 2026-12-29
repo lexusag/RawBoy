@@ -106,7 +106,7 @@ bool decodeAny(const uint8_t* data, size_t size, DecodedImage& out, std::string&
 #if RAWBOY_WITH_DNG_SDK
     if (!ok && looksLikeTiff(data, size)) {
         out = DecodedImage();
-        ok = decodeWithDngSdk(data, size, out, dngError);
+        ok = decodeWithDngSdk(data, size, out, dngError, black);
     }
 #endif
     if (!ok && !dngError.empty() && dngError != "not a DNG") error = dngError + "; " + error;

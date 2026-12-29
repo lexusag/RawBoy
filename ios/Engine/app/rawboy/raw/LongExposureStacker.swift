@@ -72,6 +72,7 @@ public final class LongExposureStacker {
             )
         }
         guard let h else { return nil }
+        if extendHighlights { rb_long_exposure_detect_clip(h) }
         self.width = width
         self.height = height
         self.mode = mode

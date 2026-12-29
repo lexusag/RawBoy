@@ -90,6 +90,8 @@ RBImage* rb_open_black(const uint8_t* data, size_t size, float extraBlack, bool 
     // below the white level after burst merges and DR tail frames: find each channel's real clip so blown white stays
     // neutral instead of magenta. Pro, Auto and Desktop decode as before.
     black.clipPlateau = exactBlack && pedestal < 0.0f;
+    // The raws it compressed as JPEG XL (only the DNG SDK reads those) must open as the original did: same level, white, highlights.
+    black.sdkAsLibRaw = black.clipPlateau;
     return openWith(data, size, extraBlack, false, black, error, errorSize);
 }
 
@@ -426,19 +428,20 @@ size_t rb_sync_heal(RBImage* image, const float* spots, size_t spotCount, const 
 }
 
 int rb_dng_rewrite(const uint8_t* dng, size_t dngSize, const uint8_t* previewJpeg, size_t previewSize,
-                   float baselineExposureDelta, uint8_t** out, size_t* outSize, char* error, size_t errorSize) {
+                   float baselineExposureDelta, bool lossyJxl, bool lossyLinear, uint8_t** out, size_t* outSize,
+                   char* error, size_t errorSize) {
     if (out) *out = nullptr;
     if (outSize) *outSize = 0;
 #if RAWBOY_WITH_DNG_SDK
     const bool hasPreview = previewJpeg != nullptr && previewSize > 0;
     const bool hasBaseline = std::isfinite(baselineExposureDelta) && baselineExposureDelta != 0.0f;
-    if (!dng || dngSize == 0 || (!hasPreview && !hasBaseline) || !out || !outSize) return 1;
+    if (!dng || dngSize == 0 || (!hasPreview && !hasBaseline && !lossyJxl && !lossyLinear) || !out || !outSize) return 1;
     try {
         std::vector<uint8_t> result;
         std::string err;
-        const auto r = rawboy::rewriteDng(dng, dngSize, false, 0.2f, 5, hasPreview ? previewJpeg : nullptr,
+        const auto r = rawboy::rewriteDng(dng, dngSize, lossyJxl, 0.2f, 5, hasPreview ? previewJpeg : nullptr,
                                           hasPreview ? previewSize : 0, result, err,
-                                          hasBaseline ? baselineExposureDelta : 0.0f);
+                                          hasBaseline ? baselineExposureDelta : 0.0f, false, lossyLinear);
         if (r == rawboy::TranscodeResult::NotApplicable) return 1;
         if (r == rawboy::TranscodeResult::Failed) {
             if (error && errorSize > 0) {
@@ -478,7 +481,7 @@ int rb_dng_embed_preview(const uint8_t* dng, size_t dngSize, const uint8_t* prev
         if (outSize) *outSize = 0;
         return 1;
     }
-    return rb_dng_rewrite(dng, dngSize, previewJpeg, previewSize, 0.0f, out, outSize, error, errorSize);
+    return rb_dng_rewrite(dng, dngSize, previewJpeg, previewSize, 0.0f, false, false, out, outSize, error, errorSize);
 }
 
 void rb_dng_free(uint8_t* buffer) { std::free(buffer); }
@@ -726,6 +729,11 @@ void rb_burst_set_color(RBBurstMerger* merger, const int* cfa, const float* neut
     merger->merger.setColor(cfa, neutral);
 }
 
+void rb_burst_detect_clip(RBBurstMerger* merger) {
+    if (!merger) return;
+    merger->merger.detectClip();
+}
+
 const uint16_t* rb_burst_finish(RBBurstMerger* merger) {
     if (!merger) return nullptr;
     try {
@@ -747,6 +755,8 @@ void rb_burst_output_levels(const RBBurstMerger* merger, float* out) {
     out[4] = levels.white;
     out[5] = levels.extraBaselineEv;
 }
+
+float rb_burst_recovered_ev(const RBBurstMerger* merger) { return merger ? merger->merger.outputLevels().recoveredEv : 0.0f; }
 
 size_t rb_burst_frame_weights(const RBBurstMerger* merger, float* out, size_t cap) {
     if (!merger) return 0;
@@ -800,6 +810,11 @@ int rb_long_exposure_add_highlight_frame(RBLongExposure* stacker, const uint8_t*
     } catch (...) {
         return -1;
     }
+}
+
+void rb_long_exposure_detect_clip(RBLongExposure* stacker) {
+    if (!stacker) return;
+    stacker->stacker.detectClip();
 }
 
 const uint16_t* rb_long_exposure_finish(RBLongExposure* stacker) {

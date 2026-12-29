@@ -98,6 +98,11 @@ func tr(_ text: String, _ args: Any?...) -> String { Strings.translate(text, arg
 /** The light of a photo: "Light" in the table is a weight ("Легка"). */
 func trLightTab() -> String { Strings.effective() == "uk" ? "Світло" : "Light" }
 
+/** A choice list's "On" / "Off": the table's are short ones for switches' values ("Увімк."). */
+func trSwitched(_ on: Bool) -> String {
+    Strings.effective() == "uk" ? (on ? "Увімкнено" : "Вимкнено") : (on ? "On" : "Off")
+}
+
 /** Plural-aware frame count label (English: "1 frame" / "4 frames"; Ukrainian: "1 кадр" / "4 кадри" / "8 кадрів"). */
 func trFrames(_ count: Int) -> String {
     if Strings.effective() == "uk" {

@@ -1,4 +1,5 @@
 import Photos
+@testable import RawBoyEngine
 import XCTest
 
 /** Camera's on-disk home for shots not yet in Photos (`Camera/capture/UnsavedStore.swift`). */
@@ -151,6 +152,34 @@ final class UnsavedStoreTests: XCTestCase {
         XCTAssertEqual(UnsavedStore.files(in: UnsavedStore.ready).map(\.lastPathComponent), ["IMG_12.dng"])
         XCTAssertEqual(try Data(contentsOf: UnsavedStore.readyURL(name: "IMG_12", ext: "dng")), Data([8, 8]))
         // A developed file with no shot left is dropped.
+        XCTAssertTrue(UnsavedStore.files(in: UnsavedStore.developed).isEmpty)
+    }
+
+    /** The original raw is deleted for a compressed DNG: only a file that opens may take its name. */
+    func testACompressedDngGetsItsNameOnlyWhenItOpens() throws {
+        try XCTSkipUnless(RawImage.hasDngSdk, "built without Adobe DNG SDK")
+        let (width, height) = (512, 384)
+        var rng = SystemRandomNumberGenerator()
+        let pixels = (0..<(width * height * 3)).map { _ in UInt16.random(in: 2000...40000, using: &rng) }
+        let original = SyntheticLinearDng.build(width: width, height: height, pixels: pixels)
+        let good = try XCTUnwrap(DngPreview.rewrite(dng: original, compress: true))
+
+        let url = try UnsavedStore.storeCompressed(good, name: "IMG_21", pixels: width * height)
+        XCTAssertEqual(url.lastPathComponent, "IMG_21.dng")
+        XCTAssertEqual(try Data(contentsOf: url), good)
+        XCTAssertEqual(UnsavedStore.files(in: UnsavedStore.developed).map(\.lastPathComponent), ["IMG_21.dng"])
+        try FileManager.default.removeItem(at: url)
+
+        XCTAssertThrowsError(try UnsavedStore.storeCompressed(good.prefix(good.count / 2), name: "IMG_22", pixels: width * height))
+        XCTAssertThrowsError(try UnsavedStore.storeCompressed(good, name: "IMG_22", pixels: 4 * width * height))
+        XCTAssertTrue(UnsavedStore.files(in: UnsavedStore.developed).isEmpty)
+    }
+
+    func testRecoverQueuedIgnoresACompressedDngNotCheckedYet() throws {
+        _ = try UnsavedStore.store(Data([1]), name: "IMG_23", inApp: false)
+        try Data([8, 8]).write(to: UnsavedStore.developedURL(name: "IMG_23", ext: "dng.part"))
+        XCTAssertEqual(UnsavedStore.recoverQueued(), 1)
+        XCTAssertEqual(try Data(contentsOf: UnsavedStore.readyURL(name: "IMG_23", ext: "dng")), Data([1]))
         XCTAssertTrue(UnsavedStore.files(in: UnsavedStore.developed).isEmpty)
     }
 

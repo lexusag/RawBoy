@@ -50,6 +50,15 @@ constexpr Mat3 kXyzToRec2020 = {{{1.7166511880, -0.3556707838, -0.2533662814},
                                  {-0.6666843518, 1.6164812366, 0.0157685458},
                                  {0.0176398574, -0.0427706133, 0.9421031212}}};
 
+constexpr Mat3 kSrgbToRec2020 = {{{0.6274040, 0.3292820, 0.0433136},
+                                  {0.0690970, 0.9195400, 0.0113612},
+                                  {0.0163916, 0.0880132, 0.8955950}}};
+
+/** Linear sRGB -> XYZ (D65), with LibRaw's digits. */
+constexpr Mat3 kSrgbToXyz = {{{0.4124564, 0.3575761, 0.1804375},
+                              {0.2126729, 0.7151522, 0.0721750},
+                              {0.0193339, 0.1191920, 0.9503041}}};
+
 constexpr Mat3 kBradford = {{{0.8951, 0.2664, -0.1614},
                              {-0.7502, 1.7135, 0.0367},
                              {0.0389, -0.0685, 1.0296}}};
@@ -63,6 +72,19 @@ inline Mat3 bradfordAdaptation(const Vec3& srcWhite, const Vec3& dstWhite) {
     Mat3 scale{};
     for (int i = 0; i < 3; ++i) scale.m[i][i] = d[i] / s[i];
     return multiply(inv, multiply(scale, kBradford));
+}
+
+/** The chromaticity of a camera neutral, into (x, y); left alone when it is no plausible white. */
+inline void whiteOfNeutral(const Mat3& xyzFromCam, const Vec3& neutral, double& x, double& y) {
+    const Vec3 xyz = multiply(xyzFromCam, neutral);
+    const double sum = xyz[0] + xyz[1] + xyz[2];
+    if (!(sum > 0)) return;
+    const double cx = xyz[0] / sum;
+    const double cy = xyz[1] / sum;
+    if (cx > 0.2 && cx < 0.6 && cy > 0.2 && cy < 0.5) {
+        x = cx;
+        y = cy;
+    }
 }
 
 /**

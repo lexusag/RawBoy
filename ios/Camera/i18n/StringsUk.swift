@@ -2632,4 +2632,50 @@ let ukrainian: [String: String] = [
         "Скасувати старт",
     "The series is about to start. Press again to cancel":
         "Серія зараз почнеться. Щоб скасувати, натисніть ще раз",
+    "Files":
+        "Файли",
+    "What to keep":
+        "Що зберігати",
+    "Photo + RAW":
+        "Фото + RAW",
+    "HEIC instead of JPEG":
+        "HEIC замість JPEG",
+    "Smaller photos: %s px on the long side.":
+        "Менші фото: %s px по довшій стороні.",
+    "For new photos and videos.":
+        "Для нових фото й відео.",
+    "ProRAW is cleaner in low light.":
+        "ProRAW чистіший при слабкому світлі.",
+    "Compress (JPEG XL)":
+        "Стискати (JPEG XL)",
+    "Smaller DNG with slight loss. Some apps can't open them. Timelapse and 48 MP ProRAW aren't compressed yet.":
+        "Менші DNG з невеликими втратами. Деякі програми їх не відкривають. Таймлапс і ProRAW 48 МП поки без стиснення.",
+    "Photos and Files show it.":
+        "Його показують «Фото» й «Файли».",
+    "Auto: 4 frames in dim light, more in the dark.":
+        "Авто: 4 кадри при слабкому світлі, більше в темряві.",
+    "More frames: cleaner shadows, a longer wait.":
+        "Більше кадрів: чистіші тіні, довше чекати.",
+    "Highlight bracket":
+        "Брекетинг світлих тонів",
+    "Experimental: two −2 EV frames save bright areas.":
+        "Експеримент: два кадри −2 EV рятують яскраві місця.",
+    "Range (DR)":
+        "Діапазон (DR)",
+    "Softer highlights for DR +1 and +2. Auto turns DR on only when bright areas are about to clip.":
+        "М’якші світлі тони для DR +1 і +2. Auto вмикає DR, лише коли яскраві місця ось-ось пересвітяться.",
+    "Local tone":
+        "Локальне тонування",
+    "Experimental: opens dark areas on DR shots. Skipped when the phone is hot.":
+        "Експеримент: відкриває темні ділянки на кадрах з DR. Пропускається, коли телефон гарячий.",
+    "Curve + local tone":
+        "Крива + тонування",
+    "RAW compression":
+        "Стиснення RAW",
+    "Original without compression":
+        "Оригінал без стиснення",
+    "Smaller DNG, slight loss":
+        "Менший DNG, невеликі втрати",
+    "Touch and hold RAW at the top to save RAW compressed (JPEG XL) or not.":
+        "Утримуйте RAW угорі, щоб вибрати, чи стискати RAW (JPEG XL).",
 ]

@@ -103,6 +103,8 @@ final class CameraController: NSObject, @unchecked Sendable {
         let frameWeights: [Float]
         /** Extra EV added to DNG `BaselineExposure` (non-zero when highlight bracket extended range). */
         let extraBaselineEv: Float
+        /** Highlight range the tail frames won over the base frames, EV (`BurstMerger.recoveredEv`). */
+        let recoveredEv: Float
         let iso: Float
         let exposureSeconds: Float
         let compensationEv: Float
@@ -3215,6 +3217,7 @@ final class CameraController: NSObject, @unchecked Sendable {
                 effectiveFrames: 1,
                 frameWeights: [],
                 extraBaselineEv: 0,
+                recoveredEv: 0,
                 iso: single.iso,
                 exposureSeconds: single.exposureSeconds,
                 compensationEv: single.compensationEv,
@@ -3330,6 +3333,7 @@ final class CameraController: NSObject, @unchecked Sendable {
             effectiveFrames: finished.effectiveFrames,
             frameWeights: finished.weights,
             extraBaselineEv: finished.extraBaselineEv,
+            recoveredEv: finished.recoveredEv,
             iso: baseSpec.iso,
             exposureSeconds: Float(Double(baseSpec.exposureNs) / 1e9),
             compensationEv: compEv,
@@ -3801,6 +3805,7 @@ let gate = ChunkGate()
             let effectiveFrames: Float
             let weights: [Float]
             let extraBaselineEv: Float
+            var recoveredEv: Float = 0
         }
 
         private static let finishQueue = DispatchQueue(label: "app.rawboy.camera.burstFinish", qos: .userInitiated)
@@ -3861,7 +3866,8 @@ let gate = ChunkGate()
                 framesCaptured: count,
                 effectiveFrames: eff,
                 weights: weights,
-                extraBaselineEv: levels.extraBaselineEv
+                extraBaselineEv: levels.extraBaselineEv,
+                recoveredEv: m.recoveredEv
             )
         }
 
@@ -5076,9 +5082,10 @@ let gate = ChunkGate()
             )))
         }
     }
+    #endif
 
     /** Current app physical memory footprint (`phys_footprint`) in MiB, or -1 if unavailable. */
-    private static func processFootprintMB() -> Double {
+    static func processFootprintMB() -> Double {
         var info = task_vm_info_data_t()
         var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
         let kr = withUnsafeMutablePointer(to: &info) { ptr in
@@ -5089,7 +5096,6 @@ let gate = ChunkGate()
         guard kr == KERN_SUCCESS else { return -1 }
         return Double(info.phys_footprint) / 1_048_576.0
     }
-    #endif
 
     /** Remaining app memory headroom (`os_proc_available_memory`) in MiB. */
     static func procAvailableMemoryMB() -> Double {

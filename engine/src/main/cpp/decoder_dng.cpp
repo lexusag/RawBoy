@@ -4,7 +4,10 @@
 // Licences: licenses/THIRD_PARTY_NOTICES.txt.
 
 #include "rawboy.h"
+#include "clip_plateau.h"
 #include "color_math.h"
+#include "dng_camera_negative.h"
+#include "gain_evaluator.h"
 
 #include "dng_auto_ptr.h"
 #include "dng_camera_profile.h"
@@ -12,19 +15,25 @@
 #include "dng_exceptions.h"
 #include "dng_exif.h"
 #include "dng_host.h"
+#include "dng_ifd.h"
 #include "dng_image.h"
 #include "dng_info.h"
 #include "dng_negative.h"
+#include "dng_opcode_list.h"
+#include "dng_opcodes.h"
 #include "dng_orientation.h"
 #include "dng_pixel_buffer.h"
 #include "dng_rect.h"
 #include "dng_stream.h"
+#include "dng_tag_values.h"
 #include "dng_xy_coord.h"
 
 #include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <string>
 
 namespace {
@@ -96,9 +105,180 @@ void readMetadata(const dng_exif& e, PhotoMetadata& m) {
     }
 }
 
+/** What the conversion LibRaw's way needs from a negative (BlackFix::sdkAsLibRaw). */
+struct LibRawWay {
+    Mat3 camFromXyz{};  // AnalogBalance x CameraCalibration x the D65 (else a daylight) ColorMatrix, as dngCamFromXyz
+    double neutral[3] = {1, 1, 1};
+};
+
+/** False when the original wasn't read by LibRaw either, or a tag is missing: the usual conversion then. Before stage 3. */
+bool libRawWay(dng_negative& negative, LibRawWay& out) {
+    const dng_mosaic_info* mosaic = negative.GetMosaicInfo();
+    if (negative.ColorChannels() != 3 || !negative.HasCameraNeutral()) return false;
+    // iPhone selfie Bayer DNGs (see decodeWithLibRaw): the SDK reads their originals too, and their edits hold its white.
+    const dng_exif* exif = negative.GetExif();
+    const dng_rect frame = negative.Stage2Image()->Bounds();
+    if (mosaic && frame.H() > frame.W() && exif && std::string(exif->fMake.Get()) == "Apple") return false;
+
+    dng_camera_profile profile;
+    if (!negative.GetProfileByID(dng_camera_profile_id(), profile)) return false;
+    const uint32 light[2] = {profile.CalibrationIlluminant1(), profile.CalibrationIlluminant2()};
+    const bool has[2] = {profile.HasColorMatrix1(), profile.HasColorMatrix2()};
+    int pick = -1;
+    for (int pass = 0; pass < 2 && pick < 0; ++pass)
+        for (int i = 0; i < 2 && pick < 0; ++i) {
+            const bool daylight = light[i] == lsDaylight || light[i] == lsD55 || light[i] == lsD75 || light[i] == lsD50 ||
+                                  light[i] == lsFlash;
+            if (has[i] && (pass == 0 ? light[i] == lsD65 : daylight)) pick = i;
+        }
+    if (pick < 0) return false;
+    const dng_matrix color = pick == 0 ? profile.ColorMatrix1() : profile.ColorMatrix2();
+    const dng_matrix calibration = pick == 0 ? negative.CameraCalibration1() : negative.CameraCalibration2();
+    const bool calibrated = calibration.Rows() == 3 && calibration.Cols() == 3;
+    for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 3; ++c) {
+            double v = 0;
+            for (int k = 0; k < 3; ++k) v += (calibrated ? calibration[r][k] : (r == k ? 1.0 : 0.0)) * color[k][c];
+            out.camFromXyz.m[r][c] = negative.AnalogBalance(r) * v;
+        }
+        out.neutral[r] = negative.CameraNeutral()[r];
+        if (!(out.neutral[r] > 0)) return false;
+    }
+    Mat3 inverse{};
+    return invert(out.camFromXyz, inverse);
+}
+
+/** What the original's file said of its clipping (kPrivateBrightest): zeros without a note. */
+struct ClipNote {
+    /** The file has the note: RawBoy Camera compressed it. */
+    bool present = false;
+    float brightest = 0;
+    float plateau[3] = {0, 0, 0};
+    /** The note has the plateaus (files of the first builds that compressed hold the brightest sample alone). */
+    bool hasPlateaus = false;
+};
+
+ClipNote clipNote(const dng_info& info, const uint8_t* data, size_t size) {
+    ClipNote note;
+    const uint64 offset = info.fShared->fDNGPrivateDataOffset, count = info.fShared->fDNGPrivateDataCount;
+    constexpr size_t name = sizeof kPrivateBrightest;
+    if (count <= name || offset > size || count > size - offset) return note;
+    if (std::memcmp(data + offset, kPrivateBrightest, name) != 0) return note;
+    note.present = true;
+    const std::string text(reinterpret_cast<const char*>(data + offset + name), static_cast<size_t>(count - name));
+    float* values[4] = {&note.brightest, &note.plateau[0], &note.plateau[1], &note.plateau[2]};
+    const char* at = text.c_str();
+    int read = 0;
+    for (float* value : values) {
+        char* end = nullptr;
+        const double v = std::strtod(at, &end);
+        if (end == at) break;
+        if (v > 0 && v <= 1) *value = static_cast<float>(v);
+        at = end;
+        ++read;
+    }
+    note.hasPlateaus = read == 4;
+    return note;
+}
+
+/** Whether RawBoy's own lens code does everything in the negative's OpcodeList3. */
+bool ownLensOpcodes(const dng_opcode_list& list) {
+    for (uint32 i = 0; i < list.Count(); ++i) {
+        const uint32 id = list.Entry(i).OpcodeID();
+        if (id != dngOpcode_WarpRectilinear && id != dngOpcode_FixVignetteRadial && id != dngOpcode_GainMap) return false;
+    }
+    return true;
+}
+
+/** How far lossy JPEG XL spreads the pile of clipped samples, of 65535 (distance 0.2, an iPhone's Bayer raw). */
+constexpr float kLossySpread = 240.0f;
+
+/**
+ * [cam] (camera RGB, 0..1 of the file's range, sensor orientation) -> out.rgb, step for step as decodeWithLibRaw does it.
+ * out.lens holds the OpcodeList3 the SDK was kept from applying, if any. [note]: clipNote. [lossy]: the samples were
+ * stored as lossy JPEG XL. [pedestal]: how far below black, of the file's range, the noise is kept (0: clipped at black).
+ */
+bool convertAsLibRaw(const std::vector<float>& cam, int w, int h, bool cfa, const LibRawWay& way, bool clipPlateau,
+                     const ClipNote& note, bool lossy, float exposure, float pedestal, DecodedImage& out) {
+    // LibRaw's rgb_cam: sRGB -> camera with each row summing to 1 (white stays white), inverted.
+    Mat3 camFromRgb = multiply(way.camFromXyz, kSrgbToXyz);
+    for (auto& row : camFromRgb.m) {
+        const double sum = row[0] + row[1] + row[2];
+        if (!(sum > 0)) return false;
+        for (double& v : row) v /= sum;
+    }
+    Mat3 rgbFromCam{}, xyzFromCam{};
+    if (!invert(camFromRgb, rgbFromCam) || !invert(way.camFromXyz, xyzFromCam)) return false;
+    const Mat3 toRec2020 = multiply(kSrgbToRec2020, rgbFromCam);
+    float m[9];
+    for (int r = 0; r < 3; ++r)
+        for (int c = 0; c < 3; ++c) m[r * 3 + c] = static_cast<float>(toRec2020.m[r][c]) * exposure / 65535.0f;
+
+    // LibRaw takes the brightest sample for the white level when that is over 3/4 of the file's (adjust_maximum): an
+    // iPhone's Bayer sensor clips at 3567 of WhiteLevel 4095, and measured against 4095 nothing counts as blown.
+    const float brightest = note.brightest > 0.0f ? note.brightest : *std::max_element(cam.begin(), cam.end());
+    const float white = brightest > 0.75f && brightest < 1.0f ? brightest : 1.0f;
+    const double least = std::min({way.neutral[0], way.neutral[1], way.neutral[2]});
+    float gain[3], clip[3];
+    for (int c = 0; c < 3; ++c) {
+        clip[c] = static_cast<float>(least / way.neutral[c]) * 65535.0f;
+        gain[c] = clip[c] / white;
+    }
+    if (clipPlateau && cfa && lossy && note.hasPlateaus) {
+        // Looked for in the original, before compression (detectClipPlateaus' own limits).
+        for (int c = 0; c < 3; ++c) {
+            const float at = note.plateau[c] * gain[c];
+            if (at >= 0.1f * clip[c] && at < 0.995f * clip[c]) clip[c] = at;
+        }
+    } else if (clipPlateau && cfa) {
+        std::vector<uint16_t> levels(cam.size());
+        parallelRows(h, [&](int begin, int end) {
+            for (size_t i = size_t(begin) * w * 3; i < size_t(end) * w * 3; ++i)
+                levels[i] = static_cast<uint16_t>(std::clamp(cam[i] * gain[i % 3], 0.0f, 65535.0f));
+        });
+        const float none[3] = {0, 0, 0};
+        const auto spreadOf = [](float g) { return std::max(2, static_cast<int>(kLossySpread * g / 65535.0f)); };
+        const int spread[3] = {spreadOf(gain[0]), spreadOf(gain[1]), spreadOf(gain[2])};
+        detectClipPlateaus(levels.data(), size_t(w) * h, 3, 1.0f, none, clip, lossy ? spread : nullptr);
+    }
+    out.clipLevel = (clip[0] + clip[1] + clip[2]) / 3.0f * exposure / 65535.0f;
+    // decodeWithLibRaw's keepBelow and nearBlack: negatives survive only near black, not in a saturated colour after the matrix.
+    const float footroom = pedestal / white * 65535.0f;
+    const float keepBelow = -footroom * exposure / 65535.0f;
+    const float nearBlack = 2.0f * footroom;
+
+    std::vector<MapPlane> maps[3];
+    for (const GainMap& g : out.lens.gainMaps)
+        for (uint32_t p = g.plane; p < g.plane + g.planes && p < 3; ++p) maps[p].push_back({&g, p - g.plane});
+    const GainEvaluator gains[3] = {GainEvaluator(maps[0], w), GainEvaluator(maps[1], w), GainEvaluator(maps[2], w)};
+    parallelRows(h, [&](int begin, int end) {
+        std::vector<std::vector<float>> rows[3];
+        for (int y = begin; y < end; ++y) {
+            for (int c = 0; c < 3; ++c)
+                if (!gains[c].empty()) gains[c].prepareRow(double(y) / h, rows[c]);
+            const float* in = cam.data() + size_t(y) * w * 3;
+            uint16_t* o = out.rgb.data() + size_t(y) * w * 3;
+            for (int x = 0; x < w; ++x, in += 3, o += 3) {
+                float c[3] = {in[0] * gain[0], in[1] * gain[1], in[2] * gain[2]};
+                blendClipped(c, clip);
+                for (int k = 0; k < 3; ++k)
+                    if (!gains[k].empty()) c[k] *= gains[k].gain(rows[k], x);
+                const bool dark = keepBelow < 0.0f && std::max({c[0], c[1], c[2]}) < nearBlack;
+                for (int r = 0; r < 3; ++r) {
+                    const float v = m[r * 3] * c[0] + m[r * 3 + 1] * c[1] + m[r * 3 + 2] * c[2];
+                    o[r] = dark ? floatToHalfSigned(v, keepBelow) : floatToHalf(v);
+                }
+            }
+        }
+    });
+    out.shading = averageGrid(maps[1]);
+    whiteOfNeutral(xyzFromCam, {way.neutral[0], way.neutral[1], way.neutral[2]}, out.whiteX, out.whiteY);
+    return true;
+}
+
 }  // namespace
 
-bool decodeWithDngSdk(const uint8_t* data, size_t size, DecodedImage& out, std::string& error) {
+bool decodeWithDngSdk(const uint8_t* data, size_t size, DecodedImage& out, std::string& error, const BlackFix& black) {
     try {
         dng_host host;
         dng_stream stream(data, static_cast<uint32>(size));
@@ -111,11 +291,32 @@ bool decodeWithDngSdk(const uint8_t* data, size_t size, DecodedImage& out, std::
             return false;
         }
 
-        AutoPtr<dng_negative> negative(host.Make_dng_negative());
+        const dng_ifd& mainIfd = *info.fIFD[info.fMainIndex];
+        const bool lossy = mainIfd.fCompression == ccJXL && mainIfd.fJXLDistance > 0.0f;
+        // Only the raws RawBoy Camera compressed itself, by their note: any other DNG opens the SDK's usual way.
+        const ClipNote note = black.sdkAsLibRaw ? clipNote(info, data, size) : ClipNote();
+        // They keep the noise below black (dng_camera_negative.h).
+        AutoPtr<dng_negative> negative(note.present && lossy ? CameraNegative::make(host) : host.Make_dng_negative());
         negative->Parse(host, stream, info);
         negative->PostParse(host, stream, info);
         negative->ReadStage1Image(host, stream, info);
         negative->BuildStage2Image(host);
+        LibRawWay way;
+        const bool asLibRaw = note.present && libRawWay(*negative, way);
+        const bool cfa = negative->GetMosaicInfo() != nullptr;
+        // LibRaw's path blends highlights before any lens gain and leaves the warp and the vignette to the GPU. Applied by the
+        // SDK, they come first, and light they lift past the white level is cut. (Its frame is the file's active area.)
+        if (asLibRaw && negative->DefaultCropArea() == negative->Stage2Image()->Bounds() &&
+            ownLensOpcodes(negative->OpcodeList3())) {
+            LensOpcodes lens;
+            parseDngOpcodes(data, size, lens);
+            // OpcodeList2 is the SDK's: a lossy mosaic's holds the curve its samples were stored with.
+            lens.gainMaps.erase(std::remove_if(lens.gainMaps.begin(), lens.gainMaps.end(),
+                                               [](const GainMap& g) { return g.list != 3; }),
+                                lens.gainMaps.end());
+            out.lens = std::move(lens);
+            negative->OpcodeList3().Clear();
+        }
         negative->BuildStage3Image(host);  // demosaiced, linear camera RGB
 
         const dng_image* stage3 = negative->Stage3Image();
@@ -158,6 +359,12 @@ bool decodeWithDngSdk(const uint8_t* data, size_t size, DecodedImage& out, std::
                 const uint16_t v = floatToHalf(std::min(cam[i], 1.0f) * exposure);
                 out.rgb[i * 3] = out.rgb[i * 3 + 1] = out.rgb[i * 3 + 2] = v;
             }
+        } else if (asLibRaw && convertAsLibRaw(cam, out.width, out.height, cfa, way, black.clipPlateau,
+                                                   note, lossy, exposure,
+                                                   // exactBlack's automatic pedestal; a mosaic with a preserved black only.
+                                                   cfa && black.pedestal < 0.0f && negative->Stage3BlackLevel() > 0 ? 0.0025f : 0.0f,
+                                                   out)) {
+            // Done.
         } else {
             // The ColorMatrix alone, as the LibRaw path converts. A profile's ForwardMatrix is made together with its
             // HueSatMap and LookTable, which put back the saturation it leaves out (Adobe Standard's for a Sony A7 III
@@ -234,7 +441,7 @@ bool decodeWithDngSdk(const uint8_t* data, size_t size, DecodedImage& out, std::
             out.iso = static_cast<float>(exif->fISOSpeedRatings[0]);
             readMetadata(*exif, out.metadata);
         }
-        // The SDK applies OpcodeList2/3 itself, so no lens data is passed on to the GPU.
+        // The SDK applies OpcodeList2/3 itself, so no lens data is passed on to the GPU (but see asLibRaw).
         out.sensorWidth = out.width;
         out.sensorHeight = out.height;
         out.orientation = static_cast<int>(negative->Orientation().GetTIFF());

@@ -57,12 +57,35 @@ inline int findClipPlateau(const std::vector<uint32_t>& hist, size_t pixels, dou
 }
 
 /**
+ * findClipPlateau for samples that went through lossy compression, which spreads the pile over about [step] bins: looked for in
+ * cells of [step], at four offsets, since the pile may lie across two cells. The pile's own mean, or -1.
+ */
+inline int findSpreadPlateau(const std::vector<uint32_t>& hist, size_t pixels, int step) {
+    if (hist.size() != 65536 || step <= 1) return findClipPlateau(hist, pixels);
+    for (int phase = 0; phase < 4; ++phase) {
+        const int shift = phase * step / 4;
+        std::vector<uint32_t> cells(65536, 0);
+        for (int v = 0; v < 65536; ++v) cells[std::min(65535, (v + shift) / step * step)] += hist[v];
+        const int cell = findClipPlateau(cells, pixels);
+        if (cell < 0) continue;
+        double sum = 0.0, count = 0.0;
+        for (int v = std::max(0, cell - shift); v < std::min(65536, cell - shift + step); ++v) {
+            sum += double(hist[v]) * v;
+            count += hist[v];
+        }
+        if (count > 0.0) return static_cast<int>(sum / count + 0.5);
+    }
+    return -1;
+}
+
+/**
  * Lowers [clip] (per camera channel, in the output units of the decoder's loop: value * fixGain - blackOut) to each
  * channel's real plateau when it sits clearly under the theoretical clip (0.1 .. 0.995 of it). [src] is LibRaw's
  * white balanced image, [step] values per pixel. Channels without a plateau keep theirs.
+ * [spread]: per channel, how many bins lossy compression spreads a value over (findSpreadPlateau); null for untouched samples.
  */
 inline void detectClipPlateaus(const uint16_t* src, size_t pixels, int step, float fixGain, const float blackOut[3],
-                               float clip[3]) {
+                               float clip[3], const int* spread = nullptr) {
     std::vector<uint32_t> hist[3] = {std::vector<uint32_t>(65536, 0), std::vector<uint32_t>(65536, 0),
                                      std::vector<uint32_t>(65536, 0)};
     const uint16_t* p = src;
@@ -72,7 +95,7 @@ inline void detectClipPlateaus(const uint16_t* src, size_t pixels, int step, flo
         ++hist[2][p[2]];
     }
     for (int c = 0; c < 3; ++c) {
-        const int v = findClipPlateau(hist[c], pixels);
+        const int v = spread ? findSpreadPlateau(hist[c], pixels, spread[c]) : findClipPlateau(hist[c], pixels);
         if (v < 0) continue;
         const float out = float(v) * fixGain - blackOut[c];
         if (out >= 0.1f * clip[c] && out < 0.995f * clip[c]) clip[c] = out;
