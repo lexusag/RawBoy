@@ -1147,6 +1147,62 @@ final class VideoPipelineTests: XCTestCase {
         }
     }
 
+    /** Gets a white picture of the frame after instead of the one at half a second, as often as [start] says. */
+    private class EarlyCompositor: VideoGradeCompositor, @unchecked Sendable {
+        private static let lock = NSLock()
+        nonisolated(unsafe) private static var left = 0
+
+        static func start(times: Int) { lock.withLock { left = times } }
+
+        override func sourceFrame(_ request: AVAsynchronousVideoCompositionRequest, _ id: CMPersistentTrackID) -> CVPixelBuffer? {
+            let frame = super.sourceFrame(request, id)
+            guard let frame, abs(request.compositionTime.seconds - 0.5) < 0.001 else { return frame }
+            let isWrong = Self.lock.withLock { () -> Bool in
+                Self.left -= 1
+                return Self.left >= 0
+            }
+            guard isWrong else { return frame }
+            var white: CVPixelBuffer?
+            CVPixelBufferCreate(nil, CVPixelBufferGetWidth(frame), CVPixelBufferGetHeight(frame), kCVPixelFormatType_64RGBAHalf,
+                                [kCVPixelBufferMetalCompatibilityKey: true, kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary] as CFDictionary, &white)
+            guard let white else { return frame }
+            CVPixelBufferLockBaseAddress(white, [])
+            let values = CVPixelBufferGetBytesPerRow(white) / 2 * CVPixelBufferGetHeight(white)
+            CVPixelBufferGetBaseAddress(white)?.assumingMemoryBound(to: Float16.self).update(repeating: 1, count: values)
+            CVPixelBufferUnlockBaseAddress(white, [])
+            CVBufferSetAttachment(white, kCVBufferMovieTimeKey, [kCVBufferTimeValueKey: 16, kCVBufferTimeScaleKey: 30] as CFDictionary, .shouldPropagate)
+            return white
+        }
+    }
+
+    private final class EarlyDeepCompositor: EarlyCompositor, @unchecked Sendable {
+        override var requiredPixelBufferAttributesForRenderContext: [String: any Sendable] {
+            [kCVPixelBufferPixelFormatTypeKey as String: [kCVPixelFormatType_64RGBAHalf], kCVPixelBufferMetalCompatibilityKey as String: true]
+        }
+    }
+
+    /** A picture that AVFoundation hands over a frame too soon is read again; one that stays wrong doesn't hold the export up. */
+    func testAPictureOfALaterFrameIsReadAgain() async throws {
+        let a = try await makeClip("early.mov", width: 160, height: 90, seconds: 1) { _, _, _ in SIMD3(repeating: 0.4) }
+        let m = try await material([a]), p = project([a], m, width: 160, height: 90)
+        for codec in [VideoCodecChoice.h264, .hevc, .proRes422HQ] {
+            let s = VideoExportSettings(codec: codec, rateMode: .bitrate, bitrateMbps: 4, multiPass: codec == .h264)
+            for (times, replaced) in [(0, 0), (1, 1), (2, 2), (3, 2)] {
+                EarlyCompositor.start(times: times)
+                let t = try VideoTimeline.build(p, m, deep: s.writesTenBit)
+                t.videoComposition?.customVideoCompositorClass = s.writesTenBit ? EarlyDeepCompositor.self : EarlyCompositor.self
+                let url = folder.appendingPathComponent(codec == .proRes422HQ ? "early.mov.out.mov" : "early.mp4")
+                let result = try await VideoExporter().export(t, project: p, settings: s, range: CMTimeRange(start: .zero, duration: t.duration), to: url) { _, _ in }
+                XCTAssertEqual(result.replaced, replaced, "\(codec), \(times)")
+                let frames = try await read(url).frames
+                XCTAssertEqual(frames.count, 30, "\(codec), \(times)")
+                // With several passes the last one, which had no wrong picture, is in the file.
+                let last = times == 3 && result.passes == 1
+                for (k, frame) in frames.enumerated() { XCTAssertEqual(frame.pixel(0.5, 0.5).y, last && k == 15 ? 1 : 0.4, accuracy: 0.08, "\(codec), \(times), frame \(k)") }
+            }
+        }
+    }
+
     /** An export whose readers all stop answering ends by itself, and at once when it is cancelled; either way no file stays. */
     func testAStuckExportEnds() async throws {
         let a = try await makeClip("stuck.mov", width: 160, height: 90, seconds: 2, volume: 0.2) { _, _, _ in SIMD3(repeating: 0.4) }

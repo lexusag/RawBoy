@@ -258,7 +258,8 @@ file size was asked for, RawBoy encodes again at a bitrate corrected by how far 
 missed by more than 4 %). The queue line says how many passes ran.
 
 macOS's video reader sometimes stops answering, about once in some thousands of short exports. After 10 seconds without a frame a new reader
-carries on from the last one that came; when three in a row stand still, the export fails and the queue goes on.
+carries on from the last one that came; when three in a row stand still, the export fails and the queue goes on. About once in a hundred
+thousand frames it hands over the picture of the next frame instead; the export sees that by the picture's own time and reads the frame again.
 
 **Presets** are built in and your own (Save Preset). Exports go into a **queue** and run one after another while you keep
 editing; each takes a snapshot of the project when queued. The In / Out marks limit what is exported. Frame rates are the
@@ -305,8 +306,8 @@ the timeline's mouse methods and the screens in `VideoEditorUITests.swift`; `RAW
   or blurred, then the leaks and flares over them, drawn by Pro's own shaders (`shaders/cover_light.glsl`, engine
   `metal/CoverLight.swift`); `VideoCoverLooks.swift` turns a cover into Censor's terms. `VideoText.swift` draws titles and captions into pictures it lays over.
 - `VideoExporter.swift`: `AVAssetReader` (one for the sound, one for each pass and range of the pictures, replaced when it stops
-  answering: `PassFrames`) → `AVAssetWriter`, 10-bit, multi-pass, loudness measured first, then applied with
-  a limiter.
+  answering or gives the picture of a later frame: `PassFrames`, `VideoGradeCompositor.isEarly`)
+  → `AVAssetWriter`, 10-bit, multi-pass, loudness measured first, then applied with a limiter.
 - `VideoAnalysis.swift`: Vision's people and object tracking, shake, speech (SoundAnalysis), waveforms, voice isolation
   (Apple's AUSoundIsolation), thumbnails, the microphone. `VideoBodyFinder.swift`: faces and body poses all through a clip, 15
   times a second, with a tracker where one isn't seen. `VideoRetime.swift`: the copies with frames in between
