@@ -132,9 +132,16 @@ RawBoy Desktop bundles a stdio MCP helper at `RawBoy Desktop.app/Contents/Helper
 Desktop on the same Mac can inspect the open video project over a private Unix socket
 (`~/Library/Application Support/RawBoy Desktop/Assistant/<pid>.sock`, mode `0600`, peer UID checked; no network port).
 Everything stays off until switched on in **Settings › Claude** (*Let Claude edit*; Release builds don't have the tab yet, and there the switch counts as off),
-which also provides Copy buttons for Claude Code and Claude Desktop using the running app's path. When enabled, Claude
-can read the project structure, transcripts and detected moments (pauses, speech, beats, dropped frames), which are sent
-to Anthropic; no pictures are sent and no editing tools are active yet.
+which also provides Copy buttons for Claude Code and Claude Desktop using the running app's path, a Download / Remove
+control for the optional local vision model (`Qwen3.5 4B (4-bit)`, ~3.05 GB, Apache 2.0, downloaded from Hugging Face on
+request into `~/Library/Application Support/RawBoy Desktop/Describe`, checked by SHA-256, requires a Mac with >= 16 GB RAM),
+and the **Describe freely** switch (off by default: leaves free-text notes out whenever Auto Cover is on or a clip has covers).
+When enabled, Claude can read the project structure, transcripts, detected moments (pauses, speech, beats, dropped frames),
+manage background jobs (`rawboy_jobs`), ask the local vision model to describe frames in structured words (`video_describe`,
+up to 40 frames per call; no pictures leave the Mac, only the short text descriptions go to Anthropic), and transcribe clips
+locally (`video_analyse` with `transcribe`, stored as one labelled undo step without burning captions in). What Claude reads
+(project metadata, transcripts and text frame descriptions) is sent to Anthropic; no pictures are sent and no timeline-editing
+tools are active yet.
 
 ## Not in yet
 a folder browser, Intel Macs and sandboxing (the app writes next to your photos, so it is not sandboxed).

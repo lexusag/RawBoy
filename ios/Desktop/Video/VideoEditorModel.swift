@@ -108,8 +108,18 @@ final class VideoEditorModel: ObservableObject {
     @Published var works: [VideoTaskLine] = []
     @Published private(set) var canUndo = false
     @Published private(set) var canRedo = false
+    /** Optional label of the newest undo / redo step (e.g. "Claude: transcribe …") for the Edit menu. */
+    @Published private(set) var undoLabel: String?
+    @Published private(set) var redoLabel: String?
     /** Increments on user/project edits (`edit`, `endDrag`, `undo`, `redo`, `use`), never on background `learn`. */
     @Published private(set) var revision = 0
+    /** Changes whenever `use(_:url:dirty:)` opens a different project so background jobs never write into another project. */
+    private(set) var projectToken = UUID()
+    /** Notified when `use(_:url:dirty:)` replaces the open project. */
+    var onProjectReplaced: (() -> Void)?
+    /** Awaited before each export, so that a model kept in memory is gone first, and called when the last one is over. */
+    var beforeExport: (() async -> Void)?
+    var afterExports: (() -> Void)?
     /** The clip ⌘C copied, whose settings ⌘V and ⌥⌘V give to other clips. */
     @Published var copiedClip: VideoClip?
     /** Waiting for a click or a box on the preview. */
@@ -219,6 +229,8 @@ final class VideoEditorModel: ObservableObject {
     private var builtStructure: Structure?
     private var undoStack: [VideoProject] = []
     private var redoStack: [VideoProject] = []
+    private var undoLabels: [String?] = []
+    private var redoLabels: [String?] = []
     private var coalesceKey: String?
     private var coalesceAt = Date.distantPast
     private var dragBase: VideoProject?
@@ -382,15 +394,15 @@ final class VideoEditorModel: ObservableObject {
 
     /**
      * Applies [change] as one undo step. Changes with the same [key] within 1.5 s (one slider drag) merge into one step.
-     * Pass [carry] false when [change] has already carried items itself.
+     * Pass [carry] false when [change] has already carried items itself. [label] names the step in the Edit menu when set.
      */
-    func edit(_ key: String? = nil, carry: Bool = true, _ change: (inout VideoProject) -> Void) {
+    func edit(_ key: String? = nil, carry: Bool = true, label: String? = nil, _ change: (inout VideoProject) -> Void) {
         var next = project
         change(&next)
         guard next != project else { return }
         if carry { next.carry(from: project) }
         let now = Date()
-        if key == nil || key != coalesceKey || now.timeIntervalSince(coalesceAt) > 1.5 { remember(project) }
+        if key == nil || key != coalesceKey || now.timeIntervalSince(coalesceAt) > 1.5 { remember(project, label: label) }
         coalesceKey = key
         coalesceAt = now
         project = next
@@ -408,10 +420,15 @@ final class VideoEditorModel: ObservableObject {
         scheduleSave()
     }
 
-    private func remember(_ p: VideoProject) {
+    private func remember(_ p: VideoProject, label: String? = nil) {
         undoStack.append(p)
-        if undoStack.count > 200 { undoStack.removeFirst() }
+        undoLabels.append(label)
+        if undoStack.count > 200 {
+            undoStack.removeFirst()
+            undoLabels.removeFirst()
+        }
         redoStack.removeAll()
+        redoLabels.removeAll()
     }
 
     private func changed() {
@@ -492,13 +509,17 @@ final class VideoEditorModel: ObservableObject {
 
     func undo() {
         guard let previous = undoStack.popLast() else { return }
+        let label = undoLabels.popLast() ?? nil
         redoStack.append(project)
+        redoLabels.append(label)
         restore(previous)
     }
 
     func redo() {
         guard let next = redoStack.popLast() else { return }
+        let label = redoLabels.popLast() ?? nil
         undoStack.append(project)
+        undoLabels.append(label)
         restore(next)
     }
 
@@ -517,6 +538,8 @@ final class VideoEditorModel: ObservableObject {
     private func updateUndoState() {
         canUndo = !undoStack.isEmpty
         canRedo = !redoStack.isEmpty
+        undoLabel = undoLabels.last ?? nil
+        redoLabel = redoLabels.last ?? nil
     }
 
     func setFrameSize(_ size: VideoFrameSize) {
@@ -878,12 +901,16 @@ final class VideoEditorModel: ObservableObject {
         project = p
         projectURL = url
         self.dirty = dirty
+        projectToken = UUID()
         revision += 1
         undoStack.removeAll()
         redoStack.removeAll()
+        undoLabels.removeAll()
+        redoLabels.removeAll()
         updateUndoState()
         built = nil
         builtStructure = nil
+        onProjectReplaced?()
         scheduleRebuild()
     }
 
@@ -1068,6 +1095,94 @@ final class VideoEditorModel: ObservableObject {
         Task { await writeFrame(to: url, quiet: false) }
     }
 
+    /**
+     * Shared finished-frame renderer (off `@MainActor`): renders one or more timeline moments of an
+     * immutable `(project, material)` snapshot through `VideoTimeline` and `VideoGradeCompositor`,
+     * without preview-only aids. When [maxLongSide] is set, scales the render size proportionally
+     * (even dimensions) so callers like `video_describe` never render full 4K unnecessarily.
+     */
+    nonisolated static func renderFrames(
+        project: VideoProject,
+        material: VideoMaterial,
+        times: [Double],
+        maxLongSide: Int? = nil,
+        allowStaleBetween: Bool = false,
+        work: VideoWork = VideoWork()
+    ) async throws -> [CGImage] {
+        guard !times.isEmpty else { return [] }
+        guard !project.playing.clips.isEmpty else {
+            throw VideoGradeRenderer.Failure(message: "The timeline has no visible clips.")
+        }
+        var renderProject = project
+        if let maxSide = maxLongSide, maxSide > 0 {
+            let longest = max(renderProject.width, renderProject.height)
+            if longest > maxSide {
+                let scale = Double(maxSide) / Double(longest)
+                renderProject.width = max(16, Int((Double(renderProject.width) * scale / 2).rounded()) * 2)
+                renderProject.height = max(16, Int((Double(renderProject.height) * scale / 2).rounded()) * 2)
+            }
+        }
+        var mat = material
+        var needsFiller = false
+        for clip in renderProject.clips + renderProject.overlays.filter({ $0.light == nil }).map(\.clip) where !clip.hidden {
+            if clip.isPhoto || clip.hold != nil { needsFiller = true }
+            if clip.isPhoto {
+                if mat.stills[clip.path] == nil {
+                    guard let still = VideoStill.load(URL(fileURLWithPath: clip.path)) else {
+                        throw VideoGradeRenderer.Failure(message: "Cannot read photo '\(clip.name)'.")
+                    }
+                    mat.stills[clip.path] = still
+                }
+            } else if mat.media[clip.path] == nil {
+                mat.media[clip.path] = try await VideoMedia.load(URL(fileURLWithPath: clip.path))
+            }
+        }
+        if needsFiller && mat.filler == nil {
+            mat.filler = await VideoFiller.media()
+        }
+        let timeline = try VideoTimeline.build(renderProject, mat, allowStaleBetween: allowStaleBetween)
+        guard let videoComposition = timeline.videoComposition else {
+            throw VideoGradeRenderer.Failure(message: "Cannot build video composition for frame rendering.")
+        }
+        let generator = AVAssetImageGenerator(asset: timeline.composition)
+        generator.videoComposition = videoComposition
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        generator.appliesPreferredTrackTransform = false
+
+        let hasDenoise = (renderProject.clips + renderProject.overlays.map(\.clip)).contains(where: { $0.denoise.isOn })
+        var images: [CGImage] = []
+        images.reserveCapacity(times.count)
+        for t in times {
+            try work.check()
+            if hasDenoise {
+                for back in stride(from: 4, to: 0, by: -1) where t >= Double(back) / renderProject.fps {
+                    try work.check()
+                    _ = try? await generator.image(at: VideoTimeline.time(t - Double(back) / renderProject.fps))
+                }
+            }
+            let clamped = min(max(0, t), max(0, timeline.duration.seconds - 0.001))
+            let (image, _) = try await generator.image(at: VideoTimeline.time(clamped))
+            images.append(image)
+        }
+        return images
+    }
+
+    /** Convenience wrapper for rendering a single finished frame off `@MainActor`. */
+    nonisolated static func renderFrame(
+        project: VideoProject,
+        material: VideoMaterial,
+        at t: Double,
+        maxLongSide: Int? = nil,
+        work: VideoWork = VideoWork()
+    ) async throws -> CGImage {
+        let images = try await renderFrames(project: project, material: material, times: [t], maxLongSide: maxLongSide, work: work)
+        guard let first = images.first else {
+            throw VideoGradeRenderer.Failure(message: "No frame could be rendered at \(t) s.")
+        }
+        return first
+    }
+
     /** Writes the frame under the playhead to [url], without what only the preview shows. */
     func writeFrame(to url: URL, quiet: Bool) async {
         let t = currentTime
@@ -1082,28 +1197,21 @@ final class VideoEditorModel: ObservableObject {
             return
         }
         guard !shown.playing.clips.isEmpty else { return }
+        let snapshot = shown
+        let mat = material
         do {
-            let timeline = try VideoTimeline.build(shown, material, allowStaleBetween: false)
-            guard let videoComposition = timeline.videoComposition else { return }
-            let generator = AVAssetImageGenerator(asset: timeline.composition)
-            generator.videoComposition = videoComposition
-            generator.requestedTimeToleranceBefore = .zero
-            generator.requestedTimeToleranceAfter = .zero
-            generator.appliesPreferredTrackTransform = false
-            // Denoise over time wants the frames before this one, through the same compositor.
-            if (shown.clips + shown.overlays.map(\.clip)).contains(where: { $0.denoise.isOn }) {
-                for back in stride(from: 4, to: 0, by: -1) where t >= Double(back) / shown.fps {
-                    _ = try? await generator.image(at: VideoTimeline.time(t - Double(back) / shown.fps))
+            let image = try await Task.detached(priority: .userInitiated) {
+                try await Self.renderFrame(project: snapshot, material: mat, at: t)
+            }.value
+            try await Task.detached(priority: .userInitiated) {
+                let ext = url.pathExtension.lowercased()
+                let type: UTType = ext == "png" ? .png : (ext == "jpg" || ext == "jpeg") ? .jpeg : .tiff
+                guard let dest = CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, 1, nil) else {
+                    throw VideoGradeRenderer.Failure(message: "Cannot write \(url.lastPathComponent)")
                 }
-            }
-            let (image, _) = try await generator.image(at: VideoTimeline.time(t))
-            let ext = url.pathExtension.lowercased()
-            let type: UTType = ext == "png" ? .png : (ext == "jpg" || ext == "jpeg") ? .jpeg : .tiff
-            guard let dest = CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, 1, nil) else {
-                throw VideoGradeRenderer.Failure(message: "Cannot write \(url.lastPathComponent)")
-            }
-            CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: 0.95] as CFDictionary)
-            guard CGImageDestinationFinalize(dest) else { throw VideoGradeRenderer.Failure(message: "Cannot write \(url.lastPathComponent)") }
+                CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: 0.95] as CFDictionary)
+                guard CGImageDestinationFinalize(dest) else { throw VideoGradeRenderer.Failure(message: "Cannot write \(url.lastPathComponent)") }
+            }.value
             if !quiet {
                 lastExport = url
                 message = "Saved \(url.lastPathComponent)."

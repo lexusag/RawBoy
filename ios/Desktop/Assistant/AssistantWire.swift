@@ -9,6 +9,8 @@ enum AssistantPreferences {
     static let suiteName = "app.rawboy.desktop"
     /** Off until the owner switches on *Let Claude edit* in Settings › Claude. */
     static let enabledKey = "desktop.assistant.enabled"
+    /** Off by default: leaves free-text `note` out whenever Auto Cover is on or a clip has any cover. */
+    static let describeFreelyKey = "desktop.assistant.describeFreely"
     /** Answer returned by the helper without starting the app while the switch is off. */
     static let offMessage = "Switch on *Let Claude edit* in RawBoy Desktop's Settings"
 

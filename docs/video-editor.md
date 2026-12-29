@@ -339,9 +339,16 @@ the timeline's mouse methods and the screens in `VideoEditorUITests.swift`; `RAW
   `Contents/Helpers/rawboy-mcp`, built with MCP Swift SDK 1.0.0) speaks MCP over stdio and forwards calls over a private
   per-process Unix socket (`~/Library/Application Support/RawBoy Desktop/Assistant/<pid>.sock`, mode `0600` in a `0700`
   folder, peer UID verified via `getpeereid`) to `ios/Desktop/Assistant/` (`AssistantWire`, `AssistantCatalog`,
-  `AssistantServer`, `AssistantHandler`, `AssistantSettingsView`) and `Desktop/AssistantBridge.swift`. Off by default
-  until switched on in Settings › *Claude*; currently exposes five read-only tools (`rawboy_status`, `video_timeline`,
-  `video_catalog`, `video_transcript`, `video_moments`). No images are sent, and no edits are made yet.
+  `AssistantServer`, `AssistantHandler`, `AssistantJobs`, `FrameDescribing`, `AssistantSettingsView`),
+  `ios/Desktop/Describe/` (`DescribeEngine`, `TransformersTokenizerAdapter`, `DescribeProbe`; app only, `mlx-swift-lm`
+  3.31.3 + `swift-transformers` 1.3.5, taking turns with `MusicMaker` through `MLXShared`: music goes first), and
+  `Desktop/AssistantBridge.swift`. Off by default until switched on in Settings › *Claude*; exposes `rawboy_status`,
+  `video_timeline`, `video_catalog`, `video_transcript`, `video_moments`, `rawboy_jobs` (`list`, `wait`, `cancel`),
+  `video_describe` (local Qwen3.5 4B 4-bit VLM downloaded on request into `Application Support/RawBoy Desktop/Describe`,
+  strict JSON schema, free-text `note` omitted whenever Auto Cover is on or a clip has covers unless *Describe freely* is
+  switched on; requires >= 16 GB RAM, unloads after 60 s idle and on memory pressure; an export stops the frame being described, frees the model and lets describing go on when the last export is over; `RAWBOY_DESCRIBE_PROBE`
+  for local benchmarking), and `video_analyse` (`transcribe` only, saving transcripts as one labelled undo step without
+  setting `captions.burnIn`). No images are sent to the client and no timeline-editing tools are active yet.
 
 ## Not yet
 

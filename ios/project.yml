@@ -41,6 +41,15 @@ packages:
   MCPSwiftSDK:
     url: https://github.com/modelcontextprotocol/swift-sdk
     exactVersion: 1.0.0
+  # Local vision-language model (Qwen3.5 4B 4-bit) for RawBoy Desktop's MCP assistant (MIT; Desktop/Describe only).
+  # Pinned to 3.31.3 so it fits MLXSwift 0.31.4 without raising mlx-swift; MLXHuggingFace macros are not linked.
+  MLXSwiftLM:
+    url: https://github.com/ml-explore/mlx-swift-lm
+    exactVersion: 3.31.3
+  # Local Hugging Face tokenizer + Jinja chat template for Desktop/Describe (Apache 2.0; Desktop only).
+  SwiftTransformers:
+    url: https://github.com/huggingface/swift-transformers
+    exactVersion: 1.3.5
 targets:
   RawBoyEngine:
     type: framework
@@ -532,6 +541,12 @@ targets:
         product: WhisperKit
       - package: MLXSwift
         product: MLX
+      - package: MLXSwiftLM
+        product: MLXVLM
+      - package: MLXSwiftLM
+        product: MLXLMCommon
+      - package: SwiftTransformers
+        product: Tokenizers
       - target: rawboy-mcp
         embed: true
         copy:

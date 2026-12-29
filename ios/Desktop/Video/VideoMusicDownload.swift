@@ -2,37 +2,26 @@ import CryptoKit
 import Foundation
 
 /**
- * The music model's files: where they come from (Stability's own repository on Hugging Face, at one commit), how big they
- * are and what they must hash to. RawBoy hosts and bundles none of them.
+ * A downloadable model pinned to one Hugging Face commit: each file's exact byte size, SHA-256 hash and URL.
+ * RawBoy hosts and bundles none of these weights; they are downloaded on explicit user request only.
  */
-struct VideoMusicModel: Sendable {
-    struct File: Sendable {
+struct DownloadableModel: Sendable {
+    struct File: Equatable, Sendable {
         let name: String
         let size: Int64
         let sha256: String
         let url: URL
     }
 
+    /** Human-readable name used in space/error messages (e.g. "the music model"). */
+    let label: String
     let files: [File]
     var size: Int64 { files.reduce(0) { $0 + $1.size } }
 
-    static let revision = "30cb2644da54bfa63275d1bc7f1fa67fc718680f"
-
-    static let standard: VideoMusicModel = {
-        func file(_ name: String, _ size: Int64, _ sha: String) -> File {
-            File(name: name, size: size, sha256: sha,
-                 url: URL(string: "https://huggingface.co/stabilityai/stable-audio-3-optimized/resolve/\(revision)/MLX/\(name)")!)
-        }
-        return VideoMusicModel(files: [
-            file("t5gemma_f16.npz", 567_443_068, "8deb20489f36d9aec539f26c9c67321f99bc5fe300d470435ed6e76be4f16bbd"),
-            file("dit_sm-music_f16.npz", 919_193_814, "8ed3f38e2597f361ee675051f1265d9aa2ae2fffce1c61acd2e9fe31e1db1cbc"),
-            file("same_s_decoder_f32.npz", 218_090_820, "909928a8e6937c1ebe6ac4b729f0462bd3773704a11ea18278e42671dc69bfe4"),
-        ])
-    }()
-
-    /** Where the app keeps them. */
-    static let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        .appendingPathComponent("RawBoy Desktop/Music", isDirectory: true)
+    init(label: String = "the model", files: [File]) {
+        self.label = label
+        self.files = files
+    }
 
     private static func length(_ url: URL) -> Int64? {
         (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int64
@@ -64,20 +53,24 @@ struct VideoMusicModel: Sendable {
     }
 }
 
-/** Fetches what is missing of the model, resuming a part left from before, and checks each file before it takes its name. */
-enum VideoMusicDownload {
+/**
+ * Fetches what is missing of a `DownloadableModel`, resuming `.part` files left from earlier attempts,
+ * verifying exact byte size and SHA-256 before moving each file into place.
+ */
+enum ModelDownload {
     /** Room left free on the disk after the download. */
     static let margin: Int64 = 500_000_000
 
-    static func run(_ model: VideoMusicModel, to folder: URL, work: VideoWork,
+    static func run(_ model: DownloadableModel, to folder: URL, work: VideoWork,
                     configuration: URLSessionConfiguration = .ephemeral) async throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let need = model.missing(in: folder)
         guard need > 0 || !model.isInstalled(in: folder) else { return }
         let free = (try? folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage
         if let free, free < need + margin {
-            throw VideoMusicFailure(message: "Not enough free space: the music model needs \(text(need + margin)) and this disk has \(text(free)).")
+            throw VideoMusicFailure(message: "Not enough free space: \(model.label) needs \(text(need + margin)) and this disk has \(text(free)).")
         }
+        let total = max(1, model.size)
         var before = model.size - need
         for file in model.files where !model.has(file, in: folder) {
             let part = folder.appendingPathComponent(file.name + ".part")
@@ -90,7 +83,7 @@ enum VideoMusicDownload {
             if kept < file.size {
                 let base = before
                 try await fetch(file, into: part, from: kept, work: work, configuration: configuration) { have in
-                    work.progress = Double(base + have) / Double(model.size)
+                    work.progress = Double(base + have) / Double(total)
                 }
             }
             try work.check()
@@ -125,7 +118,7 @@ enum VideoMusicDownload {
         return sha.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
-    private static func fetch(_ file: VideoMusicModel.File, into part: URL, from: Int64, work: VideoWork,
+    private static func fetch(_ file: DownloadableModel.File, into part: URL, from: Int64, work: VideoWork,
                               configuration: URLSessionConfiguration, progress: @escaping @Sendable (Int64) -> Void) async throws {
         var request = URLRequest(url: file.url)
         if from > 0 { request.setValue("bytes=\(from)-", forHTTPHeaderField: "Range") }
@@ -227,5 +220,47 @@ enum VideoMusicDownload {
             else { done?.resume() }
             done = nil
         }
+    }
+}
+
+/**
+ * The music model's files: where they come from (Stability's own repository on Hugging Face, at one commit), how big they
+ * are and what they must hash to. RawBoy hosts and bundles none of them.
+ */
+typealias VideoMusicModel = DownloadableModel
+
+extension DownloadableModel {
+    static let revision = "30cb2644da54bfa63275d1bc7f1fa67fc718680f"
+
+    static let standard: DownloadableModel = {
+        func file(_ name: String, _ size: Int64, _ sha: String) -> File {
+            File(name: name, size: size, sha256: sha,
+                 url: URL(string: "https://huggingface.co/stabilityai/stable-audio-3-optimized/resolve/\(revision)/MLX/\(name)")!)
+        }
+        return DownloadableModel(label: "the music model", files: [
+            file("t5gemma_f16.npz", 567_443_068, "8deb20489f36d9aec539f26c9c67321f99bc5fe300d470435ed6e76be4f16bbd"),
+            file("dit_sm-music_f16.npz", 919_193_814, "8ed3f38e2597f361ee675051f1265d9aa2ae2fffce1c61acd2e9fe31e1db1cbc"),
+            file("same_s_decoder_f32.npz", 218_090_820, "909928a8e6937c1ebe6ac4b729f0462bd3773704a11ea18278e42671dc69bfe4"),
+        ])
+    }()
+
+    /** Where the app keeps the music model. */
+    static let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("RawBoy Desktop/Music", isDirectory: true)
+}
+
+/** Music model download entry point delegating to the generalised `ModelDownload`. */
+enum VideoMusicDownload {
+    static var margin: Int64 { ModelDownload.margin }
+
+    static func run(_ model: VideoMusicModel, to folder: URL, work: VideoWork,
+                    configuration: URLSessionConfiguration = .ephemeral) async throws {
+        try await ModelDownload.run(model, to: folder, work: work, configuration: configuration)
+    }
+
+    static func text(_ bytes: Int64) -> String { ModelDownload.text(bytes) }
+
+    static func hash(of url: URL, work: VideoWork) throws -> String {
+        try ModelDownload.hash(of: url, work: work)
     }
 }

@@ -36,16 +36,27 @@ enum AssistantSetupSnippets {
 /** Settings › Claude (hidden in Release builds during PRs 1–3). */
 struct AssistantSettingsView: View {
     @AppStorage(AssistantPreferences.enabledKey) private var enabled = false
+    @AppStorage(AssistantPreferences.describeFreelyKey) private var describeFreely = false
     let listening: Bool
     let statusError: String?
+    let modelInstalled: Bool
+    let modelDownloading: Bool
+    let modelDownloadProgress: Double
+    let modelUnavailableReason: String?
+    let modelError: String?
     let onToggle: (Bool) -> Void
+    let onDownloadModel: () -> Void
+    let onCancelDownload: () -> Void
+    let onRemoveModel: () -> Void
 
     @State private var copiedCode = false
     @State private var copiedDesktop = false
+    @State private var confirmingRemove = false
 
     private var helperPath: String { AssistantSetupSnippets.helperPath() }
     private var codeCommand: String { AssistantSetupSnippets.claudeCodeCommand(helperPath: helperPath) }
     private var desktopConfig: String { AssistantSetupSnippets.claudeDesktopConfig(helperPath: helperPath) }
+    private var modelSizeText: String { ModelDownload.text(DescribeModelSpec.standard.size) }
 
     var body: some View {
         Form {
@@ -66,6 +77,65 @@ struct AssistantSettingsView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+            }
+
+            Section("Frame descriptions (local model)") {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(DescribeModelSpec.displayName)
+                                .font(.subheadline.weight(.medium))
+                            Text("\(modelSizeText) · Apache 2.0 · runs on this Mac")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if modelDownloading {
+                            Button("Cancel") { onCancelDownload() }
+                                .controlSize(.small)
+                        } else if modelInstalled {
+                            Button("Remove Model") { confirmingRemove = true }
+                                .controlSize(.small)
+                        } else {
+                            Button("Download Model") { onDownloadModel() }
+                                .controlSize(.small)
+                                .disabled(modelUnavailableReason != nil)
+                        }
+                    }
+                    if modelDownloading {
+                        ProgressView(value: modelDownloadProgress)
+                        Text("Downloading \(Int((modelDownloadProgress * 100).rounded())) %")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else if let modelUnavailableReason {
+                        Text(modelUnavailableReason)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else if modelInstalled {
+                        Text("Installed on this Mac. Only the short text descriptions are returned to Claude; no pictures leave the Mac.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        Text("Optional. Lets Claude understand shots in words without receiving pictures. Downloaded from Hugging Face on request and checked by SHA-256.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if let modelError {
+                        Text(modelError)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+
+                Toggle("Describe freely", isOn: $describeFreely)
+                Text("Off by default: leaves out the free-text note whenever Auto Cover is on or a clip has covers. Switch on to allow notes there too.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             Section("Set up") {
@@ -110,6 +180,11 @@ struct AssistantSettingsView: View {
         }
         .formStyle(.grouped)
         .frame(width: 520)
+        .confirmationDialog("Remove the description model?", isPresented: $confirmingRemove) {
+            Button("Remove Model", role: .destructive) { onRemoveModel() }
+        } message: {
+            Text("Frees \(modelSizeText). Describing frames again requires downloading it again.")
+        }
     }
 
     private func copy(_ text: String) {
