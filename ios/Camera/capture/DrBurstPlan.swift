@@ -48,11 +48,12 @@ enum DrBurstPlan {
 
     /**
      * The level the DR tone curve gets for a burst: what the capture really protected, never more than asked.
-     * The tail path reports it as the merge's extra BaselineExposure; the old path as the applied DR.
+     * The tail path reports it as what the tail frames reach above the base frames' clip (`BurstMerger.recoveredEv`; not the extra
+     * BaselineExposure, which is less on a sensor that clips below WhiteLevel); the old path as the applied DR.
      */
-    static func curveEv(tailCarriesDr: Bool, requested: Float, appliedDrEv: Float, extraBaselineEv: Float) -> Float {
+    static func curveEv(tailCarriesDr: Bool, requested: Float, appliedDrEv: Float, recoveredEv: Float) -> Float {
         guard requested.isFinite, requested > 0 else { return 0 }
-        let reached = tailCarriesDr ? extraBaselineEv : appliedDrEv
+        let reached = tailCarriesDr ? recoveredEv : appliedDrEv
         guard reached.isFinite else { return 0 }
         return min(max(reached, 0), min(requested, 2))
     }

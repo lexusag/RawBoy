@@ -56,6 +56,8 @@ public final class BurstMerger {
             )
         }
         guard let h else { return nil }
+        // iPhone Bayer can stop below the DNG's WhiteLevel: find the real clip in the reference, or highlights go pink.
+        if extendHighlights { rb_burst_detect_clip(h) }
         self.width = width
         self.height = height
         self.handle = h
@@ -154,6 +156,12 @@ public final class BurstMerger {
         out.withUnsafeMutableBufferPointer { rb_burst_output_levels(h, $0.baseAddress) }
         return OutputLevels(black: Array(out[0..<4]), white: out[4], extraBaselineEv: out[5])
     }
+
+    /**
+     * How far (EV) the underexposed frames reach above where the reference clips (0 without them), valid after `finish()`. More than
+     * `extraBaselineEv` on a sensor that clips below the DNG's WhiteLevel.
+     */
+    public var recoveredEv: Float { handle.map(rb_burst_recovered_ev) ?? 0 }
 
     /** Mean tile weights (0...1) for each merged frame after the reference, in order. */
     public func frameWeights() -> [Float] {

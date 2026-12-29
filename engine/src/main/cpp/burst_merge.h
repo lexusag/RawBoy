@@ -50,6 +50,11 @@ public:
         float white = 0.0f;
         /** Extra EV to add to DNG BaselineExposure (0 when output kept native sensor levels). */
         float extraBaselineEv = 0.0f;
+        /**
+         * How far (EV) the darker frames reach above where the reference clips; 0 without them. More than [extraBaselineEv]
+         * when the sensor clips below WhiteLevel ([detectClip]).
+         */
+        float recoveredEv = 0.0f;
     };
 
     /**
@@ -72,6 +77,13 @@ public:
 
     /** 2x2 CFA channel map (0=R, 1=G, 2=B, row-major) and camera neutral [nR, nG, nB], for neutral clip fallback. */
     void setColor(const int cfa[4], const float neutral[3]);
+
+    /**
+     * Takes the clip level from the reference frame itself ([findSensorClip]) instead of [white]: some sensors stop
+     * below the DNG's WhiteLevel, and a clipped green then counted as measured, leaving bright areas pink. [white]
+     * stays the exposure and noise scale. Call before the first frame; without it (Android) nothing changes.
+     */
+    void detectClip();
 
     /**
      * Ends the burst: merges the frames still waiting (unknown exposures taken as the reference's) and returns
@@ -146,6 +158,9 @@ private:
     const int width_, height_;
     float black_[4];
     const float white_;
+    /** Level samples clip at: [white_] unless [detectClip] found the sensor stopping lower. Worker only once set. */
+    float clip_;
+    bool detectClip_ = false;
     float noiseScale_, noiseOffset_;
     int tilesX_, tilesY_;
     const bool extendHighlights_;
@@ -249,10 +264,17 @@ private:
  * Builds a 4-level 2x2-averaged grey pyramid (L0 = half-res grey, L1 = /2, L2 = /4, L3 = /4) from a 16-bit Bayer plane.
  * [relGain]: exposure scale relative to reference (1.0 for normal frames, ~4.0 for -2 EV highlight frames).
  * [trackClipped]: true populates per-level saturation masks for one-sided clip-aware alignment.
+ * [clip]: level samples clip at when it is below [white]; 0 = [white].
  */
 std::vector<BurstMerger::Plane> buildGreyPyramid(const uint8_t* plane, int rowStride, int width, int height,
                                                  const float black[4], float white, float relGain = 1.0f,
-                                                 bool trackClipped = false);
+                                                 bool trackClipped = false, float clip = 0.0f);
+
+/**
+ * The level a Bayer frame really clips at: a sharp pile of samples high in the range, clearly below [white], with
+ * practically nothing above it. [white] when there is none (nothing clipped, or the sensor reaches [white]).
+ */
+float findSensorClip(const uint8_t* plane, int rowStride, int width, int height, const float black[4], float white);
 
 /**
  * Coarse-to-fine global Bayer-safe translation alignment over a 4-level grey pyramid using truncated L1 cost so moving

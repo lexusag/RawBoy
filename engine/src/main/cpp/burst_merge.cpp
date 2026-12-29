@@ -1,5 +1,6 @@
 #include "burst_merge.h"
 
+#include "clip_plateau.h"
 #include "rawboy.h"  // parallelRows
 
 #include <algorithm>
@@ -132,7 +133,7 @@ float estimateNoise(const Plane& a, const Plane& b) {
 
 BurstMerger::BurstMerger(int width, int height, const float black[4], float white, float noiseScale, float noiseOffset,
                          bool levelsKnown, bool extendHighlights)
-    : width_(width), height_(height), white_(white), noiseScale_(noiseScale), noiseOffset_(noiseOffset),
+    : width_(width), height_(height), white_(white), clip_(white), noiseScale_(noiseScale), noiseOffset_(noiseOffset),
       tilesX_((width + MERGE_STRIDE - 1) / MERGE_STRIDE + 1), tilesY_((height + MERGE_STRIDE - 1) / MERGE_STRIDE + 1),
       extendHighlights_(extendHighlights), levelsKnown_(levelsKnown) {
     std::memcpy(black_, black, sizeof black_);
@@ -216,6 +217,38 @@ void BurstMerger::setColor(const int cfa[4], const float neutral[3]) {
     }
 }
 
+void BurstMerger::detectClip() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (frames_.empty()) detectClip_ = true;
+}
+
+float findSensorClip(const uint8_t* plane, int rowStride, int width, int height, const float black[4], float white) {
+    if (!plane || width < 2 || height < 2) return white;
+    std::vector<uint32_t> hist[4];
+    for (auto& h : hist) h.assign(65536, 0);
+    for (int y = 0; y < height; ++y) {
+        const auto* row = reinterpret_cast<const uint16_t*>(plane + static_cast<size_t>(y) * rowStride);
+        for (int x = 0; x < width; ++x) ++hist[(y & 1) * 2 + (x & 1)][row[x]];
+    }
+    const float meanBlack = (black[0] + black[1] + black[2] + black[3]) * 0.25f;
+    const float range = std::max(1.0f, white - meanBlack);
+    const float lowest = meanBlack + 0.7f * range;
+    const float highest = white - std::max(8.0f, 0.005f * range);
+    const size_t pixels = static_cast<size_t>(width) * height;
+    int best = -1;
+    for (const auto& h : hist) {
+        const int v = findClipPlateau(h, pixels / 4);
+        if (v <= best || v < lowest || v >= highest) continue;
+        // A real clip has nothing above it in any position but a few hot pixels; a flat bright thing does.
+        const double pile = double(h[v - 1]) + h[v] + h[v + 1];
+        double above = 0.0;
+        for (const auto& other : hist)
+            for (int i = v + 9; i < 65536; ++i) above += other[i];
+        if (above <= std::max(0.1 * pile, 1e-5 * double(pixels))) best = v;
+    }
+    return best < 0 ? white : static_cast<float>(best);
+}
+
 int BurstMerger::frames() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return static_cast<int>(frames_.size());
@@ -273,7 +306,7 @@ BurstMerger::Plane BurstMerger::grey(const std::vector<uint16_t>& raw, double ga
     const float scale = static_cast<float>(refGain_ / gain) / range * 0.25f;
     const float blackSum = black_[0] + black_[1] + black_[2] + black_[3];
     const float margin = saturationMargin(range, noiseScale_, noiseOffset_);
-    const float satLo = white_ - margin - 0.08f * range;
+    const float satLo = clip_ - margin - 0.08f * range;
     Plane p;
     p.w = width_ / 2;
     p.h = height_ / 2;
@@ -300,6 +333,9 @@ BurstMerger::Plane BurstMerger::grey(const std::vector<uint16_t>& raw, double ga
 void BurstMerger::startReference(Frame& f) {
     ref_ = &f;
     refGain_ = f.gain;
+    if (detectClip_) {
+        clip_ = findSensorClip(reinterpret_cast<const uint8_t*>(f.raw.data()), width_ * 2, width_, height_, black_, white_);
+    }
     refPyramid_ = pyramid(grey(f.raw, f.gain));
     num_.resize(f.raw.size());
     // The reference counts with weight 1 everywhere (the windows sum to 1).
@@ -498,7 +534,7 @@ void BurstMerger::mergeFrame(Frame& f, size_t index) {
     }
 
     const std::vector<uint16_t>& refRaw = ref_->raw;  // the reference is never freed before finish()
-    const float sat = white_ - 2.0f;  // samples this close to the clip count as clipped
+    const float sat = clip_ - 2.0f;  // samples this close to the clip count as clipped
     const int gw = width_ / 2;
     if (darkerFrame) {
         if (hlNum_.empty()) {
@@ -767,7 +803,7 @@ const uint16_t* BurstMerger::finish() {
         return raw.data();
     }
     // The result goes over the reference's samples (no second full-size buffer).
-    const float sat = white_ - 2.0f;
+    const float sat = clip_ - 2.0f;
     const float top = std::min(white_, 65535.0f);
     const int gw = width_ / 2, gh = height_ / 2;
     const bool extended = extendHighlights_ && maxHeadroomSeen_ > 1.15f && !hlDenom_.empty();
@@ -778,16 +814,22 @@ const uint16_t* BurstMerger::finish() {
         // so default renders stay identical while highlights above reference white survive linearly for postprocessing.
         const float meanBlack = (black_[0] + black_[1] + black_[2] + black_[3]) * 0.25f;
         const float range = std::max(1.0f, white_ - meanBlack);
-        const float satHi = white_ - saturationMargin(range, noiseScale_, noiseOffset_);
+        // The levels samples can really reach: the sensor's clip, which some put below WhiteLevel.
+        const float clipRange = std::max(1.0f, clip_ - meanBlack);
+        const float satHi = clip_ - saturationMargin(range, noiseScale_, noiseOffset_);
         const float satLo = satHi - 0.10f * range;
-        const float satLoFrac = (satLo - meanBlack) / range;
-        const float satHiFrac = (satHi - meanBlack) / range;
+        const float satLoFrac = (satLo - meanBlack) / clipRange;
+        const float satHiFrac = (satHi - meanBlack) / clipRange;
+        // The output ends where the darkest frame clips, so a light clipped in every frame sits at WhiteLevel.
+        // Above 1: callers tell an extended result by a positive extra BaselineExposure.
+        const float headroom = std::max(1.01f, maxHeadroomSeen_ * (clipRange / range));
         outPedestal = 256.0f;
         constexpr float outWhite = 65535.0f;
-        outScale = (outWhite - outPedestal) / (range * maxHeadroomSeen_);
+        outScale = (outWhite - outPedestal) / (range * headroom);
         for (int c = 0; c < 4; ++c) outputLevels_.black[c] = outPedestal;
         outputLevels_.white = outWhite;
-        outputLevels_.extraBaselineEv = std::log2(maxHeadroomSeen_);
+        outputLevels_.extraBaselineEv = std::log2(headroom);
+        outputLevels_.recoveredEv = std::log2(maxHeadroomSeen_);
         // One 2x2 block's merged 0 EV samples, how far below the clip it is (uBase), and the -2 EV samples with how far
         // they can be trusted (the return value). Reads raw, so it only holds for blocks not yet written.
         auto evaluate = [&](int qx, int qy, float base[4], float hl[4], float& uBase) -> float {
@@ -837,7 +879,7 @@ const uint16_t* BurstMerger::finish() {
                         if (w < 0.9f) continue;
                         // Desaturated: a filled value can land below WhiteLevel, where a raw clipped channel shows purple.
                         float hlSafe[4];
-                        desaturateClippedBlock(hl, hlSafe, satLoFrac, satHiFrac, range * maxHeadroomSeen_,
+                        desaturateClippedBlock(hl, hlSafe, satLoFrac, satHiFrac, range * headroom,
                                                /*capToRange=*/true);
                         Fill& c = fill[static_cast<size_t>(cy) * cw + qx / CELL];
                         for (int k = 0; k < 4; ++k) c.v[k] += w * hlSafe[k];
@@ -902,10 +944,10 @@ const uint16_t* BurstMerger::finish() {
                     const float hlValid = evaluate(qx, qy, base, hl, uBase);
                     if (uBase < 1.0f) {
                         float baseSafe[4];
-                        desaturateClippedBlock(base, baseSafe, satLoFrac, satHiFrac, range);
+                        desaturateClippedBlock(base, baseSafe, satLoFrac, satHiFrac, clipRange);
                         float hlSafe[4] = {};
                         if (hlDenom_[static_cast<size_t>(qy) * gw + qx] > 0.15f) {
-                            desaturateClippedBlock(hl, hlSafe, satLoFrac, satHiFrac, range * maxHeadroomSeen_,
+                            desaturateClippedBlock(hl, hlSafe, satLoFrac, satHiFrac, range * headroom,
                                                    /*capToRange=*/true);
                         }
                         float fallback[4];
@@ -1016,8 +1058,8 @@ void BurstMerger::denoiseUnderMerged(std::vector<uint16_t>& raw, float outScale,
     const float meanBlack = (black_[0] + black_[1] + black_[2] + black_[3]) * 0.25f;
     const float range = std::max(1.0f, white_ - meanBlack);
     const float refRange = range * outScale;
-    const float satLo = white_ - saturationMargin(range, noiseScale_, noiseOffset_) - 0.10f * range;
-    const float sat = scaled ? outPedestal + (satLo - meanBlack) * outScale : (white_ - 2.0f);
+    const float satLo = clip_ - saturationMargin(range, noiseScale_, noiseOffset_) - 0.10f * range;
+    const float sat = scaled ? outPedestal + (satLo - meanBlack) * outScale : (clip_ - 2.0f);
 
     // The full count: a high percentile over blocks, so occasional lower weights don't distort the baseline count.
     std::vector<float> sample;
@@ -1227,7 +1269,7 @@ void RawRingBuffer::unpin() {
 
 std::vector<BurstMerger::Plane> buildGreyPyramid(const uint8_t* plane, int rowStride, int width, int height,
                                                  const float black[4], float white, float relGain,
-                                                 bool trackClipped) {
+                                                 bool trackClipped, float clip) {
     Plane l0;
     l0.w = width / 2;
     l0.h = height / 2;
@@ -1242,7 +1284,8 @@ std::vector<BurstMerger::Plane> buildGreyPyramid(const uint8_t* plane, int rowSt
     const float bMean = 0.25f * (b0 + b1 + b2 + b3);
     const float range = (white > bMean + 1.0f) ? (white - bMean) : 1023.0f;
     const float invRange = (relGain > 0.0f ? relGain : 1.0f) / range;
-    const float clipCut = (white > bMean + 1.0f) ? (white - std::max(4.0f, 0.02f * range)) : 65535.0f;
+    const float top = clip > 0.0f ? clip : white;
+    const float clipCut = (white > bMean + 1.0f) ? (top - std::max(4.0f, 0.02f * range)) : 65535.0f;
 
     parallelRows(l0.h, [&](int y0, int y1) {
         for (int gy = y0; gy < y1; ++gy) {

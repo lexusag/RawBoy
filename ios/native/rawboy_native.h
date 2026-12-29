@@ -332,10 +332,14 @@ RB_API void rb_burst_set_gain(RBBurstMerger* merger, int frame, double gain);
 RB_API void rb_burst_set_levels(RBBurstMerger* merger, const float* black, float noiseScale, float noiseOffset);
 /** Sets 2x2 CFA channel map (0=R, 1=G, 2=B, row-major) and camera neutral [nR, nG, nB] for highlight fallback. */
 RB_API void rb_burst_set_color(RBBurstMerger* merger, const int* cfa, const float* neutral);
+/** Takes the clip level from the reference frame (BurstMerger::detectClip). Call before the first frame. */
+RB_API void rb_burst_detect_clip(RBBurstMerger* merger);
 /** Finishes merging and returns width x height 16-bit samples (valid until rb_burst_destroy), or NULL if empty. */
 RB_API const uint16_t* rb_burst_finish(RBBurstMerger* merger);
 /** Writes [black0, black1, black2, black3, white, extraBaselineEv] into out[6]; valid after rb_burst_finish. */
 RB_API void rb_burst_output_levels(const RBBurstMerger* merger, float* out);
+/** How far (EV) darker frames reach above where the reference clips, 0 without them; valid after rb_burst_finish. */
+RB_API float rb_burst_recovered_ev(const RBBurstMerger* merger);
 /** Copies up to [cap] per-frame mean tile weights (0..1) into [out]; returns total weight count. */
 RB_API size_t rb_burst_frame_weights(const RBBurstMerger* merger, float* out, size_t cap);
 RB_API int rb_burst_frames(const RBBurstMerger* merger);
@@ -362,6 +366,8 @@ RB_API int rb_long_exposure_add_highlight_frame(RBLongExposure* stacker, const u
                                                 float relGain);
 /** Returns width x height 16-bit stacked samples (valid until rb_long_exposure_destroy), or NULL if no frames. */
 RB_API const uint16_t* rb_long_exposure_finish(RBLongExposure* stacker);
+/** Takes the clip level from the first frame (LongExposure::detectClip). Call before it. */
+RB_API void rb_long_exposure_detect_clip(RBLongExposure* stacker);
 /** In Triple (or Lighten) mode, returns width x height 16-bit max samples after finish, or NULL. */
 RB_API const uint16_t* rb_long_exposure_finish_max(RBLongExposure* stacker);
 /** In Triple mode, returns width x height 16-bit diff (max - mean) samples after finish, or NULL. */

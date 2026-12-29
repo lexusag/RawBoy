@@ -726,6 +726,11 @@ void rb_burst_set_color(RBBurstMerger* merger, const int* cfa, const float* neut
     merger->merger.setColor(cfa, neutral);
 }
 
+void rb_burst_detect_clip(RBBurstMerger* merger) {
+    if (!merger) return;
+    merger->merger.detectClip();
+}
+
 const uint16_t* rb_burst_finish(RBBurstMerger* merger) {
     if (!merger) return nullptr;
     try {
@@ -747,6 +752,8 @@ void rb_burst_output_levels(const RBBurstMerger* merger, float* out) {
     out[4] = levels.white;
     out[5] = levels.extraBaselineEv;
 }
+
+float rb_burst_recovered_ev(const RBBurstMerger* merger) { return merger ? merger->merger.outputLevels().recoveredEv : 0.0f; }
 
 size_t rb_burst_frame_weights(const RBBurstMerger* merger, float* out, size_t cap) {
     if (!merger) return 0;
@@ -800,6 +807,11 @@ int rb_long_exposure_add_highlight_frame(RBLongExposure* stacker, const uint8_t*
     } catch (...) {
         return -1;
     }
+}
+
+void rb_long_exposure_detect_clip(RBLongExposure* stacker) {
+    if (!stacker) return;
+    stacker->stacker.detectClip();
 }
 
 const uint16_t* rb_long_exposure_finish(RBLongExposure* stacker) {
