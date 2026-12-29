@@ -135,7 +135,7 @@ enum AssistantCatalog {
         AssistantToolSpec(
             name: "video_moments",
             title: "Video Moments",
-            description: "Read detected pauses, speech spans, music beats and dropped frames from the open video project. Ranges are grouped by clip, each as [source from, source to, timeline from]; drops add the number of missing frames; beats are timeline seconds. At most 1,000 of a kind: 'truncated' names the kinds that had more, then ask clip by clip. \(dataNotice)",
+            description: "Read detected pauses, speech spans, music beats and dropped frames from the open video project. Ranges are grouped by clip, each as [source from, source to, timeline from]; pauses say what they come 'from': 'transcript' uses the words' times, 'speech' is rough (pauses come out too short, short ones are missing; making captions gives closer ones); drops add the number of missing frames; beats are timeline seconds. At most 1,000 of a kind: 'truncated' names the kinds that had more, then ask clip by clip. \(dataNotice)",
             readOnly: true,
             destructive: false,
             idempotent: true,

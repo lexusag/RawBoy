@@ -429,6 +429,14 @@ final class AssistantTests: XCTestCase {
         let drops = try XCTUnwrap(resp["drops"]?.arrayValue)
         XCTAssertEqual(drops.count, 1)
 
+        // With both, the words decide: the speech finder is rough.
+        vm.learn { $0.transcripts[clip1.path] = VideoTranscript(language: "en", words: [VideoWord(from: 1.0, to: 4.0, text: "a"), VideoWord(from: 6.0, to: 9.0, text: "b")]) }
+        let both = try XCTUnwrap(handler.handle(AssistantRequest(id: "both", tool: "video_moments", arguments: [
+            "kinds": .array([.string("pauses")]), "clip": .string(clip1.id.uuidString),
+        ])).result?.objectValue?["pauses"]?.arrayValue?.first?.objectValue)
+        XCTAssertEqual(both["from"]?.stringValue, "transcript")
+        XCTAssertEqual(both["ranges"]?.arrayValue, [.array([.double(4), .double(6), .double(3)])])
+
         // Validation errors.
         XCTAssertEqual(handler.handle(AssistantRequest(id: "m2", tool: "video_moments")).error?.code, .invalid)
         XCTAssertEqual(handler.handle(AssistantRequest(id: "m3", tool: "video_moments", arguments: ["kinds": .array([])])).error?.code, .invalid)

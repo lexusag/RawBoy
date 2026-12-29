@@ -719,10 +719,12 @@ final class AssistantHandler {
         if kindSet.contains("pauses") {
             out["min_pause"] = .seconds(minPause)
             byClip("pauses", { c in
-                let spans = p.speech[c.path].map { $0.compactMap { $0.count == 2 ? ($0[0], $0[1]) : nil } }
-                    ?? p.transcripts[c.path].map { $0.words.map { ($0.from, $0.to) } }
+                // The words first: the speech finder is made for ducking music, so it is a second wide of the mark and joins
+                // speech over short pauses (a silence of 3 s came out as 1.75 s, one of 1.5 s not at all).
+                let spans = p.transcripts[c.path].map { $0.words.map { ($0.from, $0.to) } }
+                    ?? p.speech[c.path].map { $0.compactMap { $0.count == 2 ? ($0[0], $0[1]) : nil } }
                 return spans.map { Self.pauses(in: $0, from: c.sourceIn, to: c.sourceOut, minDuration: minPause).map { row(c, $0.0, $0.1) } }
-            }, from: { p.speech[$0.path] != nil ? "speech" : "transcript" })
+            }, from: { p.transcripts[$0.path] != nil ? "transcript" : "speech" })
         }
         if kindSet.contains("speech") {
             byClip("speech", { c in
