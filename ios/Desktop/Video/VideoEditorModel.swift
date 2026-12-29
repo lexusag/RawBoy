@@ -108,6 +108,8 @@ final class VideoEditorModel: ObservableObject {
     @Published var works: [VideoTaskLine] = []
     @Published private(set) var canUndo = false
     @Published private(set) var canRedo = false
+    /** Increments on user/project edits (`edit`, `endDrag`, `undo`, `redo`, `use`), never on background `learn`. */
+    @Published private(set) var revision = 0
     /** The clip ⌘C copied, whose settings ⌘V and ⌥⌘V give to other clips. */
     @Published var copiedClip: VideoClip?
     /** Waiting for a click or a box on the preview. */
@@ -413,6 +415,7 @@ final class VideoEditorModel: ObservableObject {
     }
 
     private func changed() {
+        revision += 1
         dirty = true
         updateUndoState()
         scheduleRebuild()
@@ -875,6 +878,7 @@ final class VideoEditorModel: ObservableObject {
         project = p
         projectURL = url
         self.dirty = dirty
+        revision += 1
         undoStack.removeAll()
         redoStack.removeAll()
         updateUndoState()

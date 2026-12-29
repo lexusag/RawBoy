@@ -74,6 +74,8 @@ final class DesktopModel: ObservableObject {
     /** Every launch starts in Browse (the last mode is not remembered); a photo handed over by Finder or `--open` switches to Pro. */
     /** Video mode: the clip editor (cut, grade, export). */
     let video = VideoEditorModel()
+    /** MCP assistant Unix socket server (only listens while *Let Claude edit* is on in Settings). */
+    private(set) lazy var assistant = AssistantBridge(desktop: self)
     @Published var mode: AppMode = .browse {
         didSet {
             sidecars.flush()
@@ -166,6 +168,7 @@ final class DesktopModel: ObservableObject {
         // Back in the app, the folder may have new photos (or fewer).
         NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
             .sink { [weak self] _ in self?.filmstrip.reload() }.store(in: &bag)
+        assistant.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &bag)
     }
 
     /** Opens [url] in the editor; the file is edited in place (never copied), its sidecar kept beside it. */

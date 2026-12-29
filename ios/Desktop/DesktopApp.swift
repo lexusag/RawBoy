@@ -35,6 +35,14 @@ struct RawBoyDesktopApp: App {
                     .tabItem { Label("General", systemImage: "gearshape") }
                 VideoScratchSettings()
                     .tabItem { Label("Video", systemImage: "film") }
+                #if DEBUG
+                AssistantSettingsView(
+                    listening: model.assistant.listening,
+                    statusError: model.assistant.lastError,
+                    onToggle: { model.assistant.setEnabled($0) }
+                )
+                .tabItem { Label("Claude", systemImage: "sparkles") }
+                #endif
             }
             .tint(DesktopTheme.amber)
         }
@@ -158,6 +166,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: "Quit Anyway")
         return alert.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
+    }
+
+    @MainActor
+    func applicationWillTerminate(_ notification: Notification) {
+        DesktopModel.shared.assistant.stop()
     }
 
     /** The value after [flag] on the command line (`--import-as looks|film|plain`, for `--auto`). */
