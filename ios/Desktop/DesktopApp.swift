@@ -7,8 +7,11 @@ import ViewerUI
 @main
 struct RawBoyDesktopApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
-    /** Before [model]: the music probe runs and quits without the app reading or writing a setting. */
-    private let probes: Void = MusicProbe.runIfRequested()
+    /** Before [model]: the music and describe probes run and quit without the app reading or writing a setting. */
+    private let probes: Void = {
+        MusicProbe.runIfRequested()
+        DescribeProbe.runIfRequested()
+    }()
     @ObservedObject private var model = DesktopModel.shared
 
     init() {
@@ -39,7 +42,15 @@ struct RawBoyDesktopApp: App {
                 AssistantSettingsView(
                     listening: model.assistant.listening,
                     statusError: model.assistant.lastError,
-                    onToggle: { model.assistant.setEnabled($0) }
+                    modelInstalled: model.assistant.describeModelInstalled,
+                    modelDownloading: model.assistant.describeModelDownloading,
+                    modelDownloadProgress: model.assistant.describeModelDownloadProgress,
+                    modelUnavailableReason: model.assistant.describeModelUnavailableReason,
+                    modelError: model.assistant.describeModelError,
+                    onToggle: { model.assistant.setEnabled($0) },
+                    onDownloadModel: { model.assistant.downloadDescribeModel() },
+                    onCancelDownload: { model.assistant.cancelDescribeModelDownload() },
+                    onRemoveModel: { model.assistant.removeDescribeModel() }
                 )
                 .tabItem { Label("Claude", systemImage: "sparkles") }
                 #endif
@@ -231,9 +242,9 @@ struct DesktopCommands: Commands {
             Button("Show Sidecar in Finder") { model.showSidecarInFinder() }.disabled(model.vm.currentURL == nil || !proMode)
         }
         CommandGroup(replacing: .undoRedo) {
-            Button("Undo") { model.undoOrTextUndo() }.keyboardShortcut("z")
+            Button(videoMode && video.undoLabel != nil ? "Undo \(video.undoLabel!)" : "Undo") { model.undoOrTextUndo() }.keyboardShortcut("z")
                 .disabled(packerMode || (browseMode ? false : videoMode ? !video.canUndo : proMode ? !state.canUndo : !(auto.selected.map(auto.canUndo) ?? false)))
-            Button("Redo") { model.redoOrTextRedo() }.keyboardShortcut("z", modifiers: [.command, .shift])
+            Button(videoMode && video.redoLabel != nil ? "Redo \(video.redoLabel!)" : "Redo") { model.redoOrTextRedo() }.keyboardShortcut("z", modifiers: [.command, .shift])
                 .disabled(packerMode || browseMode || (videoMode ? !video.canRedo : proMode ? !state.canRedo : !(auto.selected.map(auto.canRedo) ?? false)))
             Divider()
             Button("Reset All") { model.vm.reset() }.disabled(!ready)

@@ -3431,3 +3431,37 @@ Transitive Swift packages linked by `rawboy-mcp`:
 - Yams (MIT License, as above): Copyright (c) 2016 JP Simard.
   Yams contains LibYAML (MIT License, as above): Copyright (c) 2017-2020 Ingy döt Net,
   Copyright (c) 2006-2016 Kirill Simonov
+
+================================================================================
+mlx-swift-lm 3.31.3 (RawBoy Desktop for Mac: local frame descriptions)
+================================================================================
+
+https://github.com/ml-explore/mlx-swift-lm
+
+MIT License (full text above):
+Copyright (c) 2024 ml-explore
+
+================================================================================
+swift-transformers 1.3.5 (RawBoy Desktop for Mac: local tokenizer)
+================================================================================
+
+https://github.com/huggingface/swift-transformers
+
+Apache License, Version 2.0 (see full text above).
+
+Transitive Swift packages linked by `Tokenizers`:
+- swift-jinja (Hugging Face; Apache License, Version 2.0)
+- swift-huggingface (Hugging Face; Apache License, Version 2.0)
+- EventSource (MIT License, as above): Copyright 2025 Mattt (https://mat.tt)
+- yyjson (MIT License, as above): Copyright (c) 2020 YaoYuan <ibireme@gmail.com>
+
+================================================================================
+Qwen3.5-4B-MLX-4bit (RawBoy Desktop for Mac: optional downloaded model)
+================================================================================
+
+https://huggingface.co/mlx-community/Qwen3.5-4B-MLX-4bit
+(4-bit MLX quantization of Qwen/Qwen3.5-4B; downloaded on explicit user request
+only, never bundled with RawBoy Desktop)
+
+Apache License, Version 2.0 (see full text above).
+

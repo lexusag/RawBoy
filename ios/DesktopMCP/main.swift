@@ -283,7 +283,7 @@ private func dispatchTool(spec: AssistantToolSpec, arguments: [String: Value]) a
 // Ignore SIGPIPE process-wide so a closed client or socket never kills the helper.
 signal(SIGPIPE, SIG_IGN)
 
-let server = Server(name: "rawboy-mcp", version: "1.0.0")
+let server = Server(name: "rawboy-mcp", version: "1.0.0", instructions: AssistantCatalog.pictureRule)
 for spec in AssistantCatalog.tools {
     let annotations = Tool.Annotations(
         title: spec.title,

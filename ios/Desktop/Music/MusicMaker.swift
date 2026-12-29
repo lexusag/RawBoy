@@ -4,9 +4,6 @@ import MLX
 
 /** The music model at work: one job at a time, each stage's weights gone before the next, nothing kept afterwards. */
 final class MusicMaker: VideoMusicMaking, @unchecked Sendable {
-    /** MLX's state is the process's own: two jobs would also hold two models. */
-    private static let one = NSLock()
-
     let unavailable: String? = MTLCreateSystemDefaultDevice() == nil ? "Making music needs a Mac with Apple silicon." : nil
 
     /** What the stages made, for checking against the reference. */
@@ -24,14 +21,16 @@ final class MusicMaker: VideoMusicMaking, @unchecked Sendable {
 
     func run(_ request: VideoMusicRequest, models: URL, work: VideoWork, trace: inout Trace) throws -> VideoMusicAudio {
         if let unavailable { throw VideoMusicFailure(message: unavailable) }
-        guard Self.one.try() else { throw VideoMusicFailure(message: "Music is already being made.") }
+        try MLXShared.acquireForMusic(work)
         defer {
-            Self.one.unlock()
             Memory.clearCache()
+            MLXShared.release()
         }
+        // The description model may still be loaded.
+        MLXShared.evictOthers(keeping: .music)
         // Freed weights aren't kept for the next stage.
         let cache = Memory.cacheLimit
-        Memory.cacheLimit = 256 << 20
+        Memory.cacheLimit = MLXShared.cacheLimit
         defer { Memory.cacheLimit = cache }
         // MLX reports its errors (out of memory, a bad shape) through this, instead of ending the app.
         return try withError {

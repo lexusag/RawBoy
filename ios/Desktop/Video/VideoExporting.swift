@@ -200,9 +200,12 @@ extension VideoEditorModel {
         guard !queueRunning, let job = jobs.first(where: { $0.state == .waiting }) else { return }
         queueRunning = true
         Task {
-            await run(job)
+            await beforeExport?()
+            // It may have been cancelled meanwhile.
+            if jobs.contains(where: { $0.id == job.id && $0.state == .waiting }) { await run(job) }
             queueRunning = false
             runQueue()
+            if !queueRunning { afterExports?() }
         }
     }
 

@@ -11,6 +11,11 @@ protocol AssistantHost: AnyObject {
     var modeName: String { get }
     var videoModel: VideoEditorModel { get }
     var describeModelInstalled: Bool { get }
+    var jobs: AssistantJobs { get }
+    var describer: (any FrameDescribing)? { get }
+    var describeCache: FrameDescriptionCache { get }
+    var describeFreely: Bool { get }
+    var isAssistantEnabled: Bool { get }
 }
 
 /**
@@ -26,6 +31,9 @@ final class AssistantHandler {
     /** The most rows of one kind `video_moments` gives; `truncated` names the kinds that had more. */
     static let momentLimit = 1000
 
+    static let defaultWaitSeconds = 25.0
+    static let maxWaitSeconds = 40.0
+
     /** Tool names implemented by this handler; must stay identical to `AssistantCatalog.tools`. */
     nonisolated static let supportedTools: Set<String> = [
         "rawboy_status",
@@ -33,6 +41,9 @@ final class AssistantHandler {
         "video_catalog",
         "video_transcript",
         "video_moments",
+        "rawboy_jobs",
+        "video_describe",
+        "video_analyse",
     ]
 
     private weak var host: AssistantHost?
@@ -48,7 +59,7 @@ final class AssistantHandler {
         return host
     }
 
-    func handle(_ request: AssistantRequest) -> AssistantResponse {
+    func handle(_ request: AssistantRequest) async -> AssistantResponse {
         do {
             let result: AssistantJSON
             switch request.tool {
@@ -62,6 +73,12 @@ final class AssistantHandler {
                 result = try handleTranscript(request.arguments)
             case "video_moments":
                 result = try handleMoments(request.arguments)
+            case "rawboy_jobs":
+                result = try await handleJobs(request.arguments)
+            case "video_describe":
+                result = try handleDescribe(request.arguments)
+            case "video_analyse":
+                result = try handleAnalyse(request.arguments)
             default:
                 throw AssistantError(
                     code: .not_found,
@@ -163,6 +180,7 @@ final class AssistantHandler {
                 "state": .string(stateText),
             ])
         }
+        let assistantJobs = host.jobs.list().map { $0.toJSON(includeResult: false) }
         var obj: [String: AssistantJSON] = [
             "instance": .string(host.instanceID),
             "mode": .string(host.modeName),
@@ -175,7 +193,7 @@ final class AssistantHandler {
             "duration": .seconds(video.project.duration),
             "works": .array(works),
             "export_jobs": .array(exportJobs),
-            "jobs": .array([]),
+            "jobs": .array(assistantJobs),
             "model_installed": .bool(host.describeModelInstalled),
         ]
         if let v = video.versionID {
@@ -798,5 +816,582 @@ final class AssistantHandler {
             gaps.append((cursor, to))
         }
         return gaps
+    }
+
+    // MARK: - rawboy_jobs
+
+    private func handleJobs(_ args: [String: AssistantJSON]) async throws -> AssistantJSON {
+        try validateKeys(args, allowed: ["action", "job", "seconds"])
+        let host = try requireHost()
+        let action = try requiredString(args, "action", allowed: AssistantCatalog.jobActions)
+
+        switch action {
+        case "list":
+            if let rawJob = args["job"], rawJob != .null {
+                throw AssistantError(code: .invalid, message: "Argument 'job' is not allowed when action is 'list'.")
+            }
+            if let rawSec = args["seconds"], rawSec != .null {
+                throw AssistantError(code: .invalid, message: "Argument 'seconds' is not allowed when action is 'list'.")
+            }
+            let list = host.jobs.list().map { $0.toJSON(includeResult: false) }
+            return .object([
+                "revision": .int(host.videoModel.revision),
+                "jobs": .array(list),
+            ])
+
+        case "wait":
+            let jobID = try requiredString(args, "job")
+            let seconds = try optionalDouble(args, "seconds") ?? Self.defaultWaitSeconds
+            guard seconds > 0, seconds <= Self.maxWaitSeconds else {
+                throw AssistantError(
+                    code: .invalid,
+                    message: "Argument 'seconds' must be > 0 and <= \(Int(Self.maxWaitSeconds))."
+                )
+            }
+            let jobs = host.jobs
+            guard let snap = await jobs.wait(id: jobID, seconds: seconds) else {
+                throw AssistantError(
+                    code: .not_found,
+                    message: "No job with id '\(jobID)'.",
+                    allowed: jobs.list().map(\.id)
+                )
+            }
+            return snap.toJSON(includeResult: true)
+
+        case "cancel":
+            let jobID = try requiredString(args, "job")
+            if let rawSec = args["seconds"], rawSec != .null {
+                throw AssistantError(code: .invalid, message: "Argument 'seconds' is not allowed when action is 'cancel'.")
+            }
+            guard let snap = host.jobs.cancel(id: jobID, reason: "Cancelled by client.") else {
+                throw AssistantError(
+                    code: .not_found,
+                    message: "No job with id '\(jobID)'.",
+                    allowed: host.jobs.list().map(\.id)
+                )
+            }
+            return snap.toJSON(includeResult: false)
+
+        default:
+            throw AssistantError(code: .invalid, message: "Invalid action '\(action)'.", allowed: AssistantCatalog.jobActions)
+        }
+    }
+
+    // MARK: - video_describe
+
+    private struct DescribeSample: Sendable {
+        let clipIndex: Int
+        let clip: VideoClip
+        let resolvedSource: VideoSourceFormat
+        let sourceTime: Double
+        let timelineTime: Double
+        let allowNote: Bool
+        /** The clips and overlays in the picture, whose covers decide about the note. */
+        let shown: Set<UUID>
+    }
+
+    /** Whether free words about a picture with the clips [shown] may go out. */
+    private static func mayNote(_ p: VideoProject, _ shown: Set<UUID>, freely: Bool) -> Bool {
+        freely || (p.autoCover == nil && !(p.clips + p.overlays.map(\.clip)).contains { shown.contains($0.id) && !$0.covers.isEmpty })
+    }
+
+    private func checkRoom(_ jobs: AssistantJobs) throws {
+        guard jobs.activeCount < AssistantJobs.maxRunning else {
+            throw AssistantError(code: .app_busy, message: "\(AssistantJobs.maxRunning) jobs are running already. Wait for one with rawboy_jobs, or cancel it.")
+        }
+    }
+
+    private func handleDescribe(_ args: [String: AssistantJSON]) throws -> AssistantJSON {
+        try validateKeys(args, allowed: ["clip", "from", "to", "every"])
+        let host = try requireHost()
+        let video = host.videoModel
+
+        guard let describer = host.describer else {
+            throw AssistantError(code: .unavailable, message: "Frame description is not available in this host.")
+        }
+        if let reason = describer.unavailableReason {
+            throw AssistantError(code: .unavailable, message: reason)
+        }
+        guard describer.isModelInstalled else {
+            throw AssistantError(code: .unavailable, message: DescribeModelSpec.downloadGuidance)
+        }
+
+        let clipArg = try optionalString(args, "clip")
+        let fromArg = try optionalDouble(args, "from")
+        let toArg = try optionalDouble(args, "to")
+        let everyArg = try optionalDouble(args, "every")
+
+        if clipArg == nil {
+            for (k, v) in [("from", fromArg), ("to", toArg), ("every", everyArg)] where v != nil {
+                throw AssistantError(code: .invalid, message: "Argument '\(k)' requires 'clip'.")
+            }
+        }
+        if let everyArg, everyArg <= 0 {
+            throw AssistantError(code: .invalid, message: "Argument 'every' must be > 0.")
+        }
+        if let fromArg, fromArg < 0 {
+            throw AssistantError(code: .invalid, message: "Argument 'from' must be >= 0.")
+        }
+        if let toArg, toArg < 0 {
+            throw AssistantError(code: .invalid, message: "Argument 'to' must be >= 0.")
+        }
+        if let fromArg, let toArg, toArg < fromArg {
+            throw AssistantError(code: .invalid, message: "Argument 'to' must be >= 'from'.")
+        }
+
+        let projectSnapshot = video.project
+        let materialSnapshot = video.material
+        let startToken = video.projectToken
+        let startRevision = video.revision
+        let describeFreely = host.describeFreely
+        let starts = projectSnapshot.starts
+
+        var samples: [DescribeSample] = []
+
+        func add(_ idx: Int, _ c: VideoClip, _ resolved: VideoSourceFormat, source: Double, timeline: Double) {
+            let shown = Set([c.id] + FrameDescriptionCache.clipsShown(projectSnapshot, at: timeline).map(\.id)
+                + FrameDescriptionCache.overlaysShown(projectSnapshot, at: timeline).map(\.clip.id))
+            samples.append(DescribeSample(clipIndex: idx, clip: c, resolvedSource: resolved, sourceTime: source, timelineTime: timeline,
+                                          allowNote: Self.mayNote(projectSnapshot, shown, freely: describeFreely), shown: shown))
+        }
+
+        if let clipArg {
+            let uuid = try parseUUID(clipArg, field: "clip")
+            guard let idx = projectSnapshot.clips.firstIndex(where: { $0.id == uuid }) else {
+                throw AssistantError(
+                    code: .not_found,
+                    message: "No clip with id '\(clipArg)'.",
+                    allowed: projectSnapshot.clips.map { $0.id.uuidString }
+                )
+            }
+            let c = projectSnapshot.clips[idx]
+            guard !c.hidden else {
+                throw AssistantError(code: .invalid, message: "Clip '\(c.name)' is hidden on the main timeline.")
+            }
+            let resolved = video.resolvedSource(c)
+            if c.isPhoto || c.hold != nil {
+                if let fromArg, fromArg < c.sourceIn - 1e-6 || fromArg > c.sourceOut + 1e-6 {
+                    throw AssistantError(code: .invalid, message: "Argument 'from' (\(fromArg)) is outside clip range [\(AssistantJSON.round3(c.sourceIn)), \(AssistantJSON.round3(c.sourceOut))].")
+                }
+                if let toArg, toArg < c.sourceIn - 1e-6 || toArg > c.sourceOut + 1e-6 {
+                    throw AssistantError(code: .invalid, message: "Argument 'to' (\(toArg)) is outside clip range [\(AssistantJSON.round3(c.sourceIn)), \(AssistantJSON.round3(c.sourceOut))].")
+                }
+                add(idx, c, resolved, source: c.sourceIn, timeline: starts[idx] + c.duration / 2)
+            } else {
+                let startSec = fromArg ?? c.sourceIn
+                let endSec = toArg ?? c.sourceOut
+                if startSec < c.sourceIn - 1e-6 || startSec > c.sourceOut + 1e-6 {
+                    throw AssistantError(code: .invalid, message: "Argument 'from' (\(startSec)) is outside clip range [\(AssistantJSON.round3(c.sourceIn)), \(AssistantJSON.round3(c.sourceOut))].")
+                }
+                if endSec < c.sourceIn - 1e-6 || endSec > c.sourceOut + 1e-6 {
+                    throw AssistantError(code: .invalid, message: "Argument 'to' (\(endSec)) is outside clip range [\(AssistantJSON.round3(c.sourceIn)), \(AssistantJSON.round3(c.sourceOut))].")
+                }
+                let step = everyArg ?? DescribeModelSpec.defaultEverySeconds
+                var t = startSec
+                while t <= endSec + 1e-6 {
+                    let st = min(t, endSec)
+                    let tl = starts[idx] + c.offset(ofSource: st)
+                    add(idx, c, resolved, source: st, timeline: tl)
+                    if samples.count > DescribeModelSpec.maxFramesPerCall {
+                        throw AssistantError(
+                            code: .invalid,
+                            message: "At most \(DescribeModelSpec.maxFramesPerCall) frames can be described per call; pass a narrower 'from'/'to' range or a larger 'every' interval."
+                        )
+                    }
+                    t += step
+                }
+            }
+        } else {
+            let visible = projectSnapshot.clips.enumerated().filter { !$0.element.hidden }
+            guard !visible.isEmpty else {
+                throw AssistantError(code: .invalid, message: "The timeline has no visible clips to describe.")
+            }
+            guard visible.count <= DescribeModelSpec.maxFramesPerCall else {
+                throw AssistantError(
+                    code: .invalid,
+                    message: "At most \(DescribeModelSpec.maxFramesPerCall) frames can be described per call (this timeline has \(visible.count) visible clips); pass 'clip' to describe one clip at a time."
+                )
+            }
+            for (idx, c) in visible {
+                let resolved = video.resolvedSource(c)
+                let tl = starts[idx] + c.duration / 2
+                let st = (c.isPhoto || c.hold != nil) ? c.sourceIn : c.sourceTime(at: c.duration / 2)
+                add(idx, c, resolved, source: st, timeline: tl)
+            }
+        }
+
+        let cache = host.describeCache
+        let jobs = host.jobs
+        try checkRoom(jobs)
+        let label = clipArg != nil
+            ? "Describe \(samples[0].clip.name) (\(samples.count) frame\(samples.count == 1 ? "" : "s"))"
+            : "Describe \(samples.count) clip\(samples.count == 1 ? "" : "s")"
+        let capturedSamples = samples
+
+        let snap = jobs.start(kind: "describe", label: label) { [weak self] jobID, work in
+            // 1. Compute cache keys off @MainActor (file stat + SHA-256).
+            var keys: [String?] = []
+            keys.reserveCapacity(capturedSamples.count)
+            var results = [FrameDescription?](repeating: nil, count: capturedSamples.count)
+            var missIndices: [Int] = []
+
+            for (i, sample) in capturedSamples.enumerated() {
+                try work.check()
+                let key = FrameDescriptionCache.pictureKey(
+                    project: projectSnapshot,
+                    clip: sample.clip,
+                    resolvedSource: sample.resolvedSource,
+                    sourceTime: sample.sourceTime,
+                    timelineTime: sample.timelineTime,
+                    allowNote: sample.allowNote
+                )
+                keys.append(key)
+                if let key, let cached = cache.get(key) {
+                    results[i] = sample.allowNote ? cached : cached.withoutNote()
+                } else {
+                    missIndices.append(i)
+                }
+            }
+
+            // 2. Render only cache-miss frames through the shared finished-frame renderer (off @MainActor).
+            if !missIndices.isEmpty {
+                jobs.updateProgress(id: jobID, progress: 0.05, detail: "Rendering \(missIndices.count) frame\(missIndices.count == 1 ? "" : "s")")
+                let missTimes = missIndices.map { capturedSamples[$0].timelineTime }
+                let images = try await VideoEditorModel.renderFrames(
+                    project: projectSnapshot,
+                    material: materialSnapshot,
+                    times: missTimes,
+                    maxLongSide: DescribeModelSpec.maxLongSide,
+                    // Slowed parts whose in-between frames aren't made yet are good enough to describe.
+                    allowStaleBetween: true,
+                    work: work
+                )
+                guard images.count == missIndices.count else {
+                    throw AssistantError(code: .failed, message: "Could not render all requested frames.")
+                }
+
+                for (pos, sampleIdx) in missIndices.enumerated() {
+                    try work.check()
+                    let sample = capturedSamples[sampleIdx]
+                    jobs.updateProgress(
+                        id: jobID,
+                        progress: 0.1 + 0.85 * Double(pos) / Double(missIndices.count),
+                        detail: "Describing \(sample.clip.name) (\(pos + 1)/\(missIndices.count))"
+                    )
+                    if let desc = try await FrameDescriberRunner.describe(
+                        image: images[pos],
+                        using: describer,
+                        allowNote: sample.allowNote,
+                        work: work
+                    ) {
+                        let filtered = sample.allowNote ? desc : desc.withoutNote()
+                        results[sampleIdx] = filtered
+                        if let key = keys[sampleIdx] { cache.set(key, value: filtered) }
+                    } else {
+                        results[sampleIdx] = nil
+                    }
+                }
+            }
+
+            // 3. The switch, the project and the covers may have changed meanwhile: what holds now decides.
+            let noteNow: [Bool]? = await MainActor.run { [weak self] in
+                guard let host = self?.host, host.isAssistantEnabled, host.videoModel.projectToken == startToken else { return nil }
+                return capturedSamples.map { $0.allowNote && Self.mayNote(host.videoModel.project, $0.shown, freely: host.describeFreely) }
+            }
+            guard let noteNow else { throw CancellationError() }
+            try work.check()
+
+            // 4. Group results by clip for compact output.
+            var clipGroups: [AssistantJSON] = []
+            var unreadableCount = 0
+            var omitted: [String] = []
+            var i = 0
+            while i < capturedSamples.count {
+                let clipID = capturedSamples[i].clip.id
+                let clipName = capturedSamples[i].clip.name
+                var frameRows: [AssistantJSON] = []
+                while i < capturedSamples.count, capturedSamples[i].clip.id == clipID {
+                    let s = capturedSamples[i]
+                    var row: [String: AssistantJSON] = [
+                        "source": .seconds(s.sourceTime),
+                        "timeline": .seconds(s.timelineTime),
+                    ]
+                    if let desc = results[i] {
+                        row["description"] = desc.toJSON(includeNote: noteNow[i])
+                    } else {
+                        row["unreadable"] = .bool(true)
+                        unreadableCount += 1
+                    }
+                    if !noteNow[i], omitted.last != clipID.uuidString { omitted.append(clipID.uuidString) }
+                    frameRows.append(.object(row))
+                    i += 1
+                }
+                clipGroups.append(.object([
+                    "clip": .string(clipID.uuidString),
+                    "name": .string(clipName),
+                    "frames": .array(frameRows),
+                ]))
+            }
+
+            var out: [String: AssistantJSON] = [
+                "revision": .int(startRevision),
+                "clips": .array(clipGroups),
+            ]
+            if !omitted.isEmpty {
+                out["notes_omitted"] = .array(omitted.map { .string($0) })
+            }
+            if unreadableCount > 0 {
+                out["unreadable_count"] = .int(unreadableCount)
+            }
+            return .object(out)
+        }
+
+        return .object([
+            "job": .string(snap.id),
+            "state": .string(snap.state.rawValue),
+            "frames": .int(samples.count),
+        ])
+    }
+
+    // MARK: - video_analyse
+
+    private struct TranscribeTarget: Sendable {
+        let id: UUID
+        let isAudio: Bool
+        let name: String
+        let path: String
+    }
+
+    private func handleAnalyse(_ args: [String: AssistantJSON]) throws -> AssistantJSON {
+        try validateKeys(args, allowed: ["what", "clip", "language"])
+        let host = try requireHost()
+        let video = host.videoModel
+
+        let what = try requiredString(args, "what", allowed: AssistantCatalog.analyseKinds)
+        guard what == "transcribe" else {
+            throw AssistantError(code: .invalid, message: "Invalid analysis kind '\(what)'.", allowed: AssistantCatalog.analyseKinds)
+        }
+        guard let captioner = video.captioner else {
+            throw AssistantError(code: .unavailable, message: "Speech transcription is not available in this host.")
+        }
+
+        var language: String?
+        if let rawLang = try optionalString(args, "language") {
+            let trimmed = rawLang.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let valid = (trimmed.count == 2 || trimmed.count == 3) && trimmed.allSatisfy { $0 >= "a" && $0 <= "z" }
+            guard valid else {
+                throw AssistantError(code: .invalid, message: "Argument 'language' must be a two-letter ISO language code (e.g. 'en', 'uk').")
+            }
+            language = trimmed
+        }
+
+        let p = video.project
+        let startToken = video.projectToken
+        let clipArg = try optionalString(args, "clip")
+
+        var targets: [TranscribeTarget] = []
+        var alreadyTranscribed: [String] = []
+        var skipped: [AssistantJSON] = []
+        /** The words may have been corrected by hand: only naming the language writes them down again. */
+        func known(_ path: String) -> Bool { p.transcripts[path] != nil && language == nil }
+
+        if let clipArg {
+            let uuid = try parseUUID(clipArg, field: "clip")
+            if let c = p.clips.first(where: { $0.id == uuid }) {
+                if c.isPhoto || c.hold != nil {
+                    throw AssistantError(code: .invalid, message: "Clip '\(c.name)' is a photo or freeze frame and has no speech to transcribe.")
+                }
+                if let media = video.material.media[c.path], media.audio == nil {
+                    throw AssistantError(code: .invalid, message: "Clip '\(c.name)' has no audio track.")
+                }
+                if known(c.path) { alreadyTranscribed.append(c.id.uuidString) } else {
+                    targets.append(TranscribeTarget(id: c.id, isAudio: false, name: c.name, path: c.path))
+                }
+            } else if let a = p.audio.first(where: { $0.id == uuid }) {
+                if let media = video.material.media[a.path], media.audio == nil {
+                    throw AssistantError(code: .invalid, message: "Audio track '\(a.name)' has no audio stream.")
+                }
+                if known(a.path) { alreadyTranscribed.append(a.id.uuidString) } else {
+                    targets.append(TranscribeTarget(id: a.id, isAudio: true, name: a.name, path: a.path))
+                }
+            } else {
+                throw AssistantError(
+                    code: .not_found,
+                    message: "No clip or audio track with id '\(clipArg)'.",
+                    allowed: p.clips.map { $0.id.uuidString } + p.audio.map { $0.id.uuidString }
+                )
+            }
+        } else {
+            var seenPaths = Set<String>()
+            for c in p.clips where !c.hidden {
+                if c.isPhoto || c.hold != nil {
+                    skipped.append(.object(["clip": .string(c.id.uuidString), "reason": .string("photo_or_freeze")]))
+                    continue
+                }
+                if let media = video.material.media[c.path], media.audio == nil {
+                    skipped.append(.object(["clip": .string(c.id.uuidString), "reason": .string("no_audio")]))
+                    continue
+                }
+                if p.transcripts[c.path] != nil {
+                    alreadyTranscribed.append(c.id.uuidString)
+                    continue
+                }
+                if seenPaths.insert(c.path).inserted {
+                    targets.append(TranscribeTarget(id: c.id, isAudio: false, name: c.name, path: c.path))
+                }
+            }
+            for a in p.audio where a.isVoice {
+                if p.transcripts[a.path] != nil {
+                    alreadyTranscribed.append(a.id.uuidString)
+                    continue
+                }
+                if seenPaths.insert(a.path).inserted {
+                    targets.append(TranscribeTarget(id: a.id, isAudio: true, name: a.name, path: a.path))
+                }
+            }
+            if targets.isEmpty && alreadyTranscribed.isEmpty {
+                throw AssistantError(code: .invalid, message: "No visible clips or voice-overs with sound to transcribe.")
+            }
+        }
+
+        let jobs = host.jobs
+        try checkRoom(jobs)
+        let label = targets.count == 1
+            ? "Transcribe \(targets[0].name)"
+            : "Transcribe \(targets.count) clip\(targets.count == 1 ? "" : "s")"
+        let capturedTargets = targets
+        let capturedAlready = alreadyTranscribed
+        let capturedSkipped = skipped
+        let capturedLang = language
+
+        let snap = jobs.start(kind: "transcribe", label: label) { [weak self] jobID, work in
+            var produced: [(target: TranscribeTarget, transcript: VideoTranscript)] = []
+            var failed: [AssistantJSON] = []
+            var trouble = ""
+
+            for (index, target) in capturedTargets.enumerated() {
+                try work.check()
+                let baseProgress = Double(index) / Double(max(1, capturedTargets.count))
+                let sliceWidth = 1.0 / Double(max(1, capturedTargets.count))
+                jobs.updateProgress(id: jobID, progress: baseProgress, detail: "Transcribing \(target.name)")
+
+                let url = URL(fileURLWithPath: target.path)
+                let itemWork = VideoWork()
+                let cancelBridge = Task {
+                    while !Task.isCancelled {
+                        if work.isCancelled { itemWork.cancel(); return }
+                        try? await Task.sleep(nanoseconds: 50_000_000)
+                    }
+                }
+                defer { cancelBridge.cancel() }
+
+                do {
+                    let transcript = try await captioner.transcribe(url, language: capturedLang, work: itemWork) { status in
+                        let p = baseProgress + sliceWidth * itemWork.progress
+                        jobs.updateProgress(id: jobID, progress: p, detail: status)
+                    }
+                    try work.check()
+                    produced.append((target, transcript))
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    try work.check()
+                    // One file that can't be read doesn't cost the others their words.
+                    trouble = error.localizedDescription
+                    failed.append(.object([target.isAudio ? "audio" : "clip": .string(target.id.uuidString), "message": .string(trouble)]))
+                }
+            }
+            if produced.isEmpty, !failed.isEmpty { throw AssistantError(code: .failed, message: "Nothing could be transcribed: \(trouble)") }
+            let capturedFailed = failed
+
+            // Apply transcripts atomically on @MainActor in ONE labelled undo step (never setting burnIn, never via learn).
+            let finalProduced = produced
+            let attempt: @MainActor @Sendable () -> Result<AssistantJSON, AssistantError>? = { [weak self] in
+                // Everything that cancels a job does so on the main actor, so from here to `finish` nothing can.
+                guard jobs.snapshot(id: jobID)?.state == .running else {
+                    return .failure(AssistantError(code: .failed, message: "Job was cancelled."))
+                }
+                guard let host = self?.host else {
+                    return .failure(AssistantError(code: .unavailable, message: "RawBoy Desktop is shutting down."))
+                }
+                guard host.isAssistantEnabled else {
+                    return .failure(AssistantError(code: .off, message: AssistantPreferences.offMessage))
+                }
+                let video = host.videoModel
+                // A drag works everything out again from where it began, and would lose this.
+                if video.isDragging { return nil }
+                guard video.projectToken == startToken else {
+                    return .failure(AssistantError(
+                        code: .stale,
+                        message: "A different project was opened while transcription was running; transcripts were not applied."
+                    ))
+                }
+
+                var kept: [(target: TranscribeTarget, transcript: VideoTranscript)] = []
+                var removedIDs: [String] = []
+                for item in finalProduced {
+                    let exists: Bool
+                    if item.target.isAudio {
+                        exists = video.project.audio.contains { $0.id == item.target.id && $0.path == item.target.path }
+                    } else {
+                        exists = video.project.clips.contains { $0.id == item.target.id && $0.path == item.target.path }
+                    }
+                    if exists {
+                        kept.append(item)
+                    } else {
+                        removedIDs.append(item.target.id.uuidString)
+                    }
+                }
+
+                if !kept.isEmpty {
+                    let undoLabel = kept.count == 1
+                        ? "Claude: transcribe \(kept[0].target.name)"
+                        : "Claude: transcribe \(kept.count) clips"
+                    video.keep(Dictionary(kept.map { ($0.target.path, $0.transcript) }) { _, new in new }, burnIn: false, label: undoLabel)
+                }
+
+                let transcribedRows: [AssistantJSON] = kept.map { item in
+                    .object([
+                        item.target.isAudio ? "audio" : "clip": .string(item.target.id.uuidString),
+                        "name": .string(item.target.name),
+                        "language": .string(item.transcript.language),
+                        "words": .int(item.transcript.words.count),
+                    ])
+                }
+                var out: [String: AssistantJSON] = [
+                    "revision": .int(video.revision),
+                    "transcribed": .array(transcribedRows),
+                ]
+                if !capturedAlready.isEmpty {
+                    out["already_transcribed"] = .array(capturedAlready.map { .string($0) })
+                }
+                if !capturedSkipped.isEmpty {
+                    out["skipped"] = .array(capturedSkipped)
+                }
+                if !removedIDs.isEmpty {
+                    out["removed_clips"] = .array(removedIDs.map { .string($0) })
+                }
+                if !capturedFailed.isEmpty { out["failed"] = .array(capturedFailed) }
+                jobs.finish(id: jobID, result: .object(out))
+                return .success(.object(out))
+            }
+            var commit = await attempt()
+            while commit == nil {
+                try work.check()
+                try await Task.sleep(nanoseconds: 100_000_000)
+                commit = await attempt()
+            }
+
+            switch commit! {
+            case .success(let json): return json
+            case .failure(let err): throw err
+            }
+        }
+
+        return .object([
+            "job": .string(snap.id),
+            "state": .string(snap.state.rawValue),
+            "targets": .int(targets.count),
+        ])
     }
 }
