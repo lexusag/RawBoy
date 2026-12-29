@@ -7,7 +7,7 @@ import VideoToolbox
  * Exports a [BuiltTimeline]: AVAssetReader runs the composition through the grade compositor and mixes the sound,
  * AVAssetWriter encodes with VideoToolbox (H.264 / HEVC with a quality or an average bitrate, or ProRes 422 HQ) and AAC.
  * Multi-pass asks VideoToolbox for as many passes as it wants (`performsMultiPassEncodingIfSupported`), re-reading the
- * time ranges it names; where the encoder does only one, the editor's own second pass corrects a size target
+ * time ranges it names ([PassFrames]); where the encoder does only one, the editor's own second pass corrects a size target
  * ([VideoExportMath.correctedBitrate]). 10-bit exports take the compositor's half-float frames and only the encoder cuts
  * them. With even loudness the mix is listened to once first, then brought to the target with its peaks held.
  */
@@ -17,11 +17,26 @@ final class VideoExporter: @unchecked Sendable {
         var errorDescription: String? { message }
     }
 
+    /** The reader stopped answering, and new ones did too. */
+    struct Stalled: LocalizedError {
+        var errorDescription: String? { "The export stopped moving. Try it again." }
+    }
+
     private let lock = NSLock()
     private var cancelled = false
+    /** One pump was given up: the other has to end too. */
+    private var stopped = false
+    /**
+     * How many seconds a reader may take for one frame before a new one takes over from it, for each new one; longer each time, so
+     * that a frame that is only slow gets through. Afterwards the export fails.
+     */
+    var waits = [10.0, 20, 40]
+    /** How long the sound may take for one buffer, and a cancelled export for the frame it is at. */
+    var patience = 90.0, cancelPatience = 5.0
 
     func cancel() { lock.withLock { cancelled = true } }
     private var isCancelled: Bool { lock.withLock { cancelled } }
+    private var isStopped: Bool { lock.withLock { cancelled || stopped } }
 
     /** The writer's video settings for [settings] at [width] x [height]; [writer] says which it accepts. */
     static func videoSettings(_ settings: VideoExportSettings, width: Int, height: Int, fps: Double, duration: Double,
@@ -67,6 +82,8 @@ final class VideoExporter: @unchecked Sendable {
     struct Result: Sendable {
         let passes: Int
         let bytes: Int64
+        /** How often a reader stopped answering and was replaced. */
+        let replaced: Int
     }
 
     /**
@@ -92,20 +109,20 @@ final class VideoExporter: @unchecked Sendable {
             limiter = VideoLimiter(gain: gain)
         }
 
-        let reader = try AVAssetReader(asset: timeline.composition)
-        reader.timeRange = range
         let format = !settings.writesTenBit ? kCVPixelFormatType_32BGRA
             : settings.codec == .proRes422HQ ? kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
-        let videoOut = AVAssetReaderVideoCompositionOutput(
-            videoTracks: timeline.videoTracks, videoSettings: [kCVPixelBufferPixelFormatTypeKey as String: format])
-        videoOut.videoComposition = videoComposition
-        videoOut.alwaysCopiesSampleData = false
-        // Later passes re-read the ranges the encoder names.
-        videoOut.supportsRandomAccess = multiPass
-        guard reader.canAdd(videoOut) else { throw Failure(message: "Cannot read the timeline's video") }
-        reader.add(videoOut)
-        // The sound has a reader of its own, as a precaution: a multi-pass export once waited for good in the pictures'
-        // copyNextSampleBuffer while one reader did both. It never came back in 50 runs with either, so the cause isn't known.
+        let pictures = try PassFrames(range: range, waits: waits, isStopped: { [weak self] in self?.isStopped ?? true }) { part in
+            let reader = try AVAssetReader(asset: timeline.composition)
+            reader.timeRange = part
+            let out = AVAssetReaderVideoCompositionOutput(
+                videoTracks: timeline.videoTracks, videoSettings: [kCVPixelBufferPixelFormatTypeKey as String: format])
+            out.videoComposition = videoComposition
+            out.alwaysCopiesSampleData = false
+            guard reader.canAdd(out) else { throw Failure(message: "Cannot read the timeline's video") }
+            reader.add(out)
+            return (reader, out)
+        }
+        // The sound has a reader of its own: the pictures' are replaced from pass to pass.
         var soundReader: AVAssetReader?
         var audioOut: AVAssetReaderAudioMixOutput?
         if !timeline.audioTracks.isEmpty {
@@ -129,6 +146,8 @@ final class VideoExporter: @unchecked Sendable {
         }
         let videoIn = AVAssetWriterInput(mediaType: .video, outputSettings: vSettings)
         videoIn.expectsMediaDataInRealTime = false
+        // The usual 600 ticks a second put some frames at 23.976 fps beside their moment.
+        videoIn.mediaTimeScale = VideoTimeline.timescale
         videoIn.performsMultiPassEncodingIfSupported = multiPass
         guard writer.canAdd(videoIn) else { throw Failure(message: "Cannot write the video track") }
         writer.add(videoIn)
@@ -147,12 +166,7 @@ final class VideoExporter: @unchecked Sendable {
         }
 
         guard writer.startWriting() else { throw writer.error ?? Failure(message: "Cannot start writing") }
-        guard reader.startReading() else {
-            writer.cancelWriting()
-            throw reader.error ?? Failure(message: "Cannot start reading")
-        }
         if let soundReader, !soundReader.startReading() {
-            reader.cancelReading()
             writer.cancelWriting()
             throw soundReader.error ?? Failure(message: "Cannot read the sound")
         }
@@ -160,38 +174,46 @@ final class VideoExporter: @unchecked Sendable {
         let start = range.start.seconds
         let passes = Flag()
 
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            let group = DispatchGroup()
+        let group = DispatchGroup()
+        group.enter()
+        let video = Pump(videoIn) { group.leave() }
+        var pumps = [video]
+        let onSample: @Sendable (CMSampleBuffer, Int) -> Void = { sample, pass in
+            let t = CMSampleBufferGetPresentationTimeStamp(sample).seconds - start
+            if t.isFinite { onProgress(min(1, max(0, t / duration)), pass) }
+        }
+        let videoQueue = DispatchQueue(label: "RawBoy-video-export-v")
+        if multiPass {
+            pumpPasses(video, pictures, queue: videoQueue, passes: passes, onSample: onSample)
+        } else {
+            passes.count = 1
+            pump(video, queue: videoQueue, next: { pictures.next() }) { onSample($0, 1) }
+        }
+        if let audioIn, let audioOut {
             group.enter()
-            let queue = DispatchQueue(label: "RawBoy-video-export-v")
-            if multiPass {
-                pumpPasses(videoIn, videoOut, reader: reader, queue: queue, passes: passes, done: { group.leave() }) { sample, pass in
-                    let t = CMSampleBufferGetPresentationTimeStamp(sample).seconds - start
-                    if t.isFinite { onProgress(min(1, max(0, t / duration)), pass) }
-                }
+            let audio = Pump(audioIn) { group.leave() }
+            pumps.append(audio)
+            let queue = DispatchQueue(label: "RawBoy-video-export-a")
+            if let limiter {
+                pumpLimited(audio, audioOut, limiter: limiter, queue: queue)
             } else {
-                passes.count = 1
-                pump(videoIn, videoOut, queue: queue, done: { group.leave() }) { sample in
-                    let t = CMSampleBufferGetPresentationTimeStamp(sample).seconds - start
-                    if t.isFinite { onProgress(min(1, max(0, t / duration)), 1) }
-                }
+                pump(audio, queue: queue, next: { audioOut.copyNextSampleBuffer() }) { _ in }
             }
-            if let audioIn, let audioOut {
-                group.enter()
-                let queue = DispatchQueue(label: "RawBoy-video-export-a")
-                if let limiter {
-                    pumpLimited(audioIn, audioOut, limiter: limiter, queue: queue, done: { group.leave() })
-                } else {
-                    pump(audioIn, audioOut, queue: queue, done: { group.leave() }) { _ in }
-                }
-            }
+        }
+        let watcher = watch(pumps)
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             group.notify(queue: .global()) { continuation.resume() }
         }
+        watcher.cancel()
 
-        if isCancelled || reader.status == .failed || soundReader?.status == .failed {
-            let error = reader.error ?? soundReader?.error
-            reader.cancelReading()
-            soundReader?.cancelReading()
+        let stalled = pumps.contains { $0.isGivenUp }
+        // An abandoned reader still belongs to the thread that waits in it.
+        let error = stalled ? Stalled() : pictures.error ?? (soundReader?.status == .failed ? soundReader?.error ?? Failure(message: "Cannot read the sound") : nil)
+        if isCancelled || error != nil {
+            if !stalled {
+                pictures.close()
+                soundReader?.cancelReading()
+            }
             writer.cancelWriting()
             try? FileManager.default.removeItem(at: url)
             if isCancelled { throw CancellationError() }
@@ -204,7 +226,7 @@ final class VideoExporter: @unchecked Sendable {
         }
         onProgress(1, passes.count)
         let bytes = ((try? FileManager.default.attributesOfItem(atPath: url.path)[.size]) as? NSNumber)?.int64Value ?? 0
-        return Result(passes: max(1, passes.count), bytes: bytes)
+        return Result(passes: max(1, passes.count), bytes: bytes, replaced: pictures.replaced)
     }
 
     /** The timeline's mixed sound, 48 kHz stereo. */
@@ -266,33 +288,28 @@ final class VideoExporter: @unchecked Sendable {
     }
 
     /** As [pump], through the limiter; its look-ahead is taken out again, so sound and picture stay together. */
-    private func pumpLimited(_ input: AVAssetWriterInput, _ output: AVAssetReaderOutput, limiter: VideoLimiter, queue: DispatchQueue,
-                             done: @escaping () -> Void) {
+    private func pumpLimited(_ pump: Pump, _ output: AVAssetReaderOutput, limiter: VideoLimiter, queue: DispatchQueue) {
         final class State: @unchecked Sendable {
             var limiter: VideoLimiter
             var skip: Int
             var written: Int64 = 0
             var origin: CMTime?
             var format: CMAudioFormatDescription?
-            var finished = false
             init(_ l: VideoLimiter) {
                 limiter = l
                 skip = l.delay * 2
             }
         }
         let state = State(limiter)
-        func finish() {
-            state.finished = true
-            input.markAsFinished()
-            done()
-        }
+        let input = pump.input
         input.requestMediaDataWhenReady(on: queue) { [self] in
-            guard !state.finished else { return }
-            while input.isReadyForMoreMediaData {
-                if isCancelled { return finish() }
+            while !pump.hasEnded, input.isReadyForMoreMediaData {
+                if isStopped { return pump.finish() }
                 var samples: [Float]
                 let last: Bool
-                if let sample = output.copyNextSampleBuffer() {
+                let sample = pump.read { output.copyNextSampleBuffer() }
+                if pump.hasEnded { return }
+                if let sample {
                     if state.origin == nil {
                         state.origin = CMSampleBufferGetPresentationTimeStamp(sample)
                         state.format = CMSampleBufferGetFormatDescription(sample)
@@ -310,9 +327,9 @@ final class VideoExporter: @unchecked Sendable {
                 if !samples.isEmpty, let origin = state.origin, let format = state.format,
                    let b = Self.buffer(samples, format: format, origin: origin, at: state.written) {
                     state.written += Int64(samples.count / 2)
-                    if !input.append(b) { return finish() }
+                    if !input.append(b) { return pump.finish() }
                 }
-                if last { return finish() }
+                if last { return pump.finish() }
             }
         }
     }
@@ -322,82 +339,243 @@ final class VideoExporter: @unchecked Sendable {
      * again); each is read and appended, then marked finished; no description means done. An encoder that can't do more
      * than one pass describes just the first.
      */
-    private func pumpPasses(_ input: AVAssetWriterInput, _ output: AVAssetReaderOutput, reader: AVAssetReader,
-                            queue: DispatchQueue, passes: Flag, done: @escaping () -> Void,
+    private func pumpPasses(_ pump: Pump, _ pictures: PassFrames, queue: DispatchQueue, passes: Flag,
                             onSample: @escaping (CMSampleBuffer, Int) -> Void) {
-        let left = Flag()
-        func finish() {
-            guard !left.value else { return }
-            left.value = true
-            input.markAsFinished()
-            if output.supportsRandomAccess { output.markConfigurationAsFinal() }
-            done()
-        }
+        let input = pump.input
         input.respondToEachPassDescription(on: queue) { [self] in
-            guard !left.value else { return }
-            if isCancelled || reader.status != .reading { return finish() }
-            guard let description = input.currentPassDescription else { return finish() }
+            guard !pump.hasEnded else { return }
+            guard !isStopped, let description = input.currentPassDescription else { return pump.finish() }
             passes.count += 1
             let pass = passes.count
-            if pass > 1 {
-                // The encoder counts the last frame's whole length, which at 23.976 fps ends after the timeline does; the reader
-                // fails when it is asked for anything past its own range.
-                let ranges = description.sourceTimeRanges.map { CMTimeRangeGetIntersection($0.timeRangeValue, otherRange: reader.timeRange) }
-                    .filter { CMTimeCompare($0.duration, .zero) > 0 }
-                guard !ranges.isEmpty else { return input.markCurrentPassAsFinished() }
-                output.reset(forReadingTimeRanges: ranges.map { NSValue(timeRange: $0) })
+            if pass > 1, !pictures.readAgain(description.sourceTimeRanges.map(\.timeRangeValue)) {
+                return input.markCurrentPassAsFinished()
             }
             let ended = Flag()
             input.requestMediaDataWhenReady(on: queue) { [self] in
-                guard !ended.value, !left.value else { return }
-                while input.isReadyForMoreMediaData {
-                    if isCancelled {
+                while !ended.value, !pump.hasEnded, input.isReadyForMoreMediaData {
+                    if isStopped { return pump.finish() }
+                    let sample = pump.read { pictures.next() }
+                    if pump.hasEnded { return }
+                    guard let sample else {
                         ended.value = true
-                        return finish()
+                        if pictures.error != nil { return pump.finish() }
+                        return input.markCurrentPassAsFinished()
                     }
-                    guard let sample = output.copyNextSampleBuffer() else {
-                        ended.value = true
-                        if reader.status == .failed { return finish() }
-                        input.markCurrentPassAsFinished()
-                        return
-                    }
-                    if !input.append(sample) {
-                        ended.value = true
-                        return finish()
-                    }
+                    if !input.append(sample) { return pump.finish() }
                     onSample(sample, pass)
                 }
             }
         }
     }
 
-    /** Copies samples from [output] to [input] as fast as the encoder takes them; [done] once, at the end or on cancel. */
-    private func pump(_ input: AVAssetWriterInput, _ output: AVAssetReaderOutput, queue: DispatchQueue,
-                      done: @escaping () -> Void, onSample: @escaping (CMSampleBuffer) -> Void) {
-        let finished = Flag()
+    /** Copies samples from [next] to the input as fast as the encoder takes them, until there are none or the export is cancelled. */
+    private func pump(_ pump: Pump, queue: DispatchQueue, next: @escaping () -> CMSampleBuffer?, onSample: @escaping (CMSampleBuffer) -> Void) {
+        let input = pump.input
         input.requestMediaDataWhenReady(on: queue) { [self] in
-            guard !finished.value else { return }
-            while input.isReadyForMoreMediaData {
-                if isCancelled {
-                    finished.value = true
-                    input.markAsFinished()
-                    done()
-                    return
-                }
-                guard let sample = output.copyNextSampleBuffer() else {
-                    finished.value = true
-                    input.markAsFinished()
-                    done()
-                    return
-                }
-                if !input.append(sample) {
-                    finished.value = true
-                    input.markAsFinished()
-                    done()
-                    return
-                }
+            while !pump.hasEnded, input.isReadyForMoreMediaData {
+                if isStopped { return pump.finish() }
+                let sample = pump.read(next)
+                if pump.hasEnded { return }
+                guard let sample, input.append(sample) else { return pump.finish() }
                 onSample(sample)
             }
+        }
+    }
+
+    /**
+     * Gives up a pump whose reader doesn't answer: `copyNextSampleBuffer` has no time limit, and `cancelReading` must not be called
+     * while another thread waits in it. The waiting thread is left behind; the export ends without it, and so does the other pump.
+     */
+    private func watch(_ pumps: [Pump]) -> Task<Void, Never> {
+        Task.detached { [self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                for pump in pumps where pump.giveUp(after: isStopped ? cancelPatience : patience) { lock.withLock { stopped = true } }
+            }
+        }
+    }
+
+    /** One track on its way from its reader to the writer: ends once, and knows how long it has waited for the reader. */
+    private final class Pump: @unchecked Sendable {
+        let input: AVAssetWriterInput
+        private let done: () -> Void
+        private let lock = NSLock()
+        private var ended = false, givenUp = false
+        private var waitingSince: DispatchTime?
+
+        init(_ input: AVAssetWriterInput, done: @escaping () -> Void) {
+            self.input = input
+            self.done = done
+        }
+
+        var hasEnded: Bool { lock.withLock { ended } }
+        var isGivenUp: Bool { lock.withLock { givenUp } }
+
+        /** [next]'s answer; look at [hasEnded] afterwards, the pump may have been given up meanwhile. */
+        func read(_ next: () -> CMSampleBuffer?) -> CMSampleBuffer? {
+            lock.withLock { waitingSince = .now() }
+            let sample = next()
+            lock.withLock { waitingSince = nil }
+            return sample
+        }
+
+        func finish() {
+            guard lock.withLock({ () -> Bool in
+                defer { ended = true }
+                return !ended
+            }) else { return }
+            input.markAsFinished()
+            done()
+        }
+
+        /** Ends the pump if it has waited longer than [seconds] for one sample; true if it did. */
+        func giveUp(after seconds: Double) -> Bool {
+            let late = lock.withLock { () -> Bool in
+                guard !ended, let since = waitingSince,
+                      Double(DispatchTime.now().uptimeNanoseconds - since.uptimeNanoseconds) / 1e9 > seconds else { return false }
+                ended = true
+                givenUp = true
+                return true
+            }
+            guard late else { return false }
+            input.markAsFinished()
+            done()
+            return true
+        }
+    }
+
+    /**
+     * The timeline's frames, for one pass after another, each pass and each range of it from a new reader.
+     *
+     * About one export in some thousands stood still for good in `copyNextSampleBuffer`, in any pass, once although every frame had
+     * been drawn and delivered: the wait is inside AVFoundation. So each frame is waited for on a queue of the reader's own. A reader that
+     * doesn't answer is left behind (`cancelReading` must not be called while a thread waits in it), and a new one carries on from the last
+     * frame that came.
+     */
+    private final class PassFrames: @unchecked Sendable {
+        private struct Open: @unchecked Sendable {
+            let reader: AVAssetReader
+            let output: AVAssetReaderOutput
+            let end: CMTime
+            let queue = DispatchQueue(label: "RawBoy-video-export-read")
+        }
+
+        /** What a reader answered; nobody looks any more if it comes too late. */
+        private final class Answer: @unchecked Sendable {
+            var sample: CMSampleBuffer?
+            let came = DispatchSemaphore(value: 0)
+        }
+
+        private let range: CMTimeRange
+        private let waits: [Double]
+        private let isStopped: () -> Bool
+        private let make: (CMTimeRange) throws -> (AVAssetReader, AVAssetReaderOutput)
+        private var open: Open?
+        /** When the first pass's frames were. */
+        private var times: [CMTime] = []
+        private var isFirst = true
+        /** The runs of [times] still to be read in this pass, and how many frames the open reader still owes. */
+        private var runs: [Range<Int>] = []
+        private var owed = 0
+        /** Where the open reader's part starts, or the last frame that came from it. */
+        private var at: CMTime
+        /** The frame at [at] has been handed out: a new reader gives it once more. */
+        private var hasLast = false
+        /** How many readers in a row gave nothing new. */
+        private var tries = 0
+        private(set) var replaced = 0
+        private(set) var error: Error?
+
+        /** Starts reading [range] for the first pass. */
+        init(range: CMTimeRange, waits: [Double], isStopped: @escaping () -> Bool,
+             make: @escaping (CMTimeRange) throws -> (AVAssetReader, AVAssetReaderOutput)) throws {
+            self.range = range
+            self.waits = waits
+            self.isStopped = isStopped
+            self.make = make
+            at = range.start
+            open = try start(to: range.end)
+        }
+
+        /** A reader from [at] to [end]. */
+        private func start(to end: CMTime) throws -> Open {
+            let (reader, output) = try make(CMTimeRange(start: at, end: end))
+            guard reader.startReading() else { throw reader.error ?? Failure(message: "Cannot start reading") }
+            return Open(reader: reader, output: output, end: end)
+        }
+
+        /** The next pass reads the frames in [ranges]; false if there are none. */
+        func readAgain(_ ranges: [CMTimeRange]) -> Bool {
+            close()
+            isFirst = false
+            // The writer's clock may round a frame's time a little; no two frames are this close.
+            let slack = 0.002
+            runs = ranges.compactMap { r in
+                let from = times.firstIndex { $0.seconds >= r.start.seconds - slack } ?? times.count
+                let to = times.firstIndex { $0.seconds >= r.end.seconds - slack } ?? times.count
+                return from < to ? from..<to : nil
+            }
+            return !runs.isEmpty
+        }
+
+        /** The pass's next frame; nil at its end, or when reading failed ([error]). */
+        func next() -> CMSampleBuffer? {
+            while error == nil {
+                guard let open else {
+                    guard !runs.isEmpty else { return nil }
+                    let run = runs.removeFirst()
+                    owed = run.count
+                    at = times[run.lowerBound]
+                    hasLast = false
+                    restart(to: run.upperBound < times.count ? times[run.upperBound] : range.end)
+                    continue
+                }
+                let answer = Answer()
+                open.queue.async {
+                    answer.sample = open.output.copyNextSampleBuffer()
+                    answer.came.signal()
+                }
+                guard answer.came.wait(timeout: .now() + waits[min(tries, waits.count - 1)]) == .success else {
+                    self.open = nil
+                    if isStopped() { return nil }
+                    tries += 1
+                    if tries >= waits.count {
+                        error = Stalled()
+                    } else {
+                        replaced += 1
+                        restart(to: open.end)
+                    }
+                    continue
+                }
+                guard let sample = answer.sample else {
+                    if open.reader.status == .failed { error = open.reader.error ?? Failure(message: "Reading the timeline failed") }
+                    self.open = nil
+                    tries = 0
+                    continue
+                }
+                let time = CMSampleBufferGetPresentationTimeStamp(sample)
+                if hasLast, CMTimeCompare(time, at) <= 0 { continue }
+                at = time
+                hasLast = true
+                tries = 0
+                if isFirst {
+                    times.append(time)
+                } else {
+                    owed -= 1
+                    if owed == 0 { close() }
+                }
+                return sample
+            }
+            return nil
+        }
+
+        private func restart(to end: CMTime) {
+            do { open = try start(to: end) } catch { self.error = error }
+        }
+
+        func close() {
+            open?.reader.cancelReading()
+            open = nil
         }
     }
 
