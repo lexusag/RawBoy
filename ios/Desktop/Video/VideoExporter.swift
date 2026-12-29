@@ -82,7 +82,7 @@ final class VideoExporter: @unchecked Sendable {
     struct Result: Sendable {
         let passes: Int
         let bytes: Int64
-        /** How often a reader stopped answering and was replaced. */
+        /** How often a reader stopped answering, or gave a wrong picture, and was replaced. */
         let replaced: Int
     }
 
@@ -483,6 +483,10 @@ final class VideoExporter: @unchecked Sendable {
         private var hasLast = false
         /** How many readers in a row gave nothing new. */
         private var tries = 0
+        /** How many readers in a row gave the wrong picture for the next frame. */
+        private var early = 0
+        /** How many frames may still be read again: if it ever took many for wrong, the export must not crawl. */
+        private var rereads = 20
         private(set) var replaced = 0
         private(set) var error: Error?
 
@@ -555,6 +559,20 @@ final class VideoExporter: @unchecked Sendable {
                 }
                 let time = CMSampleBufferGetPresentationTimeStamp(sample)
                 if hasLast, CMTimeCompare(time, at) <= 0 { continue }
+                // The picture of a later frame: a new reader gives the right one. If two more don't, it is taken as it is, and so are
+                // those right after it.
+                if VideoGradeCompositor.hasEarlySource(sample) {
+                    if early < 2, rereads > 0 {
+                        close()
+                        early += 1
+                        rereads -= 1
+                        replaced += 1
+                        restart(to: open.end)
+                        continue
+                    }
+                } else {
+                    early = 0
+                }
                 at = time
                 hasLast = true
                 tries = 0

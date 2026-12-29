@@ -325,7 +325,18 @@ class VideoGradeCompositor: NSObject, AVVideoCompositing, @unchecked Sendable {
         CVBufferSetAttachment(out, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_709_2, .shouldPropagate)
         CVBufferSetAttachment(out, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2, .shouldPropagate)
         let t = request.compositionTime.seconds
-        let draws = Self.draws(inst, at: t, renderer: renderer) { request.sourceFrame(byTrackID: $0) }
+        var isEarly = false
+        let draws = Self.draws(inst, at: t, renderer: renderer) { id in
+            let frame = self.sourceFrame(request, id)
+            if let frame, Self.isEarly(frame, at: request.compositionTime) { isEarly = true }
+            return frame
+        }
+        // The buffers come from a pool and may still have the mark of the frame before.
+        if isEarly {
+            CVBufferSetAttachment(out, Self.earlyKey, kCFBooleanTrue, .shouldPropagate)
+        } else {
+            CVBufferRemoveAttachment(out, Self.earlyKey)
+        }
         renderer.render(layers: draws, into: out, frame: Int((t * inst.fps).rounded()), aids: inst.stage.aids,
                         stream: stream) { error in
             if let error {
@@ -335,6 +346,30 @@ class VideoGradeCompositor: NSObject, AVVideoCompositing, @unchecked Sendable {
                 request.finish(withComposedVideoFrame: out)
             }
         }
+    }
+
+    /** The decoded picture of track [id] (tests put another in its place). */
+    func sourceFrame(_ request: AVAsynchronousVideoCompositionRequest, _ id: CMPersistentTrackID) -> CVPixelBuffer? {
+        request.sourceFrame(byTrackID: id)
+    }
+
+    private static let earlyKey = "RawBoyEarlySource" as CFString
+
+    /**
+     * Whether [frame] belongs to a later moment than [time]. A few times in a million AVFoundation hands a request the picture after the
+     * one it asked for. Each picture comes with the composition time it is shown from, which is never later than the request's (a
+     * millisecond allows for rounding); without that time nothing can be said.
+     */
+    static func isEarly(_ frame: CVPixelBuffer, at time: CMTime) -> Bool {
+        guard let from = CVBufferCopyAttachment(frame, kCVBufferMovieTimeKey, nil) as? [CFString: Any],
+              let value = from[kCVBufferTimeValueKey] as? Int64, let scale = from[kCVBufferTimeScaleKey] as? Int32, scale > 0
+        else { return false }
+        return CMTime(value: value, timescale: scale).seconds > time.seconds + 0.001
+    }
+
+    /** Whether the drawn frame [sample] was made from a picture that [isEarly]. */
+    static func hasEarlySource(_ sample: CMSampleBuffer) -> Bool {
+        CMSampleBufferGetImageBuffer(sample).map { CVBufferCopyAttachment($0, earlyKey, nil) != nil } ?? false
     }
 
     /** What the frame at [t] is made of, bottom first; [frame] gives a track's decoded picture. */
