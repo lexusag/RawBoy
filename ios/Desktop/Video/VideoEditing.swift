@@ -153,6 +153,7 @@ extension VideoEditorModel {
             hold.id = UUID()
             hold.sourceIn = s
             hold.hold = 2
+            hold.conformed = false
             hold.transition = nil
             hold.fadeIn = 0
             hold.fadeOut = 0
@@ -218,6 +219,7 @@ extension VideoEditorModel {
                 // What was found in the old picture means nothing in this one.
                 c.ramp = nil
                 c.hold = nil
+                c.conformed = false
                 c.follow = nil
                 c.followOn = false
                 c.covers = []
@@ -392,6 +394,8 @@ extension VideoEditorModel {
                     p.clips[i].between = from.between
                     p.clips[i].keepPitch = from.keepPitch
                     if let ramp = from.ramp { Self.setRamp(&p.clips[i], ramp.shape, ramp.factor) } else { p.clips[i].ramp = nil }
+                    p.clips[i].conformed = from.isConformed(sourceFps: sourceFps(from), fps: p.fps)
+                    if !p.clips[i].isConformed(sourceFps: sourceFps(p.clips[i]), fps: p.fps) { p.clips[i].conformed = false }
                 }
                 if parts.sound {
                     p.clips[i].volume = from.volume
@@ -451,6 +455,7 @@ extension VideoEditorModel {
     /** A speed that changes along the used part of [c]; nil shape = the same speed throughout. */
     static func setRamp(_ c: inout VideoClip, _ shape: VideoRampShape?, _ factor: Double) {
         c.ramp = shape.map { VideoSpeedRamp(shape: $0, factor: factor, from: c.sourceIn, to: c.sourceOut) }
+        c.conformed = false
     }
 
     /** How the clips [ids] come in, each over the one before it. */
@@ -561,7 +566,7 @@ extension VideoEditorModel {
     /** One finished frame of [p], off the main thread. */
     private nonisolated static func frame(_ p: VideoProject, _ material: VideoMaterial, _ aids: VideoPreviewAids, at t: Double) async -> CGImage? {
         await Task.detached(priority: .userInitiated) {
-            guard let b = try? VideoTimeline.build(p, material, aids: aids) else { return nil }
+            guard let b = try? VideoTimeline.build(p, material, aids: aids, allowStaleBetween: true) else { return nil }
             let g = AVAssetImageGenerator(asset: b.composition)
             g.videoComposition = b.videoComposition
             g.maximumSize = CGSize(width: 1280, height: 1280)

@@ -1157,6 +1157,123 @@ final class VideoEditorUITests: XCTestCase {
         XCTAssertFalse(try titles(for: m.project.clips[3].id).contains { $0.hasPrefix("Use This Clip's Frame Rate") })
     }
 
+    /** Conformed clips follow any fps change in one undo step, survive split/duplicate/paste, and leave manual speeds alone. */
+    func testConformedClipsFollowFrameRateAndUndoTogether() async throws {
+        let m = model()
+        let a = try await VideoTestClip.make(in: folder, "Normal24.mov", width: 160, height: 90, fps: 24, seconds: 1) { _, _, _ in SIMD3(0.4, 0.5, 0.6) }
+        let b = try await VideoTestClip.make(in: folder, "High60.mov", width: 160, height: 90, fps: 60, seconds: 2) { _, _, _ in SIMD3(0.7, 0.6, 0.5) }
+        let c = try await VideoTestClip.make(in: folder, "Manual60.mov", width: 160, height: 90, fps: 60, seconds: 2) { _, _, _ in SIMD3(0.5, 0.7, 0.4) }
+        m.addFiles([a, b, c])
+        try await wait("three clips") { m.project.clips.count == 3 }
+        XCTAssertEqual(m.project.fps, 24)
+
+        // Conform clip 1 (60 fps at 24 fps -> 0.4x, muted); set clip 2 to the exact same speed by hand.
+        let fps60 = m.sourceFps(m.project.clips[1])
+        m.selected = m.project.clips[1].id
+        m.conformSelected()
+        m.selected = m.project.clips[2].id
+        m.editSelected { $0.speed = VideoRate.exact(24) / fps60; $0.volume = 0 }
+        XCTAssertTrue(m.project.clips[1].conformed)
+        XCTAssertFalse(m.project.clips[2].conformed)
+
+        // Add a title and marker inside clip 1 and clip 2 so carry(from:) is checked too.
+        let c1Start = m.project.starts[1]
+        m.edit { p in
+            p.titles = [VideoTitle(start: c1Start + 2.5, text: "mid conformed"), VideoTitle(start: p.starts[2] + 1, text: "in manual")]
+            p.markers = [VideoMarker(time: c1Start + 2.5), VideoMarker(time: p.starts[2] + 1)]
+        }
+
+        // Duplicate clip 1 (duplicate stays conformed); raise volume on the duplicate.
+        m.selected = m.project.clips[1].id
+        m.duplicateSelected()
+        m.editSelected { $0.volume = 0.6 }
+        XCTAssertTrue(m.project.clips[2].conformed)
+
+        // Paste Speed from conformed clip 1 onto clip 3 (also 60 fps) -> becomes conformed; onto clip 0 (24 fps) -> does not.
+        m.selected = m.project.clips[1].id
+        m.copyGrade()
+        m.selected = m.project.clips[3].id
+        m.paste(VideoPasteParts(look: false, speed: true))
+        XCTAssertTrue(m.project.clips[3].conformed)
+        m.selected = m.project.clips[0].id
+        m.paste(VideoPasteParts(look: false, speed: true))
+        XCTAssertFalse(m.project.clips[0].conformed)
+        m.undo() // restore clip 0
+        m.undo() // restore clip 3 as hand-set
+        XCTAssertFalse(m.project.clips[3].conformed)
+
+        // Change fps via setFps (24 -> 30): clip 1 and its duplicate follow to 0.5x; clip 3 (manual) stays 0.4x; one undo restores all.
+        let beforeSet = m.project
+        m.setFps(30)
+        XCTAssertEqual(m.project.fps, 30)
+        XCTAssertEqual(m.project.clips[1].speed, VideoRate.exact(30) / fps60, accuracy: 1e-6)
+        XCTAssertEqual(m.project.clips[1].volume, 0)
+        XCTAssertEqual(m.project.clips[2].speed, VideoRate.exact(30) / fps60, accuracy: 1e-6)
+        XCTAssertEqual(m.project.clips[2].volume, 0.6, accuracy: 1e-9)
+        XCTAssertEqual(m.project.clips[3].speed, VideoRate.exact(24) / fps60, accuracy: 1e-6)
+        XCTAssertEqual(m.project.titles[0].start, c1Start + 2.5 * (24.0 / 30.0), accuracy: 1e-5)
+        m.undo()
+        XCTAssertEqual(m.project, beforeSet)
+
+        // Detect from clips (60 fps wins) and Use This Clip's Frame Rate (24 fps) both retime conformed clips in one undo step.
+        m.detectFpsFromClips()
+        XCTAssertEqual(m.project.fps, 60)
+        XCTAssertEqual(m.project.clips[1].speed, VideoRate.exact(60) / fps60, accuracy: 1e-6)
+        XCTAssertEqual(m.project.clips[2].speed, VideoRate.exact(60) / fps60, accuracy: 1e-6)
+        XCTAssertEqual(m.project.clips[3].speed, VideoRate.exact(24) / fps60, accuracy: 1e-6)
+        m.useClipFps(m.project.clips[0])
+        XCTAssertEqual(m.project.fps, 24)
+        XCTAssertEqual(m.project.clips[1].speed, VideoRate.exact(24) / fps60, accuracy: 1e-6)
+        m.undo()
+        XCTAssertEqual(m.project.fps, 60)
+        XCTAssertEqual(m.project.clips[1].speed, VideoRate.exact(60) / fps60, accuracy: 1e-6)
+    }
+
+    /** Raising the project rate stops playing a stale blended copy when none is needed, and keeps a usable stand-in while remaking. */
+    func testSmoothCopyUpdatesOrStopsWhenFrameRateChanges() async throws {
+        let m = model()
+        let fast = try await VideoTestClip.make(in: folder, "Fast60.mov", width: 160, height: 90, fps: 60, seconds: 1) { _, _, t in
+            SIMD3(repeating: Int((t * 60).rounded()) % 2 == 0 ? 0.8 : 0.2)
+        }
+        m.addFiles([fast])
+        try await wait("clip") { m.project.clips.count == 1 }
+        m.setFps(30)
+        m.selected = m.project.clips[0].id
+        m.editSelected { $0.between = .blend }
+        try await wait("30 fps blended copy") {
+            let c = m.project.clips[0]
+            return c.smooth?.recipe == c.betweenRecipe(fps: 30) && m.material.media[c.smooth?.path ?? ""]?.video != nil && m.betweenJobs.isEmpty
+        }
+        XCTAssertTrue(VideoTimeline.hasBetween(m.project.clips[0], m.material, fps: 30, allowStale: true))
+
+        // Raise to 60 fps: clip no longer gains, stale copy is not used in preview or export, and no job starts.
+        m.useClipFps(m.project.clips[0])
+        try await wait("rebuilt at 60 fps") { !m.isRebuilding }
+        XCTAssertTrue(m.betweenJobs.isEmpty)
+        XCTAssertFalse(VideoTimeline.hasBetween(m.project.clips[0], m.material, fps: 60, allowStale: true))
+        let (exported, exportedMaterial) = try await m.withCopies(m.project, m.material, work: VideoWork())
+        XCTAssertFalse(VideoTimeline.hasBetween(exported.clips[0], exportedMaterial, fps: 60, allowStale: false))
+
+        // Slow-motion clip where raising fps still gains: old copy stands in for preview while the new one is built.
+        let slow = try await clip("Slow15.mov", SIMD3(0.6, 0.7, 0.8), width: 160, height: 90, seconds: 1)
+        m.addFiles([slow])
+        try await wait("second clip") { m.project.clips.count == 2 }
+        m.setFps(24)
+        m.selected = m.project.clips[1].id
+        m.editSelected { $0.speed = 0.5; $0.between = .blend }
+        try await wait("24 fps slow copy") {
+            let c = m.project.clips[1]
+            return c.smooth?.recipe == c.betweenRecipe(fps: 24) && m.material.media[c.smooth?.path ?? ""]?.video != nil && m.betweenJobs.isEmpty
+        }
+        m.setFps(30)
+        XCTAssertTrue(VideoTimeline.hasBetween(m.project.clips[1], m.material, fps: 30, allowStale: true))
+        XCTAssertFalse(VideoTimeline.hasBetween(m.project.clips[1], m.material, fps: 30, allowStale: false))
+        try await wait("30 fps slow copy") {
+            let c = m.project.clips[1]
+            return c.smooth?.recipe == c.betweenRecipe(fps: 30) && m.material.media[c.smooth?.path ?? ""]?.video != nil && m.betweenJobs.isEmpty
+        }
+    }
+
     /** A side panel wider than its place slid over the picture and was cut off at the window's edge. */
     func testNothingIsWiderThanItsPlace() async throws {
         let m = model()

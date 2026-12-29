@@ -178,6 +178,58 @@ extension VideoClip {
     mutating func fit(_ seconds: Double) {
         guard hold == nil, !isPhoto, seconds > 0, duration > 0 else { return }
         speed = min(Self.speeds.upperBound, max(Self.speeds.lowerBound, speed * duration / seconds))
+        conformed = false
+    }
+
+    /** Speed that plays one recorded frame per frame of a sequence at [fps]; nil when either rate is unknown. */
+    static func conformedSpeed(sourceFps: Double, fps: Double) -> Double? {
+        guard sourceFps > 0, sourceFps.isFinite, fps > 0, fps.isFinite else { return nil }
+        return VideoRate.exact(fps) / sourceFps
+    }
+
+    /** Whether "Every Recorded Frame" set this clip's speed and it still matches [fps] with no ramp. */
+    func isConformed(sourceFps: Double, fps: Double) -> Bool {
+        guard conformed, !isPhoto, hold == nil, ramp == nil,
+              let expected = Self.conformedSpeed(sourceFps: sourceFps, fps: fps)
+        else { return false }
+        return abs(speed - expected) <= max(1e-5, expected * 1e-4)
+    }
+
+    /** Plays every recorded frame once per frame at [fps], muted; false when the clip isn't faster than [fps]. */
+    @discardableResult
+    mutating func conform(sourceFps: Double, fps: Double) -> Bool {
+        guard !isPhoto, hold == nil, sourceFps > fps * 1.2,
+              let target = Self.conformedSpeed(sourceFps: sourceFps, fps: fps)
+        else { return false }
+        speed = target
+        ramp = nil
+        volume = 0
+        conformed = true
+        return true
+    }
+
+    /**
+     * Whether [smooth] should supply frames at sequence [fps] for a recording of [sourceFps].
+     * Never true when the clip no longer gains from a copy at [fps] (for instance after raising the project rate).
+     * With [allowStale], an older copy whose recipe no longer matches still stands in while a new one can be made
+     * ([canDraw] for drawn frames), unless its frames are both no denser than the recording and slower than [fps] needs.
+     */
+    func usesSmoothCopy(sourceFps: Double, fps: Double, canDraw: Bool = true, allowStale: Bool = false) -> Bool {
+        guard between != .recorded, !isPhoto, hold == nil, let s = smooth, s.covers(sourceIn, sourceOut),
+              gains(from: between, sourceFps: sourceFps, fps: fps)
+        else { return false }
+        if s.recipe == betweenRecipe(fps: fps) { return true }
+        guard allowStale, between != .drawn || canDraw else { return false }
+        guard let recipe = s.recipe else { return true }
+        let parts = recipe.split(separator: " ")
+        guard parts.count >= 3, let madeFps = Double(parts[1]), let madeSpeed = Double(parts[2]), madeFps > 0, madeSpeed > 0 else { return true }
+        // Source frames per source second in the old copy (at its densest stretch for a slow ramp).
+        var copyRate = madeFps / madeSpeed
+        if parts.count >= 5, VideoRampShape(rawValue: String(parts[3])) != nil, let factor = Double(parts[4]), factor > 0, factor < 1 {
+            copyRate = madeFps / (madeSpeed * factor)
+        }
+        let slowest = segments.map(\.speed).min() ?? max(0.05, speed)
+        return copyRate > sourceFps * 1.01 || copyRate * slowest >= VideoRate.exact(fps) * 0.95
     }
 }
 
@@ -289,6 +341,29 @@ extension VideoProject {
             for i in markers.indices { markers[i].time = moved(markers[i].time) }
             markers.sort { $0.time < $1.time }
         }
+    }
+
+    /**
+     * Changes the sequence frame rate to [newFps] and retimes every clip still conformed with "Every Recorded Frame"
+     * to `exact(newFps) / sourceFps`, leaving its volume as it is. Hand-set speeds, ramped clips and older projects
+     * without the conform flag are left alone.
+     */
+    mutating func setFps(_ newFps: Double, sourceFps: (VideoClip) -> Double) {
+        let oldFps = fps
+        fps = newFps
+        guard abs(VideoRate.exact(newFps) - VideoRate.exact(oldFps)) > 1e-9 else { return }
+        func retime(_ c: inout VideoClip) {
+            guard c.conformed else { return }
+            let src = sourceFps(c)
+            guard src > 0, src.isFinite else { return }
+            if c.isConformed(sourceFps: src, fps: oldFps), let next = VideoClip.conformedSpeed(sourceFps: src, fps: newFps) {
+                c.speed = next
+            } else {
+                c.conformed = false
+            }
+        }
+        for i in clips.indices { retime(&clips[i]) }
+        for i in overlays.indices where overlays[i].light == nil { retime(&overlays[i].clip) }
     }
 }
 

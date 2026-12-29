@@ -131,7 +131,7 @@ clip's name has what concerns its file: **Recorded As**, **Patch Dropped Frames*
   men's and women's. **It can miss something:** a close-up that shows no more of the body, somebody small, dark or half
   hidden. Watch a covered video through before you publish it.
 - **Speed:** 10-2000 %, by slider, by step, by typing how long the clip should last, or by ⌥-dragging one of its ends on the
-  timeline; ramps along the clip; **Every Recorded Frame** for high frame rate clips; **Use This Clip's Frame Rate (N fps)** to match the project's frame rate to the clip without changing its size (also in the clip's right-click and **…** menus, and for video freeze frames). **Keep the sound's pitch** off lets
+  timeline; ramps along the clip; **Every Recorded Frame** for high frame rate clips (conformed clips follow later changes to the project's frame rate at one recorded frame per output frame, without touching hand-set speeds or sound raised afterwards); **Use This Clip's Frame Rate (N fps)** to match the project's frame rate to the clip without changing its size (also in the clip's right-click and **…** menus, and for video freeze frames). **Keep the sound's pitch** off lets
   slowed sound go deep and hurried sound high.
 - **Frames in between** (shown where the speed lacks frames or leaves some out):
   - **Recorded ones only** repeats or skips frames. Nothing is made up; slow motion steps.
@@ -143,7 +143,7 @@ clip's name has what concerns its file: **Recorded As**, **Patch Dropped Frames*
     in 4K, and the first clip a few seconds more.
 
   The frames are made for exactly the moments the video shows, on this Mac, into a ProRes copy in `RawBoy Proxies` next to
-  the clip. After a change of speed or a longer trim they are made again by themselves, and an export waits for them.
+  the clip. After a change of speed, a longer trim, or a project frame rate change they are made again by themselves when still needed (and ignored when the new rate plays the recorded frames directly), and an export waits for them.
   Clips are done one at a time, patched dropped frames included; the job says how many more wait behind it.
   Before each one the free space on that disk is checked: without room for the copy and 2 GB to spare it isn't started,
   the video says so, and the clip keeps its setting.

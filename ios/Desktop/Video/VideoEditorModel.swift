@@ -263,6 +263,7 @@ final class VideoEditorModel: ObservableObject {
                 c.denoise = VideoClipDenoise()
                 c.turns = 0
                 c.flip = false
+                c.conformed = false
             }
             for i in p.clips.indices { plain(&p.clips[i]) }
             p.overlays.removeAll { $0.light != nil }
@@ -273,6 +274,7 @@ final class VideoEditorModel: ObservableObject {
                 p.overlays[i].blend = .normal
             }
             var bare = VideoProject()
+            bare.fps = p.fps
             bare.clips = p.clips
             bare.audio = p.audio
             bare.overlays = p.overlays
@@ -519,7 +521,9 @@ final class VideoEditorModel: ObservableObject {
         }
     }
 
-    func setFps(_ fps: Double) { edit { $0.fps = fps } }
+    func setFps(_ fps: Double) {
+        edit { p in p.setFps(fps) { sourceFps($0) } }
+    }
 
     /** The offered frame rate covering the most timeline time on the clip row, or nil when none is known. */
     var detectedFps: Double? { VideoFrameRateDetect.detect(from: project) { sourceFps($0) } }
@@ -563,11 +567,7 @@ final class VideoEditorModel: ObservableObject {
         let ids = alike(clip)
         edit { p in
             for i in p.clips.indices where ids.contains(p.clips[i].id) {
-                let fps = sourceFps(p.clips[i])
-                guard fps > p.fps * 1.2 else { continue }
-                p.clips[i].speed = VideoRate.exact(p.fps) / fps
-                p.clips[i].ramp = nil
-                p.clips[i].volume = 0
+                p.clips[i].conform(sourceFps: sourceFps(p.clips[i]), fps: p.fps)
             }
         }
     }
@@ -997,11 +997,12 @@ final class VideoEditorModel: ObservableObject {
         lookInto(p)
         let structure = Structure(p)
         if structure == builtStructure, let built, let item = player.currentItem {
-            let video = VideoTimeline.videoComposition(p, material, trackIDs: built.trackIDs, overlayIDs: built.overlayIDs, aids: aids)
+            let video = VideoTimeline.videoComposition(p, material, trackIDs: built.trackIDs, overlayIDs: built.overlayIDs, aids: aids,
+                                                       allowStaleBetween: built.allowStaleBetween)
             item.videoComposition = video
             self.built = BuiltTimeline(composition: built.composition, videoComposition: video, audioMix: built.audioMix,
                                        videoTracks: built.videoTracks, trackIDs: built.trackIDs, overlayIDs: built.overlayIDs,
-                                       audioTracks: built.audioTracks, duration: built.duration)
+                                       audioTracks: built.audioTracks, duration: built.duration, allowStaleBetween: built.allowStaleBetween)
             let stale = replacing
             // The player's timeline is the edit's again: a seek made while this one waits has to reach it.
             replacing = false
@@ -1009,7 +1010,7 @@ final class VideoEditorModel: ObservableObject {
             return
         }
         do {
-            let b = try VideoTimeline.build(p, material, aids: aids)
+            let b = try VideoTimeline.build(p, material, aids: aids, allowStaleBetween: true)
             let at = min(VideoTimeline.time(currentTime), b.duration)
             let playing = player.rate
             if playing != 0 { player.pause() }
@@ -1070,7 +1071,8 @@ final class VideoEditorModel: ObservableObject {
         }
         guard let built, built.videoComposition != nil else { return }
         let generator = AVAssetImageGenerator(asset: built.composition)
-        generator.videoComposition = VideoTimeline.videoComposition(shown, material, trackIDs: built.trackIDs, overlayIDs: built.overlayIDs)
+        generator.videoComposition = VideoTimeline.videoComposition(shown, material, trackIDs: built.trackIDs, overlayIDs: built.overlayIDs,
+                                                                    allowStaleBetween: built.allowStaleBetween)
         generator.requestedTimeToleranceBefore = .zero
         generator.requestedTimeToleranceAfter = .zero
         generator.appliesPreferredTrackTransform = false

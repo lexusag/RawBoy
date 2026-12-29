@@ -295,14 +295,15 @@ struct VideoInspector: View {
             $0.ramp = nil
             $0.between = .recorded
             $0.keepPitch = true
+            $0.conformed = false
         } }) {
             // Twice as slow is as far from the middle as twice as fast.
-            VideoSlider("Speed", bind("speed", log2(clip.speed)) { $0.speed = (exp2($1) * 100).rounded() / 100 },
+            VideoSlider("Speed", bind("speed", log2(clip.speed)) { $0.speed = (exp2($1) * 100).rounded() / 100; $0.conformed = false },
                         log2(VideoClip.speeds.lowerBound)...log2(VideoClip.speeds.upperBound), reset: 0) { VideoSlider.percent(exp2($0) * 100) }
             HStack(spacing: 4) {
                 ForEach([0.25, 0.5, 1, 2, 4, 8], id: \.self) { s in
                     let on = abs(clip.speed - s) < 0.005
-                    Button { model.editSelected { $0.speed = s } } label: {
+                    Button { model.editSelected { $0.speed = s; $0.conformed = false } } label: {
                         Text(VideoSlider.percent(s * 100)).font(.caption).lineLimit(1).minimumScaleFactor(0.8).frame(maxWidth: .infinity).padding(.vertical, 4)
                             .background(RoundedRectangle(cornerRadius: 5).fill(Color.primary.opacity(on ? 0.2 : 0.08)))
                             .contentShape(Rectangle())

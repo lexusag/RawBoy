@@ -453,7 +453,11 @@ extension VideoEditorModel {
      */
     func makeBetween() {
         let fps = project.fps
-        let wanting = project.clips.filter { !$0.hidden && $0.between != .recorded && !hasCopy($0, fps: fps) }
+        let wanting = project.clips.filter { clip in
+            guard !clip.hidden, clip.between != .recorded, !hasCopy(clip, fps: fps),
+                  let media = material.media[clip.path] else { return false }
+            return takesFramesFromCopy(clip, fps: fps, media)
+        }
         for (id, job) in betweenJobs where !wanting.contains(where: {
             $0.id == id && $0.betweenRecipe(fps: fps) == job.copy.recipe && job.copy.covers($0.sourceIn, $0.sourceOut)
         }) {
@@ -590,6 +594,7 @@ extension VideoEditorModel {
         }
         for i in p.clips.indices where !p.clips[i].hidden && p.clips[i].between != .recorded {
             let clip = p.clips[i]
+            guard let media = m.media[clip.path], clip.gains(from: clip.between, sourceFps: media.fps, fps: p.fps) else { continue }
             if !hasCopy(clip, fps: p.fps) {
                 guard let w = wantedCopy(clip, fps: p.fps, m) else { continue }
                 while betweenJobs.values.contains(where: { $0.copy.path == w.copy.path }) {

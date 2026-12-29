@@ -1015,4 +1015,122 @@ final class VideoRulesTests: XCTestCase {
         XCTAssertNil(VideoFrameRateDetect.detect(from: p) { rates[$0.path] ?? 0 })
         XCTAssertNil(VideoFrameRateDetect.detect(from: VideoProject()) { _ in 30 })
     }
+
+    func testConformedClipsFollowProjectFrameRateChanges() throws {
+        var p = project([4, 4, 4, 4])
+        p.fps = 30
+        let rates = ["/clips/c0.mov": 60.0, "/clips/c1.mov": 60, "/clips/c2.mov": 50, "/clips/c3.mov": 60]
+        // c0: conformed; c1: same speed by hand; c2: 50 fps conformed; c3: conformed, volume raised later.
+        XCTAssertTrue(p.clips[0].conform(sourceFps: 60, fps: 30))
+        p.clips[1].speed = 0.5
+        p.clips[1].volume = 0
+        XCTAssertTrue(p.clips[2].conform(sourceFps: 50, fps: 30))
+        XCTAssertTrue(p.clips[3].conform(sourceFps: 60, fps: 30))
+        p.clips[3].volume = 0.7
+
+        // Round-trip keeps the conform flag; older JSON without the key decodes as false and is left alone.
+        let decoded = try VideoProject.decode(p.encoded())
+        XCTAssertEqual(decoded.clips.map(\.conformed), [true, false, true, true])
+        let old = try JSONDecoder().decode(VideoClip.self, from: Data(#"{"path":"/clips/c0.mov","speed":0.5,"volume":0}"#.utf8))
+        XCTAssertFalse(old.conformed)
+
+        // Titles, markers and placed sounds follow the retimed clips via carry(from:).
+        p.titles = [VideoTitle(start: 4, text: "mid c0"), VideoTitle(start: 9, text: "in c1")]
+        p.markers = [VideoMarker(time: 4), VideoMarker(time: 9)]
+        var voice = VideoAudio(path: "/v.m4a")
+        voice.loop = false
+        voice.start = 9
+        p.audio = [voice]
+
+        // 30 -> 24 fps: conformed clips follow; hand-set c1 stays; c3 keeps its raised volume.
+        let before24 = p
+        p.setFps(24) { rates[$0.path] ?? 0 }
+        p.carry(from: before24)
+        XCTAssertEqual(p.fps, 24)
+        XCTAssertEqual(p.clips[0].speed, 24.0 / 60, accuracy: 1e-9)
+        XCTAssertEqual(p.clips[0].volume, 0)
+        XCTAssertEqual(p.clips[1].speed, 0.5, accuracy: 1e-9)
+        XCTAssertEqual(p.clips[2].speed, 24.0 / 50, accuracy: 1e-9)
+        XCTAssertEqual(p.clips[3].speed, 24.0 / 60, accuracy: 1e-9)
+        XCTAssertEqual(p.clips[3].volume, 0.7, accuracy: 1e-9)
+        // c0 grew from 8 s to 10 s (source t=2 s moves from 4 s to 5 s; c1 starts at 10 s so +1 s moves from 9 s to 11 s).
+        XCTAssertEqual(p.titles.map(\.start), [5, 11])
+        XCTAssertEqual(p.markers.map(\.time), [5, 11])
+        XCTAssertEqual(p.audio[0].start, 11, accuracy: 1e-9)
+
+        // Broadcast rate: exact(29.97) / sourceFps.
+        p.setFps(29.97) { rates[$0.path] ?? 0 }
+        XCTAssertEqual(p.clips[0].speed, VideoRate.exact(29.97) / 60, accuracy: 1e-9)
+
+        // Rate at or above source: 60 fps clip reaches 1.0x, 50 fps clip reaches 1.2x (still 1 recorded frame per output frame).
+        p.setFps(60) { rates[$0.path] ?? 0 }
+        XCTAssertEqual(p.clips[0].speed, 1.0, accuracy: 1e-9)
+        XCTAssertEqual(p.clips[2].speed, 60.0 / 50, accuracy: 1e-9)
+        XCTAssertTrue(p.clips[0].conformed)
+        XCTAssertTrue(p.clips[2].conformed)
+
+        // Lowering back to 25 fps still follows.
+        p.setFps(25) { rates[$0.path] ?? 0 }
+        XCTAssertEqual(p.clips[0].speed, 25.0 / 60, accuracy: 1e-9)
+        XCTAssertEqual(p.clips[2].speed, 0.5, accuracy: 1e-9)
+
+        // Split keeps both halves conformed; applied versions reflect the retimed speeds.
+        var v = VideoVersion(name: "9:16", width: 1080, height: 1920)
+        v.hidden = [p.clips[1].id.uuidString]
+        p.versions = [v]
+        XCTAssertTrue(p.split(0, within: 4))
+        XCTAssertTrue(p.clips[0].conformed)
+        XCTAssertTrue(p.clips[1].conformed)
+        p.setFps(30) { rates[$0.path] ?? 0 }
+        XCTAssertEqual(p.clips[0].speed, 0.5, accuracy: 1e-9)
+        XCTAssertEqual(p.clips[1].speed, 0.5, accuracy: 1e-9)
+        XCTAssertEqual(p.applied(v.id).clips[0].speed, 0.5, accuracy: 1e-9)
+        XCTAssertEqual(p.applied(v.id).clips[1].speed, 0.5, accuracy: 1e-9)
+
+        // Changing speed by hand, fitting a length, or adding a ramp breaks conform even if the flag stayed set.
+        p.clips[0].speed = 0.75
+        p.clips[1].ramp = VideoSpeedRamp(shape: .slowMiddle, factor: 0.3, from: p.clips[1].sourceIn, to: p.clips[1].sourceOut)
+        p.clips[3].fit(6)
+        XCTAssertFalse(p.clips[3].conformed)
+        p.setFps(24) { rates[$0.path] ?? 0 }
+        XCTAssertEqual(p.clips[0].speed, 0.75, accuracy: 1e-9)
+        XCTAssertFalse(p.clips[0].conformed)
+        XCTAssertEqual(p.clips[1].speed, 0.5, accuracy: 1e-9)
+        XCTAssertFalse(p.clips[1].conformed)
+        XCTAssertEqual(p.clips[3].speed, 4.0 / 6, accuracy: 1e-9)
+    }
+
+    func testSmoothCopyValidityAcrossFrameRateChanges() {
+        var c = VideoClip(path: "/a.mov", sourceDuration: 10)
+        c.between = .blend
+        c.speed = 1
+        // 60 fps clip blended at 30 fps: valid at 30 fps, invalid once project is raised to 60 fps (no longer gains).
+        c.smooth = VideoSmoothCopy(path: "/copy30.mov", from: 0, to: 10, recipe: c.betweenRecipe(fps: 30))
+        XCTAssertTrue(c.usesSmoothCopy(sourceFps: 60, fps: 30, allowStale: false))
+        XCTAssertTrue(c.usesSmoothCopy(sourceFps: 60, fps: 30, allowStale: true))
+        XCTAssertFalse(c.usesSmoothCopy(sourceFps: 60, fps: 60, allowStale: false))
+        XCTAssertFalse(c.usesSmoothCopy(sourceFps: 60, fps: 60, allowStale: true))
+
+        // 60 fps clip blended at 24 fps, then raised to 50 fps: still gains, but 24 fps copy is coarser than both 60 and 50.
+        c.smooth = VideoSmoothCopy(path: "/copy24.mov", from: 0, to: 10, recipe: c.betweenRecipe(fps: 24))
+        XCTAssertFalse(c.usesSmoothCopy(sourceFps: 60, fps: 50, allowStale: true))
+        XCTAssertFalse(c.usesSmoothCopy(sourceFps: 60, fps: 50, allowStale: false))
+        // Lowered from 30 to 24 fps: 30 fps copy still covers 24 fps as a preview stand-in, not for strict export.
+        c.smooth = VideoSmoothCopy(path: "/copy30.mov", from: 0, to: 10, recipe: c.betweenRecipe(fps: 30))
+        XCTAssertTrue(c.usesSmoothCopy(sourceFps: 60, fps: 24, allowStale: true))
+        XCTAssertFalse(c.usesSmoothCopy(sourceFps: 60, fps: 24, allowStale: false))
+
+        // 30 fps clip at 0.5x made at 24 fps (48 source-fps > 30): usable stand-in while 30 fps copy is built, not for export.
+        c.speed = 0.5
+        c.smooth = VideoSmoothCopy(path: "/slow24.mov", from: 0, to: 10, recipe: c.betweenRecipe(fps: 24))
+        XCTAssertTrue(c.usesSmoothCopy(sourceFps: 30, fps: 30, allowStale: true))
+        XCTAssertFalse(c.usesSmoothCopy(sourceFps: 30, fps: 30, allowStale: false))
+
+        // Drawn frames on a Mac that cannot draw: exact match is kept, stale copy is not used since no new one can be made.
+        c.between = .drawn
+        c.smooth = VideoSmoothCopy(path: "/drawn24.mov", from: 0, to: 10, recipe: c.betweenRecipe(fps: 24))
+        XCTAssertTrue(c.usesSmoothCopy(sourceFps: 30, fps: 24, canDraw: false, allowStale: true))
+        XCTAssertFalse(c.usesSmoothCopy(sourceFps: 30, fps: 30, canDraw: false, allowStale: true))
+        XCTAssertTrue(c.usesSmoothCopy(sourceFps: 30, fps: 30, canDraw: true, allowStale: true))
+    }
 }
