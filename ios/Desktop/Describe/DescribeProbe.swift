@@ -174,9 +174,14 @@ enum DescribeProbe {
                 sampleTimes = [media.duration / 2]
             }
 
+            var project = VideoProject()
+            project.width = Int(media.width)
+            project.height = Int(media.height)
+            project.clips = [VideoClip(path: file.path, sourceDuration: media.duration)]
             for t in sampleTimes {
-                guard let pixelBuffer = VideoFrames.one(media, at: t, longSide: DescribeModelSpec.maxLongSide),
-                      let image = VideoEditorModel.image(pixelBuffer)
+                // Drawn the way `video_describe` does it: upright, and with the file's own curve and colours undone.
+                guard let image = try? await VideoEditorModel.renderFrame(project: project, material: VideoMaterial(media: [file.path: media]), at: t,
+                                                                          maxLongSide: DescribeModelSpec.maxLongSide, work: work)
                 else {
                     print(String(format: "DESCRIBE %@ @ %.3fs: unreadable (could not extract frame)", file.lastPathComponent, t))
                     continue

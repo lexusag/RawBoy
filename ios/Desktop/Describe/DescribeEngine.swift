@@ -126,9 +126,12 @@ final class DescribeEngine: FrameDescribing, @unchecked Sendable {
         }
 
         // Prepare multimodal input (single frame, fresh chat, thinking disabled).
+        // The library's Qwen processor hands a still picture's pixels over in linear light, where the model expects them
+        // as they are in the file (sRGB): everything looked several stops too dark, and dim footage was black to it.
+        let picture = MediaProcessing.inSRGBToneCurveSpace(CIImage(cgImage: resized))
         let chat: [Chat.Message] = [
             .system(FrameDescriptionPrompt.systemPrompt),
-            .user(prompt, images: [.ciImage(CIImage(cgImage: resized))]),
+            .user(prompt, images: [.ciImage(picture)]),
         ]
         let userInput = UserInput(
             chat: chat,
