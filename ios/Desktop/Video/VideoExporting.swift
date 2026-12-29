@@ -239,8 +239,18 @@ extension VideoEditorModel {
             let timeline = try VideoTimeline.build(p, m, deep: s.writesTenBit)
             let end = min(job.range.end, timeline.duration.seconds)
             let range = CMTimeRange(start: VideoTimeline.time(job.range.start), end: VideoTimeline.time(end))
-            var result = try await exporter.export(timeline, project: p, settings: s, range: range, evenLoudness: even,
+            var result: VideoExporter.Result
+            do {
+                result = try await exporter.export(timeline, project: p, settings: s, range: range, evenLoudness: even,
                                                    to: job.url, onProgress: report)
+            } catch is VideoExporter.Stalled {
+                // It happens once in many exports, so a second try is all but sure to work, and nobody may be there to start it.
+                let exporter = VideoExporter()
+                self.exporter = exporter
+                if jobs.first(where: { $0.id == id })?.state == .cancelled { throw CancellationError() }
+                result = try await exporter.export(try VideoTimeline.build(p, m, deep: s.writesTenBit), project: p, settings: s, range: range,
+                                                   evenLoudness: even, to: job.url, onProgress: report)
+            }
             var passes = "\(result.passes) pass\(result.passes == 1 ? "" : "es")"
             // A size target the encoder could do in one pass only: RawBoy's own second pass corrects the bitrate.
             if s.multiPass, s.codec.hasRateControl, s.rateMode == .fileSize, result.passes <= 1 {
@@ -253,7 +263,7 @@ extension VideoEditorModel {
                                                                      audioBitsPerSecond: s.audioBitsPerSecond)
                     let again = try VideoTimeline.build(p, m, deep: s.writesTenBit)
                     let second: @Sendable (Double, Int) -> Void = { p, _ in report(p, 2) }
-                    result = try await exporter.export(again, project: p, settings: s, range: range,
+                    result = try await (self.exporter ?? exporter).export(again, project: p, settings: s, range: range,
                                                        bitrate: corrected, evenLoudness: even, to: job.url, onProgress: second)
                     passes = "2 passes"
                 }

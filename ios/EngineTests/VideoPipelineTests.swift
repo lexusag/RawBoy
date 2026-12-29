@@ -1056,6 +1056,80 @@ final class VideoPipelineTests: XCTestCase {
         }
     }
 
+    /** Several passes write the frames one pass does, also between marks that lie between two frames. */
+    func testPassesWriteTheSameFrames() async throws {
+        let a = try await makeClip("passes.mov", width: 160, height: 90, seconds: 3, volume: 0.2) { x, y, t in SIMD3(x, y, 0.5 + 0.4 * sin(t * 9)) }
+        let m = try await material([a])
+        for fps in [30, 24_000 / 1001.0] {
+            var p = project([a], m, width: 160, height: 90)
+            p.fps = fps
+            for range in [CMTimeRange(start: .zero, end: VideoTimeline.time(3)), CMTimeRange(start: VideoTimeline.time(0.517), end: VideoTimeline.time(2.29))] {
+                var times: [[Double]] = [], middles: [[Float]] = []
+                for multiPass in [false, true] {
+                    let url = folder.appendingPathComponent("passes-\(multiPass).mp4")
+                    let t = try VideoTimeline.build(p, m)
+                    _ = try await VideoExporter().export(t, project: p, settings: VideoExportSettings(codec: .h264, rateMode: .bitrate, bitrateMbps: 2, multiPass: multiPass),
+                                                         range: range, to: url) { _, _ in }
+                    let written = try await read(url)
+                    times.append(written.frames.map(\.time))
+                    middles.append(written.frames.map { $0.pixel(0.5, 0.5).z })
+                }
+                XCTAssertGreaterThan(times[0].count, 30)
+                XCTAssertEqual(times[0].count, times[1].count, "\(fps) fps")
+                for (one, more) in zip(times[0], times[1]) { XCTAssertEqual(one, more, accuracy: 0.001) }
+                for (one, more) in zip(middles[0], middles[1]) { XCTAssertEqual(one, more, accuracy: 0.05) }
+            }
+        }
+    }
+
+    /** Draws grey, and never answers for the frames after half a second: what a reader that stands still looks like from outside. */
+    private final class SilentCompositor: NSObject, AVVideoCompositing, @unchecked Sendable {
+        var sourcePixelBufferAttributes: [String: any Sendable]? { [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA] }
+        var requiredPixelBufferAttributesForRenderContext: [String: any Sendable] { [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA] }
+        func renderContextChanged(_ newRenderContext: AVVideoCompositionRenderContext) {}
+        func startRequest(_ request: AVAsynchronousVideoCompositionRequest) {
+            guard request.compositionTime.seconds < 0.5, let out = request.renderContext.newPixelBuffer() else { return Self.lock.withLock { Self.kept.append(request) } }
+            request.finish(withComposedVideoFrame: out)
+        }
+
+        private static let lock = NSLock()
+        /** Unanswered, as long as the tests run. */
+        nonisolated(unsafe) private static var kept: [AVAsynchronousVideoCompositionRequest] = []
+    }
+
+    /** An export whose reader stopped answering ends by itself, and at once when it is cancelled; either way no file stays. */
+    func testAStuckExportEnds() async throws {
+        let a = try await makeClip("stuck.mov", width: 160, height: 90, seconds: 2, volume: 0.2) { _, _, _ in SIMD3(repeating: 0.4) }
+        let m = try await material([a])
+        let p = project([a], m, width: 160, height: 90)
+        for multiPass in [false, true] {
+            for cancels in [false, true] {
+                let t = try VideoTimeline.build(p, m)
+                t.videoComposition?.customVideoCompositorClass = SilentCompositor.self
+                let url = folder.appendingPathComponent("stuck.mp4"), exporter = VideoExporter()
+                exporter.patience = cancels ? 600 : 3
+                exporter.cancelPatience = 1
+                let ended = expectation(description: "ended, passes \(multiPass), cancelled \(cancels)")
+                Task {
+                    do {
+                        _ = try await exporter.export(t, project: p, settings: VideoExportSettings(codec: .h264, rateMode: .bitrate, bitrateMbps: 2, multiPass: multiPass),
+                                                      range: CMTimeRange(start: .zero, duration: t.duration), to: url) { _, _ in }
+                        XCTFail("It can't have been written")
+                    } catch {
+                        XCTAssertTrue(cancels ? error is CancellationError : error is VideoExporter.Stalled, "\(error)")
+                    }
+                    ended.fulfill()
+                }
+                if cancels {
+                    try await Task.sleep(nanoseconds: 2_000_000_000)
+                    exporter.cancel()
+                }
+                await fulfillment(of: [ended], timeout: 20)
+                XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+            }
+        }
+    }
+
     // MARK: Sound
 
     func testSoundIsEvenedOutAndDucksUnderSpeech() async throws {
