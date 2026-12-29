@@ -20,14 +20,18 @@ final class AssistantBridge: ObservableObject, AssistantHost {
     private var downloadTask: Task<Void, Never>?
 
     @Published private(set) var listening = false
+    @Published private(set) var stoppedByUser = false
     @Published private(set) var lastError: String?
     @Published private(set) var describeModelInstalled = false
     @Published private(set) var describeModelDownloading = false
     @Published private(set) var describeModelDownloadProgress = 0.0
     @Published private(set) var describeModelError: String?
 
+    private let activity: AssistantActivity
+
     init(desktop: DesktopModel) {
         self.desktop = desktop
+        self.activity = AssistantActivity(video: desktop.video, jobs: jobs)
         self.describeModelInstalled = describeEngine.isModelInstalled
         self.handler = AssistantHandler(host: self)
 
@@ -37,6 +41,7 @@ final class AssistantBridge: ObservableObject, AssistantHost {
         }
         desktop.video.beforeExport = { [weak self] in await self?.describeEngine.hold() }
         desktop.video.afterExports = { [weak self] in self?.describeEngine.resume() }
+        activity.onStoppedChange = { [weak self] in self?.stoppedByUser = $0 }
 
         self.defaultsObserver = NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
             .receive(on: DispatchQueue.main)
@@ -55,6 +60,11 @@ final class AssistantBridge: ObservableObject, AssistantHost {
     var isAssistantEnabled: Bool {
         AssistantPreferences.available && UserDefaults.standard.bool(forKey: AssistantPreferences.enabledKey)
     }
+    var isStopped: Bool { activity.isStopped }
+
+    func beginCall(label: String) -> UUID { activity.begin(label: label) }
+    func endCall(_ token: UUID) { activity.end(token) }
+    func allowAgain() { activity.allowAgain() }
 
     func setEnabled(_ enabled: Bool) {
         UserDefaults.standard.set(enabled, forKey: AssistantPreferences.enabledKey)
@@ -80,6 +90,7 @@ final class AssistantBridge: ObservableObject, AssistantHost {
         server?.stop()
         server = nil
         listening = false
+        activity.reset()
     }
 
     // MARK: - Local description model download & removal
@@ -186,6 +197,7 @@ final class AssistantBridge: ObservableObject, AssistantHost {
             server?.stop()
             server = nil
             listening = false
+            activity.reset()
         }
     }
 }

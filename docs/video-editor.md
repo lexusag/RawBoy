@@ -339,16 +339,22 @@ the timeline's mouse methods and the screens in `VideoEditorUITests.swift`; `RAW
   `Contents/Helpers/rawboy-mcp`, built with MCP Swift SDK 1.0.0) speaks MCP over stdio and forwards calls over a private
   per-process Unix socket (`~/Library/Application Support/RawBoy Desktop/Assistant/<pid>.sock`, mode `0600` in a `0700`
   folder, peer UID verified via `getpeereid`) to `ios/Desktop/Assistant/` (`AssistantWire`, `AssistantCatalog`,
-  `AssistantServer`, `AssistantHandler`, `AssistantJobs`, `FrameDescribing`, `AssistantSettingsView`),
+  `AssistantServer`, `AssistantHandler`, `AssistantEdits`, `AssistantEditSchema` (what the client is told about each operation; Foundation only), `AssistantActivity` (the line and Stop), `AssistantJobs`, `FrameDescribing`, `AssistantSettingsView`),
   `ios/Desktop/Describe/` (`DescribeEngine`, `TransformersTokenizerAdapter`, `DescribeProbe`; app only, `mlx-swift-lm`
   3.31.3 + `swift-transformers` 1.3.5, taking turns with `MusicMaker` through `MLXShared`: music goes first), and
   `Desktop/AssistantBridge.swift`. Off by default until switched on in Settings › *Claude*; exposes `rawboy_status`,
-  `video_timeline`, `video_catalog`, `video_transcript`, `video_moments`, `rawboy_jobs` (`list`, `wait`, `cancel`),
-  `video_describe` (local Qwen3.5 4B 4-bit VLM downloaded on request into `Application Support/RawBoy Desktop/Describe`,
-  strict JSON schema, free-text `note` omitted whenever Auto Cover is on or a clip has covers unless *Describe freely* is
+  `video_timeline`, `video_catalog`, `video_transcript`, `video_moments`, `rawboy_jobs` (`list`, `wait`, `cancel`; at most
+  4 background jobs at once), `video_describe` (local Qwen3.5 4B 4-bit VLM downloaded on request into `Application Support/RawBoy Desktop/Describe`,
+  strict JSON schema, one call without `clip` covers the whole timeline, free-text `note` omitted whenever Auto Cover is on or a clip has covers unless *Describe freely* is
   switched on; requires >= 16 GB RAM, unloads after 60 s idle and on memory pressure; an export stops the frame being described, frees the model and lets describing go on when the last export is over; `RAWBOY_DESCRIBE_PROBE`
-  for local benchmarking), and `video_analyse` (`transcribe` only, saving transcripts as one labelled undo step without
-  setting `captions.burnIn`). No images are sent to the client and no timeline-editing tools are active yet.
+  for local benchmarking), `video_analyse` (`transcribe` only, saving transcripts as one labelled undo step without
+  setting `captions.burnIn`), `video_edit` (pure `AssistantEdits` applying `keep_ranges`, `split`, `trim`, `move`, `remove`,
+  `hide`, `speed`, `transition`, `grade`, `title`, `sound`, `framing`, `version`, `captions`, `marker` with `"as"`/`"$name"`
+  bindings as one labelled undo step shown in the Edit menu as *Undo Claude: …*, worked out on a copy off the main actor and put in only if `expected_revision` still holds, waiting up to 5 s while dragging, never touching selection/playhead/active version, and refusing any edit
+  that weakens covers, Auto Cover, Detection, *Bare skin only* or `coversShown` in any version, or trims a covered clip out past what its cover follows), `video_undo` (undoes only Claude's own newest undo step), and `video_show` (selects a clip and seeks the
+  playhead). While a call or job runs, and for 10 s after a call, the Video window shows `"Claude: …"` with a **Stop** button that cancels client jobs
+  and refuses further calls until the user clicks **Allow Again** (in the Video window or Settings › *Claude*). No images are
+  sent to the client yet.
 
 ## Not yet
 

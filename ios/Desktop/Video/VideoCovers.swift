@@ -355,6 +355,38 @@ extension VideoClip {
     /** Whether it shows the same file the same way round as [other], so that places in one are places in the other. */
     func hasPicture(of other: VideoClip) -> Bool { path == other.path && turns == other.turns && flip == other.flip }
 
+    /**
+     * Source span `[from, to]` that every cover on this clip tracks or was searched over, clamped to the file's
+     * duration; nil when the clip is a photo, a freeze frame or has no covers. Shared by beat alignment and assistant
+     * cover-integrity checks.
+     */
+    func coveredSourceSpan() -> (from: Double, to: Double)? {
+        let limit = sourceDuration > 0 ? sourceDuration : max(sourceOut, sourceIn)
+        guard !isPhoto, hold == nil, !covers.isEmpty else { return nil }
+        var lo = 0.0
+        var hi = limit
+        for c in covers {
+            let searchedSpan: (Double, Double)? = (!c.own ? c.found : nil).flatMap { part in
+                guard let s = searched, s.parts.contains(part) else { return nil }
+                return (s.from, s.to)
+            }
+            let trackedSpan: (Double, Double)? = {
+                guard let first = c.track.points.first, let last = c.track.points.last, last.t > first.t + 1e-6 else { return nil }
+                return (first.t, last.t)
+            }()
+            let span: (Double, Double)
+            switch (trackedSpan, searchedSpan) {
+            case let (t?, s?): span = (max(t.0, s.0), min(t.1, s.1))
+            case let (t?, nil): span = t
+            case let (nil, s?): span = s
+            case (nil, nil): span = (sourceIn, sourceOut)
+            }
+            lo = max(lo, span.0)
+            hi = min(hi, span.1)
+        }
+        return (max(0, lo), min(limit, hi))
+    }
+
     /** Which of [parts] the shown part of the clip has yet to be looked through for at [detection]. */
     func unsearched(_ parts: Set<VideoBodyPart>, bareOnly: Bool = false, detection: Int = VideoCoverDetection.standard) -> Set<VideoBodyPart> {
         guard !VideoCoverDetection(detection).isOff else { return [] }

@@ -886,8 +886,8 @@ extension VideoEditorModel {
     }
 
     /** Puts what was said, by file, into the project as one undo step. [burnIn] also switches the captions on. */
-    func keep(_ transcripts: [String: VideoTranscript], burnIn: Bool, label: String? = nil) {
-        edit(label: label) { p in
+    func keep(_ transcripts: [String: VideoTranscript], burnIn: Bool, label: String? = nil, byAssistant: Bool = false) {
+        edit(label: label, byAssistant: byAssistant) { p in
             // The first ones, in a video that is upright itself.
             if p.transcripts.isEmpty, p.isUpright, p.captions.y == VideoCaptionSettings.wideY { p.captions.y = VideoCaptionSettings.uprightY }
             p.transcripts.merge(transcripts) { _, new in new }

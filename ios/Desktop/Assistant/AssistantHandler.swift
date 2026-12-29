@@ -16,6 +16,9 @@ protocol AssistantHost: AnyObject {
     var describeCache: FrameDescriptionCache { get }
     var describeFreely: Bool { get }
     var isAssistantEnabled: Bool { get }
+    var isStopped: Bool { get }
+    func beginCall(label: String) -> UUID
+    func endCall(_ token: UUID)
 }
 
 /**
@@ -33,6 +36,9 @@ final class AssistantHandler {
 
     static let defaultWaitSeconds = 25.0
     static let maxWaitSeconds = 40.0
+    nonisolated static let defaultDragWaitSeconds = 5.0
+
+    static let stoppedMessage = "Stopped by the user in RawBoy Desktop. Ask the user to click Allow Again in the Video window or toggle Let Claude edit in Settings."
 
     /** Tool names implemented by this handler; must stay identical to `AssistantCatalog.tools`. */
     nonisolated static let supportedTools: Set<String> = [
@@ -44,12 +50,17 @@ final class AssistantHandler {
         "rawboy_jobs",
         "video_describe",
         "video_analyse",
+        "video_edit",
+        "video_undo",
+        "video_show",
     ]
 
     private weak var host: AssistantHost?
+    private let dragWaitSeconds: TimeInterval
 
-    init(host: AssistantHost) {
+    init(host: AssistantHost, dragWaitSeconds: TimeInterval = defaultDragWaitSeconds) {
         self.host = host
+        self.dragWaitSeconds = dragWaitSeconds
     }
 
     private func requireHost() throws -> AssistantHost {
@@ -61,6 +72,14 @@ final class AssistantHandler {
 
     func handle(_ request: AssistantRequest) async -> AssistantResponse {
         do {
+            let host = try requireHost()
+            guard host.isAssistantEnabled else {
+                throw AssistantError(code: .off, message: AssistantPreferences.offMessage)
+            }
+            guard !host.isStopped else {
+                throw AssistantError(code: .not_allowed, message: Self.stoppedMessage)
+            }
+
             let result: AssistantJSON
             switch request.tool {
             case "rawboy_status":
@@ -79,6 +98,12 @@ final class AssistantHandler {
                 result = try handleDescribe(request.arguments)
             case "video_analyse":
                 result = try handleAnalyse(request.arguments)
+            case "video_edit":
+                result = try await handleEdit(request.arguments)
+            case "video_undo":
+                result = try await handleUndo(request.arguments)
+            case "video_show":
+                result = try handleShow(request.arguments)
             default:
                 throw AssistantError(
                     code: .not_found,
@@ -135,6 +160,16 @@ final class AssistantHandler {
             throw AssistantError(code: .invalid, message: "Argument '\(key)' must be a finite number.")
         }
         return d
+    }
+
+    private func requiredInt(_ args: [String: AssistantJSON], _ key: String) throws -> Int {
+        guard let raw = args[key], raw != .null else {
+            throw AssistantError(code: .invalid, message: "Missing required integer argument '\(key)'.")
+        }
+        guard let i = raw.intValue else {
+            throw AssistantError(code: .invalid, message: "Argument '\(key)' must be an integer.")
+        }
+        return i
     }
 
     private func optionalCursor(_ args: [String: AssistantJSON]) throws -> Int {
@@ -1093,9 +1128,9 @@ final class AssistantHandler {
                 }
             }
 
-            // 3. The switch, the project and the covers may have changed meanwhile: what holds now decides.
+            // 3. The switch, Stop, the project and the covers may have changed meanwhile: what holds now decides.
             let noteNow: [Bool]? = await MainActor.run { [weak self] in
-                guard let host = self?.host, host.isAssistantEnabled, host.videoModel.projectToken == startToken else { return nil }
+                guard let host = self?.host, host.isAssistantEnabled, !host.isStopped, host.videoModel.projectToken == startToken else { return nil }
                 return capturedSamples.map { $0.allowNote && Self.mayNote(host.videoModel.project, $0.shown, freely: host.describeFreely) }
             }
             guard let noteNow else { throw CancellationError() }
@@ -1317,6 +1352,9 @@ final class AssistantHandler {
                 guard host.isAssistantEnabled else {
                     return .failure(AssistantError(code: .off, message: AssistantPreferences.offMessage))
                 }
+                guard !host.isStopped else {
+                    return .failure(AssistantError(code: .not_allowed, message: Self.stoppedMessage))
+                }
                 let video = host.videoModel
                 // A drag works everything out again from where it began, and would lose this.
                 if video.isDragging { return nil }
@@ -1347,7 +1385,7 @@ final class AssistantHandler {
                     let undoLabel = kept.count == 1
                         ? "Claude: transcribe \(kept[0].target.name)"
                         : "Claude: transcribe \(kept.count) clips"
-                    video.keep(Dictionary(kept.map { ($0.target.path, $0.transcript) }) { _, new in new }, burnIn: false, label: undoLabel)
+                    video.keep(Dictionary(kept.map { ($0.target.path, $0.transcript) }) { _, new in new }, burnIn: false, label: undoLabel, byAssistant: true)
                 }
 
                 let transcribedRows: [AssistantJSON] = kept.map { item in
@@ -1393,5 +1431,215 @@ final class AssistantHandler {
             "state": .string(snap.state.rawValue),
             "targets": .int(targets.count),
         ])
+    }
+
+    // MARK: - video_edit, video_undo, video_show
+
+    /** Waits up to `dragWaitSeconds` while a mouse drag is in progress; re-checks enabled/stopped on each tick. */
+    private func waitForDragToEnd(host: AssistantHost) async throws {
+        let video = host.videoModel
+        guard video.isDragging else { return }
+        let deadline = Date().addingTimeInterval(dragWaitSeconds)
+        while video.isDragging {
+            if Task.isCancelled { throw CancellationError() }
+            if !host.isAssistantEnabled {
+                throw AssistantError(code: .off, message: AssistantPreferences.offMessage)
+            }
+            if host.isStopped {
+                throw AssistantError(code: .not_allowed, message: "Stopped by the user before any edit was applied; nothing changed.")
+            }
+            if Date() >= deadline {
+                throw AssistantError(
+                    code: .app_busy,
+                    message: "A drag is in progress in RawBoy Desktop; wait until the user lets go and try again."
+                )
+            }
+            try? await Task.sleep(nanoseconds: 25_000_000)
+        }
+    }
+
+    /** Loads look and film-stock ids off `@MainActor`, only if an edit needs them. */
+    private func catalogContextIfNeeded(for operations: [AssistantJSON]) async throws -> AssistantEdits.CatalogContext {
+        let needsCatalog = operations.contains { item in
+            guard let obj = item.objectValue, obj["op"]?.stringValue == "grade" else { return false }
+            let kind = obj["kind"]?.stringValue
+            let hasChoice = obj["choice"] != nil && obj["choice"] != .null
+            return kind == "look" || kind == "film" || hasChoice
+        }
+        guard needsCatalog else { return AssistantEdits.CatalogContext() }
+        // Read anew each time: the user can add a LUT at any moment.
+        return try await Task.detached(priority: .userInitiated) { () -> AssistantEdits.CatalogContext in
+            let lib = LutRepository.library()
+            let stocks: [FilmStock]
+            do { stocks = try FilmStocks.all() } catch {
+                throw AssistantError(code: .failed, message: "RawBoy Desktop couldn't read its film stocks; nothing changed.")
+            }
+            return AssistantEdits.CatalogContext(lookIDs: (lib.bundled + lib.user).map(\.id), filmStockIDs: stocks.map(\.id))
+        }.value
+    }
+
+    /** Throws unless the client may change the project now, and it is the one the client read. */
+    private func mayChange(_ host: AssistantHost, _ expectedRevision: Int) throws {
+        guard host.isAssistantEnabled else { throw AssistantError(code: .off, message: AssistantPreferences.offMessage) }
+        guard !host.isStopped else {
+            throw AssistantError(code: .not_allowed, message: "Stopped by the user in RawBoy Desktop; nothing changed.")
+        }
+        let video = host.videoModel
+        guard !video.isDragging else {
+            throw AssistantError(code: .app_busy, message: "A drag is in progress in RawBoy Desktop; wait until the user lets go and try again.")
+        }
+        guard video.revision == expectedRevision else {
+            throw AssistantError(
+                code: .stale,
+                message: "Project changed since revision \(expectedRevision); current revision is \(video.revision). Read the timeline again before retrying."
+            )
+        }
+    }
+
+    private func handleEdit(_ args: [String: AssistantJSON]) async throws -> AssistantJSON {
+        try validateKeys(args, allowed: ["expected_revision", "label", "operations"])
+        let host = try requireHost()
+        let expectedRevision = try requiredInt(args, "expected_revision")
+        let rawLabel = try requiredString(args, "label")
+        let cleanLabel = try AssistantSanitize.sanitizeLabel(rawLabel)
+        let menuLabel = AssistantSanitize.claudeLabel(cleanLabel)
+
+        guard let rawOps = args["operations"], rawOps != .null, let ops = rawOps.arrayValue, !ops.isEmpty else {
+            throw AssistantError(code: .invalid, message: "Argument 'operations' must be a non-empty array of operation objects.")
+        }
+
+        let callToken = host.beginCall(label: menuLabel)
+        defer { host.endCall(callToken) }
+
+        let catalog = try await catalogContextIfNeeded(for: ops)
+        let video = host.videoModel
+
+        // Worked out on a copy away from the main actor (seconds for hundreds of operations), then put in if nothing has
+        // changed meanwhile. The checks and the edit have no `await` between them: Stop comes before the whole edit or after it.
+        var done: (outcome: AssistantEdits.Outcome, changed: Bool)?
+        for _ in 0..<5 where done == nil {
+            try await waitForDragToEnd(host: host)
+            try mayChange(host, expectedRevision)
+            let base = video.project
+            let outcome = try await Task.detached(priority: .userInitiated) {
+                try AssistantEdits.apply(ops, to: base, catalog: catalog)
+            }.value
+            if video.isDragging { continue }
+            try mayChange(host, expectedRevision)
+            // The same revision, but something was found out about the clips in the background: that must not get lost.
+            guard video.project == base else { continue }
+            let changed = outcome.project != base
+            if changed { video.edit(nil, carry: false, label: menuLabel, byAssistant: true) { $0 = outcome.project } }
+            done = (outcome, changed)
+        }
+        guard let (outcome, changed) = done else {
+            throw AssistantError(code: .app_busy, message: "RawBoy Desktop is still looking through the clips; nothing changed. Try again in a few seconds.")
+        }
+
+        var out: [String: AssistantJSON] = [
+            "revision": .int(video.revision),
+            "duration": .seconds(video.project.duration),
+            "label": .string(menuLabel),
+            "changed": .bool(changed),
+            "results": .array(outcome.results),
+        ]
+        if !outcome.named.isEmpty {
+            out["named"] = .object(outcome.named.mapValues { .string($0.uuidString) })
+        }
+        if !outcome.warnings.isEmpty {
+            out["warnings"] = .array(outcome.warnings.map { .string($0) })
+        }
+        return .object(out)
+    }
+
+    private func handleUndo(_ args: [String: AssistantJSON]) async throws -> AssistantJSON {
+        try validateKeys(args, allowed: ["expected_revision"])
+        let host = try requireHost()
+        let expectedRevision = try requiredInt(args, "expected_revision")
+
+        let callToken = host.beginCall(label: "Claude: undoing")
+        defer { host.endCall(callToken) }
+
+        try await waitForDragToEnd(host: host)
+
+        // No `await` between the checks and the undo.
+        try mayChange(host, expectedRevision)
+        let video = host.videoModel
+        guard video.canUndo else {
+            throw AssistantError(code: .invalid, message: "There is nothing to undo.")
+        }
+        guard video.canUndoAssistant else {
+            throw AssistantError(
+                code: .not_allowed,
+                message: "The newest undo step was made by the user, not Claude. video_undo can only undo Claude's own newest step."
+            )
+        }
+
+        let undoneLabel = video.undoLabel ?? ""
+        video.undo()
+
+        return .object([
+            "undone": .string(undoneLabel),
+            "revision": .int(video.revision),
+            "duration": .seconds(video.project.duration),
+            "can_undo_more": .bool(video.canUndoAssistant),
+        ])
+    }
+
+    private func handleShow(_ args: [String: AssistantJSON]) throws -> AssistantJSON {
+        try validateKeys(args, allowed: ["clip", "at"])
+        let host = try requireHost()
+        let video = host.videoModel
+
+        guard !video.isDragging else {
+            throw AssistantError(code: .app_busy, message: "A drag is in progress in RawBoy Desktop; wait until the user lets go and try again.")
+        }
+        let clipStr = try requiredString(args, "clip")
+        let clipID = try parseUUID(clipStr, field: "clip")
+        guard let idx = video.project.clips.firstIndex(where: { $0.id == clipID }) else {
+            throw AssistantError(
+                code: .not_found,
+                message: "No clip with id '\(clipStr)'.",
+                allowed: video.project.clips.map { $0.id.uuidString }
+            )
+        }
+
+        let clip = video.project.clips[idx]
+        let atArg = try optionalDouble(args, "at")
+        let sourceTime: Double
+        if let atArg {
+            guard atArg >= clip.sourceIn - 1e-6, atArg <= clip.sourceOut + 1e-6 else {
+                throw AssistantError(
+                    code: .invalid,
+                    message: "Argument 'at' (\(AssistantJSON.round3(atArg))) is outside clip range [\(AssistantJSON.round3(clip.sourceIn)), \(AssistantJSON.round3(clip.sourceOut))]."
+                )
+            }
+            sourceTime = min(clip.sourceOut, max(clip.sourceIn, atArg))
+        } else {
+            sourceTime = clip.sourceIn
+        }
+
+        let shown = video.shown
+        let starts = shown.starts
+        let shownClip = shown.clips[idx]
+        let timelineTime = shownClip.hidden ? starts[idx] : starts[idx] + shownClip.offset(ofSource: sourceTime)
+
+        video.selected = clip.id
+        video.seek(to: timelineTime)
+
+        var out: [String: AssistantJSON] = [
+            "clip": .string(clip.id.uuidString),
+            "name": .string(clip.name),
+            "source_time": .seconds(sourceTime),
+            "timeline_time": .seconds(timelineTime),
+            "revision": .int(video.revision),
+        ]
+        if shownClip.hidden {
+            out["hidden"] = .bool(true)
+        }
+        if host.modeName != "video" {
+            out["warnings"] = .array([.string("RawBoy Desktop isn't showing its Video page: ask the user to open it (⌘4).")])
+        }
+        return .object(out)
     }
 }

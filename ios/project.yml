@@ -499,6 +499,7 @@ targets:
     sources:
       - path: DesktopMCP
       - path: Desktop/Assistant/AssistantCatalog.swift
+      - path: Desktop/Assistant/AssistantEditSchema.swift
       - path: Desktop/Assistant/AssistantWire.swift
     dependencies:
       - package: MCPSwiftSDK

@@ -184,7 +184,7 @@ enum AssistantCatalog {
         AssistantToolSpec(
             name: "rawboy_jobs",
             title: "RawBoy Jobs",
-            description: "List, wait on, or cancel background assistant jobs started by video_describe or video_analyse. 'wait' suspends up to 'seconds' (default 25, max 40) and returns the job's current state and result once done. \(dataNotice)",
+            description: "List, wait on, or cancel background assistant jobs started by video_describe or video_analyse. At most 4 background jobs run at once; wait for or cancel running jobs before starting more. 'wait' suspends up to 'seconds' (default 25, max 40) and returns the job's current state and result once done. \(dataNotice)",
             readOnly: false,
             destructive: false,
             idempotent: false,
@@ -213,7 +213,7 @@ enum AssistantCatalog {
         AssistantToolSpec(
             name: "video_describe",
             title: "Describe Video Frames",
-            description: "Start a background job that describes rendered video frames in structured words using the local vision model on this Mac (no pictures are sent to the client). Without 'clip', describes one frame from the middle of each visible clip; with 'clip', samples every 'every' seconds (default 4) across [from, to]. At most 40 frames per call. Descriptions come from a small local vision model and may miss or misread details; frames that fail strict validation are marked 'unreadable'. When Auto Cover is on or a clip has covers, free-text 'note' is left out unless the user enables Describe freely. \(pictureRule) \(dataNotice)",
+            description: "Start a background job that describes rendered video frames in structured words using the local vision model on this Mac (no pictures are sent to the client). One call without 'clip' covers the whole timeline (the middle frame of each visible clip, up to 40 clips) — prefer that over starting one job per clip, because at most 4 jobs run at once. With 'clip', samples every 'every' seconds (default 4) across [from, to]. At most 40 frames per call. Descriptions come from a small local vision model and may miss or misread details; frames that fail strict validation are marked 'unreadable'. When Auto Cover is on or a clip has covers, free-text 'note' is left out unless the user enables Describe freely. \(pictureRule) \(dataNotice)",
             readOnly: true,
             destructive: false,
             idempotent: true,
@@ -223,7 +223,7 @@ enum AssistantCatalog {
                     "instance": instanceProperty,
                     "clip": .object([
                         "type": .string("string"),
-                        "description": .string("Optional clip UUID. Omit to describe the middle frame of each visible clip."),
+                        "description": .string("Optional clip UUID. Omit to describe the middle frame of every visible clip across the whole timeline in one job."),
                     ]),
                     "from": .object([
                         "type": .string("number"),
@@ -267,6 +267,80 @@ enum AssistantCatalog {
                     ]),
                 ]),
                 "required": .array([.string("what")]),
+                "additionalProperties": .bool(false),
+            ])
+        ),
+        AssistantToolSpec(
+            name: "video_edit",
+            title: "Edit Video Timeline",
+            description: "Apply an ordered list of edits to the open video project as one labelled undo step. Requires 'expected_revision' from the latest read (returns 'stale' if the project changed meanwhile). Operations run in order on one copy: if any operation is invalid or would remove, alter or uncover a cover, nothing changes and the failing operation index is reported. Operations that create items ('split', 'title' without 'id', 'version', or single-range 'keep_ranges') may set '\"as\": \"name\"' and later operations in the same call may reference '\"$name\"' as an id. Times inside a clip are source seconds; title and marker times are main-timeline seconds. Never touches files on disk, selection, playhead, active version or cover settings. \(dataNotice)",
+            readOnly: false,
+            destructive: false,
+            idempotent: false,
+            inputSchema: .object([
+                "type": .string("object"),
+                "properties": .object([
+                    "instance": instanceProperty,
+                    "expected_revision": .object([
+                        "type": .string("integer"),
+                        "description": .string("Revision number from the latest video_timeline, rawboy_status or video_edit response."),
+                    ]),
+                    "label": .object([
+                        "type": .string("string"),
+                        "description": .string("Short single-line description of this edit shown in the Edit menu and Video window (e.g. 'cut 14 pauses', max 80 chars)."),
+                    ]),
+                    "operations": .object([
+                        "type": .string("array"),
+                        "minItems": .int(1),
+                        "description": .string("Run in order on one copy of the project. A timeline time means the timeline as it is after the operations before."),
+                        "items": .object(["anyOf": .array(AssistantEditSchema.operations)]),
+                    ]),
+                ]),
+                "required": .array([.string("expected_revision"), .string("label"), .string("operations")]),
+                "additionalProperties": .bool(false),
+            ])
+        ),
+        AssistantToolSpec(
+            name: "video_undo",
+            title: "Undo Assistant Video Edit",
+            description: "Undo the newest edit step in the open video project, ONLY if that newest step was made by Claude (never undoes the user's own edits). Requires 'expected_revision' from the latest read. \(dataNotice)",
+            readOnly: false,
+            destructive: false,
+            idempotent: false,
+            inputSchema: .object([
+                "type": .string("object"),
+                "properties": .object([
+                    "instance": instanceProperty,
+                    "expected_revision": .object([
+                        "type": .string("integer"),
+                        "description": .string("Revision number from the latest video_timeline, rawboy_status or video_edit response."),
+                    ]),
+                ]),
+                "required": .array([.string("expected_revision")]),
+                "additionalProperties": .bool(false),
+            ])
+        ),
+        AssistantToolSpec(
+            name: "video_show",
+            title: "Show Clip in Video Editor",
+            description: "Select a clip in the Video window and move the playhead to it (at optional source time 'at' in seconds, default clip start) so the user can inspect it on screen. Does not edit the project or change revision. \(dataNotice)",
+            readOnly: false,
+            destructive: false,
+            idempotent: true,
+            inputSchema: .object([
+                "type": .string("object"),
+                "properties": .object([
+                    "instance": instanceProperty,
+                    "clip": .object([
+                        "type": .string("string"),
+                        "description": .string("Clip UUID to select and show."),
+                    ]),
+                    "at": .object([
+                        "type": .string("number"),
+                        "description": .string("Optional source time in seconds within [source_in, source_out]; defaults to source_in."),
+                    ]),
+                ]),
+                "required": .array([.string("clip")]),
                 "additionalProperties": .bool(false),
             ])
         ),

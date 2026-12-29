@@ -335,29 +335,8 @@ enum VideoBeatAlign {
      */
     private static func sourceBounds(of clip: VideoClip) -> (minIn: Double, maxOut: Double) {
         let limit = clip.sourceDuration > 0 ? clip.sourceDuration : max(clip.sourceOut, clip.sourceIn)
-        guard !clip.isPhoto, clip.hold == nil, !clip.covers.isEmpty else { return (0, limit) }
-        var lo = 0.0
-        var hi = limit
-        for c in clip.covers {
-            let searchedSpan: (Double, Double)? = (!c.own ? c.found : nil).flatMap { part in
-                guard let s = clip.searched, s.parts.contains(part) else { return nil }
-                return (s.from, s.to)
-            }
-            let trackedSpan: (Double, Double)? = {
-                guard let first = c.track.points.first, let last = c.track.points.last, last.t > first.t + 1e-6 else { return nil }
-                return (first.t, last.t)
-            }()
-            let span: (Double, Double)
-            switch (trackedSpan, searchedSpan) {
-            case let (t?, s?): span = (max(t.0, s.0), min(t.1, s.1))
-            case let (t?, nil): span = t
-            case let (nil, s?): span = s
-            case (nil, nil): span = (clip.sourceIn, clip.sourceOut)
-            }
-            lo = max(lo, span.0)
-            hi = min(hi, span.1)
-        }
-        return (min(clip.sourceIn, max(0, lo)), max(clip.sourceOut, min(limit, hi)))
+        guard let span = clip.coveredSourceSpan() else { return (0, limit) }
+        return (min(clip.sourceIn, span.from), max(clip.sourceOut, span.to))
     }
 
     /** Maximum timeline duration [clip] can reach without changing speed or going past its allowed source bounds. */

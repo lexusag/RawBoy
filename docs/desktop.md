@@ -137,12 +137,17 @@ control for the optional local vision model (`Qwen3.5 4B (4-bit)`, ~3.05 GB, Apa
 request into `~/Library/Application Support/RawBoy Desktop/Describe`, checked by SHA-256, requires a Mac with >= 16 GB RAM),
 and the **Describe freely** switch (off by default: leaves free-text notes out whenever Auto Cover is on or a clip has covers).
 When enabled, Claude can read the project structure, transcripts, detected moments (pauses, speech, beats, dropped frames),
-manage background jobs (`rawboy_jobs`), ask the local vision model to describe frames in structured words (`video_describe`,
-up to 40 frames per call; no pictures leave the Mac, only the short text descriptions go to Anthropic), and transcribe clips
-locally (`video_analyse` with `transcribe`, stored as one labelled undo step without burning captions in). What Claude reads
-(project metadata, transcripts and text frame descriptions) is sent to Anthropic; RawBoy sends no pictures (but a Claude that can run
-commands or read files on the Mac, such as Claude Code, can open the videos itself: RawBoy tells it not to and can't prevent it), and no timeline-editing
-tools are active yet.
+manage background jobs (`rawboy_jobs`, at most 4 running at once), ask the local vision model to describe frames in structured
+words (`video_describe`, up to 40 frames per call, one call without `clip` covers the whole timeline; no pictures leave the
+Mac, only the short text descriptions go to Anthropic), transcribe clips locally (`video_analyse` with `transcribe`, stored as
+one labelled undo step without burning captions in), edit the open video timeline atomically in one labelled undo step
+(`video_edit`: `keep_ranges`, `split`, `trim`, `move`, `remove`, `hide`, `speed`, `transition`, `grade`, `title`, `sound`,
+`framing`, `version`, `captions`, `marker`, with revision checks and strict cover protection across every version), undo its
+own newest step (`video_undo`), and select/seek to a clip for inspection (`video_show`). While Claude is working, the Video
+window shows `"Claude: …"` with a **Stop** button that cancels Claude's jobs and refuses further calls until you click
+**Allow Again** (in the Video window or Settings › *Claude*). What Claude reads (project metadata, transcripts and text frame
+descriptions) is sent to Anthropic; RawBoy sends no pictures (but a Claude that can run commands or read files on the Mac,
+such as Claude Code, can open the videos itself: RawBoy tells it not to and can't prevent it).
 
 ## Not in yet
 a folder browser, Intel Macs and sandboxing (the app writes next to your photos, so it is not sandboxed).
