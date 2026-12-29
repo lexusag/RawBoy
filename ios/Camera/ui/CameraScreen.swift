@@ -1162,19 +1162,29 @@ struct CameraScreen: View {
         } else if !vm.videoMode {
             let toggle = { vm.setKeepDng(!vm.settings.keepDng) }
             let compressed = vm.nextShotCompressesRaw
+            // Typed values: written inline, these made CI's Xcode 26 give up type-checking the label.
+            let keep: Bool = vm.settings.keepDng
+            let proRawInstead: Bool = rawMismatch && vm.recording == .proRaw
+            let title: String = (proRawInstead ? "ProRAW" : "RAW") + (compressed ? " JXL" : "")
+            let tint: Color = rawMismatch && keep ? NoticeColors.warning : Color.white
+            let trailing: Bool = compressed && inBar
+            let textWidth: CGFloat? = compressed ? 58 : nil
+            let textAlignment: Alignment = inBar ? .trailing : .center
+            let boxAlignment: Alignment = trailing ? .trailing : .center
+            let spoken: String = rawSpoken(compressed: compressed)
             Group {
                 // Orange where the format being recorded isn't the chosen one (the lens has no ProRAW, or no Bayer RAW),
                 // whichever way round. Off records none, so it is only dim.
                 // The merge button and the shutter's badge say when the next shot merges frames.
-                Text((rawMismatch && vm.recording == .proRaw ? "ProRAW" : "RAW") + (compressed ? " JXL" : ""))
-                    .strikethrough(!vm.settings.keepDng)
+                Text(title)
+                    .strikethrough(!keep)
                     .font(.caption.bold())
                     .lineLimit(1).minimumScaleFactor(0.6)
-                    .foregroundStyle((rawMismatch && vm.settings.keepDng ? NoticeColors.warning : Color.white).opacity(vm.settings.keepDng ? 1 : 0.45))
+                    .foregroundStyle(tint.opacity(keep ? 1 : 0.45))
                     // The longer mark reaches past the button's box; the box stays, so nothing moves.
-                    .frame(width: compressed ? 58 : nil, alignment: inBar ? .trailing : .center)
-                    .padding(.trailing, compressed && inBar ? 9 : 0)
-                    .frame(width: cameraHitSize, height: cameraHitSize, alignment: compressed && inBar ? .trailing : .center)
+                    .frame(width: textWidth, alignment: textAlignment)
+                    .padding(.trailing, trailing ? 9 : 0)
+                    .frame(width: cameraHitSize, height: cameraHitSize, alignment: boxAlignment)
                     .contentShape(Rectangle())
             }
             // Exclusive: a hold must not also switch RAW when the finger lifts.
@@ -1184,9 +1194,7 @@ struct CameraScreen: View {
             .accessibilityElement(children: .ignore)
             .accessibilityAddTraits(.isButton)
             .accessibilityLabel(tr("Keep RAW (DNG)"))
-            .accessibilityValue((vm.settings.keepDng ? tr("On") : tr("Off"))
-                + (rawMismatch ? ", " + (vm.recording == .proRaw ? "ProRAW" : "RAW") : "")
-                + (compressed ? ", JPEG XL" : ""))
+            .accessibilityValue(spoken)
             .accessibilityAction { toggle() }
             .accessibilityActions {
                 if rawMenuAvailable { Button(tr("RAW compression")) { openRawMenu() } }
@@ -1195,6 +1203,14 @@ struct CameraScreen: View {
         } else {
             Color.clear.frame(width: cameraHitSize, height: cameraHitSize)
         }
+    }
+
+    /** The RAW button's state for VoiceOver. */
+    private func rawSpoken(compressed: Bool) -> String {
+        var spoken: String = vm.settings.keepDng ? tr("On") : tr("Off")
+        if rawMismatch { spoken += vm.recording == .proRaw ? ", ProRAW" : ", RAW" }
+        if compressed { spoken += ", JPEG XL" }
+        return spoken
     }
 
     /** Not while merging or recording, and not in LONG or DOUBLE (their raws are compressed too, as the setting says). */
