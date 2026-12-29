@@ -63,7 +63,7 @@ struct AssistantSettingsView: View {
             Section {
                 Toggle("Let Claude edit", isOn: $enabled)
                     .onChange(of: enabled) { _, next in onToggle(next) }
-                Text("Claude reads the project, what is said in your clips and descriptions of the picture. These go to Anthropic. Pictures are sent only from clips you mark OK for Claude.")
+                Text("Claude reads the project, what is said in your clips and descriptions of the picture. These go to Anthropic. RawBoy sends no pictures. A Claude that can run commands or read files on this Mac, such as Claude Code, can still open your videos itself: RawBoy asks it not to, but can't prevent it.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -113,7 +113,7 @@ struct AssistantSettingsView: View {
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     } else if modelInstalled {
-                        Text("Installed on this Mac. Only the short text descriptions are returned to Claude; no pictures leave the Mac.")
+                        Text("Installed on this Mac. RawBoy gives Claude only the short descriptions, no pictures.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)

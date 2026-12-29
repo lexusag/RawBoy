@@ -1179,6 +1179,12 @@ final class AssistantTests: XCTestCase {
         return try await callObj(handler, "rawboy_jobs", ["action": .string("wait"), "job": .string(job), "seconds": .double(10)])
     }
 
+    func testToolsAskForThePicturesToBeLeftAlone() {
+        for name in ["video_timeline", "video_describe"] {
+            XCTAssertEqual(AssistantCatalog.spec(named: name)?.description.contains(AssistantCatalog.pictureRule), true, name)
+        }
+    }
+
     func testWaitingForAJobTimesOutAndSurvivesCancelling() async throws {
         let jobs = AssistantJobs()
         let idJob = jobs.start(kind: "describe", label: "x") { _, work in

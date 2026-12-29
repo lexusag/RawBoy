@@ -140,7 +140,8 @@ When enabled, Claude can read the project structure, transcripts, detected momen
 manage background jobs (`rawboy_jobs`), ask the local vision model to describe frames in structured words (`video_describe`,
 up to 40 frames per call; no pictures leave the Mac, only the short text descriptions go to Anthropic), and transcribe clips
 locally (`video_analyse` with `transcribe`, stored as one labelled undo step without burning captions in). What Claude reads
-(project metadata, transcripts and text frame descriptions) is sent to Anthropic; no pictures are sent and no timeline-editing
+(project metadata, transcripts and text frame descriptions) is sent to Anthropic; RawBoy sends no pictures (but a Claude that can run
+commands or read files on the Mac, such as Claude Code, can open the videos itself: RawBoy tells it not to and can't prevent it), and no timeline-editing
 tools are active yet.
 
 ## Not in yet
