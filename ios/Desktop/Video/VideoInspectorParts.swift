@@ -7,26 +7,33 @@ struct VideoSlider: View {
     let value: Binding<Double>
     let range: ClosedRange<Double>
     let reset: Double
+    let onCommit: ((Double) -> Void)?
     let format: (Double) -> String
 
-    init(_ label: String, _ value: Binding<Double>, _ range: ClosedRange<Double>, reset: Double, format: @escaping (Double) -> String) {
+    init(_ label: String, _ value: Binding<Double>, _ range: ClosedRange<Double>, reset: Double,
+         onCommit: ((Double) -> Void)? = nil, format: @escaping (Double) -> String) {
         self.label = label
         self.value = value
         self.range = range
         self.reset = reset
+        self.onCommit = onCommit
         self.format = format
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text(label).onTapGesture(count: 2) { value.wrappedValue = reset }
+                Text(label).onTapGesture(count: 2) {
+                    value.wrappedValue = reset
+                    onCommit?(reset)
+                }
                 Spacer()
                 Text(format(value.wrappedValue)).font(.system(.caption, design: .monospaced))
                     .foregroundStyle(abs(value.wrappedValue - reset) < 1e-4 ? Color.secondary : Color.primary)
             }
             .font(.callout)
-            MacSlider(value: Float(value.wrappedValue), range: Float(range.lowerBound)...Float(range.upperBound), defaultValue: Float(reset)) {
+            MacSlider(value: Float(value.wrappedValue), range: Float(range.lowerBound)...Float(range.upperBound),
+                      defaultValue: Float(reset), onCommit: onCommit.map { commit in { commit(Double($0)) } }) {
                 value.wrappedValue = Double($0)
             }
             .frame(height: 20)
@@ -433,7 +440,7 @@ struct VideoSoundPanel: View {
                     Button("Markers on the Beats") { model.markBeats() }
                         .disabled(model.beatTimes.isEmpty)
                     Button("Align Cuts to Beat") { model.alignCutsToBeat(using: sound.id) }
-                        .disabled(!model.hasCutsToAlign || model.beats[sound.path]?.isEmpty == true)
+                        .disabled(!model.canAlignBeats(for: sound))
                         .help(model.alignBeatsHelp(for: sound))
                 }
                 .controlSize(.small)

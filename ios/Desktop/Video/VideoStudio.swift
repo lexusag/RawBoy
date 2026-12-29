@@ -275,9 +275,13 @@ extension VideoEditorModel {
             guard stillShows(clip) else { return }
             if finds.found.isEmpty { message = "\(search.nothing) in \(clip.name). Use Cover Something… to cover by hand." }
             let kind = coverKind
-            let covers = covers(finds, in: clip) { .automatic(kind) }
+            let covers = covers(finds, in: clip) { .automatic(kind) }.map { cover -> VideoCover in
+                var cover = cover
+                cover.own = true
+                return cover
+            }
             edit { p in
-                p.changeClip(id) { $0.cover(covers, parts: search.parts, from: finds.from, to: finds.to) }
+                p.changeClip(id) { $0.cover(covers, parts: search.parts, from: finds.from, to: finds.to, automatic: false) }
                 if !covers.isEmpty { showCovers(&p) }
             }
         }
@@ -465,8 +469,9 @@ extension VideoEditorModel {
      */
     func makeBetween() {
         let fps = project.fps
-        let wanting = project.clips.filter { clip in
-            guard !clip.hidden, clip.between != .recorded, !hasCopy(clip, fps: fps),
+        let all = project.clips.filter { !$0.hidden } + project.overlays.filter { !$0.hidden && $0.light == nil }.map(\.clip)
+        let wanting = all.filter { clip in
+            guard clip.between != .recorded, !hasCopy(clip, fps: fps),
                   let media = material.media[clip.path] else { return false }
             return takesFramesFromCopy(clip, fps: fps, media)
         }
@@ -509,7 +514,7 @@ extension VideoEditorModel {
                     take(w.copy, for: clip.id)
                 } else {
                     // Cancelled or impossible: the recorded frames, rather than starting once more.
-                    edit { p in if let i = p.clips.firstIndex(where: { $0.id == clip.id }) { p.clips[i].between = .recorded } }
+                    edit { p in p.changeClip(clip.id) { $0.between = .recorded } }
                 }
             }
         }
@@ -557,8 +562,12 @@ extension VideoEditorModel {
     }
 
     private func take(_ copy: VideoSmoothCopy, for id: UUID) {
-        guard let i = project.clips.firstIndex(where: { $0.id == id }) else { return }
-        project.clips[i].smooth = copy
+        var found = false
+        project.changeClip(id) {
+            $0.smooth = copy
+            found = true
+        }
+        guard found else { return }
         rebuildAnew()
         dropOldCopies()
     }
@@ -582,7 +591,8 @@ extension VideoEditorModel {
     /** [p] with every copy its clips' speeds need, made now where they aren't there yet, and opened: for an export. */
     func withCopies(_ p: VideoProject, _ m: VideoMaterial, work: VideoWork) async throws -> (VideoProject, VideoMaterial) {
         var p = p, m = m
-        for clip in p.clips where !clip.hidden && clip.patches && !clip.isPhoto && clip.hold == nil && drops[clip.path] == nil {
+        let allClips = p.clips.filter { !$0.hidden } + p.overlays.filter { !$0.hidden && $0.light == nil }.map(\.clip)
+        for clip in allClips where clip.patches && !clip.isPhoto && clip.hold == nil && drops[clip.path] == nil {
             guard let media = m.media[clip.path] else { continue }
             guard let found = await lookForDrops(media, work: work) else { throw CancellationError() }
             drops[clip.path] = found
@@ -604,11 +614,12 @@ extension VideoEditorModel {
             guard let found = await lookForFaces(media, span, known: m.faces[clip.path], work: work) else { throw CancellationError() }
             m.faces[clip.path] = found
         }
-        for i in p.clips.indices where !p.clips[i].hidden && p.clips[i].between != .recorded {
-            let clip = p.clips[i]
-            guard let media = m.media[clip.path], clip.gains(from: clip.between, sourceFps: media.fps, fps: p.fps) else { continue }
-            if !hasCopy(clip, fps: p.fps) {
-                guard let w = wantedCopy(clip, fps: p.fps, m) else { continue }
+        let fps = p.fps
+        func ensureSmooth(_ clip: inout VideoClip, material m: inout VideoMaterial) async throws {
+            guard clip.between != .recorded, let media = m.media[clip.path],
+                  clip.gains(from: clip.between, sourceFps: media.fps, fps: fps) else { return }
+            if !hasCopy(clip, fps: fps) {
+                guard let w = wantedCopy(clip, fps: fps, m) else { return }
                 while betweenJobs.values.contains(where: { $0.copy.path == w.copy.path }) {
                     try work.check()
                     try await Task.sleep(nanoseconds: 100_000_000)
@@ -616,10 +627,12 @@ extension VideoEditorModel {
                 if !VideoCache.isFresh(URL(fileURLWithPath: w.copy.path), from: w.media.url) {
                     guard try await writeCopy(clip, w.copy, w.media, w.times, work) else { throw CancellationError() }
                 }
-                p.clips[i].smooth = w.copy
+                clip.smooth = w.copy
             }
-            if let path = p.clips[i].smooth?.path, m.media[path] == nil { m.media[path] = try await VideoMedia.load(URL(fileURLWithPath: path)) }
+            if let path = clip.smooth?.path, m.media[path] == nil { m.media[path] = try await VideoMedia.load(URL(fileURLWithPath: path)) }
         }
+        for i in p.clips.indices where !p.clips[i].hidden { try await ensureSmooth(&p.clips[i], material: &m) }
+        for i in p.overlays.indices where !p.overlays[i].hidden && p.overlays[i].light == nil { try await ensureSmooth(&p.overlays[i].clip, material: &m) }
         for i in p.clips.indices where !p.clips[i].hidden && p.clips[i].patches {
             guard let w = wantedPatch(p.clips[i], fps: p.fps, m) else { continue }
             if !hasPatchFile(p.clips[i]) {

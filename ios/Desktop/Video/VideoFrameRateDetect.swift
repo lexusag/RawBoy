@@ -19,15 +19,16 @@ enum VideoFrameRateDetect {
     }
 
     /**
-     * The offered frame rate covering the most timeline time on [project]'s clip row, or nil when no usable video clip
-     * is present. Photos, left-out clips, freeze frames, clips with an unknown rate, overlays and sound tracks are
-     * ignored. Ties within [tieTolerance] go to the higher rate.
+     * The offered frame rate covering the most time on [project]'s clip row, or nil when no usable video clip is present.
+     * Conformed clips (whose timeline length depends on [project.fps]) are weighed by their used source length so Detect
+     * stays stable across rate changes. Photos, left-out clips, freeze frames, clips with an unknown rate, overlays and
+     * sound tracks are ignored. Ties within [tieTolerance] go to the higher rate.
      */
     static func detect(from project: VideoProject, sourceFps: (VideoClip) -> Double) -> Double? {
         var totals: [Double: Double] = [:]
         for clip in project.clips where !clip.isPhoto && !clip.hidden && clip.hold == nil {
             let fps = sourceFps(clip)
-            let duration = clip.duration
+            let duration = clip.isConformed(sourceFps: fps, fps: project.fps) ? max(0, clip.sourceOut - clip.sourceIn) : clip.duration
             guard fps > 0, fps.isFinite, duration > 0, duration.isFinite else { continue }
             totals[VideoRate.nearest(fps), default: 0] += duration
         }

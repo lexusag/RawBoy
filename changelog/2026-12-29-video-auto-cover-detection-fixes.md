@@ -1,0 +1,7 @@
+**Video mode: Auto Cover Detection privacy and slider fixes (RawBoy Desktop, 2026-12-29)**
+
+- Covers made by **Find** on a clip are now marked as the person's own (`own` in `.rbvideo`, default `false`) so Auto Cover at 0%, lower levels, look changes, or switching Auto Cover off never deletes or replaces them; at 0%, untouched automatic covers are cleared only when Detection changes to 0%.
+- Hand-changed cover size or look now counts as changed by hand alongside position edits, and unmatched hand-changed covers stay only across level changes or after 0% (never on unchanged-level re-searches or cut-short/misplaced older searches).
+- Above 70%, low-threshold pose joints, body-pose faces, extra looks, and longer patience/tracking keep every 70% box and track intact and drop extra boxes only when largely contained, guaranteeing levels above 70% never cover less than 70% (with full lead-in on reappearances) while keeping 70% bit-identical.
+- Detection slider changes now commit only when the drag ends (or on double-click reset / keyboard steps), and the last non-zero Detection level is remembered across switching Auto Cover off or cancelling (never restoring 0%).
+- Code: `ios/Desktop/Video/VideoBody.swift`, `VideoBodyFinder.swift`, `VideoCovers.swift`, `VideoAutoCovering.swift`, `VideoStudio.swift`, `VideoCoverPanel.swift`, `VideoInspectorParts.swift`, `ios/Engine/app/rawboy/view/MacSlider.swift`; docs (`docs/video-editor.md`). Tests: `VideoBodyTests`, `VideoEditorUITests`.

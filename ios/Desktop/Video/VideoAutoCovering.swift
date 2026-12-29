@@ -16,13 +16,16 @@ extension VideoEditorModel {
     /** The look Auto Cover starts with: the one last chosen for it. */
     private static let kindKey = "desktop.video.autoCoverKind"
     private static let bareKey = "desktop.video.autoCoverBare"
+    private static let detectionKey = "desktop.video.autoCoverDetection"
 
     func setAutoCover(_ search: VideoBodySearch?) {
         guard search != project.autoCover?.search else { return }
         coverTrouble = [:]
         let kind = store.string(forKey: Self.kindKey).flatMap(VideoCoverKind.init) ?? .leak
         let bareOnly = store.bool(forKey: Self.bareKey)
-        edit { $0.setAutoCover(search, look: .automatic(kind), bareOnly: bareOnly) }
+        let remembered = (store.object(forKey: Self.detectionKey) as? Int)
+            .flatMap { $0 > 0 ? VideoCoverDetection($0).level : nil } ?? VideoCoverDetection.standard
+        edit { $0.setAutoCover(search, look: .automatic(kind), bareOnly: bareOnly, detection: remembered) }
     }
 
     /** Covers private parts only where they are bare; the clips are looked through again for that. */
@@ -33,10 +36,11 @@ extension VideoEditorModel {
         edit { $0.autoCover?.bareOnly = on }
     }
 
-    /** Sets how much Auto Cover detects and covers (0...100); at 0% untouched automatic covers go while hand edits stay. */
+    /** Sets how much Auto Cover detects and covers (0...100); changing to 0% clears untouched automatic covers while hand edits stay. */
     func setAutoCoverDetection(_ level: Int) {
         let clamped = VideoCoverDetection(level).level
         guard let auto = project.autoCover, auto.detection != clamped else { return }
+        if !VideoCoverDetection(clamped).isOff { store.set(clamped, forKey: Self.detectionKey) }
         coverTrouble = [:]
         if let work = autoCoverWork {
             supersededCoverWorks.insert(ObjectIdentifier(work))
@@ -45,7 +49,7 @@ extension VideoEditorModel {
         edit("auto-cover-detection") { $0.setAutoCoverDetection(clamped) }
     }
 
-    /** Changes the look of what Auto Cover found, except where a cover was given a look of its own. */
+    /** Changes the look of what Auto Cover found, except where a cover was given a look of its own or made by Find. */
     func changeAutoLook(_ key: String? = nil, _ change: @escaping (inout VideoCover) -> Void) {
         edit(key.map { "auto-cover-\($0)" }) { p in
             guard var auto = p.autoCover else { return }
@@ -54,7 +58,7 @@ extension VideoEditorModel {
             p.autoCover = auto
             let look = auto.look
             p.changeClips { c in
-                for k in c.covers.indices where c.covers[k].found != nil && c.covers[k].looks(like: was) {
+                for k in c.covers.indices where !c.covers[k].own && c.covers[k].found != nil && c.covers[k].looks(like: was) {
                     c.covers[k].takeLook(of: look)
                     c.covers[k].faceLight(at: c.covers[k].firstSeen)
                 }
@@ -81,13 +85,7 @@ extension VideoEditorModel {
 
     /** Looks through the clips that haven't been yet, one after another in the background. */
     func coverByItself() {
-        if let auto = project.autoCover, VideoCoverDetection(auto.detection).isOff {
-            let parts = auto.search.parts
-            if (project.clips + project.overlays.filter { $0.light == nil }.map(\.clip)).contains(where: { $0.hasUntouchedAutoCovers(parts) }) {
-                learn { $0.changeClips { $0.clearAutoCovers(parts) } }
-            }
-            return
-        }
+        if let auto = project.autoCover, VideoCoverDetection(auto.detection).isOff { return }
         guard !coveringByItself, !waiting(shown, material).isEmpty else { return }
         coveringByItself = true
         Task {
@@ -160,7 +158,7 @@ extension VideoEditorModel {
             p.changeClip(clip.id) { c in
                 guard c.hasPicture(of: clip) else { return }
                 c.cover(covers(finds, in: clip, bareOnly: bareOnly, detection: level) { look },
-                        parts: parts, from: finds.from, to: finds.to, bareOnly: bareOnly, detection: level.level)
+                        parts: parts, from: finds.from, to: finds.to, bareOnly: bareOnly, detection: level.level, autoLook: look)
             }
         }
     }
@@ -170,10 +168,7 @@ extension VideoEditorModel {
         guard let auto = p.autoCover else { return p }
         var p = p
         let level = VideoCoverDetection(auto.detection)
-        if level.isOff {
-            p.changeClips { $0.clearAutoCovers(auto.search.parts) }
-            return p
-        }
+        if level.isOff { return p }
         for next in waiting(p, m) {
             let found: VideoCoverFinds
             do {
@@ -182,7 +177,7 @@ extension VideoEditorModel {
                 throw VideoFinder.Trouble(message: "Auto Cover couldn't look through \(next.clip.name), so nothing was written. \(e.localizedDescription)")
             }
             let made = covers(found, in: next.clip, bareOnly: auto.bareOnly, detection: level) { auto.look }
-            p.changeClip(next.clip.id) { $0.cover(made, parts: next.parts, from: found.from, to: found.to, bareOnly: auto.bareOnly, detection: level.level) }
+            p.changeClip(next.clip.id) { $0.cover(made, parts: next.parts, from: found.from, to: found.to, bareOnly: auto.bareOnly, detection: level.level, autoLook: auto.look) }
         }
         if let left = waiting(p, m).first {
             throw VideoFinder.Trouble(message: "Auto Cover couldn't cover all of \(left.clip.name), so nothing was written.")
@@ -192,13 +187,7 @@ extension VideoEditorModel {
 
     /** Waits until nothing in the picture is left to be covered; throws when that can't be, or when it was switched off meanwhile. */
     func untilCovered() async throws {
-        if let auto = shown.autoCover, VideoCoverDetection(auto.detection).isOff {
-            let parts = auto.search.parts
-            if (shown.clips + shown.overlays.filter { $0.light == nil }.map(\.clip)).contains(where: { $0.hasUntouchedAutoCovers(parts) }) {
-                learn { $0.changeClips { $0.clearAutoCovers(parts) } }
-            }
-            return
-        }
+        if let auto = shown.autoCover, VideoCoverDetection(auto.detection).isOff { return }
         guard !waiting(shown, material).isEmpty, let asked = shown.autoCover else { return }
         while !waiting(shown, material).isEmpty {
             guard waiting(shown, material).contains(where: { coverTrouble[$0.clip.path] == nil }) else {

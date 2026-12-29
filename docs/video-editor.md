@@ -25,7 +25,7 @@ timeline and the sheets; the picture stays sharp.
     file next to the take (`VID_…-flat.mov`, with `take.wav` at its offset), which then grades like any flat clip.
     The file is used again the next time, unless the take is newer or an older RawBoy developed it.
   - Sound files become sound tracks.
-  The first clips set the sequence's size and frame rate. In the side panel under **Whole video › Frame rate**, **Detect from Clips (N fps)** sets the project's frame rate (leaving its size alone) to the offered rate covering the most timeline time on the clip row (ignoring photos, left-out clips, freeze frames, unknown rates and sound; ties go higher).
+  The first clips set the sequence's size and frame rate. In the side panel under **Whole video › Frame rate**, **Detect from Clips (N fps)** sets the project's frame rate (leaving its size alone) to the offered rate covering the most time on the clip row (weighing conformed slow-motion clips by their source length so Detect stays stable across rate changes, and ignoring photos, left-out clips, freeze frames, unknown rates and sound; ties go higher).
 - **Timeline:** one row of clips that closes its own gaps, with thumbnails and waveforms; titles, pictures and lights in rows
   above it, captions between, a row for each sound below. The rows are named at the left. Click to select, double-click a title or a
   caption to type in it.
@@ -123,11 +123,14 @@ clip's name has what concerns its file: **Recorded As**, **Patch Dropped Frames*
   its own keeps it.
 
   **Detection** (0–100 %, default 70 %; in the whole-video panel, with a shortcut in the bar's Cover menu) sets how much
-  Auto Cover detects and covers. **70 %** is the standard setting; **0 %** covers nothing automatically (covers made or
-  adjusted by hand stay); lower values require stronger detections and shorter holds so less is covered; higher values up
-  to 100 % lower body-joint and tracking thresholds, add contrast- and shadow-lifted passes for dark or flat footage,
-  hold covers longer, and require more fabric under *Bare skin only*. Changing Detection looks through clips again as
-  needed, and exports and saved frames wait for it.
+  Auto Cover detects and covers, applied when you release the slider and remembered when Auto Cover is switched off or
+  cancelled (never restoring 0 %). **70 %** is the standard setting; changing to **0 %** clears untouched automatic
+  covers and covers nothing automatically (covers made by hand or with **Find**, as well as automatic covers whose
+  position, size or look was changed by hand, stay); lower values require stronger detections and shorter holds so less
+  is covered; higher values up to 100 % keep every 70 % detection and track intact while adding lower-threshold
+  detections, contrast- and shadow-lifted passes for dark or flat footage, longer holds with full lead-in, and stricter
+  fabric checks under *Bare skin only*, so raising Detection above 70 % never covers less than 70 %. Changing Detection
+  looks through clips again as needed, and exports and saved frames wait for it.
 
   **Bare skin only** leaves chests and hips uncovered while they are dressed. A model that tells skin from clothes looks at them
   twice a second, close up and from further away, as they are and with the light levelled; if one of these looks sees skin, it
@@ -150,7 +153,9 @@ clip's name has what concerns its file: **Recorded As**, **Patch Dropped Frames*
     in 4K, and the first clip a few seconds more.
 
   The frames are made for exactly the moments the video shows, on this Mac, into a ProRes copy in `RawBoy Proxies` next to
-  the clip. After a change of speed, a longer trim, or a project frame rate change they are made again by themselves when still needed (and ignored when the new rate plays the recorded frames directly), and an export waits for them.
+  the clip. After a change of speed, a longer trim, or a project frame rate change they are made again by themselves when
+  still needed (including for clips lifted to the row above, and ignored when the new rate plays the recorded frames
+  directly); exports wait for them, and saved frames never read a stale copy.
   Clips are done one at a time, patched dropped frames included; the job says how many more wait behind it.
   Before each one the free space on that disk is checked: without room for the copy and 2 GB to spare it isn't started,
   the video says so, and the clip keeps its setting.
@@ -181,13 +186,14 @@ clip's name has what concerns its file: **Recorded As**, **Patch Dropped Frames*
 
 Any number of sound tracks. Music goes down only **while someone speaks** in the clips or the voice-over. **Even loudness**
 brings the whole video to -14 LUFS with peaks below -1 dB, what the sites play at. **Record a Voice-over** records the
-microphone while the video plays. **Markers on the Beats** marks a song's beats. **Align Cuts to Beat** (the sound's
-panel and right-click menu, the whole-video panel's *Music and voice* section, or Video › Align Cuts to Beat) moves each
-cut between clips onto a nearby beat of the selected music track (or the longest music track, ignoring voice-overs) in
-one undo step: longer shots prefer 4/4 bar lines, transitions align by their midpoint, clips only trim or extend within
-their available material (photos and freeze frames lengthen or shorten freely) without changing speed or clip order, the
-song itself stays pinned while titles, markers and other sounds follow, and any cut that cannot reach a beat stays as it
-was (the action reports how many were left).
+microphone while the video plays. **Markers on the Beats** marks a song's beats. **Align Cuts to Beat** (in the Main version, from the sound's panel and right-click menu, the whole-video panel's *Music
+and voice* section, or Video › Align Cuts to Beat) moves each cut between clips onto the beat nearest its original time
+across all pieces of the selected music track (or the longest music track, ignoring voice-overs) in one undo step: longer
+shots prefer 4/4 bar lines, transitions align by their midpoint, clips only trim or extend within their available
+material (photos and freeze frames lengthen or shorten freely, clips with covers never extend past their tracked or
+searched span, and shots never shrink past a sensible minimum) without changing speed or clip order, all music tracks
+stay pinned while titles, overlays, markers and voice-overs follow, and any cut that cannot reach a beat stays as it was
+(the action reports how many were left).
 
 **Generate Music…** (the Add menu, the panel's *Music and voice* section, the Video menu) makes an instrumental track
 from a description, on this Mac: **Stable Audio 3 Small** (Stability AI). Pick a starting point or write your own (in English),

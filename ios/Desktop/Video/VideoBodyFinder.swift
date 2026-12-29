@@ -13,38 +13,43 @@ extension VideoFinder {
         var errorDescription: String? { message }
     }
 
-    /** Runs Vision's face and body detectors once on [handler] and filters by [detection]. */
-    private static func detect(_ handler: VNImageRequestHandler, size: CGSize, flip: Bool, _ parts: Set<VideoBodyPart>,
-                               detection: VideoCoverDetection) throws -> [VideoSighting] {
+    /**
+     * Runs Vision's face and body detectors once on [handler] and filters by [detection].
+     * Above 70%, [base] holds the exact 0.15-threshold sightings and [all] adds lower-threshold sightings (and body-pose
+     * faces) only where no existing box of the same part largely contains them.
+     */
+    private static func detectSplit(_ handler: VNImageRequestHandler, size: CGSize, flip: Bool, _ parts: Set<VideoBodyPart>,
+                                    detection: VideoCoverDetection) throws -> (base: [VideoSighting], all: [VideoSighting]) {
         let faces = VNDetectFaceRectanglesRequest(), bodies = VNDetectHumanBodyPoseRequest()
         try handler.perform((parts.contains(.face) ? [faces] : []) + [bodies])
         let w = Double(size.width), h = Double(size.height)
         let faceMin = Float(detection.faceConfidence)
-        var found = parts.contains(.face) ? (faces.results ?? []).filter { $0.confidence >= faceMin }.map {
+        let faceBoxes = parts.contains(.face) ? (faces.results ?? []).filter { $0.confidence >= faceMin }.map {
             VideoSighting(part: .face, rect: rect($0.boundingBox, flip: flip))
         } : []
-        for b in bodies.results ?? [] {
-            let body = body(b, width: w, height: h, flip: flip, jointConfidence: Float(detection.jointConfidence))
-            for s in body.sightings(width: w, height: h) where parts.contains(s.part) { found.append(s) }
-            // A face turned away or half hidden, which the face detector misses.
-            if parts.contains(.face), detection.useBodyFace, let face = body.face(width: w, height: h),
-               !found.contains(where: { $0.part == .face && $0.rect.touches(face.rect) }) {
-                found.append(face)
-            }
+        let high = detection.level > VideoCoverDetection.standard
+        let baseJoint = Float(high ? VideoCoverDetection().jointConfidence : detection.jointConfidence)
+        let lowJoint = Float(detection.jointConfidence)
+        let poses = (bodies.results ?? []).map { b -> (standard: VideoBody, relaxed: VideoBody?) in
+            let standard = body(b, width: w, height: h, flip: flip, jointConfidence: baseJoint)
+            let relaxed = high ? body(b, width: w, height: h, flip: flip, jointConfidence: lowJoint) : nil
+            return (standard, relaxed)
         }
-        return found
+        return VideoSighting.combine(faces: faceBoxes, bodies: poses, width: w, height: h, parts: parts, detection: detection)
     }
 
     /**
      * The [parts] in a picture whose upright size is [size]; [fabric], the same picture, is asked how far the private ones
-     * are dressed. Above 70% detection, contrast- and shadow-lifted passes are unioned onto the base frame so dark or flat
-     * footage catches more without losing anything found on the base frame.
+     * are dressed. Above 70% detection, contrast- and shadow-lifted passes are unioned onto the base frame (dropping an
+     * addition only when an existing box largely contains it) while keeping [base] at the exact 70% detections.
      */
-    private static func sightings(_ handler: VNImageRequestHandler, extra: () -> CIImage, size: CGSize, flip: Bool,
-                                  _ parts: Set<VideoBodyPart>, fabric: VideoFabricFinder?,
-                                  detection: VideoCoverDetection) throws -> [VideoSighting] {
-        guard !detection.isOff else { return [] }
-        var found = try detect(handler, size: size, flip: flip, parts, detection: detection)
+    private static func sightingsSplit(_ handler: VNImageRequestHandler, extra: () -> CIImage, size: CGSize, flip: Bool,
+                                       _ parts: Set<VideoBodyPart>, fabric: VideoFabricFinder?,
+                                       detection: VideoCoverDetection) throws -> (base: [VideoSighting], all: [VideoSighting]) {
+        guard !detection.isOff else { return ([], []) }
+        let first = try detectSplit(handler, size: size, flip: flip, parts, detection: detection)
+        let baseCount = first.base.count
+        var found = first.all
         if detection.extraLooks > 0 {
             let upright = extra()
             let passes: [(gamma: Double, contrast: Double)] = [(0.65, 1.35), (0.45, 1.2)]
@@ -52,10 +57,8 @@ extension VideoFinder {
                 let adjusted = upright
                     .applyingFilter("CIGammaAdjust", parameters: ["inputPower": pass.gamma])
                     .applyingFilter("CIColorControls", parameters: [kCIInputContrastKey: pass.contrast])
-                for s in try detect(VNImageRequestHandler(ciImage: adjusted, orientation: .up), size: size, flip: flip, parts, detection: detection)
-                where !found.contains(where: { $0.part == s.part && $0.rect.touches(s.rect) }) {
-                    found.append(s)
-                }
+                let more = try detectSplit(VNImageRequestHandler(ciImage: adjusted, orientation: .up), size: size, flip: flip, parts, detection: detection).all
+                found = VideoSighting.union(found, with: more)
             }
         }
         if let fabric {
@@ -63,7 +66,13 @@ extension VideoFinder {
                 found[i].fabric = fabric.share(found[i].part, found[i].rect, seen: true, detection: detection)
             }
         }
-        return found
+        return (Array(found.prefix(baseCount)), found)
+    }
+
+    private static func sightings(_ handler: VNImageRequestHandler, extra: () -> CIImage, size: CGSize, flip: Bool,
+                                  _ parts: Set<VideoBodyPart>, fabric: VideoFabricFinder?,
+                                  detection: VideoCoverDetection) throws -> [VideoSighting] {
+        try sightingsSplit(handler, extra: extra, size: size, flip: flip, parts, fabric: fabric, detection: detection).all
     }
 
     /** Upright [image] with its origin at zero, for extra Vision passes. */
@@ -86,14 +95,20 @@ extension VideoFinder {
     }
 
     /** The [parts] in a stored frame; with [fabric] also how far the private ones are dressed. */
+    private static func sightingsSplit(in frame: CVPixelBuffer, turns: Int, flip: Bool, _ parts: Set<VideoBodyPart>, fabric: Bool = false,
+                                       detection: VideoCoverDetection = VideoCoverDetection()) throws -> (base: [VideoSighting], all: [VideoSighting]) {
+        guard !detection.isOff else { return ([], []) }
+        let w = CVPixelBufferGetWidth(frame), h = CVPixelBufferGetHeight(frame)
+        return try sightingsSplit(VNImageRequestHandler(cvPixelBuffer: frame, orientation: orientation(turns)),
+                                  extra: { upright(CIImage(cvPixelBuffer: frame), turns: turns) },
+                                  size: turns % 2 == 0 ? CGSize(width: w, height: h) : CGSize(width: h, height: w), flip: flip, parts,
+                                  fabric: fabric ? VideoFabricFinder(frame, turns: turns, flip: flip) : nil, detection: detection)
+    }
+
+    /** The [parts] in a stored frame; with [fabric] also how far the private ones are dressed. */
     static func sightings(in frame: CVPixelBuffer, turns: Int, flip: Bool, _ parts: Set<VideoBodyPart>, fabric: Bool = false,
                           detection: VideoCoverDetection = VideoCoverDetection()) throws -> [VideoSighting] {
-        guard !detection.isOff else { return [] }
-        let w = CVPixelBufferGetWidth(frame), h = CVPixelBufferGetHeight(frame)
-        return try sightings(VNImageRequestHandler(cvPixelBuffer: frame, orientation: orientation(turns)),
-                             extra: { upright(CIImage(cvPixelBuffer: frame), turns: turns) },
-                             size: turns % 2 == 0 ? CGSize(width: w, height: h) : CGSize(width: h, height: w), flip: flip, parts,
-                             fabric: fabric ? VideoFabricFinder(frame, turns: turns, flip: flip) : nil, detection: detection)
+        try sightingsSplit(in: frame, turns: turns, flip: flip, parts, fabric: fabric, detection: detection).all
     }
 
     /** The [parts] in a photo. */
@@ -120,10 +135,12 @@ extension VideoFinder {
         var followers: [Int: (sequence: VNSequenceRequestHandler, last: VNDetectedObjectObservation)] = [:]
         var before: CVPixelBuffer?
         var nextLook = from
-        let trackMin = Float(detection.trackConfidence)
+        let baseTrackMin = Float(VideoCoverDetection().trackConfidence)
+        let highTrackMin = Float(detection.trackConfidence)
 
         /** Where path [i] went between the last frame and this one; nil when it is lost. */
         func follow(_ i: Int, _ frame: CVPixelBuffer) -> VideoRect? {
+            let trackMin = seen.paths[i].isStandard ? baseTrackMin : highTrackMin
             var f: (sequence: VNSequenceRequestHandler, last: VNDetectedObjectObservation)
             if let going = followers[i] {
                 f = going
@@ -154,7 +171,8 @@ extension VideoFinder {
             try work.check()
             let look = fabric && t >= nextLook
             if look { nextLook = t + 0.45 }
-            let missing = seen.add(try sightings(in: frame, turns: media.turns + turns, flip: flip, parts, fabric: look, detection: detection), at: t)
+            let split = try sightingsSplit(in: frame, turns: media.turns + turns, flip: flip, parts, fabric: look, detection: detection)
+            let missing = seen.add(split.all, base: split.base, at: t)
             for i in followers.keys where !missing.contains(i) { followers[i] = nil }
             // A tracker goes on with whatever is where somebody was, a curtain too.
             let there = look && !missing.isEmpty ? VideoFabricFinder(frame, turns: media.turns + turns, flip: flip) : nil

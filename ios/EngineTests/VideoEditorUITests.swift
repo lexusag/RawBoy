@@ -1,6 +1,6 @@
 import AppKit
 import AVFoundation
-import RawBoyEngine
+@testable import RawBoyEngine
 import SwiftUI
 import XCTest
 
@@ -937,13 +937,11 @@ final class VideoEditorUITests: XCTestCase {
         XCTAssertEqual(m.project.clips[2].covers.count, 0)
         XCTAssertEqual(asked.count, askedBeforeZero, "0% runs no search")
 
-        // withCovers also strips stale untouched automatic covers if a snapshot has detection = 0.
+        // At 0%, automatic covers are cleared only when the level changes to 0 (not by withCovers on an already-0% snapshot).
         var stale = beforeZero
         stale.autoCover?.detection = 0
-        let cleaned = try await m.withCovers(stale, m.material, work: VideoWork())
-        XCTAssertEqual(cleaned.clips[0].covers.count, 2)
-        XCTAssertEqual(cleaned.clips[1].covers.count, 0)
-        XCTAssertEqual(cleaned.clips[2].covers.count, 0)
+        let kept = try await m.withCovers(stale, m.material, work: VideoWork())
+        XCTAssertEqual(kept.clips.map(\.covers.count), beforeZero.clips.map(\.covers.count))
 
         // Saving a frame at 0% finishes cleanly.
         try await wait("preview at 0%") { !m.isRebuilding }
@@ -958,6 +956,290 @@ final class VideoEditorUITests: XCTestCase {
         XCTAssertEqual(asked.count, beforeBack, "70% comes from the cache")
         XCTAssertEqual(m.project.clips[1].covers.count, 2)
         XCTAssertEqual(m.project.clips[2].covers.count, 2)
+    }
+
+    /** Covers made by Find survive Auto Cover at 0%, lower levels, look changes and off; 0% clears only on transition to 0. */
+    func testFindCoversSurviveAutoCoverAndZeroClearsOnlyOnChange() async throws {
+        let m = model()
+        m.addFiles([try await clip("Solo.mov", SIMD3(0.8, 0.7, 0.6))])
+        try await wait("clip") { m.project.clips.count == 1 }
+        let clipID = m.project.clips[0].id
+        m.coverKind = .flare
+        m.coverFinderWithDetection = { _, parts, detection in
+            var out: [VideoFound] = []
+            if parts.contains(.chest), detection.level >= 70 {
+                out.append(VideoFound(part: .chest, track: VideoTrack(points: [VideoTrackPoint(t: 0, x: 0.3, y: 0.4, w: 0.15, h: 0.15)])))
+            }
+            if parts.contains(.groin), detection.level >= 70 {
+                out.append(VideoFound(part: .groin, track: VideoTrack(points: [VideoTrackPoint(t: 0, x: 0.7, y: 0.65, w: 0.15, h: 0.15)])))
+            }
+            return VideoCoverFinds(found: out, from: 0, to: 2)
+        }
+
+        // Find on one clip marks the cover as the person's own.
+        m.coverFound(.chests, in: clipID)
+        try await wait("Find cover") { m.project.clips[0].covers.count == 1 }
+        let findCover = try XCTUnwrap(m.project.clips[0].covers.first)
+        XCTAssertTrue(findCover.own)
+        XCTAssertEqual(findCover.found, .chest)
+        XCTAssertEqual(findCover.kind, .flare)
+
+        // Turning Auto Cover on covers the groin automatically; changing Auto Cover's look skips the Find cover.
+        m.setAutoCover(.intimate)
+        try await wait("Auto Cover groin") { m.project.unsearched.isEmpty && !m.coveringByItself }
+        XCTAssertEqual(m.project.clips[0].covers.count, 2)
+        m.changeAutoLook { $0.kind = .blur }
+        XCTAssertEqual(m.project.clips[0].covers.first { $0.id == findCover.id }?.kind, .flare)
+        XCTAssertEqual(m.project.clips[0].covers.first { !$0.own }?.kind, .blur)
+
+        // Lowering detection below 70% drops the automatic groin cover and keeps the Find cover.
+        m.setAutoCoverDetection(40)
+        try await wait("40% search") { m.project.unsearched.isEmpty && !m.coveringByItself }
+        XCTAssertEqual(m.project.clips[0].covers.map(\.id), [findCover.id])
+
+        // Back to 70% restores the automatic cover, then dropping to 0% clears only the automatic cover.
+        m.setAutoCoverDetection(70)
+        try await wait("70% again") { m.project.unsearched.isEmpty && !m.coveringByItself }
+        XCTAssertEqual(m.project.clips[0].covers.count, 2)
+        m.setAutoCoverDetection(0)
+        XCTAssertEqual(m.project.clips[0].covers.map(\.id), [findCover.id])
+
+        // While already at 0%, repeating 0%, coverByItself, withCovers and untilCovered do not delete covers.
+        var extraAuto = VideoCover(kind: .blur, track: VideoTrack(points: [VideoTrackPoint(t: 0, x: 0.7, y: 0.65, w: 0.15, h: 0.15)]))
+        extraAuto.found = .groin
+        extraAuto.size = VideoBodyPart.groin.coverSize
+        m.edit { $0.clips[0].covers.append(extraAuto) }
+        m.setAutoCoverDetection(0)
+        m.coverByItself()
+        let exported = try await m.withCovers(m.project, m.material, work: VideoWork())
+        try await m.untilCovered()
+        XCTAssertEqual(m.project.clips[0].covers.count, 2)
+        XCTAssertEqual(exported.clips[0].covers.count, 2)
+
+        // Turning Auto Cover off leaves the Find cover intact.
+        m.setAutoCover(nil)
+        XCTAssertEqual(m.project.clips[0].covers.map(\.id), [findCover.id])
+    }
+
+    /** Dragging the Detection slider updates only on release, so dragging through 0% never clears covers mid-drag. */
+    func testDetectionSliderCommitsOnlyWhenDragEnds() async throws {
+        let m = model()
+        m.addFiles([try await clip("Drag.mov", SIMD3(0.7, 0.7, 0.8))])
+        try await wait("clip") { m.project.clips.count == 1 }
+        m.coverFinderWithDetection = { _, parts, _ in
+            VideoCoverFinds(found: parts.map { VideoFound(part: $0, track: VideoTrack(points: [VideoTrackPoint(t: 0, x: 0.5, y: 0.5, w: 0.2, h: 0.2)])) }, from: 0, to: 2)
+        }
+        m.setAutoCover(.faces)
+        try await wait("initial cover") { m.project.unsearched.isEmpty && !m.coveringByItself }
+        XCTAssertEqual(m.project.clips[0].covers.count, 1)
+
+        let host = NSHostingView(rootView: VideoAutoCoverSection(model: m).frame(width: VideoEditorView.panelWidth))
+        host.frame = CGRect(x: 0, y: 0, width: VideoEditorView.panelWidth, height: 420)
+        let window = NSWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.contentView = nil; window.close() }
+        for _ in 0..<5 {
+            host.layoutSubtreeIfNeeded()
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        func findDetectionSlider(_ v: NSView) -> MacSlider.Slider? {
+            if let s = v as? MacSlider.Slider, s.maxValue == 100 { return s }
+            for u in v.subviews { if let s = findDetectionSlider(u) { return s } }
+            return nil
+        }
+        let s = try XCTUnwrap(findDetectionSlider(host))
+
+        // Mid-drag through 0% and 90% must not commit or clear covers.
+        s.tracking = true
+        s.doubleValue = 0
+        s.moved()
+        XCTAssertEqual(m.project.autoCover?.detection, 70)
+        XCTAssertEqual(m.project.clips[0].covers.count, 1, "dragging through 0% must not clear covers")
+        s.doubleValue = 90
+        s.moved()
+        XCTAssertEqual(m.project.autoCover?.detection, 70)
+
+        // Release commits once at the final level.
+        s.endTracking()
+        XCTAssertEqual(m.project.autoCover?.detection, 90)
+
+        // Double-click reset commits the default 70%.
+        s.onReset()
+        XCTAssertEqual(m.project.autoCover?.detection, 70)
+
+        // Non-tracking step (keyboard / VoiceOver) commits immediately.
+        s.doubleValue = 55
+        s.moved()
+        XCTAssertEqual(m.project.autoCover?.detection, 55)
+    }
+
+    /** Switching Auto Cover off or cancelling remembers Detection, and never restores 0%. */
+    func testAutoCoverRemembersDetectionAndNeverRestoresZero() async throws {
+        let m = model()
+        m.addFiles([try await clip("Memo.mov", SIMD3(0.6, 0.7, 0.8))])
+        try await wait("clip") { m.project.clips.count == 1 }
+        m.coverFinderWithDetection = { _, _, _ in VideoCoverFinds(found: [], from: 0, to: 2) }
+
+        m.setAutoCover(.intimate)
+        XCTAssertEqual(m.project.autoCover?.detection, 70)
+        m.setAutoCoverDetection(85)
+        try await wait("85%") { m.project.unsearched.isEmpty && !m.coveringByItself }
+
+        // Switching off and back on restores 85%.
+        m.setAutoCover(nil)
+        m.setAutoCover(.faces)
+        XCTAssertEqual(m.project.autoCover?.detection, 85)
+        try await wait("faces 85%") { m.project.unsearched.isEmpty && !m.coveringByItself }
+
+        // Cancelling a search switches Auto Cover off; turning it back on still restores 85%.
+        m.coverFinderWithDetection = { _, _, _ in throw CancellationError() }
+        m.addFiles([try await clip("Memo2.mov", SIMD3(0.5, 0.5, 0.6))])
+        try await wait("cancelled") { m.project.autoCover == nil && !m.coveringByItself }
+        m.coverFinderWithDetection = { _, _, _ in VideoCoverFinds(found: [], from: 0, to: 2) }
+        m.setAutoCover(.intimate)
+        XCTAssertEqual(m.project.autoCover?.detection, 85)
+
+        // Setting 0% does not overwrite the remembered level: off and back on restores 85%, never 0%.
+        m.setAutoCoverDetection(0)
+        XCTAssertEqual(m.project.autoCover?.detection, 0)
+        m.setAutoCover(nil)
+        m.setAutoCover(.intimate)
+        XCTAssertEqual(m.project.autoCover?.detection, 85)
+
+        // Fresh store with no prior non-zero level: 0% -> off -> on restores 70%, never 0%.
+        let freshSuite = folder.lastPathComponent + "-fresh"
+        let freshStore = UserDefaults(suiteName: freshSuite)!
+        defer { freshStore.removePersistentDomain(forName: freshSuite) }
+        let m2 = VideoEditorModel(store: freshStore, recovery: recoveryFolder)
+        m2.coverFinderWithDetection = { _, _, _ in VideoCoverFinds(found: [], from: 0, to: 2) }
+        m2.setAutoCover(.intimate)
+        m2.setAutoCoverDetection(0)
+        m2.setAutoCover(nil)
+        m2.setAutoCover(.intimate)
+        XCTAssertEqual(m2.project.autoCover?.detection, 70)
+    }
+
+    /** Align Cuts to Beat is disabled on a version tab and tells the person to switch to Main. */
+    func testAlignCutsToBeatDisabledOnVersionTab() async throws {
+        let m = model()
+        try await three(m)
+        let musicPath = m.project.clips[1].path
+        var song = VideoAudio(path: musicPath)
+        song.loop = false
+        m.edit { p in
+            p.clips[0].sourceOut = 1.2
+            p.audio = [song]
+        }
+        m.beatGrids[musicPath] = MontageBeats.steady(bpm: 120, duration: 10)
+        m.beats[musicPath] = m.beatGrids[musicPath]?.beats ?? []
+        XCTAssertTrue(m.canAlignBeats(for: song))
+
+        m.addVersion("Vertical 9:16", 1080, 1920)
+        XCTAssertNotNil(m.versionID)
+        XCTAssertFalse(m.canAlignBeats(for: song))
+        XCTAssertTrue(m.alignBeatsHelp(for: song).contains("Main"))
+
+        // Context menu on the sound item disables Align Cuts to Beat on the version tab.
+        let c = canvas(m)
+        m.selected = song.id
+        let item = try XCTUnwrap(c.layout.items.first { $0.id == song.id })
+        let menuItem = try XCTUnwrap(c.menu(for: item).items.first { $0.title == "Align Cuts to Beat" })
+        XCTAssertFalse(menuItem.isEnabled)
+
+        // Calling alignCutsToBeat directly on a version tab refuses cleanly and leaves the edit untouched.
+        let before = m.project
+        m.alignCutsToBeat()
+        XCTAssertEqual(m.project, before)
+        XCTAssertTrue(m.message?.contains("Main") == true, m.message ?? "")
+
+        // Back on the Main version, it works again.
+        m.versionID = nil
+        XCTAssertTrue(m.canAlignBeats(for: song))
+        m.alignCutsToBeat()
+        XCTAssertEqual(m.project.starts[1], 1.0, accuracy: 1e-6)
+    }
+
+    /** Saving a frame never uses a stale smooth copy even when the preview still shows one. */
+    func testWriteFrameDoesNotUseStaleSmoothCopy() async throws {
+        let m = model()
+        // Alternating black (0.0) and white (1.0) frames at 10 fps.
+        let url = try await VideoTestClip.make(in: folder, "Step10.mov", width: 160, height: 90, fps: 10, seconds: 1) { _, _, t in
+            SIMD3(repeating: Int((t * 10).rounded()) % 2 == 0 ? 0.0 : 1.0)
+        }
+        m.addFiles([url])
+        try await wait("clip") { m.project.clips.count == 1 }
+        m.setFps(24)
+        m.selected = m.project.clips[0].id
+        m.editSelected { $0.speed = 0.5; $0.between = .blend }
+        try await wait("24 fps blended copy") {
+            let c = m.project.clips[0]
+            return c.smooth?.recipe == c.betweenRecipe(fps: 24) && m.material.media[c.smooth?.path ?? ""]?.video != nil && m.betweenJobs.isEmpty
+        }
+
+        func luma(at file: URL) throws -> Double {
+            let rep = try XCTUnwrap(NSBitmapImageRep(data: try Data(contentsOf: file)))
+            let color = try XCTUnwrap(rep.colorAt(x: rep.pixelsWide / 2, y: rep.pixelsHigh / 2)?.usingColorSpace(.sRGB))
+            return Double(color.redComponent)
+        }
+
+        // At t = 0.1 s (source 0.05 s, halfway between black frame 0 and white frame 1), the 24 fps blended copy is mid-grey.
+        m.seek(to: 0.1)
+        try await wait("preview at 24 fps") { !m.isRebuilding }
+        let at24 = folder.appendingPathComponent("at24.png")
+        await m.writeFrame(to: at24, quiet: true)
+        XCTAssertGreaterThan(try luma(at: at24), 0.35, "fresh 24 fps blended copy blends frame 0 and frame 1")
+
+        // Block rebuilding a new 30 fps copy, then raise fps to 30: preview keeps the stale 24 fps copy,
+        // while writeFrame must ignore the stale copy and show recorded frame 0 (black).
+        m.freeSpace = { _ in 1_000_000 }
+        m.setFps(30)
+        try await wait("preview at 30 fps") { !m.isRebuilding }
+        XCTAssertTrue(VideoTimeline.hasBetween(m.project.clips[0], m.material, fps: 30, allowStale: true))
+        XCTAssertFalse(VideoTimeline.hasBetween(m.project.clips[0], m.material, fps: 30, allowStale: false))
+        m.seek(to: 0.1)
+        let at30 = folder.appendingPathComponent("at30.png")
+        await m.writeFrame(to: at30, quiet: true)
+        XCTAssertLessThan(try luma(at: at30), 0.15, "saved frame must not read the stale 24 fps blended copy")
+    }
+
+    /** A conformed/blended clip lifted to the row above keeps a stand-in and rebuilds its smooth copy after a rate change. */
+    func testOverlaySmoothCopyRebuildsAfterFrameRateChange() async throws {
+        let m = model()
+        let base = try await clip("Base.mov", SIMD3(0.4, 0.5, 0.6), width: 160, height: 90, seconds: 3)
+        let top = try await VideoTestClip.make(in: folder, "Top60.mov", width: 160, height: 90, fps: 60, seconds: 1) { _, _, t in
+            SIMD3(repeating: 0.2 + 0.6 * t)
+        }
+        m.addFiles([base, top])
+        try await wait("two clips") { m.project.clips.count == 2 }
+        m.setFps(24)
+        // Set blended slow motion on clip 1, then lift it to the row above.
+        m.selected = m.project.clips[1].id
+        m.editSelected { $0.speed = 0.2; $0.between = .blend }
+        try await wait("24 fps copy before lift") {
+            let c = m.project.clips[1]
+            return c.smooth?.recipe == c.betweenRecipe(fps: 24) && m.material.media[c.smooth?.path ?? ""]?.video != nil && m.betweenJobs.isEmpty
+        }
+        m.liftSelected()
+        XCTAssertEqual(m.project.overlays.count, 1)
+        XCTAssertTrue(VideoTimeline.hasBetween(m.project.overlays[0].clip, m.material, fps: 24, allowStale: false))
+
+        // Change fps to 30: preview keeps the old copy as a stand-in, and background makeBetween builds a new 30 fps copy.
+        m.setFps(30)
+        XCTAssertTrue(VideoTimeline.hasBetween(m.project.overlays[0].clip, m.material, fps: 30, allowStale: true))
+        XCTAssertFalse(VideoTimeline.hasBetween(m.project.overlays[0].clip, m.material, fps: 30, allowStale: false))
+        try await wait("30 fps overlay copy") {
+            let c = m.project.overlays[0].clip
+            return c.smooth?.recipe == c.betweenRecipe(fps: 30) && m.material.media[c.smooth?.path ?? ""]?.video != nil && m.betweenJobs.isEmpty
+        }
+        XCTAssertTrue(VideoTimeline.hasBetween(m.project.overlays[0].clip, m.material, fps: 30, allowStale: false))
+
+        // Export path (withCopies) also builds and loads a missing overlay copy at a new rate.
+        m.setFps(25)
+        let (exported, exportedMaterial) = try await m.withCopies(m.project, m.material, work: VideoWork())
+        let made = try XCTUnwrap(exported.overlays[0].clip.smooth)
+        XCTAssertEqual(made.recipe, exported.overlays[0].clip.betweenRecipe(fps: 25))
+        XCTAssertNotNil(exportedMaterial.media[made.path]?.video)
     }
 
     // MARK: Screens

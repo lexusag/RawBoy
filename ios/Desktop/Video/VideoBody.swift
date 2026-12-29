@@ -53,6 +53,18 @@ enum VideoBodySearch: String, Codable, CaseIterable, Sendable {
 
 extension VideoRect {
     func touches(_ o: VideoRect) -> Bool { x < o.x + o.w && o.x < x + w && y < o.y + o.h && o.y < y + h }
+
+    /** Fraction of [other]'s area that lies inside [self] (0...1). */
+    func coverage(of other: VideoRect) -> Double {
+        let area = other.w * other.h
+        guard area > 0 else { return 0 }
+        let ix = max(0, min(x + w, other.x + other.w) - max(x, other.x))
+        let iy = max(0, min(y + h, other.y + other.h) - max(y, other.y))
+        return (ix * iy) / area
+    }
+
+    /** Whether [self] largely contains [other] (at least 85% of [other]'s area lies inside [self]). */
+    func largelyContains(_ other: VideoRect) -> Bool { coverage(of: other) >= 0.85 }
 }
 
 /** A part seen in one frame: its box in fractions of the picture (y down). */
@@ -62,6 +74,54 @@ struct VideoSighting: Equatable, Sendable {
     var sure = 1.0
     /** How much of it is under fabric, 0...1 ([VideoFabric.share]); nil where nobody looked or it can't be told. */
     var fabric: Double?
+
+    /** Appends sightings from [extra] unless an existing sighting of the same part largely contains them. */
+    static func union(_ base: [VideoSighting], with extra: [VideoSighting]) -> [VideoSighting] {
+        var out = base
+        for s in extra where !out.contains(where: { $0.part == s.part && $0.rect.largelyContains(s.rect) }) {
+            out.append(s)
+        }
+        return out
+    }
+
+    /**
+     * Combines detected [faces] with body-pose sightings from [bodies] for [parts] at [detection].
+     * Above 70%, each body entry supplies both its 0.15-threshold pose ([standard]) and its lower-threshold pose
+     * ([relaxed]): [base] keeps the exact 70% boxes intact, and [all] appends relaxed boxes (and body-pose faces)
+     * only when not already largely contained by an existing box of the same part.
+     */
+    static func combine(
+        faces: [VideoSighting],
+        bodies: [(standard: VideoBody, relaxed: VideoBody?)],
+        width: Double,
+        height: Double,
+        parts: Set<VideoBodyPart>,
+        detection: VideoCoverDetection
+    ) -> (base: [VideoSighting], all: [VideoSighting]) {
+        guard !detection.isOff else { return ([], []) }
+        var base = parts.contains(.face) ? faces : []
+        for b in bodies {
+            for s in b.standard.sightings(width: width, height: height) where parts.contains(s.part) { base.append(s) }
+            // A face turned away or half hidden, which the face detector misses.
+            if parts.contains(.face), detection.useBodyFace, let face = b.standard.face(width: width, height: height),
+               !base.contains(where: { $0.part == .face && $0.rect.touches(face.rect) }) {
+                base.append(face)
+            }
+        }
+        guard detection.level > VideoCoverDetection.standard else { return (base, base) }
+        var extra: [VideoSighting] = []
+        for b in bodies {
+            if parts.contains(.face), detection.useBodyFace, let face = b.standard.face(width: width, height: height) {
+                extra.append(face)
+            }
+            guard let relaxed = b.relaxed else { continue }
+            for s in relaxed.sightings(width: width, height: height) where parts.contains(s.part) { extra.append(s) }
+            if parts.contains(.face), detection.useBodyFace, let face = relaxed.face(width: width, height: height) {
+                extra.append(face)
+            }
+        }
+        return (base, union(base, with: extra))
+    }
 }
 
 /** What the model of VideoFabricFinder.swift tells apart, in its order. */
@@ -395,6 +455,8 @@ struct VideoSightings {
         var last: Double
         var open = true
         var fabric: [VideoFabric] = []
+        /** True for the 70%-baseline path built alongside levels above 70% so higher levels never cover less. */
+        var isStandard = false
 
         var box: VideoRect {
             let p = points[points.count - 1]
@@ -418,6 +480,7 @@ struct VideoSightings {
     let detection: VideoCoverDetection
     private(set) var paths: [Path] = []
     private var frames = 0
+    private var hasStandard: Bool { detection.level > VideoCoverDetection.standard }
 
     init(aspect: Double, from: Double, to: Double, detection: VideoCoverDetection = VideoCoverDetection()) {
         self.aspect = aspect
@@ -426,13 +489,30 @@ struct VideoSightings {
         self.detection = detection
     }
 
-    /** The frame at [t] shows [found]. The paths that nothing was found for are returned: ask a tracker, then call [follow]. */
-    mutating func add(_ found: [VideoSighting], at t: Double) -> [Int] {
+    /**
+     * The frame at [t] shows [found] (and, above 70%, [base] for the 70% sightings alone; defaults to [found]).
+     * The paths that nothing was found for are returned: ask a tracker, then call [follow].
+     */
+    mutating func add(_ found: [VideoSighting], base: [VideoSighting]? = nil, at t: Double) -> [Int] {
         frames += 1
+        var missing = add(found, at: t, standard: false)
+        if hasStandard {
+            missing += add(base ?? found, at: t, standard: true)
+        }
+        return missing
+    }
+
+    private mutating func add(_ found: [VideoSighting], at t: Double, standard: Bool) -> [Int] {
+        let det = standard ? VideoCoverDetection() : detection
         var pairs: [(path: Int, sighting: Int, distance: Double)] = []
-        for (i, p) in paths.enumerated() where p.open {
+        for (i, p) in paths.enumerated() where p.open && p.isStandard == standard {
+            let since = p.points.last { $0.sure > Self.held }?.t ?? p.last
+            let extendedHold = !standard && hasStandard && t - since > Self.patience
             for (k, s) in found.enumerated() where s.part == p.part {
                 let b = p.box
+                // A path kept open only by longer patience above 70% must not swallow a subject reappearing elsewhere,
+                // or the new place would lose its lead-in.
+                if extendedHold && !b.largelyContains(s.rect) { continue }
                 let size = max(b.w * aspect, b.h, s.rect.w * aspect, s.rect.h)
                 let d = hypot((b.midX - s.rect.midX) * aspect, b.midY - s.rect.midY) / max(1e-6, size)
                 // Between two frames it moves less than its own size; after a while unseen it may be further off.
@@ -448,29 +528,31 @@ struct VideoSightings {
             paths[m.path].last = t
             if let f = found[m.sighting].fabric { paths[m.path].fabric.append(VideoFabric(t: t, share: f)) }
         }
-        let missing = paths.indices.filter { paths[$0].open && !taken.contains($0) }
+        let missing = paths.indices.filter { paths[$0].open && paths[$0].isStandard == standard && !taken.contains($0) }
         for (k, s) in found.enumerated() where !used.contains(k) {
             var points: [VideoTrackPoint] = []
             // It was there before the first frame that shows it clearly.
-            let start = max(from, t - detection.lead)
+            let start = max(from, t - det.lead)
             if start < t - 0.01 { points.append(Self.point(s.rect, Self.held, start)) }
             points.append(Self.point(s.rect, s.sure, t))
-            paths.append(Path(part: s.part, points: points, last: t, fabric: s.fabric.map { [VideoFabric(t: t, share: $0)] } ?? []))
+            paths.append(Path(part: s.part, points: points, last: t,
+                              fabric: s.fabric.map { [VideoFabric(t: t, share: $0)] } ?? [], isStandard: standard))
         }
         return missing
     }
 
     /** Where a tracker says that path [i] is at [t]; nil when it has lost it. [fabric]: how far what is there is dressed. */
     mutating func follow(_ i: Int, _ rect: VideoRect?, fabric: Double? = nil, at t: Double) {
+        let det = paths[i].isStandard ? VideoCoverDetection() : detection
         if let fabric { paths[i].fabric.append(VideoFabric(t: t, share: fabric)) }
         let unseen = t - paths[i].last
-        if let rect, unseen < detection.trust {
+        if let rect, unseen < det.trust {
             paths[i].points.append(Self.point(rect, Self.followed, t))
             return
         }
         // Held from the last point that anybody saw or followed.
         let since = paths[i].points.last { $0.sure > Self.held }?.t ?? paths[i].last
-        if t - since > detection.patience { paths[i].open = false } else { paths[i].points.append(Self.point(paths[i].box, Self.held, t)) }
+        if t - since > det.patience { paths[i].open = false } else { paths[i].points.append(Self.point(paths[i].box, Self.held, t)) }
     }
 
     private static func point(_ r: VideoRect, _ sure: Double, _ t: Double) -> VideoTrackPoint {
@@ -484,9 +566,16 @@ struct VideoSightings {
      */
     func tracks() -> [VideoFound] {
         guard !detection.isOff else { return [] }
+        let main = buildTracks(paths.filter { !$0.isStandard }, detection: detection)
+        guard hasStandard else { return main }
+        let base = buildTracks(paths.filter { $0.isStandard }, detection: VideoCoverDetection())
+        return Self.unite(main, with: base, detection: detection)
+    }
+
+    private func buildTracks(_ source: [Path], detection det: VideoCoverDetection) -> [VideoFound] {
         let gap = 0.002
         var lanes: [(part: VideoBodyPart, points: [VideoTrackPoint], shown: Double, fabric: [VideoFabric])] = []
-        for p in paths.filter({ $0.seen >= min(detection.minSeen, frames) }).sorted(by: { $0.points[0].t < $1.points[0].t }) {
+        for p in source.filter({ $0.seen >= min(det.minSeen, frames) }).sorted(by: { $0.points[0].t < $1.points[0].t }) {
             let start = p.points[0], end = p.points[p.points.count - 1]
             var points = p.points
             if start.t > from + 0.1 { points.insert(.absent(start, at: start.t - gap), at: 0) }
@@ -506,5 +595,46 @@ struct VideoSightings {
             if let last = points.last, last.isAbsent { points.append(.absent(last, at: to)) }
             return VideoFound(part: l.part, track: VideoTrack(points: VideoTrack(points: points).steadied(seconds: 0.1).points.map(\.rounded)), fabric: l.fabric)
         }
+    }
+
+    /** Keeps every [main] track and adds any 70%-baseline track from [base] that isn't already completely covered by [main]. */
+    private static func unite(_ main: [VideoFound], with base: [VideoFound], detection: VideoCoverDetection) -> [VideoFound] {
+        var out = main
+        for b in base {
+            // With fabric seen, a peer counts only as far as "Bare skin only" would keep it.
+            let peers = main.filter { $0.part == b.part }.compactMap { b.fabric.isEmpty ? $0.track : $0.bare(detection: detection) }
+            func covered(_ p: VideoTrackPoint) -> Bool {
+                peers.contains { m in
+                    guard let q = m.at(p.t), !q.isAbsent else { return false }
+                    return q.sure >= min(p.sure, VideoTrack.unsure) && q.box.largelyContains(p.box)
+                }
+            }
+            let turns = peers.flatMap { $0.points.map(\.t) }.sorted()
+            var fullyCovered = true
+            outer: for s in b.track.stretches {
+                for point in s {
+                    // Read as the peers are: between points the lower certainty of the two counts.
+                    if !covered(b.track.at(point.t) ?? point) {
+                        fullyCovered = false
+                        break outer
+                    }
+                }
+                for (a, c) in zip(s, s.dropFirst()) {
+                    let midT = 0.5 * (a.t + c.t)
+                    if let mid = b.track.at(midT), !mid.isAbsent, !covered(mid) {
+                        fullyCovered = false
+                        break outer
+                    }
+                    for t in turns where t > a.t && t < c.t {
+                        if let q = b.track.at(t), !q.isAbsent, !covered(q) {
+                            fullyCovered = false
+                            break outer
+                        }
+                    }
+                }
+            }
+            if !fullyCovered { out.append(b) }
+        }
+        return out
     }
 }

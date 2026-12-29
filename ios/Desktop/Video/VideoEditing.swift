@@ -369,8 +369,15 @@ extension VideoEditorModel {
         VideoBeatAlign.chooseSong(in: project, selected: selected) { material.media[$0.path]?.duration ?? 0 }
     }
 
+    /** Whether Align Cuts to Beat can run on [song] right now (main edit only, at least one cut, non-voice song with beats). */
+    func canAlignBeats(for song: VideoAudio?) -> Bool {
+        guard versionID == nil, hasCutsToAlign, let song, !song.isVoice else { return false }
+        return beats[song.path]?.isEmpty != true
+    }
+
     /** Tooltip for the Align Cuts to Beat button. */
     func alignBeatsHelp(for song: VideoAudio?) -> String {
+        guard versionID == nil else { return "Switch to the Main version to align cuts to the beat." }
         guard hasCutsToAlign else { return "Needs at least two clips on the timeline." }
         guard let song else { return "Add a music track first to align cuts to the beat." }
         if beats[song.path]?.isEmpty == true { return "No beats were found in \(song.name)." }
@@ -382,6 +389,10 @@ extension VideoEditorModel {
      * one undo step. Runs immediately when the song's beats are already cached; otherwise detects them first.
      */
     func alignCutsToBeat(using songID: UUID? = nil) {
+        guard versionID == nil else {
+            message = "Switch to the Main version to align cuts to the beat."
+            return
+        }
         guard let song = VideoBeatAlign.chooseSong(in: project, selected: songID ?? selected, fileDuration: { material.media[$0.path]?.duration ?? 0 }) else {
             message = "Add a music track first to align cuts to the beat."
             return
@@ -417,16 +428,17 @@ extension VideoEditorModel {
             beatGrids[path] = grid
             beats[path] = grid.beats
             objectWillChange.send()
-            guard let current = project.audio.first(where: { $0.id == id && !$0.isVoice }) else { return }
+            guard versionID == nil, let current = project.audio.first(where: { $0.id == id && !$0.isVoice }) else { return }
             applyBeatAlign(song: current, grid: grid)
         }
     }
 
     private func applyBeatAlign(song: VideoAudio, grid: BeatGrid) {
         let fileDuration = material.media[song.path]?.duration ?? 0
+        let pieces = project.audio.filter { !$0.isVoice && $0.path == song.path }
         guard let period = VideoBeatAlign.beatPeriod(of: grid),
               !VideoBeatAlign.timelineBeats(
-                  for: song, grid: grid, fileDuration: fileDuration,
+                  for: pieces.isEmpty ? [song] : pieces, grid: grid, fileDuration: fileDuration,
                   until: project.duration + Double(project.clips.count + 2) * period
               ).isEmpty
         else {

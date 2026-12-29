@@ -23,7 +23,8 @@ struct VideoCoverPanel: View {
             }
             .buttonStyle(.borderless)
             VideoSlider("Size throughout", Binding(get: { cover.size * 100 }, set: { v in model.editCover(clip, cover.id, "size") { $0.size = v / 100 } }),
-                        VideoCover.sizes.lowerBound * 100...VideoCover.sizes.upperBound * 100, reset: 140, format: VideoSlider.percent)
+                        VideoCover.sizes.lowerBound * 100...VideoCover.sizes.upperBound * 100,
+                        reset: (cover.found?.coverSize ?? 1.4) * 100, format: VideoSlider.percent)
                 .help("How large the cover is all along. To change it at one moment, drag it or its corner on the picture")
             if open {
                 VideoCoverLookPanel(cover: cover) { key, f in model.editCover(clip, cover.id, key, f) }
@@ -119,6 +120,7 @@ struct VideoCoversSection: View {
 struct VideoAutoCoverSection: View {
     @ObservedObject var model: VideoEditorModel
     @State private var open = false
+    @State private var draftDetection: Double?
 
     private var auto: VideoAutoCover? { model.project.autoCover }
 
@@ -131,10 +133,17 @@ struct VideoAutoCoverSection: View {
                     Toggle("Bare skin only", isOn: Binding(get: { auto.bareOnly }, set: { model.setBareOnly($0) }))
                         .help("Leaves chests and hips uncovered while they are dressed")
                 }
-                VideoSlider("Detection", Binding(get: { Double(auto.detection) }, set: { model.setAutoCoverDetection(Int($0.rounded())) }),
+                VideoSlider("Detection",
+                            Binding(get: { draftDetection ?? Double(auto.detection) }, set: { draftDetection = $0.rounded() }),
                             Double(VideoCoverDetection.range.lowerBound)...Double(VideoCoverDetection.range.upperBound),
-                            reset: Double(VideoCoverDetection.standard), format: VideoSlider.percent)
+                            reset: Double(VideoCoverDetection.standard),
+                            onCommit: { v in
+                                draftDetection = nil
+                                model.setAutoCoverDetection(Int(v.rounded()))
+                            },
+                            format: VideoSlider.percent)
                     .help("How much Auto Cover detects and covers: 0% covers nothing, 70% is the default, higher catches more")
+                    .onChange(of: auto.detection) { _, _ in draftDetection = nil }
                 HStack {
                     VideoChoice("Look", Binding(get: { auto.look.kind }, set: { v in model.changeAutoLook { $0.kind = v } }), name: \.label)
                     VideoCoverMore(open: $open)

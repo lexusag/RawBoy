@@ -703,7 +703,7 @@ enum VideoTimeline {
         var aboveKeys: [Int: [(time: Double, level: Double)]] = [:]
         for (o, row) in zip(files, rows) {
             while above.count <= row { above.append(Lane(track: try newTrack(.video))) }
-            guard let picture = pictureFile(o.clip, material, fps: project.fps, allowStale: false), let v = picture.media.video else { continue }
+            guard let picture = pictureFile(o.clip, material, fps: project.fps, allowStale: allowStaleBetween), let v = picture.media.video else { continue }
             var clip = o.clip
             let room = totalSeconds - o.start
             if clip.duration > room { clip.sourceOut = clip.sourceTime(at: room) }
@@ -845,7 +845,7 @@ enum VideoTimeline {
             let track = o.clip.isPhoto ? CMPersistentTrackID(1) : overlayIDs[o.id] ?? kCMPersistentTrackID_Invalid
             var scaled = project
             scaled.width = max(2, Int(Double(project.width) * o.place.width))
-            return (o, layer(o.clip, scaled, material, track: track, start: o.start, allowStaleBetween: false))
+            return (o, layer(o.clip, scaled, material, track: track, start: o.start, allowStaleBetween: allowStaleBetween))
         }
         let stage = VideoStage(overlays: overlays, project: project, aids: aids)
         // Stretches between every clip start and end; each shows the clips that cover it (one, or two in a transition).

@@ -501,7 +501,7 @@ struct VideoInspector: View {
             let alignSong = model.songForBeatAlign
             Button("Align Cuts to Beat") { model.alignCutsToBeat() }
                 .controlSize(.small)
-                .disabled(alignSong == nil || !model.hasCutsToAlign || alignSong.flatMap { model.beats[$0.path]?.isEmpty } == true)
+                .disabled(!model.canAlignBeats(for: alignSong))
                 .help(model.alignBeatsHelp(for: alignSong))
             Toggle("Even loudness", isOn: all("loud", model.project.evenLoudness) { $0.evenLoudness = $1 })
                 .help("The exported file is brought to -14 LUFS, what YouTube plays, with no peak above -1 dB. The preview stays as mixed")

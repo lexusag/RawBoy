@@ -17,14 +17,17 @@ public struct MacSlider: NSViewRepresentable {
     let defaultValue: Float
     /** Colours painted along the track in place of the hairline (e.g. the RGB primaries' hue tracks). */
     var gradient: [Color]? = nil
+    /** Called when a drag ends, on double-click reset, or on non-drag steps such as keyboard or VoiceOver. */
+    var onCommit: ((Float) -> Void)? = nil
     let onChange: (Float) -> Void
 
     public init(value: Float, range: ClosedRange<Float>, defaultValue: Float, gradient: [Color]? = nil,
-                onChange: @escaping (Float) -> Void) {
+                onCommit: ((Float) -> Void)? = nil, onChange: @escaping (Float) -> Void) {
         self.value = value
         self.range = range
         self.defaultValue = defaultValue
         self.gradient = gradient
+        self.onCommit = onCommit
         self.onChange = onChange
     }
 
@@ -41,8 +44,14 @@ public struct MacSlider: NSViewRepresentable {
     }
 
     public func updateNSView(_ s: Slider, context: Context) {
+        let origin = Double(min(max(defaultValue, range.lowerBound), range.upperBound))
         s.onChange = onChange
-        s.onReset = { [defaultValue, onChange] in onChange(defaultValue) }
+        s.onCommit = onCommit
+        s.onReset = { [weak s, defaultValue, origin, onChange, onCommit] in
+            s?.doubleValue = origin
+            onChange(defaultValue)
+            onCommit?(defaultValue)
+        }
         s.minValue = Double(range.lowerBound)
         s.maxValue = Double(range.upperBound)
         let clamped = Double(min(max(value, range.lowerBound), range.upperBound))
@@ -50,7 +59,6 @@ public struct MacSlider: NSViewRepresentable {
         // (which may round) would make it jitter.
         if !s.tracking, s.doubleValue != clamped { s.doubleValue = clamped }
         if let cell = s.cell as? Cell {
-            let origin = Double(min(max(defaultValue, range.lowerBound), range.upperBound))
             let colours = gradient?.map { NSColor($0) }
             if cell.origin != origin || cell.gradient != colours {
                 cell.origin = origin
@@ -66,10 +74,20 @@ public struct MacSlider: NSViewRepresentable {
 
     public final class Slider: NSSlider {
         var onChange: (Float) -> Void = { _ in }
+        var onCommit: ((Float) -> Void)?
         var onReset: () -> Void = {}
-        fileprivate(set) var tracking = false
+        internal(set) var tracking = false
 
-        @objc fileprivate func moved() { onChange(Float(doubleValue)) }
+        @objc func moved() {
+            let v = Float(doubleValue)
+            onChange(v)
+            if !tracking { onCommit?(v) }
+        }
+
+        func endTracking() {
+            tracking = false
+            onCommit?(Float(doubleValue))
+        }
 
         public override func mouseDown(with event: NSEvent) {
             if event.clickCount == 2 {
@@ -78,7 +96,7 @@ public struct MacSlider: NSViewRepresentable {
             }
             tracking = true
             super.mouseDown(with: event)  // runs the whole drag
-            tracking = false
+            endTracking()
         }
     }
 

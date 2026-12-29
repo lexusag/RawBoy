@@ -1077,14 +1077,15 @@ final class VideoEditorModel: ObservableObject {
             message = "The frame isn't saved. \(note)"
             return
         }
-        guard let built, built.videoComposition != nil else { return }
-        let generator = AVAssetImageGenerator(asset: built.composition)
-        generator.videoComposition = VideoTimeline.videoComposition(shown, material, trackIDs: built.trackIDs, overlayIDs: built.overlayIDs,
-                                                                    allowStaleBetween: built.allowStaleBetween)
-        generator.requestedTimeToleranceBefore = .zero
-        generator.requestedTimeToleranceAfter = .zero
-        generator.appliesPreferredTrackTransform = false
+        guard !shown.playing.clips.isEmpty else { return }
         do {
+            let timeline = try VideoTimeline.build(shown, material, allowStaleBetween: false)
+            guard let videoComposition = timeline.videoComposition else { return }
+            let generator = AVAssetImageGenerator(asset: timeline.composition)
+            generator.videoComposition = videoComposition
+            generator.requestedTimeToleranceBefore = .zero
+            generator.requestedTimeToleranceAfter = .zero
+            generator.appliesPreferredTrackTransform = false
             // Denoise over time wants the frames before this one, through the same compositor.
             if (shown.clips + shown.overlays.map(\.clip)).contains(where: { $0.denoise.isOn }) {
                 for back in stride(from: 4, to: 0, by: -1) where t >= Double(back) / shown.fps {

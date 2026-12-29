@@ -47,6 +47,8 @@ enum VideoBeatAlign {
     static let nearbyBeats = 1.0
     /** Maximum distance, in beat periods, a long shot reaches for a bar line. */
     static let barPreferenceBeats = 0.75
+    /** Shortest beat fraction a shot may be shrunk to (capped by half the shot's original length, never under minimumClip). */
+    static let minimumShotBeats = 0.25
     /** Shortest playable audio span (matches VideoTimeline.build). */
     static let minimumAudioUsed = 0.05
 
@@ -139,14 +141,38 @@ enum VideoBeatAlign {
     }
 
     /**
-     * Moves each cut between shown clips in [project] to a nearby beat of [song] in timeline order.
+     * Maps [grid] onto the timeline across every non-voice piece in [pieces] (for instance a song split into several
+     * items), merged and sorted with near-duplicate beats collapsed.
+     */
+    static func timelineBeats(
+        for pieces: [VideoAudio],
+        grid: BeatGrid,
+        fileDuration: Double,
+        until horizon: Double
+    ) -> [Beat] {
+        var all = pieces.flatMap { timelineBeats(for: $0, grid: grid, fileDuration: fileDuration, until: horizon) }
+        all.sort { $0.time < $1.time }
+        var out: [Beat] = []
+        for b in all {
+            if let last = out.last, abs(b.time - last.time) <= 1e-4 {
+                if b.isBar { out[out.count - 1].isBar = true }
+            } else {
+                out.append(b)
+            }
+        }
+        return out
+    }
+
+    /**
+     * Moves each cut between shown clips in [project] to a beat near the cut's original time (across all pieces of
+     * [song]'s file), in timeline order.
      *
      * The moment of a transition is its midpoint (`starts[curr] + overlap(curr) / 2`), matching where the transition sits
      * on screen and how [MontagePlanner] places cuts. Each cut is adjusted by trimming or extending the clip before it
-     * within `0...sourceDuration` (photos and freeze frames may lengthen or shorten freely), keeping clip order, clip
-     * speeds, minimum clip length, and existing transition overlaps intact. Titles, overlays, markers and other placed
-     * sounds follow via [VideoProject.carry(from:keepingAudio:)], while [song] stays pinned so the music never shifts
-     * under the aligned cuts.
+     * within its allowed source material (for clips with covers, never past the span their covers were tracked or searched
+     * over; photos and freeze frames resize freely), keeping clip order, clip speeds, a sensible minimum shot length, and
+     * existing transition overlaps intact. Titles, overlays, markers and voice-overs follow via
+     * [VideoProject.carry(from:keepingAudio:)], while all music (non-voice) tracks stay pinned so split songs never shift.
      */
     @discardableResult
     static func align(
@@ -164,12 +190,18 @@ enum VideoBeatAlign {
             return Result(song: song.id, moved: 0, alreadyAligned: 0, left: totalCuts)
         }
         let horizon = project.duration + Double(shownIndices.count + 2) * period
-        let beats = timelineBeats(for: song, grid: grid, fileDuration: fileDuration, until: horizon)
+        let pieces = project.audio.filter { !$0.isVoice && $0.path == song.path }
+        let beats = timelineBeats(for: pieces.isEmpty ? [song] : pieces, grid: grid, fileDuration: fileDuration, until: horizon)
         guard !beats.isEmpty else {
             return Result(song: song.id, moved: 0, alreadyAligned: 0, left: totalCuts)
         }
 
         let before = project
+        let origStarts = before.starts
+        let origCuts = (0..<totalCuts).map { k -> Double in
+            let currIdx = shownIndices[k + 1]
+            return origStarts[currIdx] + before.overlap(currIdx) / 2
+        }
         let minClip = project.minimumClip
         let maxShift = nearbyBeats * period
         let barReach = barPreferenceBeats * period
@@ -179,13 +211,15 @@ enum VideoBeatAlign {
         var alreadyAligned = 0
         var left = 0
         var prevPrevEnd = 0.0
-        var prevCutTime = 0.0
 
         for k in 0..<totalCuts {
             let prevIdx = shownIndices[k]
             let currIdx = shownIndices[k + 1]
             let prev = project.clips[prevIdx]
             let curr = project.clips[currIdx]
+            let origCutTime = origCuts[k]
+            let origShotLength = origCutTime - (k == 0 ? 0 : origCuts[k - 1])
+            let origDuration = before.clips[prevIdx].duration
 
             let prevStart: Double
             let prevCapFromEarlier: Double
@@ -209,26 +243,30 @@ enum VideoBeatAlign {
             let currOverlap = min(currCapFromNext, 0.5 * prev.duration)
             let cutTime = prevStart + prev.duration - currOverlap / 2
 
-            if beats.contains(where: { abs($0.time - cutTime) <= onBeatTolerance }) {
+            if abs(cutTime - origCutTime) <= onBeatTolerance,
+               beats.contains(where: { abs($0.time - cutTime) <= onBeatTolerance }) {
                 alreadyAligned += 1
                 prevPrevEnd = prevStart + prev.duration
-                prevCutTime = cutTime
                 continue
             }
 
             if prevOverlapLockedBySelf {
-                left += 1
+                if beats.contains(where: { abs($0.time - cutTime) <= onBeatTolerance }) {
+                    alreadyAligned += 1
+                } else {
+                    left += 1
+                }
                 prevPrevEnd = prevStart + prev.duration
-                prevCutTime = cutTime
                 continue
             }
 
-            let minDur = max(minClip, 2 * prevCapFromEarlier)
+            let minShot = min(minimumShotBeats * period, 0.5 * origDuration)
+            let minDur = max(minClip, 2 * prevCapFromEarlier, minShot)
             let maxDur = maximumDuration(of: prev)
-            let preferBar = (cutTime - prevCutTime) >= longShot - 1e-9
+            let preferBar = origShotLength >= longShot - 1e-9
 
             let candidates: [(beat: Beat, duration: Double, distance: Double)] = beats.compactMap { beat in
-                let dist = abs(beat.time - cutTime)
+                let dist = abs(beat.time - origCutTime)
                 guard dist <= maxShift + 1e-9 else { return nil }
                 guard let req = requiredDuration(forCutAt: beat.time, prevStart: prevStart, nextCap: currCapFromNext) else { return nil }
                 guard req >= minDur - 1e-9, req <= maxDur + 1e-9 else { return nil }
@@ -236,9 +274,12 @@ enum VideoBeatAlign {
             }
 
             guard !candidates.isEmpty else {
-                left += 1
+                if beats.contains(where: { abs($0.time - cutTime) <= onBeatTolerance }) {
+                    alreadyAligned += 1
+                } else {
+                    left += 1
+                }
                 prevPrevEnd = prevStart + prev.duration
-                prevCutTime = cutTime
                 continue
             }
 
@@ -250,14 +291,20 @@ enum VideoBeatAlign {
                 return a.beat.time < b.beat.time
             }!
 
+            if abs(chosen.beat.time - cutTime) <= onBeatTolerance {
+                alreadyAligned += 1
+                prevPrevEnd = prevStart + prev.duration
+                continue
+            }
+
             setDuration(&project.clips[prevIdx], to: chosen.duration)
             moved += 1
             prevPrevEnd = prevStart + project.clips[prevIdx].duration
-            prevCutTime = chosen.beat.time
         }
 
         if moved > 0 {
-            project.carry(from: before, keepingAudio: [song.id])
+            let musicIDs = Set(project.audio.filter { !$0.isVoice }.map(\.id))
+            project.carry(from: before, keepingAudio: musicIDs)
         }
         return Result(song: song.id, moved: moved, alreadyAligned: alreadyAligned, left: left)
     }
@@ -282,12 +329,43 @@ enum VideoBeatAlign {
         return u / 0.75
     }
 
-    /** Maximum timeline duration [clip] can reach without changing speed or going past `0...sourceDuration`. */
+    /**
+     * Allowed `[minIn, maxOut]` source span when extending [clip]. For a video clip with covers, never extends past
+     * the span each cover was tracked or searched over (while still allowing trims within the clip's current span).
+     */
+    private static func sourceBounds(of clip: VideoClip) -> (minIn: Double, maxOut: Double) {
+        let limit = clip.sourceDuration > 0 ? clip.sourceDuration : max(clip.sourceOut, clip.sourceIn)
+        guard !clip.isPhoto, clip.hold == nil, !clip.covers.isEmpty else { return (0, limit) }
+        var lo = 0.0
+        var hi = limit
+        for c in clip.covers {
+            let searchedSpan: (Double, Double)? = (!c.own ? c.found : nil).flatMap { part in
+                guard let s = clip.searched, s.parts.contains(part) else { return nil }
+                return (s.from, s.to)
+            }
+            let trackedSpan: (Double, Double)? = {
+                guard let first = c.track.points.first, let last = c.track.points.last, last.t > first.t + 1e-6 else { return nil }
+                return (first.t, last.t)
+            }()
+            let span: (Double, Double)
+            switch (trackedSpan, searchedSpan) {
+            case let (t?, s?): span = (max(t.0, s.0), min(t.1, s.1))
+            case let (t?, nil): span = t
+            case let (nil, s?): span = s
+            case (nil, nil): span = (clip.sourceIn, clip.sourceOut)
+            }
+            lo = max(lo, span.0)
+            hi = min(hi, span.1)
+        }
+        return (min(clip.sourceIn, max(0, lo)), max(clip.sourceOut, min(limit, hi)))
+    }
+
+    /** Maximum timeline duration [clip] can reach without changing speed or going past its allowed source bounds. */
     private static func maximumDuration(of clip: VideoClip) -> Double {
         if clip.hold != nil || clip.isPhoto { return .infinity }
-        let limit = clip.sourceDuration > 0 ? clip.sourceDuration : max(clip.sourceOut, clip.sourceIn)
-        guard limit > 0 else { return 0 }
-        return duration(of: clip, from: 0, to: limit)
+        let bounds = sourceBounds(of: clip)
+        guard bounds.maxOut > bounds.minIn else { return 0 }
+        return duration(of: clip, from: bounds.minIn, to: bounds.maxOut)
     }
 
     private static func duration(of clip: VideoClip, from a: Double, to b: Double) -> Double {
@@ -300,7 +378,7 @@ enum VideoBeatAlign {
     /**
      * Adjusts [clip]'s length to [target] seconds without changing its speed or ramp: photos and freeze frames resize
      * freely; video clips trim or extend [sourceOut] first and pull [sourceIn] earlier only when [sourceOut] reaches
-     * [sourceDuration].
+     * the upper bound of [sourceBounds].
      */
     private static func setDuration(_ clip: inout VideoClip, to target: Double) {
         if clip.hold != nil {
@@ -311,34 +389,36 @@ enum VideoBeatAlign {
             clip.sourceOut = clip.sourceIn + target * max(0.05, clip.speed)
             return
         }
-        let limit = clip.sourceDuration > 0 ? clip.sourceDuration : max(clip.sourceOut, clip.sourceIn)
+        let bounds = sourceBounds(of: clip)
+        let loLimit = bounds.minIn
+        let hiLimit = bounds.maxOut
         if clip.ramp == nil {
             let speed = max(0.05, clip.speed)
             let needed = target * speed
-            if clip.sourceIn + needed <= limit + 1e-12 {
-                clip.sourceOut = min(limit, clip.sourceIn + needed)
+            if clip.sourceIn + needed <= hiLimit + 1e-12 {
+                clip.sourceOut = min(hiLimit, clip.sourceIn + needed)
             } else {
-                clip.sourceOut = limit
-                clip.sourceIn = max(0, limit - needed)
+                clip.sourceOut = hiLimit
+                clip.sourceIn = max(loLimit, hiLimit - needed)
             }
             return
         }
-        let tailMax = duration(of: clip, from: clip.sourceIn, to: limit)
+        let tailMax = duration(of: clip, from: clip.sourceIn, to: hiLimit)
         if target <= tailMax + 1e-9 {
             var lo = clip.sourceIn
-            var hi = limit
+            var hi = hiLimit
             for _ in 0..<52 {
                 let mid = 0.5 * (lo + hi)
                 if duration(of: clip, from: clip.sourceIn, to: mid) < target { lo = mid } else { hi = mid }
             }
             clip.sourceOut = 0.5 * (lo + hi)
         } else {
-            clip.sourceOut = limit
-            var lo = 0.0
+            clip.sourceOut = hiLimit
+            var lo = loLimit
             var hi = clip.sourceIn
             for _ in 0..<52 {
                 let mid = 0.5 * (lo + hi)
-                if duration(of: clip, from: mid, to: limit) > target { lo = mid } else { hi = mid }
+                if duration(of: clip, from: mid, to: hiLimit) > target { lo = mid } else { hi = mid }
             }
             clip.sourceIn = 0.5 * (lo + hi)
         }
