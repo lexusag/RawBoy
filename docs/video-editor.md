@@ -354,13 +354,23 @@ the timeline's mouse methods and the screens in `VideoEditorUITests.swift`; `RAW
   timeline, free-text `note` omitted whenever Auto Cover is on or a clip has covers unless *Describe freely* is switched on;
   requires >= 16 GB RAM, unloads after 60 s idle and on memory pressure; an export stops the frame being described, frees the
   model and lets describing go on when the last export is over; `RAWBOY_DESCRIBE_PROBE` for local benchmarking),
-  `video_analyse` (`transcribe` only, saving transcripts as one labelled undo step without setting `captions.burnIn`),
+  `video_analyse` (`transcribe` saving transcripts as one labelled undo step without setting `captions.burnIn`;
+  `find_covers` looking through a clip, photo, freeze frame or footage overlay and strictly adding `own` covers only for
+  finds not already covered at least as well, leaving every existing cover and `searched` untouched, keeping `coversShown`
+  the owner's choice with a warning where covers are off, refusing crowded covers > 16 at once, returning only counts per
+  part and `first_seen` source seconds — never coordinates or pictures; and `follow` tracking a person, face or salient
+  object in a video clip and enabling subject following in one version or the main edit without touching selection,
+  playhead or `versionID`),
   `video_edit` (pure `AssistantEdits` applying `keep_ranges`, `split`, `trim`, `move`, `remove`, `hide`, `speed`, `transition`,
-  `grade`, `title`, `sound`, `framing`, `version`, `captions`, `marker` with `"as"`/`"$name"` bindings as one labelled undo
+  `grade`, `title`, `sound`, `framing`, `version`, `captions`, `marker`, `auto_cover` — switching Auto Cover on with *Bare
+  skin only* off and Detection at least 70 %, or widening its parts to a superset, never narrowing, lowering, changing its
+  look or touching remembered preferences — with `"as"`/`"$name"` bindings as one labelled undo
   step shown in the Edit menu as *Undo Claude: …*, worked out on a copy off the main actor and put in only if
   `expected_revision` still holds, waiting up to 5 s while dragging, never touching selection/playhead/active version, and
   refusing any edit that weakens covers, Auto Cover, Detection, *Bare skin only*, `coversShown` in any version, or `checked`,
-  or trims a covered clip out past what its cover follows), `video_undo` (undoes only Claude's own newest undo step),
+  or trims a covered clip out past what its cover follows), `video_undo` (undoes only Claude's own newest undo step, and
+  refuses if going back would remove or change any cover — including covers Auto Cover added meanwhile via `learn` — or
+  weaken Auto Cover or `coversShown` in any version; the user's own ⌘Z is unchanged),
   `video_show` (selects a clip and seeks the playhead), `rawboy_find_media` (walks approved folders off the main actor via
   `AssistantMediaFinding`, skipping hidden files and symlinks leading outside, 200 rows/page with cursor and count cap),
   `video_import` (background job sharing `importClips` with `addFiles`, one labelled undo step for clips and sounds in order,
@@ -371,12 +381,22 @@ the timeline's mouse methods and the screens in `VideoEditorUITests.swift`; `RAW
   `Name 2.mp4` without ever overwriting, checking `withCovers` and `crowdedNote`, warning when covers are off or Detection is
   0, listing visible clips that aren't marked OK for Claude in that version in both the job result and the Export queue row,
   single-job cancel that never cancels the user's exports while letting the user cancel client exports in the Export panel),
-  and `video_look` (read-only; returns one sRGB JPEG contact sheet of 1 to 12 frames with timecodes, no metadata and no file
+  `video_look` (read-only; returns one sRGB JPEG contact sheet of 1 to 12 frames with timecodes, no metadata and no file
   names, over MCP image content from `video_look` alone, only when Settings › *Claude* › *Pictures* is *Clips marked OK for
   Claude* and every clip and overlay visible at every requested time via `VideoTimeline.visibleItems` — including both sides
   of a transition and cut-rounding neighbours — has a valid owner mark for that version and Mac, covers are shown, Auto Cover
   is not at 0% or still searching/failed, covers are not crowded, files are present and unchanged before/after rendering, and
-  marks/settings/Stop are re-checked right before replying; works while exports run and cancels on Stop or client disconnect).
+  marks/settings/Stop are re-checked right before replying; works while exports run and cancels on Stop or client disconnect),
+  `video_montage` (background job sharing `buildMontage` with `makeMontage` for identical projects per seed, refusing to
+  discard unsaved work before starting and again before replacing, refusing folders among `files` with a pointer to
+  `rawboy_find_media`, failing on unreadable songs instead of falling back to 120 BPM, skipping unreadable/offline media
+  with a report, leaving Auto Cover off and warning when the replaced project had it on; choices listed in `video_catalog`
+  under `"montage"`), and `video_music` (`add` sharing `loadAudioTrack`/`insertAudioTrack` with `addAudio` in one labelled
+  undo step starting at 0 s without `at`; `generate` as a cancellable job using `musicMaker` + `MLXShared` only when the
+  music model is already installed — never downloading, never touching the Generate Music sheet's state or take, refusing
+  with `app_busy` while the sheet runs, saving atomically to a free `Music N.wav` that counts as in the project; and `align`
+  sharing `computeBeatAlign`/`detectBeatGrid` on the main edit regardless of the version on screen, running as a job when
+  beats aren't known yet and verifying every cover rule before committing).
   Unknown folders return `needs_approval` and show a non-modal one-line prompt in the
   Video window (at most 1 per folder, 3 waiting, persisted in Settings › *Claude* › *Approved folders* with **Remove**; `/`,
   home, `/Users`, `/Volumes`, `~/Library`, `/System`, `/Library`, `/Applications`, libraries (such as Photos') and hidden

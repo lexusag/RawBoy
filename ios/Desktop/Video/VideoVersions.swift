@@ -104,6 +104,16 @@ extension VideoProject {
         return p
     }
 
+    /** Sets [track] as clip [id]'s follow track and enables subject following in [version] (nil = main edit). */
+    mutating func applyFollow(_ track: VideoTrack, to id: UUID, in version: UUID?) {
+        guard let i = clips.firstIndex(where: { $0.id == id }) else { return }
+        clips[i].follow = track
+        setFraming(id, in: version) { f in
+            f.followOn = true
+            f.fill = .crop
+        }
+    }
+
     /** Changes clip [id]'s framing in [version], or in the project itself without one. */
     mutating func setFraming(_ id: UUID, in version: UUID?, _ change: (inout VideoFraming) -> Void) {
         guard let c = applied(version).clips.first(where: { $0.id == id }) else { return }

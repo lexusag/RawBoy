@@ -192,6 +192,8 @@ final class AssistantTests: XCTestCase {
             "video_project",
             "video_export",
             "video_look",
+            "video_montage",
+            "video_music",
         ])
         XCTAssertEqual(Set(names).count, names.count, "tool names must be unique")
         XCTAssertEqual(Set(names), AssistantHandler.supportedTools, "every catalog tool must have a handler and vice versa")
@@ -2097,6 +2099,8 @@ final class AssistantTests: XCTestCase {
         XCTAssertEqual(values("title", "move"), VideoTitleMove.allCases.map(\.rawValue))
         XCTAssertEqual(values("framing", "fill"), VideoFill.allCases.map(\.rawValue))
         XCTAssertEqual(values("captions", "style"), VideoCaptionStyle.allCases.map(\.rawValue))
+        XCTAssertEqual(values("auto_cover", "parts"), VideoAutoCover.searches.map(\.rawValue))
+        XCTAssertEqual(values("auto_cover", "look"), VideoCoverKind.allCases.map(\.rawValue))
     }
 
     func testWhatLiesOverTheClipsMovesWithEachOperation() throws {

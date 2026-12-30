@@ -11,6 +11,22 @@ struct VideoFileStamp: Codable, Equatable, Hashable, Sendable {
     var size: Int64
     var modNanos: Int64
 
+    /** True when [path] is an offline / dataless cloud placeholder not downloaded locally. Must be called off `@MainActor`. */
+    static func isOffline(atPath path: String) -> Bool {
+        guard !path.isEmpty else { return false }
+        #if canImport(Darwin)
+        var st = stat()
+        guard stat(path, &st) == 0 else { return false }
+        if (st.st_flags & UInt32(SF_DATALESS)) != 0 { return true }
+        let url = URL(fileURLWithPath: path)
+        if let vals = try? url.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey]),
+           vals.ubiquitousItemDownloadingStatus == .notDownloaded {
+            return true
+        }
+        #endif
+        return false
+    }
+
     /**
      * Reads [path]'s size and exact nanosecond modification timestamp. Returns nil if the file is missing,
      * not a regular file, unreadable, or an offline/dataless cloud placeholder. Must be called off `@MainActor`.
@@ -21,13 +37,7 @@ struct VideoFileStamp: Codable, Equatable, Hashable, Sendable {
         var st = stat()
         guard stat(path, &st) == 0 else { return nil }
         guard (st.st_mode & S_IFMT) == S_IFREG else { return nil }
-        // Refuse APFS dataless cloud placeholders (iCloud / FileProvider items not downloaded locally).
-        if (st.st_flags & UInt32(SF_DATALESS)) != 0 { return nil }
-        let url = URL(fileURLWithPath: path)
-        if let vals = try? url.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey]),
-           vals.ubiquitousItemDownloadingStatus == .notDownloaded {
-            return nil
-        }
+        if isOffline(atPath: path) { return nil }
         let sec = Int64(st.st_mtimespec.tv_sec)
         let nsec = Int64(st.st_mtimespec.tv_nsec)
         let modNanos = sec &* 1_000_000_000 &+ nsec

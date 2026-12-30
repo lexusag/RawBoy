@@ -18,13 +18,23 @@ extension VideoEditorModel {
     private static let bareKey = "desktop.video.autoCoverBare"
     private static let detectionKey = "desktop.video.autoCoverDetection"
 
+    /** Read-only remembered Auto Cover look kind (never writes preferences). */
+    var rememberedAutoCoverKind: VideoCoverKind {
+        store.string(forKey: Self.kindKey).flatMap(VideoCoverKind.init) ?? .leak
+    }
+
+    /** Read-only remembered Auto Cover detection level (never writes preferences; never returns 0). */
+    var rememberedAutoCoverDetection: Int {
+        (store.object(forKey: Self.detectionKey) as? Int)
+            .flatMap { $0 > 0 ? VideoCoverDetection($0).level : nil } ?? VideoCoverDetection.standard
+    }
+
     func setAutoCover(_ search: VideoBodySearch?) {
         guard search != project.autoCover?.search else { return }
         coverTrouble = [:]
-        let kind = store.string(forKey: Self.kindKey).flatMap(VideoCoverKind.init) ?? .leak
+        let kind = rememberedAutoCoverKind
         let bareOnly = store.bool(forKey: Self.bareKey)
-        let remembered = (store.object(forKey: Self.detectionKey) as? Int)
-            .flatMap { $0 > 0 ? VideoCoverDetection($0).level : nil } ?? VideoCoverDetection.standard
+        let remembered = rememberedAutoCoverDetection
         edit { $0.setAutoCover(search, look: .automatic(kind), bareOnly: bareOnly, detection: remembered) }
     }
 

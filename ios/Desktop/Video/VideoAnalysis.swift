@@ -237,6 +237,31 @@ enum VideoFinder {
         }
         return VideoTrack(points: points.sorted { $0.t < $1.t }.map(\.rounded))
     }
+
+    /**
+     * Finds the largest person or face (or salient region when nobody is there) in [clip]'s frame at source time [at],
+     * then tracks it across [clip]'s used span (with a 1 s margin for trims). Returns nil when nothing is found.
+     */
+    static func followSubject(
+        in media: VideoMedia,
+        clip: VideoClip,
+        at sourceTime: Double,
+        work: VideoWork
+    ) throws -> (subject: Subject, track: VideoTrack)? {
+        try work.check()
+        guard let frame = VideoFrames.one(media, at: sourceTime, longSide: 1280, format: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange) else {
+            return nil
+        }
+        try work.check()
+        let turns = media.turns + clip.turns
+        let start = subjects(in: frame, turns: turns, flip: clip.flip).first
+            ?? salient(in: frame, turns: turns, flip: clip.flip).map { Found(subject: .thing, rect: $0) }
+        guard let start else { return nil }
+        let from = max(0, clip.sourceIn - 1)
+        let to = min(media.duration, clip.sourceOut + 1)
+        let track = try track(media, turns: clip.turns, flip: clip.flip, from: from, to: to, start: sourceTime, box: start.rect, subject: start.subject, work: work)
+        return (start.subject, track)
+    }
 }
 
 /** How a handheld clip moves, for the steady frame. */

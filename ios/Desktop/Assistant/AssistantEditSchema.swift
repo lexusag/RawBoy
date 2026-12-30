@@ -130,6 +130,10 @@ enum AssistantEditSchema {
         operation("marker", "Adds, names or removes a marker.", [
             "at": number("Timeline seconds.", 0), "name": field("string", "Up to 120 characters."), "remove": field("boolean", "true removes the marker there."),
         ], required: ["at"]),
+        operation("auto_cover", "Switches Auto Cover on, or widens its parts to a superset. Never narrows, lowers or switches off Auto Cover, and never changes Detection or Bare skin only. Signs and other things are covered by the user by hand.", [
+            "parts": one(of: ["intimate", "faces", "both"], "What Auto Cover searches for. When Auto Cover is already on, must be a superset of today's parts."),
+            "look": one(of: ["blur", "leak", "flare"], "Cover look. Only allowed when Auto Cover is off now; cannot be changed once Auto Cover is on."),
+        ], required: ["parts"]),
     ]
 
     /** The fields each operation takes, by its name. */

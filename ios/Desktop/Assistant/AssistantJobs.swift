@@ -74,7 +74,18 @@ final class AssistantJobs: @unchecked Sendable {
     private var entries: [String: Entry] = [:]
     private var order: [String] = []
     private var waiters: [String: [UUID: CheckedContinuation<AssistantJobSnapshot, Never>]] = [:]
+    private var protectedFromCancelAll = Set<String>()
     private var _onChange: (@Sendable () -> Void)?
+
+    /**
+     * Temporarily shields [id] from `cancelAll` while that job itself replaces the project (which synchronously
+     * triggers `onProjectReplaced` -> `cancelAll` to cancel other stale jobs on the old project).
+     */
+    func setProtectedFromCancelAll(_ id: String, _ protected: Bool) {
+        lock.withLock {
+            if protected { protectedFromCancelAll.insert(id) } else { protectedFromCancelAll.remove(id) }
+        }
+    }
 
     /** Notified off-lock whenever a job starts, finishes, fails, cancels or updates its detail text. */
     var onChange: (@Sendable () -> Void)? {
@@ -264,6 +275,7 @@ final class AssistantJobs: @unchecked Sendable {
         lock.withLock {
             for id in order {
                 guard var entry = entries[id], entry.snapshot.state == .running,
+                      !protectedFromCancelAll.contains(id),
                       kind == nil || entry.snapshot.kind == kind,
                       exceptKind == nil || entry.snapshot.kind != exceptKind else { continue }
                 entry.snapshot.state = .cancelled

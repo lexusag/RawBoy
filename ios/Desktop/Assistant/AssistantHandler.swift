@@ -72,12 +72,29 @@ final class AssistantHandler {
         "video_project",
         "video_export",
         "video_look",
+        "video_montage",
+        "video_music",
     ]
 
     private weak var host: AssistantHost?
     private let dragWaitSeconds: TimeInterval
     private let findMediaMaxEntries: Int
     private let lookTimeoutSeconds: TimeInterval
+    /** Music files generated via `video_music(action: "generate")` that count as "in the project" even when `add: false`. */
+    private var generatedFilesByProject: [UUID: Set<String>] = [:]
+
+    private func projectSourcePaths(for video: VideoEditorModel) -> [String] {
+        var paths = video.project.sourcePaths
+        if let extra = generatedFilesByProject[video.projectToken] {
+            paths.append(contentsOf: extra)
+        }
+        return paths
+    }
+
+    private func recordGeneratedFile(_ path: String, for token: UUID) {
+        generatedFilesByProject = generatedFilesByProject.filter { $0.key == token }
+        generatedFilesByProject[token, default: []].insert(path)
+    }
 
     init(
         host: AssistantHost,
@@ -145,6 +162,10 @@ final class AssistantHandler {
                 let (json, payload) = try await handleLook(request.arguments)
                 result = json
                 image = payload
+            case "video_montage":
+                result = try await handleMontage(request.arguments)
+            case "video_music":
+                result = try await handleMusic(request.arguments)
             default:
                 throw AssistantError(
                     code: .not_found,
@@ -201,6 +222,22 @@ final class AssistantHandler {
             throw AssistantError(code: .invalid, message: "Argument '\(key)' must be a finite number.")
         }
         return d
+    }
+
+    private func optionalBool(_ args: [String: AssistantJSON], _ key: String) throws -> Bool? {
+        guard let raw = args[key], raw != .null else { return nil }
+        guard let b = raw.boolValue else {
+            throw AssistantError(code: .invalid, message: "Argument '\(key)' must be a boolean.")
+        }
+        return b
+    }
+
+    private func optionalInt(_ args: [String: AssistantJSON], _ key: String) throws -> Int? {
+        guard let raw = args[key], raw != .null else { return nil }
+        guard let i = raw.intValue else {
+            throw AssistantError(code: .invalid, message: "Argument '\(key)' must be an integer.")
+        }
+        return i
     }
 
     private func requiredInt(_ args: [String: AssistantJSON], _ key: String) throws -> Int {
@@ -426,6 +463,17 @@ final class AssistantHandler {
                     d["name"] = .string(o.clip.name)
                     d["kind"] = .string(o.clip.kind.rawValue)
                     if isOK(o.clip, isOverlay: true) { d["ok_for_claude"] = .bool(true) }
+                    if !o.clip.covers.isEmpty {
+                        d["covers"] = .array(o.clip.covers.map { cov in
+                            var cd: [String: AssistantJSON] = [
+                                "id": .string(cov.id.uuidString),
+                                "kind": .string(cov.kind.rawValue),
+                                "own": .bool(cov.own),
+                            ]
+                            if let found = cov.found { cd["found"] = .string(found.rawValue) }
+                            return .object(cd)
+                        })
+                    }
                 }
                 return .object(d)
             })
@@ -650,6 +698,37 @@ final class AssistantHandler {
                 "tint": .object(["min": .double(-1), "max": .double(1), "default": .double(defaults.tint)]),
                 "saturation": .object(["min": .double(0), "max": .double(2), "default": .double(defaults.saturation)]),
                 "grain": .object(["min": .double(0), "max": .double(1), "default": .double(defaults.grain)]),
+            ])
+        case "montage":
+            items = .object([
+                "paces": .array(MontagePace.allCases.map { pace in
+                    .object([
+                        "id": .string(pace.rawValue),
+                        "label": .string(pace.label),
+                        "seconds": .seconds(pace.seconds),
+                    ])
+                }),
+                "transitions": .array(MontageStyle.allCases.map { style in
+                    .object([
+                        "id": .string(style.rawValue),
+                        "label": .string(style.label),
+                    ])
+                }),
+                "frame_presets": .array(VideoFrameSize.presets.map { preset in
+                    .object([
+                        "name": .string(preset.label),
+                        "width": .int(preset.width),
+                        "height": .int(preset.height),
+                    ])
+                }),
+                "frame_rates": .array(VideoProject.frameRates.map { .double($0) }),
+                "defaults": .object([
+                    "pace": .string(MontagePace.medium.rawValue),
+                    "transitions": .string(MontageStyle.mixed.rawValue),
+                    "preset": .string(VideoFrameSize.presets[0].label),
+                    "fps": .double(30),
+                    "clip_sound": .bool(false),
+                ]),
             ])
         default:
             throw AssistantError(code: .invalid, message: "Unknown catalog kind '\(kind)'.", allowed: AssistantCatalog.catalogKinds)
@@ -1280,14 +1359,45 @@ final class AssistantHandler {
     }
 
     private func handleAnalyse(_ args: [String: AssistantJSON]) throws -> AssistantJSON {
-        try validateKeys(args, allowed: ["what", "clip", "language"])
+        try validateKeys(args, allowed: ["what", "clip", "language", "parts", "look", "at", "version"])
+        let what = try requiredString(args, "what", allowed: AssistantCatalog.analyseKinds)
+        switch what {
+        case "transcribe":
+            for disallowed in ["parts", "look", "at", "version"] where args[disallowed] != nil && args[disallowed] != .null {
+                throw AssistantError(
+                    code: .invalid,
+                    message: "Argument '\(disallowed)' is not allowed when 'what' is 'transcribe'.",
+                    allowed: ["clip", "instance", "language", "what"]
+                )
+            }
+            return try handleAnalyseTranscribe(args)
+        case "find_covers":
+            for disallowed in ["language", "at", "version"] where args[disallowed] != nil && args[disallowed] != .null {
+                throw AssistantError(
+                    code: .invalid,
+                    message: "Argument '\(disallowed)' is not allowed when 'what' is 'find_covers'.",
+                    allowed: ["clip", "instance", "look", "parts", "what"]
+                )
+            }
+            return try handleAnalyseFindCovers(args)
+        case "follow":
+            for disallowed in ["language", "parts", "look"] where args[disallowed] != nil && args[disallowed] != .null {
+                throw AssistantError(
+                    code: .invalid,
+                    message: "Argument '\(disallowed)' is not allowed when 'what' is 'follow'.",
+                    allowed: ["at", "clip", "instance", "version", "what"]
+                )
+            }
+            return try handleAnalyseFollow(args)
+        default:
+            throw AssistantError(code: .invalid, message: "Invalid analysis kind '\(what)'.", allowed: AssistantCatalog.analyseKinds)
+        }
+    }
+
+    private func handleAnalyseTranscribe(_ args: [String: AssistantJSON]) throws -> AssistantJSON {
         let host = try requireHost()
         let video = host.videoModel
 
-        let what = try requiredString(args, "what", allowed: AssistantCatalog.analyseKinds)
-        guard what == "transcribe" else {
-            throw AssistantError(code: .invalid, message: "Invalid analysis kind '\(what)'.", allowed: AssistantCatalog.analyseKinds)
-        }
         guard let captioner = video.captioner else {
             throw AssistantError(code: .unavailable, message: "Speech transcription is not available in this host.")
         }
@@ -1428,7 +1538,7 @@ final class AssistantHandler {
                 guard jobs.snapshot(id: jobID)?.state == .running else {
                     return .failure(AssistantError(code: .failed, message: "Job was cancelled."))
                 }
-                guard let host = self?.host else {
+                guard let self, let host = self.host else {
                     return .failure(AssistantError(code: .unavailable, message: "RawBoy Desktop is shutting down."))
                 }
                 guard host.isAssistantEnabled else {
@@ -1515,6 +1625,410 @@ final class AssistantHandler {
         ])
     }
 
+    private func handleAnalyseFindCovers(_ args: [String: AssistantJSON]) throws -> AssistantJSON {
+        let host = try requireHost()
+        let video = host.videoModel
+        let p = video.project
+
+        let clipStr = try requiredString(args, "clip")
+        let requestedUUID = try parseUUID(clipStr, field: "clip")
+        let partsStr = try requiredString(args, "parts", allowed: AssistantCatalog.coverSearchParts)
+        guard let search = VideoBodySearch(rawValue: partsStr) else {
+            throw AssistantError(code: .invalid, message: "Invalid value '\(partsStr)' for 'parts'.", allowed: AssistantCatalog.coverSearchParts)
+        }
+
+        let coverKind: VideoCoverKind
+        if let lookStr = try optionalString(args, "look") {
+            guard let k = VideoCoverKind(rawValue: lookStr) else {
+                throw AssistantError(code: .invalid, message: "Invalid value '\(lookStr)' for 'look'.", allowed: AssistantCatalog.coverKinds)
+            }
+            coverKind = k
+        } else {
+            coverKind = video.coverKind
+        }
+
+        let targetClip: VideoClip
+        if let c = p.clips.first(where: { $0.id == requestedUUID }) {
+            targetClip = c
+        } else if let o = p.overlays.first(where: { $0.id == requestedUUID || $0.clip.id == requestedUUID }) {
+            guard o.light == nil else {
+                throw AssistantError(code: .invalid, message: "Light overlay has no footage to look through for covers.")
+            }
+            targetClip = o.clip
+        } else {
+            let allowed = (p.clips.map(\.id) + p.overlays.filter { $0.light == nil }.map(\.id))
+                .prefix(Self.maxErrorListEntries).map(\.uuidString)
+            throw AssistantError(
+                code: .not_found,
+                message: "No clip or footage overlay with id '\(clipStr)'.",
+                allowed: allowed
+            )
+        }
+
+        let jobs = host.jobs
+        try checkRoom(jobs)
+
+        let partPhrase: String
+        switch search {
+        case .faces: partPhrase = "faces"
+        case .intimate: partPhrase = "private parts"
+        case .both: partPhrase = "faces and private parts"
+        case .chests: partPhrase = "chests"
+        case .groins: partPhrase = "groins"
+        }
+
+        let startToken = video.projectToken
+        let startClip = targetClip
+        let reportedID = requestedUUID
+        let targetClipID = targetClip.id
+        let hasFakeFinder = video.coverFinder != nil || video.coverFinderWithDetection != nil
+        let existingMedia = video.material.media
+        let label = "looking for \(partPhrase) in \(startClip.name)"
+
+        let snap = jobs.start(kind: "find_covers", label: label) { [weak self] jobID, work in
+            try work.check()
+            if !hasFakeFinder && !startClip.isPhoto && existingMedia[startClip.path] == nil {
+                let url = URL(fileURLWithPath: startClip.path)
+                let loaded: VideoMedia
+                do {
+                    loaded = try await VideoMedia.load(url)
+                } catch {
+                    throw AssistantError(code: .unavailable, message: "Cannot open \(startClip.name): \(error.localizedDescription)")
+                }
+                try work.check()
+                await MainActor.run { [weak self] in
+                    guard let v = self?.host?.videoModel, v.projectToken == startToken else { return }
+                    if v.material.media[startClip.path] == nil { v.material.media[startClip.path] = loaded }
+                }
+            }
+
+            let finds: VideoCoverFinds
+            do {
+                guard let videoRef = await MainActor.run(body: { [weak self] in self?.host?.videoModel }) else {
+                    throw AssistantError(code: .unavailable, message: "RawBoy Desktop is shutting down.")
+                }
+                finds = try await videoRef.find(search.parts, in: startClip, work: work, showInWorks: false)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let err as AssistantError {
+                throw err
+            } catch {
+                throw AssistantError(code: .failed, message: "Cannot look through \(startClip.name): \(error.localizedDescription)")
+            }
+            try work.check()
+
+            let candidates: [VideoCover] = await MainActor.run { [weak self] in
+                guard let v = self?.host?.videoModel else { return [] }
+                return v.covers(finds, in: startClip) { .automatic(coverKind) }.map { raw in
+                    var c = raw
+                    c.own = true
+                    return c
+                }
+            }
+
+            let attempt: @MainActor @Sendable () -> Result<AssistantJSON, AssistantError>? = { [weak self] in
+                guard jobs.snapshot(id: jobID)?.state == .running else {
+                    return .failure(AssistantError(code: .failed, message: "Job was cancelled."))
+                }
+                guard let self, let host = self.host else {
+                    return .failure(AssistantError(code: .unavailable, message: "RawBoy Desktop is shutting down."))
+                }
+                guard host.isAssistantEnabled else {
+                    return .failure(AssistantError(code: .off, message: AssistantPreferences.offMessage))
+                }
+                guard !host.isStopped else {
+                    return .failure(AssistantError(code: .not_allowed, message: Self.stoppedMessage))
+                }
+                let video = host.videoModel
+                if video.isDragging { return nil }
+                guard video.projectToken == startToken else {
+                    return .failure(AssistantError(
+                        code: .stale,
+                        message: "A different project was opened while looking for covers; nothing was added."
+                    ))
+                }
+                guard let current = video.project.clip(targetClipID), current.hasPicture(of: startClip) else {
+                    return .failure(AssistantError(
+                        code: .stale,
+                        message: "\(startClip.name) was removed, turned, mirrored or replaced while looking for covers; nothing was added."
+                    ))
+                }
+
+                var candidateProject = video.project
+                var added: [VideoCover] = []
+                candidateProject.changeClip(targetClipID) { c in
+                    added = c.addCovers(candidates)
+                }
+
+                // Check crowded covers across Main and every version, even where covers are currently switched off.
+                if !added.isEmpty {
+                    let versionIDs: [UUID?] = [nil] + candidateProject.versions.map { Optional($0.id) }
+                    for vID in versionIDs {
+                        var checkP = candidateProject.applied(vID)
+                        checkP.coversShown = true
+                        if let crowded = checkP.crowdedCovers().first(where: { $0.clip.id == targetClipID }) {
+                            let vName = vID.flatMap { id in candidateProject.versions.first { $0.id == id }?.name } ?? "Main"
+                            return .failure(AssistantError(
+                                code: .not_allowed,
+                                message: "Adding covers would put more than \(VideoCover.most) covers on screen at once on '\(crowded.clip.name)' at \(AssistantJSON.round3(crowded.at)) s (in \(vName)); nothing was added."
+                            ))
+                        }
+                    }
+                }
+
+                if !added.isEmpty {
+                    let undoLabel = "Claude: find \(partPhrase) in \(startClip.name)"
+                    video.edit(nil, carry: false, label: undoLabel, byAssistant: true) { $0 = candidateProject }
+                }
+
+                var coversOffWhere: [String] = []
+                if !video.project.coversShown { coversOffWhere.append("Main") }
+                for v in video.project.versions where !v.coversShown { coversOffWhere.append(v.name) }
+
+                var countByPart: [String: Int] = [:]
+                var addedRows: [AssistantJSON] = []
+                for cov in added {
+                    let partName = cov.found?.rawValue ?? "other"
+                    countByPart[partName, default: 0] += 1
+                    addedRows.append(.object([
+                        "id": .string(cov.id.uuidString),
+                        "part": .string(partName),
+                        "kind": .string(cov.kind.rawValue),
+                        "first_seen": .seconds(cov.firstSeen),
+                    ]))
+                }
+
+                let missNote = "RawBoy can miss close-ups, small, dark or half-hidden people; watch the clip through to check. Signs and other things are covered by the user by hand."
+                let note: String
+                if finds.found.isEmpty {
+                    note = "\(search.nothing) in \(startClip.name). \(missNote)"
+                } else if added.isEmpty {
+                    note = "Everything found in \(startClip.name) was already covered at least as well. \(missNote)"
+                } else {
+                    note = missNote
+                }
+
+                var out: [String: AssistantJSON] = [
+                    "revision": .int(video.revision),
+                    "clip": .string(reportedID.uuidString),
+                    "parts": .string(search.rawValue),
+                    "added_count": .int(added.count),
+                    "added_by_part": .object(countByPart.mapValues { .int($0) }),
+                    "added": .array(addedRows),
+                    "note": .string(note),
+                ]
+                let alreadyCovered = candidates.count - added.count
+                if alreadyCovered > 0 {
+                    out["already_covered_count"] = .int(alreadyCovered)
+                }
+                if !coversOffWhere.isEmpty {
+                    out["warnings"] = .array([
+                        .string("Covers are switched off in: \(coversOffWhere.joined(separator: ", ")). The covers were still added but won't show there until the user switches covers on."),
+                    ])
+                }
+                jobs.finish(id: jobID, result: .object(out))
+                return .success(.object(out))
+            }
+
+            var commit = await attempt()
+            while commit == nil {
+                try work.check()
+                try await Task.sleep(nanoseconds: 100_000_000)
+                commit = await attempt()
+            }
+            switch commit! {
+            case .success(let json): return json
+            case .failure(let err): throw err
+            }
+        }
+
+        return .object([
+            "job": .string(snap.id),
+            "state": .string(snap.state.rawValue),
+            "clip": .string(reportedID.uuidString),
+        ])
+    }
+
+    private func handleAnalyseFollow(_ args: [String: AssistantJSON]) throws -> AssistantJSON {
+        let host = try requireHost()
+        let video = host.videoModel
+        let p = video.project
+
+        let clipStr = try requiredString(args, "clip")
+        let clipUUID = try parseUUID(clipStr, field: "clip")
+        guard let clip = p.clips.first(where: { $0.id == clipUUID }) else {
+            if p.overlays.contains(where: { $0.id == clipUUID || $0.clip.id == clipUUID }) {
+                throw AssistantError(code: .invalid, message: "Overlays cannot be followed; choose a video clip on the main timeline.")
+            }
+            throw AssistantError(
+                code: .not_found,
+                message: "No clip with id '\(clipStr)'.",
+                allowed: p.clips.prefix(Self.maxErrorListEntries).map { $0.id.uuidString }
+            )
+        }
+        if clip.isPhoto {
+            throw AssistantError(code: .invalid, message: "Cannot follow a subject in photo '\(clip.name)'; photos use framing or Ken Burns moves.")
+        }
+        if clip.hold != nil {
+            throw AssistantError(code: .invalid, message: "Cannot follow a subject in freeze frame '\(clip.name)'; a held frame does not move.")
+        }
+
+        let sourceTime: Double
+        if let atArg = try optionalDouble(args, "at") {
+            guard atArg >= clip.sourceIn - 1e-6, atArg <= clip.sourceOut + 1e-6 else {
+                throw AssistantError(
+                    code: .invalid,
+                    message: "Argument 'at' (\(AssistantJSON.round3(atArg))) is outside clip source range [\(AssistantJSON.round3(clip.sourceIn)), \(AssistantJSON.round3(clip.sourceOut))]."
+                )
+            }
+            sourceTime = min(clip.sourceOut, max(clip.sourceIn, atArg))
+        } else {
+            sourceTime = clip.sourceTime(at: clip.duration / 2)
+        }
+
+        var versionUUID: UUID?
+        if let versionStr = try optionalString(args, "version") {
+            let uuid = try parseUUID(versionStr, field: "version")
+            guard p.versions.contains(where: { $0.id == uuid }) else {
+                throw AssistantError(
+                    code: .not_found,
+                    message: "No version with id '\(versionStr)'.",
+                    allowed: p.versions.prefix(Self.maxErrorListEntries).map { $0.id.uuidString }
+                )
+            }
+            versionUUID = uuid
+        }
+
+        let jobs = host.jobs
+        try checkRoom(jobs)
+
+        let startToken = video.projectToken
+        let startClip = clip
+        let existingMedia = video.material.media
+        let capturedVersion = versionUUID
+        let label = "following in \(startClip.name)"
+
+        let snap = jobs.start(kind: "follow", label: label) { [weak self] jobID, work in
+            try work.check()
+            let media: VideoMedia
+            if let existing = existingMedia[startClip.path] {
+                media = existing
+            } else {
+                let url = URL(fileURLWithPath: startClip.path)
+                do {
+                    media = try await VideoMedia.load(url)
+                } catch {
+                    throw AssistantError(code: .unavailable, message: "Cannot open \(startClip.name): \(error.localizedDescription)")
+                }
+                try work.check()
+                await MainActor.run { [weak self] in
+                    guard let v = self?.host?.videoModel, v.projectToken == startToken else { return }
+                    if v.material.media[startClip.path] == nil { v.material.media[startClip.path] = media }
+                }
+            }
+
+            let found: (subject: VideoFinder.Subject, track: VideoTrack)?
+            do {
+                guard let videoRef = await MainActor.run(body: { [weak self] in self?.host?.videoModel }) else {
+                    throw AssistantError(code: .unavailable, message: "RawBoy Desktop is shutting down.")
+                }
+                found = try await videoRef.findSubjectFollow(for: startClip, media: media, at: sourceTime, work: work)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let err as AssistantError {
+                throw err
+            } catch {
+                throw AssistantError(code: .failed, message: "Could not follow subject in \(startClip.name): \(error.localizedDescription)")
+            }
+            try work.check()
+
+            guard let result = found else {
+                throw AssistantError(
+                    code: .failed,
+                    message: "Nobody and nothing to follow was found in \(startClip.name) at \(AssistantJSON.round3(sourceTime)) s; nothing changed."
+                )
+            }
+
+            let followedKind: String
+            switch result.subject {
+            case .person: followedKind = "person"
+            case .face: followedKind = "face"
+            case .thing, .chest, .groin: followedKind = "something that draws the eye"
+            }
+
+            let attempt: @MainActor @Sendable () -> Result<AssistantJSON, AssistantError>? = { [weak self] in
+                guard jobs.snapshot(id: jobID)?.state == .running else {
+                    return .failure(AssistantError(code: .failed, message: "Job was cancelled."))
+                }
+                guard let self, let host = self.host else {
+                    return .failure(AssistantError(code: .unavailable, message: "RawBoy Desktop is shutting down."))
+                }
+                guard host.isAssistantEnabled else {
+                    return .failure(AssistantError(code: .off, message: AssistantPreferences.offMessage))
+                }
+                guard !host.isStopped else {
+                    return .failure(AssistantError(code: .not_allowed, message: Self.stoppedMessage))
+                }
+                let video = host.videoModel
+                if video.isDragging { return nil }
+                guard video.projectToken == startToken else {
+                    return .failure(AssistantError(
+                        code: .stale,
+                        message: "A different project was opened while following; nothing changed."
+                    ))
+                }
+                guard let current = video.project.clips.first(where: { $0.id == startClip.id }),
+                      current.hasPicture(of: startClip)
+                else {
+                    return .failure(AssistantError(
+                        code: .stale,
+                        message: "\(startClip.name) was removed, turned, mirrored or replaced while following; nothing changed."
+                    ))
+                }
+                if let vID = capturedVersion, !video.project.versions.contains(where: { $0.id == vID }) {
+                    return .failure(AssistantError(
+                        code: .stale,
+                        message: "Version '\(vID.uuidString)' was removed while following; nothing changed."
+                    ))
+                }
+
+                let undoLabel = "Claude: follow in \(startClip.name)"
+                video.edit(label: undoLabel, byAssistant: true) { p in
+                    p.applyFollow(result.track, to: startClip.id, in: capturedVersion)
+                }
+
+                var out: [String: AssistantJSON] = [
+                    "revision": .int(video.revision),
+                    "clip": .string(startClip.id.uuidString),
+                    "at": .seconds(sourceTime),
+                    "followed": .string(followedKind),
+                ]
+                if let vID = capturedVersion {
+                    out["version"] = .string(vID.uuidString)
+                }
+                jobs.finish(id: jobID, result: .object(out))
+                return .success(.object(out))
+            }
+
+            var commit = await attempt()
+            while commit == nil {
+                try work.check()
+                try await Task.sleep(nanoseconds: 100_000_000)
+                commit = await attempt()
+            }
+            switch commit! {
+            case .success(let json): return json
+            case .failure(let err): throw err
+            }
+        }
+
+        return .object([
+            "job": .string(snap.id),
+            "state": .string(snap.state.rawValue),
+            "clip": .string(startClip.id.uuidString),
+        ])
+    }
+
     // MARK: - video_edit, video_undo, video_show
 
     /** Waits up to `dragWaitSeconds` while a mouse drag is in progress; re-checks enabled/stopped on each tick. */
@@ -1593,8 +2107,11 @@ final class AssistantHandler {
         let callToken = host.beginCall(label: menuLabel)
         defer { host.endCall(callToken) }
 
-        let catalog = try await catalogContextIfNeeded(for: ops)
         let video = host.videoModel
+        var catalog = try await catalogContextIfNeeded(for: ops)
+        // Read remembered Auto Cover preferences without writing them; Detection is never lower than standard.
+        catalog.defaultAutoCoverKind = video.rememberedAutoCoverKind
+        catalog.defaultAutoCoverDetection = max(VideoCoverDetection.standard, video.rememberedAutoCoverDetection)
 
         // Worked out on a copy away from the main actor (seconds for hundreds of operations), then put in if nothing has
         // changed meanwhile. The checks and the edit have no `await` between them: Stop comes before the whole edit or after it.
@@ -1603,15 +2120,19 @@ final class AssistantHandler {
             try await waitForDragToEnd(host: host)
             try mayChange(host, expectedRevision)
             let base = video.project
+            let capturedCatalog = catalog
             let outcome = try await Task.detached(priority: .userInitiated) {
-                try AssistantEdits.apply(ops, to: base, catalog: catalog)
+                try AssistantEdits.apply(ops, to: base, catalog: capturedCatalog)
             }.value
             if video.isDragging { continue }
             try mayChange(host, expectedRevision)
             // The same revision, but something was found out about the clips in the background: that must not get lost.
             guard video.project == base else { continue }
             let changed = outcome.project != base
-            if changed { video.edit(nil, carry: false, label: menuLabel, byAssistant: true) { $0 = outcome.project } }
+            if changed {
+                if outcome.project.autoCover != base.autoCover { video.coverTrouble = [:] }
+                video.edit(nil, carry: false, label: menuLabel, byAssistant: true) { $0 = outcome.project }
+            }
             done = (outcome, changed)
         }
         guard let (outcome, changed) = done else {
@@ -1656,6 +2177,10 @@ final class AssistantHandler {
                 message: "The newest undo step was made by the user, not Claude. video_undo can only undo Claude's own newest step."
             )
         }
+        guard let targetProject = video.nextUndoProject else {
+            throw AssistantError(code: .invalid, message: "There is nothing to undo.")
+        }
+        try AssistantEdits.verifyUndoCovers(current: video.project, target: targetProject)
 
         let undoneLabel = video.undoLabel ?? ""
         video.undo()
@@ -1807,6 +2332,12 @@ final class AssistantHandler {
         return resolved
     }
 
+    /** Why [url] can't be read for a client: reading a file that is only in the cloud would start a download. */
+    private nonisolated static func offlineReason(_ url: URL) -> String? {
+        VideoFileStamp.isOffline(atPath: url.path)
+            ? "\(url.lastPathComponent) is only in the cloud, not on this Mac. Ask the user to download it first." : nil
+    }
+
     // MARK: - rawboy_find_media
 
     private func handleFindMedia(_ args: [String: AssistantJSON]) async throws -> AssistantJSON {
@@ -1941,7 +2472,7 @@ final class AssistantHandler {
         let approvals = host.approvals
 
         // Every path is looked at before the job starts, away from the main actor: hundreds of them read the disk a lot.
-        let sourcePaths = video.project.sourcePaths
+        let sourcePaths = projectSourcePaths(for: video)
         let (projectFiles, files) = try await Task.detached(priority: .userInitiated) {
             let known = AssistantPaths.ProjectFiles(sourcePaths)
             var files: [(file: AssistantPaths.ResolvedPath, allowed: Bool)] = []
@@ -2013,6 +2544,7 @@ final class AssistantHandler {
                     existingMedia: loadedMedia,
                     existingStills: loadedStills,
                     isCancelled: { work.isCancelled },
+                    canRead: { Self.offlineReason($0) },
                     onStatus: { text in
                         jobs.updateProgress(id: jobID, progress: base, detail: text)
                     }
@@ -2040,7 +2572,7 @@ final class AssistantHandler {
                 guard jobs.snapshot(id: jobID)?.state == .running else {
                     return .failure(AssistantError(code: .failed, message: "Job was cancelled."))
                 }
-                guard let host = self?.host else {
+                guard let self, let host = self.host else {
                     return .failure(AssistantError(code: .unavailable, message: "RawBoy Desktop is shutting down."))
                 }
                 guard host.isAssistantEnabled else {
@@ -3542,6 +4074,968 @@ final class AssistantHandler {
             data: renderOutcome.composed.jpegData.base64EncodedString()
         )
         return (.object(meta), imagePayload)
+    }
+
+    // MARK: - video_montage
+
+    private func handleMontage(_ args: [String: AssistantJSON]) async throws -> AssistantJSON {
+        try validateKeys(
+            args,
+            allowed: ["files", "music", "pace", "transitions", "preset", "width", "height", "fps", "clip_sound", "seed", "expected_revision"]
+        )
+        let host = try requireHost()
+        let video = host.videoModel
+        let expectedRevision = try requiredInt(args, "expected_revision")
+
+        guard let rawFiles = args["files"], rawFiles != .null, let fileItems = rawFiles.arrayValue, !fileItems.isEmpty else {
+            throw AssistantError(code: .invalid, message: "Argument 'files' must be a non-empty array of absolute file paths.")
+        }
+        guard fileItems.count <= AssistantCatalog.maxImportPaths else {
+            throw AssistantError(code: .invalid, message: "Argument 'files' has \(fileItems.count) entries; pass at most \(AssistantCatalog.maxImportPaths) files.")
+        }
+        var rawFileStrings: [String] = []
+        rawFileStrings.reserveCapacity(fileItems.count)
+        for item in fileItems {
+            guard let s = item.stringValue, !s.isEmpty else {
+                throw AssistantError(code: .invalid, message: "Each entry in 'files' must be a non-empty string.")
+            }
+            rawFileStrings.append(s)
+        }
+
+        let rawMusic = try optionalString(args, "music")
+        if let rawMusic, rawMusic.isEmpty {
+            throw AssistantError(code: .invalid, message: "Argument 'music' must be a non-empty file path when provided.")
+        }
+
+        let pace: MontagePace
+        if let paceStr = try optionalString(args, "pace") {
+            guard let p = MontagePace(rawValue: paceStr) else {
+                throw AssistantError(code: .invalid, message: "Invalid value '\(paceStr)' for 'pace'.", allowed: AssistantCatalog.montagePaces)
+            }
+            pace = p
+        } else {
+            pace = .medium
+        }
+
+        let style: MontageStyle
+        if let transStr = try optionalString(args, "transitions") {
+            guard let st = MontageStyle(rawValue: transStr) else {
+                throw AssistantError(code: .invalid, message: "Invalid value '\(transStr)' for 'transitions'.", allowed: AssistantCatalog.montageTransitions)
+            }
+            style = st
+        } else {
+            style = .mixed
+        }
+
+        let presetStr = try optionalString(args, "preset")
+        let widthArg = try optionalInt(args, "width")
+        let heightArg = try optionalInt(args, "height")
+        if presetStr != nil && (widthArg != nil || heightArg != nil) {
+            throw AssistantError(code: .invalid, message: "Pass either 'preset' or 'width'+'height', not both.")
+        }
+        if (widthArg != nil) != (heightArg != nil) {
+            throw AssistantError(code: .invalid, message: "Provide both 'width' and 'height' together (or use 'preset').")
+        }
+
+        let frameSize: VideoFrameSize
+        if let presetStr {
+            guard let found = VideoFrameSize.presets.first(where: { $0.label == presetStr }) else {
+                throw AssistantError(
+                    code: .invalid,
+                    message: "Unknown frame preset '\(presetStr)'.",
+                    allowed: VideoFrameSize.presets.map(\.label)
+                )
+            }
+            frameSize = found
+        } else if let w = widthArg, let h = heightArg {
+            let range = AssistantEdits.versionDimensionRange
+            guard range.contains(w), w % 2 == 0 else {
+                throw AssistantError(code: .invalid, message: "Argument 'width' (\(w)) must be an even integer in [\(range.lowerBound), \(range.upperBound)].")
+            }
+            guard range.contains(h), h % 2 == 0 else {
+                throw AssistantError(code: .invalid, message: "Argument 'height' (\(h)) must be an even integer in [\(range.lowerBound), \(range.upperBound)].")
+            }
+            frameSize = VideoFrameSize(width: w, height: h, label: "\(w) × \(h)")
+        } else {
+            frameSize = VideoFrameSize.presets[0]
+        }
+
+        let fps: Double
+        if let fpsArg = try optionalDouble(args, "fps") {
+            guard let matched = VideoProject.frameRates.first(where: { abs($0 - fpsArg) < 1e-4 }) else {
+                throw AssistantError(
+                    code: .invalid,
+                    message: "Argument 'fps' (\(AssistantJSON.round3(fpsArg))) is not a supported frame rate.",
+                    allowed: VideoProject.frameRates.map { VideoRate.label($0) }
+                )
+            }
+            fps = matched
+        } else {
+            fps = 30.0
+        }
+
+        let clipSound = try optionalBool(args, "clip_sound") ?? false
+
+        let seed: UInt32
+        if let seedArg = try optionalInt(args, "seed") {
+            guard seedArg >= 0, seedArg <= Int(UInt32.max) else {
+                throw AssistantError(code: .invalid, message: "Argument 'seed' must be an integer between 0 and \(UInt32.max).")
+            }
+            seed = UInt32(seedArg)
+        } else {
+            seed = UInt32.random(in: 1...UInt32.max)
+        }
+
+        try await waitForDragToEnd(host: host)
+        try mayChange(host, expectedRevision)
+        try refuseWhileBusy(video)
+        if let reason = video.flushForProjectSwitch() {
+            throw AssistantError(
+                code: .not_allowed,
+                message: "\(reason) Ask the user to save it in RawBoy Desktop, or call video_project with action 'save_as'."
+            )
+        }
+
+        let startToken = video.projectToken
+        let startRevision = video.revision
+        let approvals = host.approvals
+        let sourcePaths = projectSourcePaths(for: video)
+
+        let (projectFiles, resolvedFiles, resolvedMusic) = try await Task.detached(priority: .userInitiated) {
+            let known = AssistantPaths.ProjectFiles(sourcePaths)
+            var checkedFiles: [(file: AssistantPaths.ResolvedPath, allowed: Bool)] = []
+            for raw in rawFileStrings {
+                let file: AssistantPaths.ResolvedPath
+                do { file = try AssistantPaths.resolve(raw) } catch {
+                    throw AssistantError(code: .invalid, message: "\(error.localizedDescription) ('\((raw as NSString).lastPathComponent)')")
+                }
+                let allowed = known.contains(file) || approvals.isAllowedOffMain(file.path)
+                if allowed {
+                    switch AssistantPaths.statEntry(atPath: file.path) {
+                    case .regular: break
+                    case .directory:
+                        throw AssistantError(
+                            code: .invalid,
+                            message: "'\(file.lastComponent)' is a folder; call rawboy_find_media first to list files inside it, then pass those file paths."
+                        )
+                    case nil:
+                        throw AssistantError(code: .not_found, message: "File '\(file.lastComponent)' does not exist.")
+                    case .other:
+                        throw AssistantError(code: .invalid, message: "'\(file.lastComponent)' is not a regular file.")
+                    }
+                }
+                checkedFiles.append((file, allowed))
+            }
+            var checkedMusic: (file: AssistantPaths.ResolvedPath, allowed: Bool)?
+            if let rawMusic {
+                let mFile: AssistantPaths.ResolvedPath
+                do { mFile = try AssistantPaths.resolve(rawMusic) } catch {
+                    throw AssistantError(code: .invalid, message: "\(error.localizedDescription) ('\((rawMusic as NSString).lastPathComponent)')")
+                }
+                let allowed = known.contains(mFile) || approvals.isAllowedOffMain(mFile.path)
+                if allowed {
+                    switch AssistantPaths.statEntry(atPath: mFile.path) {
+                    case .regular: break
+                    case .directory:
+                        throw AssistantError(code: .invalid, message: "'\(mFile.lastComponent)' is a folder; pass a sound file path for 'music'.")
+                    case nil:
+                        throw AssistantError(code: .not_found, message: "Music file '\(mFile.lastComponent)' does not exist.")
+                    case .other:
+                        throw AssistantError(code: .invalid, message: "'\(mFile.lastComponent)' is not a regular file.")
+                    }
+                }
+                checkedMusic = (mFile, allowed)
+            }
+            return (known, checkedFiles, checkedMusic)
+        }.value
+
+        guard host.isAssistantEnabled else { throw AssistantError(code: .off, message: AssistantPreferences.offMessage) }
+        guard !host.isStopped else { throw AssistantError(code: .not_allowed, message: Self.stoppedMessage) }
+
+        var unapprovedFiles = resolvedFiles
+        if let resolvedMusic { unapprovedFiles.append(resolvedMusic) }
+        var missingFolders: [AssistantPaths.ResolvedPath] = []
+        for f in unapprovedFiles where !f.allowed {
+            let folderToAsk = AssistantPaths.statEntry(atPath: f.file.path) == .directory ? f.file : f.file.parent
+            if !missingFolders.contains(folderToAsk) { missingFolders.append(folderToAsk) }
+        }
+        var refusal: AssistantError?
+        for folder in missingFolders.prefix(AssistantFolderApprovals.maxWaitingRequests) {
+            do { _ = try requireApprovedFolder(folder.path, host: host) } catch let e as AssistantError { refusal = refusal ?? e }
+        }
+        if let refusal { throw refusal }
+        if missingFolders.count <= AssistantFolderApprovals.maxWaitingRequests,
+           let hidden = unapprovedFiles.first(where: { !$0.allowed && !approvals.isAllowed($0.file) }) {
+            throw Self.hiddenFile(hidden.file)
+        }
+
+        let jobs = host.jobs
+        try checkRoom(jobs)
+
+        let fileURLs = resolvedFiles.map(\.file.url)
+        let musicURL = resolvedMusic?.file.url
+        let existingMedia = video.material.media
+        let existingStills = video.material.stills
+
+        let snap = jobs.start(kind: "montage", label: "making a montage") { [weak self] jobID, work in
+            let built: VideoMontageBuilt
+            do {
+                built = try await VideoEditorModel.buildMontage(
+                    files: fileURLs,
+                    music: musicURL,
+                    pace: pace,
+                    style: style,
+                    size: frameSize,
+                    fps: fps,
+                    seed: seed,
+                    clipSound: clipSound,
+                    strictMusic: true,
+                    existingMedia: existingMedia,
+                    existingStills: existingStills,
+                    isCancelled: { work.isCancelled },
+                    canRead: { url in
+                        guard approvals.isAllowedOffMain(url.path) || projectFiles.contains(url.path) else {
+                            return "Folder is no longer approved for Claude."
+                        }
+                        if url.pathExtension.lowercased() == "rbraw" {
+                            return "\(url.lastPathComponent) is a RAW take: bring it in with video_import first."
+                        }
+                        return Self.offlineReason(url)
+                    },
+                    onStatus: { text in
+                        jobs.updateProgress(id: jobID, progress: 0.4, detail: text)
+                    }
+                )
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let fail as VideoMontageFailure {
+                throw AssistantError(code: .failed, message: fail.message)
+            } catch let err as AssistantError {
+                throw err
+            } catch {
+                throw AssistantError(code: .failed, message: error.localizedDescription)
+            }
+            try work.check()
+
+            let attempt: @MainActor @Sendable () -> Result<AssistantJSON, AssistantError>? = { [weak self] in
+                guard jobs.snapshot(id: jobID)?.state == .running else {
+                    return .failure(AssistantError(code: .failed, message: "Job was cancelled."))
+                }
+                guard let self, let host = self.host else {
+                    return .failure(AssistantError(code: .unavailable, message: "RawBoy Desktop is shutting down."))
+                }
+                guard host.isAssistantEnabled else {
+                    return .failure(AssistantError(code: .off, message: AssistantPreferences.offMessage))
+                }
+                guard !host.isStopped else {
+                    return .failure(AssistantError(code: .not_allowed, message: Self.stoppedMessage))
+                }
+                let video = host.videoModel
+                if video.isDragging { return nil }
+                if video.busy != nil {
+                    return .failure(AssistantError(code: .app_busy, message: "RawBoy Desktop is importing files for the user; nothing was replaced."))
+                }
+                if let reason = video.flushForProjectSwitch() {
+                    return .failure(AssistantError(
+                        code: .not_allowed,
+                        message: "\(reason) Nothing was replaced."
+                    ))
+                }
+                guard video.projectToken == startToken, video.revision == startRevision else {
+                    return .failure(AssistantError(
+                        code: .not_allowed,
+                        message: "The project changed while the montage was being made; nothing was replaced."
+                    ))
+                }
+
+                let replacedHadAutoCover = video.project.autoCover != nil
+                jobs.setProtectedFromCancelAll(jobID, true)
+                defer { jobs.setProtectedFromCancelAll(jobID, false) }
+                video.applyBuiltMontage(built)
+                host.switchToVideoMode()
+
+                var out: [String: AssistantJSON] = [
+                    "revision": .int(video.revision),
+                    "clips": .int(built.project.clips.count),
+                    "duration": .seconds(built.project.duration),
+                    "bpm": .seconds(built.bpm),
+                    "width": .int(built.project.width),
+                    "height": .int(built.project.height),
+                    "fps": .seconds(built.project.fps),
+                    "seed": .int(Int(seed)),
+                    "auto_cover": .bool(false),
+                ]
+                if !built.problems.isEmpty {
+                    out["problems"] = .array(built.problems.prefix(Self.maxErrorListEntries).map { prob in
+                        .object([
+                            "name": .string((prob.path as NSString).lastPathComponent),
+                            "message": .string(prob.message),
+                        ])
+                    })
+                    if built.problems.count > Self.maxErrorListEntries {
+                        out["problems_truncated"] = .int(built.problems.count - Self.maxErrorListEntries)
+                    }
+                }
+                if replacedHadAutoCover {
+                    out["warnings"] = .array([
+                        .string("Auto Cover is off in the new montage (it was on in the replaced project)."),
+                    ])
+                }
+                jobs.finish(id: jobID, result: .object(out))
+                return .success(.object(out))
+            }
+
+            var commit = await attempt()
+            while commit == nil {
+                try work.check()
+                try await Task.sleep(nanoseconds: 100_000_000)
+                commit = await attempt()
+            }
+            switch commit! {
+            case .success(let json): return json
+            case .failure(let err): throw err
+            }
+        }
+
+        return .object([
+            "job": .string(snap.id),
+            "state": .string(snap.state.rawValue),
+            "files": .int(fileURLs.count),
+        ])
+    }
+
+    // MARK: - video_music
+
+    private func handleMusic(_ args: [String: AssistantJSON]) async throws -> AssistantJSON {
+        try validateKeys(
+            args,
+            allowed: [
+                "action",
+                "path", "at", "loop", "volume", "fade_in", "fade_out",
+                "description", "seconds", "tempo", "seed", "add",
+                "song", "expected_revision",
+            ]
+        )
+        let action = try requiredString(args, "action", allowed: AssistantCatalog.musicActions)
+        switch action {
+        case "add":
+            let allowed = ["action", "at", "expected_revision", "fade_in", "fade_out", "instance", "loop", "path", "volume"]
+            for key in args.keys.sorted() where !allowed.contains(key) {
+                throw AssistantError(code: .invalid, message: "Argument '\(key)' is not allowed when action is 'add'.", allowed: allowed)
+            }
+            return try await handleMusicAdd(args)
+        case "generate":
+            let allowed = ["action", "add", "description", "instance", "seconds", "seed", "tempo"]
+            for key in args.keys.sorted() where !allowed.contains(key) {
+                throw AssistantError(code: .invalid, message: "Argument '\(key)' is not allowed when action is 'generate'.", allowed: allowed)
+            }
+            return try handleMusicGenerate(args)
+        case "align":
+            let allowed = ["action", "expected_revision", "instance", "song"]
+            for key in args.keys.sorted() where !allowed.contains(key) {
+                throw AssistantError(code: .invalid, message: "Argument '\(key)' is not allowed when action is 'align'.", allowed: allowed)
+            }
+            return try await handleMusicAlign(args)
+        default:
+            throw AssistantError(code: .invalid, message: "Invalid action '\(action)'.", allowed: AssistantCatalog.musicActions)
+        }
+    }
+
+    private func handleMusicAdd(_ args: [String: AssistantJSON]) async throws -> AssistantJSON {
+        let host = try requireHost()
+        let video = host.videoModel
+        let rawPath = try requiredString(args, "path")
+        let expectedRevision = try requiredInt(args, "expected_revision")
+        let atArg = try optionalDouble(args, "at")
+        let loopArg = try optionalBool(args, "loop")
+        let volumeArg = try optionalDouble(args, "volume")
+        let fadeInArg = try optionalDouble(args, "fade_in")
+        let fadeOutArg = try optionalDouble(args, "fade_out")
+
+        if let atArg {
+            guard atArg >= 0, atArg <= AssistantEdits.maxTimelineTime else {
+                throw AssistantError(code: .invalid, message: "Argument 'at' must be between 0 and \(Int(AssistantEdits.maxTimelineTime)) seconds.")
+            }
+        }
+        if let v = volumeArg, (v < AssistantEdits.clipVolumeRange.lowerBound - 1e-9 || v > AssistantEdits.clipVolumeRange.upperBound + 1e-9) {
+            throw AssistantError(code: .invalid, message: "Argument 'volume' must be in [0, 1.5].")
+        }
+        if let f = fadeInArg, (f < AssistantEdits.audioFadeRange.lowerBound - 1e-9 || f > AssistantEdits.audioFadeRange.upperBound + 1e-9) {
+            throw AssistantError(code: .invalid, message: "Argument 'fade_in' must be in [0, 10].")
+        }
+        if let f = fadeOutArg, (f < AssistantEdits.audioFadeRange.lowerBound - 1e-9 || f > AssistantEdits.audioFadeRange.upperBound + 1e-9) {
+            throw AssistantError(code: .invalid, message: "Argument 'fade_out' must be in [0, 10].")
+        }
+
+        let callToken = host.beginCall(label: "Claude: adding music")
+        defer { host.endCall(callToken) }
+
+        try await waitForDragToEnd(host: host)
+        try mayChange(host, expectedRevision)
+
+        let approvals = host.approvals
+        let sourcePaths = projectSourcePaths(for: video)
+        let (projectFiles, resolvedFile, allowed) = try await Task.detached(priority: .userInitiated) {
+            let known = AssistantPaths.ProjectFiles(sourcePaths)
+            let file: AssistantPaths.ResolvedPath
+            do { file = try AssistantPaths.resolve(rawPath) } catch {
+                throw AssistantError(code: .invalid, message: error.localizedDescription)
+            }
+            let isAllowed = known.contains(file) || approvals.isAllowedOffMain(file.path)
+            if isAllowed {
+                switch AssistantPaths.statEntry(atPath: file.path) {
+                case .regular:
+                    if VideoFileStamp.isOffline(atPath: file.path) {
+                        throw AssistantError(code: .unavailable, message: "\(file.lastComponent) is only in the cloud, not on this Mac. Ask the user to download it first.")
+                    }
+                case nil:
+                    throw AssistantError(code: .not_found, message: "File '\(file.lastComponent)' does not exist.")
+                default:
+                    throw AssistantError(code: .invalid, message: "'\(file.lastComponent)' is not a regular file.")
+                }
+            }
+            return (known, file, isAllowed)
+        }.value
+
+        guard host.isAssistantEnabled else { throw AssistantError(code: .off, message: AssistantPreferences.offMessage) }
+        guard !host.isStopped else { throw AssistantError(code: .not_allowed, message: Self.stoppedMessage) }
+
+        if !allowed {
+            _ = try requireApprovedFolder(resolvedFile.parent.path, host: host)
+            throw Self.hiddenFile(resolvedFile)
+        }
+
+        let existingMedia = video.material.media
+        let media: VideoMedia
+        do {
+            media = try await VideoEditorModel.loadAudioTrack(resolvedFile.url, existingMedia: existingMedia)
+        } catch {
+            throw AssistantError(code: .failed, message: error.localizedDescription)
+        }
+
+        try await waitForDragToEnd(host: host)
+        try mayChange(host, expectedRevision)
+        guard approvals.isAllowed(resolvedFile) || projectFiles.contains(resolvedFile) else {
+            throw AssistantError(code: .not_allowed, message: "Folder is no longer approved for Claude.")
+        }
+
+        let firstMusic = !video.project.audio.contains { !$0.isVoice }
+        let start = atArg ?? 0
+        let shouldLoop = loopArg ?? (firstMusic && atArg == nil)
+        let volume = volumeArg.map { min(AssistantEdits.clipVolumeRange.upperBound, max(AssistantEdits.clipVolumeRange.lowerBound, $0)) } ?? 1.0
+        let fadeIn = fadeInArg.map { min(AssistantEdits.audioFadeRange.upperBound, max(AssistantEdits.audioFadeRange.lowerBound, $0)) } ?? 0.0
+        let fadeOut = fadeOutArg.map { min(AssistantEdits.audioFadeRange.upperBound, max(AssistantEdits.audioFadeRange.lowerBound, $0)) } ?? 2.0
+
+        let added = video.insertAudioTrack(
+            media,
+            at: start,
+            voice: false,
+            loop: shouldLoop,
+            volume: volume,
+            fadeIn: fadeIn,
+            fadeOut: fadeOut,
+            label: "Claude: add music \(resolvedFile.lastComponent)",
+            byAssistant: true
+        )
+
+        return .object([
+            "action": .string("add"),
+            "id": .string(added.id.uuidString),
+            "name": .string(added.name),
+            "start": .seconds(added.start),
+            "loop": .bool(added.loop),
+            "volume": .seconds(added.volume),
+            "fade_in": .seconds(added.fadeIn),
+            "fade_out": .seconds(added.fadeOut),
+            "file_duration": .seconds(media.duration),
+            "revision": .int(video.revision),
+            "duration": .seconds(video.project.duration),
+        ])
+    }
+
+    private func handleMusicGenerate(_ args: [String: AssistantJSON]) throws -> AssistantJSON {
+        let host = try requireHost()
+        let video = host.videoModel
+
+        let rawDescription = try requiredString(args, "description")
+        let cleanDescription = AssistantSanitize.cleanSingleLine(rawDescription)
+        guard !cleanDescription.isEmpty else {
+            throw AssistantError(code: .invalid, message: "Argument 'description' must be a non-empty string.")
+        }
+        guard cleanDescription.count <= AssistantCatalog.maxMusicDescriptionLength else {
+            throw AssistantError(
+                code: .invalid,
+                message: "Argument 'description' must be at most \(AssistantCatalog.maxMusicDescriptionLength) characters (got \(cleanDescription.count))."
+            )
+        }
+
+        guard let seconds = try optionalDouble(args, "seconds") else {
+            throw AssistantError(code: .invalid, message: "Missing required number argument 'seconds'.")
+        }
+        guard seconds >= VideoMusicRules.lengths.lowerBound - 1e-9, seconds <= VideoMusicRules.lengths.upperBound + 1e-9 else {
+            throw AssistantError(
+                code: .invalid,
+                message: "Argument 'seconds' (\(AssistantJSON.round3(seconds))) must be in [\(Int(VideoMusicRules.lengths.lowerBound)), \(Int(VideoMusicRules.lengths.upperBound))]."
+            )
+        }
+        let clampedSeconds = min(VideoMusicRules.lengths.upperBound, max(VideoMusicRules.lengths.lowerBound, seconds))
+
+        let tempoArg = try optionalInt(args, "tempo")
+        if let tempoArg, !VideoMusicRules.tempos.contains(tempoArg) {
+            throw AssistantError(
+                code: .invalid,
+                message: "Argument 'tempo' (\(tempoArg)) must be in [\(VideoMusicRules.tempos.lowerBound), \(VideoMusicRules.tempos.upperBound)] BPM."
+            )
+        }
+
+        let seedValue: UInt64
+        if let seedArg = try optionalInt(args, "seed") {
+            guard seedArg >= 0, seedArg <= Int(UInt32.max) else {
+                throw AssistantError(code: .invalid, message: "Argument 'seed' must be an integer between 0 and \(UInt32.max).")
+            }
+            seedValue = UInt64(seedArg)
+        } else {
+            seedValue = UInt64.random(in: 0..<(1 << 32))
+        }
+
+        let shouldAdd = try optionalBool(args, "add") ?? true
+
+        guard let maker = video.musicMaker else {
+            throw AssistantError(code: .unavailable, message: "Generate Music is not available in this host.")
+        }
+        if let why = maker.unavailable {
+            throw AssistantError(code: .unavailable, message: why)
+        }
+        guard video.musicInstalled else {
+            throw AssistantError(
+                code: .unavailable,
+                message: "The music model is not installed. Ask the user to open Generate Music in RawBoy Desktop to download it; Claude never downloads models."
+            )
+        }
+        guard video.music.work == nil else {
+            throw AssistantError(
+                code: .app_busy,
+                message: "Generate Music is already running in RawBoy Desktop. Wait until it finishes and try again."
+            )
+        }
+        let jobs = host.jobs
+        if jobs.list().contains(where: { $0.kind == "music_generate" && $0.state == .running }) {
+            throw AssistantError(
+                code: .app_busy,
+                message: "Music is already being generated for Claude. Wait for that job to finish or cancel it first."
+            )
+        }
+        try checkRoom(jobs)
+
+        let request = VideoMusicRequest(
+            prompt: VideoMusicRules.prompt(cleanDescription, bpm: tempoArg),
+            seconds: clampedSeconds + VideoMusicRules.spare,
+            seed: seedValue
+        )
+        let modelsFolder = video.musicFolder
+        let startToken = video.projectToken
+
+        let snap = jobs.start(kind: "music_generate", label: "making music") { [weak self] jobID, work in
+            let progressTicker = Task {
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 200_000_000)
+                    guard !Task.isCancelled, !work.isCancelled else { return }
+                    jobs.updateProgress(id: jobID, progress: min(0.95, work.progress))
+                }
+            }
+            defer { progressTicker.cancel() }
+
+            let generated: VideoMusicAudio
+            do {
+                generated = try await maker.make(request, models: modelsFolder, work: work)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let failure as VideoMusicFailure {
+                if failure.message.localizedCaseInsensitiveContains("already being made") {
+                    throw AssistantError(code: .app_busy, message: failure.message)
+                }
+                throw AssistantError(code: .failed, message: failure.message)
+            } catch let err as AssistantError {
+                throw err
+            } catch {
+                throw AssistantError(code: .failed, message: error.localizedDescription)
+            }
+            try work.check()
+
+            let finishedTrack = VideoMusicFinish.track(generated, seconds: clampedSeconds)
+            let wavData = VideoMusicFinish.wav(finishedTrack)
+            try work.check()
+
+            // Checked before the file is written, so that nothing is left on the disk for a project that is gone.
+            let targetFolder: URL = try await MainActor.run { [weak self] in
+                guard jobs.snapshot(id: jobID)?.state == .running else { throw CancellationError() }
+                guard let host = self?.host else {
+                    throw AssistantError(code: .unavailable, message: "RawBoy Desktop is shutting down.")
+                }
+                guard host.isAssistantEnabled else { throw AssistantError(code: .off, message: AssistantPreferences.offMessage) }
+                guard !host.isStopped else { throw AssistantError(code: .not_allowed, message: Self.stoppedMessage) }
+                guard host.videoModel.projectToken == startToken else {
+                    throw AssistantError(code: .stale, message: "A different project was opened while generating music; nothing was saved.")
+                }
+                return host.videoModel.recordingFolder
+            }
+
+            let writtenURL: URL
+            do {
+                writtenURL = try AssistantPaths.writeFreeMusicWAV(wavData, in: targetFolder)
+            } catch let err as AssistantError {
+                throw err
+            } catch {
+                throw AssistantError(code: .failed, message: "Cannot save generated music: \(error.localizedDescription)")
+            }
+            try work.check()
+
+            let loadedMedia: VideoMedia?
+            if shouldAdd {
+                do {
+                    loadedMedia = try await VideoEditorModel.loadAudioTrack(writtenURL)
+                } catch {
+                    throw AssistantError(code: .failed, message: error.localizedDescription)
+                }
+            } else {
+                loadedMedia = nil
+            }
+            try work.check()
+
+            let attempt: @MainActor @Sendable () -> Result<AssistantJSON, AssistantError>? = { [weak self] in
+                guard jobs.snapshot(id: jobID)?.state == .running else {
+                    return .failure(AssistantError(code: .failed, message: "Job was cancelled."))
+                }
+                guard let self, let host = self.host else {
+                    return .failure(AssistantError(code: .unavailable, message: "RawBoy Desktop is shutting down."))
+                }
+                guard host.isAssistantEnabled else {
+                    return .failure(AssistantError(code: .off, message: AssistantPreferences.offMessage))
+                }
+                guard !host.isStopped else {
+                    return .failure(AssistantError(code: .not_allowed, message: Self.stoppedMessage))
+                }
+                let video = host.videoModel
+                if video.isDragging { return nil }
+                guard video.projectToken == startToken else {
+                    return .failure(AssistantError(
+                        code: .stale,
+                        message: "A different project was opened while generating music; \(writtenURL.lastPathComponent) was saved but not added."
+                    ))
+                }
+
+                self.recordGeneratedFile(writtenURL.path, for: startToken)
+
+                var out: [String: AssistantJSON] = [
+                    "action": .string("generate"),
+                    "name": .string(writtenURL.lastPathComponent),
+                    "path": .string(writtenURL.path),
+                    "seconds": .seconds(finishedTrack.seconds),
+                    "seed": .int(Int(seedValue)),
+                    "added": .bool(shouldAdd),
+                ]
+                if shouldAdd, let loadedMedia {
+                    let place = VideoMusicRules.placement(track: finishedTrack.seconds, video: video.project.duration)
+                    let start = place.at ?? 0
+                    let hasNonVoice = video.project.audio.contains { !$0.isVoice }
+                    let shouldLoop = place.loop ?? (!hasNonVoice && place.at == nil)
+                    let added = video.insertAudioTrack(
+                        loadedMedia,
+                        at: start,
+                        voice: false,
+                        loop: shouldLoop,
+                        label: "Claude: generate music \(writtenURL.lastPathComponent)",
+                        byAssistant: true
+                    )
+                    out["id"] = .string(added.id.uuidString)
+                    out["start"] = .seconds(added.start)
+                    out["loop"] = .bool(added.loop)
+                    out["revision"] = .int(video.revision)
+                    out["duration"] = .seconds(video.project.duration)
+                } else {
+                    video.findBeatsIfNeeded(for: writtenURL.path)
+                    out["revision"] = .int(video.revision)
+                }
+                jobs.finish(id: jobID, result: .object(out))
+                return .success(.object(out))
+            }
+
+            var commit = await attempt()
+            while commit == nil {
+                try work.check()
+                try await Task.sleep(nanoseconds: 100_000_000)
+                commit = await attempt()
+            }
+            switch commit! {
+            case .success(let json): return json
+            case .failure(let err): throw err
+            }
+        }
+
+        return .object([
+            "job": .string(snap.id),
+            "state": .string(snap.state.rawValue),
+            "seconds": .seconds(clampedSeconds),
+        ])
+    }
+
+    private func alignResponse(
+        video: VideoEditorModel,
+        song: VideoAudio,
+        grid: BeatGrid,
+        result: VideoBeatAlign.Result
+    ) -> AssistantJSON {
+        let stayedRows: [AssistantJSON] = result.stayed.prefix(Self.maxErrorListEntries).map { s in
+            .object([
+                "cut": .int(s.cutIndex),
+                "clip_before": .string(s.clipBefore.uuidString),
+                "clip_after": .string(s.clipAfter.uuidString),
+                "at": .seconds(s.at),
+                "reason": .string(s.reason),
+            ])
+        }
+        var out: [String: AssistantJSON] = [
+            "action": .string("align"),
+            "song": .string(song.id.uuidString),
+            "song_name": .string(song.name),
+            "bpm": .seconds(grid.bpm),
+            "moved": .int(result.moved),
+            "already_aligned": .int(result.alreadyAligned),
+            "left": .int(result.left),
+            "largest_move": .seconds(result.largestMove),
+            "stayed": .array(stayedRows),
+            "revision": .int(video.revision),
+            "duration": .seconds(video.project.duration),
+        ]
+        if result.stayed.count > Self.maxErrorListEntries {
+            out["stayed_truncated"] = .int(result.stayed.count - Self.maxErrorListEntries)
+        }
+        return .object(out)
+    }
+
+    private nonisolated static func computeVerifiedBeatAlign(
+        in base: VideoProject,
+        song: VideoAudio,
+        grid: BeatGrid,
+        fileDuration: Double
+    ) throws -> (project: VideoProject, result: VideoBeatAlign.Result) {
+        guard let (aligned, result) = VideoEditorModel.computeBeatAlign(
+            in: base, song: song, grid: grid, fileDuration: fileDuration
+        ) else {
+            throw AssistantError(code: .failed, message: "No beats were found in \(song.name).")
+        }
+        var lineage: [UUID: VideoClip] = [:]
+        for c in base.clips { lineage[c.id] = c }
+        for o in base.overlays where o.light == nil { lineage[o.clip.id] = o.clip }
+        try AssistantEdits.verifyCovers(before: base, after: aligned, lineage: lineage, opIndex: nil)
+        return (aligned, result)
+    }
+
+    private func handleMusicAlign(_ args: [String: AssistantJSON]) async throws -> AssistantJSON {
+        let host = try requireHost()
+        let video = host.videoModel
+        let expectedRevision = try requiredInt(args, "expected_revision")
+        let songArg = try optionalString(args, "song")
+
+        try await waitForDragToEnd(host: host)
+        try mayChange(host, expectedRevision)
+
+        guard video.hasCutsToAlign else {
+            throw AssistantError(code: .invalid, message: "Needs at least two visible clips on the main timeline to align cuts.")
+        }
+
+        let chosenSong: VideoAudio
+        if let songArg {
+            let uuid = try parseUUID(songArg, field: "song")
+            guard let found = video.project.audio.first(where: { $0.id == uuid }) else {
+                let musicIDs = video.project.audio.filter { !$0.isVoice }.prefix(Self.maxErrorListEntries).map { $0.id.uuidString }
+                throw AssistantError(
+                    code: .not_found,
+                    message: "No audio track with id '\(songArg)'.",
+                    allowed: musicIDs.isEmpty ? nil : musicIDs
+                )
+            }
+            guard !found.isVoice else {
+                throw AssistantError(code: .invalid, message: "Audio track '\(found.name)' is a voice-over, not a music track.")
+            }
+            chosenSong = found
+        } else {
+            guard let autoSong = VideoBeatAlign.chooseSong(
+                in: video.project,
+                selected: nil,
+                fileDuration: { video.material.media[$0.path]?.duration ?? 0 }
+            ) else {
+                throw AssistantError(code: .invalid, message: "Add a music track first to align cuts to the beat.")
+            }
+            chosenSong = autoSong
+        }
+
+        // Fast path: beats are already known -> align synchronously in one undo step.
+        if let grid = video.beatGrids[chosenSong.path] {
+            let callToken = host.beginCall(label: "Claude: aligning cuts to the beat")
+            defer { host.endCall(callToken) }
+
+            var fileDuration = video.material.media[chosenSong.path]?.duration ?? 0
+            if fileDuration <= 0 {
+                let url = URL(fileURLWithPath: chosenSong.path)
+                if let loaded = try? await VideoEditorModel.loadAudioTrack(url) {
+                    if video.material.media[chosenSong.path] == nil {
+                        video.material.media[chosenSong.path] = loaded
+                    }
+                    fileDuration = loaded.duration
+                }
+            }
+
+            try await waitForDragToEnd(host: host)
+            try mayChange(host, expectedRevision)
+            guard let liveSong = video.project.audio.first(where: { $0.id == chosenSong.id && !$0.isVoice }) else {
+                throw AssistantError(code: .stale, message: "Music track '\(chosenSong.name)' is no longer in the project.")
+            }
+            let base = video.project
+            let dur = fileDuration
+            let (aligned, result) = try await Task.detached(priority: .userInitiated) {
+                try Self.computeVerifiedBeatAlign(in: base, song: liveSong, grid: grid, fileDuration: dur)
+            }.value
+
+            try await waitForDragToEnd(host: host)
+            try mayChange(host, expectedRevision)
+            guard video.project == base else {
+                throw AssistantError(code: .app_busy, message: "RawBoy Desktop updated clips in the background; try aligning again.")
+            }
+            if result.moved > 0 {
+                video.edit(nil, carry: false, label: "Claude: align cuts to the beat", byAssistant: true) { $0 = aligned }
+            }
+            return alignResponse(video: video, song: liveSong, grid: grid, result: result)
+        }
+
+        if video.beats[chosenSong.path]?.isEmpty == true {
+            throw AssistantError(code: .failed, message: "No beats were found in \(chosenSong.name).")
+        }
+
+        // Slow path: beats are not known yet -> background job.
+        let jobs = host.jobs
+        try checkRoom(jobs)
+
+        let startToken = video.projectToken
+        let songID = chosenSong.id
+        let songPath = chosenSong.path
+        let songName = chosenSong.name
+        let existingMedia = video.material.media
+
+        let snap = jobs.start(kind: "align_beats", label: "aligning cuts to the beat") { [weak self] jobID, work in
+            try work.check()
+            let url = URL(fileURLWithPath: songPath)
+            let loadedMedia: VideoMedia?
+            if let existing = existingMedia[songPath] {
+                loadedMedia = existing
+            } else {
+                do {
+                    loadedMedia = try await VideoEditorModel.loadAudioTrack(url)
+                } catch {
+                    throw AssistantError(code: .failed, message: "Cannot read \(songName): \(error.localizedDescription)")
+                }
+            }
+            try work.check()
+
+            let detected: BeatGrid?
+            do {
+                detected = try await VideoEditorModel.detectBeatGrid(at: url)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                throw AssistantError(code: .failed, message: "Cannot find beats in \(songName): \(error.localizedDescription)")
+            }
+            try work.check()
+
+            guard let grid = detected else {
+                await MainActor.run { [weak self] in
+                    guard let v = self?.host?.videoModel, v.projectToken == startToken else { return }
+                    v.beats[songPath] = []
+                }
+                throw AssistantError(code: .failed, message: "No beats were found in \(songName).")
+            }
+
+            let attempt: @MainActor @Sendable () -> Result<AssistantJSON, AssistantError>? = { [weak self] in
+                guard jobs.snapshot(id: jobID)?.state == .running else {
+                    return .failure(AssistantError(code: .failed, message: "Job was cancelled."))
+                }
+                guard let self, let host = self.host else {
+                    return .failure(AssistantError(code: .unavailable, message: "RawBoy Desktop is shutting down."))
+                }
+                guard host.isAssistantEnabled else {
+                    return .failure(AssistantError(code: .off, message: AssistantPreferences.offMessage))
+                }
+                guard !host.isStopped else {
+                    return .failure(AssistantError(code: .not_allowed, message: Self.stoppedMessage))
+                }
+                let video = host.videoModel
+                if video.isDragging { return nil }
+                guard video.projectToken == startToken else {
+                    return .failure(AssistantError(
+                        code: .stale,
+                        message: "A different project was opened while finding beats; nothing changed."
+                    ))
+                }
+                if let loadedMedia, video.material.media[songPath] == nil {
+                    video.material.media[songPath] = loadedMedia
+                }
+                video.beatGrids[songPath] = grid
+                video.beats[songPath] = grid.beats
+
+                guard video.revision == expectedRevision else {
+                    return .failure(AssistantError(
+                        code: .stale,
+                        message: "Project changed since revision \(expectedRevision); current revision is \(video.revision). Read the timeline again before retrying."
+                    ))
+                }
+                guard video.hasCutsToAlign else {
+                    return .failure(AssistantError(code: .invalid, message: "Needs at least two visible clips on the main timeline to align cuts."))
+                }
+                guard let liveSong = video.project.audio.first(where: { $0.id == songID && !$0.isVoice }) else {
+                    return .failure(AssistantError(code: .stale, message: "Music track '\(songName)' is no longer in the project."))
+                }
+
+                let fileDuration = video.material.media[songPath]?.duration ?? loadedMedia?.duration ?? 0
+                let aligned: VideoProject
+                let result: VideoBeatAlign.Result
+                do {
+                    (aligned, result) = try Self.computeVerifiedBeatAlign(
+                        in: video.project,
+                        song: liveSong,
+                        grid: grid,
+                        fileDuration: fileDuration
+                    )
+                } catch let err as AssistantError {
+                    return .failure(err)
+                } catch {
+                    return .failure(AssistantError(code: .failed, message: error.localizedDescription))
+                }
+
+                if result.moved > 0 {
+                    video.edit(nil, carry: false, label: "Claude: align cuts to the beat", byAssistant: true) { $0 = aligned }
+                }
+                let out = self.alignResponse(video: video, song: liveSong, grid: grid, result: result)
+                jobs.finish(id: jobID, result: out)
+                return .success(out)
+            }
+
+            var commit = await attempt()
+            while commit == nil {
+                try work.check()
+                try await Task.sleep(nanoseconds: 100_000_000)
+                commit = await attempt()
+            }
+            switch commit! {
+            case .success(let json): return json
+            case .failure(let err): throw err
+            }
+        }
+
+        return .object([
+            "job": .string(snap.id),
+            "state": .string(snap.state.rawValue),
+            "song": .string(songID.uuidString),
+        ])
     }
 
     /** Thread-safe one-shot flag for `video_look` timeout detection. */

@@ -297,6 +297,7 @@ targets:
           - VideoMusicTests.swift
           - AssistantTests.swift  # Desktop's MCP assistant, macOS only
           - VideoLookTests.swift  # Desktop's MCP video_look & OK for Claude, macOS only
+          - AssistantCoversMusicTests.swift  # Desktop's MCP covers, follow, montage and music, macOS only
       # Camera's orientation tracker and rotation math (pure Foundation).
       - path: Camera/capture/CameraOrientation.swift
       # Camera's picture and column rects (pure, CoreGraphics).

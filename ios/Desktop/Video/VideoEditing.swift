@@ -378,6 +378,35 @@ extension VideoEditorModel {
         return "Trims or extends each clip within its material so cuts land on the beat of \(song.name); longer shots prefer bar lines"
     }
 
+    /** Detects the beat grid of an audio file off `@MainActor`; returns nil when the file is too short (< 1 s). */
+    nonisolated static func detectBeatGrid(at url: URL) async throws -> BeatGrid? {
+        let samples = try await VideoTimeline.monoSamples(url)
+        guard samples.count > 44_100 else { return nil }
+        return MontageBeats.detect([samples], sampleRate: 44_100)
+    }
+
+    /**
+     * Pure core of Align Cuts to Beat on a copy of [base] (the main edit): returns the aligned project and result,
+     * or nil when [grid] yields no beats on the timeline.
+     */
+    nonisolated static func computeBeatAlign(
+        in base: VideoProject,
+        song: VideoAudio,
+        grid: BeatGrid,
+        fileDuration: Double
+    ) -> (project: VideoProject, result: VideoBeatAlign.Result)? {
+        let pieces = base.audio.filter { !$0.isVoice && $0.path == song.path }
+        guard let period = VideoBeatAlign.beatPeriod(of: grid),
+              !VideoBeatAlign.timelineBeats(
+                  for: pieces.isEmpty ? [song] : pieces, grid: grid, fileDuration: fileDuration,
+                  until: base.duration + Double(base.clips.count + 2) * period
+              ).isEmpty
+        else { return nil }
+        var aligned = base
+        let result = VideoBeatAlign.align(&aligned, song: song, grid: grid, fileDuration: fileDuration)
+        return (aligned, result)
+    }
+
     /**
      * Moves each cut between shown clips to a nearby beat of [songID] (else the selected or longest music track), in
      * one undo step. Runs immediately when the song's beats are already cached; otherwise detects them first.
@@ -408,9 +437,7 @@ extension VideoEditorModel {
             let url = URL(fileURLWithPath: path)
             if material.media[path] == nil { _ = try? await load(url) }
             let found: BeatGrid?? = await perform("Finding the beats in \(name)") { _ -> BeatGrid? in
-                let samples = try await VideoTimeline.monoSamples(url)
-                guard samples.count > 44_100 else { return nil }
-                return MontageBeats.detect([samples], sampleRate: 44_100)
+                try await Self.detectBeatGrid(at: url)
             }
             guard let unwrapped = found else { return }
             guard let grid = unwrapped else {
@@ -429,21 +456,14 @@ extension VideoEditorModel {
 
     private func applyBeatAlign(song: VideoAudio, grid: BeatGrid) {
         let fileDuration = material.media[song.path]?.duration ?? 0
-        let pieces = project.audio.filter { !$0.isVoice && $0.path == song.path }
-        guard let period = VideoBeatAlign.beatPeriod(of: grid),
-              !VideoBeatAlign.timelineBeats(
-                  for: pieces.isEmpty ? [song] : pieces, grid: grid, fileDuration: fileDuration,
-                  until: project.duration + Double(project.clips.count + 2) * period
-              ).isEmpty
-        else {
+        guard let (aligned, result) = Self.computeBeatAlign(in: project, song: song, grid: grid, fileDuration: fileDuration) else {
             message = "No beats were found in \(song.name)."
             return
         }
-        var result: VideoBeatAlign.Result?
-        edit(carry: false) { p in
-            result = VideoBeatAlign.align(&p, song: song, grid: grid, fileDuration: fileDuration)
+        if aligned != project {
+            edit(carry: false) { $0 = aligned }
         }
-        if let result { message = result.summary(songName: song.name) }
+        message = result.summary(songName: song.name)
     }
 
     // MARK: Copy and paste

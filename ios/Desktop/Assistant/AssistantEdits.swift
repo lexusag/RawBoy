@@ -138,6 +138,7 @@ enum AssistantEdits {
         "version",
         "captions",
         "marker",
+        "auto_cover",
     ]
 
     // Ranges taken directly from VideoInspector.swift / VideoInspectorParts.swift / VideoPreview.swift / VideoTime.swift.
@@ -162,10 +163,21 @@ enum AssistantEdits {
     struct CatalogContext: Sendable {
         var lookIDs: [String]
         var filmStockIDs: [String]
+        /** Remembered Auto Cover look kind (read-only; used when `auto_cover` turns Auto Cover on without `look`). */
+        var defaultAutoCoverKind: VideoCoverKind
+        /** Remembered Auto Cover detection level (read-only; `auto_cover` uses at least `VideoCoverDetection.standard`). */
+        var defaultAutoCoverDetection: Int
 
-        init(lookIDs: [String] = [], filmStockIDs: [String] = []) {
+        init(
+            lookIDs: [String] = [],
+            filmStockIDs: [String] = [],
+            defaultAutoCoverKind: VideoCoverKind = .leak,
+            defaultAutoCoverDetection: Int = VideoCoverDetection.standard
+        ) {
             self.lookIDs = lookIDs
             self.filmStockIDs = filmStockIDs
+            self.defaultAutoCoverKind = defaultAutoCoverKind
+            self.defaultAutoCoverDetection = defaultAutoCoverDetection
         }
     }
 
@@ -201,6 +213,7 @@ enum AssistantEdits {
         var results: [AssistantJSON] = []
         results.reserveCapacity(operations.count)
         var warnings: [String] = []
+        var hadAutoCover = false
 
         for (index, rawOp) in operations.enumerated() {
             guard let obj = rawOp.objectValue else {
@@ -246,6 +259,9 @@ enum AssistantEdits {
                 stepResult = try applyCaptions(obj, index: index, project: &project, named: named)
             case "marker":
                 stepResult = try applyMarker(obj, index: index, project: &project)
+            case "auto_cover":
+                hadAutoCover = true
+                stepResult = try applyAutoCover(obj, index: index, project: &project, catalog: catalog, warnings: &warnings)
             default:
                 throw opError(index, .invalid, "Unknown operation '\(opName)'.", allowed: allowedOps)
             }
@@ -255,11 +271,23 @@ enum AssistantEdits {
             project.carry(from: stepBefore)
 
             // Covers after every operation, so that the one at fault can be named; at the end against the original once more.
-            try verifyCovers(before: stepBefore, after: project, lineage: lineage, opIndex: index)
+            try verifyCovers(
+                before: stepBefore,
+                after: project,
+                lineage: lineage,
+                opIndex: index,
+                allowAutoCoverAdd: opName == "auto_cover"
+            )
             results.append(stepResult)
         }
 
-        try verifyCovers(before: initialProject, after: project, lineage: lineage, opIndex: nil)
+        try verifyCovers(
+            before: initialProject,
+            after: project,
+            lineage: lineage,
+            opIndex: nil,
+            allowAutoCoverAdd: hadAutoCover
+        )
 
         if project == initialProject {
             warnings.append("No changes were needed; the project already matched the requested operations.")
@@ -1610,25 +1638,109 @@ enum AssistantEdits {
         }
     }
 
+    // MARK: - 16. auto_cover
+
+    private static func applyAutoCover(
+        _ obj: [String: AssistantJSON],
+        index: Int,
+        project: inout VideoProject,
+        catalog: CatalogContext,
+        warnings: inout [String]
+    ) throws -> AssistantJSON {
+        try checkKeys(obj, allowed: ["op", "parts", "look"], index: index)
+        let allowedParts = VideoAutoCover.searches.map(\.rawValue)
+        guard let rawParts = obj["parts"], rawParts != .null, let partsStr = rawParts.stringValue else {
+            throw opError(index, .invalid, "Missing or invalid string field 'parts'.", allowed: allowedParts)
+        }
+        guard let wanted = VideoBodySearch(rawValue: partsStr), VideoAutoCover.searches.contains(wanted) else {
+            throw opError(index, .invalid, "Invalid value '\(partsStr)' for 'parts'.", allowed: allowedParts)
+        }
+
+        var parsedLook: VideoCoverKind?
+        if let rawLook = obj["look"], rawLook != .null {
+            let allowedLooks = VideoCoverKind.allCases.map(\.rawValue)
+            guard let lookStr = rawLook.stringValue, let kind = VideoCoverKind(rawValue: lookStr) else {
+                throw opError(index, .invalid, "Invalid value for 'look'.", allowed: allowedLooks)
+            }
+            parsedLook = kind
+        }
+
+        if let existing = project.autoCover {
+            if VideoCoverDetection(existing.detection).isOff {
+                throw opError(
+                    index,
+                    .not_allowed,
+                    "Auto Cover is on with Detection at 0%, so nothing is covered automatically. Ask the user to raise Detection in RawBoy Desktop."
+                )
+            }
+            if parsedLook != nil {
+                throw opError(
+                    index,
+                    .not_allowed,
+                    "Auto Cover is already on; 'look' can only be set when switching Auto Cover on."
+                )
+            }
+            guard wanted.parts.isSuperset(of: existing.search.parts) else {
+                throw opError(
+                    index,
+                    .not_allowed,
+                    "Auto Cover is already on for '\(existing.search.rawValue)'; 'parts' must contain today's parts and cannot narrow or switch them."
+                )
+            }
+            if existing.search == wanted {
+                let note = "Auto Cover is already on for '\(wanted.rawValue)'; nothing changed."
+                if !warnings.contains(note) { warnings.append(note) }
+                return .object([
+                    "op": .string("auto_cover"),
+                    "parts": .string(wanted.rawValue),
+                    "changed": .bool(false),
+                    "detection": .int(existing.detection),
+                    "kind": .string(existing.look.kind.rawValue),
+                ])
+            }
+            project.setAutoCover(wanted, look: existing.look, bareOnly: existing.bareOnly, detection: existing.detection)
+            return .object([
+                "op": .string("auto_cover"),
+                "parts": .string(wanted.rawValue),
+                "changed": .bool(true),
+                "detection": .int(existing.detection),
+                "kind": .string(existing.look.kind.rawValue),
+            ])
+        }
+
+        let kind = parsedLook ?? catalog.defaultAutoCoverKind
+        let detection = max(VideoCoverDetection.standard, VideoCoverDetection(catalog.defaultAutoCoverDetection).level)
+        project.setAutoCover(wanted, look: .automatic(kind), bareOnly: false, detection: detection)
+        return .object([
+            "op": .string("auto_cover"),
+            "parts": .string(wanted.rawValue),
+            "changed": .bool(true),
+            "detection": .int(detection),
+            "kind": .string(kind.rawValue),
+        ])
+    }
+
     // MARK: - Section 7 Cover Integrity Verification
 
     /**
      * Compares covers before and after an edit across the main edit and every version.
      *
      * Rules enforced:
-     * 1. Auto Cover (search, look, bareOnly, detection) and `coversShown` (main & every version) cannot be weakened or changed;
-     *    any newly added version must have `coversShown == true`.
+     * 1. Auto Cover (search, look, bareOnly, detection) and `coversShown` (main & every version) cannot be weakened or changed,
+     *    except when [allowAutoCoverAdd] is true (strictly for the `auto_cover` operation: turning Auto Cover on with
+     *    `bareOnly == false` and `detection >= standard`, or widening its parts to a superset without changing look, bareOnly
+     *    or detection, and turning `coversShown` from false to true). Any newly added version must have `coversShown == true`.
      * 2. Every cover on footage that stays (whether a clip is split, sped up, moved, hidden or reframed) must remain identical
      *    (`VideoCover` equality), along with `searched`, `turns` and `flip`.
      * 3. No clip with covers or Auto Cover search may be extended past its covered/searched source span.
-     * 4. No edit may put more covers on screen at once than are drawn (`crowdedCovers`). A transition needs no rule of its own: it lays
-     *    the used parts of two clips over each other and shows nothing beyond them.
+     * 4. No edit may put more covers on screen at once than are drawn (`crowdedCovers`).
      */
     static func verifyCovers(
         before: VideoProject,
         after: VideoProject,
         lineage: [UUID: VideoClip],
-        opIndex: Int?
+        opIndex: Int?,
+        allowAutoCoverAdd: Bool = false
     ) throws {
         func fail(_ reason: String) -> AssistantError {
             if let opIndex {
@@ -1641,21 +1753,65 @@ enum AssistantEdits {
         guard after.checked == before.checked else {
             throw fail("OK for Claude marks cannot be set, extended, copied or removed by video_edit.")
         }
-        guard after.autoCover == before.autoCover else {
-            throw fail("Auto Cover, Detection and Bare skin only cannot be changed.")
-        }
-        guard after.coversShown == before.coversShown else {
-            throw fail("coversShown cannot be changed.")
-        }
         let beforeVersionsByID = Dictionary(before.versions.map { ($0.id, $0) }) { first, _ in first }
-        for afterV in after.versions {
-            if let beforeV = beforeVersionsByID[afterV.id] {
-                guard afterV.coversShown == beforeV.coversShown else {
-                    throw fail("coversShown cannot be changed in version '\(afterV.name)'.")
+        if allowAutoCoverAdd {
+            if let bAuto = before.autoCover {
+                guard let aAuto = after.autoCover else {
+                    throw fail("Auto Cover cannot be switched off.")
                 }
-            } else {
-                guard afterV.coversShown else {
-                    throw fail("New version '\(afterV.name)' must have covers shown.")
+                guard aAuto.search.parts.isSuperset(of: bAuto.search.parts) else {
+                    throw fail("Auto Cover cannot be narrowed or switched to different parts.")
+                }
+                guard aAuto.look == bAuto.look else {
+                    throw fail("Auto Cover's look cannot be changed once it is on.")
+                }
+                guard aAuto.bareOnly == bAuto.bareOnly else {
+                    throw fail("Auto Cover's Bare skin only setting cannot be changed.")
+                }
+                guard aAuto.detection == bAuto.detection else {
+                    throw fail("Auto Cover's Detection cannot be changed.")
+                }
+                if aAuto != bAuto, VideoCoverDetection(bAuto.detection).isOff {
+                    throw fail("Auto Cover cannot be changed while Detection is 0%.")
+                }
+            } else if let aAuto = after.autoCover {
+                guard !aAuto.bareOnly else {
+                    throw fail("Auto Cover switched on by Claude must have Bare skin only off.")
+                }
+                guard VideoCoverDetection(aAuto.detection).level >= VideoCoverDetection.standard else {
+                    throw fail("Auto Cover Detection cannot be lower than standard (\(VideoCoverDetection.standard)%).")
+                }
+            }
+            if before.coversShown && !after.coversShown {
+                throw fail("coversShown cannot be switched off.")
+            }
+            for afterV in after.versions {
+                if let beforeV = beforeVersionsByID[afterV.id] {
+                    if beforeV.coversShown && !afterV.coversShown {
+                        throw fail("coversShown cannot be switched off in version '\(afterV.name)'.")
+                    }
+                } else {
+                    guard afterV.coversShown else {
+                        throw fail("New version '\(afterV.name)' must have covers shown.")
+                    }
+                }
+            }
+        } else {
+            guard after.autoCover == before.autoCover else {
+                throw fail("Auto Cover, Detection and Bare skin only cannot be changed.")
+            }
+            guard after.coversShown == before.coversShown else {
+                throw fail("coversShown cannot be changed.")
+            }
+            for afterV in after.versions {
+                if let beforeV = beforeVersionsByID[afterV.id] {
+                    guard afterV.coversShown == beforeV.coversShown else {
+                        throw fail("coversShown cannot be changed in version '\(afterV.name)'.")
+                    }
+                } else {
+                    guard afterV.coversShown else {
+                        throw fail("New version '\(afterV.name)' must have covers shown.")
+                    }
                 }
             }
         }
@@ -1733,6 +1889,88 @@ enum AssistantEdits {
                 let afterCrowded = pAfter.crowdedCovers()
                 if let first = afterCrowded.first {
                     throw fail("Edit would put more than \(VideoCover.most) covers on screen at once on '\(first.clip.name)' at \(AssistantJSON.round3(first.at)) s.")
+                }
+            }
+        }
+    }
+
+    /**
+     * Checks whether undoing from [current] back to [target] would weaken covering in any way:
+     * - Auto Cover switched off, narrowed, Detection lowered, Bare skin only turned on, or look changed;
+     * - `coversShown` turned false in the main edit or any version where it is true now;
+     * - any cover missing or changed on any clip or footage overlay present in both states (including covers Auto Cover
+     *   added meanwhile via `learn`, since `VideoEditorModel.restore` does not merge covers back);
+     * - any cover on a clip/overlay in [current] whose footage still appears in [target] (e.g. a split half that gained
+     *   learned covers) missing from [target].
+     *
+     * Refuses with `.not_allowed` in plain words telling the user they can undo with ⌘Z.
+     */
+    static func verifyUndoCovers(current: VideoProject, target: VideoProject) throws {
+        func refuse(_ why: String) -> AssistantError {
+            AssistantError(
+                code: .not_allowed,
+                message: "Cannot undo with video_undo because \(why) The user can undo this step with ⌘Z in RawBoy Desktop."
+            )
+        }
+
+        // 1. Auto Cover.
+        if let curAuto = current.autoCover {
+            guard let tgtAuto = target.autoCover else {
+                throw refuse("going back would switch Auto Cover off.")
+            }
+            guard tgtAuto.search.parts.isSuperset(of: curAuto.search.parts) else {
+                throw refuse("going back would narrow Auto Cover from '\(curAuto.search.rawValue)' to '\(tgtAuto.search.rawValue)'.")
+            }
+            guard VideoCoverDetection(tgtAuto.detection).level >= VideoCoverDetection(curAuto.detection).level else {
+                throw refuse("going back would lower Auto Cover Detection from \(curAuto.detection)% to \(tgtAuto.detection)%.")
+            }
+            if tgtAuto.bareOnly && !curAuto.bareOnly {
+                throw refuse("going back would switch Bare skin only on.")
+            }
+            if tgtAuto.look != curAuto.look {
+                throw refuse("going back would change Auto Cover's look.")
+            }
+        }
+
+        // 2. coversShown in main edit and every version.
+        if current.coversShown && !target.coversShown {
+            throw refuse("going back would switch covers off in the Main edit.")
+        }
+        let targetVersions = Dictionary(target.versions.map { ($0.id, $0) }) { first, _ in first }
+        for curV in current.versions where curV.coversShown {
+            if let tgtV = targetVersions[curV.id], !tgtV.coversShown {
+                throw refuse("going back would switch covers off in version '\(curV.name)'.")
+            }
+        }
+
+        // 3. Clips and footage overlays in both states.
+        var curItems: [UUID: VideoClip] = [:]
+        var tgtItems: [UUID: VideoClip] = [:]
+        for c in current.clips { curItems[c.id] = c }
+        for o in current.overlays where o.light == nil { curItems[o.clip.id] = o.clip }
+        for c in target.clips { tgtItems[c.id] = c }
+        for o in target.overlays where o.light == nil { tgtItems[o.clip.id] = o.clip }
+
+        for (id, curClip) in curItems {
+            if let tgtClip = tgtItems[id] {
+                for cover in curClip.covers where !tgtClip.covers.contains(cover) {
+                    throw refuse("going back would remove or change a cover on '\(curClip.name)'.")
+                }
+                if !curClip.covers.isEmpty, (tgtClip.turns != curClip.turns || tgtClip.flip != curClip.flip) {
+                    throw refuse("going back would change the orientation of covered clip '\(curClip.name)'.")
+                }
+            } else if !curClip.covers.isEmpty {
+                // Clip id isn't in target (e.g. a split half that gained covers via Auto Cover's `learn`): if its footage
+                // still appears in target without those covers, refuse rather than uncover it.
+                let overlapping = tgtItems.values.filter { tgt in
+                    guard tgt.path == curClip.path else { return false }
+                    if curClip.isPhoto || tgt.isPhoto { return true }
+                    return min(curClip.sourceOut, tgt.sourceOut) - max(curClip.sourceIn, tgt.sourceIn) > 1e-4
+                }
+                for tgt in overlapping {
+                    for cover in curClip.covers where !tgt.covers.contains(cover) {
+                        throw refuse("going back would remove or change a cover on '\(curClip.name)'.")
+                    }
                 }
             }
         }

@@ -32,6 +32,7 @@ enum AssistantCatalog {
         "ramp_shapes",
         "destinations",
         "grade_ranges",
+        "montage",
     ]
 
     static let momentKinds: [String] = [
@@ -49,7 +50,55 @@ enum AssistantCatalog {
 
     static let analyseKinds: [String] = [
         "transcribe",
+        "find_covers",
+        "follow",
     ]
+
+    static let coverSearchParts: [String] = [
+        "faces",
+        "intimate",
+        "both",
+        "chests",
+        "groins",
+    ]
+
+    static let coverKinds: [String] = [
+        "blur",
+        "leak",
+        "flare",
+    ]
+
+    static let montagePaces: [String] = [
+        "fast",
+        "medium",
+        "slow",
+    ]
+
+    static let montageTransitions: [String] = [
+        "cuts",
+        "smooth",
+        "mixed",
+    ]
+
+    static let montageFramePresets: [String] = [
+        "1080p 16:9",
+        "720p 16:9",
+        "4K 16:9",
+        "1080 × 1920 9:16",
+        "2160 × 3840 9:16",
+        "1080 square",
+        "1080 × 1350 4:5",
+    ]
+
+    static let montageFrameRates: [Double] = [23.976, 24, 25, 29.97, 30, 50, 59.94, 60]
+
+    static let musicActions: [String] = [
+        "add",
+        "generate",
+        "align",
+    ]
+
+    static let maxMusicDescriptionLength = 400
 
     static let mediaKinds: [String] = [
         "video",
@@ -135,7 +184,7 @@ enum AssistantCatalog {
         AssistantToolSpec(
             name: "video_catalog",
             title: "Video Catalog",
-            description: "List available RawBoy Video looks, film stocks, transitions, title styles, speed ramp shapes, export destinations or grade parameter ranges. \(dataNotice)",
+            description: "List available RawBoy Video looks, film stocks, transitions, title styles, speed ramp shapes, export destinations, grade parameter ranges or montage choices (pace, transitions, frame presets, frame rates). \(dataNotice)",
             readOnly: true,
             destructive: false,
             idempotent: true,
@@ -220,7 +269,7 @@ enum AssistantCatalog {
         AssistantToolSpec(
             name: "rawboy_jobs",
             title: "RawBoy Jobs",
-            description: "List, wait on, or cancel background assistant jobs started by video_describe, video_analyse, video_import or video_export. At most 4 background jobs run at once; wait for or cancel running jobs before starting more. 'wait' suspends up to 'seconds' (default 25, max 40) and returns the job's current state and result once done. Cancelling an export job cancels only that client export, never the user's own exports. \(dataNotice)",
+            description: "List, wait on, or cancel background assistant jobs started by video_describe, video_analyse, video_import, video_export, video_montage or video_music. At most 4 background jobs run at once; wait for or cancel running jobs before starting more. 'wait' suspends up to 'seconds' (default 25, max 40) and returns the job's current state and result once done. Cancelling an export job cancels only that client export, never the user's own exports. \(dataNotice)",
             readOnly: false,
             destructive: false,
             idempotent: false,
@@ -280,7 +329,7 @@ enum AssistantCatalog {
         AssistantToolSpec(
             name: "video_analyse",
             title: "Analyse Video",
-            description: "Start a background analysis job on the open video project. Currently supports 'transcribe' (local speech recognition on this Mac, saved to the project as one labelled undo step without burning captions in). Automated speech recognition can mishear names, numbers and quiet speech; transcripts are approximate. \(dataNotice)",
+            description: "Start a background analysis job on the open video project. Supports: 'transcribe' (local speech recognition on this Mac, saved as one labelled undo step without burning captions in; automated speech recognition can mishear names, numbers and quiet speech), 'find_covers' (looks through one clip, photo, freeze frame or footage overlay for faces and/or private parts and ADDS covers only for finds not already covered at least as well, leaving every existing cover untouched; never places covers by coordinates or changes a look afterwards; RawBoy can miss close-ups or small/dark/half-hidden people, and signs and other things are covered by the user by hand), and 'follow' (tracks a person, face or salient object in a video clip and enables subject following in one version or the main edit without touching selection, playhead or the version on screen). \(dataNotice)",
             readOnly: false,
             destructive: false,
             idempotent: false,
@@ -291,15 +340,34 @@ enum AssistantCatalog {
                     "what": .object([
                         "type": .string("string"),
                         "enum": .array(analyseKinds.map { .string($0) }),
-                        "description": .string("Analysis to run: 'transcribe'."),
+                        "description": .string("Analysis to run: 'transcribe', 'find_covers' or 'follow'."),
                     ]),
                     "clip": .object([
                         "type": .string("string"),
-                        "description": .string("Optional clip or voice-over audio UUID to transcribe; omit to transcribe every visible spoken clip and voice-over without a transcript. One that has its words already keeps them, as the user may have corrected them, unless 'language' is given."),
+                        "description": .string("Clip UUID (for 'transcribe': optional clip or voice-over audio UUID, omit to transcribe all visible spoken clips/voice-overs without a transcript; for 'find_covers': required clip or footage overlay UUID; for 'follow': required video clip UUID)."),
                     ]),
                     "language": .object([
                         "type": .string("string"),
-                        "description": .string("Optional two-letter ISO language code (e.g. 'en', 'uk'); omit for automatic language detection."),
+                        "description": .string("Only for 'transcribe': optional two-letter ISO language code (e.g. 'en', 'uk'); omit for automatic language detection."),
+                    ]),
+                    "parts": .object([
+                        "type": .string("string"),
+                        "enum": .array(coverSearchParts.map { .string($0) }),
+                        "description": .string("Only for 'find_covers' (required): which body parts to look for ('faces', 'intimate', 'both', 'chests', 'groins')."),
+                    ]),
+                    "look": .object([
+                        "type": .string("string"),
+                        "enum": .array(coverKinds.map { .string($0) }),
+                        "description": .string("Only for 'find_covers' (optional): cover look ('blur', 'leak', 'flare'); defaults to the editor's current cover look and cannot be changed afterwards."),
+                    ]),
+                    "at": .object([
+                        "type": .string("number"),
+                        "minimum": .double(0),
+                        "description": .string("Only for 'follow' (optional): source time in seconds within [source_in, source_out] to start following from; defaults to the middle of the clip."),
+                    ]),
+                    "version": .object([
+                        "type": .string("string"),
+                        "description": .string("Only for 'follow' (optional): version UUID to enable following in; omit for the main edit."),
                     ]),
                 ]),
                 "required": .array([.string("what")]),
@@ -309,7 +377,7 @@ enum AssistantCatalog {
         AssistantToolSpec(
             name: "video_edit",
             title: "Edit Video Timeline",
-            description: "Apply an ordered list of edits to the open video project as one labelled undo step. Requires 'expected_revision' from the latest read (returns 'stale' if the project changed meanwhile). Operations run in order on one copy: if any operation is invalid or would remove, alter or uncover a cover, nothing changes and the failing operation index is reported. Operations that create items ('split', 'title' without 'id', 'version', or single-range 'keep_ranges') may set '\"as\": \"name\"' and later operations in the same call may reference '\"$name\"' as an id. Times inside a clip are source seconds; title and marker times are main-timeline seconds. Never touches files on disk, selection, playhead, active version or cover settings. \(dataNotice)",
+            description: "Apply an ordered list of edits to the open video project as one labelled undo step. Requires 'expected_revision' from the latest read (returns 'stale' if the project changed meanwhile). Operations run in order on one copy: if any operation is invalid or would remove, move, shrink, restyle or hide a cover, or narrow, lower or switch off Auto Cover, nothing changes and the failing operation index is reported. 'auto_cover' can only switch Auto Cover on or widen its parts to a superset (signs and other things are covered by the user by hand). Operations that create items ('split', 'title' without 'id', 'version', or single-range 'keep_ranges') may set '\"as\": \"name\"' and later operations in the same call may reference '\"$name\"' as an id. Times inside a clip are source seconds; title and marker times are main-timeline seconds. Never touches files on disk, selection, playhead or active version. \(dataNotice)",
             readOnly: false,
             destructive: false,
             idempotent: false,
@@ -339,7 +407,7 @@ enum AssistantCatalog {
         AssistantToolSpec(
             name: "video_undo",
             title: "Undo Assistant Video Edit",
-            description: "Undo the newest edit step in the open video project, ONLY if that newest step was made by Claude (never undoes the user's own edits). Requires 'expected_revision' from the latest read. \(dataNotice)",
+            description: "Undo the newest edit step in the open video project, ONLY if that newest step was made by Claude (never undoes the user's own edits) and going back would not remove or change any cover, switch covers off, or narrow, lower or switch off Auto Cover (the user can still undo with ⌘Z). Requires 'expected_revision' from the latest read. \(dataNotice)",
             readOnly: false,
             destructive: false,
             idempotent: false,
@@ -629,6 +697,166 @@ enum AssistantCatalog {
                         "description": .string("Maximum long side of the contact sheet in pixels (400 to 1568, default 1568)."),
                     ]),
                 ]),
+                "additionalProperties": .bool(false),
+            ])
+        ),
+        AssistantToolSpec(
+            name: "video_montage",
+            title: "Make Video Montage",
+            description: "Start a background job that builds an auto montage from 1 to \(maxImportPaths) photos and videos (sorted by file name) cut to an optional song's beats (or steady 120 BPM without music) and replaces the open project with it. Never discards unsaved work (returns 'not_allowed' if unsaved changes remain, checked again before replacing). Every path must be an absolute file path inside an approved folder or already in the project (folders are an error: call rawboy_find_media first). Unreadable files are left out and listed in the answer; an unreadable song is an error. Auto Cover is off in a new montage. \(dataNotice)",
+            readOnly: false,
+            destructive: false,
+            idempotent: false,
+            inputSchema: .object([
+                "type": .string("object"),
+                "properties": .object([
+                    "instance": instanceProperty,
+                    "files": .object([
+                        "type": .string("array"),
+                        "minItems": .int(1),
+                        "maxItems": .int(maxImportPaths),
+                        "items": .object(["type": .string("string")]),
+                        "description": .string("1 to \(maxImportPaths) absolute file paths to photos and videos (no folders)."),
+                    ]),
+                    "music": .object([
+                        "type": .string("string"),
+                        "description": .string("Optional absolute path to a song (audio or video file with sound) in an approved folder or already in the project."),
+                    ]),
+                    "pace": .object([
+                        "type": .string("string"),
+                        "enum": .array(montagePaces.map { .string($0) }),
+                        "description": .string("Montage pace ('fast', 'medium', 'slow'; default 'medium')."),
+                    ]),
+                    "transitions": .object([
+                        "type": .string("string"),
+                        "enum": .array(montageTransitions.map { .string($0) }),
+                        "description": .string("Transition style ('cuts', 'smooth', 'mixed'; default 'mixed')."),
+                    ]),
+                    "preset": .object([
+                        "type": .string("string"),
+                        "enum": .array(montageFramePresets.map { .string($0) }),
+                        "description": .string("Frame size preset name from video_catalog ('montage'). Mutually exclusive with 'width'/'height'. Default '1080p 16:9'."),
+                    ]),
+                    "width": .object([
+                        "type": .string("integer"),
+                        "minimum": .int(16),
+                        "maximum": .int(7680),
+                        "description": .string("Custom even frame width in pixels (16 to 7680). Requires 'height'; mutually exclusive with 'preset'."),
+                    ]),
+                    "height": .object([
+                        "type": .string("integer"),
+                        "minimum": .int(16),
+                        "maximum": .int(7680),
+                        "description": .string("Custom even frame height in pixels (16 to 7680). Requires 'width'; mutually exclusive with 'preset'."),
+                    ]),
+                    "fps": .object([
+                        "type": .string("number"),
+                        "enum": .array(montageFrameRates.map { .double($0) }),
+                        "description": .string("Sequence frame rate from video_catalog ('montage'; default 30)."),
+                    ]),
+                    "clip_sound": .object([
+                        "type": .string("boolean"),
+                        "description": .string("Keep the video clips' own sound under the music (default false)."),
+                    ]),
+                    "seed": .object([
+                        "type": .string("integer"),
+                        "minimum": .int(0),
+                        "maximum": .int(Int(UInt32.max)),
+                        "description": .string("Optional RNG seed (0 to 4294967295) for deterministic Ken Burns moves and transitions."),
+                    ]),
+                    "expected_revision": .object([
+                        "type": .string("integer"),
+                        "description": .string("Revision number from the latest video_timeline, rawboy_status or video_edit response."),
+                    ]),
+                ]),
+                "required": .array([.string("files"), .string("expected_revision")]),
+                "additionalProperties": .bool(false),
+            ])
+        ),
+        AssistantToolSpec(
+            name: "video_music",
+            title: "Music and Beat Alignment",
+            description: "Add a music track, generate instrumental music locally on this Mac, or align cuts on the main edit to a music track's beats. 'add' adds a file from an approved folder or the project in one labelled undo step (without 'at', starts at 0 seconds — never at the playhead — and loops if there is no music track yet). 'generate' runs a background job using Stable Audio 3 Small ONLY when the user has already downloaded the model in Generate Music (returns 'unavailable' otherwise, never downloads), writes atomically to a free 'Music N.wav' file where takes go (which then counts as in the project), and adds it by default. 'align' moves cuts on the main edit to nearby beats (as a job if beats are not detected yet), enforcing all cover integrity rules. After 'add' and 'generate', beats are detected in the background and available via video_moments. \(dataNotice)",
+            readOnly: false,
+            destructive: false,
+            idempotent: false,
+            inputSchema: .object([
+                "type": .string("object"),
+                "properties": .object([
+                    "instance": instanceProperty,
+                    "action": .object([
+                        "type": .string("string"),
+                        "enum": .array(musicActions.map { .string($0) }),
+                        "description": .string("Music action: 'add', 'generate' or 'align'."),
+                    ]),
+                    "path": .object([
+                        "type": .string("string"),
+                        "description": .string("Only for 'add' (required): absolute path to an audio (or video with sound) file in an approved folder or already in the project."),
+                    ]),
+                    "at": .object([
+                        "type": .string("number"),
+                        "minimum": .double(0),
+                        "description": .string("Only for 'add' (optional): start time in main-timeline seconds. Omit to start at 0 seconds (fixed rule, never the playhead)."),
+                    ]),
+                    "loop": .object([
+                        "type": .string("boolean"),
+                        "description": .string("Only for 'add' (optional): repeat to the end of the video (default: true when 'at' is omitted and no music track exists yet, false otherwise)."),
+                    ]),
+                    "volume": .object([
+                        "type": .string("number"),
+                        "minimum": .double(0),
+                        "maximum": .double(1.5),
+                        "description": .string("Only for 'add' (optional): track volume (0 to 1.5, default 1)."),
+                    ]),
+                    "fade_in": .object([
+                        "type": .string("number"),
+                        "minimum": .double(0),
+                        "maximum": .double(10),
+                        "description": .string("Only for 'add' (optional): fade-in duration in seconds (0 to 10, default 0)."),
+                    ]),
+                    "fade_out": .object([
+                        "type": .string("number"),
+                        "minimum": .double(0),
+                        "maximum": .double(10),
+                        "description": .string("Only for 'add' (optional): fade-out duration in seconds (0 to 10, default 2)."),
+                    ]),
+                    "description": .object([
+                        "type": .string("string"),
+                        "maxLength": .int(maxMusicDescriptionLength),
+                        "description": .string("Only for 'generate' (required): English description of the instrumental music (1 to \(maxMusicDescriptionLength) characters)."),
+                    ]),
+                    "seconds": .object([
+                        "type": .string("number"),
+                        "minimum": .double(5),
+                        "maximum": .double(120),
+                        "description": .string("Only for 'generate' (required): track length in seconds (5 to 120)."),
+                    ]),
+                    "tempo": .object([
+                        "type": .string("integer"),
+                        "minimum": .int(40),
+                        "maximum": .int(220),
+                        "description": .string("Only for 'generate' (optional): target tempo in BPM (40 to 220)."),
+                    ]),
+                    "seed": .object([
+                        "type": .string("integer"),
+                        "minimum": .int(0),
+                        "maximum": .int(Int(UInt32.max)),
+                        "description": .string("Only for 'generate' (optional): RNG seed (0 to 4294967295)."),
+                    ]),
+                    "add": .object([
+                        "type": .string("boolean"),
+                        "description": .string("Only for 'generate' (optional): add the generated track to the timeline (default true)."),
+                    ]),
+                    "song": .object([
+                        "type": .string("string"),
+                        "description": .string("Only for 'align' (optional): music track UUID to align cuts to; omit to use the longest music track."),
+                    ]),
+                    "expected_revision": .object([
+                        "type": .string("integer"),
+                        "description": .string("Required for 'add' and 'align' (not for 'generate'): revision number from the latest video_timeline, rawboy_status or video_edit response."),
+                    ]),
+                ]),
+                "required": .array([.string("action")]),
                 "additionalProperties": .bool(false),
             ])
         ),

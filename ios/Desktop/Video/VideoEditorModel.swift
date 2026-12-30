@@ -71,6 +71,23 @@ struct VideoImportBatch: Sendable {
     var firstSize: (width: Double, height: Double, fps: Double)?
 }
 
+/** Result of building a montage off `@MainActor` without touching the live model's `material`. */
+struct VideoMontageBuilt: Sendable {
+    var project: VideoProject
+    var bpm: Double
+    var beatGrid: BeatGrid?
+    var musicFallbackMessage: String?
+    var media: [String: VideoMedia] = [:]
+    var stills: [String: VideoStill] = [:]
+    var problems: [VideoImportProblem] = []
+}
+
+/** Failure while building a montage (e.g. no readable files or unreadable music in strict mode). */
+struct VideoMontageFailure: LocalizedError, Sendable {
+    let message: String
+    var errorDescription: String? { message }
+}
+
 /** Target clip or footage overlay opened in the "Check for Claude" sheet. */
 struct VideoClaudeCheckTarget: Identifiable, Equatable, Sendable {
     let id = UUID()
@@ -303,6 +320,9 @@ final class VideoEditorModel: ObservableObject {
     /** Looks through a clip in place of [find]: for tests. */
     var faceFinder: @Sendable (VideoMedia, Double, Double, VideoFaces?, VideoWork) throws -> VideoFaces = {
         try VideoFaceFinder.analyse($0, from: $1, to: $2, known: $3, work: $4)
+    }
+    var subjectFollower: @Sendable (VideoMedia, VideoClip, Double, VideoWork) throws -> (subject: VideoFinder.Subject, track: VideoTrack)? = {
+        try VideoFinder.followSubject(in: $0, clip: $1, at: $2, work: $3)
     }
     var coverFinder: ((VideoClip, Set<VideoBodyPart>) async throws -> VideoCoverFinds)?
     /** Optional test hook that also sees the detection level; falls back to [coverFinder]. */
@@ -818,6 +838,9 @@ final class VideoEditorModel: ObservableObject {
         }
     }
 
+    /** The state that `undo()` would restore to (read-only), or nil if the undo stack is empty. */
+    var nextUndoProject: VideoProject? { undoStack.last }
+
     func undo() {
         guard let previous = undoStack.popLast() else { return }
         let meta = undoMeta.popLast() ?? UndoMeta(label: nil, byAssistant: false)
@@ -960,29 +983,78 @@ final class VideoEditorModel: ObservableObject {
         for url in panel.urls { addAudio(url) }
     }
 
+    /** Loads an audio file off `@MainActor` and verifies that it contains a sound track. */
+    nonisolated static func loadAudioTrack(
+        _ url: URL,
+        existingMedia: [String: VideoMedia] = [:]
+    ) async throws -> VideoMedia {
+        if let existing = existingMedia[url.path] {
+            guard existing.audio != nil else {
+                throw VideoFinder.Trouble(message: "\(url.lastPathComponent) has no sound.")
+            }
+            return existing
+        }
+        let m: VideoMedia
+        do {
+            m = try await VideoMedia.load(url)
+        } catch {
+            throw VideoFinder.Trouble(message: "Cannot open \(url.lastPathComponent): this Mac does not read that format.")
+        }
+        guard m.audio != nil else {
+            throw VideoFinder.Trouble(message: "\(url.lastPathComponent) has no sound.")
+        }
+        return m
+    }
+
+    /** Inserts an already-loaded sound track into `project` in one undo step without touching selection or playhead. */
+    @discardableResult
+    func insertAudioTrack(
+        _ media: VideoMedia,
+        at start: Double,
+        voice: Bool = false,
+        loop: Bool,
+        volume: Double = 1,
+        fadeIn: Double = 0,
+        fadeOut: Double? = nil,
+        label: String? = nil,
+        byAssistant: Bool = false
+    ) -> VideoAudio {
+        if material.media[media.url.path] == nil {
+            objectWillChange.send()
+            material.media[media.url.path] = media
+        }
+        var a = VideoAudio(path: media.url.path)
+        a.start = start
+        a.loop = loop
+        a.isVoice = voice
+        a.volume = volume
+        a.fadeIn = fadeIn
+        if let fadeOut {
+            a.fadeOut = fadeOut
+        } else if voice {
+            a.fadeOut = 0
+        }
+        edit(label: label, byAssistant: byAssistant) { $0.audio.append(a) }
+        if !voice { findBeatsIfNeeded(for: a.path) }
+        return a
+    }
+
     /**
      * Adds a sound track at [at], else at the playhead (the first at 0, looped to the end); [voice] makes it a voice-over,
      * [loop] says whether it repeats instead of that rule.
      */
     func addAudio(_ url: URL, at: Double? = nil, voice: Bool = false, loop: Bool? = nil) {
+        let existing = material.media
         Task {
             do {
-                let m = try await load(url)
-                guard m.audio != nil else {
-                    message = "\(url.lastPathComponent) has no sound."
-                    return
-                }
+                let m = try await Self.loadAudioTrack(url, existingMedia: existing)
                 let first = !project.audio.contains { !$0.isVoice }
                 let start = at ?? (first ? 0 : editTime(currentTime))
-                var a = VideoAudio(path: url.path)
-                a.start = start
-                a.loop = loop ?? (first && !voice && at == nil)
-                a.isVoice = voice
-                if voice { a.fadeOut = 0 }
-                edit { $0.audio.append(a) }
+                let shouldLoop = loop ?? (first && !voice && at == nil)
+                let a = insertAudioTrack(m, at: start, voice: voice, loop: shouldLoop)
                 selected = a.id
             } catch {
-                message = "Cannot open \(url.lastPathComponent): this Mac does not read that format."
+                message = error.localizedDescription
             }
         }
     }
@@ -1269,20 +1341,6 @@ final class VideoEditorModel: ObservableObject {
         return clips.first
     }
 
-    private func openVideo(_ url: URL) async -> VideoMedia? {
-        do {
-            let m = try await Self.openMedia(url, loaded: material.media) { text in
-                Task { @MainActor [weak self] in self?.busy = text }
-            }
-            objectWillChange.send()
-            material.media[m.url.path] = m
-            return m
-        } catch {
-            message = error.localizedDescription
-            return nil
-        }
-    }
-
     func cancelImport() { importCancel.set(true) }
 
     /** A progress value a background job writes and the main thread reads. */
@@ -1307,6 +1365,161 @@ final class VideoEditorModel: ObservableObject {
     // MARK: Auto montage
 
     /**
+     * Async core of auto montage (off `@MainActor`, never touches the live model's `material`, `busy`, `message`
+     * or dialogs). Files are sorted by name (`localizedStandardCompare`) to match `VideoMontageSheet`; unreadable
+     * files are omitted and reported in `problems`. When [strictMusic] is true, an unreadable or too-short song
+     * throws instead of falling back to 120 BPM.
+     */
+    nonisolated static func buildMontage(
+        files: [URL],
+        music: URL?,
+        pace: MontagePace,
+        style: MontageStyle,
+        size: VideoFrameSize,
+        fps: Double,
+        seed: UInt32,
+        clipSound: Bool,
+        strictMusic: Bool = false,
+        existingMedia: [String: VideoMedia] = [:],
+        existingStills: [String: VideoStill] = [:],
+        isCancelled: @escaping @Sendable () -> Bool = { false },
+        canRead: (@Sendable (URL) -> String?)? = nil,
+        onStatus: (@Sendable (String) -> Void)? = nil
+    ) async throws -> VideoMontageBuilt {
+        var loadedMedia = existingMedia
+        var loadedStills = existingStills
+        var newMedia: [String: VideoMedia] = [:]
+        var newStills: [String: VideoStill] = [:]
+        var problems: [VideoImportProblem] = []
+        var items: [MontageItem] = []
+        var paths: [String] = []
+
+        onStatus?("Reading the photos and clips…")
+        let sorted = files.sorted {
+            $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending
+        }
+        for url in sorted {
+            if isCancelled() || Task.isCancelled { throw CancellationError() }
+            if let refusal = canRead?(url) {
+                problems.append(VideoImportProblem(path: url.path, message: refusal))
+                continue
+            }
+            if VideoStill.isPhoto(url) {
+                let still: VideoStill?
+                if let existing = loadedStills[url.path] {
+                    still = existing
+                } else {
+                    still = await Task.detached(priority: .userInitiated) { VideoStill.load(url) }.value
+                    if let still {
+                        loadedStills[url.path] = still
+                        newStills[url.path] = still
+                    }
+                }
+                guard let still else {
+                    problems.append(VideoImportProblem(path: url.path, message: "Cannot read photo \(url.lastPathComponent)."))
+                    continue
+                }
+                items.append(MontageItem(kind: .photo, width: still.width, height: still.height))
+                paths.append(url.path)
+            } else {
+                let m: VideoMedia
+                do {
+                    m = try await openMedia(url, loaded: loadedMedia, onStatus: onStatus)
+                    if loadedMedia[m.url.path] == nil {
+                        loadedMedia[m.url.path] = m
+                        newMedia[m.url.path] = m
+                    }
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    problems.append(VideoImportProblem(path: url.path, message: error.localizedDescription))
+                    continue
+                }
+                guard m.video != nil else {
+                    problems.append(VideoImportProblem(path: url.path, message: "\(url.lastPathComponent) has no picture."))
+                    continue
+                }
+                items.append(MontageItem(kind: .clip, width: m.width, height: m.height, duration: m.duration))
+                paths.append(m.url.path)
+            }
+        }
+        guard !items.isEmpty else {
+            throw VideoMontageFailure(message: "None of those files could be read.")
+        }
+        if isCancelled() || Task.isCancelled { throw CancellationError() }
+
+        var grid = MontageBeats.steady(bpm: 120, duration: 3600)
+        var detectedGrid: BeatGrid?
+        var musicFallback: String?
+        if let music {
+            if let refusal = canRead?(music) {
+                if strictMusic { throw VideoMontageFailure(message: refusal) }
+                musicFallback = refusal
+            } else {
+                onStatus?("Finding the beats in \(music.lastPathComponent)…")
+                do {
+                    let m = try await loadAudioTrack(music, existingMedia: loadedMedia)
+                    if loadedMedia[m.url.path] == nil {
+                        loadedMedia[m.url.path] = m
+                        newMedia[m.url.path] = m
+                    }
+                    if isCancelled() || Task.isCancelled { throw CancellationError() }
+                    let samples = try await VideoTimeline.monoSamples(music)
+                    if isCancelled() || Task.isCancelled { throw CancellationError() }
+                    if samples.count > 44_100 {
+                        let found = await Task.detached(priority: .userInitiated) {
+                            MontageBeats.detect([samples], sampleRate: 44_100)
+                        }.value
+                        grid = found
+                        detectedGrid = found
+                    } else if strictMusic {
+                        throw VideoMontageFailure(message: "Cannot detect beats in \(music.lastPathComponent): the audio is shorter than 1 second.")
+                    }
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch let failure as VideoMontageFailure {
+                    throw failure
+                } catch {
+                    if strictMusic {
+                        throw VideoMontageFailure(message: "Cannot read \(music.lastPathComponent)'s sound: \(error.localizedDescription)")
+                    }
+                    musicFallback = "Cannot read \(music.lastPathComponent)'s sound; the montage uses a steady 120 BPM."
+                }
+            }
+        }
+        if isCancelled() || Task.isCancelled { throw CancellationError() }
+
+        let plan = MontagePlanner.plan(items, grid: grid, pace: pace, style: style, width: Double(size.width),
+                                       height: Double(size.height), seed: seed)
+        let p = MontagePlanner.project(plan, items: items, paths: paths, music: music?.path, fps: fps, clipSound: clipSound)
+        return VideoMontageBuilt(
+            project: p,
+            bpm: grid.bpm,
+            beatGrid: detectedGrid,
+            musicFallbackMessage: musicFallback,
+            media: newMedia,
+            stills: newStills,
+            problems: problems
+        )
+    }
+
+    /** Installs media, stills and detected beats from a built montage into `material` and replaces the open project. */
+    func applyBuiltMontage(_ built: VideoMontageBuilt) {
+        if !built.media.isEmpty {
+            objectWillChange.send()
+            for (k, v) in built.media where material.media[k] == nil { material.media[k] = v }
+        }
+        for (k, v) in built.stills where material.stills[k] == nil { material.stills[k] = v }
+        if let musicPath = built.project.audio.first?.path, let grid = built.beatGrid {
+            beatGrids[musicPath] = grid
+            beats[musicPath] = grid.beats
+        }
+        dropRecoveryFile()
+        use(built.project, url: nil, dirty: true)
+        scheduleSave()
+    }
+
+    /**
      * Lays [files] (photos and clips, in name order) out on [music]'s beats (a steady 120 BPM without it) as the web
      * Montage page does, and opens the result as a new, ordinary project.
      */
@@ -1314,46 +1527,38 @@ final class VideoEditorModel: ObservableObject {
                      seed: UInt32, clipSound: Bool) {
         guard !files.isEmpty, confirmDiscard() else { return }
         showingMontage = false
-        Task {
-            defer { busy = nil }
-            busy = "Reading the photos and clips…"
-            var items: [MontageItem] = []
-            var paths: [String] = []
-            for url in files.sorted(by: { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }) {
-                if VideoStill.isPhoto(url) {
-                    guard let still = VideoStill.load(url) else { continue }
-                    material.stills[url.path] = still
-                    items.append(MontageItem(kind: .photo, width: still.width, height: still.height))
-                    paths.append(url.path)
-                } else if let m = await openVideo(url), m.video != nil {
-                    items.append(MontageItem(kind: .clip, width: m.width, height: m.height, duration: m.duration))
-                    paths.append(m.url.path)
-                }
-            }
-            guard !items.isEmpty else {
-                message = "None of those files could be read."
+        let existingMedia = material.media
+        let existingStills = material.stills
+        Task { [weak self] in
+            guard let self else { return }
+            defer { self.busy = nil }
+            let shown = StatusLine()
+            shown.show = { [weak self] text in self?.busy = text }
+            defer { shown.show = nil }
+            do {
+                let built = try await Self.buildMontage(
+                    files: files,
+                    music: music,
+                    pace: pace,
+                    style: style,
+                    size: size,
+                    fps: fps,
+                    seed: seed,
+                    clipSound: clipSound,
+                    strictMusic: false,
+                    existingMedia: existingMedia,
+                    existingStills: existingStills,
+                    onStatus: { text in Task { @MainActor in shown.show?(text) } }
+                )
+                self.applyBuiltMontage(built)
+                let made = "Montage of \(built.project.clips.count) shots at \(Int(built.bpm.rounded())) BPM, \(VideoEditBar.clock(built.project.duration)). "
+                    + "Every cut, move and transition can be changed."
+                self.message = built.musicFallbackMessage.map { "\($0) \(made)" } ?? made
+            } catch is CancellationError {
                 return
+            } catch {
+                self.message = error.localizedDescription
             }
-            var grid = MontageBeats.steady(bpm: 120, duration: 3600)
-            if let music {
-                busy = "Finding the beats in \(music.lastPathComponent)…"
-                do {
-                    _ = try await load(music)
-                    let samples = try await VideoTimeline.monoSamples(music)
-                    if samples.count > 44_100 {
-                        grid = await Task.detached(priority: .userInitiated) { MontageBeats.detect([samples], sampleRate: 44_100) }.value
-                    }
-                } catch {
-                    message = "Cannot read \(music.lastPathComponent)'s sound; the montage uses a steady 120 BPM."
-                }
-            }
-            let plan = MontagePlanner.plan(items, grid: grid, pace: pace, style: style, width: Double(size.width),
-                                           height: Double(size.height), seed: seed)
-            let p = MontagePlanner.project(plan, items: items, paths: paths, music: music?.path, fps: fps, clipSound: clipSound)
-            use(p, url: nil, dirty: true)
-            scheduleSave()
-            message = "Montage of \(p.clips.count) shots at \(Int(grid.bpm.rounded())) BPM, \(VideoEditBar.clock(p.duration)). "
-                + "Every cut, move and transition can be changed."
         }
     }
 
