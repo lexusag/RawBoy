@@ -49,7 +49,7 @@ final class PhotoEditorModel: ObservableObject {
     @Published private(set) var clipLevels: ClipLevels?
     private lazy var clipRenderer = ThumbnailRenderer()
     /** Only where the histogram is there to switch it off. */
-    var clippingShown: Bool { clipping && histogramShown && !tone.active && tab != .crop && !comparing }
+    var clippingShown: Bool { clipping && histogramShown && !tone.active && !color.isOpen && tab != .crop && !comparing }
     /** The editor always opens on Adjust, whatever tab was used last. */
     @Published private(set) var tab = EditTab.adjust
     /** The value on the ruler of Adjust or of an effect; in the other tabs, the one that was there last. The row of Adjust is the one it is in. */
@@ -87,6 +87,8 @@ final class PhotoEditorModel: ObservableObject {
     @Published var savingPreset = false
     /** Levels and Curve. */
     let tone = ToneEditor()
+    /** The Color Editor. */
+    let color = ColorEditor()
     /** The mask layers. */
     let layers = LayerEditor()
     /** The film and the effects of the Look tab; the frame of the Crop tab. */
@@ -131,13 +133,19 @@ final class PhotoEditorModel: ObservableObject {
     private var drawn: DevelopParams?
     /** The layer whose mask it shows. */
     private var drawnMask: String?
+    /** The colour whose range it shows. */
+    private var drawnColorView: ColorView?
+    private struct ColorView: Equatable {
+        let layer: String?
+        let index: Int
+    }
     /** Where to go back to from Crop, which belongs to one photo. */
     private var tabBeforeCrop: EditTab = .look
     /** The params before the drag that is going on. */
     private var before: DevelopParams?
     /** What the picture shows while a finger turns the ruler: the value between two steps. [params] holds the step. */
     private var underFinger: DevelopParams?
-    private var viewSize = (width: 0, height: 0)
+    @Published private var viewSize = (width: 0, height: 0)
     private var histogramTask: Task<Void, Never>?
     /** The shot, tiny: what lies under a mask. */
     private var tintPixels: Pixels?
@@ -178,10 +186,11 @@ final class PhotoEditorModel: ObservableObject {
         tone.owner = self
         layers.owner = self
         tone.restore(restore)
+        color.owner = self
         film.owner = self
         crop.owner = self
         retouch.owner = self
-        partChanges = [tone.objectWillChange, layers.objectWillChange, film.objectWillChange, crop.objectWillChange, retouch.objectWillChange].map { c in
+        partChanges = [tone.objectWillChange, color.objectWillChange, layers.objectWillChange, film.objectWillChange, crop.objectWillChange, retouch.objectWillChange].map { c in
             c.sink { [weak self] in self?.objectWillChange.send() }
         }
     }
@@ -389,6 +398,8 @@ final class PhotoEditorModel: ObservableObject {
         clipLevels = nil
         histogram = nil
         tone.drop()
+        color.drop()
+        loupe = nil
         layers.drop(keepsPresets: true)
         film.drop()
         crop.drop()
@@ -547,6 +558,8 @@ final class PhotoEditorModel: ObservableObject {
             histogramTask?.cancel()
             near[key] = nil
             photo = nil
+            color.drop()
+            loupe = nil
             retouch.drop()
             stage = .deleted
         }
@@ -571,6 +584,7 @@ final class PhotoEditorModel: ObservableObject {
         nearTask?.cancel()
         histogramTask?.cancel()
         tone.drop()
+        color.drop()
         layers.drop()
         film.close()
         crop.drop()
@@ -647,13 +661,14 @@ final class PhotoEditorModel: ObservableObject {
         }
     }
     /** Behind More. */
-    var moreEdited: Bool { EditDial.rest.contains { !isHome($0) } || !params.tone.isIdentity }
+    var moreEdited: Bool { EditDial.rest.contains { !isHome($0) } || !params.tone.isIdentity || !params.colorEdits.isEmpty && !ColorPick.isColorless(params) }
 
     /** Each tab comes back with the value that was picked in it. */
     func pick(_ t: EditTab) {
         guard !dragging, !layers.movingAll else { return }
         // A local edit is in Adjust alone: the other tabs are for the whole photo.
         if t != .adjust, !layers.onPhoto { layers.leave() }
+        color.close()
         layers.open(nil)
         // Back to the tab's first row: also with a tap on the tab it is in.
         layers.show(mask: false)
@@ -709,6 +724,8 @@ final class PhotoEditorModel: ObservableObject {
         EditorStats.dragBegan()
         #endif
         withAnimation(.easeOut(duration: 0.15)) { dragging = true }
+        // The colour's range may show from the moment a finger is on its ruler.
+        colorViewChanged()
     }
 
     func drag(to offset: Float) {
@@ -750,6 +767,7 @@ final class PhotoEditorModel: ObservableObject {
             redraw()  // the value kept, at most half a step away
         }
         withAnimation(.easeOut(duration: 0.2)) { dragging = false }
+        colorViewChanged()
         #if DEBUG
         EditorStats.dragEnded()
         #endif
@@ -861,6 +879,7 @@ final class PhotoEditorModel: ObservableObject {
         // The gallery's picture is of the edits before this one.
         editing.store.dropPreview(photo.key)
         keepSession()
+        color.photoChanged()
         refreshHistogram()
     }
 
@@ -890,7 +909,7 @@ final class PhotoEditorModel: ObservableObject {
     /** Paste edits lies ready on a photo they weren't copied from, while they would change it. */
     var offersPaste: Bool {
         guard pasteOffered, let copied, let photo, copied.source != photo.key, zoomCenter == nil, !dragging, !comparing,
-              !layers.busy else { return false }
+              !layers.busy, !color.isOpen else { return false }
         // Asked for with every value: another film is told apart without working its develop out, which takes long.
         guard !photo.isOn(copied, params, raw: raw) else { return false }
         // With the match the photo has them too.
@@ -951,7 +970,7 @@ final class PhotoEditorModel: ObservableObject {
 
     /** The card on a photo that was evened out with its series, until it is edited further; undone, it goes. */
     var match: MatchedPhoto? {
-        guard let photo, zoomCenter == nil, !dragging, !comparing, !tone.active, !layers.busy,
+        guard let photo, zoomCenter == nil, !dragging, !comparing, !tone.active, !color.isOpen, !layers.busy,
               let m = gallery.matches[photo.key], m.changes, m.fits(params) else { return nil }
         return m
     }
@@ -1011,16 +1030,19 @@ final class PhotoEditorModel: ObservableObject {
         let p = onScreen
         // The frame alone moved: the picture under it is the same.
         let mask = layers.shownMask
-        guard p != drawn || mask != drawnMask else { return }
+        let colorView = color.view
+        let shownColor = colorView.map { ColorView(layer: $0.layer, index: $0.index) }
+        guard p != drawn || mask != drawnMask || shownColor != drawnColorView else { return }
         // Another film, not read yet: the picture stays until it is.
         guard let found = loaded[Self.lookId(p)] else { return loadLook(p) }
         drawn = p
         drawnMask = mask
+        drawnColorView = shownColor
         if !comparing { retouch.follow(p) }
         guard let photo else { return }
         let with = retouch.drawing(p, photo)
         preview = with.copy.preview
-        shader = with.copy.shaderParams(p, lut: found.lut, film: found.film, live: true, maskView: mask, faces: with.faces)
+        shader = with.copy.shaderParams(p, lut: found.lut, film: found.film, live: true, maskView: mask, faces: with.faces, colorView: colorView)
         // Past the last of them it is the same mask in blue (shaders/gen.sh).
         if layers.tintsBlue, let view = shader?.layers.view, view > 0 { shader?.layers.view = view + Masks.maxLayers }
         // The 100% view heals its own pixels.
@@ -1035,6 +1057,13 @@ final class PhotoEditorModel: ObservableObject {
         drawn = nil
         redraw()
         if !dragging { refreshHistogram() }
+    }
+
+    /** The Color Editor shows its range, or no longer. */
+    func colorViewChanged() {
+        // Left with a finger on it: its loupe mustn't stay for the next dropper.
+        if !color.isOpen, !pickingWhite { loupe = nil }
+        redraw()
     }
 
     /** The photo as it was shot, uncut and unturned, [side] pixels long: a place in it is that place of the decoded picture. */
@@ -1133,6 +1162,7 @@ final class PhotoEditorModel: ObservableObject {
     /** After a pause: the levels don't have to follow every step of a drag. */
     private func refreshHistogram() {
         tone.refresh()
+        color.refresh()
         histogramTask?.cancel()
         histogramTask = Task {
             try? await Task.sleep(nanoseconds: 150_000_000)
@@ -1231,7 +1261,10 @@ final class PhotoEditorModel: ObservableObject {
         }
         let lens = photo.copy.lensFor(onScreen)
         guard let at = spot(x, y, lens) else { return }
-        if pickingWhite {
+        if color.picking {
+            holdColor(x, y)
+            letGoOfColor()
+        } else if pickingWhite {
             holdDropper(x, y)
             letGoOfDropper()
         } else {
@@ -1298,6 +1331,42 @@ final class PhotoEditorModel: ObservableObject {
             // Stays on for another try.
             notices.post(Notice(tr(foundWhite == .clipped ? "Too bright, try another spot" : "Tap something grey or white"), key: "white"))
         }
+    }
+
+    /** Where that finger came down, pixels of the view. */
+    private var colorFrom: (Float, Float) = (0, 0)
+
+    /** The finger of the colour's dropper, or on the colour's ring, is down or has moved. */
+    func holdColor(_ x: Float, _ y: Float) {
+        guard color.isOpen, let photo, canTurn, !dragging else { return }
+        let lens = photo.copy.lensFor(params)
+        guard let at = spot(x, y, lens, near: true) else { return }
+        if loupe == nil {
+            color.began(ring: !color.picking)
+            colorFrom = (x, y)
+        }
+        let fit = ZoomMath.fitScale(viewW: viewSize.width, viewH: viewSize.height, imgW: lens.outputWidth, imgH: lens.outputHeight, frame: 0)
+        loupe = LoupeSpot(finger: (x, y), at: at, photo: (lens.outputWidth, lens.outputHeight), scale: max(fit * 4, zoomCenter == nil ? 0 : zoomScale * 1.5))
+        color.moved(to: SIMD2(at.0 / Float(lens.outputWidth), at.1 / Float(lens.outputHeight)))
+    }
+
+    /** The finger is up: the colour under it is taken. [take] false: a second finger came to zoom, nothing was picked. */
+    func letGoOfColor(take: Bool = true) {
+        guard let held = loupe, color.isOpen else { return }
+        loupe = nil
+        // A finger that only rested on the ring, beside its middle, isn't meant to move it.
+        let way = hypot(held.finger.0 - colorFrom.0, held.finger.1 - colorFrom.1)
+        let rested = color.repicking && way < 8 * Float(UIScreen.main.scale)
+        guard take, !rested, let photo else { return color.cancelled() }
+        let cut = SIMD2(held.at.0 / Float(held.photo.width), held.at.1 / Float(held.photo.height))
+        color.take(at: cut, place: ColorPick.place(of: cut, photo.copy.lensFor(params)))
+    }
+
+    /** Where the ring of the colour in hand stands on the photo's view, points; nil when there is none to see. */
+    var colorRing: CGPoint? {
+        guard color.showsRing, let c = color.selected, let x = c.x, let y = c.y, let photo, let place = retouchPlace,
+              ColorPick.onPicture(of: SIMD2(x, y), photo.copy.lensFor(onScreen)) != nil else { return nil }
+        return place.screen(SIMD2(x, y))
     }
 
     func pinch(_ x: Float, _ y: Float, factor: Float) {

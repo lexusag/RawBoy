@@ -26,10 +26,11 @@ header() {  # header <out declaration>
     printf '#define MAX_LAYERS 16\n'  # Masks.maxLayers
 }
 
-body() {  # develop.glsl, wide_color.glsl, tone.glsl, finish.glsl, clip_look.glsl, the film formation, film_halo.glsl, lens_blur.glsl, light_leak.glsl, film_leak.glsl, lens_flare.glsl, light_fx.glsl, main_body.glsl
+body() {  # develop.glsl, wide_color.glsl, tone.glsl, color_edit.glsl, finish.glsl, clip_look.glsl, the film formation, film_halo.glsl, lens_blur.glsl, light_leak.glsl, film_leak.glsl, lens_flare.glsl, light_fx.glsl, main_body.glsl
     cat "$SRC/develop.glsl"
     cat "$SRC/wide_color.glsl"
     cat "$SRC/tone.glsl"
+    cat "$SRC/color_edit.glsl"
     cat "$SRC/finish.glsl"
     cat "$SRC/clip_look.glsl"
     cat "$SRC/film_form.glsl"
@@ -43,7 +44,7 @@ body() {  # develop.glsl, wide_color.glsl, tone.glsl, finish.glsl, clip_look.gls
 }
 
 { header "out vec4 fragColor;"; body
-  printf '    if (uLutAmount > 0.0) c = uWide > 0.0 ? wideLut() : clamp(applyLut(c), 0.0, 1.0);\n    if (uCurveOn > 0.0) c = applyCurves(c);\n    if (dot(uToneParts, vec4(1.0)) > 0.0) c = applyTone(c, uToneParts, 0);\n    if (uLayerCount > 0) c = applyLayerTones(c, lm);\n    if (uLeakCount > 0) c = applyLeaks(c, srcG, outPx);\n    if (uFlCount > 0) c = applyFilmLeaks(c, srcG, outPx);\n    if (uLfCount > 0) c = applyFlares(c, srcG, outPx);\n    if (uFxCount > 0) c = applyLightFx(c, srcG, outPx);\n    if (uMonoFx > 0.0) c = monoFx(c);\n    if (dot(abs(uFinishParts), vec4(1.0)) > 0.0) c = applyFinish(c);\n    if (uWide > 1.5) c = narrowed(c);\n'
+  printf '    if (uLutAmount > 0.0) c = uWide > 0.0 ? wideLut() : clamp(applyLut(c), 0.0, 1.0);\n    if (uColorEdit != vec4(0.0)) c = applyColorEdits(c, lm);\n    if (uCurveOn > 0.0) c = applyCurves(c);\n    if (dot(uToneParts, vec4(1.0)) > 0.0) c = applyTone(c, uToneParts, 0);\n    if (uLayerCount > 0) c = applyLayerTones(c, lm);\n    if (uLeakCount > 0) c = applyLeaks(c, srcG, outPx);\n    if (uFlCount > 0) c = applyFilmLeaks(c, srcG, outPx);\n    if (uLfCount > 0) c = applyFlares(c, srcG, outPx);\n    if (uFxCount > 0) c = applyLightFx(c, srcG, outPx);\n    if (uMonoFx > 0.0) c = monoFx(c);\n    if (dot(abs(uFinishParts), vec4(1.0)) > 0.0) c = applyFinish(c);\n    if (uColorEdit.z > 0.0) c = colorOutside(c);\n    if (uWide > 1.5) c = narrowed(c);\n'
   printf '    float fm = uClipFrame > 0.5 ? frameMask(srcG) : 1.0;\n    if (uMaskView > 0) c = mix(c, uMaskView > MAX_LAYERS ? vec3(0.16, 0.42, 1.0) : vec3(1.0, 0.0, 0.0), 0.5 * lm[(max(uMaskView, 1) - 1) %% MAX_LAYERS]);\n    if (uClipWarn > 0.0 && fm >= 1.0) c = lookClipWarning(c);\n    fragColor = vec4(c * fm, 1.0);\n}\n'
 } > "$TMP/develop_whole.frag"
 
@@ -69,6 +70,7 @@ uCurveOn           kWhole         0.0
 uClipWarn          kWhole         0.0
 uToneParts         kWhole         vec4(0.0)
 uFinishParts       kWhole         vec4(0.0)
+uColorEdit         kWhole         vec4(0.0)
 uFilmHalo          kWhole         vec4(0.0)
 uLayerCount        kWhole         0
 uMaskView          kWhole         0
@@ -127,7 +129,7 @@ EOF
 } > "$TMP/develop_light.frag"
 
 { header "out uvec4 fragColor;"; body
-  printf '    if (uLutAmount > 0.0) c = uWide > 0.0 ? wideLut() : clamp(applyLut(c), 0.0, 1.0);\n    if (uCurveOn > 0.0) c = applyCurves(c);\n    if (dot(uToneParts, vec4(1.0)) > 0.0) c = applyTone(c, uToneParts, 0);\n    if (uLayerCount > 0) c = applyLayerTones(c, lm);\n    if (uLeakCount > 0) c = applyLeaks(c, srcG, outPx);\n    if (uFlCount > 0) c = applyFilmLeaks(c, srcG, outPx);\n    if (uLfCount > 0) c = applyFlares(c, srcG, outPx);\n    if (uFxCount > 0) c = applyLightFx(c, srcG, outPx);\n    if (uMonoFx > 0.0) c = monoFx(c);\n    if (dot(abs(uFinishParts), vec4(1.0)) > 0.0) c = applyFinish(c);\n    if (uWide > 1.5) c = narrowed(c);\n'
+  printf '    if (uLutAmount > 0.0) c = uWide > 0.0 ? wideLut() : clamp(applyLut(c), 0.0, 1.0);\n    if (uColorEdit != vec4(0.0)) c = applyColorEdits(c, lm);\n    if (uCurveOn > 0.0) c = applyCurves(c);\n    if (dot(uToneParts, vec4(1.0)) > 0.0) c = applyTone(c, uToneParts, 0);\n    if (uLayerCount > 0) c = applyLayerTones(c, lm);\n    if (uLeakCount > 0) c = applyLeaks(c, srcG, outPx);\n    if (uFlCount > 0) c = applyFilmLeaks(c, srcG, outPx);\n    if (uLfCount > 0) c = applyFlares(c, srcG, outPx);\n    if (uFxCount > 0) c = applyLightFx(c, srcG, outPx);\n    if (uMonoFx > 0.0) c = monoFx(c);\n    if (dot(abs(uFinishParts), vec4(1.0)) > 0.0) c = applyFinish(c);\n    if (uWide > 1.5) c = narrowed(c);\n'
   # 16-bit unsigned integer target, as Android's export: exact, no float rounding of the output.
   printf '    if (uClipFrame > 0.5) c *= frameMask(srcG);\n    fragColor = uvec4(uvec3(c * 65535.0 + 0.5), 65535u);\n}\n'
 } > "$TMP/develop_export.frag"

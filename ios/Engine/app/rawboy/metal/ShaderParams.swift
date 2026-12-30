@@ -25,6 +25,8 @@ public final class ShaderParams: @unchecked Sendable {
     }
     /** `uToneTable` and `uToneParts`: the editor's levels and curves (DevelopParams.tone), nil when they change nothing. */
     public private(set) var tone: ToneTable?
+    /** `uColorTable` and `uColorEdit`: the Color Editor's colours and its view, nil when there is nothing to draw. */
+    private(set) var colors: ColorTable?
     /** `uFinishTable` and `uFinishParts`: the editor's last step (DevelopParams.finish), nil when it changes nothing. */
     public private(set) var finish: FinishTable?
     /** The film's print table for Display P3, or nil: the sRGB one (its result is then converted). */
@@ -254,7 +256,7 @@ public final class ShaderParams: @unchecked Sendable {
                             bokehSource: PreviewImage? = nil, retouchMap: RetouchMap? = nil,
                             depthMap: DepthMap? = nil, checkView: Int = 0,
                             censorFor: (CensorLayer) -> CensorRaster? = { _ in nil }, censorSource: PreviewImage? = nil,
-                            censorView: Bool = false) -> ShaderParams {
+                            censorView: Bool = false, colorView: (layer: String?, index: Int)? = nil) -> ShaderParams {
         let filmUsed = film.flatMap { $0.stock.id == p.film ? $0 : nil }
         let sourceWhite = WhiteBalance.xyFromTempTint(Double(asShot.temperature), Double(asShot.tint))
         let targetWhite = WhiteBalance.xyFromTempTint(Double(p.temperature), Double(p.tint))
@@ -303,7 +305,8 @@ public final class ShaderParams: @unchecked Sendable {
             displaySource: asShot.displaySource ? 1 : 0,
             layers: packLayers(p.masks, imageWidth: lens.width, imageHeight: lens.height, kelvin: p.temperature,
                                tint: p.tint, clarityReady: base != nil, viewId: maskView, brushFor: brushFor,
-                               retouchMapStrength: retouchMap?.strength ?? 0, checkView: checkView),
+                               retouchMapStrength: retouchMap?.strength ?? 0, checkView: checkView,
+                                 colorViewLayer: colorView?.layer),
             leaks: LightLeaks.pack(p.leaks, imageWidth: lens.width, imageHeight: lens.height),
             filmLeaks: FilmLeaks.pack(coveringLeaks + p.filmLeaks, imageWidth: w, imageHeight: h, free: Set(coveringLeaks.map(\.id))),
             flares: LensFlares.pack(coveringFlares + p.flares, imageWidth: w, imageHeight: h),
@@ -329,6 +332,14 @@ public final class ShaderParams: @unchecked Sendable {
             depthFocus: (p.depthFocus / 100).clamped(0, 1), depthFalloff: (p.depthFalloff / 100).clamped(0, 1),
             depthEdge: (p.depthEdge / 100).clamped(0, 1))
         made.tone = ToneTable.of(p.tone)
+        // The layers' colours in the order the layers were packed in; the view names its layer by id.
+        var shown: (row: Int, index: Int)?
+        if let v = colorView {
+            let row = v.layer == nil ? 0 : made.layers.colorViewRow
+            if v.layer == nil || row > 0 { shown = (row, v.index) }
+        }
+        // A black and white picture has no colours to change; what is left of them before monoFx would only darken its greys.
+        if !isMono(p), p.saturation > -100 { made.colors = ColorTable.of([p.colorEdits] + made.layers.colors, view: shown) }
         made.finish = FinishTable(p.finish)
         if let i = p.imprint, i.on { made.imprint = i }
         if p.filmHalo > 0 { made.filmHalo = FilmHalo.strength(p.filmHalo, mono: p.saturation <= -100 || isMono(p)) }
@@ -360,8 +371,9 @@ public final class ShaderParams: @unchecked Sendable {
     public static func packLayers(_ masks: [MaskLayer], imageWidth: Int, imageHeight: Int, kelvin: Float, tint: Float,
                                   clarityReady: Bool, viewId: String? = nil,
                                   brushFor: (MaskLayer) -> BrushRaster? = { _ in nil },
-                                  retouchMapStrength: Float = 0, checkView: Int = 0) -> LayerUniforms {
-        let used = Array(masks.filter { $0.hasMask && (!$0.isIdentity || ($0.id == viewId && $0.enabled)) }
+                                  retouchMapStrength: Float = 0, checkView: Int = 0, colorViewLayer: String? = nil) -> LayerUniforms {
+        // A shown layer is packed also while it changes nothing: its mask is what is shown, or bounds its colour's range.
+        let used = Array(masks.filter { $0.hasMask && (!$0.isIdentity || (($0.id == viewId || $0.id == colorViewLayer) && $0.enabled)) }
             .prefix(Masks.maxLayers))
         if used.isEmpty {
             if checkView < 0 {
@@ -383,6 +395,7 @@ public final class ShaderParams: @unchecked Sendable {
         var retouch = [Float](repeating: 0, count: n)
         var tones = [ToneTable?](repeating: nil, count: n)
         var view = 0
+        var colorViewRow = 0
         let target = WhiteBalance.xyFromTempTint(Double(kelvin), Double(tint))
         let w = Float(imageWidth)
         let h = Float(imageHeight)
@@ -434,11 +447,13 @@ public final class ShaderParams: @unchecked Sendable {
             retouch[i] = retouchMapStrength > 0 ? min(2.5, a.retouch / retouchMapStrength) : 0
             tones[i] = ToneTable.of(a.tone)
             if l.id == viewId { view = i + 1 }
+            if l.id == colorViewLayer { colorViewRow = i + 1 }
             if !l.strokes.isEmpty { brush[i] = brushFor(l) }
         }
         if view == 0 && checkView < 0 { view = checkView }
         return LayerUniforms(count: used.count, geom: geom, shape: shape, tone: tone, color: color, whiteBalance: wbs,
-                             view: view, brush: brush, form: form, blur: blur, retouch: retouch, tones: tones)
+                             view: view, brush: brush, form: form, blur: blur, retouch: retouch, tones: tones,
+                             colors: used.map(\.adjust.colorEdits), colorViewRow: colorViewRow)
     }
 }
 
@@ -474,6 +489,10 @@ public struct LayerUniforms: @unchecked Sendable {
     public var retouch = [Float](repeating: 0, count: Masks.maxLayers)
     /** Each layer's own levels and curves (`uLayerToneParts` and its rows of `uToneTable`). */
     public var tones = [ToneTable?](repeating: nil, count: Masks.maxLayers)
+    /** Each packed layer's colours (`uColorTable`'s rows after the photo's). */
+    var colors: [[ColorEdit]] = []
+    /** The row of the layer whose colour's range is shown (its packed index + 1), 0 = none. */
+    var colorViewRow = 0
 
     public static let none = LayerUniforms(
         count: 0, geom: [Float](repeating: 0, count: 4 * Masks.maxLayers), shape: [Float](repeating: 0, count: 4 * Masks.maxLayers),

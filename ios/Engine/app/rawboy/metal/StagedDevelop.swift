@@ -23,7 +23,7 @@ final class StagedDevelop {
         "uGrain", "uGrainSize", "uGrainRoughness", "uGrainColor", "uGrainFrame", "uGrainHeld",
         "uBloom", "uBloomHaloTexel", "uBloomTailTexel", "uBloomPre",
         "uAnamorphic", "uAnamorphicTint", "uAnamorphicLen", "uAnamorphicBar", "uFlareInfo",
-        "uLutSize", "uLutAmount", "uCurveOn", "uCurve", "uToneParts", "uLayerToneParts", "uFinishParts", "uClipWarn", "uMaskView",
+        "uLutSize", "uLutAmount", "uColorEdit", "uCurveOn", "uCurve", "uToneParts", "uLayerToneParts", "uFinishParts", "uClipWarn", "uMaskView",
         "uFilmAmount", "uFilmLutSize", "uPrintLutSize", "uFilmDMin", "uFilmDMax", "uFilmUmPerPx", "uFilmGrain",
         "uWide", "uPrintWide", "uHaloPre", "uFormGrainRms", "uFormHalation", "uFormHaloUm", "uFormScatter", "uFormScatterUm",
         "uFilmHalo",

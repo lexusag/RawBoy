@@ -59,9 +59,12 @@ final class LayerEditor: ObservableObject {
     var isFull: Bool { layers.count >= Masks.maxLayers }
 
     /** The part is in hand, whichever side of the switch is open: its handles are on the photo. */
-    var hasHandles: Bool { layer != nil && owner?.tab == .adjust && owner?.tone.active == false && panel == nil && !paints }
+    var hasHandles: Bool { layer != nil && owner?.tab == .adjust && owner?.tone.active == false && owner?.color.isOpen != true && panel == nil && !paints }
     /** The other parts are marked on the photo: in the list, and while one of them is in hand. */
-    var showsPins: Bool { !movingAll && !paints && held == nil && owner?.comparing != true && owner?.dragging != true && (panel == .list || layer != nil && panel == nil && owner?.tone.active == false) }
+    var showsPins: Bool {
+        !movingAll && !paints && held == nil && owner?.comparing != true && owner?.dragging != true && owner?.color.isOpen != true
+            && (panel == .list || layer != nil && panel == nil && owner?.tone.active == false)
+    }
     /** The mask's values are open. */
     var onMask: Bool { layer != nil && maskPart && owner?.tab == .adjust && panel == nil }
     var paints: Bool { onMask && (brushing || layer.map { LayerKind($0) == .brush } == true) }
@@ -91,7 +94,7 @@ final class LayerEditor: ObservableObject {
         }
     }
 
-    private func stopFlash() {
+    func stopFlash() {
         flash?.cancel()
         guard flashing else { return }
         flashing = false
@@ -118,6 +121,8 @@ final class LayerEditor: ObservableObject {
 
     func open(_ panel: Panel?) {
         guard panel != self.panel else { return }
+        // A panel takes the photo: the colours' chips and dropper mustn't stay on it.
+        if panel != nil { owner?.color.close() }
         withAnimation(Self.rise) { self.panel = panel }
         changed()
     }
@@ -139,7 +144,10 @@ final class LayerEditor: ObservableObject {
         guard let owner, !owner.dragging else { return false }
         // What only the whole photo has can't stay open under a part.
         if to != .photo { owner.pick(.adjust) }
-        if to != target { owner.tone.show(.basic) }
+        if to != target {
+            owner.tone.show(.basic)
+            owner.color.close()
+        }
         if to != .photo { owner.endWhitePicker() }
         target = to
         pasted = nil
@@ -156,6 +164,7 @@ final class LayerEditor: ObservableObject {
     /** The user's presets, which belong to the whole photo. */
     func openPresets() {
         guard let owner, owner.photo != nil, turn(to: .photo) else { return }
+        owner.color.close()
         // They go on the photo from Adjust too; the other tabs have no ruler for them.
         if owner.tab == .adjust { owner.tone.show(.basic) } else { owner.pick(.look) }
         open(.presets)
@@ -164,6 +173,7 @@ final class LayerEditor: ObservableObject {
     /** Into the mask of the layer, or back to its values. */
     func show(mask: Bool) {
         guard owner?.dragging != true, mask != maskPart else { return }
+        if mask { owner?.color.close() }
         maskPart = mask
         brushing = false
         if mask, let layer { maskDial = MaskDial.of(layer, brushing: false)[0] }
@@ -262,6 +272,7 @@ final class LayerEditor: ObservableObject {
             maskPart = false
             brushing = false
             owner?.tone.turned()
+            owner?.color.close()
         }
         apply { $0.removeAll { $0.id == id } }
     }

@@ -394,7 +394,7 @@ public final class PhotoSession: ObservableObject {
     /** Uniforms for [p] with this photo's current textures; [maskView]: the layer whose mask is shown in red, [censorView]: the censor layers' cover is. */
     public func shaderParams(_ p: DevelopParams, defaults: DevelopParams, lut: LutData? = nil, useSelectedLut: Bool = true,
                              maskView: String? = nil, film: FilmData? = nil, retouch: RetouchMap? = nil,
-                             checkView: Int = 0, censorView: Bool = false) -> ShaderParams {
+                             checkView: Int = 0, censorView: Bool = false, colorView: (layer: String?, index: Int)? = nil) -> ShaderParams {
         let p = EditSections.effective(p, defaults: defaults)
         let s = ShaderParams.from(p, asShot: defaults, lut: lut ?? (useSelectedLut ? lutData : nil), lens: lensFor(p), base: base,
                           bloomSources: bloomSources, skinMask: skin.mask, grainSizeScale: context.grainSizeScale,
@@ -402,7 +402,7 @@ public final class PhotoSession: ObservableObject {
                           brushFor: { [unowned self] in self.brushRaster($0) }, film: film ?? (useSelectedLut ? filmData : nil),
                           flareSource: flareSource, bokehSource: bokehSource, retouchMap: faceMap ?? retouch ?? retouchMap,
                           depthMap: depthMap, checkView: checkView, censorFor: { [unowned self] in self.censorRaster($0) },
-                          censorSource: preview, censorView: censorView)
+                          censorSource: preview, censorView: censorView, colorView: colorView)
         s.localTone = localTone
         if p.filmHalo > 0 { s.haloSource = haloSource(clip: defaults.clipLevel, display: defaults.displaySource) }
         return s
