@@ -529,6 +529,8 @@ struct VideoProject: Codable, Equatable, Sendable {
     var background = "#000000"
     /** Even the finished video's loudness out to [VideoLoudness.target], peaks held at -1 dB. */
     var evenLoudness = false
+    /** Clips the owner checked and marked "OK for Claude" (beside the clips, not an undo step). */
+    var checked: [VideoClaudeCheck] = []
 
     init() {}
 
@@ -539,7 +541,8 @@ struct VideoProject: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case version, width, height, automaticSize, fps, clips, audio, music, markers, rangeIn, rangeOut, fadeIn, fadeOut,
-             overlays, titles, captions, transcripts, speech, versions, coversShown, autoCover, background, evenLoudness
+             overlays, titles, captions, transcripts, speech, versions, coversShown, autoCover, background, evenLoudness,
+             checked
     }
 
     init(from decoder: Decoder) throws {
@@ -575,6 +578,7 @@ struct VideoProject: Codable, Equatable, Sendable {
         autoCover = c.value(.autoCover, nil)
         background = c.value(.background, "#000000")
         evenLoudness = c.value(.evenLoudness, false)
+        checked = (try? c.decodeIfPresent(LossyDecodableArray<VideoClaudeCheck>.self, forKey: .checked))?.elements ?? []
         version = 3
         separateCopies()
     }
@@ -603,6 +607,7 @@ struct VideoProject: Codable, Equatable, Sendable {
         try c.encodeIfPresent(autoCover, forKey: .autoCover)
         try c.encode(background, forKey: .background)
         try c.encode(evenLoudness, forKey: .evenLoudness)
+        if !checked.isEmpty { try c.encode(checked, forKey: .checked) }
     }
 
     /** The sequence size a first clip of [width] × [height] gives: even pixels. */
@@ -829,6 +834,7 @@ struct VideoProject: Codable, Equatable, Sendable {
         for i in p.audio.indices { p.audio[i].path = change(p.audio[i].path) }
         p.transcripts = Dictionary(p.transcripts.map { (change($0.key), $0.value) }, uniquingKeysWith: { a, _ in a })
         p.speech = Dictionary(p.speech.map { (change($0.key), $0.value) }, uniquingKeysWith: { a, _ in a })
+        for i in p.checked.indices { p.checked[i].path = change(p.checked[i].path) }
         return p
     }
 

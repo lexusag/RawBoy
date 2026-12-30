@@ -1870,10 +1870,26 @@ final class VideoEditorUITests: XCTestCase {
             VideoFolderRequest(id: UUID(), folderPath: "/Volumes/SSD/Everything from the long weekend by the sea in September", folderName: "Everything from the long weekend by the sea in September", parentName: "SSD"),
         ]
         try await show("14-claude-folder", CGSize(width: 900, height: 600), VideoEditorView(model: m))
-        try await show("15-claude-settings", CGSize(width: 560, height: 900), AssistantSettingsView(
+        try await show("15-claude-settings", CGSize(width: 560, height: 960), AssistantSettingsView(
             listening: true, stoppedByUser: false, statusError: nil, approvedFolders: ["/Users/me/Movies/Trip", "/Volumes/SSD/Clips"],
             modelInstalled: false, modelDownloading: false, modelDownloadProgress: 0, modelUnavailableReason: nil, modelError: nil,
-            onToggle: { _ in }, onAllowAgain: {}, onRemoveApprovedFolder: { _ in }, onDownloadModel: {}, onCancelDownload: {}, onRemoveModel: {}))
+            picturesMode: .marked,
+            onToggle: { _ in }, onPicturesMode: { _ in }, onAllowAgain: {}, onRemoveApprovedFolder: { _ in }, onDownloadModel: {}, onCancelDownload: {}, onRemoveModel: {}))
+        m.store.set(AssistantPicturesMode.marked.rawValue, forKey: AssistantPreferences.picturesModeKey)
+        m.syncClaudePicturesPreference()
+        let firstClip = m.project.clips[0]
+        if let stamp = VideoFileStamp.read(atPath: firstClip.path) {
+            m.updateFileStamp(stamp, for: firstClip.path)
+            m.addClaudeCheck(VideoClaudeCheck.make(for: firstClip, in: m.project, versionID: nil, stamp: stamp, macID: m.macID))
+        }
+        m.clipTab = .covers
+        m.selected = firstClip.id
+        try await show("16-claude-cover-panel", CGSize(width: 310, height: 620), VideoInspectorOf(m, firstClip.id))
+        try await show("17-claude-check-sheet", CGSize(width: 680, height: 540), VideoClaudeCheckSheet(
+            model: m, target: VideoClaudeCheckTarget(clipID: firstClip.id, isOverlay: false, versionID: nil)
+        ))
+        m.assistantFolderRequests = []
+        try await show("18-claude-timeline-ok", CGSize(width: 1280, height: 800), VideoEditorView(model: m))
     }
 
     private func show<V: View>(_ name: String, _ size: CGSize, _ view: V, then act: () -> Void = {}) async throws {

@@ -39,6 +39,21 @@ struct VideoEditorView: View {
         .sheet(isPresented: $model.showingMontage) { VideoMontageSheet(model: model).interfaceScaled() }
         .sheet(isPresented: $model.showingPaste) { VideoPasteSheet(model: model).interfaceScaled() }
         .sheet(isPresented: $model.showingMusic) { VideoMusicSheet(model: model).interfaceScaled() }
+        .sheet(item: $model.claudeCheckTarget) { target in VideoClaudeCheckSheet(model: model, target: target).interfaceScaled() }
+        .alert("Mark every clip OK for Claude?",
+               isPresented: Binding(get: { model.claudeMarkAllPrompt != nil }, set: { if !$0 { model.claudeMarkAllPrompt = nil } }),
+               presenting: model.claudeMarkAllPrompt) { prompt in
+            Button("Mark All") { model.confirmMarkAllClaudeChecks(prompt) }
+            Button("Cancel", role: .cancel) { model.claudeMarkAllPrompt = nil }
+        } message: { prompt in
+            let skippedText: String = {
+                guard !prompt.skipped.isEmpty else { return "" }
+                let names = prompt.skipped.prefix(40).map(\.name).joined(separator: ", ")
+                let more = prompt.skipped.count > 40 ? " (+\(prompt.skipped.count - 40) more)" : ""
+                return "\n\nLeft out (\(prompt.skipped.count) can't be marked): \(names)\(more)."
+            }()
+            Text("\(prompt.uncheckedCount) clip\(prompt.uncheckedCount == 1 ? "" : "s") in \(prompt.versionName) \(prompt.uncheckedCount == 1 ? "wasn't" : "weren't") played here. RawBoy and Auto Cover can miss things — close-ups, or people who are small, dark or half hidden. Only mark them if you are sure frames from \(prompt.versionName) may be sent to Anthropic.\(skippedText)")
+        }
         .alert(model.message ?? "", isPresented: Binding(get: { model.message != nil }, set: { if !$0 { model.message = nil } })) {
             Button("OK") { model.message = nil }
         }

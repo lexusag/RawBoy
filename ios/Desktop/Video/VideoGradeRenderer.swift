@@ -583,10 +583,12 @@ final class VideoGradeRenderer: @unchecked Sendable {
 
     /**
      * A photo (any format ImageIO reads, raws through their embedded or decoded picture) as an upright sRGB BGRA texture
-     * whose long side is at most [maxSide]; the last 12 are kept. Blocks while it loads: call it off the main thread.
+     * whose long side is at most [maxSide]; the last 12 are kept, a changed file is read again. Blocks while it loads: call it off the main thread.
      */
     func photo(_ path: String, maxSide: Int) -> MTLTexture? {
-        let key = "\(path)|\(maxSide)"
+        var st = stat()
+        _ = stat(path, &st)
+        let key = "\(path)|\(maxSide)|\(st.st_size)|\(st.st_mtimespec.tv_sec).\(st.st_mtimespec.tv_nsec)"
         photoLock.lock()
         if let t = photos[key] {
             photoOrder.removeAll { $0 == key }

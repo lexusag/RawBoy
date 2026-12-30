@@ -54,6 +54,13 @@ private func enclosingAppBundleURL() -> URL? {
     return appURL
 }
 
+private func enclosingBundleIdentifier() -> String {
+    guard let appURL = enclosingAppBundleURL(),
+          let id = Bundle(url: appURL)?.bundleIdentifier, !id.isEmpty
+    else { return AssistantPreferences.suiteName }
+    return id
+}
+
 /** Launches the enclosing RawBoy Desktop app and waits up to 20 s for its Unix socket to appear. */
 private func ensureLiveSockets(directory: URL) async -> Result<[AssistantSocketPath.InstanceSocket], AssistantError> {
     func live() -> [AssistantSocketPath.InstanceSocket] {
@@ -186,7 +193,7 @@ private func sendSocketRequest(_ request: AssistantRequest, to socketURL: URL) -
 
 private func dispatchTool(spec: AssistantToolSpec, arguments: [String: Value]) async -> CallTool.Result {
     // Check the switch BEFORE touching sockets or starting the app.
-    guard AssistantPreferences.isEnabled() else {
+    guard AssistantPreferences.isEnabled(suiteName: enclosingBundleIdentifier()) else {
         return errorResult(AssistantError(code: .off, message: AssistantPreferences.offMessage))
     }
 
@@ -258,13 +265,20 @@ private func dispatchTool(spec: AssistantToolSpec, arguments: [String: Value]) a
     let request = AssistantRequest(id: requestID, tool: spec.name, arguments: parsedArgs)
     switch sendSocketRequest(request, to: target.url) {
     case .response(let response):
-        if let err = response.error {
-            return errorResult(err)
+        let formatted = AssistantMCPFormat.format(tool: spec.name, response: response)
+        if formatted.isError {
+            return CallTool.Result(content: [.text(formatted.text)], isError: true)
         }
-        if let res = response.result {
-            return .text(encodeJSONString(res))
+        if let img = formatted.image {
+            guard let imageData = Data(base64Encoded: img.data) else {
+                return errorResult(AssistantError(code: .failed, message: "Invalid image data from RawBoy Desktop."))
+            }
+            return CallTool.Result(content: [
+                .image(imageData, mimeType: img.mimeType),
+                .text(formatted.text),
+            ])
         }
-        return errorResult(AssistantError(code: .failed, message: "Empty response from RawBoy Desktop."))
+        return CallTool.Result(content: [.text(formatted.text)])
     case .connectionBroken:
         // Never retry a changing call.
         if !spec.readOnly {

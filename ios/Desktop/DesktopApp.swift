@@ -48,7 +48,9 @@ struct RawBoyDesktopApp: App {
                     modelDownloadProgress: model.assistant.describeModelDownloadProgress,
                     modelUnavailableReason: model.assistant.describeModelUnavailableReason,
                     modelError: model.assistant.describeModelError,
+                    picturesMode: model.assistant.picturesMode,
                     onToggle: { model.assistant.setEnabled($0) },
+                    onPicturesMode: { model.assistant.setPicturesMode($0) },
                     onAllowAgain: { model.assistant.allowAgain() },
                     onRemoveApprovedFolder: { model.assistant.removeApprovedFolder($0) },
                     onDownloadModel: { model.assistant.downloadDescribeModel() },
@@ -128,6 +130,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for window in NSApp.windows { window.acceptsMouseMovedEvents = true }
         // Another instance may have saved presets meanwhile: reload, so saving here doesn't drop them.
         NotificationCenter.default.post(name: PresetStore.changed, object: nil)
+        DesktopModel.shared.video.refreshFileStamps()
     }
 
     /** The Dock icon's menu. */

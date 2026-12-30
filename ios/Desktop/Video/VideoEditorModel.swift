@@ -71,6 +71,37 @@ struct VideoImportBatch: Sendable {
     var firstSize: (width: Double, height: Double, fps: Double)?
 }
 
+/** Target clip or footage overlay opened in the "Check for Claude" sheet. */
+struct VideoClaudeCheckTarget: Identifiable, Equatable, Sendable {
+    let id = UUID()
+    let clipID: UUID
+    let isOverlay: Bool
+    let versionID: UUID?
+}
+
+/** Confirmation state for "Mark Every Clip…" in the current version. */
+struct VideoClaudeMarkAllPrompt: Identifiable, Equatable, Sendable {
+    /** A clip the question is about, with the check it would get: exactly what was there when the question was asked. */
+    struct Candidate: Equatable, Sendable {
+        let clipID: UUID
+        let name: String
+        let check: VideoClaudeCheck
+    }
+
+    struct Skipped: Equatable, Sendable {
+        let name: String
+        let reason: String
+    }
+
+    let id = UUID()
+    let versionID: UUID?
+    let versionName: String
+    let candidates: [Candidate]
+    let skipped: [Skipped]
+
+    var uncheckedCount: Int { candidates.count }
+}
+
 /**
  * Video mode's state (RawBoy Desktop, ⌘4): the open `.rbvideo` project, the selection, the player that previews the
  * timeline through the grade compositor, undo, imports (photos, RAW takes, other formats) and the auto montage. Every
@@ -136,6 +167,14 @@ final class VideoEditorModel: ObservableObject {
     @Published var showingPaste = false
     /** The "?" sheet. */
     @Published var showingHelp = false
+    /** Sheet for inspecting a single clip or overlay before marking it "OK for Claude". */
+    @Published var claudeCheckTarget: VideoClaudeCheckTarget?
+    /** Confirmation dialog for "Mark Every Clip…". */
+    @Published var claudeMarkAllPrompt: VideoClaudeMarkAllPrompt?
+    /** Cached file stamps (`path -> size + modNanos`), always read off `@MainActor`, for UI OK-for-Claude state. */
+    @Published private(set) var fileStamps: [String: VideoFileStamp] = [:]
+    /** Whether Settings › Claude › Pictures allows marked clips (drives the timeline sign). */
+    @Published private(set) var picturesAllowedForClaude = false
     @Published var jobs: [VideoExportJob] = []
     @Published var lastExport: URL?
     /** What a long import is doing ("Developing VID_… 40 %"), nil when idle. */
@@ -310,6 +349,8 @@ final class VideoEditorModel: ObservableObject {
     var reservedExportPaths = Set<String>()
     var queueRunning = false
     private var timeObserver: Any?
+    private var defaultsObserver: AnyCancellable?
+    private var stampRefreshTask: Task<Void, Never>?
     private let importCancel = CancelFlag()
 
     /** A flag a background job polls. */
@@ -373,6 +414,14 @@ final class VideoEditorModel: ObservableObject {
             userPresets = p
         }
         clipTab = store.string(forKey: "desktop.video.clipTab").flatMap(VideoClipTab.init) ?? .look
+        picturesAllowedForClaude = AssistantPreferences.picturesAllowed(in: store)
+        defaultsObserver = NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                let allowed = AssistantPreferences.picturesAllowed(in: self.store)
+                if allowed != self.picturesAllowedForClaude { self.picturesAllowedForClaude = allowed }
+            }
         recovery = VideoRecovery.newest(in: folder)
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 30), queue: .main) { [weak self] t in
             MainActor.assumeIsolated {
@@ -447,6 +496,197 @@ final class VideoEditorModel: ObservableObject {
     /** A clip file's own frame rate (0 for photos and unknown). */
     func sourceFps(_ clip: VideoClip) -> Double { clip.isPhoto ? 0 : material.media[clip.path]?.fps ?? 0 }
 
+    /** This Mac's random identifier (stored in `store`), used to scope "OK for Claude" checks to this Mac. */
+    var macID: String { VideoClaudeMacID.current(in: store) }
+
+    /** Refreshes `picturesAllowedForClaude` from `store` immediately (useful in tests and Settings changes). */
+    func syncClaudePicturesPreference() {
+        let allowed = AssistantPreferences.picturesAllowed(in: store)
+        if allowed != picturesAllowedForClaude { picturesAllowedForClaude = allowed }
+    }
+
+    /**
+     * Reads size and exact modification timestamp for [paths] (or all project source paths) off `@MainActor`
+     * and updates `fileStamps`. Missing or offline files are removed from `fileStamps`.
+     */
+    func refreshFileStamps(for paths: [String]? = nil) {
+        let full = (paths == nil)
+        let targetPaths = Array(Set((paths ?? project.sourcePaths).filter { !$0.isEmpty }))
+        let token = projectToken
+        if full { stampRefreshTask?.cancel() }
+        let task = Task { [weak self] in
+            let read: [String: VideoFileStamp?] = await Task.detached(priority: .utility) {
+                var out: [String: VideoFileStamp?] = [:]
+                for path in targetPaths {
+                    if Task.isCancelled { return out }
+                    out[path] = VideoFileStamp.read(atPath: path)
+                }
+                return out
+            }.value
+            guard !Task.isCancelled, let self, self.projectToken == token else { return }
+            if full {
+                var next: [String: VideoFileStamp] = [:]
+                for (path, stamp) in read {
+                    if let stamp { next[path] = stamp }
+                }
+                if next != self.fileStamps { self.fileStamps = next }
+            } else {
+                var next = self.fileStamps
+                for (path, stamp) in read {
+                    if let stamp { next[path] = stamp } else { next.removeValue(forKey: path) }
+                }
+                if next != self.fileStamps { self.fileStamps = next }
+            }
+        }
+        if full { stampRefreshTask = task }
+    }
+
+    /** Updates one cached file stamp on `@MainActor` after an off-main read (never performs disk I/O). */
+    func updateFileStamp(_ stamp: VideoFileStamp?, for path: String) {
+        if let stamp {
+            if fileStamps[path] != stamp { fileStamps[path] = stamp }
+        } else {
+            fileStamps.removeValue(forKey: path)
+        }
+    }
+
+    /** True iff [clip] is marked OK for Claude in [versionID] using cached file stamps (no disk I/O on main actor). */
+    func isClipOKForClaude(_ clip: VideoClip, in versionID: UUID?, isOverlay: Bool = false) -> Bool {
+        project.isOKForClaude(clip, in: versionID, stamp: fileStamps[clip.path], macID: macID, isOverlay: isOverlay)
+    }
+
+    /** Records one user-confirmed "OK for Claude" check (no undo step, marks project unsaved so it saves). */
+    func addClaudeCheck(_ check: VideoClaudeCheck) {
+        var next = project
+        next.addClaudeCheck(check)
+        guard next.checked != project.checked else { return }
+        project = next
+        dirty = true
+        scheduleSave()
+    }
+
+    /**
+     * Takes back "OK for Claude" for [clip] in [versionID]: removes every check of its footage in that version.
+     * Not an undo step (undo does not bring it back); marks the project unsaved so it saves.
+     */
+    func revokeClaudeChecks(for clip: VideoClip, in versionID: UUID?, isOverlay: Bool = false) {
+        var next = project
+        let removed = next.revokeClaudeChecks(for: clip, in: versionID, macID: macID, isOverlay: isOverlay)
+        guard removed > 0 else { return }
+        project = next
+        dirty = true
+        scheduleSave()
+    }
+
+    /** Prepares the confirmation prompt for "Mark Every Clip…" in the version on screen (reads stamps off-main). */
+    func prepareMarkAllClaudeChecks() {
+        let vID = versionID
+        let vName = versionName(vID)
+        let snapshot = project
+        let applied = snapshot.applied(vID)
+        let trouble = coverTrouble
+        let currentMac = macID
+        let token = projectToken
+        let visibleClips: [(clip: VideoClip, isOverlay: Bool)] =
+            applied.clips.filter { !$0.hidden }.map { ($0, false) }
+            + applied.overlays.filter { !$0.hidden && $0.light == nil }.map { ($0.clip, true) }
+        let paths = Array(Set(visibleClips.map(\.clip.path).filter { !$0.isEmpty }))
+        Task { [weak self] in
+            let stamps: [String: VideoFileStamp?] = await Task.detached(priority: .userInitiated) {
+                var out: [String: VideoFileStamp?] = [:]
+                for path in paths { out[path] = VideoFileStamp.read(atPath: path) }
+                return out
+            }.value
+            guard let self, self.projectToken == token, self.versionID == vID else { return }
+            for (path, stamp) in stamps { self.updateFileStamp(stamp, for: path) }
+            var candidates: [VideoClaudeMarkAllPrompt.Candidate] = []
+            var skipped: [VideoClaudeMarkAllPrompt.Skipped] = []
+            var seenSkipped = Set<String>()
+            for item in visibleClips {
+                let stamp = stamps[item.clip.path] ?? nil
+                if let reason = VideoClaudeCheck.ineligibilityReason(
+                    for: item.clip, in: snapshot, versionID: vID, coverTrouble: trouble, stamp: stamp
+                ) {
+                    if seenSkipped.insert(item.clip.name).inserted {
+                        skipped.append(.init(name: item.clip.name, reason: reason))
+                    }
+                    continue
+                }
+                guard let stamp,
+                      !snapshot.isOKForClaude(item.clip, in: vID, stamp: stamp, macID: currentMac, isOverlay: item.isOverlay)
+                else { continue }
+                candidates.append(.init(clipID: item.clip.id, name: item.clip.name, check: VideoClaudeCheck.make(
+                    for: item.clip, in: snapshot, versionID: vID, isOverlay: item.isOverlay, stamp: stamp, macID: currentMac
+                )))
+            }
+            if candidates.isEmpty && skipped.isEmpty {
+                self.message = "Every visible clip in \(vName) is already marked OK for Claude."
+                return
+            }
+            if candidates.isEmpty {
+                let names = skipped.prefix(40).map { "\($0.name) (\($0.reason))" }.joined(separator: "; ")
+                let extra = skipped.count > 40 ? " (+\(skipped.count - 40) more)" : ""
+                self.message = "No clips could be marked in \(vName): \(names)\(extra)"
+                return
+            }
+            self.claudeMarkAllPrompt = VideoClaudeMarkAllPrompt(
+                versionID: vID,
+                versionName: vName,
+                candidates: candidates,
+                skipped: skipped
+            )
+        }
+    }
+
+    /**
+     * Marks the clips [prompt] asked about, once the owner said yes. Only those, and only while each is still as it was when
+     * the question was asked: Claude or a background job may have changed the project behind the question.
+     */
+    func confirmMarkAllClaudeChecks(_ prompt: VideoClaudeMarkAllPrompt) {
+        claudeMarkAllPrompt = nil
+        let token = projectToken
+        let paths = Array(Set(prompt.candidates.map(\.check.path)))
+        Task { [weak self] in
+            let stamps: [String: VideoFileStamp?] = await Task.detached(priority: .userInitiated) {
+                var out: [String: VideoFileStamp?] = [:]
+                for path in paths { out[path] = VideoFileStamp.read(atPath: path) }
+                return out
+            }.value
+            guard let self, self.projectToken == token else { return }
+            for (path, stamp) in stamps { self.updateFileStamp(stamp, for: path) }
+            let live = self.project
+            let applied = live.applied(prompt.versionID)
+            var next = live
+            var changed: [String] = []
+            for candidate in prompt.candidates {
+                let check = candidate.check
+                let stamp = stamps[check.path] ?? nil
+                let clip = check.isOverlay
+                    ? applied.overlays.first { $0.light == nil && $0.clip.id == candidate.clipID }?.clip
+                    : applied.clips.first { $0.id == candidate.clipID }
+                guard let clip,
+                      VideoClaudeCheck.ineligibilityReason(
+                          for: clip, in: live, versionID: prompt.versionID, coverTrouble: self.coverTrouble, stamp: stamp
+                      ) == nil,
+                      check.matches(clip: clip, in: live, versionID: prompt.versionID, stamp: stamp, macID: self.macID, isOverlay: check.isOverlay)
+                else {
+                    if !changed.contains(candidate.name) { changed.append(candidate.name) }
+                    continue
+                }
+                next.addClaudeCheck(check)
+            }
+            if next.checked != live.checked {
+                self.project = next
+                self.dirty = true
+                self.scheduleSave()
+            }
+            if !changed.isEmpty {
+                let extra = changed.count > 40 ? " (+\(changed.count - 40) more)" : ""
+                self.message = "Not marked, because they changed meanwhile: \(changed.prefix(40).joined(separator: ", "))\(extra)"
+            }
+        }
+    }
+
     // MARK: Editing
 
     /**
@@ -455,8 +695,11 @@ final class VideoEditorModel: ObservableObject {
      * [byAssistant] marks whether the step belongs to the MCP assistant (only its own newest step may be undone via `video_undo`).
      */
     func edit(_ key: String? = nil, carry: Bool = true, label: String? = nil, byAssistant: Bool = false, _ change: (inout VideoProject) -> Void) {
+        let keptChecked = project.checked
         var next = project
         change(&next)
+        // "OK for Claude" marks are never modified by timeline edits or undo steps.
+        next.checked = keptChecked
         guard next != project else { return }
         if carry { next.carry(from: project) }
         let now = Date()
@@ -472,7 +715,9 @@ final class VideoEditorModel: ObservableObject {
     /** Takes in what was found out about the clips: saved with the project, but no step to undo. */
     func learn(_ change: (inout VideoProject) -> Void) {
         var next = project
+        let keptChecked = project.checked
         change(&next)
+        next.checked = keptChecked
         guard next != project else { return }
         project = next
         dirty = true
@@ -512,9 +757,11 @@ final class VideoEditorModel: ObservableObject {
     /** Shows [change] made to the project as it was at the start of the drag; [live] redraws the preview meanwhile. */
     func drag(live: Bool = false, _ change: (inout VideoProject) -> Void) {
         guard let base = dragBase else { return }
+        let keptChecked = project.checked
         var next = base
         change(&next)
         next.carry(from: base)
+        next.checked = keptChecked
         guard next != project else { return }
         project = next
         if live { scheduleRebuild() }
@@ -523,7 +770,9 @@ final class VideoEditorModel: ObservableObject {
     func endDrag() {
         guard let base = dragBase else { return }
         dragBase = nil
-        guard project != base else {
+        var baseWithChecked = base
+        baseWithChecked.checked = project.checked
+        guard project != baseWithChecked else {
             endPeek()
             // The edge came back to where it was.
             if onEdge { seek(to: currentTime) }
@@ -531,7 +780,7 @@ final class VideoEditorModel: ObservableObject {
             return
         }
         onEdge = false
-        remember(base)
+        remember(baseWithChecked)
         coalesceKey = nil
         changed()
         endPeekOnceRebuilt()
@@ -543,7 +792,9 @@ final class VideoEditorModel: ObservableObject {
         dragBase = nil
         onEdge = false
         endPeek()
-        project = base
+        var restored = base
+        restored.checked = project.checked
+        project = restored
         scheduleRebuild()
     }
 
@@ -585,8 +836,9 @@ final class VideoEditorModel: ObservableObject {
 
     private func restore(_ p: VideoProject) {
         var p = p
-        // What was heard in the files stays known.
+        // What was heard in the files and "OK for Claude" marks stay as they are now.
         p.speech.merge(project.speech) { _, new in new }
+        p.checked = project.checked
         project = p
         coalesceKey = nil
         if let id = selected, !p.clips.contains(where: { $0.id == id }), !p.titles.contains(where: { $0.id == id }),
@@ -1132,7 +1384,11 @@ final class VideoEditorModel: ObservableObject {
         updateUndoState()
         built = nil
         builtStructure = nil
+        fileStamps = [:]
+        claudeCheckTarget = nil
+        claudeMarkAllPrompt = nil
         onProjectReplaced?()
+        refreshFileStamps()
         scheduleRebuild()
     }
 
@@ -1237,6 +1493,8 @@ final class VideoEditorModel: ObservableObject {
             do { _ = try await load(URL(fileURLWithPath: a.path)) } catch { lost.append(a.path) }
         }
         if material.filler == nil { material.filler = await VideoFiller.media() }
+        let missingStamps = project.sourcePaths.filter { fileStamps[$0] == nil && !lost.contains($0) }
+        if !missingStamps.isEmpty { refreshFileStamps(for: missingStamps) }
         var seen = Set<String>()
         return lost.filter { seen.insert($0).inserted }
     }

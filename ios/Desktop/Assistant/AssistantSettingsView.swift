@@ -46,7 +46,9 @@ struct AssistantSettingsView: View {
     let modelDownloadProgress: Double
     let modelUnavailableReason: String?
     let modelError: String?
+    var picturesMode: AssistantPicturesMode = .never
     let onToggle: (Bool) -> Void
+    var onPicturesMode: (AssistantPicturesMode) -> Void = { _ in }
     let onAllowAgain: () -> Void
     let onRemoveApprovedFolder: (String) -> Void
     let onDownloadModel: () -> Void
@@ -67,7 +69,18 @@ struct AssistantSettingsView: View {
             Section {
                 Toggle("Let Claude edit", isOn: $enabled)
                     .onChange(of: enabled) { _, next in onToggle(next) }
-                Text("Claude reads the project, the names of files in folders you allow, what is said in your clips and descriptions of the picture. These go to Anthropic. RawBoy sends no pictures. A Claude that can run commands or read files on this Mac, such as Claude Code, can still open your videos itself: RawBoy asks it not to, but can't prevent it.")
+                Text(privacySummary)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Picker("Pictures", selection: Binding(get: { picturesMode }, set: { onPicturesMode($0) })) {
+                    ForEach(AssistantPicturesMode.allCases, id: \.self) { mode in
+                        Text(mode.label).tag(mode)
+                    }
+                }
+                Text(picturesMode == .marked
+                     ? "Claude may look at frames of your video where every clip that shows is marked. You mark a clip in Video, in its Cover panel."
+                     : "RawBoy sends Claude no pictures, marked or not.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -155,7 +168,7 @@ struct AssistantSettingsView: View {
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     } else if modelInstalled {
-                        Text("Installed on this Mac. RawBoy gives Claude only the short descriptions, no pictures.")
+                        Text("Installed on this Mac. It gives Claude only short descriptions in words, no pictures.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -227,6 +240,13 @@ struct AssistantSettingsView: View {
         } message: {
             Text("Frees \(modelSizeText). Describing frames again requires downloading it again.")
         }
+    }
+
+    private var privacySummary: String {
+        let picturesPart = picturesMode == .marked
+            ? "Pictures are sent only from clips you mark OK for Claude."
+            : "Pictures are set to Never, so RawBoy sends no pictures."
+        return "Claude reads the project, the names of files in folders you allow, what is said in your clips and descriptions of the picture. These go to Anthropic. \(picturesPart) A Claude that can run commands or read files on this Mac, such as Claude Code, can still open your videos itself: RawBoy asks it not to, but can't prevent it."
     }
 
     private func copy(_ text: String) {

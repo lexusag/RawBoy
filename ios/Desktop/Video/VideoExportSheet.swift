@@ -148,20 +148,33 @@ struct VideoExportSheet: View {
             Divider()
             Text("QUEUE").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
             ForEach(model.jobs) { job in
-                HStack {
-                    Text(job.url.lastPathComponent).lineLimit(1)
-                    Spacer()
-                    switch job.state {
-                    case .waiting:
-                        Text("Waiting").foregroundStyle(.secondary)
-                        Button("Cancel") { model.cancelExport(id: job.id) }.controlSize(.mini)
-                    case .running(let p, let pass):
-                        ProgressView(value: p).frame(width: 90)
-                        Text("\(Int((p * 100).rounded())) %\(pass > 1 ? ", pass \(pass)" : "")").monospacedDigit()
-                        Button("Cancel") { model.cancelExport(id: job.id) }.controlSize(.mini)
-                    case .done(let line): Text(line).foregroundStyle(.secondary)
-                    case .failed(let why): Text(why).foregroundStyle(RawBoyColors.danger).lineLimit(2)
-                    case .cancelled: Text("Cancelled").foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack {
+                        Text(job.url.lastPathComponent).lineLimit(1)
+                        Spacer()
+                        switch job.state {
+                        case .waiting:
+                            Text("Waiting").foregroundStyle(.secondary)
+                            Button("Cancel") { model.cancelExport(id: job.id) }.controlSize(.mini)
+                        case .running(let p, let pass):
+                            ProgressView(value: p).frame(width: 90)
+                            Text("\(Int((p * 100).rounded())) %\(pass > 1 ? ", pass \(pass)" : "")").monospacedDigit()
+                            Button("Cancel") { model.cancelExport(id: job.id) }.controlSize(.mini)
+                        case .done(let line): Text(line).foregroundStyle(.secondary)
+                        case .failed(let why): Text(why).foregroundStyle(RawBoyColors.danger).lineLimit(2)
+                        case .cancelled: Text("Cancelled").foregroundStyle(.secondary)
+                        }
+                    }
+                    if job.assistantJobID != nil, job.unmarkedForClaudeCount > 0 {
+                        let shown = job.unmarkedForClaude.prefix(4).joined(separator: ", ")
+                        let more = job.unmarkedForClaudeCount > 4 ? " (+\(job.unmarkedForClaudeCount - 4) more)" : ""
+                        let full = job.unmarkedForClaude.joined(separator: ", ")
+                        Text("Not OK for Claude (\(job.unmarkedForClaudeCount)): \(shown)\(more)")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .help("Clips not marked OK for Claude in this export: \(full)")
                     }
                 }
                 .font(.caption)

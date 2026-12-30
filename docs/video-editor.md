@@ -115,6 +115,7 @@ clip's name has what concerns its file: **Recorded As**, **Patch Dropped Frames*
     panel is for all of the clip. Right-click a cover for **Undo My Changes Here**, **Remove Only Here** (until it next goes away
     by itself) and **Remove This Cover**.
   - RawBoy lists the stretches where its tracker wasn't sure, to be looked at one by one. A version can leave the covers out.
+  - **OK for Claude:** in the Cover panel of a clip (or a picture/clip above the video), **Check…** plays the unsure stretches first and then the whole clip by itself (with its covers, framing and grade, at 1× speed, without titles, overlays, transitions or neighbours) before enabling **OK for Claude** for the version on screen. **Take Back** removes the mark (undo doesn't bring it back), and **Mark Every Clip…** marks all eligible visible clips and overlays in that version after one confirmation. Marks are saved in `.rbvideo` with this Mac's id and a snapshot of the file, range, framing, covers and Auto Cover settings (splits, duplicates, shorter trims, grade, speed, title and sound changes keep the mark; longer trims, moved/changed covers, framing/size changes, new versions or replaced files clear it). While **Settings › Claude › Pictures** is set to *Clips marked OK for Claude*, a small green sign appears on marked timeline clips in that version.
 - **Auto Cover** (the tool bar, or the panel of the whole video): switch it on for private parts, faces or both, choose a look,
   and every clip, those you add later too, is looked through in the background and covered. An export waits until all of it is
   done, and isn't written when a clip can't be looked through. Two covers on the same spot become one, but only where the one
@@ -280,7 +281,8 @@ exact ones: 23.976, 24, 25, 29.97, 30, 50, 59.94, 60.
   `VideoSteady.swift`: how a picture moved from frame to frame (`VideoShakeFinder`, by its patches, those on a moving subject
   left out) and the path that is taken out (`VideoStabiliser`); all shifts are fractions of the picture, never pixels.
   `VideoMotionData.swift`: the same steps from a `.motion` file's gyro and lens stabilisation (`VideoSteadyTests.swift`). `VideoCovers.swift`: covers and their looks, Auto Cover's rules (what has been looked through, what an export
-  still waits for). `VideoBody.swift`: private parts and faces from a body's joints, the `VideoCoverDetection` percentage-to-threshold mapping, and what is seen frame by frame linked
+  still waits for). `VideoClaudeCheck.swift`: pure Foundation model for "OK for Claude" checks (`VideoProject.checked`),
+  file stamps (size + nanosecond mtime), per-Mac id, eligibility and solo check previews. `VideoBody.swift`: private parts and faces from a body's joints, the `VideoCoverDetection` percentage-to-threshold mapping, and what is seen frame by frame linked
   into tracks (`VideoBodyTests.swift`). `VideoWords.swift`: titles, pictures above, lights, transcripts, captions, SRT / VTT.
   `VideoVersions.swift`: versions (`applied(_:)` = the project as a version shows it), sites, extras.
 - `VideoLogCurve.swift` (the camera makers' published formulas), `VideoLoudness.swift` (BS.1770 loudness, limiter, where
@@ -333,7 +335,7 @@ the timeline's mouse methods and the screens in `VideoEditorUITests.swift`; `RAW
 - `VideoEditorModel.swift` (state, undo, `revision`, the player) with `VideoEditing` (timeline edits), `VideoStudio` (analyses,
   captions, voice), `VideoAutoCovering` (Auto Cover's work in the background and before an export), `VideoSaving`, `VideoExporting`; what is selected and the panel's parts are in `VideoSelection`; the screens are
   `VideoEditorView` (the bars, the panel's place), `VideoStart` (an empty project), `VideoPreview`,
-  `VideoTimelineView` (one AppKit canvas, magnified by its scroll view for Interface size), `VideoInspector` + `VideoInspectorParts` + `VideoCoverPanel`, `VideoExportSheet`,
+  `VideoTimelineView` (one AppKit canvas, magnified by its scroll view for Interface size), `VideoInspector` + `VideoInspectorParts` + `VideoCoverPanel` + `VideoClaudeCheckSheet`, `VideoExportSheet`,
   `VideoMontageSheet`.
 - **MCP assistant:** `ios/DesktopMCP/main.swift` (`rawboy-mcp`, embedded at
   `Contents/Helpers/rawboy-mcp`, built with MCP Swift SDK 1.0.0) speaks MCP over stdio and forwards calls over a private
@@ -342,7 +344,8 @@ the timeline's mouse methods and the screens in `VideoEditorUITests.swift`; `RAW
   `AssistantPaths` (pure Foundation path policy, symlink/component checks, exclusive/free-name writes, `AssistantFolderApprovals`,
   `AssistantMediaFinding`), `AssistantServer`, `AssistantHandler`, `AssistantEdits`, `AssistantEditSchema` (what the client
   is told about each operation; Foundation only), `AssistantActivity` (the line and Stop), `AssistantJobs`, `FrameDescribing`,
-  `AssistantSettingsView`), `ios/Desktop/Describe/` (`DescribeEngine`, `TransformersTokenizerAdapter`, `DescribeProbe`; app
+  `AssistantLookSheet` (in-memory sRGB JPEG contact sheet composer with timecodes and zero metadata), `AssistantSettingsView`),
+  `ios/Desktop/Describe/` (`DescribeEngine`, `TransformersTokenizerAdapter`, `DescribeProbe`; app
   only, `mlx-swift-lm` 3.31.3 + `swift-transformers` 1.3.5, taking turns with `MusicMaker` through `MLXShared`: music goes
   first), and `Desktop/AssistantBridge.swift`. Off by default until switched on in Settings › *Claude* (available in Release
   builds too); exposes `rawboy_status`, `video_timeline`, `video_catalog`, `video_transcript`, `video_moments`, `rawboy_jobs`
@@ -356,23 +359,30 @@ the timeline's mouse methods and the screens in `VideoEditorUITests.swift`; `RAW
   `grade`, `title`, `sound`, `framing`, `version`, `captions`, `marker` with `"as"`/`"$name"` bindings as one labelled undo
   step shown in the Edit menu as *Undo Claude: …*, worked out on a copy off the main actor and put in only if
   `expected_revision` still holds, waiting up to 5 s while dragging, never touching selection/playhead/active version, and
-  refusing any edit that weakens covers, Auto Cover, Detection, *Bare skin only* or `coversShown` in any version, or trims a
-  covered clip out past what its cover follows), `video_undo` (undoes only Claude's own newest undo step), `video_show`
-  (selects a clip and seeks the playhead), `rawboy_find_media` (walks approved folders off the main actor via
+  refusing any edit that weakens covers, Auto Cover, Detection, *Bare skin only*, `coversShown` in any version, or `checked`,
+  or trims a covered clip out past what its cover follows), `video_undo` (undoes only Claude's own newest undo step),
+  `video_show` (selects a clip and seeks the playhead), `rawboy_find_media` (walks approved folders off the main actor via
   `AssistantMediaFinding`, skipping hidden files and symlinks leading outside, 200 rows/page with cursor and count cap),
   `video_import` (background job sharing `importClips` with `addFiles`, one labelled undo step for clips and sounds in order,
   setting an empty automatic project's size, without touching `busy`/selection/playhead/`message`), `video_project` (`new`,
   `open`, `save_as` without panels or alerts, flushing autosave and refusing to discard unsaved work, exclusive writes on
-  `save_as`, switching to Video mode), and `video_export` (one job per call for `sites` or `settings` + `extras`, sharing
+  `save_as`, switching to Video mode), `video_export` (one job per call for `sites` or `settings` + `extras`, sharing
   `siteExport` and extras rules with `exportForSites`, writing to temp files and moving atomically into free names
   `Name 2.mp4` without ever overwriting, checking `withCovers` and `crowdedNote`, warning when covers are off or Detection is
-  0, single-job cancel that never cancels the user's exports while letting the user cancel client exports in the Export
-  panel). Unknown folders return `needs_approval` and show a non-modal one-line prompt in the Video window (at most 1 per
-  folder, 3 waiting, persisted in Settings › *Claude* › *Approved folders* with **Remove**; `/`, home, `/Users`, `/Volumes`,
-  `~/Library`, `/System`, `/Library`, `/Applications`, libraries (such as Photos') and hidden folders can never be approved). While a call or job runs, and for 10 s after a call, the Video
-  window shows `"Claude: …"` with a **Stop** button that cancels client jobs, clears waiting folder requests and refuses
-  further calls until the user clicks **Allow Again** (in the Video window or Settings › *Claude*). No images are sent to the
-  client yet.
+  0, listing visible clips that aren't marked OK for Claude in that version in both the job result and the Export queue row,
+  single-job cancel that never cancels the user's exports while letting the user cancel client exports in the Export panel),
+  and `video_look` (read-only; returns one sRGB JPEG contact sheet of 1 to 12 frames with timecodes, no metadata and no file
+  names, over MCP image content from `video_look` alone, only when Settings › *Claude* › *Pictures* is *Clips marked OK for
+  Claude* and every clip and overlay visible at every requested time via `VideoTimeline.visibleItems` — including both sides
+  of a transition and cut-rounding neighbours — has a valid owner mark for that version and Mac, covers are shown, Auto Cover
+  is not at 0% or still searching/failed, covers are not crowded, files are present and unchanged before/after rendering, and
+  marks/settings/Stop are re-checked right before replying; works while exports run and cancels on Stop or client disconnect).
+  Unknown folders return `needs_approval` and show a non-modal one-line prompt in the
+  Video window (at most 1 per folder, 3 waiting, persisted in Settings › *Claude* › *Approved folders* with **Remove**; `/`,
+  home, `/Users`, `/Volumes`, `~/Library`, `/System`, `/Library`, `/Applications`, libraries (such as Photos') and hidden
+  folders can never be approved). While a call or job runs, and for 10 s after a call, the Video window shows `"Claude: …"`
+  with a **Stop** button that cancels client jobs and active `video_look` calls, clears waiting folder requests and refuses
+  further calls until the user clicks **Allow Again** (in the Video window or Settings › *Claude*).
 
 ## Not yet
 

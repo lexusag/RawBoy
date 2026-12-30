@@ -224,6 +224,7 @@ extension VideoEditorModel {
                 c.patched = nil
                 p.clips[i] = c
             }
+            refreshFileStamps(for: [fresh.path])
             selected = id
         }
     }

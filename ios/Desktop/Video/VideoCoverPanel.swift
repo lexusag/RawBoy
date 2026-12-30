@@ -113,6 +113,62 @@ struct VideoCoversSection: View {
                 }
             }
         }
+        Divider()
+        claudeCheckSection
+    }
+
+    @ViewBuilder
+    private var claudeCheckSection: some View {
+        let vID = model.versionID
+        let vName = model.versionName(vID)
+        let isOK = model.isClipOKForClaude(clip, in: vID, isOverlay: above)
+        let stamp = model.fileStamps[clip.path]
+        let ineligible = VideoClaudeCheck.ineligibilityReason(
+            for: clip,
+            in: model.project,
+            versionID: vID,
+            coverTrouble: model.coverTrouble,
+            stamp: stamp,
+            requireStamp: false
+        )
+        HStack(spacing: 5) {
+            Text("OK for Claude").font(.caption.weight(.semibold))
+            Spacer()
+            if isOK {
+                Label("OK", systemImage: "checkmark.circle.fill")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(RawBoyColors.ok)
+            } else {
+                Text("Not marked")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        if let ineligible {
+            VideoHint(ineligible)
+        } else if isOK {
+            VideoHint("Checked in \(vName). Another version needs its own check.")
+        } else {
+            VideoHint("Check this clip by itself in \(vName) before Claude may see frames from it. Another version needs its own check.")
+        }
+        VideoRow {
+            Button("Check…") {
+                model.claudeCheckTarget = VideoClaudeCheckTarget(clipID: clip.id, isOverlay: above, versionID: vID)
+            }
+            .disabled(ineligible != nil)
+            .help("Play this clip by itself in \(vName) and mark it OK for Claude")
+            if isOK {
+                Button("Take Back") {
+                    model.revokeClaudeChecks(for: clip, in: vID, isOverlay: above)
+                }
+                .help("Remove the OK for Claude mark for this clip in \(vName)")
+            }
+            Button("Mark Every Clip…") {
+                model.prepareMarkAllClaudeChecks()
+            }
+            .help("Mark every eligible visible clip and overlay in \(vName) OK for Claude")
+        }
+        .controlSize(.small)
     }
 }
 
@@ -157,6 +213,17 @@ struct VideoAutoCoverSection: View {
                 VideoHint(limits)
             } else {
                 VideoHint("Finds private parts or faces in every clip and covers them by itself, on this Mac. Clips you add later too.")
+            }
+            if !model.shown.clips.isEmpty {
+                Divider()
+                HStack {
+                    Text("OK for Claude").font(.caption.weight(.semibold))
+                    Spacer()
+                    Button("Mark Every Clip…") { model.prepareMarkAllClaudeChecks() }
+                        .controlSize(.small)
+                        .help("Mark every eligible visible clip and overlay in \(model.versionName(model.versionID)) OK for Claude")
+                }
+                VideoHint("Only for \(model.versionName(model.versionID)). Another version needs its own check.")
             }
         }
     }
