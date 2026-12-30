@@ -65,7 +65,7 @@ internal class FilmHalo(private val quad: FullscreenQuad) {
      */
     fun drawLive(sourceTexture: Int, sourceWidth: Int, sourceHeight: Int, gain: Float, extreme: Boolean): Boolean {
         if (!supported || sourceTexture == 0 || sourceWidth <= 0 || sourceHeight <= 0) return false
-        val (tw, th) = targetSize(sourceWidth, sourceHeight, extreme)
+        val (tw, th) = targetSize(sourceWidth, sourceHeight, extreme, live = true)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + UNIT)
         ensureProgramsAndTargets(tw, th)
         blur(sourceTexture, gain, extreme)
@@ -133,7 +133,7 @@ internal class FilmHalo(private val quad: FullscreenQuad) {
             across = GlUtil.createProgram(ShaderSources.DENOISE_VERT, ACROSS)
             down = GlUtil.createProgram(ShaderSources.DENOISE_VERT, DOWN)
             GLES30.glGenFramebuffers(2, framebuffers, 0)
-            // GL_LINEAR: exact texel centres at 1:1, exact 2x2 box average when extreme halation blurs a 1024 px source at 512 px.
+            // GL_LINEAR: exact texel centres at 1:1, exact 2x2 box average when extreme halation blurs a source at half its size.
             source = GlUtil.createTexture(GLES30.GL_LINEAR)
             for (i in 0 until 3) spread[i] = GlUtil.createTexture(GLES30.GL_NEAREST)
             map = GlUtil.createTexture(GLES30.GL_NEAREST)
@@ -187,9 +187,12 @@ internal class FilmHalo(private val quad: FullscreenQuad) {
 
         /**
          * Long side of the blurred map for [EXTREME_SPREAD]: at 512 px (`70.3 um/texel`) the widest 720 um Gaussian's 3-sigma
-         * tail (`2160 um`, ~6% of the frame) fits inside [MAX_TAPS] without clipping and matches the live viewfinder's 512 px copy.
+         * tail (`2160 um`, ~6% of the frame) fits inside [MAX_TAPS] without clipping.
          */
         const val EXTREME_MAX_DIMENSION = 512
+
+        /** The viewfinder's [EXTREME_SPREAD] map: half that, about an eighth of the work each frame; the glow is wide enough not to show it. */
+        const val EXTREME_LIVE_MAX_DIMENSION = 256
 
         val SPREAD = listOf(Gaussian(80f, 0.556f), Gaussian(110f, -0.68f), Gaussian(230f, 1.124f))
 
@@ -202,11 +205,12 @@ internal class FilmHalo(private val quad: FullscreenQuad) {
         /** Room for the weights of one side in the passes' `uTaps`, the middle included. */
         private const val MAX_TAPS = 32
 
-        internal fun targetSize(sourceWidth: Int, sourceHeight: Int, extreme: Boolean): Pair<Int, Int> {
+        internal fun targetSize(sourceWidth: Int, sourceHeight: Int, extreme: Boolean, live: Boolean = false): Pair<Int, Int> {
             if (!extreme) return sourceWidth to sourceHeight
             val long = max(sourceWidth, sourceHeight)
-            if (long <= EXTREME_MAX_DIMENSION) return sourceWidth to sourceHeight
-            return max(1, sourceWidth * EXTREME_MAX_DIMENSION / long) to max(1, sourceHeight * EXTREME_MAX_DIMENSION / long)
+            val most = if (live) EXTREME_LIVE_MAX_DIMENSION else EXTREME_MAX_DIMENSION
+            if (long <= most) return sourceWidth to sourceHeight
+            return max(1, sourceWidth * most / long) to max(1, sourceHeight * most / long)
         }
 
         /**

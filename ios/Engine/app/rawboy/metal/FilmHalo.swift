@@ -14,8 +14,10 @@ import Metal
 final class FilmHalo {
     /** Long side of the copy the light is taken from. */
     static let sourceMaxDimension = 1024
-    /** Long side of the spread map for Extreme halation (matches the viewfinder's 512 px copy and keeps 3*720 um within maxTaps). */
+    /** Long side of the spread map for Extreme halation (keeps 3*720 um within maxTaps). */
     static let extremeMaxDimension = 512
+    /** The viewfinder's Extreme map: half that, about an eighth of the work each frame; the glow is wide enough not to show it. */
+    static let extremeLiveMaxDimension = 256
     /** Sigmas in micrometres on the film, and each Gaussian's share; the shares add up to 1. */
     static let spread: [(um: Float, share: Float)] = [(80, 0.556), (110, -0.68), (230, 1.124)]
     /** Wider CineStill-style spread (up to ~2.1 mm / ~6% of the long side) for Camera's Extreme halation mode. */
@@ -39,11 +41,12 @@ final class FilmHalo {
         mono ? [0.50, 0.50, 0.50, 1] : [0.90, 0.16, 0.014, 0]
     }
 
-    /** Spread map size for a [sourceWidth] x [sourceHeight] input; caps at extremeMaxDimension when [extreme] is on. */
-    static func targetSize(sourceWidth: Int, sourceHeight: Int, extreme: Bool) -> (Int, Int) {
+    /** Spread map size for a [sourceWidth] x [sourceHeight] input; capped when [extreme] is on, lower for the viewfinder ([live]). */
+    static func targetSize(sourceWidth: Int, sourceHeight: Int, extreme: Bool, live: Bool = false) -> (Int, Int) {
         let from = max(sourceWidth, sourceHeight)
-        guard extreme, from > extremeMaxDimension else { return (sourceWidth, sourceHeight) }
-        return (max(1, sourceWidth * extremeMaxDimension / from), max(1, sourceHeight * extremeMaxDimension / from))
+        let most = live ? extremeLiveMaxDimension : extremeMaxDimension
+        guard extreme, from > most else { return (sourceWidth, sourceHeight) }
+        return (max(1, sourceWidth * most / from), max(1, sourceHeight * most / from))
     }
 
     // MARK: - The light
@@ -165,10 +168,11 @@ final class FilmHalo {
     }
 
     /** uHaloMap for [source] at [exposure], encoded on [commands] unless it is the one at hand. [stamp]: changes when [source] is redrawn in place. */
-    func encode(_ commands: MTLCommandBuffer, source: MTLTexture, stamp: Int, exposure: Float, extreme: Bool = false) -> MTLTexture? {
+    func encode(_ commands: MTLCommandBuffer, source: MTLTexture, stamp: Int, exposure: Float, extreme: Bool = false,
+                live: Bool = false) -> MTLTexture? {
         if let map, let held, held.source === source, held.stamp == stamp, held.exposure == exposure, held.extreme == extreme { return map }
         guard let pipelines = Self.pipelines else { return nil }
-        let (w, h) = Self.targetSize(sourceWidth: source.width, sourceHeight: source.height, extreme: extreme)
+        let (w, h) = Self.targetSize(sourceWidth: source.width, sourceHeight: source.height, extreme: extreme, live: live)
         if map?.width != w || map?.height != h {
             across = (0..<3).compactMap { _ in Self.target(w, h) }
             map = Self.target(w, h)

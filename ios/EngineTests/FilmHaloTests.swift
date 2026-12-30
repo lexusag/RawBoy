@@ -145,6 +145,8 @@ final class FilmHaloTests: XCTestCase {
     }
 
     func testExtremeHalationIsWiderStrongerAndGreyInBw() throws {
+        XCTAssertEqual(FilmHalo.targetSize(sourceWidth: 1024, sourceHeight: 768, extreme: true).0, 512)
+        XCTAssertEqual(FilmHalo.targetSize(sourceWidth: 512, sourceHeight: 384, extreme: true, live: true).0, 256, "the viewfinder's map")
         let copy = Self.scene()
         let base = plain(copy, film: false)
         let off = try render(copy, base)

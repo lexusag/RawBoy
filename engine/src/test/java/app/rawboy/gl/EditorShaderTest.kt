@@ -93,6 +93,10 @@ class EditorShaderTest {
         assertEquals(512 to 384, FilmHalo.targetSize(1024, 768, extreme = true))
         assertEquals(1024 to 768, FilmHalo.targetSize(1024, 768, extreme = false))
         assertEquals(512 to 384, FilmHalo.targetSize(512, 384, extreme = true))
+        assertEquals(256 to 192, FilmHalo.targetSize(512, 384, extreme = true, live = true))
+        // The viewfinder's coarser map still holds the whole widest Gaussian, and the narrowest is more than a texel wide.
+        assertTrue(FilmHalo.kernel(36000f / 256f, FilmHalo.EXTREME_SPREAD).size / 3 <= 32)
+        assertTrue(FilmHalo.EXTREME_SPREAD.minOf { it.um } > 36000f / 256f)
         val k = FilmHalo.kernel(36000f / 512f, FilmHalo.EXTREME_SPREAD)
         assertTrue(k.size / 3 <= 32)
         for (g in 0 until 3) {

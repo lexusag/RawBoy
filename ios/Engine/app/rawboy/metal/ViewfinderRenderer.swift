@@ -784,7 +784,7 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
             let grainFrame: Float = (animate || sink != nil) ? Float(idx & 0xFFFF) : 0
             let gathered = halation.encode(commands, boosted: halo, imageWidth: f.fullWidth, imageHeight: f.fullHeight, params: p)
             let wideHalo = p.filmHalo[0] > 0
-                ? filmHalo.encode(commands, source: halo, stamp: lock.withLock { haloStamp }, exposure: p.exposure, extreme: p.extremeHalation)
+                ? filmHalo.encode(commands, source: halo, stamp: lock.withLock { haloStamp }, exposure: p.exposure, extreme: p.extremeHalation, live: true)
                 : nil
 
             let pass = MTLRenderPassDescriptor()
@@ -965,7 +965,7 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
         }
         let gathered = halation.encode(commands, boosted: halo, imageWidth: f.fullWidth, imageHeight: f.fullHeight, params: p)
         let wideHalo = p.filmHalo[0] > 0
-            ? filmHalo.encode(commands, source: halo, stamp: lock.withLock { haloStamp }, exposure: p.exposure, extreme: p.extremeHalation)
+            ? filmHalo.encode(commands, source: halo, stamp: lock.withLock { haloStamp }, exposure: p.exposure, extreme: p.extremeHalation, live: true)
             : nil
         let encoder = commands.makeRenderCommandEncoder(descriptor: pass)!
         // Pass 2: develop to the screen, aspect-fit. Keep drawing with [drawnFrame] while waiting for a new lens's
