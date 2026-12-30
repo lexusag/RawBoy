@@ -12,6 +12,15 @@ enum VideoBeatAlign {
         var isBar: Bool
     }
 
+    /** One cut that did not move during beat alignment, with why. */
+    struct StayedCut: Equatable, Sendable {
+        var cutIndex: Int
+        var clipBefore: UUID
+        var clipAfter: UUID
+        var at: Double
+        var reason: String
+    }
+
     /** Outcome of aligning a project's cuts to one music track. */
     struct Result: Equatable, Sendable {
         /** The music track whose beats were used. */
@@ -22,6 +31,10 @@ enum VideoBeatAlign {
         var alreadyAligned: Int
         /** Cuts that could not reach a nearby beat and stayed as they were. */
         var left: Int
+        /** Largest cut move in seconds (0 when no cuts moved). */
+        var largestMove: Double = 0
+        /** Cuts that stayed unchanged, with whether each was already on a beat or could not reach one. */
+        var stayed: [StayedCut] = []
 
         var totalCuts: Int { moved + alreadyAligned + left }
 
@@ -186,14 +199,27 @@ enum VideoBeatAlign {
             return Result(song: song.id, moved: 0, alreadyAligned: 0, left: 0)
         }
         let totalCuts = shownIndices.count - 1
+        func allStayed(_ reason: String) -> [StayedCut] {
+            let s = project.starts
+            return (0..<totalCuts).map { k in
+                let prevIdx = shownIndices[k], currIdx = shownIndices[k + 1]
+                return StayedCut(
+                    cutIndex: k,
+                    clipBefore: project.clips[prevIdx].id,
+                    clipAfter: project.clips[currIdx].id,
+                    at: s[currIdx] + project.overlap(currIdx) / 2,
+                    reason: reason
+                )
+            }
+        }
         guard let period = beatPeriod(of: grid) else {
-            return Result(song: song.id, moved: 0, alreadyAligned: 0, left: totalCuts)
+            return Result(song: song.id, moved: 0, alreadyAligned: 0, left: totalCuts, largestMove: 0, stayed: allStayed("cannot_reach_beat"))
         }
         let horizon = project.duration + Double(shownIndices.count + 2) * period
         let pieces = project.audio.filter { !$0.isVoice && $0.path == song.path }
         let beats = timelineBeats(for: pieces.isEmpty ? [song] : pieces, grid: grid, fileDuration: fileDuration, until: horizon)
         guard !beats.isEmpty else {
-            return Result(song: song.id, moved: 0, alreadyAligned: 0, left: totalCuts)
+            return Result(song: song.id, moved: 0, alreadyAligned: 0, left: totalCuts, largestMove: 0, stayed: allStayed("cannot_reach_beat"))
         }
 
         let before = project
@@ -210,6 +236,8 @@ enum VideoBeatAlign {
         var moved = 0
         var alreadyAligned = 0
         var left = 0
+        var largestMove = 0.0
+        var stayed: [StayedCut] = []
         var prevPrevEnd = 0.0
 
         for k in 0..<totalCuts {
@@ -246,6 +274,7 @@ enum VideoBeatAlign {
             if abs(cutTime - origCutTime) <= onBeatTolerance,
                beats.contains(where: { abs($0.time - cutTime) <= onBeatTolerance }) {
                 alreadyAligned += 1
+                stayed.append(StayedCut(cutIndex: k, clipBefore: prev.id, clipAfter: curr.id, at: cutTime, reason: "already_on_beat"))
                 prevPrevEnd = prevStart + prev.duration
                 continue
             }
@@ -253,8 +282,10 @@ enum VideoBeatAlign {
             if prevOverlapLockedBySelf {
                 if beats.contains(where: { abs($0.time - cutTime) <= onBeatTolerance }) {
                     alreadyAligned += 1
+                    stayed.append(StayedCut(cutIndex: k, clipBefore: prev.id, clipAfter: curr.id, at: cutTime, reason: "already_on_beat"))
                 } else {
                     left += 1
+                    stayed.append(StayedCut(cutIndex: k, clipBefore: prev.id, clipAfter: curr.id, at: cutTime, reason: "cannot_reach_beat"))
                 }
                 prevPrevEnd = prevStart + prev.duration
                 continue
@@ -276,8 +307,10 @@ enum VideoBeatAlign {
             guard !candidates.isEmpty else {
                 if beats.contains(where: { abs($0.time - cutTime) <= onBeatTolerance }) {
                     alreadyAligned += 1
+                    stayed.append(StayedCut(cutIndex: k, clipBefore: prev.id, clipAfter: curr.id, at: cutTime, reason: "already_on_beat"))
                 } else {
                     left += 1
+                    stayed.append(StayedCut(cutIndex: k, clipBefore: prev.id, clipAfter: curr.id, at: cutTime, reason: "cannot_reach_beat"))
                 }
                 prevPrevEnd = prevStart + prev.duration
                 continue
@@ -293,12 +326,14 @@ enum VideoBeatAlign {
 
             if abs(chosen.beat.time - cutTime) <= onBeatTolerance {
                 alreadyAligned += 1
+                stayed.append(StayedCut(cutIndex: k, clipBefore: prev.id, clipAfter: curr.id, at: cutTime, reason: "already_on_beat"))
                 prevPrevEnd = prevStart + prev.duration
                 continue
             }
 
             setDuration(&project.clips[prevIdx], to: chosen.duration)
             moved += 1
+            largestMove = max(largestMove, abs(chosen.beat.time - cutTime))
             prevPrevEnd = prevStart + project.clips[prevIdx].duration
         }
 
@@ -306,7 +341,7 @@ enum VideoBeatAlign {
             let musicIDs = Set(project.audio.filter { !$0.isVoice }.map(\.id))
             project.carry(from: before, keepingAudio: musicIDs)
         }
-        return Result(song: song.id, moved: moved, alreadyAligned: alreadyAligned, left: left)
+        return Result(song: song.id, moved: moved, alreadyAligned: alreadyAligned, left: left, largestMove: largestMove, stayed: stayed)
     }
 
     // MARK: Helpers

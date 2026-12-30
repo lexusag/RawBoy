@@ -399,6 +399,24 @@ enum AssistantPaths {
     }
 
     /**
+     * Atomically writes generated WAV [data] into [folder] under the first free `Music N.wav` name
+     * (matching `VideoMusicFinish.free(in:)`), never overwriting an existing file.
+     */
+    static func writeFreeMusicWAV(_ data: Data, in folder: URL, limit: Int = 10_000) throws -> URL {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for n in 1...limit {
+            let candidate = folder.appendingPathComponent("Music \(n).wav")
+            do {
+                try writeExclusive(data, to: candidate)
+                return candidate
+            } catch let posix as POSIXError where posix.code == .EEXIST {
+                continue
+            }
+        }
+        throw AssistantError(code: .failed, message: "Could not find a free 'Music N.wav' file name in '\(folder.lastPathComponent)'.")
+    }
+
+    /**
      * Atomically moves [tempFile] into place at [desired] or, if taken concurrently, `Name 2.ext`,
      * `Name 3.ext`… Never overwrites any existing file. Always removes [tempFile] on success or failure.
      * Re-checks [canProceed] right before linking so a revoked folder approval stops the move.

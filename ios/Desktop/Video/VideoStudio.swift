@@ -115,23 +115,43 @@ extension VideoEditorModel {
 
     /** Follows whoever is largest in the frame, or what draws the eye when nobody is there. */
     func followSubject(_ id: UUID) {
-        guard let i = shown.clips.firstIndex(where: { $0.id == id }), let m = material.media[shown.clips[i].path] else { return }
+        guard let i = shown.clips.firstIndex(where: { $0.id == id }) else { return }
         let clip = shown.clips[i]
         let at = currentTime >= shown.starts[i] && currentTime < shown.starts[i] + clip.duration ? currentTime - shown.starts[i] : clip.duration / 2
         let t = clip.sourceTime(at: at)
+        followSubject(id, at: t, in: versionID)
+    }
+
+    /** Follows the subject in clip [id] starting at source time [sourceTime], applied to [version] (nil = main edit). */
+    func followSubject(_ id: UUID, at sourceTime: Double, in version: UUID?) {
+        guard let clip = project.clips.first(where: { $0.id == id }), !clip.isPhoto, clip.hold == nil,
+              let media = material.media[clip.path] else { return }
+        let follower = subjectFollower
         Task {
-            let start = await Task.detached(priority: .userInitiated) { () -> VideoFinder.Found? in
-                guard let frame = VideoFrames.one(m, at: t, longSide: 1280, format: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange) else { return nil }
-                let turns = m.turns + clip.turns
-                if let s = VideoFinder.subjects(in: frame, turns: turns, flip: clip.flip).first { return s }
-                return VideoFinder.salient(in: frame, turns: turns, flip: clip.flip).map { VideoFinder.Found(subject: .thing, rect: $0) }
-            }.value
-            guard let start else {
+            let outcome: (subject: VideoFinder.Subject, track: VideoTrack)?? = await perform("Following in \(clip.name)") { work in
+                try follower(media, clip, sourceTime, work)
+            }
+            guard let unwrapped = outcome else { return }
+            guard let result = unwrapped else {
                 message = "Nothing to follow was found in this frame. Choose it on the picture instead."
                 return
             }
-            follow(id, start.rect, start.subject, at: t)
+            guard stillShows(clip) else { return }
+            edit { $0.applyFollow(result.track, to: id, in: version) }
         }
+    }
+
+    /** Runs subject detection and tracking off `@MainActor` without touching UI state (`works`, `message`, playhead, selection). */
+    func findSubjectFollow(
+        for clip: VideoClip,
+        media: VideoMedia,
+        at sourceTime: Double,
+        work: VideoWork
+    ) async throws -> (subject: VideoFinder.Subject, track: VideoTrack)? {
+        let follower = subjectFollower
+        return try await Task.detached(priority: .userInitiated) {
+            try follower(media, clip, sourceTime, work)
+        }.value
     }
 
     /** What was picked on the picture: [rect] in the clip's upright picture. */
@@ -160,16 +180,10 @@ extension VideoEditorModel {
 
     private func follow(_ id: UUID, _ rect: VideoRect, _ subject: VideoFinder.Subject, at t: Double) {
         guard let clip = shown.clips.first(where: { $0.id == id }) else { return }
+        let version = versionID
         Task {
             guard let track = await track(clip, rect, subject, at: t, name: "Following in \(clip.name)"), stillShows(clip) else { return }
-            edit { p in
-                guard let i = p.clips.firstIndex(where: { $0.id == id }) else { return }
-                p.clips[i].follow = track
-                p.setFraming(id, in: versionID) { f in
-                    f.followOn = true
-                    f.fill = .crop
-                }
-            }
+            edit { $0.applyFollow(track, to: id, in: version) }
         }
     }
 
@@ -208,7 +222,8 @@ extension VideoEditorModel {
 
     /** Every face or part of [parts] in all of [clip], a little past both ends for trims that open them again. */
     func find(_ parts: Set<VideoBodyPart>, in clip: VideoClip, fabric: Bool = false,
-              detection: VideoCoverDetection = VideoCoverDetection(), work: VideoWork = VideoWork()) async throws -> VideoCoverFinds {
+              detection: VideoCoverDetection = VideoCoverDetection(), work: VideoWork = VideoWork(),
+              showInWorks: Bool = true) async throws -> VideoCoverFinds {
         if detection.isOff {
             return VideoCoverFinds(found: [], from: clip.sourceIn, to: clip.hold != nil ? clip.sourceIn : clip.sourceOut)
         }
@@ -222,14 +237,28 @@ extension VideoEditorModel {
             }, from: t, to: t)
         }
         let from = max(0, clip.sourceIn - 1), to = min(m.duration, clip.sourceOut + 1)
-        // Its trouble is the caller's to tell.
-        let found = await perform("Looking through \(clip.name)", work: work) { work -> Result<[VideoFound], VideoFinder.Trouble> in
-            do {
-                return .success(try VideoFinder.find(parts, in: m, turns: clip.turns, flip: clip.flip, from: from, to: to, fabric: fabric,
-                                                     detection: detection, work: work))
-            } catch let e where !(e is CancellationError) {
-                return .failure(VideoFinder.Trouble(message: e.localizedDescription))
+        let found: Result<[VideoFound], VideoFinder.Trouble>?
+        if showInWorks {
+            // Its trouble is the caller's to tell.
+            found = await perform("Looking through \(clip.name)", work: work) { work -> Result<[VideoFound], VideoFinder.Trouble> in
+                do {
+                    return .success(try VideoFinder.find(parts, in: m, turns: clip.turns, flip: clip.flip, from: from, to: to, fabric: fabric,
+                                                         detection: detection, work: work))
+                } catch let e where !(e is CancellationError) {
+                    return .failure(VideoFinder.Trouble(message: e.localizedDescription))
+                }
             }
+        } else {
+            found = await Task.detached(priority: .userInitiated) { () -> Result<[VideoFound], VideoFinder.Trouble>? in
+                do {
+                    return .success(try VideoFinder.find(parts, in: m, turns: clip.turns, flip: clip.flip, from: from, to: to, fabric: fabric,
+                                                         detection: detection, work: work))
+                } catch is CancellationError {
+                    return nil
+                } catch {
+                    return .failure(VideoFinder.Trouble(message: error.localizedDescription))
+                }
+            }.value
         }
         guard let found else { throw CancellationError() }
         // To the end of the file is to the end of the clip, however either was rounded.
@@ -357,6 +386,11 @@ extension VideoEditorModel {
             project.speech[path] = spans
             scheduleRebuild()
         }
+    }
+
+    func findBeatsIfNeeded(for path: String) {
+        guard beats[path] == nil else { return }
+        findBeats(path)
     }
 
     private func findBeats(_ path: String) {

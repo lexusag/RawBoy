@@ -437,6 +437,87 @@ extension VideoClip {
         searched = VideoCoverSearch(parts: VideoBodyPart.allCases.filter(before.union(parts).contains), from: from, to: to, bareOnly: bare, detection: level)
     }
 
+    /**
+     * Adds only those covers from [candidates] that aren't already covered at least as well by existing covers on this clip.
+     * Leaves every existing cover untouched field by field, marks added covers `own = true` so Auto Cover never removes or
+     * replaces them, and leaves `searched` unchanged so it never claims more was searched or stops Auto Cover from looking later.
+     * Returns the covers that were added.
+     */
+    @discardableResult
+    mutating func addCovers(_ candidates: [VideoCover]) -> [VideoCover] {
+        var added: [VideoCover] = []
+        for raw in candidates {
+            var candidate = raw
+            candidate.own = true
+            let presentPoints = candidate.track.points.filter { !$0.isAbsent }
+            guard !presentPoints.isEmpty else { continue }
+            guard !Self.isCoveredAtLeastAsWell(candidate, by: covers) else { continue }
+            covers.append(candidate)
+            added.append(candidate)
+        }
+        return added
+    }
+
+    /**
+     * True iff at every present moment of [candidate] (including any time where an existing cover changes or appears/disappears
+     * inside [candidate]'s stretches), some existing cover's drawn ellipse (with its size, sure margin and hand changes)
+     * covers at least 90% of [candidate]'s drawn ellipse.
+     */
+    private static func isCoveredAtLeastAsWell(_ candidate: VideoCover, by existing: [VideoCover]) -> Bool {
+        guard !existing.isEmpty else { return false }
+        let stretches = candidate.track.stretches
+        guard !stretches.isEmpty else { return false }
+
+        // Gather times where existing covers may move, appear, disappear or change size inside candidate's stretches.
+        var extraTimes: [Double] = []
+        for e in existing {
+            for pt in e.track.points { extraTimes.append(pt.t) }
+            for ch in e.changes { extraTimes.append(ch.t) }
+        }
+        extraTimes.sort()
+
+        func ellipse(_ p: VideoTrackPoint, size: Double) -> (x: Double, y: Double, rx: Double, ry: Double) {
+            let k = size * VideoCover.margin(sure: p.sure) * 0.5
+            return (p.x, p.y, p.w * k, p.h * k)
+        }
+
+        func coversPoint(_ q: VideoTrackPoint) -> Bool {
+            let c = ellipse(q, size: candidate.size)
+            guard c.rx > 1e-6, c.ry > 1e-6 else { return true }
+            return existing.contains { e in
+                guard let ep = e.at(q.t), !ep.isAbsent else { return false }
+                let ex = ellipse(ep, size: e.size)
+                guard ex.rx > 1e-6, ex.ry > 1e-6 else { return false }
+                var inside = 0
+                for s in Self.unitDiscSpots {
+                    let dx = (c.x + s.x * c.rx - ex.x) / ex.rx
+                    let dy = (c.y + s.y * c.ry - ex.y) / ex.ry
+                    if dx * dx + dy * dy <= 1.0 + 1e-6 { inside += 1 }
+                }
+                return Double(inside) >= VideoCoverPath.hidden * Double(Self.unitDiscSpots.count)
+            }
+        }
+
+        for stretch in stretches {
+            guard let first = stretch.first, let last = stretch.last else { continue }
+            for pt in stretch {
+                if !coversPoint(pt) { return false }
+            }
+            if last.t > first.t + 1e-6 {
+                for t in extraTimes where t > first.t + 1e-6 && t < last.t - 1e-6 {
+                    if let q = candidate.track.at(t), !q.isAbsent, !coversPoint(q) { return false }
+                }
+            }
+        }
+        return true
+    }
+
+    /** Spots spread evenly over the unit disc (matches `VideoCoverPath`'s coverage check). */
+    private static let unitDiscSpots: [(x: Double, y: Double)] = (0..<60).map { i in
+        let r = ((Double(i) + 0.5) / 60).squareRoot(), a = Double(i) * 2.399963
+        return (r * cos(a), r * sin(a))
+    }
+
     /** Whether the clip still holds untouched automatic covers for [parts]. */
     func hasUntouchedAutoCovers(_ parts: Set<VideoBodyPart>, autoLook: VideoCover? = nil) -> Bool {
         covers.contains { !$0.own && ($0.found.map(parts.contains) ?? false) && !$0.isHandChanged(autoLook: autoLook) }

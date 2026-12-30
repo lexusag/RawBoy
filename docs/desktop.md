@@ -142,19 +142,24 @@ When enabled, Claude can inspect the project structure, transcripts and detected
 `video_timeline`, `video_catalog`, `video_transcript`, `video_moments`), manage background jobs (`rawboy_jobs`, at most
 4 running at once), ask the local vision model to describe frames in structured words (`video_describe`, up to 40 frames
 per call, one call without `clip` covers the whole timeline; `video_describe` sends only the short text descriptions),
-transcribe clips locally (`video_analyse` with `transcribe`, stored as one labelled undo step without
-burning captions in), edit the open video timeline atomically in one labelled undo step (`video_edit`: `keep_ranges`,
-`split`, `trim`, `move`, `remove`, `hide`, `speed`, `transition`, `grade`, `title`, `sound`, `framing`, `version`,
-`captions`, `marker`, with revision checks and strict cover protection across every version), undo its own newest step
-(`video_undo`), select/seek to a clip for inspection (`video_show`), find media in approved folders (`rawboy_find_media`),
-import clips/photos/takes/sounds in one labelled undo step (`video_import`), create/open/save-as projects without panels
-or discarding unsaved work (`video_project`), export for sites or custom settings without ever overwriting existing
-files (`video_export`, picking free names like `Name 2.mp4` for videos and extras alike, listing any visible clips that
-aren't marked OK for Claude in that version in both the job result and the Export queue row), and look at up to 12
-rendered frames as one sRGB JPEG contact sheet with timecodes and no metadata or file names (`video_look`) ONLY when
+transcribe clips locally, find faces/private parts to add covers (strictly additive, never removing or changing existing
+covers, never placing covers by coordinates, signs and other things covered by hand) or follow a subject in a clip
+(`video_analyse` with `transcribe`, `find_covers`, `follow`), edit the open video timeline atomically in one labelled undo
+step (`video_edit`: `keep_ranges`, `split`, `trim`, `move`, `remove`, `hide`, `speed`, `transition`, `grade`, `title`,
+`sound`, `framing`, `version`, `captions`, `marker`, `auto_cover` to switch Auto Cover on or widen its parts, with revision
+checks and strict cover protection across every version), undo its own newest step (`video_undo`, refused whenever going
+back would weaken covers or Auto Cover), select/seek to a clip for inspection (`video_show`), find media in approved folders
+(`rawboy_find_media`), import clips/photos/takes/sounds in one labelled undo step (`video_import`), create/open/save-as
+projects without panels or discarding unsaved work (`video_project`), export for sites or custom settings without ever
+overwriting existing files (`video_export`, picking free names like `Name 2.mp4` for videos and extras alike, listing any
+visible clips that aren't marked OK for Claude in that version in both the job result and the Export queue row), look at up
+to 12 rendered frames as one sRGB JPEG contact sheet with timecodes and no metadata or file names (`video_look`) ONLY when
 **Settings › Claude › Pictures** is set to *Clips marked OK for Claude* and EVERY clip and overlay visible at every
 requested time (including both sides of a transition) has a valid owner-confirmed **OK for Claude** mark for that version
-and this Mac. Marks are set only by the owner via the clip's (or overlay's) Cover panel (**Check…**, which plays unsure
+and this Mac, build an auto montage (`video_montage`, never discarding unsaved work, failing on unreadable songs, Auto Cover
+off with a warning if the replaced project had it on), and add music, generate instrumental music locally when the music
+model is already downloaded, or align cuts on the main edit to the beat (`video_music`: `add`, `generate`, `align`, with
+full cover protection). Marks are set only by the owner via the clip's (or overlay's) Cover panel (**Check…**, which plays unsure
 stretches and the whole clip by itself, or **Mark Every Clip…** after confirmation), are saved in the `.rbvideo` file
 keyed to this Mac's id and the exact file size/modification time, framing, covers and Auto Cover state, and are never
 reachable by any tool or undo step. A mark doesn't stop Claude from changing a clip's grade, so something hidden only by

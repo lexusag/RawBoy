@@ -273,16 +273,19 @@ flat clips quickly on a phone; editing moves to **RawBoy Desktop's Video mode** 
   available in Release builds too) exposing read-only video tools (`rawboy_status`, `video_timeline`, `video_catalog`,
   `video_transcript`, `video_moments`), background job control (`rawboy_jobs`, at most 4 running at once), local frame
   descriptions in words (`video_describe`, optional on-demand Qwen3.5 4B 4-bit MLX model, text only, *Describe
-  freely* off by default), local transcription (`video_analyse` with `transcribe`, one labelled undo step without burning
-  captions in), revision-checked timeline editing (`video_edit`, `video_undo`, `video_show` — one labelled *Undo Claude: …*
+  freely* off by default), local analysis (`video_analyse` with `transcribe`, additive `find_covers` for faces/private parts without coordinates, and
+  `follow` for subject tracking in any version), revision-checked timeline editing (`video_edit` including additive
+  `auto_cover`, `video_undo` refusing to weaken covers or Auto Cover, `video_show` — one labelled *Undo Claude: …*
   step, strict cover preservation across every operation and version, and a visible `"Claude: …"` status line with **Stop**
   / **Allow Again** in the Video window), approved-folder media discovery (`rawboy_find_media`), background media import
   (`video_import`), panel-free project management (`video_project`: `new`, `open`, `save_as` without discarding unsaved work
   or overwriting files), non-overwriting video exports (`video_export` for sites or custom settings + extras, with free
-  names like `Name 2.mp4`, cover checks, unmarked-clip reporting and single-job cancel), and owner-gated frame viewing
+  names like `Name 2.mp4`, cover checks, unmarked-clip reporting and single-job cancel), owner-gated frame viewing
   (`video_look`: sRGB JPEG contact sheet of 1–12 frames with timecodes and zero metadata/file names, refused unless
   Settings › *Claude* › *Pictures* is *Clips marked OK for Claude* and every visible clip and overlay in that version was
-  checked and marked **OK for Claude** on this Mac via the Cover panel's solo Check sheet or **Mark Every Clip…**), with
+  checked and marked **OK for Claude** on this Mac via the Cover panel's solo Check sheet or **Mark Every Clip…**),
+  auto montages (`video_montage` without discarding unsaved work), and music tracks, local music generation when the model
+  is installed, and beat alignment on the main edit (`video_music`: `add`, `generate`, `align`), with
   non-modal folder approval prompts in the Video window and an *Approved folders* list with **Remove** in Settings › *Claude*.
 
 Not yet: temporal denoise. Not planned for iOS for now (iPad later). On Android the **RawBoy Video** app (`app-video`, prototype) records and plays RAW video
