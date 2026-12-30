@@ -12,10 +12,12 @@ public final class ShaderParams: @unchecked Sendable {
     public private(set) var wide: Float = 0
     /** `uSatLab`: 1 = saturation in OKLab (DevelopParams.labSaturation). Black and white stays as it is. */
     public private(set) var labSaturation: Float = 0
-    /** `uFilmHalo` (FilmHalo.strength); drawn only with [haloSource], which the photo's session or working copy adds. */
+    /** `uFilmHalo` (FilmHalo.strength / FilmHalo.extremeStrength); drawn with [haloSource] or the viewfinder's live map. */
     public private(set) var filmHalo: [Float] = [0, 0, 0, 0]
-    /** FilmHalo.source of the photo's preview. */
-    var haloSource: PreviewImage?
+    /** Camera's Extreme halation mode: wider spread kernel in FilmHalo.encode. */
+    public private(set) var extremeHalation: Bool = false
+    /** FilmHalo.source of the photo's preview; set once after `from`, before it crosses threads. */
+    public var haloSource: PreviewImage?
     /** The film frame or date stamp to draw over the developed picture, when it is on; the shaders know nothing of it. Set as [localTone]. */
     public var imprint: Imprint?
     /** Black and white: the imprint has no colour either. */
@@ -331,7 +333,12 @@ public final class ShaderParams: @unchecked Sendable {
         made.tone = ToneTable.of(p.tone)
         made.finish = FinishTable(p.finish)
         if let i = p.imprint, i.on { made.imprint = i }
-        if p.filmHalo > 0 { made.filmHalo = FilmHalo.strength(p.filmHalo, mono: p.saturation <= -100 || isMono(p)) }
+        if p.extremeHalation {
+            made.filmHalo = FilmHalo.extremeStrength(mono: p.saturation <= -100 || isMono(p))
+            made.extremeHalation = true
+        } else if p.filmHalo > 0 {
+            made.filmHalo = FilmHalo.strength(p.filmHalo, mono: p.saturation <= -100 || isMono(p))
+        }
         if p.labSaturation && !isMono(p) { made.labSaturation = 1 }
         if p.wideColor && !isMono(p) {
             made.wide = 1

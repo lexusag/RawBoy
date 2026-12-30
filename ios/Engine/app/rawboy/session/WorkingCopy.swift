@@ -110,7 +110,7 @@ public final class WorkingCopy: @unchecked Sendable {
                                   grainStrength: context.grainStrength, maskView: maskView,
                                   brushFor: { [rasters] in live ? rasters.live($0) : rasters.now($0) }, film: film, retouchMap: faces)
         s.localTone = localTone
-        if p.filmHalo > 0 { s.haloSource = haloSource }
+        if p.filmHalo > 0 || p.extremeHalation { s.haloSource = haloSource }
         return s
     }
 

@@ -136,6 +136,10 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
     let videoPipelines = LivePipelines(.rgba16Float, whole: MetalContext.shared.develop16Pipeline)
     /** Film halation gathered once per drawn frame. */
     private let halation = try! HalationPrepass()
+    /** Wide halation (Extreme halation in FX) spread once per drawn frame. */
+    private let filmHalo = FilmHalo()
+    /** Increments whenever `halo` is redrawn in place so `filmHalo` knows to re-spread it. */
+    private var haloStamp = 0
     /** DOUBLE mode's held first shot over the linear frame: Mix, Lighten, Screen, or Darken. */
     private let heldMixPipeline: MTLRenderPipelineState
     private let heldLightenPipeline: MTLRenderPipelineState
@@ -779,6 +783,9 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
                 imageWidth: f.fullWidth, imageHeight: f.fullHeight)
             let grainFrame: Float = (animate || sink != nil) ? Float(idx & 0xFFFF) : 0
             let gathered = halation.encode(commands, boosted: halo, imageWidth: f.fullWidth, imageHeight: f.fullHeight, params: p)
+            let wideHalo = p.filmHalo[0] > 0
+                ? filmHalo.encode(commands, source: halo, stamp: lock.withLock { haloStamp }, exposure: p.exposure, extreme: p.extremeHalation)
+                : nil
 
             let pass = MTLRenderPassDescriptor()
             pass.colorAttachments[0].texture = developed
@@ -788,18 +795,20 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
                 texturesLock.withLock {
                     // The live copies below stand in for the base, halo and tail: skip uploading the readback's.
                     textures.bind(p, liveCopies: true)
+                    var overrides = ["uBase": small, "uBloomHalo": gathered ?? halo, "uBloomTail": tail]
+                    if let wideHalo { overrides["uHaloMap"] = wideHalo }
                     // The block is built once per params and frame size (video params change rarely); only the grain's
                     // frame counter is written per frame.
                     DevelopProgram.draw(
                         e, pipeline: videoPipelines.pipeline(for: p), params: p, geometry: geometry, image: linear,
                         inputs: textures, flipY: true, uvRect: uv,
-                        overrides: ["uBase": small, "uBloomHalo": gathered ?? halo, "uBloomTail": tail],
+                        overrides: overrides,
                         cache: videoUniforms,
-                        cacheKey: [small.width, small.height, tail.width, tail.height, gathered == nil ? 0 : 1],
+                        cacheKey: [small.width, small.height, tail.width, tail.height, gathered == nil ? 0 : 1, wideHalo == nil ? 0 : 1],
                         configure: { u in
                             DevelopProgram.liveCopies(&u, p, baseWidth: small.width, baseHeight: small.height,
                                                       tailWidth: tail.width, tailHeight: tail.height,
-                                                      halationReady: gathered != nil)
+                                                      halationReady: gathered != nil, filmHaloReady: wideHalo != nil)
                         },
                         perFrame: { u in u.float("uGrainFrame", grainFrame) })
                 }
@@ -955,6 +964,9 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
             lock.withLock { bloomCopiesMade = copies }
         }
         let gathered = halation.encode(commands, boosted: halo, imageWidth: f.fullWidth, imageHeight: f.fullHeight, params: p)
+        let wideHalo = p.filmHalo[0] > 0
+            ? filmHalo.encode(commands, source: halo, stamp: lock.withLock { haloStamp }, exposure: p.exposure, extreme: p.extremeHalation)
+            : nil
         let encoder = commands.makeRenderCommandEncoder(descriptor: pass)!
         // Pass 2: develop to the screen, aspect-fit. Keep drawing with [drawnFrame] while waiting for a new lens's
         // first frame so the held image stays matched to the texture that built it.
@@ -975,11 +987,13 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
             // frame counter is written per draw (the loupe below shares it).
             let liveCopies: (inout UniformBlock) -> Void = { u in
                 DevelopProgram.liveCopies(&u, p, baseWidth: small.width, baseHeight: small.height,
-                                          tailWidth: tail.width, tailHeight: tail.height, halationReady: gathered != nil)
+                                          tailWidth: tail.width, tailHeight: tail.height,
+                                          halationReady: gathered != nil, filmHaloReady: wideHalo != nil)
             }
             let perFrame: (inout UniformBlock) -> Void = { u in u.float("uGrainFrame", grainFrame) }
-            let cacheKey = [small.width, small.height, tail.width, tail.height, gathered == nil ? 0 : 1]
-            let overrides = ["uBase": small, "uBloomHalo": gathered ?? halo, "uBloomTail": tail]
+            let cacheKey = [small.width, small.height, tail.width, tail.height, gathered == nil ? 0 : 1, wideHalo == nil ? 0 : 1]
+            var overrides = ["uBase": small, "uBloomHalo": gathered ?? halo, "uBloomTail": tail]
+            if let wideHalo { overrides["uHaloMap"] = wideHalo }
             let pipeline = screenPipelines.pipeline(for: p)
             DevelopProgram.draw(
                 encoder, pipeline: pipeline, params: p, geometry: geometry, image: linear, inputs: textures,
@@ -1139,7 +1153,7 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
     private static func neededCopies(_ p: ShaderParams?) -> BloomCopies {
         guard let p else { return .haloAndTail }
         if p.bloom > 0 { return .haloAndTail }
-        return p.film != nil && p.filmAmount != 0 && p.halation != 0 ? .halo : .none
+        return (p.film != nil && p.filmAmount != 0 && p.halation != 0) || p.filmHalo[0] > 0 ? .halo : .none
     }
 
     /** The bloom halo and, for bloom, its scattered tail from [small]; the passes the develop's bloom and halation read. */
@@ -1150,6 +1164,7 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
         draw(commands, boostPipeline, into: halo, from: small) { e in
             e.setFragmentBytes(&scatterUnit, length: MemoryLayout<Float>.stride, index: 0)
         }
+        lock.withLock { haloStamp &+= 1 }
         guard copies == .haloAndTail else { return }
         let tw = tail.width
         let th = tail.height / BloomTail.bands

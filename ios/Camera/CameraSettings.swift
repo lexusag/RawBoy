@@ -240,6 +240,8 @@ struct CameraSettings: Equatable {
     var grain = true
     /** Add one random procedural film light leak (edge burn, blob, sprocket holes, rebate glow, flare, start of roll) to saved JPEGs. */
     var randomLightLeak = false
+    /** Strong CineStill-style red-orange halation around bright lights on the viewfinder and photos (white in B&W); photo-only. */
+    var extremeHalation = false
     /**
      * Store a photo's DNG as lossy JPEG XL (DNG 1.7), merged shots, long and double exposures included: Settings › Saving ›
      * RAW and the RAW button's menu. Off by default. Timelapse and 48 MP ProRAW are never compressed.
@@ -337,6 +339,7 @@ struct CameraSettings: Equatable {
             p.grain = 0
             p.filmGrain = 0
         }
+        p.extremeHalation = extremeHalation
         return p
     }
 
@@ -460,6 +463,7 @@ enum CameraSettingsStore {
         s.exposureEv = 0
         s.randomLightLeak = o["leak"] as? Bool ?? false
         s.randomLightLeakRate = CameraSettings.lightLeakSequenceSize
+        s.extremeHalation = o["halation"] as? Bool ?? false
         s.photoFrame = (o["frame"] as? String).flatMap(PhotoFrame.init(rawValue:)) ?? .none
         s.burstMode = .off
         s.keepDng = o["raw"] as? Bool ?? true
@@ -598,6 +602,7 @@ enum CameraSettingsStore {
         s.monoLookId = d.string(forKey: "camera.monoLook") ?? def.monoLookId
         s.filter = BwFilter.fromKey(d.string(forKey: "camera.filter")) ?? def.filter
         s.randomLightLeak = d.object(forKey: "camera.randomLightLeak") as? Bool ?? def.randomLightLeak
+        s.extremeHalation = d.object(forKey: "camera.extremeHalation") as? Bool ?? def.extremeHalation
         s.photoFrame = savedFrame
         s.frameAspect = d.string(forKey: "camera.frameAspect").flatMap(FrameAspect.init(rawValue:)) ?? def.frameAspect
         s.lookId = d.string(forKey: "camera.look") ?? def.lookId
@@ -693,6 +698,7 @@ enum CameraSettingsStore {
         d.removeObject(forKey: "camera.trackFocus")
         d.set(s.randomLightLeak, forKey: "camera.randomLightLeak")
         d.set(s.randomLightLeakRate, forKey: "camera.randomLightLeakRate")
+        d.set(s.extremeHalation, forKey: "camera.extremeHalation")
         d.set(s.shortSideSprockets, forKey: "camera.shortSideSprockets")
         d.set(s.showEffectsButton, forKey: "camera.showEffectsButton")
         d.set(s.front, forKey: "camera.front")

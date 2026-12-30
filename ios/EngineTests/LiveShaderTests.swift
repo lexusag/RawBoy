@@ -55,6 +55,7 @@ final class LiveShaderTests: XCTestCase {
         XCTAssertEqual(try shader { $0.lut = "look"; $0.lutAmount = 0 }, version())
         XCTAssertEqual(try shader { $0.grain = 20; $0.bloom = 30; $0.highpassContrast = -10 },
                        version { $0.grain = true; $0.bloom = true; $0.clarity = true })
+        XCTAssertEqual(try shader { $0.extremeHalation = true }, version { $0.filmHalo = true })
         var sdr = DevelopParams()
         sdr.displaySource = true
         XCTAssertEqual(LiveShader(try params(sdr)), version { $0.displaySource = true })
@@ -119,6 +120,8 @@ final class LiveShaderTests: XCTestCase {
             ("film", try params { $0.film = stock }),
             ("film at 80", try params { $0.film = stock; $0.filmAmount = 80; $0.grain = 20 }),
             ("film and bloom", try params { $0.film = stock; $0.bloom = 30 }),
+            ("extreme halation", try params { $0.extremeHalation = true }),
+            ("film and extreme halation", try params { $0.film = stock; $0.extremeHalation = true }),
             ("Display P3", try params { $0.wideColor = true; $0.saturation = 30; $0.contrast = 10 }),
             ("Display P3, LUT", try params { $0.wideColor = true; $0.lut = "look"; $0.grain = 20 }),
             ("Display P3, film", try params { $0.wideColor = true; $0.wideFilm = true; $0.film = stock }),
@@ -256,6 +259,7 @@ private final class Scene {
     private let target: MTLTexture
     private let textures = DevelopTextures()
     private let halation: HalationPrepass
+    private let filmHalo = FilmHalo()
     /** GPU time of the last `draw`. */
     private(set) var gpuMs = 0.0
 
@@ -311,6 +315,7 @@ private final class Scene {
         let (w, h) = (Self.fullWidth, Self.fullHeight)
         let commands = try XCTUnwrap(ctx.queue.makeCommandBuffer())
         let gathered = gather ? halation.encode(commands, boosted: halo, imageWidth: w, imageHeight: h, params: p) : nil
+        let wideHalo = p.filmHalo[0] > 0 ? filmHalo.encode(commands, source: halo, stamp: 1, exposure: p.exposure, extreme: p.extremeHalation) : nil
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = target
         pass.colorAttachments[0].loadAction = .dontCare
@@ -320,11 +325,13 @@ private final class Scene {
         let whole = PixelRect(x: 0, y: 0, width: w, height: h)
         let geometry = SampleGeometry(textureWidth: image.width, textureHeight: image.height, input: whole, output: whole,
                                       imageWidth: w, imageHeight: h)
+        var overrides = ["uBase": base, "uBloomHalo": gathered ?? halo, "uBloomTail": tail]
+        if let wideHalo { overrides["uHaloMap"] = wideHalo }
         DevelopProgram.draw(e, pipeline: pipeline, params: p, geometry: geometry, image: image, inputs: textures, flipY: true,
-                            overrides: ["uBase": base, "uBloomHalo": gathered ?? halo, "uBloomTail": tail],
+                            overrides: overrides,
                             configure: { [base, tail] u in
                                 DevelopProgram.liveCopies(&u, p, baseWidth: base.width, baseHeight: base.height, tailWidth: tail.width,
-                                                          tailHeight: tail.height, halationReady: gathered != nil)
+                                                          tailHeight: tail.height, halationReady: gathered != nil, filmHaloReady: wideHalo != nil)
                             })
         e.endEncoding()
         commands.commit()

@@ -46,7 +46,7 @@ public enum EditSection: String, CaseIterable, Sendable {
             p.retouchUnderEye = d.retouchUnderEye; p.retouchLines = d.retouchLines; p.retouchShine = d.retouchShine
             p.faces = d.faces
         case .effects:
-            p.bloom = d.bloom; p.filmHalo = d.filmHalo; p.anamorphic = d.anamorphic; p.anamorphicColor = d.anamorphicColor
+            p.bloom = d.bloom; p.filmHalo = d.filmHalo; p.extremeHalation = d.extremeHalation; p.anamorphic = d.anamorphic; p.anamorphicColor = d.anamorphicColor
             p.anamorphicGhosts = d.anamorphicGhosts; p.grain = d.grain; p.grainSize = d.grainSize
             p.grainRoughness = d.grainRoughness; p.grainColor = d.grainColor
         case .lut:

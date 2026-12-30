@@ -25,6 +25,35 @@ struct CaptureRecipe {
         var filter: String = BwFilter.off.key
         var grain: Bool = true
         var drCurve: Bool = true
+        var extremeHalation: Bool = false
+
+        init(lookId: String, strength: Float, exposureEv: Float, warmth: Float = 0, film: Bool, mono: Bool,
+             filter: String = BwFilter.off.key, grain: Bool = true, drCurve: Bool = true, extremeHalation: Bool = false) {
+            self.lookId = lookId
+            self.strength = strength
+            self.exposureEv = exposureEv
+            self.warmth = warmth
+            self.film = film
+            self.mono = mono
+            self.filter = filter
+            self.grain = grain
+            self.drCurve = drCurve
+            self.extremeHalation = extremeHalation
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            lookId = try c.decode(String.self, forKey: .lookId)
+            strength = try c.decode(Float.self, forKey: .strength)
+            exposureEv = try c.decode(Float.self, forKey: .exposureEv)
+            warmth = try c.decodeIfPresent(Float.self, forKey: .warmth) ?? 0
+            film = try c.decode(Bool.self, forKey: .film)
+            mono = try c.decode(Bool.self, forKey: .mono)
+            filter = try c.decodeIfPresent(String.self, forKey: .filter) ?? BwFilter.off.key
+            grain = try c.decodeIfPresent(Bool.self, forKey: .grain) ?? true
+            drCurve = try c.decodeIfPresent(Bool.self, forKey: .drCurve) ?? true
+            extremeHalation = try c.decodeIfPresent(Bool.self, forKey: .extremeHalation) ?? false
+        }
     }
 
     /** What the camera did to the exposure of a raw it hasn't developed. */

@@ -76,7 +76,7 @@ enum AssistantPhotoEdits {
         "depthBlur", "depthFocus", "depthFalloff", "depthEdge",
         "disabledSections",
         "scale",
-        "monoFx", "filmHalo", "tone", "finish", "lookPick",
+        "monoFx", "filmHalo", "extremeHalation", "tone", "finish", "lookPick",
         "displaySource", "clipLevel", "wideColor", "wideFilm", "labSaturation",
     ]
 
@@ -119,6 +119,7 @@ enum AssistantPhotoEdits {
         if before.scale != after.scale { violated.append("scale") }
         if before.monoFx != after.monoFx { violated.append("monoFx") }
         if before.filmHalo != after.filmHalo { violated.append("filmHalo") }
+        if before.extremeHalation != after.extremeHalation { violated.append("extremeHalation") }
         if before.tone != after.tone { violated.append("tone") }
         if before.finish != after.finish { violated.append("finish") }
         if before.lookPick != after.lookPick { violated.append("lookPick") }

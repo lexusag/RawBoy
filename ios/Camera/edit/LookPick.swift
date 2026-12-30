@@ -84,7 +84,10 @@ enum LookBase {
             out.filmGrain = 0
         }
         if baked.contains(.bloom) { out.bloom = 0 }
-        if baked.contains(.halation) { out.halation = 0 }
+        if baked.contains(.halation) {
+            out.halation = 0
+            out.extremeHalation = false
+        }
         return out
     }
 

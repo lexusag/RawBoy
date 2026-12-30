@@ -17,7 +17,7 @@ enum BakedEffect: String, CaseIterable, Codable {
         if film || (p.film == nil && p.lut != nil && p.lutAmount > 0) || p.monoFx || p.saturation <= -100 { out.insert(.film) }
         if (p.film != nil ? p.filmGrain : p.grain) > 0 { out.insert(.grain) }
         if p.bloom > 0 { out.insert(.bloom) }
-        if p.filmHalo > 0 || (film && p.halation > 0) { out.insert(.halation) }
+        if p.filmHalo > 0 || p.extremeHalation || (film && p.halation > 0) { out.insert(.halation) }
         if p.filmLeaks.contains(where: { !FilmLeaks.isIdentity($0) }) { out.insert(.leak) }
         if let i = p.imprint, i.on { out.insert(i.kind == .dateStamp ? .date : .frame) }
         return out

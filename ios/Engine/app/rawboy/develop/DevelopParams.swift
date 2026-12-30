@@ -115,6 +115,8 @@ public struct DevelopParams: Equatable, Sendable {
     public var halation: Float = 100
     /** 0..100 halation as an effect of its own, with a film stock or without (see FilmHalo.swift), over the stock's own small one. Metal only; not in presets. */
     public var filmHalo: Float = 0
+    /** Camera's optional Extreme halation mode (FX panel): wider, stronger red-orange halation (white in B&W); not in presets. */
+    public var extremeHalation: Bool = false
     public var curves = ToneCurves.none
     /** Levels and curves of RawBoy Camera's photo editor (see Tone.swift): after `curves`, in the picture's own colour space. Metal only; not in presets. */
     public var tone = Tone.none
