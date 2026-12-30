@@ -138,7 +138,7 @@ void main() {
     if (uBloom > 0.0) x = bloom(x, uvG, srcG);
     if (uAnamorphic > 0.0) x = anamorphicFlare(x, srcG);
     if (uFilmAmount > 0.0) x = filmOptics(x, uvG, srcG);
-#ifdef RB_WIDE // shaders/film_halo.glsl
+#if defined(RB_WIDE) || defined(RB_FILM_HALO) // shaders/film_halo.glsl
     if (uFilmHalo.r > 0.0) x = filmHalo(x, srcG);
 #endif
     x *= lensGain(sG, srcG);

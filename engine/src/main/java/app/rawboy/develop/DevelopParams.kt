@@ -121,6 +121,11 @@ data class DevelopParams(
      * one. This and the next two are RawBoy Camera's photo editor's: not in presets, and only its version of the shader draws them.
      */
     val filmHalo: Float = 0f,
+    /**
+     * Wide, intense CineStill-style halation mode (Android Camera FX, [app.rawboy.gl.FilmHalo]): works over any film stock
+     * or look (white glow in B&W). Kept apart from the photo editor's 0..100 [filmHalo] dial.
+     */
+    val extremeHalation: Boolean = false,
     val curves: ToneCurves = ToneCurves.NONE,
     /** Levels and curves (see [Tone]): after [curves]. */
     val tone: Tone = Tone.NONE,

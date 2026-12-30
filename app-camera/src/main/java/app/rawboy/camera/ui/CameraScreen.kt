@@ -567,6 +567,7 @@ fun CameraScreen(
         }
         val fxButton = @Composable {
             FxButton(
+                halation = settings.extremeHalation,
                 leak = settings.randomLightLeak,
                 frame = settings.photoFrame != PhotoFrame.NONE,
                 portrait = settings.portraitActive && DeviceMemory.heavyFeatures,
@@ -3043,6 +3044,12 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
                 onChange = vm::setGrain,
             )
             SettingSwitch(
+                title = "Extreme halation",
+                subtitle = "Strong red-orange glow around bright lights on the viewfinder and photos (white in B&W)",
+                checked = settings.extremeHalation,
+                onChange = vm::setExtremeHalation,
+            )
+            SettingSwitch(
                 title = "Random light leak",
                 subtitle = "Adds a random film light leak (edge burn, blob, sprocket holes, rebate glow, flare or start of roll) to saved shots",
                 checked = settings.randomLightLeak,
@@ -4629,11 +4636,11 @@ private fun LongExposurePanel(
 }
 
 /**
- * FX by the shutter (as the iPhone's): opens [EffectsPanel]. White dots under the letters for the light leak,
- * the frame and portrait blur (left to right), each only while it is on.
+ * FX by the shutter (as the iPhone's): opens [EffectsPanel]. White dots under the letters for extreme halation,
+ * the light leak, the frame and portrait blur (left to right), each only while it is on.
  */
 @Composable
-private fun FxButton(leak: Boolean, frame: Boolean, portrait: Boolean, open: Boolean, onClick: () -> Unit) {
+private fun FxButton(halation: Boolean, leak: Boolean, frame: Boolean, portrait: Boolean, open: Boolean, onClick: () -> Unit) {
     Box(
         Modifier
             .size(48.dp)
@@ -4642,6 +4649,7 @@ private fun FxButton(leak: Boolean, frame: Boolean, portrait: Boolean, open: Boo
             .semantics {
                 contentDescription = tr("Effects")
                 stateDescription = listOfNotNull(
+                    if (halation) tr("Extreme halation") else null,
                     if (leak) tr("Light leak") else null,
                     if (frame) tr("Frames") else null,
                     if (portrait) tr("Portrait blur") else null,
@@ -4659,7 +4667,7 @@ private fun FxButton(leak: Boolean, frame: Boolean, portrait: Boolean, open: Boo
         ) {
             Text("FX", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), color = Color.White)
             Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                for (on in listOf(leak, frame, portrait)) {
+                for (on in listOf(halation, leak, frame, portrait)) {
                     Box(Modifier.size(4.dp).clip(CircleShape).background(if (on) Color.White else Color.Transparent))
                 }
             }
@@ -4668,9 +4676,9 @@ private fun FxButton(leak: Boolean, frame: Boolean, portrait: Boolean, open: Boo
 }
 
 /**
- * The FX panel (the iPhone's): the random light leak and how often it comes, sprocket holes on the short sides too, and
- * the frame (tapping the selected one turns frames off); then the photo's shape and, with [timer] (experimental), the
- * self-timer. The same settings as in Settings.
+ * The FX panel (the iPhone's): portrait blur, extreme halation, the random light leak and how often it comes,
+ * sprocket holes on the short sides too, and the frame (tapping the selected one turns frames off); then the photo's
+ * shape and, with [timer] (experimental), the self-timer. The same settings as in Settings.
  */
 @Composable
 private fun EffectsPanel(settings: CameraSettings, vm: CameraViewModel, uprightAspect: Float, timer: Boolean, onClose: () -> Unit) {
@@ -4681,6 +4689,8 @@ private fun EffectsPanel(settings: CameraSettings, vm: CameraViewModel, uprightA
             PanelSwitch(tr("Portrait blur"), settings.portraitActive, onChange = vm::setPortrait)
             HorizontalDivider(color = PanelLine)
         }
+        PanelSwitch(tr("Extreme halation"), settings.extremeHalation, onChange = vm::setExtremeHalation)
+        HorizontalDivider(color = PanelLine)
         PanelSwitch(tr("Light leak"), leak, onChange = vm::setRandomLightLeak)
         PanelChipRow(tr("How often"), enabled = leak) {
             val n = CameraSettings.LIGHT_LEAK_SEQUENCE_SIZE

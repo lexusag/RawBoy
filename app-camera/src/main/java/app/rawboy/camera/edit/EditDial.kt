@@ -70,7 +70,7 @@ enum class EditDial(
     BLOOM("Bloom", { it.bloom }, { p, v -> p.copy(bloom = v) }, 0f..100f),
 
     /** The glow of a film's base around strong light, as an effect of its own: with any film, or none. */
-    HALATION("Halation", { it.filmHalo }, { p, v -> p.copy(filmHalo = v) }, 0f..100f),
+    HALATION("Halation", { it.filmHalo }, { p, v -> p.copy(filmHalo = v, extremeHalation = false) }, 0f..100f),
     LOCAL_CONTRAST("Local contrast", { it.localContrast }, { p, v -> p.copy(localContrast = v) });
 
     val isEffect: Boolean get() = this == GRAIN || this == FILM_GRAIN || this == BLOOM || this == HALATION

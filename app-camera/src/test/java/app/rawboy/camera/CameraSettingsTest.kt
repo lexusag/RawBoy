@@ -142,6 +142,22 @@ class CameraSettingsTest {
     }
 
     @Test
+    fun extremeHalationAppliesToDevelopAndDisablesInEasyAndStreet() {
+        val base = DevelopParams()
+        val off = CameraSettings()
+        assertFalse(off.extremeHalation)
+        assertFalse(off.develop(base, false, neutralPlatform.noise).extremeHalation)
+        val on = CameraSettings(extremeHalation = true)
+        assertTrue(on.develop(base, false, neutralPlatform.noise).extremeHalation)
+        assertTrue(on.copy(mono = true).develop(base, false, neutralPlatform.noise).extremeHalation)
+        assertTrue(on.copy(film = false).develop(base, false, neutralPlatform.noise).extremeHalation)
+        assertFalse(on.copy(easy = true).effective.extremeHalation)
+        assertFalse(on.effectiveFor(streetActive = true).extremeHalation)
+        assertTrue(on.effectiveFor(streetActive = false).extremeHalation)
+        assertFalse(on.resetToDefaults().extremeHalation)
+    }
+
+    @Test
     fun bwFilterDefaultsToNoneAndSeesColourOnlyWhenOff() {
         val noise = neutralPlatform.noise
         val base = DevelopParams(denoise = 10f)

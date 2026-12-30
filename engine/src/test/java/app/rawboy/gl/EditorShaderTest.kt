@@ -86,4 +86,31 @@ class EditorShaderTest {
         assertTrue(colour[0] > 4 * colour[1] && colour[1] > 10 * colour[2])
         assertEquals(0f, FilmHalo.strength(0f, mono = true)[0], 0f)
     }
+
+    @Test
+    fun extremeHalationSpreadAndLiveShader() {
+        assertEquals(1f, FilmHalo.EXTREME_SPREAD.sumOf { it.share.toDouble() }.toFloat(), 1e-5f)
+        assertEquals(512 to 384, FilmHalo.targetSize(1024, 768, extreme = true))
+        assertEquals(1024 to 768, FilmHalo.targetSize(1024, 768, extreme = false))
+        assertEquals(512 to 384, FilmHalo.targetSize(512, 384, extreme = true))
+        val k = FilmHalo.kernel(36000f / 512f, FilmHalo.EXTREME_SPREAD)
+        assertTrue(k.size / 3 <= 32)
+        for (g in 0 until 3) {
+            var sum = -k[g]
+            for (i in 0 until k.size / 3) sum += 2 * k[i * 3 + g]
+            assertEquals(1f, sum, 1e-4f)
+        }
+        val extreme = FilmHalo.extremeStrength(mono = false)
+        val normal = FilmHalo.strength(100f, mono = false)
+        assertTrue(extreme[0] > normal[0] * 3f && extreme[0] > 4f * extreme[1] && extreme[1] > 8f * extreme[2])
+        val mono = FilmHalo.extremeStrength(mono = true)
+        assertEquals(1f, mono[3], 0f)
+        assertTrue(mono[0] > FilmHalo.strength(100f, mono = true)[0] * 3f)
+        val liveHalo = Shaders.fragment(forExport = false, filmHalo = true)
+        assertTrue(liveHalo.contains("#define RB_FILM_HALO 1"))
+        assertTrue(liveHalo.contains("uniform highp sampler2D uHaloMap;"))
+        assertFalse(liveHalo.contains("uniform highp sampler2D uToneTable;"))
+        assertFalse(liveHalo.contains("uFinishParts"))
+        assertFalse(liveHalo.contains("applyFinish"))
+    }
 }

@@ -31,6 +31,8 @@ internal data class LiveShader(
     val haloSum: Boolean,
     /** [grain] drawn once and kept ([GrainField]). */
     val grainHeld: Boolean = false,
+    /** Wide halation effect ([FilmHalo], shaders/film_halo.glsl), gathered on the live copy. */
+    val filmHalo: Boolean = false,
 ) {
     enum class Film {
         OFF,
@@ -63,7 +65,7 @@ internal data class LiveShader(
             put("uGrainHeld", if (grainHeld) "1.0" else "0.0")
         }
 
-    fun source(): String = withConstants(Shaders.fragment(forExport = false), constants)
+    fun source(): String = withConstants(Shaders.fragment(forExport = false, filmHalo = filmHalo), constants)
 
     companion object {
         /** The version that draws [p], or null when only the whole shader can. [holdsGrain]: for a renderer that draws a still grain once. */
@@ -86,6 +88,7 @@ internal data class LiveShader(
                 clarity = p.highpassContrast != 0f,
                 haloSum = film != Film.OFF && p.halation > 0f && !HalationPrepass.applies(p),
                 grainHeld = grain && holdsGrain && p.stillGrain,
+                filmHalo = p.filmHalo[0] > 0f,
             )
         }
 

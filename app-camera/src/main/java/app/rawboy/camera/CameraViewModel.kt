@@ -4010,7 +4010,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val base = if (white != null) based.copy(temperature = white.kelvin, tint = white.tint) else based
         publishReadout(l)
         val developed = if (_compare.value) base else s.develop(base, l.stats.hasFace, platform.noise).let { d ->
-            if (l.shadowLift > 0f && !inVideo) d.copy(shadows = maxOf(d.shadows, l.shadowLift)) else d
+            val lifted = if (l.shadowLift > 0f && !inVideo) d.copy(shadows = maxOf(d.shadows, l.shadowLift)) else d
+            if (inVideo) lifted.copy(extremeHalation = false) else lifted
         }
         // The ISP has already denoised and sharpened the preview stream: the looks' colour denoise changed nothing that can be
         // seen in it, even at ISO 3200 (docs/high-iso-denoise.md), and its up to 147 taps a pixel took most of a frame. The raw's
@@ -4019,7 +4020,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         // A hot phone: the heaviest viewfinder-only effects go (the photo is developed from the raw with all of them).
         // Not in video mode, where the viewfinder's develop is what the file records.
         val p = if (_heat.value.lightPreview && !inVideo) {
-            light.copy(grain = 0f, filmGrain = 0f, bloom = 0f, halation = 0f)
+            light.copy(grain = 0f, filmGrain = 0f, bloom = 0f, halation = 0f, extremeHalation = false)
         } else {
             light
         }
@@ -4383,6 +4384,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setShortSideSprockets(on: Boolean) = change { it.copy(shortSideSprockets = on) }
+    fun setExtremeHalation(on: Boolean) = change { it.copy(extremeHalation = on) }
     fun setFrameAspect(aspect: app.rawboy.lens.FrameAspect) = change { it.copy(frameAspect = aspect) }
     fun setPhotoFrame(frame: PhotoFrame) = change {
         it.copy(

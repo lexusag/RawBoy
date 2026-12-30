@@ -54,25 +54,29 @@ internal object Shaders {
         ShaderSources.FILM_HALO.replace(Regex("""layout\(binding = \d+\) uniform highp texture2D (\w+);"""), "uniform highp sampler2D $1;")
     }
 
-    private fun header(out: String, editor: Boolean = false): String = buildString {
+    private fun header(out: String, editor: Boolean = false, filmHalo: Boolean = false): String = buildString {
         // highp int: fragment shaders default ints to mediump (16-bit on some GPUs),
         // which breaks the 32-bit grain hash.
         append("#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\nprecision highp sampler3D;\n")
         append(out)
         if (editor) append("#define RB_WIDE 1\n")
+        else if (filmHalo) append("#define RB_FILM_HALO 1\n")
         append(DEVELOP)
         if (editor) append(EDITOR)
         append(FILM_FORM)
-        if (editor) append(HALO)
+        if (editor || filmHalo) append(HALO)
         append(LENS_BLUR)
     }
 
     /** develop.glsl with its own [main] in place of main_body.glsl (the lens blur's mask pass, BokehTexture). */
     fun fragmentWithMain(main: String): String = header("out vec4 fragColor;\n") + main
 
-    /** [editor]: with the stages of RawBoy Camera's photo editor ([ShaderParams.editor]). */
-    fun fragment(forExport: Boolean, editor: Boolean = false): String = buildString {
-        append(header(if (forExport) "out uvec4 fragColor;\n" else "out vec4 fragColor;\n", editor))
+    /**
+     * [editor]: with the stages of RawBoy Camera's photo editor ([ShaderParams.editor]).
+     * [filmHalo]: includes `film_halo.glsl` alone (for live viewfinder extreme halation without the rest of the editor).
+     */
+    fun fragment(forExport: Boolean, editor: Boolean = false, filmHalo: Boolean = false): String = buildString {
+        append(header(if (forExport) "out uvec4 fragColor;\n" else "out vec4 fragColor;\n", editor, filmHalo))
         append(LIGHT_LEAK)
         append(FILM_LEAK)
         append(LIGHT_FX)

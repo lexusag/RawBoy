@@ -139,8 +139,10 @@ class ShaderParams(
     val tone: ToneTable? = null,
     /** The editor's last step (`uFinishParts`), or null: none. */
     val finish: FinishTable? = null,
-    /** `uFilmHalo` ([FilmHalo.strength]); drawn only with [haloSource]. */
+    /** `uFilmHalo` ([FilmHalo.strength] or [FilmHalo.extremeStrength]); drawn with [haloSource] or live in the viewfinder. */
     val filmHalo: FloatArray = FloatArray(4),
+    /** True when [filmHalo] uses [FilmHalo.EXTREME_SPREAD] (Android Camera FX Extreme halation mode). */
+    val extremeHalation: Boolean = false,
     /** What the Halation effect takes its light from ([FilmHalo.source]). */
     val haloSource: PreviewImage? = null,
     /** The film frame or date stamp laid over the photo in the preview, or null: none, or switched off. */
@@ -322,7 +324,12 @@ class ShaderParams(
                 stillGrain = stillGrain,
                 tone = ToneTable.of(p.tone),
                 finish = FinishTable.of(p.finish),
-                filmHalo = if (p.filmHalo > 0f) FilmHalo.strength(p.filmHalo, mono = p.saturation <= -100f || isMono(p)) else FloatArray(4),
+                filmHalo = when {
+                    p.extremeHalation -> FilmHalo.extremeStrength(mono = p.saturation <= -100f || isMono(p))
+                    p.filmHalo > 0f -> FilmHalo.strength(p.filmHalo, mono = p.saturation <= -100f || isMono(p))
+                    else -> FloatArray(4)
+                },
+                extremeHalation = p.extremeHalation,
                 haloSource = haloSource,
                 imprint = p.imprint?.takeIf { it.on },
             )

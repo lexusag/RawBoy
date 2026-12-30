@@ -1,0 +1,5 @@
+**Android Camera: optional Extreme halation mode in FX (Android Camera, 2026-12-30)**
+
+- Added an optional **Extreme halation** toggle in the FX panel (and Settings › Photo › Look), with its own white indicator dot under the FX button and Ukrainian translations.
+- Produces a wide, intense CineStill-style red-orange halation glow around bright light sources (white silver-halide glow in B&W) over any film stock or LUT look, live in the viewfinder (stripped on hot phones) and identically on saved JPEGs/HEICs, embedded DNG previews, and in the photo editor; photo-only (off in video, Easy and Street modes).
+- Code: `shaders/main_body.glsl`, `engine/.../develop/DevelopParams.kt`, `Edits.kt`, `ClipLevels.kt`, `engine/.../gl/FilmHalo.kt`, `ShaderParams.kt`, `Shaders.kt`, `LiveShader.kt`, `GlCommon.kt`, `ViewfinderRenderer.kt`, `engine/.../session/PhotoSession.kt`, `app-camera/.../CameraSettings.kt`, `CameraViewModel.kt`, `ShotSaver.kt`, `edit/CaptureRecipe.kt`, `edit/BakedEffect.kt`, `edit/EditDial.kt`, `ui/CameraScreen.kt`, `ui/Help.kt`, `i18n/StringsUk.kt`; Tests: `EditorShaderTest`, `LiveShaderTest`, `CameraSettingsTest`, `StringsTest`.

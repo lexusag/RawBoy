@@ -523,15 +523,17 @@ internal class DevelopProgram(forExport: Boolean, fragment: String = Shaders.fra
 
     /** Levels, curves, Finish and the Halation effect: their textures go on their units right before the draw ([ToneTexture], [FilmHalo], [setFilmHalo]). */
     private fun bindEditor(p: ShaderParams) {
+        if (uHaloMap >= 0) {
+            GLES30.glUniform1i(uHaloMap, FilmHalo.UNIT)
+            GLES30.glUniform4fv(uFilmHalo, 1, NO_PARTS, 0)
+        }
         if (uToneTable < 0) return
         GLES30.glUniform1i(uToneTable, ToneTexture.UNIT)
-        GLES30.glUniform1i(uHaloMap, FilmHalo.UNIT)
         GLES30.glUniform4fv(uToneParts, 1, p.tone?.parts ?: NO_PARTS, 0)
         val layers = FloatArray(Masks.MAX_LAYERS * 4)
         p.layers.tones.forEachIndexed { i, t -> t?.parts?.copyInto(layers, i * 4) }
         GLES30.glUniform4fv(uLayerToneParts, Masks.MAX_LAYERS, layers, 0)
         GLES30.glUniform4fv(uFinishParts, 1, p.finish?.parts ?: NO_PARTS, 0)
-        GLES30.glUniform4fv(uFilmHalo, 1, NO_PARTS, 0)
     }
 
     /** After [bind], with the program in use: [FilmHalo] has the map of [p] on its unit. */

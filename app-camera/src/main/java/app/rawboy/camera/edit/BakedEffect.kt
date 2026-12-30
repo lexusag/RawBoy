@@ -25,7 +25,7 @@ enum class BakedEffect(val key: String) {
             if (film || (p.film == null && p.lut != null && p.lutAmount > 0f) || p.monoFx || p.saturation <= -100f) add(FILM)
             if ((if (p.film != null) p.filmGrain else p.grain) > 0f) add(GRAIN)
             if (p.bloom > 0f) add(BLOOM)
-            if (p.filmHalo > 0f || (film && p.halation > 0f)) add(HALATION)
+            if (p.filmHalo > 0f || p.extremeHalation || (film && p.halation > 0f)) add(HALATION)
             if (p.filmLeaks.any { !FilmLeaks.isIdentity(it) } || p.leaks.isNotEmpty()) add(LEAK)
             p.imprint?.takeIf { it.on }?.let { add(if (it.kind == PhotoFrame.DATE_STAMP) DATE else FRAME) }
         }
