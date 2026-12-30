@@ -129,7 +129,7 @@ MLX; the model is downloaded on first use into `~/Library/Application Support/Ra
 ## Claude / MCP helper
 
 RawBoy Desktop bundles a stdio MCP helper at `RawBoy Desktop.app/Contents/Helpers/rawboy-mcp` so Claude Code or Claude
-Desktop on the same Mac can work on the open video project over a private Unix socket
+Desktop on the same Mac can work on the open video project and the photo open in Pro over a private Unix socket
 (`~/Library/Application Support/RawBoy Desktop/Assistant/<pid>.sock`, mode `0600`, peer UID checked; no network port).
 Everything stays off by default until switched on in **Settings › Claude** (*Let Claude edit*, available in Release
 builds too), which also provides Copy buttons for Claude Code and Claude Desktop using the running app's path, the
@@ -137,7 +137,7 @@ builds too), which also provides Copy buttons for Claude Code and Claude Desktop
 (`Qwen3.5 4B (4-bit)`, ~3.05 GB, Apache 2.0, downloaded from Hugging Face on request into
 `~/Library/Application Support/RawBoy Desktop/Describe`, checked by SHA-256, requires a Mac with >= 16 GB RAM),
 and the **Describe freely** switch (off by default: leaves free-text notes out whenever Auto Cover is on or a clip has covers),
-and **Pictures** (*Never* by default, or *Clips marked OK for Claude*).
+and **Pictures** (*Never* by default, or *Clips and photos marked OK for Claude*).
 When enabled, Claude can inspect the project structure, transcripts and detected moments (`rawboy_status`,
 `video_timeline`, `video_catalog`, `video_transcript`, `video_moments`), manage background jobs (`rawboy_jobs`, at most
 4 running at once), ask the local vision model to describe frames in structured words (`video_describe`, up to 40 frames
@@ -152,26 +152,56 @@ back would weaken covers or Auto Cover), select/seek to a clip for inspection (`
 (`rawboy_find_media`), import clips/photos/takes/sounds in one labelled undo step (`video_import`), create/open/save-as
 projects without panels or discarding unsaved work (`video_project`), export for sites or custom settings without ever
 overwriting existing files (`video_export`, picking free names like `Name 2.mp4` for videos and extras alike, listing any
-visible clips that aren't marked OK for Claude in that version in both the job result and the Export queue row), look at up
-to 12 rendered frames as one sRGB JPEG contact sheet with timecodes and no metadata or file names (`video_look`) ONLY when
-**Settings › Claude › Pictures** is set to *Clips marked OK for Claude* and EVERY clip and overlay visible at every
+visible clips that aren't marked OK for Claude in that version in both the job result and the Export queue row), look at up to 12 rendered frames as one sRGB JPEG contact sheet with timecodes and no metadata or file names (`video_look`) ONLY when
+**Settings › Claude › Pictures** is set to *Clips and photos marked OK for Claude* and EVERY clip and overlay visible at every
 requested time (including both sides of a transition) has a valid owner-confirmed **OK for Claude** mark for that version
 and this Mac, build an auto montage (`video_montage`, never discarding unsaved work, failing on unreadable songs, Auto Cover
 off with a warning if the replaced project had it on), and add music, generate instrumental music locally when the music
 model is already downloaded, or align cuts on the main edit to the beat (`video_music`: `add`, `generate`, `align`, with
-full cover protection). Marks are set only by the owner via the clip's (or overlay's) Cover panel (**Check…**, which plays unsure
+full cover protection). Marks for video clips are set only by the owner via the clip's (or overlay's) Cover panel (**Check…**, which plays unsure
 stretches and the whole clip by itself, or **Mark Every Clip…** after confirmation), are saved in the `.rbvideo` file
 keyed to this Mac's id and the exact file size/modification time, framing, covers and Auto Cover state, and are never
-reachable by any tool or undo step. A mark doesn't stop Claude from changing a clip's grade, so something hidden only by
+reachable by any tool or undo step. A mark doesn't stop Claude from changing a clip's grade or a photo's light/colour, so something hidden only by
 darkness can become visible: cover it, don't rely on the shadows. Any path outside approved
-folders (other than files already in the project) returns `needs_approval` and shows a non-modal one-line request in the
-Video window (*Allow* / *Don't Allow*, with the full path in its tooltip); `/`, the home folder, `/Users`, `/Volumes`,
-`~/Library`, `/System`, `/Library`, `/Applications`, libraries (such as Photos') and hidden folders can never be approved. While Claude is working, the Video window shows `"Claude: …"` with
-a **Stop** button that cancels Claude's jobs and active `video_look` calls, clears waiting folder requests and refuses further calls until you click
-**Allow Again** (in the Video window or Settings › *Claude*). What Claude reads (project metadata, file names in approved
-folders, transcripts, text frame descriptions, and — only when enabled and marked — frames from clips you marked OK for
+folders (other than files already in the project or Auto's batch) returns `needs_approval` and shows a non-modal one-line request in the
+window (*Allow* / *Don't Allow*, with the full path in its tooltip); `/`, the home folder, `/Users`, `/Volumes`,
+`~/Library`, `/System`, `/Library`, `/Applications`, libraries (such as Photos') and hidden folders can never be approved. While Claude is working, a shared banner at the top of the window (visible in Pro, Auto, Browse, Video and Pack without moving under the mouse during a drag) shows `"Claude: …"` with
+a **Stop** button that cancels Claude's jobs and active `video_look` / `photo_look` calls, clears waiting folder requests and refuses further calls until you click
+**Allow Again** (in the window banner or Settings › *Claude*). What Claude reads (the open photo's name and settings, Auto's batch, project metadata, photo names, dates and ratings and file names in approved
+folders, transcripts, text frame descriptions, and — only when enabled and marked — frames/photos you marked OK for
 Claude) is sent to Anthropic (a Claude that can run commands or read files on the Mac, such as Claude Code, can still
-open the videos itself: RawBoy asks it not to and can't prevent it).
+open your photos and videos itself: RawBoy asks it not to and can't prevent it).
+
+#### Claude and photos
+
+**The photo open in Pro.** Claude reads its name, size, lens, ISO and changed settings, never its location or serial
+numbers (`photo_state`, `photo_catalog`), and changes light, colour, white balance, curves, detail, grain, film stock,
+LUT, crop, rotation, straightening, Auto and your presets (`photo_edit`). One request is one undo step, *Undo Claude: …*
+in the Edit menu; Claude can take back only its own last one (`photo_undo`). It can't touch Censor, healing, masks,
+retouch, light leaks, flares, light effects, imprint, depth blur, scale or switched-off sections: a preset's parts with
+these are left out and named.
+
+**Folders you allowed.** `photo_list` gives names, dates, stars, picks and rejects, and which photos are edited; RAW+JPEG
+counts as one photo, and nothing is downloaded from the cloud. `photo_describe` describes up to 100 photos in words with
+the model on this Mac; no picture leaves it. `photo_rate` writes stars and flags into the `.xmp` files beside the photos.
+It leaves your own ratings alone unless you ask to change them, and `photo_rate_undo` takes back Claude's last ones. After
+a restart, ratings Claude gave count as yours. `photo_open` opens a photo in Pro (the only photo tool that changes the
+window's mode). Claude can't delete, move or rename a photo.
+
+**Auto.** Claude sees the batch, adds photos, and sets looks, film looks, strength and the sliders except Retouch
+(`photo_batch`, `photo_batch_add`, `photo_batch_edit`); each photo gets one undo step of its own. A photo edited in Pro
+keeps its edits: only the sliders work on it. A look replaces a preset the photo had. Claude can't take photos out of the
+batch.
+
+**Export.** `photo_export` and `photo_batch_export` write new files into an allowed folder and never replace one. They say
+which photos weren't marked OK for Claude.
+
+**Looking at a photo** (`photo_look`) works only with *Pictures* on and the photo marked by you: **OK Claude** in Pro's and
+Auto's top bar, **OK for Claude** for the photos selected in Auto's grid (marked ones get a small green shield), or the
+Photo menu; the same button takes the mark back. The mark belongs to this file, its crop, lens settings, Censor, healing,
+masks and retouch: change one of them, show more of the picture, or replace the file, and it is gone. Light and colour can
+change, and a tighter crop is fine. Marks are kept on this Mac (`photo-checks.json` in Application Support), not in the
+`.xmp` file.
 
 ## Not in yet
 a folder browser, Intel Macs and sandboxing (the app writes next to your photos, so it is not sandboxed).

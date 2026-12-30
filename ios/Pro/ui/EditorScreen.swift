@@ -153,7 +153,10 @@ struct EditorScreen: View {
                              canUndo: state.canUndo, canRedo: state.canRedo, onUndo: vm.undo, onRedo: vm.redo,
                              onExport: { showExport = true }, onSendToAuto: commands.sendToAuto,
                              onCopyPrevious: copyPreviousAction, canCopyPrevious: vm.canCopyPrevious,
-                             looksArmed: looksArmed, onLooks: toggleLooks, helpShown: $showHelp)
+                             looksArmed: looksArmed, onLooks: toggleLooks,
+                             showClaudeCheck: showClaudeCheckBar, claudeChecked: claudeCheckedBar,
+                             claudeCheckBlockedReason: claudeCheckBlockedBar, onToggleClaudeCheck: toggleClaudeCheckBar,
+                             helpShown: $showHelp)
                     .interfaceScaled()  // RawBoy Desktop's interface size (1 on the phones)
             }
             // Controls under the photo in portrait, beside it in landscape.
@@ -163,7 +166,16 @@ struct EditorScreen: View {
                     // RawBoy Desktop's filmstrip: the other photos in the folder, hidden with the panels.
                     if !photoOnly, let filmstrip = commands.filmstrip { filmstrip.interfaceScaled() }
                 }
-            } controls: { beside in panel(beside: beside) }
+            } controls: { beside in
+                #if os(macOS)
+                panel(beside: beside)
+                    .environment(\.onMacSliderDragging) { dragging in
+                        if dragging { vm.beginUserDrag() } else { vm.endUserDrag() }
+                    }
+                #else
+                panel(beside: beside)
+                #endif
+            }
         }
         .background(Color(white: 0.07))
         .sheet(isPresented: $showExport) {
@@ -196,7 +208,18 @@ struct EditorScreen: View {
             commands.censorOpen = false
             commands.cropOpen = false
             commands.looksOpen = false
+            #if os(macOS)
+            commands.claudeViewObscured = false
+            #endif
         }
+        #if os(macOS)
+        .onChange(of: claudeViewObscuredNow) { _, obscured in
+            commands.claudeViewObscured = obscured
+        }
+        .onAppear {
+            commands.claudeViewObscured = claudeViewObscuredNow
+        }
+        #endif
         .onChange(of: state.fileName) { _, _ in
             chosenCropAspect = nil
             cropPortrait = nil
@@ -221,6 +244,28 @@ struct EditorScreen: View {
         if commands.sendToAuto == nil { return nil }
         return { vm.copyPrevious() }
     }
+
+    #if os(macOS)
+    private var claudeViewObscuredNow: Bool {
+        showOriginal
+            || splitAt != nil
+            || mode == .geometry
+            || (mode == .masks && showMask)
+            || portraitCheckView != 0
+            || (mode == .heal && retouchCheckMode != .off)
+            || (mode == .censor && showCover)
+            || looksArmed
+    }
+    private var showClaudeCheckBar: Bool { commands.showClaudeCheck }
+    private var claudeCheckedBar: Bool { commands.claudeChecked }
+    private var claudeCheckBlockedBar: String? { commands.claudeCheckBlockedReason }
+    private var toggleClaudeCheckBar: (() -> Void)? { commands.onToggleClaudeCheck }
+    #else
+    private var showClaudeCheckBar: Bool { false }
+    private var claudeCheckedBar: Bool { false }
+    private var claudeCheckBlockedBar: String? { nil }
+    private var toggleClaudeCheckBar: (() -> Void)? { nil }
+    #endif
 
     // MARK: - Menu and keyboard actions (RawBoy Desktop)
 
@@ -1012,6 +1057,11 @@ struct EditorTopBar: View {
     /** RawBoy Desktop: the Look selector's button (nil: no button) and whether it is armed. */
     var looksArmed = false
     var onLooks: (() -> Void)? = nil
+    /** RawBoy Desktop: OK for Claude button in the bar (only when Settings › Claude › Pictures is *marked*). */
+    var showClaudeCheck = false
+    var claudeChecked = false
+    var claudeCheckBlockedReason: String? = nil
+    var onToggleClaudeCheck: (() -> Void)? = nil
     @Binding var helpShown: Bool
 
     /** The full name of the tool being long-pressed, shown under the bar for a moment. */
@@ -1087,6 +1137,21 @@ struct EditorTopBar: View {
             tool("clock.arrow.circlepath", "Reset", "Reset all edits", action: onReset)
             tool("arrow.uturn.backward", "Undo", "Undo (⌘Z)", disabled: !canUndo, action: onUndo)
             tool("arrow.uturn.forward", "Redo", "Redo (⇧⌘Z)", disabled: !canRedo, action: onRedo)
+            if showClaudeCheck, let onToggleClaudeCheck {
+                let blocked = claudeCheckBlockedReason != nil
+                let helpText = claudeCheckBlockedReason
+                    ?? (claudeChecked ? "Marked OK for Claude. Click to take the mark back." : "Mark this photo OK for Claude (as shown on screen)")
+                Button(action: onToggleClaudeCheck) {
+                    ToolLabel(icon: claudeChecked ? "checkmark.shield.fill" : "checkmark.shield",
+                              label: claudeChecked ? "Claude OK" : "OK Claude")
+                        .foregroundStyle(claudeChecked ? RawBoyColors.ok : Color.primary)
+                }
+                .buttonStyle(ToolButtonStyle(name: helpText, tip: $tip))
+                .disabled(!enabled || blocked)
+                .help(helpText)
+                .accessibilityLabel(claudeChecked ? "Marked OK for Claude, take back" : "Mark OK for Claude")
+                .accessibilityAddTraits(claudeChecked ? .isSelected : [])
+            }
             tool("square.and.arrow.down", "Export", "Export (⌘E)", primary: true, action: onExport)
             HelpButton("RawBoy", sections: proHelp, licences: true, isPresented: $helpShown)
                 .font(.title3)

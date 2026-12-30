@@ -12,7 +12,7 @@ enum AssistantPicturesMode: String, Codable, CaseIterable, Sendable {
     var label: String {
         switch self {
         case .never: "Never"
-        case .marked: "Clips marked OK for Claude"
+        case .marked: "Clips and photos marked OK for Claude"
         }
     }
 }
@@ -225,10 +225,11 @@ struct AssistantResponse: Codable, Equatable, Sendable {
 /**
  * Converts a socket `AssistantResponse` into the helper's MCP text (+ optional image) content.
  * Foundation-only so `rawboy-mcp` and `RawBoyEngineTestsMac` run the exact same conversion.
- * Enforces that ONLY `video_look` may emit image content and that the text never carries base64 image data.
+ * Enforces that ONLY `video_look` and `photo_look` may emit image content and that the text never carries base64 image data.
  */
 enum AssistantMCPFormat {
     static let imageToolName = "video_look"
+    static let imageToolNames: Set<String> = ["video_look", "photo_look"]
 
     struct Formatted: Equatable, Sendable {
         var text: String
@@ -253,7 +254,7 @@ enum AssistantMCPFormat {
             let empty = AssistantError(code: .failed, message: "Empty response from RawBoy Desktop.")
             return Formatted(text: encodeJSONString(["error": empty]), image: nil, isError: true)
         }
-        let allowedImage = (tool == imageToolName) ? response.image : nil
+        let allowedImage = imageToolNames.contains(tool) ? response.image : nil
         return Formatted(text: encodeJSONString(res), image: allowedImage, isError: false)
     }
 }

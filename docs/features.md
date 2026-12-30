@@ -282,11 +282,14 @@ flat clips quickly on a phone; editing moves to **RawBoy Desktop's Video mode** 
   or overwriting files), non-overwriting video exports (`video_export` for sites or custom settings + extras, with free
   names like `Name 2.mp4`, cover checks, unmarked-clip reporting and single-job cancel), owner-gated frame viewing
   (`video_look`: sRGB JPEG contact sheet of 1–12 frames with timecodes and zero metadata/file names, refused unless
-  Settings › *Claude* › *Pictures* is *Clips marked OK for Claude* and every visible clip and overlay in that version was
+  Settings › *Claude* › *Pictures* is *Clips and photos marked OK for Claude* and every visible clip and overlay in that version was
   checked and marked **OK for Claude** on this Mac via the Cover panel's solo Check sheet or **Mark Every Clip…**),
-  auto montages (`video_montage` without discarding unsaved work), and music tracks, local music generation when the model
-  is installed, and beat alignment on the main edit (`video_music`: `add`, `generate`, `align`), with
-  non-modal folder approval prompts in the Video window and an *Approved folders* list with **Remove** in Settings › *Claude*.
+  auto montages (`video_montage` without discarding unsaved work), music tracks, local music generation when the model
+  is installed, and beat alignment on the main edit (`video_music`: `add`, `generate`, `align`), and photos: edit, export and
+  (when marked OK for Claude) look at the photo open in Pro, list, describe locally and rate the photos of allowed
+  folders, and edit and export many photos in Auto (`photo_*` tools; never Censor, healing, masks or retouch, never a
+  photo's file; `docs/desktop.md` › Claude and photos), with a *Claude: …* line with **Stop** and folder approval prompts
+  in every mode and an *Approved folders* list with **Remove** in Settings › *Claude*.
 
 Not yet: temporal denoise. Not planned for iOS for now (iPad later). On Android the **RawBoy Video** app (`app-video`, prototype) records and plays RAW video
 ([raw-video.md](raw-video.md)), and RawBoy Camera records graded video ([features-camera.md](features-camera.md)).

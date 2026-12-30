@@ -86,6 +86,18 @@ final class EditorCommands: ObservableObject {
     var exportNote: ((URL?) -> String)?
     /** RawBoy Desktop: the folder's other photos, shown under the photo (nil elsewhere). */
     var filmstrip: AnyView?
+    #if os(macOS)
+    /** RawBoy Desktop: show the "OK for Claude" button in Pro's bar (only when Settings › Claude › Pictures is *marked*). */
+    @Published var showClaudeCheck = false
+    /** RawBoy Desktop: whether the open photo (as currently on screen) has a valid OK for Claude mark on this Mac. */
+    @Published var claudeChecked = false
+    /** RawBoy Desktop: true while Compare, Split, Crop, Looks or a mask/check/cover overlay hides what the finished photo looks like. */
+    @Published var claudeViewObscured = false
+    /** RawBoy Desktop: reason the OK for Claude button cannot be pressed right now (nil when pressable). */
+    @Published var claudeCheckBlockedReason: String?
+    /** RawBoy Desktop: marks the photo OK for Claude or takes the mark back. */
+    var onToggleClaudeCheck: (() -> Void)?
+    #endif
 
     func send(_ a: EditorAction) {
         action = a

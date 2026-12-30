@@ -21,12 +21,14 @@ protocol AssistantHost: AnyObject {
     var picturesAllowed: Bool { get }
     var isAssistantEnabled: Bool { get }
     var isStopped: Bool { get }
+    var photoHost: (any AssistantPhotoHosting)? { get }
     func beginCall(label: String, work: VideoWork?) -> UUID
     func endCall(_ token: UUID)
     func switchToVideoMode()
 }
 
 extension AssistantHost {
+    var photoHost: (any AssistantPhotoHosting)? { nil }
     func beginCall(label: String) -> UUID { beginCall(label: label, work: nil) }
 }
 
@@ -51,8 +53,8 @@ final class AssistantHandler {
     nonisolated static let defaultDragWaitSeconds = 5.0
     nonisolated static let defaultLookTimeoutSeconds = 44.0
 
-    static let stoppedMessage = "Stopped by the user in RawBoy Desktop. Ask the user to click Allow Again in the Video window or toggle Let Claude edit in Settings."
-    static let picturesOffMessage = "Pictures are set to Never in RawBoy Desktop › Settings › Claude. Switch Pictures to \"Clips marked OK for Claude\" to allow video_look."
+    static let stoppedMessage = "Stopped by the user in RawBoy Desktop. Ask the user to click Allow Again in the RawBoy Desktop window or toggle Let Claude edit in Settings."
+    static let picturesOffMessage = "Pictures are set to Never in RawBoy Desktop › Settings › Claude. Switch Pictures to \"Clips and photos marked OK for Claude\" to allow video_look and photo_look."
 
     /** Tool names implemented by this handler; must stay identical to `AssistantCatalog.tools`. */
     nonisolated static let supportedTools: Set<String> = [
@@ -74,12 +76,29 @@ final class AssistantHandler {
         "video_look",
         "video_montage",
         "video_music",
+        "photo_state",
+        "photo_catalog",
+        "photo_edit",
+        "photo_undo",
+        "photo_export",
+        "photo_look",
+        "photo_list",
+        "photo_describe",
+        "photo_rate",
+        "photo_rate_undo",
+        "photo_open",
+        "photo_batch",
+        "photo_batch_add",
+        "photo_batch_edit",
+        "photo_batch_export",
     ]
 
     private weak var host: AssistantHost?
     private let dragWaitSeconds: TimeInterval
     private let findMediaMaxEntries: Int
     private let lookTimeoutSeconds: TimeInterval
+    /** In-memory tracking of ratings set by `photo_rate` and the last batch for `photo_rate_undo` (`@MainActor`-owned). */
+    let photoRateState = AssistantPhotoRateState()
     /** Music files generated via `video_music(action: "generate")` that count as "in the project" even when `add: false`. */
     private var generatedFilesByProject: [UUID: Set<String>] = [:]
 
@@ -114,6 +133,11 @@ final class AssistantHandler {
         }
         return host
     }
+
+    func requireHostForPhoto() throws -> AssistantHost { try requireHost() }
+    var photoDragWaitSeconds: TimeInterval { dragWaitSeconds }
+    var photoLookTimeoutSeconds: TimeInterval { lookTimeoutSeconds }
+    var photoListMaxEntries: Int { findMediaMaxEntries }
 
     func handle(_ request: AssistantRequest) async -> AssistantResponse {
         do {
@@ -166,6 +190,38 @@ final class AssistantHandler {
                 result = try await handleMontage(request.arguments)
             case "video_music":
                 result = try await handleMusic(request.arguments)
+            case "photo_state":
+                result = try await handlePhotoState(request.arguments)
+            case "photo_catalog":
+                result = try await handlePhotoCatalog(request.arguments)
+            case "photo_edit":
+                result = try await handlePhotoEdit(request.arguments)
+            case "photo_undo":
+                result = try await handlePhotoUndo(request.arguments)
+            case "photo_export":
+                result = try await handlePhotoExport(request.arguments)
+            case "photo_look":
+                let (json, payload) = try await handlePhotoLook(request.arguments)
+                result = json
+                image = payload
+            case "photo_list":
+                result = try await handlePhotoList(request.arguments)
+            case "photo_describe":
+                result = try await handlePhotoDescribe(request.arguments)
+            case "photo_rate":
+                result = try await handlePhotoRate(request.arguments)
+            case "photo_rate_undo":
+                result = try await handlePhotoRateUndo(request.arguments)
+            case "photo_open":
+                result = try await handlePhotoOpen(request.arguments)
+            case "photo_batch":
+                result = try await handlePhotoBatch(request.arguments)
+            case "photo_batch_add":
+                result = try await handlePhotoBatchAdd(request.arguments)
+            case "photo_batch_edit":
+                result = try await handlePhotoBatchEdit(request.arguments)
+            case "photo_batch_export":
+                result = try await handlePhotoBatchExport(request.arguments)
             default:
                 throw AssistantError(
                     code: .not_found,
@@ -310,6 +366,9 @@ final class AssistantHandler {
             "model_installed": .bool(host.describeModelInstalled),
             "pictures_allowed": .bool(host.picturesAllowed),
         ]
+        let (photoOpen, photoSummary) = photoStatusSummary(for: host)
+        obj["photo_open"] = .bool(photoOpen)
+        if let photoSummary { obj["photo"] = photoSummary }
         if let v = video.versionID {
             obj["active_version"] = .string(v.uuidString)
         }
@@ -1066,7 +1125,7 @@ final class AssistantHandler {
                     allowed: host.jobs.list().map(\.id)
                 )
             }
-            return snap.toJSON(includeResult: false)
+            return snap.toJSON(includeResult: snap.result != nil)
 
         default:
             throw AssistantError(code: .invalid, message: "Invalid action '\(action)'.", allowed: AssistantCatalog.jobActions)

@@ -131,6 +131,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Another instance may have saved presets meanwhile: reload, so saving here doesn't drop them.
         NotificationCenter.default.post(name: PresetStore.changed, object: nil)
         DesktopModel.shared.video.refreshFileStamps()
+        DesktopModel.shared.assistant.refreshPhotoClaudeCheck()
+        DesktopModel.shared.assistant.refreshAutoClaudeChecks()
     }
 
     /** The Dock icon's menu. */
@@ -237,6 +239,20 @@ struct DesktopCommands: Commands {
     private var autoReady: Bool { model.mode == .auto && auto.export == nil }
     private var autoExportable: Bool { autoReady && auto.photos.contains { $0.analysis != nil } }
 
+    private var undoMenuTitle: String {
+        if videoMode, let l = video.undoLabel { return "Undo \(l)" }
+        if proMode, let l = model.vm.undoLabel { return "Undo \(l)" }
+        if model.mode == .auto, let id = auto.selected, let l = auto.undoLabel(id) { return "Undo \(l)" }
+        return "Undo"
+    }
+
+    private var redoMenuTitle: String {
+        if videoMode, let l = video.redoLabel { return "Redo \(l)" }
+        if proMode, let l = model.vm.redoLabel { return "Redo \(l)" }
+        if model.mode == .auto, let id = auto.selected, let l = auto.redoLabel(id) { return "Redo \(l)" }
+        return "Redo"
+    }
+
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
             Button(packerMode ? "Add Files to Pack…" : proMode ? "Open…" : browseMode ? "Open Folder…" : videoMode ? "Add Clips…" : "Add Photos…") {
@@ -258,9 +274,9 @@ struct DesktopCommands: Commands {
             Button("Show Sidecar in Finder") { model.showSidecarInFinder() }.disabled(model.vm.currentURL == nil || !proMode)
         }
         CommandGroup(replacing: .undoRedo) {
-            Button(videoMode && video.undoLabel != nil ? "Undo \(video.undoLabel!)" : "Undo") { model.undoOrTextUndo() }.keyboardShortcut("z")
+            Button(undoMenuTitle) { model.undoOrTextUndo() }.keyboardShortcut("z")
                 .disabled(packerMode || (browseMode ? false : videoMode ? !video.canUndo : proMode ? !state.canUndo : !(auto.selected.map(auto.canUndo) ?? false)))
-            Button(videoMode && video.redoLabel != nil ? "Redo \(video.redoLabel!)" : "Redo") { model.redoOrTextRedo() }.keyboardShortcut("z", modifiers: [.command, .shift])
+            Button(redoMenuTitle) { model.redoOrTextRedo() }.keyboardShortcut("z", modifiers: [.command, .shift])
                 .disabled(packerMode || browseMode || (videoMode ? !video.canRedo : proMode ? !state.canRedo : !(auto.selected.map(auto.canRedo) ?? false)))
             Divider()
             Button("Reset All") { model.vm.reset() }.disabled(!ready)
@@ -395,6 +411,31 @@ struct DesktopCommands: Commands {
             Button("Rotate Right") { model.vm.rotate(1) }.keyboardShortcut("]", modifiers: .command).disabled(!ready)
             Button("Flip Horizontal") { model.vm.flip(false) }.disabled(!ready)
             Button("Flip Vertical") { model.vm.flip(true) }.disabled(!ready)
+            if model.commands.showClaudeCheck {
+                Divider()
+                if model.mode == .auto {
+                    let targets: [String] = auto.selected.map { [$0] } ?? auto.photos.filter { auto.selection.contains($0.id) }.map(\.id)
+                    let targetPhotos = targets.compactMap { auto.photo($0) }
+                    let allAnalysed = !targetPhotos.isEmpty && targetPhotos.count == targets.count && targetPhotos.allSatisfy { $0.analysis != nil }
+                    let detailBlocked = auto.selected.map { id in auto.cropping || auto.sessionReady != id || auto.session.isHealingOrRetouching } ?? false
+                    let allMarked = allAnalysed && targets.allSatisfy { auto.claudeCheckedIDs.contains($0) }
+                    let title: String = {
+                        if targets.count > 1 {
+                            return allMarked ? "Take Back OK for Claude (\(targets.count) Photos)" : "Mark \(targets.count) Photos OK for Claude"
+                        }
+                        return allMarked ? "Take Back OK for Claude" : "Mark OK for Claude"
+                    }()
+                    Button(title) {
+                        model.assistant.toggleAutoClaudeChecks(for: targets)
+                    }
+                    .disabled(!autoReady || !allAnalysed || detailBlocked)
+                } else {
+                    Button(model.commands.claudeChecked ? "Take Back OK for Claude" : "Mark OK for Claude") {
+                        model.assistant.toggleProClaudeCheck()
+                    }
+                    .disabled(!ready || model.commands.claudeCheckBlockedReason != nil)
+                }
+            }
             Divider()
             Button("Close Tool") { model.commands.send(.done) }.disabled(!ready)
         }

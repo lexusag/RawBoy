@@ -19,15 +19,20 @@ public struct MacSlider: NSViewRepresentable {
     var gradient: [Color]? = nil
     /** Called when a drag ends, on double-click reset, or on non-drag steps such as keyboard or VoiceOver. */
     var onCommit: ((Float) -> Void)? = nil
+    /** Called with true when the user presses down to drag the thumb, and false when the drag ends. */
+    var onDragStateChanged: ((Bool) -> Void)? = nil
     let onChange: (Float) -> Void
+    @Environment(\.onMacSliderDragging) private var envDragStateChanged
 
     public init(value: Float, range: ClosedRange<Float>, defaultValue: Float, gradient: [Color]? = nil,
-                onCommit: ((Float) -> Void)? = nil, onChange: @escaping (Float) -> Void) {
+                onCommit: ((Float) -> Void)? = nil, onDragStateChanged: ((Bool) -> Void)? = nil,
+                onChange: @escaping (Float) -> Void) {
         self.value = value
         self.range = range
         self.defaultValue = defaultValue
         self.gradient = gradient
         self.onCommit = onCommit
+        self.onDragStateChanged = onDragStateChanged
         self.onChange = onChange
     }
 
@@ -47,6 +52,12 @@ public struct MacSlider: NSViewRepresentable {
         let origin = Double(min(max(defaultValue, range.lowerBound), range.upperBound))
         s.onChange = onChange
         s.onCommit = onCommit
+        let dragChanged = onDragStateChanged
+        let envDrag = envDragStateChanged
+        s.onDragStateChanged = (dragChanged != nil || envDrag != nil) ? { active in
+            dragChanged?(active)
+            envDrag?(active)
+        } : nil
         s.onReset = { [weak s, defaultValue, origin, onChange, onCommit] in
             s?.doubleValue = origin
             onChange(defaultValue)
@@ -75,8 +86,9 @@ public struct MacSlider: NSViewRepresentable {
     public final class Slider: NSSlider {
         var onChange: (Float) -> Void = { _ in }
         var onCommit: ((Float) -> Void)?
+        var onDragStateChanged: ((Bool) -> Void)?
         var onReset: () -> Void = {}
-        internal(set) var tracking = false
+        var tracking = false
 
         @objc func moved() {
             let v = Float(doubleValue)
@@ -86,6 +98,7 @@ public struct MacSlider: NSViewRepresentable {
 
         func endTracking() {
             tracking = false
+            onDragStateChanged?(false)
             onCommit?(Float(doubleValue))
         }
 
@@ -95,6 +108,7 @@ public struct MacSlider: NSViewRepresentable {
                 return
             }
             tracking = true
+            onDragStateChanged?(true)
             super.mouseDown(with: event)  // runs the whole drag
             endTracking()
         }
@@ -173,6 +187,18 @@ public extension View {
      */
     func neutralSegments() -> some View {
         tint(Color(red: 0x4A / 255, green: 0x4A / 255, blue: 0x52 / 255))
+    }
+}
+
+private struct MacSliderDragKey: EnvironmentKey {
+    static let defaultValue: ((Bool) -> Void)? = nil
+}
+
+public extension EnvironmentValues {
+    /** Notifies the host editor when any `MacSlider` inside this subtree starts or stops tracking a pointer drag. */
+    var onMacSliderDragging: ((Bool) -> Void)? {
+        get { self[MacSliderDragKey.self] }
+        set { self[MacSliderDragKey.self] = newValue }
     }
 }
 #else

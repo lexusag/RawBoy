@@ -459,8 +459,13 @@ struct GridScreen: View {
     }
 
     private func cell(_ photo: AutoPhoto) -> some View {
-        PhotoCell(photo: photo, next: vm.opening == photo.id, waiting: vm.export?.waiting.contains(photo.id) ?? false,
-                  selected: selection.contains(photo.id), focused: vm.focusedId == photo.id)
+        #if os(macOS)
+        let isClaudeChecked = vm.showClaudeCheck && vm.claudeCheckedIDs.contains(photo.id)
+        #else
+        let isClaudeChecked = false
+        #endif
+        return PhotoCell(photo: photo, next: vm.opening == photo.id, waiting: vm.export?.waiting.contains(photo.id) ?? false,
+                  selected: selection.contains(photo.id), focused: vm.focusedId == photo.id, claudeChecked: isClaudeChecked)
             .onTapGesture { activate(photo) }
             .onLongPressGesture { if !exporting { selection.insert(photo.id) } }
             .accessibilityElement(children: .ignore)
@@ -551,6 +556,28 @@ struct GridScreen: View {
                 if let edit = vm.editInPro, selection.count == 1, let p = vm.photo(selection.first!) {
                     Button("Edit in Pro", systemImage: "slider.horizontal.3") { edit(p) }.disabled(exporting)
                 }
+                #if os(macOS)
+                if vm.showClaudeCheck {
+                    let selectedPhotos = vm.photos.filter { selection.contains($0.id) }
+                    let allAnalysed = !selectedPhotos.isEmpty && selectedPhotos.allSatisfy { $0.analysis != nil }
+                    let allMarked = allAnalysed && selectedPhotos.allSatisfy { vm.claudeCheckedIDs.contains($0.id) }
+                    let labelText = selectedPhotos.count > 1 ? "OK for Claude (\(selectedPhotos.count))" : "OK for Claude"
+                    Button {
+                        vm.onToggleClaudeCheck?(selectedPhotos.map(\.id))
+                    } label: {
+                        Label(labelText, systemImage: allMarked ? "checkmark.shield.fill" : "checkmark.shield")
+                            .foregroundStyle(allMarked ? Color.green : Color.primary)
+                    }
+                    .disabled(exporting || !allAnalysed)
+                    .help(
+                        !allAnalysed
+                            ? "Wait for all selected photos to finish analysing before marking OK for Claude"
+                            : allMarked
+                                ? "Take back OK for Claude for \(selectedPhotos.count == 1 ? "this photo" : "\(selectedPhotos.count) selected photos")"
+                                : "Mark \(selectedPhotos.count == 1 ? "this photo" : "\(selectedPhotos.count) selected photos") OK for Claude"
+                    )
+                }
+                #endif
                 Button("Remove", systemImage: "trash", role: .destructive) {
                     if let onRemoveSelection {
                         onRemoveSelection()
@@ -612,6 +639,7 @@ private struct PhotoCell: View {
     let waiting: Bool
     let selected: Bool
     var focused = false
+    var claudeChecked = false
 
     /** The Mac's cells are big and its screens too: the name and the look read at caption size there. */
     private static var nameFont: Font {
@@ -644,6 +672,16 @@ private struct PhotoCell: View {
                         .animation(Motion.easeOut(0.6), value: waiting)
                 }
                 status
+                if claudeChecked {
+                    Image(systemName: "checkmark.shield.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Color.green)
+                        .padding(4)
+                        .background(Circle().fill(.black.opacity(0.75)))
+                        .padding(5)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                        .accessibilityLabel("Marked OK for Claude")
+                }
             }
             .aspectRatio(3 / 2, contentMode: .fit)
             .clipShape(RoundedRectangle(cornerRadius: 4))

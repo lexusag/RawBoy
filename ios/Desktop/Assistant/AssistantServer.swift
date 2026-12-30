@@ -386,6 +386,6 @@ final class AssistantServer: @unchecked Sendable {
         }
         // Only looking is given up when the client leaves. A change that has begun runs to its end, as it always did: nobody could
         // tell what became of half of it.
-        if request.tool == AssistantMCPFormat.imageToolName { connection.registerTask(taskID, task) }
+        if AssistantMCPFormat.imageToolNames.contains(request.tool) { connection.registerTask(taskID, task) }
     }
 }

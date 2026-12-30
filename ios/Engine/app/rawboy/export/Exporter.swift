@@ -176,12 +176,14 @@ public final class Exporter {
      * viewers that show the develop at screen size (RawBoy Desktop's Browse real preview). Blocking: call from a background
      * queue; [gpu] reuses a developer across calls.
      */
-    public func renderCGImage(_ image: RawImage, params: ShaderParams, maxLongSide: Int?, gpu: ExportGpu? = nil) throws -> CGImage {
+    public func renderCGImage(_ image: RawImage, params: ShaderParams, maxLongSide: Int?, gpu: ExportGpu? = nil,
+                              srgb: Bool = false) throws -> CGImage {
         self.gpu = gpu
-        srgbExport = false
+        srgbExport = srgb
         scanExport = false
+        let p3 = params.wide > 0 && !srgb
         let size = BandDownscaler.outputSize(params.lens.outputWidth, params.lens.outputHeight, maxLongSide: maxLongSide)
-        return try Self.cgImage(size, p3: params.wide > 0) { consume in
+        return try Self.cgImage(size, p3: p3) { consume in
             try renderOutput(image, params, size, 0, nil, { _ in }, consume)
         }
     }

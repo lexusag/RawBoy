@@ -43,6 +43,20 @@ public struct Adjustments: Equatable, Sendable {
     }
 
     public static let none = Adjustments()
+
+    /** Slider ranges shared by Auto's UI and RawBoy Desktop's assistant validation. */
+    public static let strengthRange: ClosedRange<Float> = 0...100
+    public static let brightnessRange: ClosedRange<Float> = -100...100
+    public static let contrastRange: ClosedRange<Float> = -50...50
+    public static let lumaContrastRange: ClosedRange<Float> = -50...50
+    public static let warmthRange: ClosedRange<Float> = -100...100
+    public static let tintRange: ClosedRange<Float> = -50...50
+    public static let saturationRange: ClosedRange<Float> = -100...100
+    public static let grainRange: ClosedRange<Float> = -50...50
+    public static let denoiseRange: ClosedRange<Float> = -100...100
+    public static let aiDenoiseRange: ClosedRange<Float> = 0...100
+    public static let retouchRange: ClosedRange<Float> = 0...100
+    public static let straightenRange: ClosedRange<Float> = -45...45
 }
 
 /** Combines the auto develop with a look and the user's Adjustments. */

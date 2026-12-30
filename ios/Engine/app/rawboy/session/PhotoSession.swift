@@ -1,4 +1,5 @@
 import Combine
+import CoreGraphics
 import Foundation
 import Metal
 
@@ -131,6 +132,8 @@ public final class PhotoSession: ObservableObject {
     private var retouchAnalyzing = false
     private var retouchAgain = false
     private var blemishTask: Task<Void, Never>?
+    /** Heal and retouch runs scheduled and not finished: the tasks themselves stay set after they end. */
+    private var pendingRepairs = 0
     /** (x, y, radius, score) per candidate, most obvious first; detected once per photo. */
     private var blemishSpots: [Float]?
     /** What the full-resolution image is healed with now: the automatic spots' count and the healing brush's strokes (`HealSpots.key`). */
@@ -166,6 +169,12 @@ public final class PhotoSession: ObservableObject {
     }
 
     public var hasImage: Bool { image != nil }
+
+    /** True while skin segmentation, healing, portrait retouch, AI denoise or depth estimation is pending or running. */
+    public var isHealingOrRetouching: Bool {
+        pendingRepairs > 0 || blemish.working || retouchWorking || retouchAnalyzing
+            || skin == .computing || aiDenoiseWorking || depthState == .estimating
+    }
 
     /** The open photo, for exports run elsewhere; nil when nothing is open. */
     public var rawImage: RawImage? { image }
@@ -765,7 +774,9 @@ public final class PhotoSession: ObservableObject {
         // previous run stored its patched previews would put that run's area back to unhealed pixels.
         let previous = blemishTask
         blemishTask?.cancel()
+        pendingRepairs += 1
         blemishTask = Task {
+            defer { repairEnded() }
             await previous?.value
             if wait > 0 { try? await Task.sleep(nanoseconds: wait) }
             guard !Task.isCancelled, let img = image else { return }
@@ -854,6 +865,12 @@ public final class PhotoSession: ObservableObject {
         }
     }
 
+    /** A cancelled or unneeded run changes nothing published, so whoever watches [isHealingOrRetouching] is told here. */
+    private func repairEnded() {
+        pendingRepairs -= 1
+        if pendingRepairs == 0 { objectWillChange.send() }
+    }
+
     /** Makes the bloom copies again from the healed image (see bloomStale), after any heal run in flight. */
     private func refreshBloom() {
         bloomStale = false
@@ -919,7 +936,9 @@ public final class PhotoSession: ObservableObject {
             return
         }
         retouchTask?.cancel()
+        pendingRepairs += 1
         retouchTask = Task {
+            defer { repairEnded() }
             if wait > 0 { try? await Task.sleep(nanoseconds: wait) }
             guard !Task.isCancelled, image === img, let curPreview = self.preview,
                   Self.samePixels(curPreview.pixels, preview.pixels) else { return }
@@ -1084,6 +1103,27 @@ public final class PhotoSession: ObservableObject {
             let exporter = Exporter()
             exporter.stopped = { Task.isCancelled }
             return try exporter.sample(img, params: params, settings: settings)
+        }
+    }
+
+    /**
+     * Full-pipeline rendered sRGB CGImage (with healing, retouch, Censor, AI denoise, masks, lens blur, LUT/film) at
+     * most [maxLongSide] pixels on the long side. Throws if skin segmentation failed while auto-healing or retouch is
+     * active so no picture is returned with healing or retouch silently missing.
+     */
+    public func renderLookCGImage(_ p: DevelopParams, defaults: DevelopParams, maxLongSide: Int,
+                                  stops: Bool = true) async throws -> CGImage {
+        let effective = EditSections.effective(p, defaults: defaults)
+        let needsSkin = effective.blemishRemoval > 0 || effective.bumpRemoval > 0 || effective.skinRetouch > 0
+            || Self.effectiveRetouchWeights(effective) != nil
+        let (img, shader) = try await exportParams(p, defaults: defaults)
+        if needsSkin, case .failed = skin {
+            throw RawImageError(message: "Skin detection failed while preparing healing or portrait retouch.")
+        }
+        return try await Self.detached(stops: stops) {
+            let exporter = Exporter()
+            if stops { exporter.stopped = { Task.isCancelled } }
+            return try exporter.renderCGImage(img, params: shader, maxLongSide: maxLongSide, srgb: true)
         }
     }
 

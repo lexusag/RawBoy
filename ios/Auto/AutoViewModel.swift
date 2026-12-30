@@ -104,6 +104,10 @@ struct AutoPhoto: Identifiable {
     var editsExtras = EditsExtras()
     /** Generated film leaks/damage added in Auto (`🎲 Leak`), layered over the developed photo. */
     var filmLeaks: [FilmLeak] = []
+    #if os(macOS)
+    /** File size and nanosecond mtime read when this photo was analysed (macOS OK-for-Claude guard). */
+    var analyzedFileStamp: (size: Int64, modNanos: Int64)?
+    #endif
 
     var id: String { url.path }
 
@@ -216,7 +220,7 @@ struct EditsExtras: @unchecked Sendable {
 }
 
 /** A photo's edits, as Undo and Redo bring them back. */
-private struct Develop {
+private struct Develop: Equatable {
     var look: Look
     var mode: LookMode
     var filmLook: Look
@@ -513,6 +517,22 @@ final class AutoViewModel: ObservableObject {
     }
     #if os(macOS)
     private var presetsWatch: AnyCancellable?
+    /** RawBoy Desktop: show OK for Claude controls (only when Settings › Claude › Pictures is *marked*). */
+    @Published var showClaudeCheck = false
+    /** RawBoy Desktop: ids of Auto photos whose current develop has a valid OK for Claude mark (computed off-main). */
+    @Published var claudeCheckedIDs: Set<String> = []
+    /** RawBoy Desktop: user clicked OK for Claude for one or more Auto photo ids. */
+    var onToggleClaudeCheck: (([String]) -> Void)?
+    /** Increments whenever the batch list or any photo's develop/analysis changes (O(1) dirty check for off-main mark refresh). */
+    private(set) var developVersion = 0
+
+    /** Reads file size and nanosecond mtime off the main actor (matches `VideoFileStamp.read`). */
+    nonisolated static func readFileStamp(atPath path: String) -> (size: Int64, modNanos: Int64)? {
+        var st = stat()
+        guard stat(path, &st) == 0 else { return nil }
+        let nanos = Int64(st.st_mtimespec.tv_sec) * 1_000_000_000 + Int64(st.st_mtimespec.tv_nsec)
+        return (Int64(st.st_size), nanos)
+    }
     #endif
 
     private func sorted(_ list: [AutoPhoto]) -> [AutoPhoto] {
@@ -536,53 +556,61 @@ final class AutoViewModel: ObservableObject {
      * preset and lens preset choice aren't applied either.
      */
     func add(_ urls: [URL], as how: ImportMode? = nil, sidecarOnly: Bool = false) {
+        Task { _ = await addNow(urls, as: how, sidecarOnly: sidecarOnly) }
+    }
+
+    /** Async core of [add]; returns the URLs that newly joined the batch (already-present paths stay as they are). */
+    @discardableResult
+    func addNow(_ urls: [URL], as how: ImportMode? = nil, sidecarOnly: Bool = false) async -> [URL] {
         let known = Set(photos.map(\.id))
         // A folder picked together with a folder inside it (or a file from it) lists the same path twice: the second copy
         // would stay "waiting" for ever (`updatePhoto` finds the first), and the analysis lane would decode it again and again.
         var seen = Set<String>()
         let wanted = urls.filter { !known.contains($0.path) && seen.insert($0.path).inserted }
-        if wanted.isEmpty { return }
+        if wanted.isEmpty { return [] }
         let importMode: ImportMode = sidecarOnly ? .plain : how ?? self.importMode
         let (preset, lensChoice): (Preset?, String?) = sidecarOnly ? (nil, Presets.noLensPreset) : (self.preset, self.lensChoice)
         let (mode, plain) = (importMode.lookMode, importMode == .plain)
-        Task {
-            let read = await Task.detached(priority: .userInitiated) { wanted.map { (CaptureDate.read($0), CaptureDate.camera($0)) } }.value
-            let dates = read.map(\.0)
-            let persistence = persistence
-            let restored = await Task.detached(priority: .userInitiated) {
-                wanted.map { url in
-                    let saved = persistence?.restore(url)
-                    return (saved, saved == nil && sidecarOnly ? persistence?.sidecarEdits(url) : nil)
-                }
-            }.value
-            // Taken after the last await: a second `add` may have listed the same paths while this one was reading.
-            let now = Set(photos.map(\.id))
-            let fresh: [AutoPhoto] = zip(zip(wanted, dates), restored).filter { !now.contains($0.0.0.path) }.map { pair, sidecar in
-                let (saved, develop) = sidecar
-                var p = AutoPhoto(url: pair.0, name: Imports.displayName(pair.0), date: pair.1, mode: mode, preset: preset, lensChoice: lensChoice)
-                p.camera = read[wanted.firstIndex(of: pair.0) ?? 0].1
-                // "As is": the file as it is; a raw gets its measured denoise (Auto denoise), a finished file nothing.
-                // From Browse it gets nothing at all.
-                p.plain = plain
-                p.autoDenoise = plain && !sidecarOnly && Self.isRaw(p.name)
-                if let saved { takeSaved(saved, into: &p) }
-                if let develop {
-                    pendingSidecarEdits[pair.0.path] = develop
-                    p.looksApplied = true
-                }
-                if let e = pendingEdits.removeValue(forKey: pair.0.path) {
-                    p.edits = e
-                    p.adjust = .none
-                    p.looksApplied = true
-                }
-                return p
+        let read = await Task.detached(priority: .userInitiated) { wanted.map { (CaptureDate.read($0), CaptureDate.camera($0)) } }.value
+        let dates = read.map(\.0)
+        let persistence = persistence
+        let restored = await Task.detached(priority: .userInitiated) {
+            wanted.map { url in
+                let saved = persistence?.restore(url)
+                return (saved, saved == nil && sidecarOnly ? persistence?.sidecarEdits(url) : nil)
             }
-            if fresh.isEmpty { return }
-            photos = sorted(photos + fresh)
-            // "As is" is for finished files: no note that they aren't raws.
-            if !plain, let note = Self.nonRawNote(fresh.map(\.name)) { message = note }
-            processQueue()
+        }.value
+        // Taken after the last await: a second `add` may have listed the same paths while this one was reading.
+        let now = Set(photos.map(\.id))
+        let fresh: [AutoPhoto] = zip(zip(wanted, dates), restored).filter { !now.contains($0.0.0.path) }.map { pair, sidecar in
+            let (saved, develop) = sidecar
+            var p = AutoPhoto(url: pair.0, name: Imports.displayName(pair.0), date: pair.1, mode: mode, preset: preset, lensChoice: lensChoice)
+            p.camera = read[wanted.firstIndex(of: pair.0) ?? 0].1
+            // "As is": the file as it is; a raw gets its measured denoise (Auto denoise), a finished file nothing.
+            // From Browse it gets nothing at all.
+            p.plain = plain
+            p.autoDenoise = plain && !sidecarOnly && Self.isRaw(p.name)
+            if let saved { takeSaved(saved, into: &p) }
+            if let develop {
+                pendingSidecarEdits[pair.0.path] = develop
+                p.looksApplied = true
+            }
+            if let e = pendingEdits.removeValue(forKey: pair.0.path) {
+                p.edits = e
+                p.adjust = .none
+                p.looksApplied = true
+            }
+            return p
         }
+        if fresh.isEmpty { return [] }
+        photos = sorted(photos + fresh)
+        #if os(macOS)
+        developVersion &+= 1
+        #endif
+        // "As is" is for finished files: no note that they aren't raws.
+        if !plain, let note = Self.nonRawNote(fresh.map(\.name)) { message = note }
+        processQueue()
+        return fresh.map(\.url)
     }
 
     /** A photo's settings from its sidecar: it comes back as it was left (and keeps them instead of a suggestion). */
@@ -949,6 +977,9 @@ final class AutoViewModel: ObservableObject {
         }
         for p in photos where ids.contains(p.id) { Imports.delete(p.url) }
         photos.removeAll { ids.contains($0.id) }
+        #if os(macOS)
+        developVersion &+= 1
+        #endif
         if let o = opening, ids.contains(o) { opening = nil }
         for id in ids {
             thumbTasks.removeValue(forKey: id)?.cancel()
@@ -980,14 +1011,19 @@ final class AutoViewModel: ObservableObject {
                 let previews = previews
                 let cache = analysisCache
                 let plain = next.plain
-                let work: @Sendable () async throws -> Analysis = {
+                let work: @Sendable () async throws -> (Analysis, (Int64, Int64)?) = {
                     try await Task.detached(priority: .userInitiated) {
+                        #if os(macOS)
+                        let stamp = Self.readFileStamp(atPath: next.url.path)
+                        #else
+                        let stamp: (Int64, Int64)? = nil
+                        #endif
                         // "As is" skips the skin segmentation (no auto develop to steer), as the web's plain import does.
                         let a = try AutoAnalysis.analyze(next.url, cache: plain ? nil : cache, detectSkin: !plain) { previews.put(next.id, $0) }
-                        return plain ? a.asIs() : a
+                        return (plain ? a.asIs() : a, stamp)
                     }.value
                 }
-                let analysis = lane == 0 ? try await decodeLock.run(work) : try await work()
+                let (analysis, analyzedStamp) = lane == 0 ? try await decodeLock.run(work) : try await work()
                 if photo(next.id) == nil { previews.remove(next.id) } // removed while it was analysed
                 let look = LookSuggester.suggest(analysis.stats, asShotKelvin: analysis.defaults.temperature)
                 let film = LookSuggester.suggestFilm(analysis.stats, asShotKelvin: analysis.defaults.temperature)
@@ -995,6 +1031,9 @@ final class AutoViewModel: ObservableObject {
                 let fromSidecar = pendingSidecarEdits.removeValue(forKey: next.id).flatMap { $0(analysis.defaults) }
                 updatePhoto(next.id) {
                     $0.status = .ready
+                    #if os(macOS)
+                    $0.analyzedFileStamp = analyzedStamp
+                    #endif
                     if let fromSidecar, $0.edits == nil {
                         $0.edits = $0.preset.map { Presets.apply($0, fromSidecar.params) } ?? fromSidecar.params
                         $0.editsExtras = fromSidecar.extras
@@ -1012,6 +1051,9 @@ final class AutoViewModel: ObservableObject {
                         $0.filmLook = film
                     }
                 }
+                #if !os(macOS)
+                _ = analyzedStamp
+                #endif
                 refreshThumbnail(next.id, immediate: true)
                 await openIfWaiting(next.id)
             } catch {
@@ -1169,6 +1211,9 @@ final class AutoViewModel: ObservableObject {
     private func updatePhoto(_ id: String, _ change: (inout AutoPhoto) -> Void) {
         guard let i = photos.firstIndex(where: { $0.id == id }) else { return }
         change(&photos[i])
+        #if os(macOS)
+        developVersion &+= 1
+        #endif
     }
 
     func photo(_ id: String) -> AutoPhoto? { photos.first { $0.id == id } }
@@ -1243,6 +1288,22 @@ final class AutoViewModel: ObservableObject {
 
     func canUndo(_ id: String) -> Bool { histories[id]?.canUndo ?? false }
     func canRedo(_ id: String) -> Bool { histories[id]?.canRedo ?? false }
+    func undoLabel(_ id: String) -> String? { histories[id]?.undoMeta?.label }
+    func redoLabel(_ id: String) -> String? { histories[id]?.redoMeta?.label }
+
+    /**
+     * Applies a combined change to photo [id] as ONE labelled undo step (used by the macOS assistant)
+     * and persists it via Auto's own persistence. Returns false if the photo's develop did not change.
+     */
+    @discardableResult
+    func commitAssistantEdit(_ id: String, label: String, _ change: (inout AutoPhoto) -> Void) -> Bool {
+        guard export == nil, let old = photo(id) else { return false }
+        var probe = old
+        change(&probe)
+        guard probe.develop != old.develop else { return false }
+        changeDevelop(id, force: true, label: label, isAssistant: true, change)
+        return true
+    }
 
     /** Takes photo [id]'s last edit back (not while exporting). */
     func undo(_ id: String) { restore(id) { h, d in h.undo(d) } }
@@ -1433,10 +1494,11 @@ final class AutoViewModel: ObservableObject {
     }
 
     /** [force]: its own undo step (false: a slider, coalesced; nil: Undo or Redo itself, not recorded). */
-    private func changeDevelop(_ id: String, force: Bool? = false, persist: Bool = true, _ change: (inout AutoPhoto) -> Void) {
+    private func changeDevelop(_ id: String, force: Bool? = false, persist: Bool = true,
+                               label: String? = nil, isAssistant: Bool = false, _ change: (inout AutoPhoto) -> Void) {
         let old = photo(id)
         let before = old?.params
-        if let old, let force { histories[id, default: EditHistory()].record(old.develop, force: force) }
+        if let old, let force { histories[id, default: EditHistory()].record(old.develop, force: force, label: label, isAssistant: isAssistant) }
         updatePhoto(id, change)
         guard let p = photo(id) else { return }
         if sessionReady == id, let params = p.params {

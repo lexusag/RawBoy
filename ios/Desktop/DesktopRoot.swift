@@ -10,21 +10,32 @@ struct DesktopRoot: View {
     @State private var dropping = false
 
     var body: some View {
-        Group {
-            switch model.mode {
-            case .pro:
-                EditorScreen(vm: model.vm, session: model.vm.session, openFromPhotos: nil, openFromFiles: { model.openPanel() },
-                             commands: model.commands)
-                    .notices(Binding(get: { model.vm.notices }, set: { model.vm.notices = $0 }))
-            case .auto:
-                AutoDesktopRoot(model: model, vm: model.auto)
-            case .browse:
-                BrowseDesktopRoot(app: model.browse)
-            case .video:
-                VideoEditorView(model: model.video)
-            case .packer:
-                PackerView(model: PackerModel.shared)
+        VStack(spacing: 0) {
+            AssistantNoticeBanner(
+                status: model.assistant.bannerStatus,
+                folderRequests: model.assistant.bannerFolderRequests,
+                onStop: { model.assistant.stopAssistant() },
+                onAllowAgain: { model.assistant.allowAgain() },
+                onAnswerFolder: { id, allow in model.assistant.answerFolderRequest(id: id, allow: allow) }
+            )
+            .interfaceScaled()
+            Group {
+                switch model.mode {
+                case .pro:
+                    EditorScreen(vm: model.vm, session: model.vm.session, openFromPhotos: nil, openFromFiles: { model.openPanel() },
+                                 commands: model.commands)
+                        .notices(Binding(get: { model.vm.notices }, set: { model.vm.notices = $0 }))
+                case .auto:
+                    AutoDesktopRoot(model: model, vm: model.auto)
+                case .browse:
+                    BrowseDesktopRoot(app: model.browse)
+                case .video:
+                    VideoEditorView(model: model.video, showAssistantNotice: false)
+                case .packer:
+                    PackerView(model: PackerModel.shared)
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .navigationTitle(title)
         .toolbar {
