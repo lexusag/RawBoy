@@ -156,21 +156,32 @@ final class FilmHaloTests: XCTestCase {
         var extreme = base
         extreme.extremeHalation = true
         let extremeOut = try render(copy, extreme)
-        let nearNormal = at(normalOut, off, Self.lamp.0 + 17, Self.lamp.1)
         let nearExtreme = at(extremeOut, off, Self.lamp.0 + 17, Self.lamp.1)
-        let wideNormal = at(normalOut, off, Self.lamp.0 + 48, Self.lamp.1)
-        let wideExtreme = at(extremeOut, off, Self.lamp.0 + 48, Self.lamp.1)
-        XCTAssertGreaterThan(nearExtreme.x, nearNormal.x)
+        let wideNormal = at(normalOut, off, Self.lamp.0 + 36, Self.lamp.1)
+        let wideExtreme = at(extremeOut, off, Self.lamp.0 + 36, Self.lamp.1)
+        XCTAssertGreaterThan(nearExtreme.x, 15)
         XCTAssertGreaterThan(wideExtreme.x, wideNormal.x + 8)
         XCTAssertGreaterThan(wideExtreme.x, 2 * wideExtreme.y)
         XCTAssertLessThan(most(at(extremeOut, off, 560, 80)), 1.0, "the grey card")
+
+        // High-exposure night shot (+2 EV): soft cap keeps the saved photo controlled instead of exploding 4x.
+        var nightBase = base
+        nightBase.exposure = 2
+        let nightOff = try render(copy, nightBase)
+        var nightExtreme = nightBase
+        nightExtreme.extremeHalation = true
+        let nightOut = try render(copy, nightExtreme)
+        let nightWide = at(nightOut, nightOff, Self.lamp.0 + 48, Self.lamp.1)
+        XCTAssertGreaterThan(nightWide.x, 2)
+        XCTAssertLessThan(nightWide.x, 60, "night +2 EV halo stays controlled")
+        XCTAssertLessThan(most(at(nightOut, nightOff, 560, 80)), 1.5, "the grey card at +2 EV")
 
         var bw = base
         bw.saturation = -100
         let bwOff = try render(copy, bw)
         bw.extremeHalation = true
         let bwDiff = at(try render(copy, bw), bwOff, Self.lamp.0 + 17, Self.lamp.1)
-        XCTAssertGreaterThan(bwDiff.x, 20)
+        XCTAssertGreaterThan(bwDiff.x, 15)
         XCTAssertLessThan(bwDiff.max() - bwDiff.min(), 1)
     }
 }

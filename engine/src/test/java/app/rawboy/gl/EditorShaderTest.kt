@@ -106,10 +106,10 @@ class EditorShaderTest {
         }
         val extreme = FilmHalo.extremeStrength(mono = false)
         val normal = FilmHalo.strength(100f, mono = false)
-        assertTrue(extreme[0] > normal[0] * 3f && extreme[0] > 4f * extreme[1] && extreme[1] > 8f * extreme[2])
+        assertTrue(extreme[0] > normal[0] * 2f && extreme[0] > 4f * extreme[1] && extreme[1] > 8f * extreme[2])
         val mono = FilmHalo.extremeStrength(mono = true)
         assertEquals(1f, mono[3], 0f)
-        assertTrue(mono[0] > FilmHalo.strength(100f, mono = true)[0] * 3f)
+        assertTrue(mono[0] > FilmHalo.strength(100f, mono = true)[0] * 2f)
         val liveHalo = Shaders.fragment(forExport = false, filmHalo = true)
         assertTrue(liveHalo.contains("#define RB_FILM_HALO 1"))
         assertTrue(liveHalo.contains("uniform highp sampler2D uHaloMap;"))

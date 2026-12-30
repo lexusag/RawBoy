@@ -531,6 +531,7 @@ fragment float4 bokehGatherFragment(PassOut in [[stage_in]], texture2d<float> sr
 struct FilmHaloKernel {
     float4 setup;     // taps to each side, exposure, output texel x, output texel y
     float4 shares;    // of the three Gaussians, in all 1
+    float4 mode;      // x: post-exposure soft cap (>0 = Extreme mode), y: live clip unit (>0 = boost unboosted live source), z: knee lo, w: knee hi
     float4 taps[32];  // each Gaussian's weight at this distance
 };
 
@@ -545,12 +546,29 @@ fragment FilmHaloOut filmHaloAcrossFragment(PassOut in [[stage_in]], texture2d<f
     constexpr sampler s(filter::linear, address::clamp_to_edge);
     int2 at = int2(in.position.xy);
     int reach = int(u.setup.x);
+    float exposure = u.setup.y;
     float2 texel = u.setup.zw;
+    float cap = u.mode.x;
+    float liveClip = u.mode.y;
+    float kneeLo = u.mode.z;
+    float kneeHi = u.mode.w;
     float3 a = 0.0, b = 0.0, c = 0.0;
     for (int i = -reach; i <= reach; ++i) {
         float2 uv = (float2(float(at.x + i), float(at.y)) + 0.5) * texel;
-        float3 sample = source.sample(s, uv).rgb;
-        sample *= smoothstep(0.36, 1.44, max(sample.r, max(sample.g, sample.b)) * u.setup.y);  // bloomKnee from develop.glsl
+        float3 sample = max(source.sample(s, uv).rgb, 0.0);
+        if (liveClip > 0.0) {
+            // Viewfinder source (`small`) is unboosted: apply the same per-channel highlight lift as FilmHalo.source.
+            float extra = max(10.4 / liveClip, 2.0) - 1.0;
+            float3 t = clamp((sample / liveClip - 0.6) / 0.4, 0.0, 1.25) / 1.25;
+            sample += sample * t * t * extra;
+        }
+        float e = max(sample.r, max(sample.g, sample.b)) * exposure;
+        sample *= smoothstep(kneeLo, kneeHi, e);
+        if (cap > 0.0) {
+            // Extreme halation: soft-compress post-exposure emission so night (+2 EV) and daylight (0 EV),
+            // and viewfinder vs saved RAW, produce the same controlled glow without blowing out.
+            sample *= cap / (cap + e);
+        }
         float4 w = u.taps[abs(i)];
         a += w.x * sample;
         b += w.y * sample;

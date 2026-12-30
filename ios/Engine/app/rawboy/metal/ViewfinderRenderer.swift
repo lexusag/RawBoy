@@ -136,10 +136,16 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
     let videoPipelines = LivePipelines(.rgba16Float, whole: MetalContext.shared.develop16Pipeline)
     /** Film halation gathered once per drawn frame. */
     private let halation = try! HalationPrepass()
-    /** Wide halation (Extreme halation in FX) spread once per drawn frame. */
+    /** Wide halation (Extreme halation in FX) spread once per drawn frame from `small`. */
     private let filmHalo = FilmHalo()
-    /** Increments whenever `halo` is redrawn in place so `filmHalo` knows to re-spread it. */
-    private var haloStamp = 0
+    /** Linear clip level of `small` for the current viewfinder frame, so live halation lifts clipped lamps like FilmHalo.source. */
+    private static func liveHaloClip(_ f: Frame) -> Float {
+        switch f.transfer {
+        case .displayInverse: return 2.5
+        case .srgb: return max((f.toneCurve ? 1.47 : 1.0) * f.scale, 1e-3)
+        case .appleLog, .hlg: return max(f.scale, 1e-3)
+        }
+    }
     /** DOUBLE mode's held first shot over the linear frame: Mix, Lighten, Screen, or Darken. */
     private let heldMixPipeline: MTLRenderPipelineState
     private let heldLightenPipeline: MTLRenderPipelineState
@@ -784,7 +790,8 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
             let grainFrame: Float = (animate || sink != nil) ? Float(idx & 0xFFFF) : 0
             let gathered = halation.encode(commands, boosted: halo, imageWidth: f.fullWidth, imageHeight: f.fullHeight, params: p)
             let wideHalo = p.filmHalo[0] > 0
-                ? filmHalo.encode(commands, source: halo, stamp: lock.withLock { haloStamp }, exposure: p.exposure, extreme: p.extremeHalation, live: true)
+                ? filmHalo.encode(commands, source: small, stamp: Int(idx), exposure: p.exposure,
+                                  extreme: p.extremeHalation, live: true, liveClip: Self.liveHaloClip(f))
                 : nil
 
             let pass = MTLRenderPassDescriptor()
@@ -965,7 +972,8 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
         }
         let gathered = halation.encode(commands, boosted: halo, imageWidth: f.fullWidth, imageHeight: f.fullHeight, params: p)
         let wideHalo = p.filmHalo[0] > 0
-            ? filmHalo.encode(commands, source: halo, stamp: lock.withLock { haloStamp }, exposure: p.exposure, extreme: p.extremeHalation, live: true)
+            ? filmHalo.encode(commands, source: small, stamp: Int(index), exposure: p.exposure,
+                              extreme: p.extremeHalation, live: true, liveClip: Self.liveHaloClip(f))
             : nil
         let encoder = commands.makeRenderCommandEncoder(descriptor: pass)!
         // Pass 2: develop to the screen, aspect-fit. Keep drawing with [drawnFrame] while waiting for a new lens's
@@ -1153,7 +1161,7 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
     private static func neededCopies(_ p: ShaderParams?) -> BloomCopies {
         guard let p else { return .haloAndTail }
         if p.bloom > 0 { return .haloAndTail }
-        return (p.film != nil && p.filmAmount != 0 && p.halation != 0) || p.filmHalo[0] > 0 ? .halo : .none
+        return p.film != nil && p.filmAmount != 0 && p.halation != 0 ? .halo : .none
     }
 
     /** The bloom halo and, for bloom, its scattered tail from [small]; the passes the develop's bloom and halation read. */
@@ -1164,7 +1172,6 @@ public final class ViewfinderRenderer: NSObject, MTKViewDelegate, @unchecked Sen
         draw(commands, boostPipeline, into: halo, from: small) { e in
             e.setFragmentBytes(&scatterUnit, length: MemoryLayout<Float>.stride, index: 0)
         }
-        lock.withLock { haloStamp &+= 1 }
         guard copies == .haloAndTail else { return }
         let tw = tail.width
         let th = tail.height / BloomTail.bands

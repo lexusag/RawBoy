@@ -719,7 +719,7 @@ class ViewfinderRenderer(
         val sh = max(1, (h * scale).roundToInt())
         val needBloom = p != null && p.bloom > 0f
         val needFilmHalo = p != null && p.filmHalo[0] > 0f
-        val needHalo = needBloom || needFilmHalo || (p != null && p.film != null && p.filmAmount > 0f && p.halation > 0f)
+        val needHalo = needBloom || (p != null && p.film != null && p.filmAmount > 0f && p.halation > 0f)
         haloPre = false
         filmHaloReady = false
         if (needCopies) {
@@ -735,7 +735,8 @@ class ViewfinderRenderer(
             }
             if (p != null && needFilmHalo) {
                 val fh = filmHalo ?: FilmHalo(quad!!).also { filmHalo = it }
-                filmHaloReady = fh.drawLive(halo.texture, sw, sh, p.exposure, p.extremeHalation)
+                val liveClip = if (f.raw || f.hlg10 || f.appleLog) 1f else max(f.scale, 1e-3f)
+                filmHaloReady = fh.drawLive(small.texture, sw, sh, p.exposure, p.extremeHalation, liveClip)
             }
         }
         timer?.end()
