@@ -244,6 +244,19 @@ internal class FilmHalo(private val quad: FullscreenQuad) {
         fun extremeStrength(mono: Boolean): FloatArray =
             if (mono) floatArrayOf(0.34f, 0.34f, 0.34f, 1f) else floatArrayOf(0.56f, 0.095f, 0.008f, 0f)
 
+        /**
+         * Where the photo clips, in the linear units of the viewfinder's copy, for [drawLive]. [scale]: `Frame.scale`. A frame from
+         * the raw ([raw]) is brought to the still's units by [scale], so the still clips at what is left of the frame's post-raw
+         * [boost] (1..8) after that: the DNG carries it as BaselineExposure. [boosted] (RAW video): the boost is drawn in as well.
+         * An ISP preview clips at its own white; Log and HLG frames carry their headroom already.
+         */
+        fun liveClip(raw: Boolean, boosted: Boolean, wide: Boolean, scale: Float, boost: Float): Float = when {
+            raw && boosted -> max(scale * boost, 1e-3f)
+            raw -> max(boost / max(scale, 1e-3f), 1f)
+            wide -> 1f
+            else -> max(scale, 1e-3f)
+        }
+
         /** The weights of each tap from the middle outwards, one per Gaussian; each side's sum with the middle once is 1. */
         internal fun kernel(texelUm: Float, spread: List<Gaussian> = SPREAD): FloatArray {
             val reach = min(MAX_TAPS - 1, ceil(3f * spread.maxOf { it.um } / texelUm).toInt())

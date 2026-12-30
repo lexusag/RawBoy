@@ -735,7 +735,8 @@ class ViewfinderRenderer(
             }
             if (p != null && needFilmHalo) {
                 val fh = filmHalo ?: FilmHalo(quad!!).also { filmHalo = it }
-                val liveClip = if (f.raw || f.hlg10 || f.appleLog) 1f else max(f.scale, 1e-3f)
+                val boost = ((rawShown?.postRawBoost ?: 100) / 100f).coerceIn(1f, 8f)
+                val liveClip = FilmHalo.liveClip(f.raw, f.rawBoost, f.hlg10 || f.appleLog, f.scale, boost)
                 filmHaloReady = fh.drawLive(small.texture, sw, sh, p.exposure, p.extremeHalation, liveClip)
             }
         }
