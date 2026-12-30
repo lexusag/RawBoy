@@ -41,6 +41,8 @@ final class SeriesExports: ObservableObject {
     @Published var notices: [Notice] = []
     /** Counts the packages changed here, so that the gallery's list is read again. */
     @Published private(set) var changes = 0
+    /** A package's size changed elsewhere: its frames were compressed. */
+    func packageChanged() { changes += 1 }
 
     nonisolated static let gifWidth = 480
     nonisolated static let gifFps = 12
@@ -66,9 +68,9 @@ final class SeriesExports: ObservableObject {
         kind == .final ? FrameDeveloper.Limit(short: 2160, long: 3840) : FrameDeveloper.Limit(short: 1080, long: 1920)
     }
 
-    /** What a finished file was made of: with the same again it needn't be made. */
+    /** What a finished file was made of: with the same again it needn't be made. The number goes up when the develop changes (2: blown white is neutral). */
     private static func edits(_ series: TimelapseManifest.Series, _ state: String, frames: Int) -> String {
-        let text = "1|\(state)|\(series.fps)|\(series.every)|\(series.trimStart)|\(series.trimEnd)|\(frames)"
+        let text = "2|\(state)|\(series.fps)|\(series.every)|\(series.trimStart)|\(series.trimEnd)|\(frames)"
         return SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 

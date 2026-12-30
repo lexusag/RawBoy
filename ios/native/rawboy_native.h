@@ -92,6 +92,7 @@ typedef struct RBMosaic {
     int width, height, left, top;
     int colour[4];
     float black[3], gain[3], clip[3];
+    float blown[3];  // where highlights are blown: clip, until rb_mosaic_find_clip has seen the samples
     float toRec2020[9];
     float keepBelow, nearBlack;
     int pointsV, pointsH;
@@ -105,6 +106,12 @@ typedef struct RBMosaic {
  */
 RB_API RBImage* rb_open_mosaic(const uint8_t* data, size_t size, bool exactBlack, float pedestal, RBMosaic* out, char* error,
                                size_t errorSize);
+/**
+ * Finds in the file's [samples] (its whole plane, [stride] a row) the level the sensor really clips at, which can be below the
+ * white level (3567 of 4095 on an iPhone), and lowers mosaic->blown and the image's clip level to it. Nothing when a compressed
+ * raw's own note has told rb_open_mosaic.
+ */
+RB_API void rb_mosaic_find_clip(RBImage* image, RBMosaic* mosaic, const uint16_t* samples, int stride);
 /** A JPEG/HEIC (taken back to scene light by the decoder), not a raw. */
 RB_API bool rb_display_referred(const RBImage* image);
 

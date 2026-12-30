@@ -50,6 +50,12 @@ public enum DngTags {
         return dng.directories.contains { dng.value(262, in: $0) == 34892 }
     }
 
+    /** Whether the DNG's raw is stored as JPEG XL (DNG 1.7), as RawBoy Camera compresses it. */
+    public static func isJxlRaw(_ file: Data) -> Bool {
+        guard let dng = Tiff(file) else { return false }
+        return dng.directories.contains { [32803, 34892].contains(dng.value(262, in: $0) ?? 0) && dng.value(259, in: $0) == 52546 }
+    }
+
     /** [file] with its BaselineExposure moved by [ev] in place; nil when IFD0 has no such tag. */
     static func shiftedBaseline(_ file: Data, by ev: Float) -> Data? {
         guard let dng = Tiff(file), let entry = dng.entry(50730, in: dng.first), dng.u(entry + 2, 2) == 10,

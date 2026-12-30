@@ -123,6 +123,8 @@ struct IntervalSettings: Codable, Equatable, Sendable {
     var smooth = false
     /** What frames of each format weighed in the last series here, by the format's raw value. */
     var frameBytes: [String: Int64] = [:]
+    /** What a compressed raw frame weighed of the original in the last compressed series here, by the format's raw value. */
+    var jxlRatios: [String: Double] = [:]
 
     init() {}
 
@@ -135,10 +137,31 @@ struct IntervalSettings: Codable, Equatable, Sendable {
         self.total = total.flatMap { Self.totals.contains($0) ? $0 : nil } ?? def.total
         format = ((try? c.decodeIfPresent(IntervalFormat.self, forKey: .format)) ?? nil) ?? def.format
         frameBytes = ((try? c.decodeIfPresent([String: Int64].self, forKey: .frameBytes)) ?? nil) ?? [:]
+        jxlRatios = ((try? c.decodeIfPresent([String: Double].self, forKey: .jxlRatios)) ?? nil) ?? [:]
     }
 
     /** Never under the usual size: a series shot in the dark weighs half of one in daylight, which has to fit too. */
     func bytesPerFrame(_ format: IntervalFormat) -> Int64 { max(format.typicalBytes, frameBytes[format.rawValue] ?? 0) }
+
+    /**
+     * Whether a series kept here can be compressed afterwards (with the Compress RAW setting on): the raw formats, RAW and
+     * ProRAW, and only on the phone. Not the front camera's RAW: the check of the compressed copy can't read its portrait
+     * mosaic (`MosaicFrame`), so every frame would stay as shot.
+     */
+    static func compresses(_ format: IntervalFormat, onDrive: Bool, front: Bool = false) -> Bool {
+        !onDrive && (format == .proRaw || (format == .compressed && !front))
+    }
+
+    /**
+     * The whole series' size once compressed, going by the last one here of the same format. Before the first one: a Bayer
+     * frame comes to about 0.6 of itself, a ProRAW one to 0.3.
+     */
+    func compressedBytes(_ bytes: Int64, _ format: IntervalFormat) -> Int64 {
+        let ratio = jxlRatios[format.rawValue] ?? (format == .proRaw ? 0.3 : 0.6)
+        return Int64(Double(bytes) * min(1, max(0.1, ratio)))
+    }
+
+    mutating func measured(_ ratio: Double, _ format: IntervalFormat) { jxlRatios[format.rawValue] = ratio }
 
     /** The interval in use: never shorter than the format can be written. */
     var step: Int { max(interval, format.minInterval) }

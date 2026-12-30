@@ -1,0 +1,6 @@
+**RAW and ProRAW timelapses compress to JPEG XL (RawBoy Camera, iOS, 2026-12-29)**
+
+- With **Settings › Saving › RAW › Compress (JPEG XL)** on, a **RAW** or **ProRAW** series kept on the iPhone is stored as lossy JPEG XL once it is over: RAW at about half the size (about two thirds for noisy night frames), ProRAW at about a quarter. The format reads **RAW · JXL** or **ProRAW · JXL** and the setup shows both sizes.
+- You can keep shooting: it works one frame at a time, waits while anything is shot, recorded, developed, edited or exported, the phone is hot, or it is off the charger under 30% battery or in Low Power Mode, and goes on the next time RawBoy is open. On a charger the screen stays unlocked meanwhile.
+- A frame's original goes only when its compressed copy was written, read back and found to hold the same picture. Series on an SSD and the front camera's RAW series stay as shot. Switching Compress off stops what is left until it is on again.
+- Code: `ios/Engine/app/rawboy/export/FrameCompress.swift`, `ios/Camera/timelapse/SeriesCompressor.swift`, `engine/src/main/cpp/{decoder_dng.cpp,decoder_libraw.cpp}`, `ios/native/rawboy_native.cpp`; Tests: `SeriesCompressorTests`, `CompressedFrameTests`.

@@ -818,6 +818,41 @@ bool decodeWithLibRaw(const uint8_t* data, size_t size, DecodedImage& out, std::
     return true;
 }
 
+void mosaicShading(const LensOpcodes& lens, Mosaic& mosaic, DecodedImage& out) {
+    std::vector<MapPlane> channelMaps[3];
+    for (const GainMap& g : lens.gainMaps) {
+        if (g.list == 2) {
+            const int c = mosaic.colour[(g.top & 1) * 2 + (g.left & 1)];
+            channelMaps[c].push_back({&g, 0});
+        } else {
+            for (uint32_t p2 = g.plane; p2 < g.plane + g.planes && p2 < 3; ++p2) channelMaps[p2].push_back({&g, p2 - g.plane});
+        }
+    }
+    const GainMap* grid = nullptr;
+    for (const auto& maps : channelMaps)
+        if (!grid && !maps.empty()) grid = maps[0].map;
+    if (grid) {
+        mosaic.pointsV = static_cast<int>(grid->pointsV);
+        mosaic.pointsH = static_cast<int>(grid->pointsH);
+        mosaic.spacingV = static_cast<float>(grid->spacingV);
+        mosaic.spacingH = static_cast<float>(grid->spacingH);
+        mosaic.originV = static_cast<float>(grid->originV);
+        mosaic.originH = static_cast<float>(grid->originH);
+        for (int v = 0; v < mosaic.pointsV; ++v)
+            for (int h = 0; h < mosaic.pointsH; ++h)
+                for (const auto& maps : channelMaps) {
+                    float sum = 0;
+                    for (const MapPlane& mp : maps)
+                        sum += mp.map->at(grid->originV + v * grid->spacingV, grid->originH + h * grid->spacingH, mp.mapPlane);
+                    mosaic.gains.push_back(maps.empty() ? 1.0f : sum / maps.size());
+                }
+    } else {
+        mosaic.pointsV = mosaic.pointsH = 1;
+        mosaic.gains.assign(3, 1.0f);
+    }
+    out.shading = averageGrid(channelMaps[1]);
+}
+
 bool readMosaic(const uint8_t* data, size_t size, DecodedImage& out, Mosaic& mosaic, std::string& error, const BlackFix& blackFix) {
     auto raw = std::make_unique<RawBoyLibRaw>();
     auto& p = raw->imgdata.params;
@@ -847,15 +882,6 @@ bool readMosaic(const uint8_t* data, size_t size, DecodedImage& out, Mosaic& mos
     }
     LensOpcodes lens;
     parseDngOpcodes(data, size, lens);
-    std::vector<MapPlane> channelMaps[3];
-    for (const GainMap& g : lens.gainMaps) {
-        if (g.list == 2) {
-            const int c = raw->COLOR(static_cast<int>(g.top), static_cast<int>(g.left));
-            channelMaps[c == 3 ? 1 : std::clamp(c, 0, 2)].push_back({&g, 0});
-        } else {
-            for (uint32_t p2 = g.plane; p2 < g.plane + g.planes && p2 < 3; ++p2) channelMaps[p2].push_back({&g, p2 - g.plane});
-        }
-    }
     mosaic.width = sizes.width;
     mosaic.height = sizes.height;
     mosaic.left = sizes.left_margin;
@@ -886,28 +912,7 @@ bool readMosaic(const uint8_t* data, size_t size, DecodedImage& out, Mosaic& mos
     mosaic.nearBlack = static_cast<float>(2.0 * black.pedestal / range);
     out.clipLevel = (mosaic.clip[0] + mosaic.clip[1] + mosaic.clip[2]) / 3.0f * scale;
 
-    const GainMap* grid = nullptr;
-    for (const auto& maps : channelMaps)
-        if (!grid && !maps.empty()) grid = maps[0].map;
-    if (grid) {
-        mosaic.pointsV = static_cast<int>(grid->pointsV);
-        mosaic.pointsH = static_cast<int>(grid->pointsH);
-        mosaic.spacingV = static_cast<float>(grid->spacingV);
-        mosaic.spacingH = static_cast<float>(grid->spacingH);
-        mosaic.originV = static_cast<float>(grid->originV);
-        mosaic.originH = static_cast<float>(grid->originH);
-        for (int v = 0; v < mosaic.pointsV; ++v)
-            for (int h = 0; h < mosaic.pointsH; ++h)
-                for (const auto& maps : channelMaps) {
-                    float sum = 0;
-                    for (const MapPlane& mp : maps)
-                        sum += mp.map->at(grid->originV + v * grid->spacingV, grid->originH + h * grid->spacingH, mp.mapPlane);
-                    mosaic.gains.push_back(maps.empty() ? 1.0f : sum / maps.size());
-                }
-    } else {
-        mosaic.pointsV = mosaic.pointsH = 1;
-        mosaic.gains.assign(3, 1.0f);
-    }
+    mosaicShading(lens, mosaic, out);
 
     const int orientation = flipToTiffOrientation(sizes.flip);
     const bool swap = orientation >= 5 && orientation <= 8;
@@ -916,7 +921,6 @@ bool readMosaic(const uint8_t* data, size_t size, DecodedImage& out, Mosaic& mos
     out.sensorWidth = mosaic.width;
     out.sensorHeight = mosaic.height;
     out.orientation = orientation;
-    out.shading = averageGrid(channelMaps[1]);
     out.lens = std::move(lens);
     out.lensName = raw->imgdata.lens.Lens;
     out.iso = raw->imgdata.other.iso_speed;

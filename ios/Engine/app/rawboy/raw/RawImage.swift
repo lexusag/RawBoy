@@ -302,14 +302,16 @@ public final class RawImage: @unchecked Sendable {
      * exactly and keep that many DN of noise below black (< 0: sized from the file's range) instead of clipping it at
      * zero, which lifts and tints the deepest shadows (see rawboy::BlackFix). Ignored for other files.
      */
-    public static func open(data: Data, extraBlack: Float = 0, exactBlack: Bool = false, blackPedestal: Float = 0) throws -> RawImage {
+    public static func open(
+        data: Data, extraBlack: Float = 0, exactBlack: Bool = false, blackPedestal: Float = 0, priority: QualityOfService = .userInitiated
+    ) throws -> RawImage {
         if isHeif(data) || isPng(data) { return try openWithImageIO(data: data) }
         guard !data.isEmpty else { throw RawImageError(message: "The file is empty (or still downloading from iCloud)") }
         var error = [CChar](repeating: 0, count: 512)
         // The decoders (LibRaw's steps especially) can need more stack than the 512 KB of a Swift concurrency or
         // dispatch thread: a raw opened from a Task crashed RawBoy Desktop on the stack's guard page. So decode on a
         // thread of our own with 64 MB.
-        let handle = Self.onLargeStack { () -> OpaquePointer? in
+        let handle = Self.onLargeStack(priority: priority) { () -> OpaquePointer? in
             data.withUnsafeBytes { bytes in
                 rb_open_black(bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count, extraBlack, exactBlack, blackPedestal, &error, error.count)
             }
@@ -323,7 +325,7 @@ public final class RawImage: @unchecked Sendable {
     private final class Box<V>: @unchecked Sendable { var value: V?; init() {} }
 
     /** Runs [body] on a new thread with a 64 MB stack and returns its result (the caller waits). */
-    static func onLargeStack<T>(_ body: @escaping () -> T) -> T {
+    static func onLargeStack<T>(priority: QualityOfService = .userInitiated, _ body: @escaping () -> T) -> T {
         let box = Box<T>()
         let done = DispatchSemaphore(value: 0)
         let thread = Thread {
@@ -331,7 +333,7 @@ public final class RawImage: @unchecked Sendable {
             done.signal()
         }
         thread.stackSize = 64 << 20
-        thread.qualityOfService = QualityOfService.userInitiated
+        thread.qualityOfService = priority
         thread.start()
         done.wait()
         return box.value!

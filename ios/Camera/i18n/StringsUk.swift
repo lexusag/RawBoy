@@ -2648,8 +2648,16 @@ let ukrainian: [String: String] = [
         "ProRAW чистіший при слабкому світлі.",
     "Compress (JPEG XL)":
         "Стискати (JPEG XL)",
-    "Smaller DNG with slight loss. Some apps can't open them. Timelapse and 48 MP ProRAW aren't compressed yet.":
-        "Менші DNG з невеликими втратами. Деякі програми їх не відкривають. Таймлапс і ProRAW 48 МП поки без стиснення.",
+    "Smaller DNG with slight loss. Some apps can't open them. A RAW or ProRAW timelapse is compressed after the series. Not yet: 48 MP ProRAW, SSD timelapses and RAW timelapses of the front camera.":
+        "Менші DNG з невеликими втратами. Деякі програми їх не відкривають. Таймлапс у RAW чи ProRAW стискається після серії. Поки ні: ProRAW 48 МП, таймлапси на SSD і RAW-таймлапси з фронтальної камери.",
+    "Compressing RAW. You can keep shooting.":
+        "Стискаю RAW. Знімати можна далі.",
+    "Compressing RAW":
+        "Стискаю RAW",
+    "Not enough space to compress. The RAW files are as they were.":
+        "Немає місця, щоб стиснути. RAW лишилися як були.",
+    "%s, compressed %s":
+        "%s, стиснуто %s",
     "Photos and Files show it.":
         "Його показують «Фото» й «Файли».",
     "Auto: 4 frames in dim light, more in the dark.":

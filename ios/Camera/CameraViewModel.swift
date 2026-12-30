@@ -227,6 +227,11 @@ final class CameraViewModel: ObservableObject {
         if longExposureResult?.isSaving == false { notYet += 1 }
         return pending > notYet
     }
+    /** Stores finished RAW series' frames as lossy JPEG XL while nothing else is going on. */
+    let compressor = SeriesCompressor()
+    /** It is at a frame now: the gallery button shows it, and stays usable. */
+    @Published private(set) var compressingSeries = false
+    private var toldNoRoomToCompress = false
     /** Active multi-frame capture progress (Bayer burst merge); non-nil locks shutter/switches until the merged DNG is written. */
     @Published private(set) var stackProgress: StackProgress?
     /** True while a multi-frame capture or merge is in progress (`T3.1` / `T3.4`). */
@@ -352,7 +357,7 @@ final class CameraViewModel: ObservableObject {
         // 48 MP ProRAW's zoomed sensor crop is over the size that is compressed (see useHiRes in shutter).
         let hiRes = !bayerBurstActive && !longExposureMode && !doubleExposureMode && s.zoomMode == .zoom && recording == .proRaw
             && (info?.maxPhotoPixels ?? 0) >= ZoomPolicy.hiResMinPixels && digitalZoom >= ZoomPolicy.hiResMinDigitalZoom
-        // A timelapse's frames (takesPhotos is false there) aren't compressed.
+        // A timelapse's frames (takesPhotos is false there) are compressed after the series (`compressesSeries`).
         return s.compressRaw && s.keepDng && takesPhotos && !controller.shootsJpeg && !hiRes
     }
     /** A lens with ProRAW only (chosen: Bayer) has no Bayer frames to merge. */
@@ -900,7 +905,21 @@ final class CameraViewModel: ObservableObject {
             // A long export keeps the screen on, in the editor or out of it.
             SeriesExports.shared.$job.map { $0 != nil }.combineLatest(SeriesExports.shared.$hot).removeDuplicates { $0 == $1 }
                 .receive(on: DispatchQueue.main).sink { [weak self] _ in self?.updateIdleTimer() },
+            // Keeps the screen on while on the charger (`updateIdleTimer`).
+            compressor.$running.removeDuplicates().sink { [weak self] on in
+                self?.compressingSeries = on
+                self?.updateIdleTimer()
+            },
         ]
+        compressor.enabled = settings.compressRaw
+        compressor.allowed = { [weak self] in self?.roomToCompress ?? false }
+        compressor.memory = Self.memoryToCompress
+        compressor.onNoSpace = { [weak self] in self?.noRoomToCompress() }
+        compressor.onRatio = { [weak self] ratio, format in self?.interval.settings.measured(ratio, format) }
+        compressor.onSeries = { [weak self] in
+            self?.toldNoRoomToCompress = false
+            SeriesExports.shared.packageChanged()
+        }
         // A package made at the moment a crash hit holds no take yet: its folder is dropped.
         TimelapseStore.removeUnfinished()
         #if DEBUG
@@ -1110,6 +1129,8 @@ final class CameraViewModel: ObservableObject {
         resumeLongExposureResult()
         startIdleWatch()
         updateIdleTimer()
+        // A series that wasn't compressed to the end goes on.
+        compressor.wake()
         // Back in front: develops wait for the GPU, which is ours again, and files Photos refused are offered once more.
         saver.setForeground(true)
         thermal.start()
@@ -1169,6 +1190,7 @@ final class CameraViewModel: ObservableObject {
         saver.setForeground(false)
         thermal.stop()
         active = false
+        compressor.left()
         stopIdleWatch()
         updateIdleTimer()
         stopOrientationTracking()
@@ -2971,8 +2993,8 @@ final class CameraViewModel: ObservableObject {
     private var longExposureRunning: Bool { longExposureMode && (videoLongExposureTask != nil || stackProgress != nil) }
 
     /**
-     The phone doesn't lock by itself while recording or saving, or while the viewfinder is on screen with Keep screen on
-     or on the charger. iOS honours the flag only while the app is in front, so leaving the app gives the phone its own
+     The phone doesn't lock by itself while recording or saving, while a series is compressed on the charger, or while the
+     viewfinder is on screen with Keep screen on or on the charger. iOS honours the flag only while the app is in front, so leaving the app gives the phone its own
      auto-lock back.
      */
     func updateIdleTimer() {
@@ -2981,7 +3003,7 @@ final class CameraViewModel: ObservableObject {
             recording: recorder != nil || finishingRecordings > 0 || longExposureRunning || isMerging || seriesRunning || SeriesExports.shared.busy,
             // Shots held back by heat don't count: the phone may lock and cool.
             saving: pending > 0 && !thermal.policy.actions.pauseDevelop,
-            active: active, viewfinder: !galleryLeft && status != .needsPermission, charging: charging,
+            compressing: compressingSeries, active: active, viewfinder: !galleryLeft && status != .needsPermission, charging: charging,
             noSavingOnCharger: settings.noSavingOnCharger, keepScreenOn: settings.keepScreenOn)
         if UIApplication.shared.isIdleTimerDisabled != on { UIApplication.shared.isIdleTimerDisabled = on }
     }
@@ -3859,6 +3881,7 @@ final class CameraViewModel: ObservableObject {
         // The motion queue reads the level's switch off its own copy (MotionFeed).
         if s.showLevel != settings.showLevel { motionFeed.setShowLevel(s.showLevel) }
         settings = s
+        compressor.enabled = s.compressRaw
         // The flash has its own exposure: switching it on puts ISO and shutter back to auto. A lens switch to where it
         // fires only sets them aside (carryManualValues), and switching it off there brings them back.
         if flashChanged && !videoMode {
@@ -4170,7 +4193,7 @@ final class CameraViewModel: ObservableObject {
         interval.onFirstFrame = { [weak self] file, id in self?.describeSeries(id, file, first) }
         interval.onEnd = { [weak self] manifest, end in self?.seriesEnded(manifest, end) }
         do {
-            try interval.start(camera, smooth: smooth)
+            try interval.start(camera, smooth: smooth, compress: compressesSeries(interval.settings.format))
         } catch {
             fail(tr("Could not start the series: %s", error.localizedDescription))
             releaseSeries()
@@ -4222,6 +4245,46 @@ final class CameraViewModel: ObservableObject {
         case .interrupted:
             notices.post(Notice(tr("The series was interrupted. %s kept: a clip can be made of them.", frames), level: .warning, key: "series"))
         }
+        guard manifest.series?.compress == true else { return }
+        toldNoRoomToCompress = false
+        // Without room the compressor says so itself; switched off meanwhile, or short of battery, it only waits.
+        if compressor.enabled, powerToCompress, (interval.free ?? .max) >= SeriesCompressor.room { notices.post(Notice(tr("Compressing RAW. You can keep shooting."), key: "compress")) }
+        compressor.wake()
+    }
+
+    /** Whether a series kept in `format`, where the next one goes, is stored as lossy JPEG XL once it is over. */
+    func compressesSeries(_ format: IntervalFormat) -> Bool {
+        settings.compressRaw && RawImage.hasDngSdk && IntervalSettings.compresses(format, onDrive: interval.drive != nil, front: info?.isFront == true)
+    }
+
+    /**
+     * Compressing a series' frame takes a core and a few hundred MB for a second or two: not while anything is being shot,
+     * recorded, developed, edited or exported, and not on a hot phone or one short of battery.
+     */
+    private var roomToCompress: Bool {
+        guard active, recorder == nil, recordingSeconds == nil, !seriesRunning, !isMerging, pending == 0, !doubleBusy else { return false }
+        guard longExposureResult == nil, !longExposureRunning, SeriesExports.shared.job == nil else { return false }
+        guard !TimelapseStore.editorOpen, !TimelapseEditorModel.exporting, !gallery.editing.editorOpen, !gallery.exports.atWork else { return false }
+        guard !thermalCritical, ProcessInfo.processInfo.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue else { return false }
+        return powerToCompress
+    }
+
+    private var powerToCompress: Bool {
+        SeriesCompressor.powered(battery: UIDevice.current.batteryLevel, charging: charging, lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled)
+    }
+
+    private nonisolated static func memoryToCompress(_ format: IntervalFormat) -> Bool {
+        // 0 where the system doesn't say (the simulator).
+        let memory = os_proc_available_memory()
+        // A ProRAW frame's compression peaked at 310 MB on the Mac, and its check at 390 MB.
+        return memory == 0 || memory > (format == .proRaw ? 1_000_000_000 : 500_000_000)
+    }
+
+    private func noRoomToCompress() {
+        guard !toldNoRoomToCompress else { return }
+        toldNoRoomToCompress = true
+        notices.post(Notice(tr("Not enough space to compress. The RAW files are as they were."), level: .warning, icon: NoticeState.storage.icon,
+                            key: "compress"))
     }
 
     /** The camera meters, focuses and balances white by itself again, as it did before the series. */

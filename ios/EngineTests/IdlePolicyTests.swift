@@ -86,8 +86,8 @@ final class IdlePolicyTests: XCTestCase {
 
     func testWhenThePhoneMayNotLock() {
         func keeps(recording: Bool = false, saving: Bool = false, active: Bool = true, viewfinder: Bool = true,
-                   charging: Bool = false, noSaving: Bool = true, keepOn: Bool = false) -> Bool {
-            IdlePolicy.keepsScreenOn(recording: recording, saving: saving, active: active, viewfinder: viewfinder,
+                   charging: Bool = false, noSaving: Bool = true, keepOn: Bool = false, compressing: Bool = false) -> Bool {
+            IdlePolicy.keepsScreenOn(recording: recording, saving: saving, compressing: compressing, active: active, viewfinder: viewfinder,
                                      charging: charging, noSavingOnCharger: noSaving, keepScreenOn: keepOn)
         }
         XCTAssertTrue(keeps(recording: true, active: false, viewfinder: false))
@@ -99,6 +99,11 @@ final class IdlePolicyTests: XCTestCase {
         // The gallery left open, or no camera access: the system's Auto-Lock.
         XCTAssertFalse(keeps(viewfinder: false, charging: true, keepOn: true))
         XCTAssertFalse(keeps(active: false, keepOn: true))
+        // A series being compressed: on the charger only, in the gallery too, and only in front.
+        XCTAssertTrue(keeps(charging: true, noSaving: false, compressing: true))
+        XCTAssertTrue(keeps(viewfinder: false, charging: true, noSaving: false, compressing: true))
+        XCTAssertFalse(keeps(noSaving: false, compressing: true))
+        XCTAssertFalse(keeps(active: false, charging: true, compressing: true))
     }
 
     func testAMoveIsThreeDegreesOfGravity() {

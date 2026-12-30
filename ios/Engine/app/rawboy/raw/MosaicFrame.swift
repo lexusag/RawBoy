@@ -3,8 +3,8 @@ import Metal
 import RawBoyNative
 
 /**
- * A plain Bayer DNG as the sensor's own samples and everything needed to develop them on the GPU (FrameDeveloper), where the full
- * decode would demosaic on the CPU. `image` has the size, lens, white and metadata but no picture: nothing that reads pixels may be
+ * A plain Bayer DNG, lossless or one RawBoy Camera compressed (`DngPreview.rewrite(compress:)`), as the sensor's own samples
+ * and everything needed to develop them on the GPU (FrameDeveloper), where the full decode would demosaic on the CPU. `image` has the size, lens, white and metadata but no picture: nothing that reads pixels may be
  * called on it.
  */
 final class MosaicFrame {
@@ -21,7 +21,7 @@ final class MosaicFrame {
     let noise: (scale: Float, offset: Float)
 
     /** Nil for whatever isn't such a file. */
-    init?(_ data: Data, exactBlack: Bool, blackPedestal: Float, buffers: MetalPool) {
+    init?(_ data: Data, exactBlack: Bool, blackPedestal: Float, buffers: MetalPool, priority: QualityOfService = .userInitiated) {
         var info = RBMosaic(), stage = RBDngStage1()
         /** Where the samples go: a buffer as large as they turn out to be. */
         final class Place {
@@ -30,7 +30,8 @@ final class MosaicFrame {
             init(_ buffers: MetalPool) { self.buffers = buffers }
         }
         let place = Place(buffers)
-        let handle: OpaquePointer? = data.withUnsafeBytes { raw in
+        // A compressed frame is read by the DNG SDK's JPEG XL decoder, which needs more stack than a queue's thread has.
+        let handle: OpaquePointer? = RawImage.onLargeStack(priority: priority) { () -> OpaquePointer? in data.withUnsafeBytes { raw -> OpaquePointer? in
             guard let bytes = raw.bindMemory(to: UInt8.self).baseAddress,
                   let handle = rb_open_mosaic(bytes, raw.count, exactBlack, blackPedestal, &info, nil, 0) else { return nil }
             let read = rb_dng_extract_stage1_into(bytes, raw.count, &stage, { context, w, h in
@@ -43,7 +44,7 @@ final class MosaicFrame {
                 return nil
             }
             return handle
-        }
+        } }
         let gains = info.gains.map { Array(UnsafeBufferPointer(start: $0, count: Int(info.pointsV * info.pointsH) * 3)) } ?? []
         rb_free_floats(info.gains)
         info.gains = nil
@@ -53,6 +54,7 @@ final class MosaicFrame {
             rb_close(handle)
             return nil
         }
+        rb_mosaic_find_clip(handle, &info, pixels.contents().assumingMemoryBound(to: UInt16.self), stage.width)
         image = RawImage.withoutPicture(handle)
         self.info = info
         self.gains = gains

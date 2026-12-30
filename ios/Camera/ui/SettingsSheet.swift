@@ -387,7 +387,7 @@ private struct RawSettingsPage: View {
                     .disabled(busy)
                     .accessibilityIdentifier("settings.compressRaw")
             } footer: {
-                Text(tr("Smaller DNG with slight loss. Some apps can't open them. Timelapse and 48 MP ProRAW aren't compressed yet."))
+                Text(tr("Smaller DNG with slight loss. Some apps can't open them. A RAW or ProRAW timelapse is compressed after the series. Not yet: 48 MP ProRAW, SSD timelapses and RAW timelapses of the front camera."))
             }
             Section {
                 Picker(tr("Embedded preview"), selection: Binding(get: { vm.settings.rawPreview }, set: vm.setRawPreview)) {

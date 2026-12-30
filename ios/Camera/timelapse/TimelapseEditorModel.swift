@@ -34,8 +34,11 @@ final class TimelapseEditorModel: ObservableObject {
     }
     private var previewStale = false
     @Published private(set) var strip: [CGImage] = []
+    /** A quick timelapse is being exported, its editor open or not. */
+    private(set) static var exporting = false
     @Published private(set) var job: TimelapseJob? {
         didSet {
+            Self.exporting = job != nil
             if job == nil, oldValue != nil, previewStale {
                 previewStale = false
                 schedulePreview()
