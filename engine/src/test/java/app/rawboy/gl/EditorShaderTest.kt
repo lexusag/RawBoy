@@ -106,10 +106,15 @@ class EditorShaderTest {
         }
         val extreme = FilmHalo.extremeStrength(mono = false)
         val normal = FilmHalo.strength(100f, mono = false)
-        assertTrue(extreme[0] > normal[0] * 3f && extreme[0] > 4f * extreme[1] && extreme[1] > 8f * extreme[2])
+        assertTrue(extreme[0] > normal[0] * 2f && extreme[0] > 4f * extreme[1] && extreme[1] > 8f * extreme[2])
         val mono = FilmHalo.extremeStrength(mono = true)
         assertEquals(1f, mono[3], 0f)
-        assertTrue(mono[0] > FilmHalo.strength(100f, mono = true)[0] * 3f)
+        assertTrue(mono[0] > FilmHalo.strength(100f, mono = true)[0] * 2f)
+        // Raw viewfinder: the still clips at the boost left over once its longer exposure has taken its share.
+        assertEquals(1.2f, FilmHalo.liveClip(raw = true, boosted = false, wide = false, scale = 2f, boost = 2.4f), 1e-4f)
+        assertEquals(1f, FilmHalo.liveClip(raw = true, boosted = false, wide = false, scale = 1f, boost = 1f), 0f)
+        assertEquals(2.4f, FilmHalo.liveClip(raw = true, boosted = true, wide = false, scale = 1f, boost = 2.4f), 1e-4f)
+        assertEquals(0.5f, FilmHalo.liveClip(raw = false, boosted = false, wide = false, scale = 0.5f, boost = 1f), 0f)
         val liveHalo = Shaders.fragment(forExport = false, filmHalo = true)
         assertTrue(liveHalo.contains("#define RB_FILM_HALO 1"))
         assertTrue(liveHalo.contains("uniform highp sampler2D uHaloMap;"))

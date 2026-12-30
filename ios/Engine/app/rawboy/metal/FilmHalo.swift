@@ -36,9 +36,14 @@ final class FilmHalo {
         return (mono ? [0.12, 0.12, 0.12, 1] : [0.2, 0.044, 0.004, 0]).enumerated().map { $0.offset < 3 ? $0.element * k : $0.element }
     }
 
-    /** Camera's Extreme halation mode: intense peach-orange core fading to a wide crimson halo (white silver-halide glow in B&W). */
+    /** Post-exposure soft cap and highlight knee for Extreme halation (keeps night +2 EV and daylight 0 EV, and viewfinder vs RAW, matched). */
+    static let extremeCap: Float = 4.0
+    static let extremeKneeLo: Float = 0.75
+    static let extremeKneeHi: Float = 1.80
+
+    /** Camera's Extreme halation mode: peach-orange core fading to a wide crimson halo (white silver-halide glow in B&W). */
     static func extremeStrength(mono: Bool) -> [Float] {
-        mono ? [0.50, 0.50, 0.50, 1] : [0.90, 0.16, 0.014, 0]
+        mono ? [0.34, 0.34, 0.34, 1] : [0.56, 0.095, 0.008, 0]
     }
 
     /** Spread map size for a [sourceWidth] x [sourceHeight] input; capped when [extreme] is on, lower for the viewfinder ([live]). */
@@ -149,28 +154,31 @@ final class FilmHalo {
     private var across: [MTLTexture] = []
     private var map: MTLTexture?
     /** What [map] was made from; the texture is held so that its identity can't be reused meanwhile. */
-    private var held: (source: MTLTexture, stamp: Int, exposure: Float, extreme: Bool)?
+    private var held: (source: MTLTexture, stamp: Int, exposure: Float, extreme: Bool, liveClip: Float)?
     /** How many times it was spread (tests). */
     private(set) var runs = 0
 
-    /** FilmHaloKernel: how many taps to each side, the exposure, the output texel size, the three shares, then the three weights of each tap. */
-    private static func kernel(texelUm: Float, exposure: Float, outTexel: SIMD2<Float>, spread: [(um: Float, share: Float)]) -> [SIMD4<Float>] {
+    /** FilmHaloKernel: setup, shares, mode (cap, liveClip, kneeLo, kneeHi), then the three weights of each tap. */
+    private static func kernel(texelUm: Float, exposure: Float, outTexel: SIMD2<Float>, spread: [(um: Float, share: Float)],
+                               extreme: Bool, liveClip: Float) -> [SIMD4<Float>] {
         let reach = min(maxTaps - 1, Int((3 * spread.map(\.um).max()! / texelUm).rounded(.up)))
-        var u = [SIMD4<Float>](repeating: .zero, count: 2 + maxTaps)
+        var u = [SIMD4<Float>](repeating: .zero, count: 3 + maxTaps)
         u[0] = SIMD4(Float(reach), exposure, outTexel.x, outTexel.y)
+        u[2] = SIMD4(extreme ? extremeCap : 0, liveClip, extreme ? extremeKneeLo : 0.36, extreme ? extremeKneeHi : 1.44)
         for (k, g) in spread.enumerated() {
             u[1][k] = g.share
             let w = (0...reach).map { exp(-0.5 * powf(Float($0) * texelUm / g.um, 2)) }
             let sum = w[0] + 2 * w.dropFirst().reduce(0, +)
-            for i in 0...reach { u[2 + i][k] = w[i] / sum }
+            for i in 0...reach { u[3 + i][k] = w[i] / sum }
         }
         return u
     }
 
     /** uHaloMap for [source] at [exposure], encoded on [commands] unless it is the one at hand. [stamp]: changes when [source] is redrawn in place. */
     func encode(_ commands: MTLCommandBuffer, source: MTLTexture, stamp: Int, exposure: Float, extreme: Bool = false,
-                live: Bool = false) -> MTLTexture? {
-        if let map, let held, held.source === source, held.stamp == stamp, held.exposure == exposure, held.extreme == extreme { return map }
+                live: Bool = false, liveClip: Float = 0) -> MTLTexture? {
+        if let map, let held, held.source === source, held.stamp == stamp, held.exposure == exposure,
+           held.extreme == extreme, held.liveClip == liveClip { return map }
         guard let pipelines = Self.pipelines else { return nil }
         let (w, h) = Self.targetSize(sourceWidth: source.width, sourceHeight: source.height, extreme: extreme, live: live)
         if map?.width != w || map?.height != h {
@@ -181,10 +189,10 @@ final class FilmHalo {
         guard let map, across.count == 3 else { return nil }
         let spread = extreme ? Self.extremeSpread : Self.spread
         let u = Self.kernel(texelUm: FilmStock.frameWidthUm / Float(max(w, h)), exposure: exposure,
-                            outTexel: SIMD2(1 / Float(w), 1 / Float(h)), spread: spread)
+                            outTexel: SIMD2(1 / Float(w), 1 / Float(h)), spread: spread, extreme: extreme, liveClip: liveClip)
         guard Self.pass(commands, pipelines.across, from: [source], into: across, u),
               Self.pass(commands, pipelines.down, from: across, into: [map], u) else { return nil }
-        held = (source, stamp, exposure, extreme)
+        held = (source, stamp, exposure, extreme, liveClip)
         runs += 1
         return map
     }
