@@ -2437,6 +2437,15 @@ struct CameraScreen: View {
         .accessibilityIdentifier("cam.manual")
     }
 
+    /** What VoiceOver says of the gallery button besides its name. */
+    private var lastPhotoState: String {
+        var parts: [String] = []
+        if savingShown { parts.append(tr("Saving %s…", vm.pending)) }
+        if vm.compressingSeries { parts.append(tr("Compressing RAW")) }
+        if vm.settings.onlyInRawBoy { parts.append(tr("Only in RawBoy")) }
+        return parts.joined(separator: ", ")
+    }
+
     private var lastPhoto: some View {
         ZStack {
             if let shot = vm.lastShot {
@@ -2454,8 +2463,7 @@ struct CameraScreen: View {
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("cam.gallery")
                 .accessibilityLabel(tr("Gallery"))
-                .accessibilityValue([savingShown ? tr("Saving %s…", vm.pending) : nil, vm.settings.onlyInRawBoy ? tr("Only in RawBoy") : nil]
-                    .compactMap { $0 }.joined(separator: ", "))
+                .accessibilityValue(lastPhotoState)
             } else {
                 Color.clear
             }
@@ -2469,10 +2477,10 @@ struct CameraScreen: View {
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
-            if savingShown {
-                // Over the picture it has, dimmed: the new one isn't in its file yet.
-                RoundedRectangle(cornerRadius: 8).fill(Color.black.opacity(0.5))
-                ProgressView().controlSize(.small).tint(.white).accessibilityHidden(true)
+            if savingShown || vm.compressingSeries {
+                // Over the picture it has, dimmed: the new one isn't in its file yet, or a series is being compressed.
+                RoundedRectangle(cornerRadius: 8).fill(Color.black.opacity(0.5)).allowsHitTesting(false)
+                ProgressView().controlSize(.small).tint(.white).allowsHitTesting(false).accessibilityHidden(true)
             }
         }
         .frame(width: 56, height: 56)

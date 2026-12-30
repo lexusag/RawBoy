@@ -99,10 +99,10 @@ struct IntervalSetup: View {
                         pill(tr("every %s", IntervalText.step(s.step)), id: "step") { open = .step }
                         pill(s.endless ? tr("until stopped") : IntervalText.total(s.total), id: "total") { open = .total }
                         // Orange with a sign: this lens doesn't have the format.
-                        pill(IntervalText.name(s.format), id: "format", color: missingFormat ? NoticeColors.warning : .white,
+                        pill(formatName, id: "format", color: missingFormat ? NoticeColors.warning : .white,
                              icon: missingFormat ? "exclamationmark.triangle.fill" : nil) { formats.toggle() }
                             .accessibilityLabel(tr("How each frame is kept"))
-                            .accessibilityValue(IntervalText.name(s.format))
+                            .accessibilityValue(formatName)
                     }
                 }
             }
@@ -132,6 +132,12 @@ struct IntervalSetup: View {
 
     private var missingFormat: Bool { vm.seriesFormatRefusal != nil }
 
+    /** "RAW · JXL" when the series will be compressed. */
+    private var formatName: String {
+        let name: String = IntervalText.name(interval.settings.format)
+        return vm.compressesSeries(interval.settings.format) ? name + " · JXL" : name
+    }
+
     /** One warning under the forecast, the most pressing one; too little space says its own in `rest`. */
     private var warning: (text: String, urgent: Bool)? {
         let s = interval.settings
@@ -158,13 +164,18 @@ struct IntervalSetup: View {
         return trFrames(frames) + " · " + tr("video %s", IntervalText.length(IntervalForecast.clipSeconds(frames: frames)))
     }
 
-    /** "RAW ≈ 35 GB · 128 GB free on the iPhone". */
+    /** "RAW ≈ 35 GB · 128 GB free on the iPhone"; compressed afterwards: "RAW ≈ 35 GB, compressed ≈ 18 GB · 128 GB free". */
     private var space: String {
         let s = interval.settings
         let size = IntervalText.name(s.format) + " " + IntervalText.size(s.bytes(s.format)) + (s.endless ? " " + tr("an hour") : "")
         guard let free = interval.free else { return size }
         let bytes = FreeSpaceWidget.size(free)
+        // The whole series has to fit as it is shot: it is compressed only afterwards.
         if interval.blocked { return tr("%s, but only %s free", size, bytes) }
+        if vm.compressesSeries(s.format) {
+            let small: String = IntervalText.size(s.compressedBytes(s.bytes(s.format), s.format))
+            return tr("%s, compressed %s", size, small) + " · " + tr("%s free", bytes)
+        }
         return size + " · " + (interval.drive == nil ? tr("%s free on the iPhone", bytes) : tr("%s free on the SSD", bytes))
     }
 
@@ -334,6 +345,11 @@ struct SeriesFormatMenu: View {
     /** Opens the picker of a folder on a drive. */
     let pickDrive: () -> Void
 
+    private func about(_ f: IntervalFormat) -> String {
+        let about: String = IntervalText.about(f)
+        return vm.compressesSeries(f) ? about + " · JPEG XL" : about
+    }
+
     var body: some View {
         let s = interval.settings
         VStack(alignment: .leading, spacing: 0) {
@@ -361,7 +377,7 @@ struct SeriesFormatMenu: View {
                                 Text(IntervalText.size(s.bytes(f))).font(.footnote.monospacedDigit()).foregroundStyle(.white.opacity(0.7))
                             }
                             HStack(alignment: .top) {
-                                Text(unavailable ? tr("This camera has no RAW") : IntervalText.about(f)).fixedSize(horizontal: false, vertical: true)
+                                Text(unavailable ? tr("This camera has no RAW") : about(f)).fixedSize(horizontal: false, vertical: true)
                                 Spacer(minLength: 8)
                                 if !unavailable {
                                     Text(tr("4K export %s", IntervalText.time(SeriesPace().seconds(f, .final, frames: s.frameCount(f))))).monospacedDigit().fixedSize()

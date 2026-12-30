@@ -169,6 +169,9 @@ final class PhotoExporter: ObservableObject {
         handed = open
     }
 
+    /** A photo is being made now; a queue that stands still doesn't count. */
+    var atWork: Bool { task != nil || gathering != nil }
+
     /** What is being done now; the files somebody waits for come before the copies for Photos. */
     var running: Running? {
         func part(_ position: Int, _ count: Int) -> Double { min(1, (Double(position - 1) + Double(progress)) / Double(max(1, count))) }

@@ -259,6 +259,7 @@ struct Mosaic {
     int colour[4] = {0, 1, 1, 2};   // 0 R, 1 G, 2 B, by row and column of the visible area
     float black[3] = {}, gain[3] = {};  // camera colour, white balanced: (sample - black) * gain
     float clip[3] = {};             // that at the white level
+    float blown = 0;                // where the sensor clips, of the range between black and white; 0 = the file doesn't say
     float toRec2020[9] = {};        // rows; with BaselineExposure
     float keepBelow = 0, nearBlack = 0;  // see decodeWithLibRaw
     int pointsV = 1, pointsH = 1;   // lens shading, in fractions of the visible area
@@ -271,6 +272,9 @@ struct Mosaic {
  * whatever isn't a plain 2x2 Bayer DNG with one known black: those take the full decode.
  */
 bool readMosaic(const uint8_t* data, size_t size, DecodedImage& out, Mosaic& mosaic, std::string& error, const BlackFix& black);
+
+/** The lens shading of [lens] as Mosaic holds it (by colour, mosaic.colour telling a gain map's site), and out.shading. */
+void mosaicShading(const LensOpcodes& lens, Mosaic& mosaic, DecodedImage& out);
 
 /**
  * Decodes a JPEG (decodeJpeg), or a raw with LibRaw, falling back to the Adobe DNG SDK (when built in) for DNGs
@@ -371,6 +375,19 @@ bool extractDngStage1(const uint8_t* data, size_t size, DngStage1& out, std::str
 /** The same into memory of the caller's: [place] gets the size and returns where the samples go (null: give up); out.pixels stays empty. */
 bool extractDngStage1(const uint8_t* data, size_t size, DngStage1& out, std::string& error,
                       const std::function<uint16_t*(int, int)>& place);
+
+#if RAWBOY_WITH_DNG_SDK
+/**
+ * readMosaic's answer for a Bayer raw that RawBoy Camera compressed (lossy JPEG XL with its kPrivateBrightest note), which
+ * LibRaw can't open. White is the file's, as readMosaic keeps it, so compressed and original frames of one series develop alike.
+ * False for any other file. Reads no pixels.
+ */
+bool readCompressedMosaic(const uint8_t* data, size_t size, DecodedImage& out, Mosaic& mosaic, std::string& error,
+                          const BlackFix& black);
+/** Its samples, on the scale of readCompressedMosaic's black and gain. */
+bool extractCompressedMosaic(const uint8_t* data, size_t size, DngStage1& out, std::string& error,
+                             const std::function<uint16_t*(int, int)>& place);
+#endif
 
 /**
  * Clones [refDng] via the Adobe DNG SDK, replaces its stage-1 image with [pixels] ([width] x [height] 16-bit CFA),

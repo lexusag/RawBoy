@@ -352,6 +352,8 @@ targets:
       - path: Camera/capture/RecordingGuard.swift
       # Camera's timelapse package, edits and limits (pure Foundation).
       - path: Camera/timelapse/TimelapsePackage.swift
+      # Camera's lossy JPEG XL re-save of a finished series' frames.
+      - path: Camera/timelapse/SeriesCompressor.swift
       # The RAW timelapse's rules: frames, room, timing, smooth exposure (pure Foundation).
       - path: Camera/timelapse/IntervalPlan.swift
       - path: Camera/timelapse/TimelapseRender.swift
@@ -681,6 +683,8 @@ targets:
       - path: Camera/capture/RecordingGuard.swift
       # Camera's timelapse package, edits and limits (pure Foundation).
       - path: Camera/timelapse/TimelapsePackage.swift
+      # Camera's lossy JPEG XL re-save of a finished series' frames.
+      - path: Camera/timelapse/SeriesCompressor.swift
       # The RAW timelapse's rules: frames, room, timing, smooth exposure (pure Foundation).
       - path: Camera/timelapse/IntervalPlan.swift
       - path: Camera/timelapse/TimelapseRender.swift

@@ -24,13 +24,16 @@ public enum DngPreview {
      * [compress] stores the raw data (Bayer mosaic or demosaiced ProRAW) as lossy JPEG XL (DNG 1.7); without a preview
      * and a baseline shift the source's own preview is kept.
      *
+     * [priority]: of the thread that compresses.
+     *
      * Returns `nil` when unchanged or when built without the Adobe DNG SDK (callers keep the original DNG).
      */
     public static func rewrite(
         dng: Data,
         previewJpeg: Data? = nil,
         baselineExposureDelta: Float = 0,
-        compress: Bool = false
+        compress: Bool = false,
+        priority: QualityOfService = .userInitiated
     ) throws -> Data? {
         let hasPreview = previewJpeg.map { !$0.isEmpty } ?? false
         let hasBaseline = baselineExposureDelta.isFinite && baselineExposureDelta != 0
@@ -58,7 +61,7 @@ public enum DngPreview {
             )
         } }
         // The JPEG XL encoder runs deeper than a dispatch queue's stack allows for.
-        let rc = compress ? RawImage.onLargeStack(call) : call()
+        let rc = compress ? RawImage.onLargeStack(priority: priority, call) : call()
         if rc == 1 || rc == 2 { return nil }
         if rc != 0 {
             let msg = String(cString: errBuf)

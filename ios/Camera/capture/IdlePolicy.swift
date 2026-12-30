@@ -93,13 +93,17 @@ struct IdlePolicy {
     }
 
     /**
-     * Whether the phone must not lock by itself. Recording and saving always; else only with the camera in front and its
-     * viewfinder on screen (`viewfinder`), for the charger with its setting, or for Keep screen on.
+     * Whether the phone must not lock by itself. Recording and saving always; else only with the camera in front: while a
+     * series is compressed (`compressing`, false when heat pauses it) on the charger, whatever is on screen, or with the
+     * viewfinder on screen (`viewfinder`), for the charger with its setting, or for Keep screen on. Neither touches the idle
+     * stages: the viewfinder dims and stops as ever.
      */
-    static func keepsScreenOn(recording: Bool, saving: Bool, active: Bool, viewfinder: Bool, charging: Bool,
+    static func keepsScreenOn(recording: Bool, saving: Bool, compressing: Bool, active: Bool, viewfinder: Bool, charging: Bool,
                               noSavingOnCharger: Bool, keepScreenOn: Bool) -> Bool {
         if recording || saving { return true }
-        guard active, viewfinder else { return false }
+        guard active else { return false }
+        if compressing && charging { return true }
+        guard viewfinder else { return false }
         return (charging && noSavingOnCharger) || keepScreenOn
     }
 

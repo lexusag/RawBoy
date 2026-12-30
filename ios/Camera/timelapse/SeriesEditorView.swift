@@ -11,11 +11,16 @@ struct TimelapseEditor: View {
     var exports = false
 
     var body: some View {
-        if manifest.isSeries {
-            SeriesEditorView(manifest: manifest, exports: exports, onClose: onClose)
-        } else {
-            TimelapseEditorView(manifest: manifest, saveToPhotos: saveToPhotos, onClose: onClose)
+        Group {
+            if manifest.isSeries {
+                SeriesEditorView(manifest: manifest, exports: exports, onClose: onClose)
+            } else {
+                TimelapseEditorView(manifest: manifest, saveToPhotos: saveToPhotos, onClose: onClose)
+            }
         }
+        // Compressing a series waits meanwhile.
+        .onAppear { TimelapseStore.editorOpen = true }
+        .onDisappear { TimelapseStore.editorOpen = false }
     }
 }
 

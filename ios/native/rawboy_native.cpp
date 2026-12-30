@@ -75,6 +75,45 @@ RBImage* openWith(const uint8_t* data, size_t size, float extraBlack, bool draft
     return nullptr;
 }
 
+/**
+ * findSensorClip for one frame of a series, which may have been through lossy JPEG XL (its pile of blown samples is then a sensor's
+ * step or two wide, on a finer scale), and where often only the greens are blown: an iPhone's end in a thin tail over their pile.
+ * [white] when nothing clips below it.
+ */
+float seriesClip(const uint16_t* samples, int stride, int width, int height, float black, float white) {
+    const float range = white - black;
+    if (!(range > 64.0f)) return white;
+    // About one step of a 12-bit sensor.
+    const int cell = std::max(1, static_cast<int>(std::lround(range / 3567.0f)));
+    std::vector<uint32_t> hist[4];
+    for (auto& h : hist) h.assign(65536 / cell + 1, 0);
+    for (int y = 0; y < height; ++y) {
+        const uint16_t* row = samples + size_t(y) * stride;
+        for (int x = 0; x < width; ++x) ++hist[(y & 1) * 2 + (x & 1)][row[x] / cell];
+    }
+    const double pixels = double(width) * height;
+    const int lowest = std::max(12, static_cast<int>((black + 0.7f * range) / cell));
+    const int highest = std::min(static_cast<int>((white - std::max(8.0f, 0.005f * range)) / cell), 65536 / cell - 1);
+    double level = 0.0, largest = 0.0;
+    for (const auto& h : hist) {
+        for (int v = highest; v >= lowest; --v) {
+            const double pile = double(h[v - 1]) + h[v] + h[v + 1];
+            if (pile < 1e-4 * pixels / 4 || pile <= largest) continue;  // not a step in the greens' tail
+            double below = 0.0, above = 0.0;
+            for (int i = v - 12; i < v - 8; ++i) below += h[i];
+            if (pile < 4.0 * std::max(below, 1.0)) continue;
+            // Nothing is lighter than a blown sample, but for a few.
+            for (const auto& other : hist)
+                for (size_t i = size_t(v) + 9; i < other.size(); ++i) above += other[i];
+            if (above > std::max(0.5 * pile, 1e-5 * pixels)) continue;
+            const double at = v + (double(h[v + 1]) - h[v - 1]) / pile;
+            level = at * cell + (cell - 1) * 0.5;
+            largest = pile;
+        }
+    }
+    return level > 0.0 ? static_cast<float>(level) : white;
+}
+
 }  // namespace
 
 extern "C" {
@@ -114,7 +153,17 @@ RBImage* rb_open_mosaic(const uint8_t* data, size_t size, bool exactBlack, float
         auto handle = std::make_unique<RBImage>();
         rawboy::Mosaic m;
         std::string reason;
-        if (!rawboy::readMosaic(data, size, handle->image, m, reason, black)) {
+        bool read = rawboy::readMosaic(data, size, handle->image, m, reason, black);
+#if RAWBOY_WITH_DNG_SDK
+        // A raw RawBoy Camera compressed: only the DNG SDK reads it.
+        if (!read) {
+            handle->image = rawboy::DecodedImage();
+            m = rawboy::Mosaic();
+            std::string compressed;
+            read = rawboy::readCompressedMosaic(data, size, handle->image, m, compressed, black);
+        }
+#endif
+        if (!read) {
             setError(error, errorSize, reason);
             return nullptr;
         }
@@ -129,6 +178,9 @@ RBImage* rb_open_mosaic(const uint8_t* data, size_t size, bool exactBlack, float
         std::memcpy(out->black, m.black, sizeof(m.black));
         std::memcpy(out->gain, m.gain, sizeof(m.gain));
         std::memcpy(out->clip, m.clip, sizeof(m.clip));
+        const float blown = m.blown > 0.0f ? m.blown : 1.0f;
+        for (int c = 0; c < 3; ++c) out->blown[c] = m.clip[c] * blown;
+        handle->image.clipLevel *= blown;
         std::memcpy(out->toRec2020, m.toRec2020, sizeof(m.toRec2020));
         out->keepBelow = m.keepBelow;
         out->nearBlack = m.nearBlack;
@@ -145,6 +197,26 @@ RBImage* rb_open_mosaic(const uint8_t* data, size_t size, bool exactBlack, float
         setError(error, errorSize, e.what());
     }
     return nullptr;
+}
+
+void rb_mosaic_find_clip(RBImage* image, RBMosaic* mosaic, const uint16_t* samples, int stride) {
+    // The file may have said it already.
+    if (!image || !mosaic || !samples || mosaic->blown[1] < mosaic->clip[1]) return;
+    const float white = mosaic->black[1] + mosaic->clip[1] / mosaic->gain[1];
+    float level = white;
+    try {
+        level = seriesClip(samples + size_t(mosaic->top) * stride + mosaic->left, stride, mosaic->width, mosaic->height,
+                           mosaic->black[1], white);
+    } catch (const std::bad_alloc&) {
+    }
+    if (!(level < white)) return;
+    float before = 0.0f, after = 0.0f;
+    for (int c = 0; c < 3; ++c) {
+        mosaic->blown[c] = (level - mosaic->black[c]) * mosaic->gain[c];
+        before += mosaic->clip[c];
+        after += mosaic->blown[c];
+    }
+    image->image.clipLevel *= after / before;
 }
 
 RBImage* rb_open_pixels(const uint16_t* rgba, int width, int height, size_t rowBytes, int orientation,
@@ -547,7 +619,10 @@ int rb_dng_extract_stage1_into(const uint8_t* dng, size_t dngSize, RBDngStage1* 
     try {
         rawboy::DngStage1 s1;
         std::string err;
-        if (!rawboy::extractDngStage1(dng, dngSize, s1, err, [&](int w, int h) { return place(context, w, h); })) {
+        const auto at = [&](int w, int h) { return place(context, w, h); };
+        std::string compressed;
+        if (!rawboy::extractDngStage1(dng, dngSize, s1, err, at) &&
+            !rawboy::extractCompressedMosaic(dng, dngSize, s1, compressed, at)) {
             setError(error, errorSize, err);
             return -1;
         }

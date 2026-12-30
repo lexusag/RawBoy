@@ -183,10 +183,11 @@ final class IntervalRecorder: ObservableObject {
     // MARK: - The series
 
     /** Begins a series; the camera holds its exposure, white balance and focus already. Throws when the package can't be made. */
-    func start(_ camera: IntervalCamera, smooth: Bool) throws {
+    func start(_ camera: IntervalCamera, smooth: Bool, compress: Bool = false) throws {
         guard run == nil else { return }
         var m = try TimelapseStore.create(kind: .rawFrames)
         m.series = .init(interval: settings.step, planned: settings.frames ?? 0, format: settings.format, smooth: smooth)
+        m.series?.compress = compress && IntervalSettings.compresses(settings.format, onDrive: drive != nil) ? true : nil
         m.series?.drive = drive?.bookmark
         m.series?.driveName = drive?.name
         let folder = drive?.url.appendingPathComponent(m.id, isDirectory: true) ?? TimelapseStore.framesURL(m.id)

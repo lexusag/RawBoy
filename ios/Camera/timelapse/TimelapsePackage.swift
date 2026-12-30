@@ -11,6 +11,7 @@ import Foundation
  *         frames.jsonl    RAW series: a line per frame (IntervalFrame), added after its file
  *         clip.mov        RAW series: the last video exported, for "Keep only the video"
  *         cover.jpg       first frame for the gallery tile
+ *         compress.json   RAW series: the frames whose compression failed, while it goes on (SeriesCompressor)
  *         motion.bin      (later) the phone's motion for stabilization
  *
  * No UIKit, so the engine tests compile it.
@@ -46,6 +47,11 @@ struct TimelapseManifest: Codable, Equatable {
         var planned: Int
         var format: IntervalFormat
         var smooth = false
+        /**
+         * The frames are to be stored as lossy JPEG XL once the series is over: the Compress RAW setting as it was at the
+         * start. False: that is done. Nil: not asked for.
+         */
+        var compress: Bool?
         /** Why it ended; nil while it runs (or a crash: `removeUnfinished` puts `interrupted`). */
         var ended: IntervalEnd?
         /** The folder of the frames on an external drive, as a bookmark, and the drive's name; nil = in the package. */
@@ -283,6 +289,8 @@ enum TimelapseStore {
 
     /** The series being shot now: no sweep touches it, however long it runs. Main thread only. */
     nonisolated(unsafe) static var live: String?
+    /** A timelapse's editor is on screen. Main thread only. */
+    nonisolated(unsafe) static var editorOpen = false
 
     private static func ensureRoot() {
         guard !FileManager.default.fileExists(atPath: root.path) else { return }

@@ -18,6 +18,7 @@ final class MosaicDevelop: @unchecked Sendable {
         var black: SIMD4<Float>
         var gain: SIMD4<Float>
         var clip: SIMD4<Float>
+        var blown: SIMD4<Float>
         var red: SIMD4<Float>
         var green: SIMD4<Float>
         var blue: SIMD4<Float>
@@ -114,7 +115,8 @@ final class MosaicDevelop: @unchecked Sendable {
         var u = Uniforms(size: SIMD2(m.width, m.height), origin: SIMD2(m.left, m.top), stride: Int32(mosaic.stride),
                          colour: SIMD4(m.colour.0, m.colour.1, m.colour.2, m.colour.3),
                          black: SIMD4(m.black.0, m.black.1, m.black.2, 0), gain: SIMD4(m.gain.0, m.gain.1, m.gain.2, 0),
-                         clip: SIMD4(m.clip.0, m.clip.1, m.clip.2, 0), red: SIMD4(r.0, r.1, r.2, 0), green: SIMD4(r.3, r.4, r.5, 0),
+                         clip: SIMD4(m.clip.0, m.clip.1, m.clip.2, 0),
+                         blown: SIMD4(m.blown.0, m.blown.1, m.blown.2, 0), red: SIMD4(r.0, r.1, r.2, 0), green: SIMD4(r.3, r.4, r.5, 0),
                          blue: SIMD4(r.6, r.7, r.8, 0), keepBelow: m.keepBelow, nearBlack: m.nearBlack,
                          noiseScale: mosaic.noise.scale, noiseOffset: mosaic.noise.offset,
                          grid: SIMD4(m.spacingH, m.spacingV, m.originH, m.originV), points: SIMD2(m.pointsH, m.pointsV))

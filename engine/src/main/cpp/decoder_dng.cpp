@@ -112,12 +112,11 @@ struct LibRawWay {
 };
 
 /** False when the original wasn't read by LibRaw either, or a tag is missing: the usual conversion then. Before stage 3. */
-bool libRawWay(dng_negative& negative, LibRawWay& out) {
+bool libRawWay(dng_negative& negative, const dng_rect& frame, LibRawWay& out) {
     const dng_mosaic_info* mosaic = negative.GetMosaicInfo();
     if (negative.ColorChannels() != 3 || !negative.HasCameraNeutral()) return false;
     // iPhone selfie Bayer DNGs (see decodeWithLibRaw): the SDK reads their originals too, and their edits hold its white.
     const dng_exif* exif = negative.GetExif();
-    const dng_rect frame = negative.Stage2Image()->Bounds();
     if (mosaic && frame.H() > frame.W() && exif && std::string(exif->fMake.Get()) == "Apple") return false;
 
     dng_camera_profile profile;
@@ -209,6 +208,20 @@ void cutBelowBlack(dng_negative& negative, float footroom) {
 /** How far lossy JPEG XL spreads the pile of clipped samples, of 65535 (distance 0.2, an iPhone's Bayer raw). */
 constexpr float kLossySpread = 240.0f;
 
+/** LibRaw's rgb_cam (sRGB -> camera with each row summing to 1, so white stays white, inverted) on to Rec.2020. */
+bool matricesOf(const LibRawWay& way, Mat3& toRec2020, Mat3& xyzFromCam) {
+    Mat3 camFromRgb = multiply(way.camFromXyz, kSrgbToXyz);
+    for (auto& row : camFromRgb.m) {
+        const double sum = row[0] + row[1] + row[2];
+        if (!(sum > 0)) return false;
+        for (double& v : row) v /= sum;
+    }
+    Mat3 rgbFromCam{};
+    if (!invert(camFromRgb, rgbFromCam) || !invert(way.camFromXyz, xyzFromCam)) return false;
+    toRec2020 = multiply(kSrgbToRec2020, rgbFromCam);
+    return true;
+}
+
 /**
  * [cam] (camera RGB, 0..1 of the file's range, sensor orientation) -> out.rgb, step for step as decodeWithLibRaw does it.
  * out.lens holds the OpcodeList3 the SDK was kept from applying, if any. [note]: clipNote. [lossy]: the samples were
@@ -216,16 +229,8 @@ constexpr float kLossySpread = 240.0f;
  */
 bool convertAsLibRaw(const std::vector<float>& cam, int w, int h, bool cfa, const LibRawWay& way, bool clipPlateau,
                      const ClipNote& note, bool lossy, float exposure, float pedestal, DecodedImage& out) {
-    // LibRaw's rgb_cam: sRGB -> camera with each row summing to 1 (white stays white), inverted.
-    Mat3 camFromRgb = multiply(way.camFromXyz, kSrgbToXyz);
-    for (auto& row : camFromRgb.m) {
-        const double sum = row[0] + row[1] + row[2];
-        if (!(sum > 0)) return false;
-        for (double& v : row) v /= sum;
-    }
-    Mat3 rgbFromCam{}, xyzFromCam{};
-    if (!invert(camFromRgb, rgbFromCam) || !invert(way.camFromXyz, xyzFromCam)) return false;
-    const Mat3 toRec2020 = multiply(kSrgbToRec2020, rgbFromCam);
+    Mat3 toRec2020{}, xyzFromCam{};
+    if (!matricesOf(way, toRec2020, xyzFromCam)) return false;
     float m[9];
     for (int r = 0; r < 3; ++r)
         for (int c = 0; c < 3; ++c) m[r * 3 + c] = static_cast<float>(toRec2020.m[r][c]) * exposure / 65535.0f;
@@ -292,7 +297,187 @@ bool convertAsLibRaw(const std::vector<float>& cam, int w, int h, bool cfa, cons
     return true;
 }
 
+/** RawBoy Camera's compressed Bayer raw, parsed and not decoded. */
+struct PackedMosaic {
+    dng_host host;
+    dng_stream stream;
+    dng_info info;
+    AutoPtr<dng_negative> negative;
+    dng_rect frame;          // the active area
+    uint32_t black = 0;      // the BlackLevel tag: what the LinearizationTable gives for black, of 65535
+    LibRawWay way;
+
+    PackedMosaic(const uint8_t* data, size_t size) : stream(data, static_cast<uint32>(size)) {}
+
+    /** False for any other file, older builds' compressed ones (no table) included: they take the full decode. */
+    bool parse(const uint8_t* data, size_t size) {
+        info.Parse(host, stream);
+        info.PostParse(host);
+        if (!info.IsValidDNG()) return false;
+        const dng_ifd& main = *info.fIFD[info.fMainIndex];
+        if (main.fCompression != ccJXL || !(main.fJXLDistance > 0.0f) || !clipNote(info, data, size).present ||
+            main.fPhotometricInterpretation != piCFA || main.fLinearizationTableCount == 0 ||
+            main.fWhiteLevel[0] != 65535.0)
+            return false;
+        negative.Reset(CameraNegative::make(host));
+        negative->Parse(host, stream, info);
+        negative->PostParse(host, stream, info);
+        const dng_mosaic_info* mosaic = negative->GetMosaicInfo();
+        if (!mosaic || !mosaic->IsColorFilterArray() || mosaic->fCFAPatternSize != dng_point(2, 2)) return false;
+        frame = main.fActiveArea.IsEmpty() ? dng_rect(main.fImageLength, main.fImageWidth) : main.fActiveArea;
+        const double level = main.fBlackLevel[0][0][0];
+        if (!(level > 0 && level < 65535) || level != std::floor(level)) return false;
+        black = static_cast<uint32_t>(level);
+        return libRawWay(*negative, frame, way);
+    }
+};
+
 }  // namespace
+
+bool readCompressedMosaic(const uint8_t* data, size_t size, DecodedImage& out, Mosaic& mosaic, std::string& error,
+                          const BlackFix& blackFix) {
+    try {
+        PackedMosaic packed(data, size);
+        Mat3 toRec2020{}, xyzFromCam{};
+        if (!blackFix.any() || !packed.parse(data, size) || !matricesOf(packed.way, toRec2020, xyzFromCam)) {
+            error = "not a compressed Bayer raw of the camera's";
+            return false;
+        }
+        dng_negative& negative = *packed.negative;
+        const dng_mosaic_info& cfa = *negative.GetMosaicInfo();
+        mosaic.width = static_cast<int>(packed.frame.W());
+        mosaic.height = static_cast<int>(packed.frame.H());
+        mosaic.left = mosaic.top = 0;  // the samples are the active area alone
+        for (int i = 0; i < 4; ++i) {
+            const uint8 key = cfa.fCFAPattern[i / 2][i % 2];
+            mosaic.colour[i] = key <= 2 ? key : 1;
+        }
+        const double baseline = negative.BaselineExposure();
+        const bool hasBaseline = baseline > -10.0 && baseline < 10.0;
+        if (hasBaseline) out.baselineExposure = static_cast<float>(baseline);
+        const float scale = hasBaseline ? static_cast<float>(std::exp2(baseline)) : 1.0f;
+        for (int r = 0; r < 3; ++r)
+            for (int c = 0; c < 3; ++c) mosaic.toRec2020[r * 3 + c] = static_cast<float>(toRec2020.m[r][c]) * scale;
+        const double range = 65535.0 - packed.black;
+        const double least = std::min({packed.way.neutral[0], packed.way.neutral[1], packed.way.neutral[2]});
+        for (int c = 0; c < 3; ++c) {
+            const double mul = least / packed.way.neutral[c];
+            mosaic.black[c] = static_cast<float>(packed.black);
+            mosaic.gain[c] = static_cast<float>(mul / range);
+            mosaic.clip[c] = static_cast<float>(mul);
+        }
+        // Noted before the compression, which smears the pile. A sensor clips at one level: greens often have no sharp one.
+        const ClipNote note = clipNote(packed.info, data, size);
+        const float level = std::max({note.plateau[0], note.plateau[1], note.plateau[2]});
+        if (level >= 0.7f && level < 0.995f) mosaic.blown = level;
+        // exactBlack's automatic pedestal (0.25% of the range).
+        const float pedestal = blackFix.pedestal == 0.0f ? 0.0f : 0.0025f;
+        mosaic.keepBelow = -pedestal * scale;
+        mosaic.nearBlack = 2.0f * pedestal;
+        out.clipLevel = (mosaic.clip[0] + mosaic.clip[1] + mosaic.clip[2]) / 3.0f * scale;
+
+        LensOpcodes lens;
+        parseDngOpcodes(data, size, lens);
+        // OpcodeList2 was applied to the samples before they were compressed.
+        lens.gainMaps.erase(std::remove_if(lens.gainMaps.begin(), lens.gainMaps.end(),
+                                           [](const GainMap& g) { return g.list != 3; }),
+                            lens.gainMaps.end());
+        mosaicShading(lens, mosaic, out);
+
+        out.orientation = static_cast<int>(negative.Orientation().GetTIFF());
+        const bool swap = out.orientation >= 5 && out.orientation <= 8;
+        out.width = swap ? mosaic.height : mosaic.width;
+        out.height = swap ? mosaic.width : mosaic.height;
+        out.sensorWidth = mosaic.width;
+        out.sensorHeight = mosaic.height;
+        out.lens = std::move(lens);
+        whiteOfNeutral(xyzFromCam, {packed.way.neutral[0], packed.way.neutral[1], packed.way.neutral[2]}, out.whiteX,
+                       out.whiteY);
+        out.decoder = "mosaic";
+        if (const dng_exif* exif = negative.GetExif()) {
+            out.camera = std::string(exif->fMake.Get()) + " " + negative.ModelName().Get();
+            out.lensName = exif->fLensName.Get();
+            out.iso = static_cast<float>(exif->fISOSpeedRatings[0]);
+            readMetadata(*exif, out.metadata);
+        }
+        return true;
+    } catch (const dng_exception& e) {
+        error = "DNG SDK error " + std::to_string(e.ErrorCode());
+    } catch (const std::bad_alloc&) {
+        error = "DNG SDK: out of memory";
+    } catch (...) {
+        error = "DNG SDK: unknown error";
+    }
+    return false;
+}
+
+bool extractCompressedMosaic(const uint8_t* data, size_t size, DngStage1& out, std::string& error,
+                             const std::function<uint16_t*(int, int)>& place) {
+    out = DngStage1{};
+    try {
+        PackedMosaic packed(data, size);
+        if (!packed.parse(data, size)) {
+            error = "not a compressed Bayer raw of the camera's";
+            return false;
+        }
+        dng_negative& negative = *packed.negative;
+        negative.ReadStage1Image(packed.host, packed.stream, packed.info);
+        negative.BuildStage2Image(packed.host);
+        const dng_image* stage2 = negative.Stage2Image();
+        const dng_rect bounds = stage2 ? stage2->Bounds() : dng_rect();
+        if (!stage2 || stage2->Planes() != 1 || stage2->PixelType() != ttShort || bounds.W() != packed.frame.W() ||
+            bounds.H() != packed.frame.H()) {
+            error = "unexpected linear image in the compressed raw";
+            return false;
+        }
+        out.width = static_cast<int>(bounds.W());
+        out.height = static_cast<int>(bounds.H());
+        uint16_t* to = place(out.width, out.height);
+        if (!to) {
+            error = "out of memory";
+            return false;
+        }
+        dng_pixel_buffer buffer(bounds, 0, 1, ttShort, pcInterleaved, to);
+        stage2->Get(buffer);
+        // Stage 2's own black, moved to the tag's if the SDK chose another.
+        const int from = negative.Stage3BlackLevel(), level = static_cast<int>(packed.black);
+        if (from != level) {
+            const double k = double(65535 - level) / (65535 - from);
+            parallelRows(out.height, [&](int begin, int end) {
+                for (size_t i = size_t(begin) * out.width; i < size_t(end) * out.width; ++i)
+                    to[i] = static_cast<uint16_t>(std::clamp(std::lround((to[i] - from) * k) + level, 0L, 65535L));
+            });
+        }
+        std::fill(std::begin(out.black), std::end(out.black), static_cast<float>(packed.black));
+        out.white = 65535.0f;
+        const dng_mosaic_info& cfa = *negative.GetMosaicInfo();
+        for (int i = 0; i < 4; ++i) {
+            const uint8 key = cfa.fCFAPattern[i / 2][i % 2];
+            out.cfa[i] = key <= 2 ? key : 1;
+        }
+        for (int c = 0; c < 3; ++c) out.asShotNeutral[c] = static_cast<float>(packed.way.neutral[c]);
+        if (negative.HasNoiseProfile()) {
+            const dng_noise_profile& profile = negative.NoiseProfile();
+            if (profile.IsValid() && profile.NumFunctions() > 0) {
+                double scale = 0, offset = 0;
+                for (uint32 i = 0; i < profile.NumFunctions(); ++i) {
+                    scale += profile.NoiseFunction(i).Scale();
+                    offset += profile.NoiseFunction(i).Offset();
+                }
+                out.noiseScale = static_cast<float>(scale / profile.NumFunctions());
+                out.noiseOffset = static_cast<float>(offset / profile.NumFunctions());
+            }
+        }
+        return true;
+    } catch (const dng_exception& e) {
+        error = "DNG SDK error " + std::to_string(e.ErrorCode());
+    } catch (const std::bad_alloc&) {
+        error = "DNG SDK: out of memory";
+    } catch (...) {
+        error = "DNG SDK: unknown error";
+    }
+    return false;
+}
 
 bool decodeWithDngSdk(const uint8_t* data, size_t size, DecodedImage& out, std::string& error, const BlackFix& black) {
     try {
@@ -318,7 +503,7 @@ bool decodeWithDngSdk(const uint8_t* data, size_t size, DecodedImage& out, std::
         negative->ReadStage1Image(host, stream, info);
         negative->BuildStage2Image(host);
         LibRawWay way;
-        const bool asLibRaw = note.present && libRawWay(*negative, way);
+        const bool asLibRaw = note.present && libRawWay(*negative, negative->Stage2Image()->Bounds(), way);
         const bool cfa = negative->GetMosaicInfo() != nullptr;
         // LibRaw's path blends highlights before any lens gain and leaves the warp and the vignette to the GPU. Applied by the
         // SDK, they come first, and light they lift past the white level is cut. (Its frame is the file's active area.)

@@ -12,7 +12,8 @@ struct MosaicUniforms {
     int4 colour;      // of the 2x2 pattern: 0 R, 1 G, 2 B
     float4 black;     // by colour
     float4 gain;
-    float4 clip;
+    float4 clip;      // the white level
+    float4 blown;     // where the sensor clips, often lower
     float4 red;       // rows of the matrix to Rec.2020
     float4 green;
     float4 blue;
@@ -130,7 +131,7 @@ static float3 mosaicBlend(float3 c, float3 clip) {
 /** Balanced camera colour at [at] (fractions of the visible area) to Rec.2020. */
 static float4 mosaicColourOf(float3 c, float2 at, texture2d<float> shading, constant MosaicUniforms& u) {
     constexpr sampler s(filter::linear, address::clamp_to_edge);
-    c = mosaicBlend(c, u.clip.rgb);
+    c = mosaicBlend(c, u.blown.rgb);
     if (u.points.x * u.points.y > 1) {
         c *= shading.sample(s, ((at - u.grid.zw) / u.grid.xy + 0.5) / float2(u.points)).rgb;
     }
