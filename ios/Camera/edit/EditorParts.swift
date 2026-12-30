@@ -108,12 +108,14 @@ struct ValueItem: Identifiable {
     let home: Bool
     /** It switches or opens something, and has nothing to put on the ruler or to put back. */
     var opens = false
+    /** It can't be used on this photo; a tap still says why. */
+    var dimmed = false
     let pick: () -> Void
     var reset: () -> Void = {}
 
     /** Yellow is the one the ruler turns; dim, and the number more so, is one nobody has changed. */
-    var nameColor: Color { selected ? NoticeColors.lock : .white.opacity(home ? 0.72 : 1) }
-    var numberColor: Color { selected ? NoticeColors.lock : .white.opacity(home ? 0.4 : 1) }
+    var nameColor: Color { selected ? NoticeColors.lock : .white.opacity(dimmed ? 0.35 : home ? 0.72 : 1) }
+    var numberColor: Color { selected ? NoticeColors.lock : .white.opacity(dimmed ? 0.25 : home ? 0.4 : 1) }
 }
 
 /** A dark pill in the row of names: done with one tap, or with an arrow the way into a mode, or back out of it. */
@@ -230,6 +232,8 @@ struct ControlPanel<Ruler: View, Right: View, Pinned: View>: View {
     var left: RowAction?
     /** Nothing works but the layers' button and the way back. */
     var enabled = true
+    /** The row's last buttons work all the same: the colour's dropper while there is no value to turn. nil: as [enabled]. */
+    var pinnedEnabled: Bool?
     @ViewBuilder let ruler: Ruler
     /** Right of the ruler. */
     @ViewBuilder let right: Right
@@ -251,6 +255,8 @@ struct ControlPanel<Ruler: View, Right: View, Pinned: View>: View {
         }
     }
     private var dim: Double { enabled ? 1 : 0.4 }
+    private var pinOn: Bool { pinnedEnabled ?? enabled }
+    private var pinDim: Double { pinOn ? 1 : 0.4 }
 
     var body: some View {
         if wide {
@@ -261,15 +267,13 @@ struct ControlPanel<Ruler: View, Right: View, Pinned: View>: View {
                 HStack(spacing: 2) {
                     LayersButton(layers: layers)
                     Spacer(minLength: 0)
-                    Group {
-                        ViewThatFits(in: .horizontal) {
-                            buttons
-                            buttons.environment(\.pillIcons, true)
-                            ScrollView(.horizontal, showsIndicators: false) { buttons }
-                        }
-                        right
+                    ViewThatFits(in: .horizontal) {
+                        buttons
+                        buttons.environment(\.pillIcons, true)
+                        ScrollView(.horizontal, showsIndicators: false) { buttons }
                     }
-                    .opacity(dim).disabled(!enabled)
+                    .opacity(pinDim).disabled(!pinOn)
+                    right.opacity(dim).disabled(!enabled)
                 }
                 .frame(height: 44)
             }
@@ -340,7 +344,7 @@ struct ControlPanel<Ruler: View, Right: View, Pinned: View>: View {
                 }
                 .layoutPriority(1)
                 .padding(.trailing, 8)
-                .opacity(dim).disabled(!enabled)
+                .opacity(pinDim).disabled(!pinOn)
             }
         }
     }
@@ -570,9 +574,11 @@ struct ValueRuler: View {
     let end: () -> Void
     let reset: () -> Void
     let nudge: (Bool) -> Void
+    /** A colour under the ticks: what each value of the ruler does. */
+    var strip: ((Float) -> Color?)?
 
     var body: some View {
-        EditRuler(name: named ? title : nil, scale: scale, value: value, home: home, range: range, enabled: enabled, begin: begin, move: move, end: end, reset: reset)
+        EditRuler(name: named ? title : nil, scale: scale, value: value, home: home, range: range, enabled: enabled, begin: begin, move: move, end: end, reset: reset, strip: strip)
             .accessibilityElement()
             .accessibilityLabel(title)
             .accessibilityValue(spoken)

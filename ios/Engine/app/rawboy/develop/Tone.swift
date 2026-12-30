@@ -250,12 +250,12 @@ public struct ToneHistogram: Sendable {
     }
 
     private static let linear: [Float] = (0..<256).map { decode(Float($0) / 255) }
-    private static func decode(_ v: Float) -> Float { v <= 0.04045 ? v / 12.92 : powf((v + 0.055) / 1.055, 2.4) }
-    private static func encode(_ v: Float) -> Float { v <= 0.0031308 ? v * 12.92 : 1.055 * powf(v, 1 / 2.4) - 0.055 }
+    static func decode(_ v: Float) -> Float { v <= 0.04045 ? v / 12.92 : powf((v + 0.055) / 1.055, 2.4) }
+    static func encode(_ v: Float) -> Float { v <= 0.0031308 ? v * 12.92 : 1.055 * powf(v, 1 / 2.4) - 0.055 }
 
     /** P3_TO_LMS and SRGB_TO_LMS of shaders/tone.glsl, by rows. */
-    private static let lmsP3: [SIMD3<Float>] = [SIMD3(0.48137985, 0.46211837, 0.05650178), SIMD3(0.22883194, 0.65321681, 0.11795124), SIMD3(0.08394576, 0.22416527, 0.69188898)]
-    private static let lmsSrgb: [SIMD3<Float>] = [SIMD3(0.41222147, 0.53633254, 0.05144599), SIMD3(0.21190350, 0.68069955, 0.10739696), SIMD3(0.08830246, 0.28171884, 0.62997870)]
+    static let lmsP3: [SIMD3<Float>] = [SIMD3(0.48137985, 0.46211837, 0.05650178), SIMD3(0.22883194, 0.65321681, 0.11795124), SIMD3(0.08394576, 0.22416527, 0.69188898)]
+    static let lmsSrgb: [SIMD3<Float>] = [SIMD3(0.41222147, 0.53633254, 0.05144599), SIMD3(0.21190350, 0.68069955, 0.10739696), SIMD3(0.08830246, 0.28171884, 0.62997870)]
 
     /** The lightness of an encoded colour, as the encoded grey that is as light (0..255). [p3]: its values are Display P3. */
     public static func light(_ r: Int, _ g: Int, _ b: Int, p3: Bool) -> Float { lab(r, g, b, p3: p3).light }
@@ -335,18 +335,33 @@ public struct TonePicture: Sendable {
         bytes = px
     }
 
-    /** The value (0..1) [c] has around a place given in fractions of the picture: the mean of 5 x 5 pixels, so that noise doesn't pick it. */
-    public func value(_ c: ToneChannel, x: Float, y: Float) -> Float {
+    /** The picture's values are Display P3, else sRGB. */
+    public var isP3: Bool { p3 }
+
+    /**
+     * The mean encoded colour (0..1) of the square of [radius] pixels around a place given in fractions of the picture: what a pick
+     * takes, never one pixel.
+     */
+    public func color(x: Float, y: Float, radius: Int) -> SIMD3<Float> { mean(x: x, y: y, radius: radius) / 255 }
+
+    /** As [color], in 0..255. */
+    private func mean(x: Float, y: Float, radius: Int) -> SIMD3<Float> {
         let cx = min(max(Int(x * Float(width)), 0), width - 1), cy = min(max(Int(y * Float(height)), 0), height - 1)
+        let r = max(radius, 0)
         var sum = SIMD3<Float>.zero, n: Float = 0
-        for j in max(cy - 2, 0)...min(cy + 2, height - 1) {
-            for i in max(cx - 2, 0)...min(cx + 2, width - 1) {
+        for j in max(cy - r, 0)...min(cy + r, height - 1) {
+            for i in max(cx - r, 0)...min(cx + r, width - 1) {
                 let o = (j * width + i) * 4
                 sum += SIMD3(Float(bytes[o]), Float(bytes[o + 1]), Float(bytes[o + 2]))
                 n += 1
             }
         }
-        let m = sum / n
+        return sum / n
+    }
+
+    /** The value (0..1) [c] has around a place given in fractions of the picture: the mean of 5 x 5 pixels, so that noise doesn't pick it. */
+    public func value(_ c: ToneChannel, x: Float, y: Float) -> Float {
+        let m = mean(x: x, y: y, radius: 2)
         switch c {
         case .rgb: return (m.x + m.y + m.z) / 765
         case .luma: return ToneHistogram.light(Int(m.x.rounded()), Int(m.y.rounded()), Int(m.z.rounded()), p3: p3) / 255

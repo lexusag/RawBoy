@@ -390,12 +390,15 @@ struct PhotoEditorView: View {
             .offset(x: slide)
             .frame(width: geo.size.width, height: geo.size.height)
             .overlay {
-                PictureTouches(zoomed: model.zoomCenter != nil, still: model.tab == .crop || model.retouch.healing, picking: model.tone.picking || model.pickingWhite || model.retouch.active, white: model.pickingWhite, healing: model.retouch.healing, model: model, scale: scale, swipe: swipe)
+                PictureTouches(zoomed: model.zoomCenter != nil, still: model.tab == .crop || model.retouch.healing || model.color.isOpen,
+                               picking: model.tone.picking || model.pickingWhite || model.color.picking || model.retouch.active,
+                               white: model.pickingWhite || model.color.picking, rings: model.color.isOpen, healing: model.retouch.healing,
+                               model: model, scale: scale, swipe: swipe)
                     .allowsHitTesting(!waiting)
             }
             .overlay {
-                if model.pickingWhite, !waiting, let photo = model.photo {
-                    WhiteLoupe(image: photo.copy.preview, shader: model.shader, spot: model.loupe, unit: scale)
+                if model.pickingWhite || model.color.picking || model.color.repicking, !waiting, let photo = model.photo {
+                    WhiteLoupe(image: photo.copy.preview, shader: model.shader, spot: model.loupe, unit: scale, ring: loupeRing)
                 }
             }
             .overlay {
@@ -504,7 +507,10 @@ struct PhotoEditorView: View {
 
     /** What a card over the photo's lower edge says, one at a time. */
     @ViewBuilder private var cards: some View {
-        if let words = model.pastedWords, !model.offersPaste, model.tab != .crop {
+        if model.color.isOpen {
+            // The chips and the dropper's words stand there.
+            EmptyView()
+        } else if let words = model.pastedWords, !model.offersPaste, model.tab != .crop {
             pastedCard(words.title, words.text)
                 .opacity(model.comparing ? 0 : 1)
                 .transition(.opacity)
@@ -522,12 +528,21 @@ struct PhotoEditorView: View {
         if model.tab == .crop {
             CropFrame(crop: model.crop, model: model).frame(width: own.width, height: own.height)
         }
+        if model.color.isOpen {
+            ColorTools(color: model.color, model: model, width: max(own.width - 16, 200), below: below)
+        }
         if model.retouch.active {
             ZStack(alignment: .bottom) {
                 RetouchMarks(retouch: model.retouch, model: model)
                 RetouchPills(retouch: model.retouch, model: model, width: max(own.width - 16, 200)).padding(.bottom, below + 6)
             }
         }
+    }
+
+    /** The colour under the finger of the Color Editor's dropper; nil: another dropper's loupe. */
+    private var loupeRing: Color? {
+        guard model.color.isOpen else { return nil }
+        return model.color.under.map { model.color.color($0) } ?? .gray
     }
 
     // MARK: - From photo to photo
@@ -744,7 +759,9 @@ struct PhotoEditorView: View {
     }
 
     /** Beside the photo the counter stands low, where nothing else is. */
-    private var counterBelow: Bool { [.adjust, .look, .crop].contains(model.tab) && !model.tone.active && !model.layers.busy && !model.pickingWhite }
+    private var counterBelow: Bool {
+        [.adjust, .look, .crop].contains(model.tab) && !model.tone.active && !model.color.isOpen && !model.layers.busy && !model.pickingWhite
+    }
 
     /** Which photo this is, and which file of it is edited. */
     private var countAndFile: some View {
@@ -781,7 +798,7 @@ struct PhotoEditorView: View {
     }
 
     private var showsTips: Bool {
-        model.stage == .ready && !model.offersPaste && !model.tone.active && !model.layers.busy && !model.pickingWhite && !model.comparing && (model.tab == .look || model.tab == .adjust)
+        model.stage == .ready && !model.offersPaste && !model.tone.active && !model.color.isOpen && !model.layers.busy && !model.pickingWhite && !model.comparing && (model.tab == .look || model.tab == .adjust)
     }
 
     /** Beside the photo: what is edited, the values in a list, the ruler and the buttons under it. */
@@ -864,7 +881,7 @@ struct PhotoEditorView: View {
     private var hintKey: String? { hint.map { "\(model.item.id) \($0)" } }
 
     @ViewBuilder private var histogram: some View {
-        if model.histogramShown, !model.tone.active, !model.layers.movingAll, model.tab != .crop, !hintShown, !model.comparing, !model.restored, model.photo != nil, model.histogram != nil {
+        if model.histogramShown, !model.tone.active, !model.color.isOpen, !model.layers.movingAll, model.tab != .crop, !hintShown, !model.comparing, !model.restored, model.photo != nil, model.histogram != nil {
             HistogramView(histogram: model.histogram, cornerRadius: 12, background: 0.6, shares: false, onTap: model.toggleClipping)
                 .frame(width: 80, height: 36)
                 .overlay { if model.clipping { RoundedRectangle(cornerRadius: 12).strokeBorder(NoticeColors.lock, lineWidth: 2) } }
@@ -993,6 +1010,8 @@ struct EditRuler: View {
     let move: (Float) -> Void
     let end: () -> Void
     let reset: () -> Void
+    /** A thin line under the ticks in the colours of their values. */
+    var strip: ((Float) -> Color?)?
 
     @State private var from: Float?
     @State private var at: Float?
@@ -1007,6 +1026,22 @@ struct EditRuler: View {
         ZStack(alignment: .top) {
             Canvas { context, size in
                 let middle = size.width / 2
+                if let strip {
+                    // In short pieces, each of the value that stands there; past the ruler's ends there is none.
+                    let piece: CGFloat = 4, anywhere: ClosedRange<Float> = -100_000...100_000
+                    let start: Float = at ?? value
+                    let top: CGFloat = Self.line + 9
+                    var x: CGFloat = 0
+                    while x < size.width {
+                        let travel: CGFloat = x + piece / 2 - middle
+                        let v: Float = scale.dragged(from: start, travel: Float(travel), in: anywhere)
+                        if range.contains(v), let color = strip(v) {
+                            let bar = CGRect(x: x, y: top, width: piece + 0.5, height: 3)
+                            context.fill(Path(bar), with: .color(color))
+                        }
+                        x += piece
+                    }
+                }
                 for t in scale.ticks(at: at ?? value, reach: Float(middle) + 24, in: range) {
                     let x = middle + CGFloat(t.x)
                     let h: CGFloat = t.label != nil ? 16 : 8
@@ -1081,8 +1116,10 @@ private struct PictureTouches: UIViewRepresentable {
     let still: Bool
     /** The curve's dropper is on: a tap picks the tone there. */
     let picking: Bool
-    /** The white balance's dropper is on: a finger held or moved picks too, with a loupe, and zooming takes two. */
+    /** The white balance's or a colour's dropper is on: a finger held or moved picks too, with a loupe, and zooming takes two. */
     let white: Bool
+    /** The Color Editor is open: a finger on the ring of the colour in hand takes it along. */
+    let rings: Bool
     /** One finger paints, two move the photo. */
     let healing: Bool
     let model: PhotoEditorModel
@@ -1125,8 +1162,8 @@ private struct PictureTouches: UIViewRepresentable {
         let across = !zoomed && !still && !white
         if c.across.isEnabled != across { c.across.isEnabled = across }
         if c.pick.isEnabled != picking { c.pick.isEnabled = picking }
-        if c.dropper.isEnabled != white {
-            c.dropper.isEnabled = white
+        if c.dropper.isEnabled != (white || rings) { c.dropper.isEnabled = white || rings }
+        if c.double.isEnabled == white {
             c.hold.isEnabled = !white
             c.double.isEnabled = !white
         }
@@ -1184,6 +1221,15 @@ private struct PictureTouches: UIViewRepresentable {
             return abs(v.x) > abs(v.y)
         }
 
+        /** With the Color Editor's dropper off, its recognizer is for the ring alone, and the ring is for nothing else. */
+        func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            guard model.color.isOpen, !model.color.picking else { return true }
+            let p = touch.location(in: g.view)
+            let onRing = model.colorRing.map { hypot(p.x - $0.x, p.y - $0.y) <= 22 } ?? false
+            if g === dropper { return onRing }
+            return !(onRing && (g === pan || g === hold || g === double || g === pick))
+        }
+
         /** In Retouch a tap picks and two zoom: the first waits for the second. */
         func gestureRecognizer(_ a: UIGestureRecognizer, shouldRequireFailureOf b: UIGestureRecognizer) -> Bool {
             a === pick && model.retouch.active && (b as? UITapGestureRecognizer)?.numberOfTapsRequired == 2
@@ -1211,9 +1257,9 @@ private struct PictureTouches: UIViewRepresentable {
             switch g.state {
             case .began, .changed:
                 let p = at(g)
-                model.holdDropper(p.0, p.1)
-            case .ended: model.letGoOfDropper()
-            case .cancelled, .failed: model.letGoOfDropper(take: false)
+                if model.color.isOpen { model.holdColor(p.0, p.1) } else { model.holdDropper(p.0, p.1) }
+            case .ended: if model.color.isOpen { model.letGoOfColor() } else { model.letGoOfDropper() }
+            case .cancelled, .failed: if model.color.isOpen { model.letGoOfColor(take: false) } else { model.letGoOfDropper(take: false) }
             default: break
             }
         }

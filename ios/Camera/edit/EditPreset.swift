@@ -16,7 +16,7 @@ struct EditPreset: Identifiable, Equatable {
         self.name = name
         self.date = date
         self.edits = edits
-        functions = CaptureRecipe.functions(withLab: edits.hasLab)
+        functions = CaptureRecipe.functions(withLab: edits.hasLab, withColors: edits.hasColors)
     }
 
     func json() throws -> Data {

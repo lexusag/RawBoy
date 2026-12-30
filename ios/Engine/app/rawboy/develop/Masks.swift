@@ -74,11 +74,14 @@ public struct LayerAdjust: Equatable, Sendable {
     public var retouch: Float = 0
     /** Levels and curves inside the mask, after the photo's own (RawBoy Camera's editor). */
     public var tone = Tone.none
+    /** The Color Editor inside the mask, after the photo's own colours and those of the layers before. */
+    public var colorEdits: [ColorEdit] = []
 
     public init(exposure: Float = 0, contrast: Float = 0, highlights: Float = 0, shadows: Float = 0,
                 temperature: Float = 0, tint: Float = 0, saturation: Float = 0, clarity: Float = 0,
-                lensBlur: Float = 0, retouch: Float = 0, tone: Tone = .none) {
+                lensBlur: Float = 0, retouch: Float = 0, tone: Tone = .none, colorEdits: [ColorEdit] = []) {
         self.tone = tone
+        self.colorEdits = colorEdits
         self.lensBlur = lensBlur
         self.retouch = retouch
         self.exposure = exposure
@@ -92,6 +95,13 @@ public struct LayerAdjust: Equatable, Sendable {
     }
 
     public var isZero: Bool { self == LayerAdjust() }
+
+    /** As [isZero], but a colour that was only picked or is off counts for nothing: the layer is kept and not drawn. */
+    var drawsNothing: Bool {
+        var a = self
+        a.colorEdits.removeAll { !$0.changesPicture }
+        return a.isZero
+    }
 }
 
 public struct MaskLayer: Equatable, Sendable {
@@ -118,7 +128,7 @@ public struct MaskLayer: Equatable, Sendable {
     }
 
     /** True when the layer can't change the image (off, transparent or no adjustments). */
-    public var isIdentity: Bool { !enabled || opacity <= 0 || adjust.isZero }
+    public var isIdentity: Bool { !enabled || opacity <= 0 || adjust.drawsNothing }
 
     /** A gradient, or at least one stroke (an empty brush layer has nothing to mask with). */
     public var hasMask: Bool { !shape.isBrush || !strokes.isEmpty }
@@ -184,7 +194,12 @@ public enum Masks {
 
     /** The layers as a preset keeps them: gradients without strokes; brush-only layers are dropped. */
     public static func forPreset(_ layers: [MaskLayer]) -> [MaskLayer] {
-        layers.filter { !$0.shape.isBrush }.map { var l = $0; l.strokes = []; return l }
+        layers.filter { !$0.shape.isBrush }.map { layer in
+            var l = layer
+            l.strokes = []
+            l.adjust.colorEdits = l.adjust.colorEdits.map(\.unplaced)
+            return l
+        }
     }
 
     // Preset files and a photo's edits (the same JSON as web's Masks.ts writes). Presets never write or read strokes.
@@ -241,6 +256,7 @@ public enum Masks {
             "retouch": num(a.retouch),
         ]
         if !a.tone.isIdentity { adjust["tone"] = a.tone.toJson() }
+        if !a.colorEdits.isEmpty { adjust["colorEdits"] = ColorEdit.toJson(a.colorEdits) }
         var json: [String: Any] = [
             "name": l.name, "enabled": l.enabled, "opacity": num(l.opacity), "invert": l.invert,
             "shape": shape,
@@ -304,7 +320,7 @@ public enum Masks {
                 shadows: adj("shadows", 100), temperature: adj("temperature", 100), tint: adj("tint", 100),
                 saturation: adj("saturation", 100), clarity: adj("clarity", 100),
                 lensBlur: num(a, "lensBlur", 0, 100) ?? 0, retouch: num(a, "retouch", 0, 100) ?? 0,
-                tone: Tone.parse(a["tone"])),
+                tone: Tone.parse(a["tone"]), colorEdits: ColorEdit.parse(a["colorEdits"])),
             strokes: strokes ? ((o["strokes"] as? [Any]) ?? []).compactMap(parseStroke) : [])  // never from presets
     }
 

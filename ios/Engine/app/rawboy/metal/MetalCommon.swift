@@ -292,7 +292,7 @@ struct DevelopProgram {
             "uBrushMask": inputs.brush, "uFilmLut": inputs.filmLut, "uPrintLut": inputs.printLut,
             "uFlare": inputs.flare, "uFx": inputs.fx,
             "uBokeh": inputs.bokeh, "uDepthMap": inputs.depth, "uToneTable": inputs.tone,
-            "uFinishTable": inputs.finish, "uHaloMap": inputs.haloMap,
+            "uFinishTable": inputs.finish, "uHaloMap": inputs.haloMap, "uColorTable": inputs.colors,
         ]
     }
 
@@ -375,6 +375,7 @@ struct DevelopProgram {
         u.float("uCurveOn", p.curve != nil ? 1 : 0)
         if let curve = p.curve { u.array("uCurve", curve, components: 3) }
         if let t = p.tone?.parts { u.vec4("uToneParts", t[0], t[1], t[2], t[3]) }
+        if let f = p.colors?.flags { u.vec4("uColorEdit", f.x, f.y, f.z, f.w) }
         if p.haloSource != nil { u.vec4("uFilmHalo", p.filmHalo[0], p.filmHalo[1], p.filmHalo[2], p.filmHalo[3]) }
         if let t = p.finish?.parts { u.vec4("uFinishParts", t[0], t[1], t[2], t[3]) }
         u.vec2("uTexel", 1 / Float(g.textureWidth), 1 / Float(g.textureHeight))
@@ -583,6 +584,8 @@ final class DevelopTextures {
     /** The editor's levels and curves (ToneTable, RGBA32F, read with texelFetch). */
     private(set) var tone: MTLTexture
     private(set) var finish: MTLTexture
+    /** The Color Editor's colours (ColorTable, RGBA32F, read with texelFetch). */
+    private(set) var colors: MTLTexture
     /** The light that halates, spread (FilmHalo); the renderers make it with `encodeHalo`, after `bind`. */
     private(set) var haloMap: MTLTexture
     private var haloSource: MTLTexture
@@ -615,6 +618,7 @@ final class DevelopTextures {
     private var uploadedFx: FxData?
     private var uploadedTone: [ToneTable?] = []
     private var uploadedFinish: FinishTable?
+    private var uploadedColors: ColorTable?
     private var uploadedDepth: DepthMap?
     private var uploadedDepthBase: [UInt16]?
     private var uploadedDepthEdge: Float = -1
@@ -655,6 +659,7 @@ final class DevelopTextures {
         fx = empty(.rgba32Float)
         tone = empty(.rgba32Float)
         finish = empty(.rgba32Float)
+        colors = empty(.rgba32Float)
         haloMap = empty(.rgba16Float)
         haloSource = haloMap
     }
@@ -702,6 +707,7 @@ final class DevelopTextures {
         bindFx(p.fx.data)
         bindTone([p.tone] + p.layers.tones)
         bindFinish(p.finish)
+        bindColors(p.colors)
         bindDepth(p.depthMap, base: p.base, edge: p.depthEdge)
         bokehTexture.bind(p, brush: brush, depth: depth, base: base, censor: censor)  // after the brush atlas and depth map: its mask pass reads them
     }
@@ -758,6 +764,17 @@ final class DevelopTextures {
         }
         tone = tex
         uploadedTone = tables
+    }
+
+    /** The Color Editor's table: a new texture for each change, as the one before may still be read by a frame in flight. */
+    private func bindColors(_ table: ColorTable?) {
+        guard let table, table !== uploadedColors, let tex = ctx.makeTexture(.rgba32Float, ColorTable.width, ColorTable.rows) else { return }
+        table.data.withUnsafeBufferPointer {
+            tex.replace(region: MTLRegionMake2D(0, 0, ColorTable.width, ColorTable.rows), mipmapLevel: 0,
+                        withBytes: $0.baseAddress!, bytesPerRow: ColorTable.width * 16)
+        }
+        colors = tex
+        uploadedColors = table
     }
 
     private func bindFinish(_ table: FinishTable?) {

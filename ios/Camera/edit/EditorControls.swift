@@ -7,6 +7,7 @@ extension PhotoEditorModel {
         func to(_ title: String, _ action: @escaping () -> Void) -> RowAction {
             RowAction(id: "editor.row.back", title: tr(title), spoken: tr("Back to %s", tr(title)), arrow: .back, action: action)
         }
+        if color.isOpen { return to("Adjust") { [color] in color.close() } }
         if tone.active {
             if tone.inFinish { return to("Tone") { [tone] in tone.show(.basic) } }
             return to("Adjust") { [weak self] in
@@ -28,7 +29,28 @@ extension PhotoEditorModel {
     }
 
     /** The same beside the photo, where all of Adjust is one list. */
-    var sideBack: RowAction? { tab == .adjust && layers.onPhoto && !tone.active && onMore ? nil : back }
+    var sideBack: RowAction? {
+        // The column says where it is: there is no row of names to show it.
+        if color.isOpen {
+            return RowAction(id: "editor.row.back", title: tr("Colors"), spoken: tr("Back to %s", tr("Adjust")), arrow: .back) { [color] in color.close() }
+        }
+        return tab == .adjust && layers.onPhoto && !tone.active && onMore ? nil : back
+    }
+
+    /** The way into the Color Editor, as a value of the row: how many colours there are, or that one can be picked. */
+    var colorsCell: ValueItem {
+        let n: Int = ColorPick.list(params, layer: layers.layer?.id).count
+        let colorless: Bool = ColorPick.isColorless(params)
+        var text = "\(n)"
+        var spoken = "\(n)"
+        if n == 0 {
+            text = tr("Pick") + " \u{203A}"
+            spoken = tr("Pick")
+        }
+        if colorless { spoken = tr("A black and white photo has no colors to pick") }
+        return ValueItem(id: "editor.colors", title: tr("Colors"), text: text, spoken: spoken,
+                         selected: false, home: n == 0, opens: true, dimmed: colorless, pick: color.open)
+    }
 }
 
 /** What the open tab has for the photo or a part of it: under the photo, or beside it (design page 40). */
@@ -39,6 +61,8 @@ struct EditorControls: View {
         Group {
             if model.tone.active {
                 ToneControls(tone: model.tone, model: model)
+            } else if model.color.isOpen {
+                ColorControls(color: model.color, model: model)
             } else if model.layers.layer != nil {
                 LayerControls(layers: model.layers, model: model)
             } else {
@@ -99,8 +123,10 @@ private struct PhotoControls: View {
     private var parts: [RowPart] {
         if model.pickingWhite { return EditDial.white(raw: model.raw).map { .value(item($0)) } }
         let main = model.mainDials.map { RowPart.value(item($0)) }
-        if wide { return main + EditDial.more.flatMap { [.header($0.title)] + rest($0.dials) } }
-        return model.onMore ? rest(EditDial.rest) : main
+        // Colors is the first of its group beside the photo, and the first behind More under it.
+        let colors = RowPart.value(model.colorsCell)
+        if wide { return main + EditDial.more.flatMap { [.header($0.title)] + ($0.title == "Color" ? [colors] : []) + rest($0.dials) } }
+        return model.onMore ? [colors] + rest(EditDial.rest) : main
     }
 
     /** The dropper stands after Tint, which it sets too. */
@@ -149,7 +175,8 @@ private struct LayerControls: View {
             return RowPart.value(ValueItem(id: "editor.\(d.id)", title: tr(d.title), text: d.scale.text(v, turning: on && model.dragging), spoken: d.text(v),
                                            selected: on, home: v == layers.home(d), pick: { layers.pick(d) }, reset: { layers.reset(d) }))
         }
-        guard layers.paints else { return values }
+        // The last of the part's row; its mask has no colours.
+        guard layers.paints else { return values + (layers.onMask ? [] : [.value(model.colorsCell)]) }
         // Erasing isn't held back by an edge.
         let auto = layers.tip.auto && !layers.tip.erase
         return values + [.value(ValueItem(id: "editor.mask.auto", title: tr("Auto edge"), text: tr(auto ? "On" : "Off"), selected: false, home: !auto, opens: true,

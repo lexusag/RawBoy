@@ -259,6 +259,12 @@ correctly); **Settings › Mirror selfies** (Android; iOS: *Mirror front camera*
   - **Adjust** starts with **Auto**, the wand (RAW: the camera's own light and white balance, nothing else), then Exposure, Contrast, Highlights, Shadows, **Warmth** and **Saturation**. Numbers count from
     the photo as it was shot, so 0 everywhere is what the camera saved. **›** at the right (More) puts the rest into the same row: Whites, Blacks, Local contrast, Tint, White balance (**Pick**),
     Sharpening, Noise and Color noise, with **Curve ›** (curve and levels) at the right. It starts with the first value that was changed, else Whites; the yellow dot on **›** says there is one. **‹** goes back.
+  - **Colors** (iPhone) is behind **›** too, its first cell (held sideways the first of **Color**; in a local edit the last of its row), and changes one colour of the photo and no other. The first time the
+    dropper is on: tap a colour in the photo, or hold and move the finger, with a loupe. White, grey and black have no colour to take. **Hue** turns it (±60°), **Saturation** and **Lightness**
+    make it stronger or weaker, lighter or darker; **Range** says how many colours beside it go along, **Feather** how softly they end. While Range or Feather is turned, for a moment after a pick, or with
+    the **eye** on, all that the colour doesn't reach is grey. Each colour has a chip on the photo, before and after in its two halves; the one in hand also has its name, a ring where it was taken
+    (drag the ring to take it elsewhere) and **⋯**: Turn off, Reset, Delete. The dropper adds another, up to 8 for the photo and 8 for each local edit. **Copy edits** and presets take them with **Color**,
+    without the places they were taken at. A black and white photo has none. A version of the app without them leaves them out.
   - **Curve and Levels** are drawn over the lower part of the photo with the histogram of the channel picked: **RGB**, **R**, **G** or **B**, in Levels also **L**, the lightness. A dot marks a channel
     with edits, **Reset** clears the one on screen. The histogram is of the picture as that channel gets it, after the film or LUT, so it stays still while you turn the value.
   - **Levels**: the triangles under the histogram are **Black**, **Mid** and **White**, those over it **Out black** and **Out white**. Drag one, or touch it and turn
