@@ -282,7 +282,8 @@ private func dispatchTool(spec: AssistantToolSpec, arguments: [String: Value]) a
     case .connectionBroken:
         // Never retry a changing call.
         if !spec.readOnly {
-            return errorResult(AssistantError(code: .failed, message: "outcome unknown, read the timeline again"))
+            let reloadHint = spec.name.hasPrefix("photo_") ? "read the photo state again" : "read the timeline again"
+            return errorResult(AssistantError(code: .failed, message: "outcome unknown, \(reloadHint)"))
         }
         return errorResult(AssistantError(code: .unavailable, message: "Connection to RawBoy Desktop closed before a response arrived."))
     case .connectFailed(let code):

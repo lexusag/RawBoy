@@ -420,19 +420,34 @@ final class DesktopModel: ObservableObject {
         return out
     }
 
-    /**
-     * Adds [urls] (files and folders) to Auto's batch and shows Auto; [how] overrides the sidebar's New photos choice for
-     * them. [sidecarOnly]: only what the photos' sidecars hold, nothing added (Browse's As is; AutoViewModel.add).
-     */
-    func addToAuto(_ urls: [URL], as how: ImportMode? = nil, sidecarOnly: Bool = false) {
+    private func prepareAutoFiles(_ urls: [URL], switchMode: Bool) -> [URL] {
         let files = Self.photoFiles(in: urls)
-        mode = .auto
+        if switchMode { mode = .auto }
         if files.isEmpty {
-            auto.message = "No RAW, HEIC, JPEG, PNG or TIFF photos there"
-            return
+            if switchMode { auto.message = "No RAW, HEIC, JPEG, PNG or TIFF photos there" }
+            return []
         }
         files.forEach { NSDocumentController.shared.noteNewRecentDocumentURL($0) }
+        return files
+    }
+
+    /**
+     * Adds [urls] (files and folders) to Auto's batch and shows Auto (unless [switchMode] is false); [how] overrides
+     * the sidebar's New photos choice for them. [sidecarOnly]: only what the photos' sidecars hold, nothing added
+     * (Browse's As is; AutoViewModel.add).
+     */
+    func addToAuto(_ urls: [URL], as how: ImportMode? = nil, sidecarOnly: Bool = false, switchMode: Bool = true) {
+        let files = prepareAutoFiles(urls, switchMode: switchMode)
+        guard !files.isEmpty else { return }
         auto.add(files, as: how, sidecarOnly: sidecarOnly)
+    }
+
+    /** Async counterpart of [addToAuto] that waits until the photos join `auto.photos` without switching modes. */
+    @discardableResult
+    func addToAutoNow(_ urls: [URL], as how: ImportMode? = nil, sidecarOnly: Bool = false, switchMode: Bool = false) async -> [URL] {
+        let files = prepareAutoFiles(urls, switchMode: switchMode)
+        guard !files.isEmpty else { return [] }
+        return await auto.addNow(files, as: how, sidecarOnly: sidecarOnly)
     }
 
     /**

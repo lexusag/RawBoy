@@ -13,20 +13,29 @@ final class AssistantActivity {
     nonisolated static let lingerSeconds = 10.0
 
     private(set) var isStopped = false { didSet { if isStopped != oldValue { onStoppedChange?(isStopped) } } }
+    private(set) var status: VideoAssistantStatus?
     var onStoppedChange: ((Bool) -> Void)?
+    var onStatusChange: ((VideoAssistantStatus?) -> Void)?
     var onStop: (() -> Void)?
 
     private weak var video: VideoEditorModel?
     private let jobs: AssistantJobs
     private let linger: TimeInterval
+    private let isDraggingCheck: @MainActor () -> Bool
     private var calls: [(id: UUID, label: String, work: VideoWork?)] = []
     private var last: (label: String, until: Date)?
     private var later: Task<Void, Never>?
 
-    init(video: VideoEditorModel, jobs: AssistantJobs, linger: TimeInterval = lingerSeconds) {
+    init(
+        video: VideoEditorModel,
+        jobs: AssistantJobs,
+        linger: TimeInterval = lingerSeconds,
+        isDragging: (@MainActor () -> Bool)? = nil
+    ) {
         self.video = video
         self.jobs = jobs
         self.linger = linger
+        self.isDraggingCheck = isDragging ?? { [weak video] in video?.isDragging == true }
         video.onStopAssistant = { [weak self] in self?.stop() }
         video.onAllowAssistant = { [weak self] in self?.allowAgain() }
         jobs.onChange = { [weak self] in
@@ -73,8 +82,8 @@ final class AssistantActivity {
     }
 
     func refresh() {
-        // The line takes room above the timeline, which must not move under the mouse.
-        if video?.isDragging == true { return refresh(after: 0.2) }
+        // The line takes room at the top of the window, which must not move under the mouse during a drag.
+        if isDraggingCheck() { return refresh(after: 0.2) }
         if isStopped { return show(.stopped) }
         if let call = calls.last { return show(.working(call.label)) }
         let running = jobs.list().filter { $0.state == .running }
@@ -99,7 +108,11 @@ final class AssistantActivity {
         }
     }
 
-    private func show(_ status: VideoAssistantStatus?) {
-        if let video, video.assistantStatus != status { video.assistantStatus = status }
+    private func show(_ next: VideoAssistantStatus?) {
+        if status != next {
+            status = next
+            onStatusChange?(next)
+        }
+        if let video, video.assistantStatus != next { video.assistantStatus = next }
     }
 }

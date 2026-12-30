@@ -162,7 +162,8 @@ RawBoy tab, which brings Auto's crop along with the rest of the develop.
 **Rotating, removing and exporting photos:** long-press a photo in the grid to start selecting, tap others to add them
 (or **All**), then **↺** / **↻** to turn them all 90° left or right (thumbnails, photo view and exports follow; Apply to
 all leaves each photo's rotation alone), **Remove** (a bin icon), or **Export** to save only the
-selected photos, with the same format and size choices as Export all. Removing only takes them out of the batch; the
+selected photos, with the same format and size choices as Export all. RawBoy Desktop (Mac) also has **OK for Claude** there and in the
+photo view when Settings › Claude › Pictures is on: it marks the photos Claude may look at (`docs/desktop.md`). Removing only takes them out of the batch; the
 raw files stay where they are. On the web, Ctrl/Cmd-click also starts a selection, Shift-click selects every photo between the last
 one picked and the clicked one, and Ctrl/Cmd+A selects all.
 

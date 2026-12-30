@@ -178,6 +178,15 @@ final class AssistantJobs: @unchecked Sendable {
         if detailChanged { notifyChange() }
     }
 
+    /** Stores the latest partial result while [id] is still running, so cancelling preserves completed items. */
+    func updatePartialResult(id: String, result: AssistantJSON) {
+        lock.withLock {
+            guard var entry = entries[id], entry.snapshot.state == .running else { return }
+            entry.snapshot.result = result
+            entries[id] = entry
+        }
+    }
+
     /** Transitions a running job to `.done`. Returns `true` iff this call won the terminal transition. */
     @discardableResult
     func finish(id: String, result: AssistantJSON) -> Bool {

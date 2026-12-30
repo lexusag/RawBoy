@@ -14,6 +14,8 @@ struct VideoEditorView: View {
     static let sideWidth: CGFloat = 14 + CGFloat(panelWidth) + max(14, NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy))
 
     @ObservedObject var model: VideoEditorModel
+    /** Set false when hosted inside `DesktopRoot`, which already displays the shared window-wide Claude banner. */
+    var showAssistantNotice = true
     @Environment(\.interfaceScale) private var scale
     /** The timeline's height as last dragged; 0 = as high as its rows need. */
     @AppStorage("desktop.video.timelineOwnHeight") private var ownHeight = 0.0
@@ -26,7 +28,7 @@ struct VideoEditorView: View {
             Group {
                 if model.isEmpty {
                     VStack(spacing: 0) {
-                        VideoAssistantNotice(model: model).interfaceScaled()
+                        if showAssistantNotice { VideoAssistantNotice(model: model).interfaceScaled() }
                         VideoStartView(model: model).interfaceScaled()
                     }
                 } else {
@@ -76,7 +78,7 @@ struct VideoEditorView: View {
         return HStack(spacing: 0) {
             VStack(spacing: 0) {
                 VideoTopBar(model: model).interfaceScaled()
-                VideoNotices(model: model).interfaceScaled()
+                VideoNotices(model: model, showAssistantNotice: showAssistantNotice).interfaceScaled()
                 VideoPreview(model: model).frame(minHeight: 120)
                 VideoEditBar(model: model).interfaceScaled()
                     .overlay(alignment: .top) { grabber(timeline / size, size) }
@@ -405,10 +407,11 @@ struct VideoProgressButton: View {
 /** What needs an answer, on a line of its own over the picture: a video a crash left, files that moved, the microphone. */
 struct VideoNotices: View {
     @ObservedObject var model: VideoEditorModel
+    var showAssistantNotice = true
 
     var body: some View {
         VStack(spacing: 0) {
-            VideoAssistantNotice(model: model)
+            if showAssistantNotice { VideoAssistantNotice(model: model) }
             if model.recovery != nil { VideoRecoveryNotice(model: model) }
             if !model.missing.isEmpty {
                 VideoNotice {
@@ -450,37 +453,13 @@ struct VideoAssistantNotice: View {
     @ObservedObject var model: VideoEditorModel
 
     var body: some View {
-        VStack(spacing: 0) {
-            if let status = model.assistantStatus {
-                switch status {
-                case .working(let text):
-                    VideoNotice {
-                        ProgressView().controlSize(.small)
-                        Text(text).lineLimit(1).truncationMode(.tail)
-                        Spacer(minLength: 4)
-                        Button("Stop") { model.onStopAssistant?() }
-                    }
-                case .stopped:
-                    VideoNotice {
-                        Image(systemName: "hand.raised.fill").foregroundStyle(RawBoyColors.amber)
-                        Text("Claude is stopped.").lineLimit(1)
-                        Spacer(minLength: 4)
-                        Button("Allow Again") { model.onAllowAssistant?() }
-                    }
-                }
-            }
-            ForEach(model.assistantFolderRequests) { req in
-                VideoNotice {
-                    Image(systemName: "folder.badge.questionmark").foregroundStyle(RawBoyColors.amber)
-                    Text(req.promptText).lineLimit(1).truncationMode(.middle)
-                    Spacer(minLength: 4)
-                    Button("Don't Allow") { model.onAnswerFolderRequest?(req.id, false) }
-                    Button("Allow") { model.onAnswerFolderRequest?(req.id, true) }
-                        .buttonStyle(.rawboyPrimary)
-                }
-                .help(req.folderPath)
-            }
-        }
+        AssistantNoticeBanner(
+            status: model.assistantStatus,
+            folderRequests: model.assistantFolderRequests,
+            onStop: { model.onStopAssistant?() },
+            onAllowAgain: { model.onAllowAssistant?() },
+            onAnswerFolder: { id, allow in model.onAnswerFolderRequest?(id, allow) }
+        )
     }
 }
 

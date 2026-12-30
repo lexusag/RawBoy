@@ -194,6 +194,21 @@ final class AssistantTests: XCTestCase {
             "video_look",
             "video_montage",
             "video_music",
+            "photo_state",
+            "photo_catalog",
+            "photo_edit",
+            "photo_undo",
+            "photo_export",
+            "photo_look",
+            "photo_list",
+            "photo_describe",
+            "photo_rate",
+            "photo_rate_undo",
+            "photo_open",
+            "photo_batch",
+            "photo_batch_add",
+            "photo_batch_edit",
+            "photo_batch_export",
         ])
         XCTAssertEqual(Set(names).count, names.count, "tool names must be unique")
         XCTAssertEqual(Set(names), AssistantHandler.supportedTools, "every catalog tool must have a handler and vice versa")
@@ -201,6 +216,8 @@ final class AssistantTests: XCTestCase {
         let readOnlyTools: Set<String> = [
             "rawboy_status", "video_timeline", "video_catalog", "video_transcript", "video_moments", "video_describe",
             "rawboy_find_media", "video_look",
+            "photo_state", "photo_catalog", "photo_look",
+            "photo_list", "photo_describe", "photo_batch",
         ]
         for spec in AssistantCatalog.tools {
             XCTAssertEqual(spec.readOnly, readOnlyTools.contains(spec.name), "\(spec.name) readOnlyHint mismatch")

@@ -905,8 +905,8 @@ final class VideoLookTests: XCTestCase {
         XCTAssertFalse(formattedLook.text.contains(fakeB64), "Text payload must NEVER hold base64 image data")
         XCTAssertTrue(formattedLook.text.contains("\"revision\":3"))
 
-        // 2. NO other tool can ever carry an image through the helper even if a rogue response attaches one.
-        for spec in AssistantCatalog.tools where spec.name != "video_look" {
+        // 2. NO other tool (beyond video_look and photo_look) can ever carry an image through the helper even if a rogue response attaches one.
+        for spec in AssistantCatalog.tools where !AssistantMCPFormat.imageToolNames.contains(spec.name) {
             let rogue = AssistantResponse(
                 id: "r-\(spec.name)",
                 result: .object(["ok": .bool(true)]),

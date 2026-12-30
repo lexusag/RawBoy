@@ -298,6 +298,8 @@ targets:
           - AssistantTests.swift  # Desktop's MCP assistant, macOS only
           - VideoLookTests.swift  # Desktop's MCP video_look & OK for Claude, macOS only
           - AssistantCoversMusicTests.swift  # Desktop's MCP covers, follow, montage and music, macOS only
+          - AssistantPhotoTests.swift  # Desktop's MCP Pro photo tools, macOS only
+          - AssistantPhotoBatchTests.swift  # Desktop's MCP multi-photo, rating and Auto batch tools, macOS only
       # Camera's orientation tracker and rotation math (pure Foundation).
       - path: Camera/capture/CameraOrientation.swift
       # Camera's picture and column rects (pure, CoreGraphics).
@@ -504,6 +506,8 @@ targets:
       - path: DesktopMCP
       - path: Desktop/Assistant/AssistantCatalog.swift
       - path: Desktop/Assistant/AssistantEditSchema.swift
+      - path: Desktop/Assistant/AssistantPhotoSchema.swift
+      - path: Desktop/Assistant/AssistantPhotoBatchSchema.swift
       - path: Desktop/Assistant/AssistantWire.swift
     dependencies:
       - package: MCPSwiftSDK
@@ -627,6 +631,15 @@ targets:
       - path: Desktop/AutoToPro.swift
       # Video mode, all of it but the captions' speech model (Desktop/Speech).
       - path: Desktop/Video
+      # Pro's view model, persistence protocol, Lensfun store and Desktop sidecar persistence (tested with MCP photo tools).
+      - path: Pro/EditorViewModel.swift
+      - path: Pro/EditsPersistence.swift
+      - path: Pro/LensfunStore.swift
+      - path: Desktop/SidecarEdits.swift
+      # Auto's view model, preview cache and Desktop sidecar persistence (tested with MCP batch photo tools).
+      - path: Auto/AutoViewModel.swift
+      - path: Auto/PreviewCache.swift
+      - path: Desktop/SidecarAuto.swift
       # MCP assistant (wire, catalog, Unix socket server, handler, settings).
       - path: Desktop/Assistant
       # Camera's orientation tracker and rotation math (pure Foundation).
@@ -721,6 +734,8 @@ targets:
       # Camera's language setting and Ukrainian table (pure Foundation).
       - path: Camera/i18n
     dependencies:
+      - package: RawBoyViewerPackages
+        product: ViewerFiles
       - package: RawBoyViewerPackages
         product: ViewerImaging
       - package: RawBoyViewerPackages

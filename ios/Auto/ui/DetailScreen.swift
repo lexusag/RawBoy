@@ -147,7 +147,7 @@ struct DetailScreen: View {
         VStack(spacing: 0) {
             if tab == 0 {
                 if photo.preset == nil {
-                    ValueSlider("Strength", value: photo.strength, range: 0...100, defaultValue: LookApplier.defaultStrength) {
+                    ValueSlider("Strength", value: photo.strength, range: Adjustments.strengthRange, defaultValue: LookApplier.defaultStrength) {
                         vm.setStrength(id, $0)
                     }
                 }
@@ -165,21 +165,21 @@ struct DetailScreen: View {
                     .padding(.vertical, 4)
                 }
                 .scrollIndicators(.hidden)
-                ValueSlider("Brightness", value: a.brightness, range: -100...100, defaultValue: 0) { v in
+                ValueSlider("Brightness", value: a.brightness, range: Adjustments.brightnessRange, defaultValue: 0) { v in
                     vm.setAdjust(id) { $0.brightness = v }
                 }
-                ValueSlider("Warmth", value: a.warmth, range: -100...100, defaultValue: 0) { v in vm.setAdjust(id) { $0.warmth = v } }
+                ValueSlider("Warmth", value: a.warmth, range: Adjustments.warmthRange, defaultValue: 0) { v in vm.setAdjust(id) { $0.warmth = v } }
             } else {
                 // Light and colour in pairs, side by side.
                 HStack(spacing: 16) {
-                    ValueSlider("Brightness", value: a.brightness, range: -100...100, defaultValue: 0, stacked: true) { v in
+                    ValueSlider("Brightness", value: a.brightness, range: Adjustments.brightnessRange, defaultValue: 0, stacked: true) { v in
                         vm.setAdjust(id) { $0.brightness = v }
                     }
-                    ValueSlider("Contrast", value: a.contrast, range: -50...50, defaultValue: 0, stacked: true) { v in
+                    ValueSlider("Contrast", value: a.contrast, range: Adjustments.contrastRange, defaultValue: 0, stacked: true) { v in
                         vm.setAdjust(id) { $0.contrast = v }
                     }
                 }
-                ValueSlider("Luma contrast", value: a.lumaContrast, range: -50...50, defaultValue: 0) { v in
+                ValueSlider("Luma contrast", value: a.lumaContrast, range: Adjustments.lumaContrastRange, defaultValue: 0) { v in
                     vm.setAdjust(id) { $0.lumaContrast = v }
                 }
                 Button {
@@ -191,18 +191,18 @@ struct DetailScreen: View {
                 .tint(pickingWhite ? .accentColor : .secondary)
                 .padding(.vertical, 4)
                 HStack(spacing: 16) {
-                    ValueSlider("Warmth", value: a.warmth, range: -100...100, defaultValue: 0, stacked: true) { v in
+                    ValueSlider("Warmth", value: a.warmth, range: Adjustments.warmthRange, defaultValue: 0, stacked: true) { v in
                         vm.setAdjust(id) { $0.warmth = v }
                     }
-                    ValueSlider("Tint", value: a.tint, range: -50...50, defaultValue: 0, stacked: true) { v in vm.setAdjust(id) { $0.tint = v } }
+                    ValueSlider("Tint", value: a.tint, range: Adjustments.tintRange, defaultValue: 0, stacked: true) { v in vm.setAdjust(id) { $0.tint = v } }
                 }
-                ValueSlider("Saturation", value: a.saturation, range: -100...100, defaultValue: 0) { v in
+                ValueSlider("Saturation", value: a.saturation, range: Adjustments.saturationRange, defaultValue: 0) { v in
                     vm.setAdjust(id) { $0.saturation = v }
                 }
-                ValueSlider("Grain", value: a.grain, range: -50...50, defaultValue: 0) { v in vm.setAdjust(id) { $0.grain = v } }
-                ValueSlider("Denoise", value: a.denoise, range: -100...100, defaultValue: 0) { v in vm.setAdjust(id) { $0.denoise = v } }
+                ValueSlider("Grain", value: a.grain, range: Adjustments.grainRange, defaultValue: 0) { v in vm.setAdjust(id) { $0.grain = v } }
+                ValueSlider("Denoise", value: a.denoise, range: Adjustments.denoiseRange, defaultValue: 0) { v in vm.setAdjust(id) { $0.denoise = v } }
                 if AiDenoiser.isAvailable {
-                    ValueSlider("AI denoise (experimental)", value: a.aiDenoise, range: 0...100, defaultValue: 0) { v in vm.setAdjust(id) { $0.aiDenoise = v } }
+                    ValueSlider("AI denoise (experimental)", value: a.aiDenoise, range: Adjustments.aiDenoiseRange, defaultValue: 0) { v in vm.setAdjust(id) { $0.aiDenoise = v } }
                 }
             }
         }
@@ -428,6 +428,24 @@ extension DetailScreen {
                 .disabled(!idle)
             BarTool("arrow.uturn.backward", "Undo", "Undo (⌘Z)") { vm.undo(id) }.disabled(!idle || !vm.canUndo(id))
             BarTool("arrow.uturn.forward", "Redo", "Redo (⇧⌘Z)") { vm.redo(id) }.disabled(!idle || !vm.canRedo(id))
+            if vm.showClaudeCheck {
+                let marked = vm.claudeCheckedIDs.contains(photo.id)
+                let blockedReason: String? = !idle ? "Wait for export to finish."
+                    : photo.analysis == nil ? "Wait for analysis to finish."
+                    : vm.cropping ? "Finish Crop & rotate before marking."
+                    : vm.sessionReady != id ? "Wait for the photo to finish loading."
+                    : session.isHealingOrRetouching ? "Wait for healing or retouch to finish before marking."
+                    : nil
+                Button { vm.onToggleClaudeCheck?([photo.id]) } label: {
+                    BarToolLabel(icon: marked ? "checkmark.shield.fill" : "checkmark.shield", label: "OK Claude")
+                        .foregroundStyle(marked ? Color.green : Color.primary)
+                }
+                .buttonStyle(BarButtonStyle())
+                .disabled(blockedReason != nil)
+                .help(blockedReason ?? (marked ? "Marked OK for Claude — click to take back" : "Mark this photo OK for Claude"))
+                .accessibilityLabel(marked ? "Marked OK for Claude, take back" : "Mark OK for Claude")
+                .accessibilityAddTraits(marked ? .isSelected : [])
+            }
             BarTool("square.and.arrow.down", "Export", "Export this photo", primary: true) { showExport = true }
                 .disabled(vm.sessionReady != id || !idle)
             HelpButton("RawBoy Auto", sections: autoHelp, licences: true)
@@ -481,7 +499,7 @@ extension DetailScreen {
                         .labelsHidden()
                         .controlSize(.small)
                         LookNameLine(photo: photo, inset: 0)
-                        ValueSlider("Strength", value: photo.strength, range: 0...100, defaultValue: LookApplier.defaultStrength) {
+                        ValueSlider("Strength", value: photo.strength, range: Adjustments.strengthRange, defaultValue: LookApplier.defaultStrength) {
                             vm.setStrength(id, $0)
                         }
                         LookGrid(vm: vm, photo: photo)
@@ -521,13 +539,13 @@ extension DetailScreen {
                 macSection("Light", edited: a.brightness != 0 || a.contrast != 0 || a.lumaContrast != 0, reset: {
                     $0.brightness = 0; $0.contrast = 0; $0.lumaContrast = 0
                 }) {
-                    ValueSlider("Brightness", value: a.brightness, range: -100...100, defaultValue: 0) { v in
+                    ValueSlider("Brightness", value: a.brightness, range: Adjustments.brightnessRange, defaultValue: 0) { v in
                         vm.setAdjust(id) { $0.brightness = v }
                     }
-                    ValueSlider("Contrast", value: a.contrast, range: -50...50, defaultValue: 0) { v in
+                    ValueSlider("Contrast", value: a.contrast, range: Adjustments.contrastRange, defaultValue: 0) { v in
                         vm.setAdjust(id) { $0.contrast = v }
                     }
-                    ValueSlider("Luma contrast", value: a.lumaContrast, range: -50...50, defaultValue: 0) { v in
+                    ValueSlider("Luma contrast", value: a.lumaContrast, range: Adjustments.lumaContrastRange, defaultValue: 0) { v in
                         vm.setAdjust(id) { $0.lumaContrast = v }
                     }
                 }
@@ -540,17 +558,17 @@ extension DetailScreen {
                     .toggleStyle(.button)
                     .help("Then click something in the photo that should be neutral grey")
                     .padding(.vertical, 4)
-                    ValueSlider("Warmth", value: a.warmth, range: -100...100, defaultValue: 0) { v in vm.setAdjust(id) { $0.warmth = v } }
-                    ValueSlider("Tint", value: a.tint, range: -50...50, defaultValue: 0) { v in vm.setAdjust(id) { $0.tint = v } }
-                    ValueSlider("Saturation", value: a.saturation, range: -100...100, defaultValue: 0) { v in
+                    ValueSlider("Warmth", value: a.warmth, range: Adjustments.warmthRange, defaultValue: 0) { v in vm.setAdjust(id) { $0.warmth = v } }
+                    ValueSlider("Tint", value: a.tint, range: Adjustments.tintRange, defaultValue: 0) { v in vm.setAdjust(id) { $0.tint = v } }
+                    ValueSlider("Saturation", value: a.saturation, range: Adjustments.saturationRange, defaultValue: 0) { v in
                         vm.setAdjust(id) { $0.saturation = v }
                     }
                 }
                 macSection("Detail", edited: a.grain != 0 || a.denoise != 0 || a.aiDenoise != 0, reset: { $0.grain = 0; $0.denoise = 0; $0.aiDenoise = 0 }) {
-                    ValueSlider("Grain", value: a.grain, range: -50...50, defaultValue: 0) { v in vm.setAdjust(id) { $0.grain = v } }
-                    ValueSlider("Denoise", value: a.denoise, range: -100...100, defaultValue: 0) { v in vm.setAdjust(id) { $0.denoise = v } }
+                    ValueSlider("Grain", value: a.grain, range: Adjustments.grainRange, defaultValue: 0) { v in vm.setAdjust(id) { $0.grain = v } }
+                    ValueSlider("Denoise", value: a.denoise, range: Adjustments.denoiseRange, defaultValue: 0) { v in vm.setAdjust(id) { $0.denoise = v } }
                     if AiDenoiser.isAvailable {
-                        ValueSlider("AI denoise (experimental)", value: a.aiDenoise, range: 0...100, defaultValue: 0) { v in vm.setAdjust(id) { $0.aiDenoise = v } }
+                        ValueSlider("AI denoise (experimental)", value: a.aiDenoise, range: Adjustments.aiDenoiseRange, defaultValue: 0) { v in vm.setAdjust(id) { $0.aiDenoise = v } }
                         if a.aiDenoise > 0, vm.sessionReady == id {
                             Text(session.aiDenoiseWorking ? "AI denoise running…" : "AI denoise shows at 100% and in exports.")
                                 .font(.caption).foregroundStyle(.secondary)
@@ -559,7 +577,7 @@ extension DetailScreen {
                 }
                 // A natural portrait retouch (as the web's Retouch: 40 is about Reblum Natural 40), on top of the look or preset.
                 macSection("Retouch", edited: a.retouch != 0, reset: { $0.retouch = 0 }) {
-                    ValueSlider("Retouch", value: a.retouch, range: 0...100, defaultValue: 0) { v in vm.setAdjust(id) { $0.retouch = v } }
+                    ValueSlider("Retouch", value: a.retouch, range: Adjustments.retouchRange, defaultValue: 0) { v in vm.setAdjust(id) { $0.retouch = v } }
                     if a.retouch > 0, vm.sessionReady == id {
                         if session.retouchWorking {
                             Text("Retouching…").font(.caption).foregroundStyle(.secondary)

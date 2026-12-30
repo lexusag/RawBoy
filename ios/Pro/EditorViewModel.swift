@@ -62,6 +62,24 @@ final class EditorViewModel: ObservableObject {
     @Published private(set) var clipWarning = false
     /** The last file exported into a folder (RawBoy Desktop), for Show in Finder. */
     @Published private(set) var lastExport: URL?
+    /** Increments on every change to `state.params` and on every newly opened photo. */
+    @Published private(set) var revision = 0
+    /** Fresh identifier for the currently open photo; nil when no photo is open. */
+    @Published private(set) var photoToken: UUID?
+    /** Label of the newest undo / redo step when named (e.g. `"Claude: warmer"`). */
+    @Published private(set) var undoLabel: String?
+    @Published private(set) var redoLabel: String?
+    /** Called when another photo finishes opening in Pro (RawBoy Desktop assistant). */
+    var onPhotoChanged: (() -> Void)?
+    private var activeDragCount = 0
+    /** True while the user is dragging a Pro slider. */
+    var isDragging: Bool { activeDragCount > 0 }
+    func beginUserDrag() { activeDragCount += 1 }
+    func endUserDrag() { activeDragCount = max(0, activeDragCount - 1) }
+    /** True when the newest undo step was made by Claude and can be undone now. */
+    var canUndoAssistant: Bool { state.hasImage && !state.busy && history.undoMeta?.isAssistant == true }
+    /** The params that the next `undo()` call would restore, without mutating history. */
+    var peekUndoParams: DevelopParams? { history.peekUndo }
 
     /** The open photo; the pipeline state comes from it. */
     let session: PhotoSession
@@ -197,6 +215,8 @@ final class EditorViewModel: ObservableObject {
                 #endif
                 if let old = source, old != url { Imports.delete(old) }
                 source = url
+                photoToken = UUID()
+                revision += 1
                 state.loading = false
                 state.fileName = url.lastPathComponent
                 state.info = opened.description
@@ -206,6 +226,8 @@ final class EditorViewModel: ObservableObject {
                 autoDenoiseTask?.cancel()
                 state.canUndo = false
                 state.canRedo = false
+                undoLabel = nil
+                redoLabel = nil
                 state.autoDenoise = false
                 // A LUT from a sidecar (another Mac, a deleted file) that won't load is cleared, not kept for every export.
                 loadSelectedLut(opened.params.lut)
@@ -213,6 +235,7 @@ final class EditorViewModel: ObservableObject {
                 loadSelectedFilm(opened.params.film)
                 lensfun.photoOpened(session.metadata)
                 scheduleHistogram()
+                onPhotoChanged?()
             } catch {
                 state.loading = false
                 Imports.delete(url)
@@ -410,13 +433,67 @@ final class EditorViewModel: ObservableObject {
     private func show(_ params: DevelopParams) {
         let before = state.params
         state.params = params
+        if params != before { revision += 1 }
         if let source { persistence?.changed(source, params: params, defaults: state.defaults) }
         state.canUndo = history.canUndo
         state.canRedo = history.canRedo
+        undoLabel = history.undoMeta?.label
+        redoLabel = history.redoMeta?.label
         session.setParams(EditSections.effective(params, defaults: state.defaults))
         if params.lut != before.lut { loadSelectedLut(params.lut) }
         if params.film != before.film { loadSelectedFilm(params.film) }
         scheduleHistogram()
+    }
+
+    /**
+     * Commits an assistant edit as ONE labelled undo step, resolving any live `autoDenoise` synchronously inside the
+     * same step so no second undo step or late post-answer change can occur.
+     */
+    func commitAssistant(_ params: DevelopParams, label: String, autoDenoiseOverride: Bool? = nil) {
+        let before = state.params
+        autoDenoiseTask?.cancel()
+        autoDenoiseTask = nil
+        var next = params
+        let targetAutoDenoise: Bool
+        if let override = autoDenoiseOverride {
+            targetAutoDenoise = override && !state.defaults.displaySource
+        } else if state.autoDenoise {
+            if !Self.sameNoise(params, before) {
+                targetAutoDenoise = false
+            } else {
+                targetAutoDenoise = true
+            }
+        } else {
+            targetAutoDenoise = false
+        }
+        if targetAutoDenoise && (next.exposure != before.exposure || next.shadows != before.shadows || autoDenoiseOverride == true) {
+            next = withAutoDenoise(next)
+        }
+        state.autoDenoise = targetAutoDenoise
+        guard next != before else { return }
+        applyingAutoDenoise = true
+        defer { applyingAutoDenoise = false }
+        history.record(before, force: true, label: label, isAssistant: true)
+        show(next)
+    }
+
+    /** Runs Pro's Auto develop analysis without mutating state (for atomic assistant edits that re-check revision first). */
+    func computeAutoDevelop() async -> DevelopParams? {
+        guard let base = session.base, state.hasImage else { return nil }
+        let skin = await session.skinMask()
+        let noise = await session.measureNoise()
+        let defaults = state.defaults
+        let iso = session.iso
+        let metered = session.cameraMetered
+        return await Task.detached(priority: .userInitiated) {
+            AutoAnalysis.autoBase(base, skin: skin, iso: iso, defaults: defaults, cameraMetered: metered, noise: noise)
+        }.value
+    }
+
+    /** Returns `state.params` with any pending exposure/shadows auto-denoise resolved, without mutating `state`. */
+    func paramsSnapshotWithAutoDenoise() -> DevelopParams {
+        guard state.autoDenoise, state.hasImage, !state.defaults.displaySource else { return state.params }
+        return withAutoDenoise(state.params)
     }
 
     /** [params] with luma denoise, colour denoise and sharpening for its exposure and shadows (cached noise or ISO). */

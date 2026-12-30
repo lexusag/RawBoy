@@ -22,7 +22,7 @@ enum AssistantCatalog {
      * For clients that can also run commands or read files: one took frames out of a finished export with ffmpeg and
      * looked at them. RawBoy can't stop that, only ask.
      */
-    static let pictureRule = "The user's pictures are private. Never open, search for or take frames from their photos, videos, exports or project files with other tools (a shell, ffmpeg, a file reader, screenshots). Use video_describe for words about any clip, or video_look only for clips the user has marked OK for Claude when pictures are allowed in Settings. If those tools refuse or are unavailable, tell the user and stop."
+    static let pictureRule = "The user's pictures are private. Never open, search for or take frames from their photos, videos, exports or project files with other tools (a shell, ffmpeg, a file reader, screenshots). Use video_describe or photo_describe for words about any clip or photo, or video_look / photo_look only for clips or photos the user has marked OK for Claude when pictures are allowed in Settings. If those tools refuse or are unavailable, tell the user and stop."
 
     static let catalogKinds: [String] = [
         "looks",
@@ -146,7 +146,7 @@ enum AssistantCatalog {
         AssistantToolSpec(
             name: "rawboy_status",
             title: "RawBoy Status",
-            description: "Inspect running RawBoy Desktop instances, active mode, open video project name, dirty flag, revision, dragging state, running tasks, jobs, local model availability and whether pictures are allowed. \(dataNotice)",
+            description: "Inspect running RawBoy Desktop instances, active mode, whether a photo is open in Pro, open video project name, dirty flag, revision, dragging state, running tasks, jobs, local model availability and whether pictures are allowed. \(dataNotice)",
             readOnly: true,
             destructive: false,
             idempotent: true,
@@ -269,7 +269,7 @@ enum AssistantCatalog {
         AssistantToolSpec(
             name: "rawboy_jobs",
             title: "RawBoy Jobs",
-            description: "List, wait on, or cancel background assistant jobs started by video_describe, video_analyse, video_import, video_export, video_montage or video_music. At most 4 background jobs run at once; wait for or cancel running jobs before starting more. 'wait' suspends up to 'seconds' (default 25, max 40) and returns the job's current state and result once done. Cancelling an export job cancels only that client export, never the user's own exports. \(dataNotice)",
+            description: "List, wait on, or cancel background assistant jobs started by video_describe, video_analyse, video_import, video_export, video_montage, video_music, photo_export, photo_describe or photo_batch_export. At most 4 background jobs run at once; wait for or cancel running jobs before starting more. 'wait' suspends up to 'seconds' (default 25, max 40) and returns the job's current state and result once done. Cancelling an export job cancels only that client export, never the user's own exports; cancellable multi-photo jobs keep the partial result completed so far. \(dataNotice)",
             readOnly: false,
             destructive: false,
             idempotent: false,
@@ -451,7 +451,7 @@ enum AssistantCatalog {
         AssistantToolSpec(
             name: "rawboy_find_media",
             title: "Find Media in Folder",
-            description: "List video, photo and audio files in an approved folder (recursively, skipping hidden files and packages, never following symbolic links outside the folder). If the folder is not approved yet, returns 'needs_approval' and shows a non-modal prompt in the Video window; ask the user to allow it and call again. Each entry in 'files' is a row [relative_path, kind, size_bytes, modified_iso8601]. Paginated at up to 200 rows per call; 'stopped_counting' is true if the folder exceeded the scan limit; 'unreadable_folders' counts folders inside it that could not be opened. \(pictureRule) \(dataNotice)",
+            description: "List video, photo and audio files in an approved folder (recursively, skipping hidden files and packages, never following symbolic links outside the folder). If the folder is not approved yet, returns 'needs_approval' and shows a non-modal prompt in the RawBoy Desktop window; ask the user to allow it and call again. Each entry in 'files' is a row [relative_path, kind, size_bytes, modified_iso8601]. Paginated at up to 200 rows per call; 'stopped_counting' is true if the folder exceeded the scan limit; 'unreadable_folders' counts folders inside it that could not be opened. \(pictureRule) \(dataNotice)",
             readOnly: true,
             destructive: false,
             idempotent: true,
@@ -661,7 +661,7 @@ enum AssistantCatalog {
         AssistantToolSpec(
             name: "video_look",
             title: "Look at Marked Video Frames",
-            description: "Return one JPEG contact sheet (with timecodes, no file names or metadata) of 1 to 12 rendered frames from clips the user has explicitly marked OK for Claude in the requested version, when Settings › Claude › Pictures is set to 'Clips marked OK for Claude'. Pass either 'times' (1 to 12 timeline seconds in that version) or 'clip' (clip UUID, with optional 'count' 1 to 12, default 6, spread evenly over the clip in that version). Refuses the whole call if Pictures is set to Never, if any clip or overlay visible at any requested time (including both sides of a transition) lacks a valid OK for Claude mark in that version, if covers are switched off, if Auto Cover Detection is 0%, if Auto Cover still has to look through a visible clip or failed, if more than 16 covers show at once, or if any file is missing, offline or changed while rendering. \(pictureRule) \(dataNotice)",
+            description: "Return one JPEG contact sheet (with timecodes, no file names or metadata) of 1 to 12 rendered frames from clips the user has explicitly marked OK for Claude in the requested version, when Settings › Claude › Pictures is set to marked. Pass either 'times' (1 to 12 timeline seconds in that version) or 'clip' (clip UUID, with optional 'count' 1 to 12, default 6, spread evenly over the clip in that version). Refuses the whole call if Pictures is set to Never, if any clip or overlay visible at any requested time (including both sides of a transition) lacks a valid OK for Claude mark in that version, if covers are switched off, if Auto Cover Detection is 0%, if Auto Cover still has to look through a visible clip or failed, if more than 16 covers show at once, or if any file is missing, offline or changed while rendering. \(pictureRule) \(dataNotice)",
             readOnly: true,
             destructive: false,
             idempotent: true,
@@ -860,7 +860,15 @@ enum AssistantCatalog {
                 "additionalProperties": .bool(false),
             ])
         ),
-    ]
+    ] + AssistantPhotoSchema.toolSpecs(
+        instanceProperty: instanceProperty,
+        pictureRule: pictureRule,
+        dataNotice: dataNotice
+    ) + AssistantPhotoBatchSchema.toolSpecs(
+        instanceProperty: instanceProperty,
+        pictureRule: pictureRule,
+        dataNotice: dataNotice
+    )
 
     static func spec(named name: String) -> AssistantToolSpec? {
         tools.first { $0.name == name }

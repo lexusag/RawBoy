@@ -1,4 +1,5 @@
 import AppKit
+import RawBoyEngine
 import SwiftUI
 
 /** Builds the Claude Code and Claude Desktop setup snippets for the running app's real helper path. */
@@ -79,7 +80,7 @@ struct AssistantSettingsView: View {
                     }
                 }
                 Text(picturesMode == .marked
-                     ? "Claude may look at frames of your video where every clip that shows is marked. You mark a clip in Video, in its Cover panel."
+                     ? "Claude may look at frames of your video where every clip that shows is marked (in Video's Cover panel), or a photo you mark OK for Claude in Pro or Auto."
                      : "RawBoy sends Claude no pictures, marked or not.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -91,7 +92,7 @@ struct AssistantSettingsView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 } else if enabled && stoppedByUser {
                     HStack {
-                        Text("Claude was stopped from the Video window. Calls are refused until you allow them again.")
+                        Text("Claude was stopped in RawBoy Desktop. Calls are refused until you allow them again.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -108,7 +109,7 @@ struct AssistantSettingsView: View {
 
             Section("Approved folders") {
                 if approvedFolders.isEmpty {
-                    Text("No folders approved yet. When Claude asks to read or export to a folder, RawBoy Desktop asks you in the Video window.")
+                    Text("No folders approved yet. When Claude asks to read or export to a folder, RawBoy Desktop asks you in the window.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -187,7 +188,7 @@ struct AssistantSettingsView: View {
                 }
 
                 Toggle("Describe freely", isOn: $describeFreely)
-                Text("Off by default: leaves out the free-text note whenever Auto Cover is on or a clip has covers. Switch on to allow notes there too.")
+                Text("Off by default: leaves out the free-text note whenever Auto Cover is on, a clip has covers, or a photo has Censor (or an unreadable sidecar). Switch on to allow notes there too.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -244,14 +245,60 @@ struct AssistantSettingsView: View {
 
     private var privacySummary: String {
         let picturesPart = picturesMode == .marked
-            ? "Pictures are sent only from clips you mark OK for Claude."
+            ? "Pictures are sent only from clips and photos you mark OK for Claude."
             : "Pictures are set to Never, so RawBoy sends no pictures."
-        return "Claude reads the project, the names of files in folders you allow, what is said in your clips and descriptions of the picture. These go to Anthropic. \(picturesPart) A Claude that can run commands or read files on this Mac, such as Claude Code, can still open your videos itself: RawBoy asks it not to, but can't prevent it."
+        return "Claude reads the open photo's name and settings, Auto's batch, the video project, the names, dates and ratings of photos and names of files in folders you allow, what is said in your clips and descriptions of the picture. These go to Anthropic. \(picturesPart) A Claude that can run commands or read files on this Mac, such as Claude Code, can still open your photos and videos itself: RawBoy asks it not to, but can't prevent it."
     }
 
     private func copy(_ text: String) {
         let pb = NSPasteboard.general
         pb.clearContents()
         pb.setString(text, forType: .string)
+    }
+}
+
+/**
+ * Shared Claude status line ("Claude: …" + Stop, or "Claude is stopped." + Allow Again) and folder approval
+ * requests shown across every mode of RawBoy Desktop (Pro, Auto, Browse, Video, Pack).
+ */
+struct AssistantNoticeBanner: View {
+    let status: VideoAssistantStatus?
+    let folderRequests: [VideoFolderRequest]
+    let onStop: () -> Void
+    let onAllowAgain: () -> Void
+    let onAnswerFolder: (UUID, Bool) -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let status {
+                switch status {
+                case .working(let text):
+                    VideoNotice {
+                        ProgressView().controlSize(.small)
+                        Text(text).lineLimit(1).truncationMode(.tail)
+                        Spacer(minLength: 4)
+                        Button("Stop", action: onStop)
+                    }
+                case .stopped:
+                    VideoNotice {
+                        Image(systemName: "hand.raised.fill").foregroundStyle(RawBoyColors.amber)
+                        Text("Claude is stopped.").lineLimit(1)
+                        Spacer(minLength: 4)
+                        Button("Allow Again", action: onAllowAgain)
+                    }
+                }
+            }
+            ForEach(folderRequests) { req in
+                VideoNotice {
+                    Image(systemName: "folder.badge.questionmark").foregroundStyle(RawBoyColors.amber)
+                    Text(req.promptText).lineLimit(1).truncationMode(.middle)
+                    Spacer(minLength: 4)
+                    Button("Don't Allow") { onAnswerFolder(req.id, false) }
+                    Button("Allow") { onAnswerFolder(req.id, true) }
+                        .buttonStyle(.rawboyPrimary)
+                }
+                .help(req.folderPath)
+            }
+        }
     }
 }
