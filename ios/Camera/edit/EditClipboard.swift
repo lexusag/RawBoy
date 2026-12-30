@@ -81,13 +81,22 @@ struct CopiedLayers: Equatable, Codable {
 
     /** For a photo framed as [to] that has [now]. */
     func pasted(on now: [MaskLayer], frame to: MaskFrame?) -> [MaskLayer] {
-        // Strokes as they are kept, or the photo wouldn't be known to have them once it is opened again.
+        // Strokes as they are kept, or the photo wouldn't be known to have them once it is opened again. Where a colour was picked
+        // is that photo's own.
         let here = (frame.flatMap { f in to.map { f.carried(layers, to: $0) } } ?? layers).map { l in
             var l = l
             for i in l.strokes.indices { l.strokes[i].points = l.strokes[i].keptPoints }
+            l.adjust.colorEdits = l.adjust.colorEdits.map(\.unplaced)
             return l
         }
-        guard added else { return here }
+        // The same layers as there are, but for that: the photo they came from keeps its places.
+        let same = now.map { l in
+            var l = l
+            for i in l.strokes.indices { l.strokes[i].points = l.strokes[i].keptPoints }
+            l.adjust.colorEdits = l.adjust.colorEdits.map(\.unplaced)
+            return l
+        }
+        guard added else { return here == same ? now : here }
         // The same layer can be pasted twice, and never past what a photo can have.
         return now + here.prefix(max(Masks.maxLayers - now.count, 0)).map { l in
             var l = l
@@ -181,6 +190,8 @@ struct CopiedEdits: Equatable {
     /** Levels and curves, and the last step: numbers of the picture itself, the same for every photo. */
     private var tone: Tone?
     private var finish: Finish?
+    /** The Color Editor's colours, without the places they were picked at; nil: nothing is known of them, and they stay. */
+    private var colors: [ColorEdit]?
     /** The film (DevelopParams.lookPick), whose nil is copied too: the other photo gets the one it was shot with. */
     private var look: String??
     /** The turn, the angle, the tilts and the frame. */
@@ -248,6 +259,7 @@ struct CopiedEdits: Equatable {
         if parts.contains(.retouch) { retouch = p.faces.copied(from: face) }
         if parts.contains(.heal) { spots = p.healSpots }
         if parts.contains(.color) {
+            colors = p.colorEdits.map(\.unplaced)
             let dials = EditDial.color(raw: raw, shot: shot)
             for d in dials where d != .temperature { values[d] = d.value(p, from: shot) }
             if raw, !EditDial.temperature.isHome(p, shot) { white = .kelvin(p.temperature, tint: p.tint) }
@@ -278,15 +290,28 @@ struct CopiedEdits: Equatable {
         out.tone = from.tone
         out.finish = from.finish
         out.retouch = from.retouch
+        out.colors = from.colors
         if from.parts.contains(.look) { out.look = .some(look) }
         if from.parts.contains(.color) { out.white = .shift(mired: 1e6 / p.temperature - 1e6 / shot.temperature, tint: p.tint - shot.tint) }
         return out
     }
 
     /** How many there are of what can be counted. */
-    func count(_ part: EditPart) -> Int? { part == .heal ? spots?.count : part == .layers ? allLayers?.layers.count : nil }
+    func count(_ part: EditPart) -> Int? {
+        switch part {
+        case .heal: spots?.count
+        case .layers: allLayers?.layers.count
+        // Said only where there are some: Color is more than them.
+        case .color: colors.flatMap { $0.isEmpty ? nil : $0.count }
+        default: nil
+        }
+    }
 
     var hasLab: Bool { parts.contains(.tone) && tone?.hasLab == true || parts.contains(.finish) && finish?.tone.hasLab == true }
+    /** Colours of the Color Editor, the photo's or a layer's. */
+    var hasColors: Bool {
+        parts.contains(.color) && colors?.isEmpty == false || layers?.layers.contains { !$0.adjust.colorEdits.isEmpty } == true
+    }
 
     private var changesWhite: Bool {
         if case let .shift(mired, tint) = white { return mired != 0 || tint != 0 }
@@ -328,6 +353,8 @@ struct CopiedEdits: Equatable {
             out.layersFull = layers.added && out.params.masks.count == p.masks.count
         }
         guard parts.contains(.color) else { return out }
+        // The photo they came from keeps the places they were picked at.
+        if let colors, out.params.colorEdits.map(\.unplaced) != colors { out.params.colorEdits = colors }
         if EditDial.color(raw: raw, shot: shot).contains(.saturation), let v = values[.saturation] {
             EditDial.saturation.set(v, on: &out.params, from: shot)
         }
@@ -375,6 +402,7 @@ struct CopiedEdits: Equatable {
         if !values.isEmpty { o["values"] = Dictionary(uniqueKeysWithValues: values.map { ($0.key.rawValue, num($0.value)) }) }
         if case let .shift(mired, tint) = white { o["white"] = ["mired": num(mired), "tint": num(tint)] }
         if let tone { o["tone"] = tone.toJson() }
+        if let colors { o["colors"] = ColorEdit.toJson(colors) }
         if let finish { o["finish"] = finish.toJson() }
         if let extras { o["extras"] = extras.toJson() }
         if let retouch { o["retouch"] = retouch.toJson() }
@@ -395,6 +423,7 @@ struct CopiedEdits: Equatable {
             if let d = EditDial(rawValue: k), let v = num(v), v.isFinite { out.values[d] = v }
         }
         if parts.contains(.color) {
+            if o["colors"] != nil { out.colors = ColorEdit.parse(o["colors"]).map(\.unplaced) }
             let w = o["white"] as? [String: Any]
             out.white = .shift(mired: num(w?["mired"]) ?? 0, tint: num(w?["tint"]) ?? 0)
         }

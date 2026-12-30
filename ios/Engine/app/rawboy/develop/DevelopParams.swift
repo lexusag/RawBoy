@@ -120,6 +120,8 @@ public struct DevelopParams: Equatable, Sendable {
     public var curves = ToneCurves.none
     /** Levels and curves of RawBoy Camera's photo editor (see Tone.swift): after `curves`, in the picture's own colour space. Metal only; not in presets. */
     public var tone = Tone.none
+    /** The Color Editor's picked colours (ColorEdit.swift), ColorEdit.maxCount at most: after the film or LUT, before `curves`. Metal only; not in presets. */
+    public var colorEdits: [ColorEdit] = []
     /** The last step, over everything else (RawBoy Camera's photo editor). */
     public var finish = Finish.none
     /** The film picked in RawBoy Camera's editor in place of the camera's, as its own text (LookPick); nil = the one it was shot with. Renders nothing itself. */

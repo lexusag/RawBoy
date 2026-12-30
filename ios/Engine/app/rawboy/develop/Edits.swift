@@ -21,7 +21,7 @@ public enum Edits {
     private static let geometry = [
         "rotation", "flipHorizontal", "flipVertical", "straighten", "perspectiveVertical", "perspectiveHorizontal", "scale",
         "cropLeft", "cropTop", "cropRight", "cropBottom", "masks", "leaks", "filmLeaks", "flares", "censor", "fx",
-        "healSpots", "disabled", "tone", "finish", "faces", "filmHalo", "extremeHalation",
+        "healSpots", "disabled", "tone", "finish", "faces", "filmHalo", "extremeHalation", "colorEdits",
     ]
     private static let known = Set(sliders + geometry)
 
@@ -62,6 +62,7 @@ public enum Edits {
         out["healSpots"] = HealSpots.toJson(p.healSpots)
         out["disabled"] = p.disabledSections.sorted()
         out["tone"] = p.tone.toJson()
+        out["colorEdits"] = ColorEdit.toJson(p.colorEdits)
         out["faces"] = p.faces.toJson()
         out["finish"] = p.finish.toJson()
         out["filmHalo"] = Masks.num(p.filmHalo)
@@ -98,6 +99,8 @@ public enum Edits {
      */
     public static func encodeFull(_ params: DevelopParams) -> [String: Any] {
         var all = values(params)
+        // Only with colours: a record without any stays as it was before the Color Editor.
+        if params.colorEdits.isEmpty { all["colorEdits"] = nil }
         all["masks"] = Masks.toFullJson(params.masks)
         all["monoFx"] = params.monoFx
         all["bwFilter"] = params.bwFilter.key
@@ -204,6 +207,7 @@ public enum Edits {
         if v["fx"] != nil { p.fx = LightEffects.parseEffects(v["fx"]) }
         if v["healSpots"] != nil { p.healSpots = HealSpots.parse(v["healSpots"]) }
         if v["tone"] != nil { p.tone = Tone.parse(v["tone"]) }
+        if v["colorEdits"] != nil { p.colorEdits = ColorEdit.parse(v["colorEdits"]) }
         if v["faces"] != nil { p.faces = FaceRetouch.parse(v["faces"]) }
         if v["finish"] != nil { p.finish = Finish.parse(v["finish"]) }
         if let ids = v["disabled"] as? [String] { p.disabledSections = Set(ids.filter { EditSection(rawValue: $0) != nil }) }

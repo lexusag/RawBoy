@@ -23,6 +23,8 @@ The develop pipeline's GLSL (ES 3.00), the single source of truth for every plat
   (see `web/src/engine/develop/LightEffects.ts`).
 - `tone.glsl`: levels and curves of RawBoy Camera's photo editor on iOS (Metal only, assembled by `ios/shaders/gen.sh`; see
   `ios/Engine/app/rawboy/develop/Tone.swift`).
+- `color_edit.glsl`: RawBoy Camera's Color Editor on iOS, after the film or LUT and before curves and levels (Metal only, after
+  `tone.glsl`; `ios/Engine/app/rawboy/develop/ColorEdit.swift`).
 - `finish.glsl`: the editor's last step, over film and effects (Metal only, after `tone.glsl`; `ios/Engine/app/rawboy/develop/Finish.swift`).
 - `clip_look.glsl`: the clipping warning against the look's own white and black (Metal only; `ios/Engine/app/rawboy/develop/ClipLevels.swift`).
 - `main_body.glsl`: the start of `main()`, in stage order. The platform code appends the output lines

@@ -36,6 +36,7 @@ enum DevelopFieldChanges {
             $0.tone[levels: .rgb] = LevelsSetting(black: 18, mid: 1.3, white: 236)
             $0.tone[curve: .luma] = [CurvePoint(0, 0), CurvePoint(0.4, 0.5), CurvePoint(1, 1)]
         }),
+        ("colorEdits", { $0.colorEdits = [ColorEdit(hue: 30, chroma: 0.125, light: 0.5, hueShift: 25, saturation: -40, lightness: 20)] }),
         ("finish", { $0.finish.exposure = 0.4; $0.finish.warmth = 30; $0.finish.saturation = -20 }), ("lookPick", { $0.lookPick = "film:gold200@80" }),
         ("lensProfile", { $0.lensProfile = false }), ("lensDistortion", { $0.lensDistortion = 24 }),
         ("lensAnamorphic", { $0.lensAnamorphic = -18 }), ("lensFisheye", { $0.lensFisheye = 37 }), ("lensFisheyeFov", { $0.lensFisheyeFov = 150 }),

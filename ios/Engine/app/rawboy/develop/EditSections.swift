@@ -32,7 +32,7 @@ public enum EditSection: String, CaseIterable, Sendable {
         case .curve:
             p.curves = d.curves; p.tone = d.tone
         case .colour:
-            p.temperature = d.temperature; p.tint = d.tint; p.saturation = d.saturation
+            p.temperature = d.temperature; p.tint = d.tint; p.saturation = d.saturation; p.colorEdits = d.colorEdits
         case .primaries:
             p.redHue = d.redHue; p.redPurity = d.redPurity; p.greenHue = d.greenHue; p.greenPurity = d.greenPurity
             p.blueHue = d.blueHue; p.bluePurity = d.bluePurity; p.tintHue = d.tintHue; p.tintPurity = d.tintPurity

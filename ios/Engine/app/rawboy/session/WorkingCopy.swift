@@ -102,13 +102,15 @@ public final class WorkingCopy: @unchecked Sendable {
      * [live]: for the screen; a painted mask that has to be drawn all over again follows (LayerRasters.onReady). Else this waits for it:
      * not on the main thread. [maskView]: the layer whose mask is shown in red.
      * [faces]: the map that [p]'s retouch of faces makes of this photo, or nil.
+     * [colorView]: the colour of the Color Editor (the photo's for a nil layer) whose range is shown, all else grey.
      */
     public func shaderParams(_ p: DevelopParams, lut: LutData?, film: FilmData?, live: Bool = false, maskView: String? = nil,
-                             faces: RetouchMap? = nil) -> ShaderParams {
+                             faces: RetouchMap? = nil, colorView: (layer: String?, index: Int)? = nil) -> ShaderParams {
         let s = ShaderParams.from(p, asShot: defaults, lut: lut, lens: lensFor(p), base: snapshot.base, bloomSources: bloom,
                                   skinMask: snapshot.skin, grainSizeScale: context.grainSizeScale,
                                   grainStrength: context.grainStrength, maskView: maskView,
-                                  brushFor: { [rasters] in live ? rasters.live($0) : rasters.now($0) }, film: film, retouchMap: faces)
+                                  brushFor: { [rasters] in live ? rasters.live($0) : rasters.now($0) }, film: film, retouchMap: faces,
+                                  colorView: colorView)
         s.localTone = localTone
         if p.filmHalo > 0 || p.extremeHalation { s.haloSource = haloSource }
         return s

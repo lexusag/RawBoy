@@ -150,6 +150,8 @@ struct PhotoClaudeCheck: Codable, Equatable, Sendable {
         out.append("imprint=\(String(reflecting: p.imprint));")
         out.append("tone=\(String(reflecting: p.tone));")
         out.append("finish=\(String(reflecting: p.finish));")
+        // Only where there are any: the marks made before there were colours stay good.
+        if !p.colorEdits.isEmpty { out.append("colorEdits=\(canonicalJSON(ColorEdit.toJson(p.colorEdits)));") }
         out.append("]|")
     }
 

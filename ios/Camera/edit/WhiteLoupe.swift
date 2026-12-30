@@ -10,7 +10,7 @@ struct LoupeSpot {
     let scale: Float
 
     /** Half the side of the square whose average is taken: about 5 pt of the whole photo on a phone. */
-    var half: Float { 0.006 * Float(min(photo.width, photo.height)) }
+    var half: Float { ColorPick.share * Float(min(photo.width, photo.height)) }
 
     /** That square as fractions of the photo. */
     var sample: CropRect {
@@ -43,6 +43,8 @@ struct WhiteLoupe: View {
     let spot: LoupeSpot?
     /** View pixels per point. */
     let unit: CGFloat
+    /** The colour's dropper: a wide ring in the colour that will be taken. */
+    var ring: Color?
 
     private static let size: CGFloat = 112
     private static let patch: CGFloat = 104
@@ -66,7 +68,13 @@ struct WhiteLoupe: View {
                     .offset(shift(center))
                     .frame(width: Self.patch, height: Self.patch)
                     .clipShape(Circle())
-                Circle().strokeBorder(.white, lineWidth: 3).padding(1.5)
+                if let ring {
+                    Circle().strokeBorder(ring, lineWidth: 16).padding(1.5)
+                    Circle().strokeBorder(.white, lineWidth: 2).padding(17.5)
+                    Circle().strokeBorder(.black, lineWidth: 1.5)
+                } else {
+                    Circle().strokeBorder(.white, lineWidth: 3).padding(1.5)
+                }
                 if let spot {
                     let box = max(CGFloat(spot.half * 2 * spot.scale) / unit, 8)
                     RoundedRectangle(cornerRadius: 4).strokeBorder(NoticeColors.lock, lineWidth: 2.5)

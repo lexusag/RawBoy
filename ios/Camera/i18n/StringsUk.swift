@@ -2696,4 +2696,37 @@ let ukrainian: [String: String] = [
         "Менший DNG, невеликі втрати",
     "Touch and hold RAW at the top to save RAW compressed (JPEG XL) or not.":
         "Утримуйте RAW угорі, щоб вибрати, чи стискати RAW (JPEG XL).",
+    // The Color Editor.
+    "Colors":
+        "Кольори",
+    "Hue":
+        "Колірний тон",
+    "Range":
+        "Діапазон",
+    "Pink":
+        "Рожевий",
+    "Brown":
+        "Коричневий",
+    "Lilac":
+        "Бузковий",
+    "Teal":
+        "Бірюзовий",
+    "Violet":
+        "Фіолетовий",
+    "A black and white photo has no colors to pick":
+        "У чорно-білому фото немає кольорів",
+    "No more than 8 colors":
+        "Не більше 8 кольорів",
+    "There is almost no color here. Try another spot":
+        "Тут майже немає кольору. Спробуйте інше місце",
+    "Tap a color in the photo":
+        "Торкніться кольору на фото",
+    "Pick a color in the photo":
+        "Узяти колір із фото",
+    "Take %s":
+        "Узяти: %s",
+    "Show what the color reaches":
+        "Показати, що охоплює колір",
+    "Color options":
+        "Дії з кольором",
 ]

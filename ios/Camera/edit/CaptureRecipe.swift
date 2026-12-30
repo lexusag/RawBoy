@@ -108,17 +108,26 @@ struct CaptureRecipe {
     /** A frame or stamp of its own, or a leak turned down: the same, only where there is one. */
     static let effects = "effects"
 
+    /** Colours of the Color Editor, only where there are some: a version without it would leave them out. */
+    static let colors = "colorEdits"
+
     /** The marks of an edit. */
     static func functions(of p: DevelopParams) -> [String: Int] {
-        var marks = functions(withLab: p.tone.hasLab || p.finish.tone.hasLab || p.masks.contains { $0.adjust.tone.hasLab })
+        var marks = functions(withLab: p.tone.hasLab || p.finish.tone.hasLab || p.masks.contains { $0.adjust.tone.hasLab },
+                              withColors: !p.colorEdits.isEmpty || p.masks.contains { !$0.adjust.colorEdits.isEmpty })
         if p.imprint != nil || p.filmLeaks.contains(where: { $0.strength != 100 }) { marks[effects] = 1 }
         return marks
     }
 
-    static func functions(withLab: Bool) -> [String: Int] { withLab ? functions.merging([lab: 1]) { a, _ in a } : functions }
+    static func functions(withLab: Bool, withColors: Bool = false) -> [String: Int] {
+        var marks = functions
+        if withLab { marks[lab] = 1 }
+        if withColors { marks[colors] = 1 }
+        return marks
+    }
 
     /** All this version can render. */
-    private static let known = functions.merging([wideFilm: 1, labSaturation: 1, lab: 1, effects: 1]) { a, _ in a }
+    private static let known = functions.merging([wideFilm: 1, labSaturation: 1, lab: 1, effects: 1, colors: 1]) { a, _ in a }
     static func isNewer(_ marks: [String: Int]) -> Bool { marks.contains { $0.value > known[$0.key] ?? 0 } }
 
     /** Wide colour (DevelopParams.wideColor): photos whose record doesn't have it keep the sRGB develop they were made with. */
