@@ -272,15 +272,18 @@ flat clips quickly on a phone; editing moves to **RawBoy Desktop's Video mode** 
 - **MCP assistant:** embedded `rawboy-mcp` stdio helper + private Unix socket (off by default in Settings › *Claude*,
   available in Release builds too) exposing read-only video tools (`rawboy_status`, `video_timeline`, `video_catalog`,
   `video_transcript`, `video_moments`), background job control (`rawboy_jobs`, at most 4 running at once), local frame
-  descriptions in words (`video_describe`, optional on-demand Qwen3.5 4B 4-bit MLX model, no pictures sent, *Describe
+  descriptions in words (`video_describe`, optional on-demand Qwen3.5 4B 4-bit MLX model, text only, *Describe
   freely* off by default), local transcription (`video_analyse` with `transcribe`, one labelled undo step without burning
   captions in), revision-checked timeline editing (`video_edit`, `video_undo`, `video_show` — one labelled *Undo Claude: …*
   step, strict cover preservation across every operation and version, and a visible `"Claude: …"` status line with **Stop**
   / **Allow Again** in the Video window), approved-folder media discovery (`rawboy_find_media`), background media import
   (`video_import`), panel-free project management (`video_project`: `new`, `open`, `save_as` without discarding unsaved work
-  or overwriting files), and non-overwriting video exports (`video_export` for sites or custom settings + extras, with free
-  names like `Name 2.mp4`, cover checks and single-job cancel), with non-modal folder approval prompts in the Video window
-  and an *Approved folders* list with **Remove** in Settings › *Claude*; no images sent to the client yet.
+  or overwriting files), non-overwriting video exports (`video_export` for sites or custom settings + extras, with free
+  names like `Name 2.mp4`, cover checks, unmarked-clip reporting and single-job cancel), and owner-gated frame viewing
+  (`video_look`: sRGB JPEG contact sheet of 1–12 frames with timecodes and zero metadata/file names, refused unless
+  Settings › *Claude* › *Pictures* is *Clips marked OK for Claude* and every visible clip and overlay in that version was
+  checked and marked **OK for Claude** on this Mac via the Cover panel's solo Check sheet or **Mark Every Clip…**), with
+  non-modal folder approval prompts in the Video window and an *Approved folders* list with **Remove** in Settings › *Claude*.
 
 Not yet: temporal denoise. Not planned for iOS for now (iPad later). On Android the **RawBoy Video** app (`app-video`, prototype) records and plays RAW video
 ([raw-video.md](raw-video.md)), and RawBoy Camera records graded video ([features-camera.md](features-camera.md)).

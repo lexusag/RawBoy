@@ -27,7 +27,7 @@ final class AssistantServer: @unchecked Sendable {
     /** Watches the listening socket; cancelling it closes the socket. */
     private var listener: DispatchSourceRead?
     private var running = false
-    private var clientFDs = Set<Int32>()
+    private var connections: [Int32: ClientConnection] = [:]
     private let acceptQueue = DispatchQueue(label: "app.rawboy.desktop.assistant.accept", qos: .userInitiated)
     private let workerQueue = DispatchQueue(label: "app.rawboy.desktop.assistant.worker", qos: .userInitiated, attributes: .concurrent)
 
@@ -60,13 +60,38 @@ final class AssistantServer: @unchecked Sendable {
         }
     }
 
-    /** Serialises writes to one client socket so concurrent calls on the same connection never interleave bytes. */
+    /** Serialises writes and tracks active handler tasks for one client socket. */
     private final class ClientConnection: @unchecked Sendable {
         let fd: Int32
         private let writeLock = NSLock()
         private var closed = false
+        private var tasks: [UUID: Task<Void, Never>] = [:]
 
         init(fd: Int32) { self.fd = fd }
+
+        func registerTask(_ id: UUID, _ task: Task<Void, Never>) {
+            let shouldCancel: Bool = writeLock.withLock {
+                if closed { return true }
+                tasks[id] = task
+                return false
+            }
+            if shouldCancel { task.cancel() }
+        }
+
+        func unregisterTask(_ id: UUID) {
+            writeLock.withLock { _ = tasks.removeValue(forKey: id) }
+        }
+
+        func cancelTasks() {
+            let active: [Task<Void, Never>] = writeLock.withLock { Array(tasks.values) }
+            for t in active { t.cancel() }
+        }
+
+        func isPeerGone() -> Bool {
+            var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+            let r = Darwin.poll(&pfd, 1, 0)
+            return r > 0 && (pfd.revents & Int16(POLLHUP | POLLERR | POLLNVAL)) != 0
+        }
 
         @discardableResult
         func send(_ response: AssistantResponse) -> Bool {
@@ -79,12 +104,16 @@ final class AssistantServer: @unchecked Sendable {
         }
 
         func close() {
-            writeLock.lock()
-            defer { writeLock.unlock() }
-            guard !closed else { return }
-            closed = true
-            Darwin.shutdown(fd, SHUT_RDWR)
-            Darwin.close(fd)
+            let active: [Task<Void, Never>] = writeLock.withLock {
+                guard !closed else { return [] }
+                closed = true
+                let list = Array(tasks.values)
+                tasks.removeAll()
+                Darwin.shutdown(fd, SHUT_RDWR)
+                Darwin.close(fd)
+                return list
+            }
+            for t in active { t.cancel() }
         }
     }
 
@@ -182,11 +211,13 @@ final class AssistantServer: @unchecked Sendable {
         let source = listener
         listener = nil
         running = false
+        let activeConnections = Array(connections.values)
         // Only shut down here: each client's own task closes its socket. Closed twice, the number could already belong to
         // another file of the app. A task takes its socket off the list under this lock before it closes it.
-        for client in clientFDs { Darwin.shutdown(client, SHUT_RDWR) }
+        for conn in activeConnections { Darwin.shutdown(conn.fd, SHUT_RDWR) }
         stateLock.unlock()
 
+        for conn in activeConnections { conn.cancelTasks() }
         if let source {
             _ = Darwin.unlink(socketURL.path)
             source.cancel()
@@ -213,16 +244,16 @@ final class AssistantServer: @unchecked Sendable {
         _ = Darwin.setsockopt(clientFD, SOL_SOCKET, SO_RCVTIMEO, &patience, socklen_t(MemoryLayout<timeval>.size))
         _ = Darwin.setsockopt(clientFD, SOL_SOCKET, SO_SNDTIMEO, &patience, socklen_t(MemoryLayout<timeval>.size))
 
+        let connection = ClientConnection(fd: clientFD)
         stateLock.lock()
         let active = running
-        if active { clientFDs.insert(clientFD) }
+        if active { connections[clientFD] = connection }
         stateLock.unlock()
         guard active else {
             Darwin.close(clientFD)
             return
         }
 
-        let connection = ClientConnection(fd: clientFD)
         // Strong on purpose: the task owns the socket and has to close it.
         workerQueue.async { self.serveClient(connection) }
     }
@@ -230,7 +261,7 @@ final class AssistantServer: @unchecked Sendable {
     private func serveClient(_ connection: ClientConnection) {
         defer {
             stateLock.lock()
-            clientFDs.remove(connection.fd)
+            connections.removeValue(forKey: connection.fd)
             stateLock.unlock()
             connection.close()
         }
@@ -274,7 +305,7 @@ final class AssistantServer: @unchecked Sendable {
                     break readLoop
                 }
             } else if n == 0 {
-                // EOF: process any trailing unterminated line if present and valid.
+                // EOF: process any trailing unterminated line if present and valid; otherwise cancel if peer hung up.
                 if !buffer.isEmpty {
                     if buffer.count > maxBytes {
                         _ = connection.send(AssistantResponse(
@@ -284,10 +315,13 @@ final class AssistantServer: @unchecked Sendable {
                     } else {
                         handleLine(buffer, on: connection, group: inFlight)
                     }
+                } else if connection.isPeerGone() {
+                    connection.cancelTasks()
                 }
                 break readLoop
             } else {
                 if errno == EINTR { continue }
+                connection.cancelTasks()
                 break readLoop
             }
         }
@@ -326,21 +360,32 @@ final class AssistantServer: @unchecked Sendable {
         }
         timer.resume()
 
-        Task { @MainActor in
+        let taskID = UUID()
+        let task = Task { @MainActor in
+            defer { connection.unregisterTask(taskID) }
             while gate.isPending && isModal() {
+                if Task.isCancelled { break }
                 try? await Task.sleep(nanoseconds: 25_000_000)
             }
             guard gate.beginRunning() else { return }
             timer.cancel()
-            // Switched off while the call waited: it must not run any more.
-            let response = self.isRunning
-                ? await handler(request)
-                : AssistantResponse(id: request.id, error: AssistantError(code: .off, message: AssistantPreferences.offMessage))
+            // Switched off or disconnected while the call waited: it must not run any more.
+            let response: AssistantResponse
+            if Task.isCancelled {
+                response = AssistantResponse(id: request.id, error: AssistantError(code: .failed, message: "Client disconnected."))
+            } else if self.isRunning {
+                response = await handler(request)
+            } else {
+                response = AssistantResponse(id: request.id, error: AssistantError(code: .off, message: AssistantPreferences.offMessage))
+            }
             // Written away from the main actor: a client that reads slowly would stop the app.
             self.workerQueue.async {
                 _ = connection.send(response)
                 group.leave()
             }
         }
+        // Only looking is given up when the client leaves. A change that has begun runs to its end, as it always did: nobody could
+        // tell what became of half of it.
+        if request.tool == AssistantMCPFormat.imageToolName { connection.registerTask(taskID, task) }
     }
 }

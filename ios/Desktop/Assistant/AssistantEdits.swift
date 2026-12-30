@@ -1637,7 +1637,10 @@ enum AssistantEdits {
             return AssistantError(code: .not_allowed, message: reason)
         }
 
-        // 1. Project-level and version-level cover switches & Auto Cover.
+        // 1. Project-level and version-level cover switches, Auto Cover & OK for Claude marks.
+        guard after.checked == before.checked else {
+            throw fail("OK for Claude marks cannot be set, extended, copied or removed by video_edit.")
+        }
         guard after.autoCover == before.autoCover else {
             throw fail("Auto Cover, Detection and Bare skin only cannot be changed.")
         }

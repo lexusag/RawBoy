@@ -22,7 +22,7 @@ enum AssistantCatalog {
      * For clients that can also run commands or read files: one took frames out of a finished export with ffmpeg and
      * looked at them. RawBoy can't stop that, only ask.
      */
-    static let pictureRule = "The user's pictures are private and stay on this Mac. Never open, search for or take frames from their photos, videos, exports or project files with other tools (a shell, ffmpeg, a file reader, screenshots). To learn what a clip shows, use video_describe. If it is missing or unavailable, tell the user and stop."
+    static let pictureRule = "The user's pictures are private. Never open, search for or take frames from their photos, videos, exports or project files with other tools (a shell, ffmpeg, a file reader, screenshots). Use video_describe for words about any clip, or video_look only for clips the user has marked OK for Claude when pictures are allowed in Settings. If those tools refuse or are unavailable, tell the user and stop."
 
     static let catalogKinds: [String] = [
         "looks",
@@ -97,7 +97,7 @@ enum AssistantCatalog {
         AssistantToolSpec(
             name: "rawboy_status",
             title: "RawBoy Status",
-            description: "Inspect running RawBoy Desktop instances, active mode, open video project name, dirty flag, revision, dragging state, running tasks, jobs and local model availability. \(dataNotice)",
+            description: "Inspect running RawBoy Desktop instances, active mode, open video project name, dirty flag, revision, dragging state, running tasks, jobs, local model availability and whether pictures are allowed. \(dataNotice)",
             readOnly: true,
             destructive: false,
             idempotent: true,
@@ -249,7 +249,7 @@ enum AssistantCatalog {
         AssistantToolSpec(
             name: "video_describe",
             title: "Describe Video Frames",
-            description: "Start a background job that describes rendered video frames in structured words using the local vision model on this Mac (no pictures are sent to the client). One call without 'clip' covers the whole timeline (the middle frame of each visible clip, up to 40 clips) — prefer that over starting one job per clip, because at most 4 jobs run at once. With 'clip', samples every 'every' seconds (default 4) across [from, to]. At most 40 frames per call. Descriptions come from a small local vision model and may miss or misread details; frames that fail strict validation are marked 'unreadable'. When Auto Cover is on or a clip has covers, free-text 'note' is left out unless the user enables Describe freely. \(pictureRule) \(dataNotice)",
+            description: "Start a background job that describes rendered video frames in structured words using the local vision model on this Mac (video_describe sends no pictures to the client). One call without 'clip' covers the whole timeline (the middle frame of each visible clip, up to 40 clips) — prefer that over starting one job per clip, because at most 4 jobs run at once. With 'clip', samples every 'every' seconds (default 4) across [from, to]. At most 40 frames per call. Descriptions come from a small local vision model and may miss or misread details; frames that fail strict validation are marked 'unreadable'. When Auto Cover is on or a clip has covers, free-text 'note' is left out unless the user enables Describe freely. \(pictureRule) \(dataNotice)",
             readOnly: true,
             destructive: false,
             idempotent: true,
@@ -587,6 +587,48 @@ enum AssistantCatalog {
                     ]),
                 ]),
                 "required": .array([.string("folder")]),
+                "additionalProperties": .bool(false),
+            ])
+        ),
+        AssistantToolSpec(
+            name: "video_look",
+            title: "Look at Marked Video Frames",
+            description: "Return one JPEG contact sheet (with timecodes, no file names or metadata) of 1 to 12 rendered frames from clips the user has explicitly marked OK for Claude in the requested version, when Settings › Claude › Pictures is set to 'Clips marked OK for Claude'. Pass either 'times' (1 to 12 timeline seconds in that version) or 'clip' (clip UUID, with optional 'count' 1 to 12, default 6, spread evenly over the clip in that version). Refuses the whole call if Pictures is set to Never, if any clip or overlay visible at any requested time (including both sides of a transition) lacks a valid OK for Claude mark in that version, if covers are switched off, if Auto Cover Detection is 0%, if Auto Cover still has to look through a visible clip or failed, if more than 16 covers show at once, or if any file is missing, offline or changed while rendering. \(pictureRule) \(dataNotice)",
+            readOnly: true,
+            destructive: false,
+            idempotent: true,
+            inputSchema: .object([
+                "type": .string("object"),
+                "properties": .object([
+                    "instance": instanceProperty,
+                    "version": .object([
+                        "type": .string("string"),
+                        "description": .string("Optional version UUID. Omit for the main edit."),
+                    ]),
+                    "times": .object([
+                        "type": .string("array"),
+                        "minItems": .int(1),
+                        "maxItems": .int(12),
+                        "items": .object(["type": .string("number")]),
+                        "description": .string("1 to 12 timeline times in seconds of that version (as video_timeline gives them). Mutually exclusive with 'clip'."),
+                    ]),
+                    "clip": .object([
+                        "type": .string("string"),
+                        "description": .string("Clip UUID to sample evenly over its span in that version. Mutually exclusive with 'times'."),
+                    ]),
+                    "count": .object([
+                        "type": .string("integer"),
+                        "minimum": .int(1),
+                        "maximum": .int(12),
+                        "description": .string("Number of evenly spread frames when 'clip' is given (1 to 12, default 6). Only valid with 'clip'."),
+                    ]),
+                    "size": .object([
+                        "type": .string("integer"),
+                        "minimum": .int(400),
+                        "maximum": .int(1568),
+                        "description": .string("Maximum long side of the contact sheet in pixels (400 to 1568, default 1568)."),
+                    ]),
+                ]),
                 "additionalProperties": .bool(false),
             ])
         ),

@@ -10,7 +10,7 @@ final class AssistantActivity {
      * How long the line stays after a call. An edit takes a few milliseconds and the client then thinks about its next one:
      * without this nobody could read the line, let alone press Stop.
      */
-    static let lingerSeconds = 10.0
+    nonisolated static let lingerSeconds = 10.0
 
     private(set) var isStopped = false { didSet { if isStopped != oldValue { onStoppedChange?(isStopped) } } }
     var onStoppedChange: ((Bool) -> Void)?
@@ -19,7 +19,7 @@ final class AssistantActivity {
     private weak var video: VideoEditorModel?
     private let jobs: AssistantJobs
     private let linger: TimeInterval
-    private var calls: [(id: UUID, label: String)] = []
+    private var calls: [(id: UUID, label: String, work: VideoWork?)] = []
     private var last: (label: String, until: Date)?
     private var later: Task<Void, Never>?
 
@@ -34,9 +34,9 @@ final class AssistantActivity {
         }
     }
 
-    func begin(label: String) -> UUID {
+    func begin(label: String, work: VideoWork? = nil) -> UUID {
         let id = UUID()
-        calls.append((id, AssistantSanitize.cleanSingleLine(label)))
+        calls.append((id, AssistantSanitize.cleanSingleLine(label), work))
         refresh()
         return id
     }
@@ -47,10 +47,11 @@ final class AssistantActivity {
         refresh()
     }
 
-    /** The Stop button: cancels the client's jobs and refuses its calls until they are allowed again. */
+    /** The Stop button: cancels the client's jobs and active calls, and refuses new calls until allowed again. */
     func stop() {
         isStopped = true
         last = nil
+        for call in calls { call.work?.cancel() }
         jobs.cancelAll(reason: "Stopped by the user in RawBoy Desktop.")
         onStop?()
         refresh()
@@ -64,6 +65,7 @@ final class AssistantActivity {
     /** The switch went off, or on again: nothing is left of what was. */
     func reset() {
         isStopped = false
+        for call in calls { call.work?.cancel() }
         calls.removeAll()
         last = nil
         later?.cancel()

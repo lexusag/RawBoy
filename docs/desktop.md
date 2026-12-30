@@ -136,27 +136,37 @@ builds too), which also provides Copy buttons for Claude Code and Claude Desktop
 **Approved folders** list with **Remove**, a Download / Remove control for the optional local vision model
 (`Qwen3.5 4B (4-bit)`, ~3.05 GB, Apache 2.0, downloaded from Hugging Face on request into
 `~/Library/Application Support/RawBoy Desktop/Describe`, checked by SHA-256, requires a Mac with >= 16 GB RAM),
-and the **Describe freely** switch (off by default: leaves free-text notes out whenever Auto Cover is on or a clip has covers).
+and the **Describe freely** switch (off by default: leaves free-text notes out whenever Auto Cover is on or a clip has covers),
+and **Pictures** (*Never* by default, or *Clips marked OK for Claude*).
 When enabled, Claude can inspect the project structure, transcripts and detected moments (`rawboy_status`,
 `video_timeline`, `video_catalog`, `video_transcript`, `video_moments`), manage background jobs (`rawboy_jobs`, at most
 4 running at once), ask the local vision model to describe frames in structured words (`video_describe`, up to 40 frames
-per call, one call without `clip` covers the whole timeline; no pictures leave the Mac, only the short text descriptions
-go to Anthropic), transcribe clips locally (`video_analyse` with `transcribe`, stored as one labelled undo step without
+per call, one call without `clip` covers the whole timeline; `video_describe` sends only the short text descriptions),
+transcribe clips locally (`video_analyse` with `transcribe`, stored as one labelled undo step without
 burning captions in), edit the open video timeline atomically in one labelled undo step (`video_edit`: `keep_ranges`,
 `split`, `trim`, `move`, `remove`, `hide`, `speed`, `transition`, `grade`, `title`, `sound`, `framing`, `version`,
 `captions`, `marker`, with revision checks and strict cover protection across every version), undo its own newest step
 (`video_undo`), select/seek to a clip for inspection (`video_show`), find media in approved folders (`rawboy_find_media`),
 import clips/photos/takes/sounds in one labelled undo step (`video_import`), create/open/save-as projects without panels
-or discarding unsaved work (`video_project`), and export for sites or custom settings without ever overwriting existing
-files (`video_export`, picking free names like `Name 2.mp4` for videos and extras alike). Any path outside approved
+or discarding unsaved work (`video_project`), export for sites or custom settings without ever overwriting existing
+files (`video_export`, picking free names like `Name 2.mp4` for videos and extras alike, listing any visible clips that
+aren't marked OK for Claude in that version in both the job result and the Export queue row), and look at up to 12
+rendered frames as one sRGB JPEG contact sheet with timecodes and no metadata or file names (`video_look`) ONLY when
+**Settings › Claude › Pictures** is set to *Clips marked OK for Claude* and EVERY clip and overlay visible at every
+requested time (including both sides of a transition) has a valid owner-confirmed **OK for Claude** mark for that version
+and this Mac. Marks are set only by the owner via the clip's (or overlay's) Cover panel (**Check…**, which plays unsure
+stretches and the whole clip by itself, or **Mark Every Clip…** after confirmation), are saved in the `.rbvideo` file
+keyed to this Mac's id and the exact file size/modification time, framing, covers and Auto Cover state, and are never
+reachable by any tool or undo step. A mark doesn't stop Claude from changing a clip's grade, so something hidden only by
+darkness can become visible: cover it, don't rely on the shadows. Any path outside approved
 folders (other than files already in the project) returns `needs_approval` and shows a non-modal one-line request in the
 Video window (*Allow* / *Don't Allow*, with the full path in its tooltip); `/`, the home folder, `/Users`, `/Volumes`,
 `~/Library`, `/System`, `/Library`, `/Applications`, libraries (such as Photos') and hidden folders can never be approved. While Claude is working, the Video window shows `"Claude: …"` with
-a **Stop** button that cancels Claude's jobs, clears waiting folder requests and refuses further calls until you click
+a **Stop** button that cancels Claude's jobs and active `video_look` calls, clears waiting folder requests and refuses further calls until you click
 **Allow Again** (in the Video window or Settings › *Claude*). What Claude reads (project metadata, file names in approved
-folders, transcripts and text frame descriptions) is sent to Anthropic; RawBoy sends no pictures (but a Claude that can
-run commands or read files on the Mac, such as Claude Code, can open the videos itself: RawBoy tells it not to and can't
-prevent it).
+folders, transcripts, text frame descriptions, and — only when enabled and marked — frames from clips you marked OK for
+Claude) is sent to Anthropic (a Claude that can run commands or read files on the Mac, such as Claude Code, can still
+open the videos itself: RawBoy asks it not to and can't prevent it).
 
 ## Not in yet
 a folder browser, Intel Macs and sandboxing (the app writes next to your photos, so it is not sandboxed).

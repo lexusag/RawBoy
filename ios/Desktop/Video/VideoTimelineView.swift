@@ -271,6 +271,8 @@ final class VideoTimelineCanvas: NSView {
         registerForDraggedTypes([.fileURL])
         model.thumbs.onChange = { [weak self] in self?.needsDisplay = true }
         model.clock.$time.sink { [weak self] t in self?.playhead(to: t) }.store(in: &subscriptions)
+        model.$picturesAllowedForClaude.sink { [weak self] _ in self?.needsDisplay = true }.store(in: &subscriptions)
+        model.$fileStamps.sink { [weak self] _ in self?.needsDisplay = true }.store(in: &subscriptions)
         setAccessibilityRole(.group)
         setAccessibilityLabel("Timeline")
     }
@@ -530,7 +532,12 @@ final class VideoTimelineCanvas: NSView {
                 x += w
             }
             NSGraphicsContext.restoreGraphicsState()
-            label(o.light?.label ?? o.clip.name, NSRect(x: r.minX + x, y: r.minY + 5, width: r.width - x - 4, height: 16), colour: i.hidden ? .gray : .white)
+            let showOK = !i.hidden && o.light == nil && model.picturesAllowedForClaude && model.isClipOKForClaude(o.clip, in: model.versionID, isOverlay: true)
+            let rightPad: CGFloat = showOK && r.width > 24 ? 22 : 4
+            label(o.light?.label ?? o.clip.name, NSRect(x: r.minX + x, y: r.minY + 5, width: r.width - x - rightPad, height: 16), colour: i.hidden ? .gray : .white)
+            if showOK && r.width > 24 {
+                symbol("checkmark.circle.fill", at: NSPoint(x: r.maxX - 11, y: r.midY), size: 11, colour: NSColor(calibratedWhite: 0.08, alpha: 1), secondary: NSColor(RawBoyColors.ok))
+            }
         case .caption(let k):
             NSColor(calibratedWhite: 0.22, alpha: 1).setFill()
             shape.fill()
@@ -617,8 +624,9 @@ final class VideoTimelineCanvas: NSView {
         if c.kind != .cut { symbol("circle.lefthalf.filled", at: c.centre, size: 10) }
     }
 
-    private func symbol(_ name: String, at centre: NSPoint, size: CGFloat, colour: NSColor = .white) {
-        let look = NSImage.SymbolConfiguration(pointSize: size, weight: .medium).applying(.init(paletteColors: [colour]))
+    private func symbol(_ name: String, at centre: NSPoint, size: CGFloat, colour: NSColor = .white, secondary: NSColor? = nil) {
+        let palette = secondary.map { [colour, $0] } ?? [colour]
+        let look = NSImage.SymbolConfiguration(pointSize: size, weight: .medium).applying(.init(paletteColors: palette))
         guard let i = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(look) else { return }
         i.draw(in: NSRect(x: centre.x - i.size.width / 2, y: centre.y - i.size.height / 2, width: i.size.width, height: i.size.height),
                from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
@@ -679,7 +687,12 @@ final class VideoTimelineCanvas: NSView {
         let strip = NSRect(x: r.minX, y: r.minY, width: r.width, height: 19)
         NSColor(calibratedWhite: 0, alpha: 0.5).setFill()
         strip.fill()
-        label(name, NSRect(x: r.minX + 8, y: r.minY + 2, width: r.width - 12, height: 16))
+        let showOK = model.picturesAllowedForClaude && model.isClipOKForClaude(c, in: model.versionID, isOverlay: false)
+        let rightPad: CGFloat = showOK && r.width > 24 ? 26 : 12
+        label(name, NSRect(x: r.minX + 8, y: r.minY + 2, width: r.width - rightPad, height: 16))
+        if showOK && r.width > 24 {
+            symbol("checkmark.circle.fill", at: NSPoint(x: r.maxX - 11, y: r.minY + 9.5), size: 11, colour: NSColor(calibratedWhite: 0.08, alpha: 1), secondary: NSColor(RawBoyColors.ok))
+        }
         if c.volume <= 0, !c.isPhoto, c.hold == nil, r.width > 60 { label("Muted", NSRect(x: r.minX + 8, y: r.maxY - 18, width: 50, height: 16)) }
     }
 
@@ -1237,7 +1250,22 @@ final class VideoTimelineCanvas: NSView {
             e.setAccessibilityRole(.button)
             e.setAccessibilityParent(self)
             e.setAccessibilityLabel(name)
-            e.setAccessibilityValue("\(VideoEditBar.clock(i.start)) to \(VideoEditBar.clock(i.end))")
+            var value = "\(VideoEditBar.clock(i.start)) to \(VideoEditBar.clock(i.end))"
+            if model.picturesAllowedForClaude && !i.hidden {
+                switch i.kind {
+                case .clip(let k) where p.clips.indices.contains(k):
+                    if model.isClipOKForClaude(p.clips[k], in: model.versionID, isOverlay: false) {
+                        value += ", OK for Claude"
+                    }
+                case .overlay:
+                    if let o = p.overlays.first(where: { $0.id == i.id }), o.light == nil,
+                       model.isClipOKForClaude(o.clip, in: model.versionID, isOverlay: true) {
+                        value += ", OK for Claude"
+                    }
+                default: break
+                }
+            }
+            e.setAccessibilityValue(value)
             e.setAccessibilitySelected(model.selection.contains(i.id))
             e.setAccessibilityFrameInParentSpace(i.rect)
             e.press = { [model] in

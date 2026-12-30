@@ -29,6 +29,10 @@ struct VideoExportJob: Identifiable, Sendable {
     var desiredURL: URL? = nil
     /** Re-checked before encoding and before moving into place so revoked folder approvals stop the write. */
     var canWriteToFolder: (@Sendable () -> Bool)? = nil
+    /** For client exports: names of visible clips/overlays not marked OK for Claude in that version (at most 40). */
+    var unmarkedForClaude: [String] = []
+    /** Total count of visible clips/overlays not marked OK for Claude in that version. */
+    var unmarkedForClaudeCount: Int = 0
 
     var isActive: Bool {
         switch state {
@@ -148,6 +152,8 @@ extension VideoEditorModel {
         material mat: VideoMaterial,
         assistantJobID: String,
         canWriteToFolder: @escaping @Sendable () -> Bool,
+        unmarkedForClaude: [String] = [],
+        unmarkedForClaudeCount: Int = 0,
         observer: @escaping @MainActor (VideoExportJob) -> Void
     ) -> (id: UUID, url: URL)? {
         guard let freeURL = AssistantPaths.pickFreeURL(desired: desiredURL, reserved: activeExportPaths) else {
@@ -163,7 +169,9 @@ extension VideoEditorModel {
             assistantJobID: assistantJobID,
             preserveExisting: true,
             desiredURL: desiredURL,
-            canWriteToFolder: canWriteToFolder
+            canWriteToFolder: canWriteToFolder,
+            unmarkedForClaude: unmarkedForClaude,
+            unmarkedForClaudeCount: unmarkedForClaudeCount
         )
         jobs.append(job)
         exportObservers[job.id] = observer

@@ -12,6 +12,7 @@ let videoHelp: [HelpSection] = [
         HelpItem("Align to beat", "In the Main version, move cuts onto the nearest beats of a music track (longer shots prefer bar lines, without extending covered clips past their tracked span), from the sound's panel or right-click menu, the whole-video panel, or the Video menu."),
         HelpItem("Side panel", "The settings of what is selected, or of the whole video: look, light, frame, covers, speed, sound, and frame rate detection from the clips."),
         HelpItem("Auto Cover", "Covers private parts or faces in every clip by itself (whole video panel, or Cover in the bar). Detection runs from 0% (nothing covered) through 70% (default) to 100% (catches more)."),
+        HelpItem("OK for Claude", "In a clip's Cover panel, Check… plays the clip by itself (unsure stretches first) so you can mark it OK for Claude in that version. Pictures are sent only when Settings › Claude › Pictures allows marked clips."),
         HelpItem("Versions", "The tabs over the picture: the same edit in another shape (16:9, 9:16, 4:5, 1:1), each with its own framing."),
         HelpItem("Export", "Files for YouTube, Reels and the others, several at once, or one with your own settings."),
         HelpItem("Projects", "Saved as .rbvideo. Once saved, a project saves its changes by itself."),

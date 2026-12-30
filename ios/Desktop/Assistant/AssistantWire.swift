@@ -4,6 +4,19 @@ import Foundation
 // Shared wire protocol, typed JSON value, error codes and Unix socket paths for RawBoy Desktop's MCP assistant.
 // Foundation-only so `rawboy-mcp`, `RawBoyDesktop` and `RawBoyEngineTestsMac` all compile the exact same definitions.
 
+/** Settings › Claude › Pictures: off by default so no picture ever leaves the Mac unless the owner allows marked clips. */
+enum AssistantPicturesMode: String, Codable, CaseIterable, Sendable {
+    case never
+    case marked
+
+    var label: String {
+        switch self {
+        case .never: "Never"
+        case .marked: "Clips marked OK for Claude"
+        }
+    }
+}
+
 enum AssistantPreferences {
     /** RawBoy Desktop's bundle identifier and UserDefaults suite. */
     static let suiteName = "app.rawboy.desktop"
@@ -13,12 +26,27 @@ enum AssistantPreferences {
     static let describeFreelyKey = "desktop.assistant.describeFreely"
     /** Folders the user has approved for Claude to read or export to. */
     static let approvedFoldersKey = "desktop.assistant.approvedFolders"
+    /** Whether `video_look` may send pictures (`never` default, or `marked`). */
+    static let picturesModeKey = "desktop.assistant.pictures"
+    /** Random identifier of this Mac so "OK for Claude" marks from another Mac never count. */
+    static let macIDKey = "desktop.assistant.macID"
     /** Answer returned by the helper without starting the app while the switch is off. */
     static let offMessage = "Switch on *Let Claude edit* in RawBoy Desktop's Settings"
 
     static func isEnabled(suiteName: String = suiteName) -> Bool {
         CFPreferencesAppSynchronize(suiteName as CFString)
         return UserDefaults(suiteName: suiteName)?.bool(forKey: enabledKey) ?? false
+    }
+
+    static func picturesMode(in store: UserDefaults = .standard) -> AssistantPicturesMode {
+        guard let raw = store.string(forKey: picturesModeKey),
+              let mode = AssistantPicturesMode(rawValue: raw)
+        else { return .never }
+        return mode
+    }
+
+    static func picturesAllowed(in store: UserDefaults = .standard) -> Bool {
+        picturesMode(in: store) == .marked
     }
 }
 
@@ -162,21 +190,71 @@ struct AssistantRequest: Codable, Equatable, Sendable {
     }
 }
 
+/** Image carried in its own socket field (only for `video_look`). */
+struct AssistantImagePayload: Codable, Equatable, Sendable {
+    var mimeType: String
+    var data: String
+
+    private enum CodingKeys: String, CodingKey {
+        case mimeType = "mime_type"
+        case data
+    }
+}
+
 struct AssistantResponse: Codable, Equatable, Sendable {
     var id: String
     var result: AssistantJSON?
+    var image: AssistantImagePayload?
     var error: AssistantError?
 
-    init(id: String, result: AssistantJSON) {
+    init(id: String, result: AssistantJSON, image: AssistantImagePayload? = nil) {
         self.id = id
         self.result = result
+        self.image = image
         self.error = nil
     }
 
     init(id: String, error: AssistantError) {
         self.id = id
         self.result = nil
+        self.image = nil
         self.error = error
+    }
+}
+
+/**
+ * Converts a socket `AssistantResponse` into the helper's MCP text (+ optional image) content.
+ * Foundation-only so `rawboy-mcp` and `RawBoyEngineTestsMac` run the exact same conversion.
+ * Enforces that ONLY `video_look` may emit image content and that the text never carries base64 image data.
+ */
+enum AssistantMCPFormat {
+    static let imageToolName = "video_look"
+
+    struct Formatted: Equatable, Sendable {
+        var text: String
+        var image: AssistantImagePayload?
+        var isError: Bool
+    }
+
+    static func encodeJSONString<T: Encodable>(_ value: T) -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        guard let data = try? encoder.encode(value), let text = String(data: data, encoding: .utf8) else {
+            return "{\"error\":{\"code\":\"failed\",\"message\":\"Failed to encode JSON.\"}}"
+        }
+        return text
+    }
+
+    static func format(tool: String, response: AssistantResponse) -> Formatted {
+        if let err = response.error {
+            return Formatted(text: encodeJSONString(["error": err]), image: nil, isError: true)
+        }
+        guard let res = response.result else {
+            let empty = AssistantError(code: .failed, message: "Empty response from RawBoy Desktop.")
+            return Formatted(text: encodeJSONString(["error": empty]), image: nil, isError: true)
+        }
+        let allowedImage = (tool == imageToolName) ? response.image : nil
+        return Formatted(text: encodeJSONString(res), image: allowedImage, isError: false)
     }
 }
 

@@ -544,6 +544,15 @@ struct BuiltTimeline: @unchecked Sendable {
     let allowStaleBetween: Bool
 }
 
+/** One clip or footage overlay visible on a version's timeline. */
+struct VideoVisibleItem: Equatable, Sendable {
+    let clip: VideoClip
+    /** True when this item is an overlay (`VideoOverlay` with `light == nil`), false for a main-row clip. */
+    let isOverlay: Bool
+    /** The overlay's id when `isOverlay` is true, else `clip.id`. */
+    let itemID: UUID
+}
+
 enum VideoTimeline {
     static let timescale: CMTimeScale = VideoRate.timescale
 
@@ -556,6 +565,77 @@ enum VideoTimeline {
             let s = time(starts[i]), e = time(starts[i] + project.clips[i].duration)
             return CMTimeRange(start: s, end: CMTimeCompare(e, s) > 0 ? e : CMTimeAdd(s, CMTime(value: 1, timescale: timescale)))
         }
+    }
+
+    /**
+     * Pure rule sharing [spans] and [time]: every non-hidden clip and footage overlay that can appear in the
+     * frame at timeline time [t] of [project] (already version-applied). Includes both sides of a transition,
+     * clips behind fills or opaque overlays, overlays of any opacity (excluding pure lights), and neighbours
+     * within one frame of [t] so frame-time rounding near a cut is always covered.
+     */
+    static func visibleItems(in project: VideoProject, at t: Double) -> [VideoVisibleItem] {
+        let playing = project.playing
+        guard !playing.clips.isEmpty else { return [] }
+        let clipSpans = spans(playing)
+        let total = clipSpans.last?.end ?? .zero
+        let totalSec = total.seconds
+        guard totalSec > 0 else { return [] }
+        // Match `renderFrames` clamping AND include the raw time, widened by 1 frame + 1 ms for cut-boundary rounding.
+        let clampedSec = min(max(0, t), max(0, totalSec - 0.001))
+        let rawSec = min(max(0, t), totalSec)
+        let cmClamped = time(clampedSec)
+        let cmRaw = time(rawSec)
+        let minT = CMTimeCompare(cmClamped, cmRaw) <= 0 ? cmClamped : cmRaw
+        let maxT = CMTimeCompare(cmClamped, cmRaw) >= 0 ? cmClamped : cmRaw
+        let margin = CMTime(value: VideoRate.frameTicks(playing.fps) + 60, timescale: timescale)
+        let lo = CMTimeSubtract(minT, margin)
+        let hi = CMTimeAdd(maxT, margin)
+
+        var out: [VideoVisibleItem] = []
+        for (i, clip) in playing.clips.enumerated() {
+            let span = clipSpans[i]
+            if CMTimeCompare(span.start, hi) <= 0 && CMTimeCompare(span.end, lo) >= 0 {
+                out.append(VideoVisibleItem(clip: clip, isOverlay: false, itemID: clip.id))
+            }
+        }
+        for o in playing.overlays where o.light == nil {
+            let oStart = time(o.start)
+            let oEnd = min(total, time(o.start + o.duration))
+            if CMTimeCompare(oStart, hi) <= 0 && CMTimeCompare(oEnd, lo) >= 0 {
+                out.append(VideoVisibleItem(clip: o.clip, isOverlay: true, itemID: o.id))
+            }
+        }
+        return out
+    }
+
+    /**
+     * Every non-hidden clip and footage overlay visible anywhere inside timeline range `[start, end)` of
+     * [project] (already version-applied), using the same [spans] and [time] rules as playback and export.
+     */
+    static func visibleItems(in project: VideoProject, from start: Double, to end: Double) -> [VideoVisibleItem] {
+        let playing = project.playing
+        guard !playing.clips.isEmpty, end > start else { return [] }
+        let clipSpans = spans(playing)
+        let total = clipSpans.last?.end ?? .zero
+        let cmStart = time(start)
+        let cmEnd = min(total, time(end))
+        guard CMTimeCompare(cmEnd, cmStart) > 0 else { return [] }
+
+        var out: [VideoVisibleItem] = []
+        for (i, clip) in playing.clips.enumerated() {
+            let span = clipSpans[i]
+            if CMTimeCompare(span.start, cmEnd) < 0 && CMTimeCompare(span.end, cmStart) > 0 {
+                out.append(VideoVisibleItem(clip: clip, isOverlay: false, itemID: clip.id))
+            }
+        }
+        for o in playing.overlays where o.light == nil {
+            let oStart = time(o.start)
+            let oEnd = min(total, time(o.start + o.duration))
+            if CMTimeCompare(oStart, cmEnd) < 0 && CMTimeCompare(oEnd, cmStart) > 0 {
+                out.append(VideoVisibleItem(clip: o.clip, isOverlay: true, itemID: o.id))
+            }
+        }
+        return out
     }
 
     /** 0...1 through a transition spanning [start]..[end] seconds. */

@@ -35,6 +35,7 @@ final class AssistantBridge: ObservableObject, AssistantHost {
     @Published private(set) var describeModelDownloading = false
     @Published private(set) var describeModelDownloadProgress = 0.0
     @Published private(set) var describeModelError: String?
+    @Published private(set) var picturesMode: AssistantPicturesMode = AssistantPreferences.picturesMode()
 
     private let activity: AssistantActivity
 
@@ -75,16 +76,22 @@ final class AssistantBridge: ObservableObject, AssistantHost {
     var describer: (any FrameDescribing)? { describeEngine }
     var describeModelUnavailableReason: String? { describeEngine.unavailableReason }
     var describeFreely: Bool { UserDefaults.standard.bool(forKey: AssistantPreferences.describeFreelyKey) }
+    var picturesAllowed: Bool { AssistantPreferences.picturesAllowed() }
     var isAssistantEnabled: Bool {
         UserDefaults.standard.bool(forKey: AssistantPreferences.enabledKey)
     }
     var isStopped: Bool { activity.isStopped }
     var approvedFolders: [String] { approvals.approvedFolders }
 
-    func beginCall(label: String) -> UUID { activity.begin(label: label) }
+    func beginCall(label: String, work: VideoWork?) -> UUID { activity.begin(label: label, work: work) }
     func endCall(_ token: UUID) { activity.end(token) }
     func allowAgain() { activity.allowAgain() }
     func removeApprovedFolder(_ path: String) { approvals.removeApproved(path) }
+    func setPicturesMode(_ mode: AssistantPicturesMode) {
+        UserDefaults.standard.set(mode.rawValue, forKey: AssistantPreferences.picturesModeKey)
+        if picturesMode != mode { picturesMode = mode }
+        desktop.video.syncClaudePicturesPreference()
+    }
     func switchToVideoMode() {
         if desktop.mode != .video { desktop.mode = .video }
     }
@@ -111,6 +118,9 @@ final class AssistantBridge: ObservableObject, AssistantHost {
         apply(enabled: enabled)
         let installed = describeEngine.isModelInstalled
         if installed != describeModelInstalled { describeModelInstalled = installed }
+        let picMode = AssistantPreferences.picturesMode()
+        if picMode != picturesMode { picturesMode = picMode }
+        desktop.video.syncClaudePicturesPreference()
     }
 
     func stop() {

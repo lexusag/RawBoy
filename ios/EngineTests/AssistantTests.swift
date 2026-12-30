@@ -15,6 +15,7 @@ private final class FakeAssistantHost: AssistantHost {
     let describeCache = FrameDescriptionCache()
     var describer: (any FrameDescribing)?
     var describeFreely = false
+    var picturesAllowed = false
     var isAssistantEnabled = true
     var switchToVideoCount = 0
     /** The app's own line and Stop, as `AssistantBridge` uses them. */
@@ -45,7 +46,7 @@ private final class FakeAssistantHost: AssistantHost {
         }
     }
 
-    func beginCall(label: String) -> UUID { activity.begin(label: label) }
+    func beginCall(label: String, work: VideoWork?) -> UUID { activity.begin(label: label, work: work) }
     func endCall(_ token: UUID) { activity.end(token) }
     func switchToVideoMode() {
         switchToVideoCount += 1
@@ -190,13 +191,14 @@ final class AssistantTests: XCTestCase {
             "video_import",
             "video_project",
             "video_export",
+            "video_look",
         ])
         XCTAssertEqual(Set(names).count, names.count, "tool names must be unique")
         XCTAssertEqual(Set(names), AssistantHandler.supportedTools, "every catalog tool must have a handler and vice versa")
 
         let readOnlyTools: Set<String> = [
             "rawboy_status", "video_timeline", "video_catalog", "video_transcript", "video_moments", "video_describe",
-            "rawboy_find_media",
+            "rawboy_find_media", "video_look",
         ]
         for spec in AssistantCatalog.tools {
             XCTAssertEqual(spec.readOnly, readOnlyTools.contains(spec.name), "\(spec.name) readOnlyHint mismatch")

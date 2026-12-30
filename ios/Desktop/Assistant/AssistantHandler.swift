@@ -18,11 +18,16 @@ protocol AssistantHost: AnyObject {
     var describer: (any FrameDescribing)? { get }
     var describeCache: FrameDescriptionCache { get }
     var describeFreely: Bool { get }
+    var picturesAllowed: Bool { get }
     var isAssistantEnabled: Bool { get }
     var isStopped: Bool { get }
-    func beginCall(label: String) -> UUID
+    func beginCall(label: String, work: VideoWork?) -> UUID
     func endCall(_ token: UUID)
     func switchToVideoMode()
+}
+
+extension AssistantHost {
+    func beginCall(label: String) -> UUID { beginCall(label: label, work: nil) }
 }
 
 /**
@@ -44,8 +49,10 @@ final class AssistantHandler {
     static let defaultWaitSeconds = 25.0
     static let maxWaitSeconds = 40.0
     nonisolated static let defaultDragWaitSeconds = 5.0
+    nonisolated static let defaultLookTimeoutSeconds = 44.0
 
     static let stoppedMessage = "Stopped by the user in RawBoy Desktop. Ask the user to click Allow Again in the Video window or toggle Let Claude edit in Settings."
+    static let picturesOffMessage = "Pictures are set to Never in RawBoy Desktop › Settings › Claude. Switch Pictures to \"Clips marked OK for Claude\" to allow video_look."
 
     /** Tool names implemented by this handler; must stay identical to `AssistantCatalog.tools`. */
     nonisolated static let supportedTools: Set<String> = [
@@ -64,20 +71,24 @@ final class AssistantHandler {
         "video_import",
         "video_project",
         "video_export",
+        "video_look",
     ]
 
     private weak var host: AssistantHost?
     private let dragWaitSeconds: TimeInterval
     private let findMediaMaxEntries: Int
+    private let lookTimeoutSeconds: TimeInterval
 
     init(
         host: AssistantHost,
         dragWaitSeconds: TimeInterval = defaultDragWaitSeconds,
-        findMediaMaxEntries: Int = defaultFindMediaMaxEntries
+        findMediaMaxEntries: Int = defaultFindMediaMaxEntries,
+        lookTimeoutSeconds: TimeInterval = defaultLookTimeoutSeconds
     ) {
         self.host = host
         self.dragWaitSeconds = dragWaitSeconds
         self.findMediaMaxEntries = findMediaMaxEntries
+        self.lookTimeoutSeconds = lookTimeoutSeconds
     }
 
     private func requireHost() throws -> AssistantHost {
@@ -98,11 +109,12 @@ final class AssistantHandler {
             }
 
             let result: AssistantJSON
+            var image: AssistantImagePayload?
             switch request.tool {
             case "rawboy_status":
                 result = try handleStatus(request.arguments)
             case "video_timeline":
-                result = try handleTimeline(request.arguments)
+                result = try await handleTimeline(request.arguments)
             case "video_catalog":
                 result = try handleCatalog(request.arguments)
             case "video_transcript":
@@ -129,6 +141,10 @@ final class AssistantHandler {
                 result = try await handleProject(request.arguments)
             case "video_export":
                 result = try await handleExport(request.arguments)
+            case "video_look":
+                let (json, payload) = try await handleLook(request.arguments)
+                result = json
+                image = payload
             default:
                 throw AssistantError(
                     code: .not_found,
@@ -136,7 +152,7 @@ final class AssistantHandler {
                     allowed: AssistantCatalog.tools.map(\.name)
                 )
             }
-            return AssistantResponse(id: request.id, result: result)
+            return AssistantResponse(id: request.id, result: result, image: image)
         } catch let err as AssistantError {
             return AssistantResponse(id: request.id, error: err)
         } catch {
@@ -255,6 +271,7 @@ final class AssistantHandler {
             "export_jobs": .array(exportJobs),
             "jobs": .array(assistantJobs),
             "model_installed": .bool(host.describeModelInstalled),
+            "pictures_allowed": .bool(host.picturesAllowed),
         ]
         if let v = video.versionID {
             obj["active_version"] = .string(v.uuidString)
@@ -264,9 +281,10 @@ final class AssistantHandler {
 
     // MARK: - video_timeline
 
-    private func handleTimeline(_ args: [String: AssistantJSON]) throws -> AssistantJSON {
+    private func handleTimeline(_ args: [String: AssistantJSON]) async throws -> AssistantJSON {
         try validateKeys(args, allowed: ["version", "cursor"])
-        let video = try requireHost().videoModel
+        let host = try requireHost()
+        let video = host.videoModel
         let offset = try optionalCursor(args)
 
         var versionUUID: UUID?
@@ -282,20 +300,57 @@ final class AssistantHandler {
             versionUUID = uuid
         }
 
-        let p = video.project.applied(versionUUID)
+        let baseProject = video.project
+        let snapshotRevision = video.revision
+        let macID = video.macID
+        let trouble = video.coverTrouble
+        let p = baseProject.applied(versionUUID)
         let starts = p.starts
         let totalClips = p.clips.count
         let sliceEnd = min(totalClips, offset + Self.timelinePageLimit)
+
+        // Read file stamps off `@MainActor` only when pictures are allowed and this project has checks.
+        let picturesAllowed = host.picturesAllowed
+        var stamps: [String: VideoFileStamp] = [:]
+        if picturesAllowed && !baseProject.checked.isEmpty {
+            var paths = Set<String>()
+            if offset < sliceEnd {
+                for i in offset..<sliceEnd where !p.clips[i].path.isEmpty { paths.insert(p.clips[i].path) }
+            }
+            if offset == 0 {
+                for o in p.overlays where o.light == nil && !o.clip.path.isEmpty { paths.insert(o.clip.path) }
+            }
+            let pathList = Array(paths)
+            stamps = await Task.detached(priority: .userInitiated) {
+                var out: [String: VideoFileStamp] = [:]
+                for path in pathList {
+                    if let s = VideoFileStamp.read(atPath: path) { out[path] = s }
+                }
+                return out
+            }.value
+        }
+
+        func isOK(_ clip: VideoClip, isOverlay: Bool) -> Bool {
+            guard picturesAllowed, let stamp = stamps[clip.path] else { return false }
+            guard VideoClaudeCheck.ineligibilityReason(
+                for: clip, in: baseProject, versionID: versionUUID, coverTrouble: trouble, stamp: stamp
+            ) == nil else { return false }
+            return baseProject.isOKForClaude(clip, in: versionUUID, stamp: stamp, macID: macID, isOverlay: isOverlay)
+        }
+
         var clipItems: [AssistantJSON] = []
         if offset < sliceEnd {
             clipItems.reserveCapacity(sliceEnd - offset)
             for i in offset..<sliceEnd {
-                clipItems.append(encodeClip(p.clips[i], start: starts[i], overlap: p.overlap(i), in: p, model: video))
+                clipItems.append(encodeClip(
+                    p.clips[i], start: starts[i], overlap: p.overlap(i), in: p, model: video,
+                    okForClaude: isOK(p.clips[i], isOverlay: false)
+                ))
             }
         }
 
         var out: [String: AssistantJSON] = [
-            "revision": .int(video.revision),
+            "revision": .int(snapshotRevision),
             "width": .int(p.width),
             "height": .int(p.height),
             "fps": .seconds(p.fps),
@@ -370,6 +425,7 @@ final class AssistantHandler {
                 } else {
                     d["name"] = .string(o.clip.name)
                     d["kind"] = .string(o.clip.kind.rawValue)
+                    if isOK(o.clip, isOverlay: true) { d["ok_for_claude"] = .bool(true) }
                 }
                 return .object(d)
             })
@@ -413,7 +469,7 @@ final class AssistantHandler {
     }
 
     /** A clip without what is at its default: 200 whole ones would be more than a client takes in one answer. */
-    private func encodeClip(_ c: VideoClip, start: Double, overlap: Double, in project: VideoProject, model: VideoEditorModel) -> AssistantJSON {
+    private func encodeClip(_ c: VideoClip, start: Double, overlap: Double, in project: VideoProject, model: VideoEditorModel, okForClaude: Bool = false) -> AssistantJSON {
         let usual = VideoClip(path: c.path, sourceDuration: c.sourceDuration)
         var obj: [String: AssistantJSON] = [
             "id": .string(c.id.uuidString),
@@ -427,6 +483,7 @@ final class AssistantHandler {
             "has_transcript": .bool(project.transcripts[c.path] != nil),
             "has_speech": .bool(project.speech[c.path] != nil),
         ]
+        if okForClaude { obj["ok_for_claude"] = .bool(true) }
         func number(_ key: String, _ path: KeyPath<VideoClip, Double>) {
             if c[keyPath: path] != usual[keyPath: path] { obj[key] = .seconds(c[keyPath: path]) }
         }
@@ -2614,6 +2671,7 @@ final class AssistantHandler {
         )
         let capturedPlan = plan
         let capturedBaseName = baseName
+        let capturedMacID = video.macID
         let folderURL = resolvedFolder.url
         let folderPath = resolvedFolder.path
         let jobLabel = totalFiles == 1
@@ -2638,6 +2696,65 @@ final class AssistantHandler {
             let videoCount = capturedPlan.videos.count
             let extraCount = (capturedPlan.chapters != nil ? 1 : 0) + (extras.captions ? 2 : 0) + (capturedPlan.cover != nil ? 1 : 0)
             let totalWeight = Double(videoCount) + Double(extraCount) * 0.25
+
+            // Compute visible clips not marked OK for Claude in each exported version (off `@MainActor`, list only).
+            var visiblePaths = Set<String>()
+            var perVideoVisible: [[VideoVisibleItem]] = []
+            for item in capturedPlan.videos {
+                let versionProject = projectSnapshot.applied(item.versionID)
+                let visible = VideoTimeline.visibleItems(in: versionProject, from: item.range.start, to: item.range.end)
+                perVideoVisible.append(visible)
+                for v in visible where !v.clip.path.isEmpty { visiblePaths.insert(v.clip.path) }
+            }
+            let coverVisible: [VideoVisibleItem] = capturedPlan.cover.map { cov in
+                let vp = projectSnapshot.applied(cov.versionID)
+                let vis = VideoTimeline.visibleItems(in: vp, at: cov.time)
+                for v in vis where !v.clip.path.isEmpty { visiblePaths.insert(v.clip.path) }
+                return vis
+            } ?? []
+            var exportStamps: [String: VideoFileStamp] = [:]
+            for path in visiblePaths {
+                if let s = VideoFileStamp.read(atPath: path) { exportStamps[path] = s }
+            }
+            var perVideoUnmarked: [(names: [String], count: Int)] = []
+            var combinedUnmarked: [AssistantJSON] = []
+            var seenCombined = Set<String>()
+            var totalCombinedUnmarked = 0
+            let unmarkedGroups: [(items: [VideoVisibleItem], versionID: UUID?, isVideo: Bool)] =
+                capturedPlan.videos.enumerated().map { (perVideoVisible[$0.offset], $0.element.versionID, true) }
+                + (capturedPlan.cover.map { [(coverVisible, $0.versionID, false)] } ?? [])
+            for group in unmarkedGroups {
+                var names: [String] = []
+                var seenItem = Set<String>()
+                var count = 0
+                let vName = versionNames[group.versionID] ?? "Main"
+                for v in group.items {
+                    let ok = projectSnapshot.isOKForClaude(
+                        v.clip, in: group.versionID, stamp: exportStamps[v.clip.path], macID: capturedMacID, isOverlay: v.isOverlay
+                    )
+                    guard !ok else { continue }
+                    let localKey = "\(v.isOverlay ? "o" : "c"):\(v.itemID.uuidString)"
+                    if seenItem.insert(localKey).inserted {
+                        count += 1
+                        if names.count < Self.maxErrorListEntries { names.append(v.clip.name) }
+                    }
+                    let globalKey = "\(group.versionID?.uuidString ?? "main"):\(localKey)"
+                    if seenCombined.insert(globalKey).inserted {
+                        totalCombinedUnmarked += 1
+                        if combinedUnmarked.count < Self.maxErrorListEntries {
+                            var entry: [String: AssistantJSON] = [
+                                v.isOverlay ? "overlay" : "clip": .string(v.itemID.uuidString),
+                                "name": .string(v.clip.name),
+                            ]
+                            if group.versionID != nil { entry["version"] = .string(vName) }
+                            combinedUnmarked.append(.object(entry))
+                        }
+                    }
+                }
+                if group.isVideo {
+                    perVideoUnmarked.append((names, count))
+                }
+            }
 
             var written: [AssistantJSON] = []
             var failed: [AssistantJSON] = []
@@ -2716,6 +2833,7 @@ final class AssistantHandler {
                 try work.check()
                 let waiter = VideoWaiter()
                 let desired = folderURL.appendingPathComponent(item.fileName)
+                let unmarkedInfo = perVideoUnmarked[index]
                 let queued: (id: UUID, url: URL)? = await MainActor.run {
                     if tracker.isCancelled { return nil }
                     return video.queueClientExport(
@@ -2725,7 +2843,9 @@ final class AssistantHandler {
                         desiredURL: desired,
                         material: materialSnapshot,
                         assistantJobID: jobID,
-                        canWriteToFolder: canWrite
+                        canWriteToFolder: canWrite,
+                        unmarkedForClaude: unmarkedInfo.names,
+                        unmarkedForClaudeCount: unmarkedInfo.count
                     ) { updated in
                         switch updated.state {
                         case .running(let p, _):
@@ -2955,6 +3075,10 @@ final class AssistantHandler {
             if !capturedWarnings.isEmpty {
                 out["warnings"] = .array(capturedWarnings.map { .string($0) })
             }
+            if totalCombinedUnmarked > 0 {
+                out["unmarked_clips"] = .array(combinedUnmarked)
+                out["unmarked_clips_count"] = .int(totalCombinedUnmarked)
+            }
             return .object(out)
         }
 
@@ -2964,5 +3088,467 @@ final class AssistantHandler {
             "files": .int(totalFiles),
             "revision": .int(startRevision),
         ])
+    }
+
+    // MARK: - video_look
+
+    private func handleLook(_ args: [String: AssistantJSON]) async throws -> (AssistantJSON, AssistantImagePayload) {
+        try validateKeys(args, allowed: ["version", "times", "clip", "count", "size"])
+        let host = try requireHost()
+        let began = Date()
+
+        // Refuse immediately when Settings › Claude › Pictures is set to Never (without rendering or touching files).
+        guard host.picturesAllowed else {
+            throw AssistantError(code: .not_allowed, message: Self.picturesOffMessage)
+        }
+
+        let hasTimes = args["times"] != nil && args["times"] != .null
+        let hasClip = args["clip"] != nil && args["clip"] != .null
+        guard hasTimes != hasClip else {
+            throw AssistantError(code: .invalid, message: "Pass either 'times' or 'clip', not both and not neither.")
+        }
+        if hasTimes, let rawCount = args["count"], rawCount != .null {
+            throw AssistantError(code: .invalid, message: "Argument 'count' is only valid when 'clip' is given.")
+        }
+
+        let targetSize: Int
+        if let rawSize = args["size"], rawSize != .null {
+            guard let s = rawSize.intValue, s >= AssistantLookSheet.minSize, s <= AssistantLookSheet.maxSize else {
+                throw AssistantError(
+                    code: .invalid,
+                    message: "Argument 'size' must be an integer between \(AssistantLookSheet.minSize) and \(AssistantLookSheet.maxSize)."
+                )
+            }
+            targetSize = s
+        } else {
+            targetSize = AssistantLookSheet.defaultSize
+        }
+
+        let requestedClipCount: Int
+        if let rawCount = args["count"], rawCount != .null {
+            guard let c = rawCount.intValue, c >= 1, c <= AssistantLookSheet.maxFrames else {
+                throw AssistantError(
+                    code: .invalid,
+                    message: "Argument 'count' must be an integer between 1 and \(AssistantLookSheet.maxFrames)."
+                )
+            }
+            requestedClipCount = c
+        } else {
+            requestedClipCount = AssistantLookSheet.defaultClipCount
+        }
+
+        var parsedTimes: [Double] = []
+        if hasTimes {
+            guard let arr = args["times"]?.arrayValue, !arr.isEmpty, arr.count <= AssistantLookSheet.maxFrames else {
+                throw AssistantError(
+                    code: .invalid,
+                    message: "Argument 'times' must be an array of 1 to \(AssistantLookSheet.maxFrames) finite numbers."
+                )
+            }
+            for item in arr {
+                guard let t = item.doubleValue, t.isFinite, t >= 0 else {
+                    throw AssistantError(code: .invalid, message: "Every entry in 'times' must be a finite number >= 0.")
+                }
+                parsedTimes.append(t)
+            }
+        }
+
+        let versionArg = try optionalString(args, "version")
+        let clipArg = try optionalString(args, "clip")
+
+        let video = host.videoModel
+        // Open project media first so frames right after opening a project never render black.
+        var seenRev = -1
+        for _ in 0..<5 where seenRev != video.revision {
+            seenRev = video.revision
+            _ = await video.openAll()
+        }
+        guard host.isAssistantEnabled else { throw AssistantError(code: .off, message: AssistantPreferences.offMessage) }
+        guard !host.isStopped else { throw AssistantError(code: .not_allowed, message: Self.stoppedMessage) }
+        guard host.picturesAllowed else { throw AssistantError(code: .not_allowed, message: Self.picturesOffMessage) }
+
+        // Take ONE immutable snapshot of the project and material.
+        let baseProject = video.project
+        let materialSnapshot = video.material
+        let startToken = video.projectToken
+        let startRevision = video.revision
+        let macID = video.macID
+        let coverTroubleSnapshot = video.coverTrouble
+
+        var versionUUID: UUID?
+        if let versionArg {
+            let uuid = try parseUUID(versionArg, field: "version")
+            guard baseProject.versions.contains(where: { $0.id == uuid }) else {
+                throw AssistantError(
+                    code: .not_found,
+                    message: "No version with id '\(versionArg)'.",
+                    allowed: baseProject.versions.prefix(Self.maxErrorListEntries).map { $0.id.uuidString }
+                )
+            }
+            versionUUID = uuid
+        }
+        let versionName = versionUUID.flatMap { id in baseProject.versions.first { $0.id == id }?.name } ?? "Main"
+        let appliedProject = baseProject.applied(versionUUID)
+        let totalDuration = appliedProject.duration
+        guard !appliedProject.playing.clips.isEmpty, totalDuration > 0 else {
+            throw AssistantError(code: .invalid, message: "The timeline has no visible clips in \(versionName).")
+        }
+
+        let times: [Double]
+        if let clipArg {
+            let clipUUID = try parseUUID(clipArg, field: "clip")
+            guard let idx = appliedProject.clips.firstIndex(where: { $0.id == clipUUID }) else {
+                throw AssistantError(
+                    code: .not_found,
+                    message: "No clip with id '\(clipArg)'.",
+                    allowed: appliedProject.clips.prefix(Self.maxErrorListEntries).map { $0.id.uuidString }
+                )
+            }
+            let c = appliedProject.clips[idx]
+            guard !c.hidden, c.duration > 0 else {
+                throw AssistantError(code: .invalid, message: "Clip '\(c.name)' is hidden in \(versionName).")
+            }
+            let clipStart = appliedProject.starts[idx]
+            let clipDur = c.duration
+            times = (0..<requestedClipCount).map { i in
+                clipStart + (Double(i) + 0.5) / Double(requestedClipCount) * clipDur
+            }
+        } else {
+            for t in parsedTimes where t > totalDuration + 1e-6 {
+                throw AssistantError(
+                    code: .invalid,
+                    message: "Time \(AssistantJSON.round3(t)) s is past the end of \(versionName) (\(AssistantJSON.round3(totalDuration)) s)."
+                )
+            }
+            times = parsedTimes.map { min($0, totalDuration) }
+        }
+
+        // Find EVERY clip and overlay visible at any requested time using VideoTimeline's own rules.
+        var visibleItems: [VideoVisibleItem] = []
+        var seenVisible = Set<String>()
+        for t in times {
+            for item in VideoTimeline.visibleItems(in: appliedProject, at: t) {
+                let key = "\(item.isOverlay ? "o" : "c"):\(item.itemID.uuidString)"
+                if seenVisible.insert(key).inserted {
+                    visibleItems.append(item)
+                }
+            }
+        }
+        guard !visibleItems.isEmpty else {
+            throw AssistantError(code: .invalid, message: "No visible clips found at the requested times in \(versionName).")
+        }
+
+        let work = VideoWork()
+        let frameLabel = "Claude: looking at \(times.count) frame\(times.count == 1 ? "" : "s")"
+        let callToken = host.beginCall(label: frameLabel, work: work)
+        defer { host.endCall(callToken) }
+
+        // Opening the files counts too: the helper stops waiting after 45 seconds.
+        let timeoutSeconds = self.lookTimeoutSeconds - Date().timeIntervalSince(began)
+        let timedOut = CancelFlagBox()
+        let timeoutTask = Task.detached(priority: .userInitiated) {
+            try? await Task.sleep(nanoseconds: UInt64(max(0.05, timeoutSeconds) * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            timedOut.set()
+            work.cancel()
+        }
+        defer { timeoutTask.cancel() }
+
+        let capturedItems = visibleItems
+        let capturedVersionUUID = versionUUID
+        let capturedTimes = times
+
+        let renderOutcome: (composed: AssistantLookSheet.Composed, stampsAfter: [String: VideoFileStamp])
+        do {
+            renderOutcome = try await withTaskCancellationHandler {
+                try await Task.detached(priority: .userInitiated) {
+                    try work.check()
+
+                    // 1. Read fresh file stamps for every visible file BEFORE rendering.
+                    var uniquePaths: [String] = []
+                    var seenPaths = Set<String>()
+                    for item in capturedItems where seenPaths.insert(item.clip.path).inserted {
+                        uniquePaths.append(item.clip.path)
+                    }
+                    var stampsBefore: [String: VideoFileStamp?] = [:]
+                    for path in uniquePaths {
+                        try work.check()
+                        stampsBefore[path] = VideoFileStamp.read(atPath: path)
+                    }
+
+                    // 2. Refuse if ANY visible clip or overlay lacks a valid OK for Claude mark in this version.
+                    var unmarkedNames: [String] = []
+                    var seenUnmarked = Set<String>()
+                    for item in capturedItems {
+                        let stamp = stampsBefore[item.clip.path] ?? nil
+                        if stamp == nil {
+                            // If a check exists for this clip ignoring the stamp, it's missing/offline (reported below);
+                            // otherwise it was never marked OK.
+                            if !baseProject.hasClaudeCheckIgnoringStamp(
+                                item.clip, in: capturedVersionUUID, macID: macID, isOverlay: item.isOverlay
+                            ) {
+                                if seenUnmarked.insert(item.clip.name).inserted { unmarkedNames.append(item.clip.name) }
+                            }
+                        } else if !baseProject.isOKForClaude(
+                            item.clip, in: capturedVersionUUID, stamp: stamp, macID: macID, isOverlay: item.isOverlay
+                        ) {
+                            if seenUnmarked.insert(item.clip.name).inserted { unmarkedNames.append(item.clip.name) }
+                        }
+                    }
+                    if !unmarkedNames.isEmpty {
+                        let listed = unmarkedNames.prefix(Self.maxErrorListEntries).joined(separator: ", ")
+                        let more = unmarkedNames.count > Self.maxErrorListEntries
+                            ? " (and \(unmarkedNames.count - Self.maxErrorListEntries) more)" : ""
+                        var extra = ""
+                        if !appliedProject.coversShown {
+                            extra = " Covers are also switched off in \(versionName)."
+                        } else if let auto = appliedProject.autoCover, VideoCoverDetection(auto.detection).isOff {
+                            extra = " Auto Cover Detection is also at 0%."
+                        }
+                        throw AssistantError(
+                            code: .not_allowed,
+                            message: "Not marked OK for Claude in \(versionName): \(listed)\(more).\(extra) Open each clip's Cover panel in \(versionName) and click Check… to mark it OK for Claude."
+                        )
+                    }
+
+                    // 3. Refuse if covers are switched off in this version.
+                    guard appliedProject.coversShown else {
+                        throw AssistantError(
+                            code: .not_allowed,
+                            message: "Covers are switched off in \(versionName). Switch covers on in \(versionName) before calling video_look."
+                        )
+                    }
+
+                    // 4. Refuse if Auto Cover is on with Detection at 0%.
+                    if let auto = appliedProject.autoCover, VideoCoverDetection(auto.detection).isOff {
+                        throw AssistantError(
+                            code: .not_allowed,
+                            message: "Auto Cover Detection is at 0%. Raise Detection or switch Auto Cover off before calling video_look."
+                        )
+                    }
+
+                    // 5. Refuse at once (never waiting) if Auto Cover still has to look through any visible clip or failed.
+                    if let auto = appliedProject.autoCover {
+                        var failedNames: [String] = []
+                        var seenFailed = Set<String>()
+                        var pendingNames: [String] = []
+                        var seenPending = Set<String>()
+                        for item in capturedItems {
+                            if coverTroubleSnapshot[item.clip.path] != nil {
+                                if seenFailed.insert(item.clip.name).inserted { failedNames.append(item.clip.name) }
+                            } else if !item.clip.unsearched(auto.search.parts, bareOnly: auto.bareOnly, detection: auto.detection).isEmpty {
+                                if seenPending.insert(item.clip.name).inserted { pendingNames.append(item.clip.name) }
+                            }
+                        }
+                        if !failedNames.isEmpty {
+                            let listed = failedNames.prefix(Self.maxErrorListEntries).joined(separator: ", ")
+                            let more = failedNames.count > Self.maxErrorListEntries ? " (+\(failedNames.count - Self.maxErrorListEntries) more)" : ""
+                            throw AssistantError(
+                                code: .unavailable,
+                                message: "Auto Cover failed on: \(listed)\(more). Fix Auto Cover or leave those clips out before calling video_look."
+                            )
+                        }
+                        if !pendingNames.isEmpty {
+                            let listed = pendingNames.prefix(Self.maxErrorListEntries).joined(separator: ", ")
+                            let more = pendingNames.count > Self.maxErrorListEntries ? " (+\(pendingNames.count - Self.maxErrorListEntries) more)" : ""
+                            throw AssistantError(
+                                code: .unavailable,
+                                message: "Auto Cover is still looking through: \(listed)\(more). Wait until Auto Cover finishes and try again."
+                            )
+                        }
+                    }
+
+                    // 6. Refuse if more than 16 covers show at once at any requested time.
+                    let frameMargin = 1.0 / max(1.0, VideoRate.exact(appliedProject.fps)) + 0.001
+                    for t in capturedTimes {
+                        let lo = max(0, t - frameMargin)
+                        let hi = t + frameMargin
+                        if let crowded = appliedProject.crowdedCovers(from: lo, to: hi).first {
+                            throw AssistantError(
+                                code: .not_allowed,
+                                message: "\(crowded.clip.name) has more than \(VideoCover.most) covers at once at \(AssistantLookSheet.timecode(crowded.at)). Remove the ones that aren't needed before calling video_look."
+                            )
+                        }
+                    }
+
+                    // 7. Refuse if any visible file is missing or offline.
+                    var missingNames: [String] = []
+                    var seenMissing = Set<String>()
+                    for item in capturedItems {
+                        if (stampsBefore[item.clip.path] ?? nil) == nil {
+                            if seenMissing.insert(item.clip.name).inserted { missingNames.append(item.clip.name) }
+                        }
+                    }
+                    if !missingNames.isEmpty {
+                        let listed = missingNames.prefix(Self.maxErrorListEntries).joined(separator: ", ")
+                        let more = missingNames.count > Self.maxErrorListEntries ? " (+\(missingNames.count - Self.maxErrorListEntries) more)" : ""
+                        throw AssistantError(
+                            code: .unavailable,
+                            message: "Missing or offline file(s): \(listed)\(more). Restore or download them on this Mac before calling video_look."
+                        )
+                    }
+
+                    // A clip whose movement isn't known yet would be drawn unsteadied, with edges nobody checked.
+                    let unsteadied = capturedItems.filter {
+                        !$0.isOverlay && $0.clip.stabilise && !$0.clip.isPhoto && materialSnapshot.steady[$0.clip.path] == nil
+                    }
+                    if let first = unsteadied.first {
+                        throw AssistantError(
+                            code: .unavailable,
+                            message: "\(first.clip.name) is still being steadied. Try again once that is done."
+                        )
+                    }
+
+                    try work.check()
+
+                    // The files are opened anew after their stamps were read, and only their own frames are drawn: what is in
+                    // memory, or in a copy made earlier, may be from before a file was replaced.
+                    var freshMaterial = materialSnapshot
+                    for path in uniquePaths {
+                        freshMaterial.media[path] = nil
+                        freshMaterial.stills[path] = nil
+                    }
+                    var drawn = appliedProject
+                    for i in drawn.clips.indices { drawn.clips[i].useSourceFrames() }
+                    for i in drawn.overlays.indices { drawn.overlays[i].clip.useSourceFrames() }
+
+                    // 8. Render the immutable snapshot off `@MainActor` with `renderFrames`.
+                    let aspect = Double(max(1, appliedProject.width)) / Double(max(1, appliedProject.height))
+                    let plannedLayout = AssistantLookSheet.layout(
+                        frameCount: capturedTimes.count,
+                        frameAspect: aspect,
+                        targetLongSide: targetSize
+                    )
+                    let frames = try await VideoEditorModel.renderFrames(
+                        project: drawn,
+                        material: freshMaterial,
+                        times: capturedTimes,
+                        maxLongSide: plannedLayout.renderMaxLongSide,
+                        allowStaleBetween: false,
+                        work: work
+                    )
+                    guard frames.count == capturedTimes.count else {
+                        throw AssistantError(code: .failed, message: "Could not render all requested frames.")
+                    }
+                    try work.check()
+
+                    // 9. Re-read file stamps AFTER rendering: if any file changed, send nothing.
+                    var stampsAfter: [String: VideoFileStamp] = [:]
+                    for path in uniquePaths {
+                        try work.check()
+                        guard let after = VideoFileStamp.read(atPath: path),
+                              let before = stampsBefore[path] ?? nil,
+                              after == before
+                        else {
+                            throw AssistantError(
+                                code: .stale,
+                                message: "A clip file changed on disk while rendering; no picture was sent. Check the clip again in RawBoy Desktop."
+                            )
+                        }
+                        stampsAfter[path] = after
+                    }
+
+                    // 10. Compose sRGB JPEG contact sheet in memory with timecodes only and zero metadata.
+                    try work.check()
+                    let composed = try AssistantLookSheet.compose(
+                        frames: frames,
+                        times: capturedTimes,
+                        targetLongSide: targetSize
+                    )
+                    try work.check()
+                    return (composed, stampsAfter)
+                }.value
+            } onCancel: {
+                work.cancel()
+            }
+        } catch is CancellationError {
+            if timedOut.isSet {
+                throw AssistantError(
+                    code: .failed,
+                    message: "Rendering \(times.count) frame\(times.count == 1 ? "" : "s") took longer than 45 seconds. Ask for fewer frames or a smaller size."
+                )
+            }
+            if host.isStopped {
+                throw AssistantError(code: .not_allowed, message: Self.stoppedMessage)
+            }
+            if !host.isAssistantEnabled {
+                throw AssistantError(code: .off, message: AssistantPreferences.offMessage)
+            }
+            throw AssistantError(code: .failed, message: "video_look was cancelled.")
+        }
+
+        // 11. Final check right before answering (no `await` below): switch, Pictures setting, Stop, project and Take Back.
+        guard !work.isCancelled && !Task.isCancelled else {
+            if timedOut.isSet {
+                throw AssistantError(
+                    code: .failed,
+                    message: "Rendering \(times.count) frame\(times.count == 1 ? "" : "s") took longer than 45 seconds. Ask for fewer frames or a smaller size."
+                )
+            }
+            throw AssistantError(code: .failed, message: "video_look was cancelled.")
+        }
+        guard host.isAssistantEnabled else {
+            throw AssistantError(code: .off, message: AssistantPreferences.offMessage)
+        }
+        guard !host.isStopped else {
+            throw AssistantError(code: .not_allowed, message: Self.stoppedMessage)
+        }
+        guard host.picturesAllowed else {
+            throw AssistantError(code: .not_allowed, message: Self.picturesOffMessage)
+        }
+        guard video.projectToken == startToken else {
+            throw AssistantError(code: .stale, message: "A different project was opened while rendering; no picture was sent.")
+        }
+        // Check whether any mark for the rendered items was taken back meanwhile.
+        let liveChecks = video.project.checked
+        let liveMacID = video.macID
+        var takenBack: [String] = []
+        var seenTakenBack = Set<String>()
+        for item in visibleItems {
+            let stamp = renderOutcome.stampsAfter[item.clip.path]
+            let stillMarked = liveChecks.contains {
+                $0.matches(clip: item.clip, in: baseProject, versionID: versionUUID, stamp: stamp, macID: liveMacID, isOverlay: item.isOverlay)
+            }
+            if !stillMarked && seenTakenBack.insert(item.clip.name).inserted {
+                takenBack.append(item.clip.name)
+            }
+        }
+        if !takenBack.isEmpty {
+            let listed = takenBack.prefix(Self.maxErrorListEntries).joined(separator: ", ")
+            let more = takenBack.count > Self.maxErrorListEntries ? " (+\(takenBack.count - Self.maxErrorListEntries) more)" : ""
+            throw AssistantError(
+                code: .not_allowed,
+                message: "OK for Claude was taken back while rendering for: \(listed)\(more); no picture was sent."
+            )
+        }
+
+        let clipRows: [AssistantJSON] = visibleItems.map { item in
+            .object([
+                item.isOverlay ? "overlay" : "clip": .string(item.itemID.uuidString),
+                "name": .string(item.clip.name),
+            ])
+        }
+        var meta: [String: AssistantJSON] = [
+            "times": .array(times.map { .seconds($0) }),
+            "clips": .array(clipRows),
+            "size": .array([.int(renderOutcome.composed.width), .int(renderOutcome.composed.height)]),
+            "revision": .int(startRevision),
+        ]
+        if let versionUUID {
+            meta["version"] = .string(versionUUID.uuidString)
+        }
+        let imagePayload = AssistantImagePayload(
+            mimeType: "image/jpeg",
+            data: renderOutcome.composed.jpegData.base64EncodedString()
+        )
+        return (.object(meta), imagePayload)
+    }
+
+    /** Thread-safe one-shot flag for `video_look` timeout detection. */
+    private final class CancelFlagBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var flag = false
+        var isSet: Bool { lock.withLock { flag } }
+        func set() { lock.withLock { flag = true } }
     }
 }
