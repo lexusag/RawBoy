@@ -137,7 +137,7 @@ struct PhotoClaudeCheck: Codable, Equatable, Sendable {
         out.append("rb=\(f(p.retouchBlemishes));rs=\(f(p.retouchSkinEven));rr=\(f(p.retouchRedness));ru=\(f(p.retouchUnderEye));rl=\(f(p.retouchLines));rh=\(f(p.retouchShine));")
         out.append("db=\(f(p.depthBlur));df=\(f(p.depthFocus));dfa=\(f(p.depthFalloff));de=\(f(p.depthEdge));")
         // Camera/internal flags
-        out.append("mfx=\(p.monoFx);fh=\(f(p.filmHalo));eh=\(p.extremeHalation);ds=\(p.displaySource);cl=\(f(p.clipLevel));wc=\(p.wideColor);wf=\(p.wideFilm);ls=\(p.labSaturation);lpck=\(p.lookPick ?? "");")
+        out.append("mfx=\(p.monoFx);fh=\(f(p.filmHalo));\(p.extremeHalation ? "eh=true;" : "")ds=\(p.displaySource);cl=\(f(p.clipLevel));wc=\(p.wideColor);wf=\(p.wideFilm);ls=\(p.labSaturation);lpck=\(p.lookPick ?? "");")
         // Complex protected structures (canonical reflection/JSON serialization of full contents)
         out.append("censor=\(canonicalJSON(Censor.toJson(p.censor)));")
         out.append("heal=\(canonicalJSON(HealSpots.toJson(p.healSpots)));")

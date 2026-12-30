@@ -4011,7 +4011,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         publishReadout(l)
         val developed = if (_compare.value) base else s.develop(base, l.stats.hasFace, platform.noise).let { d ->
             val lifted = if (l.shadowLift > 0f && !inVideo) d.copy(shadows = maxOf(d.shadows, l.shadowLift)) else d
-            if (inVideo) lifted.copy(extremeHalation = false) else lifted
+            // A RAW interval series has no glow either: its frames are developed without the halo source.
+            if (inVideo || seriesModeOn()) lifted.copy(extremeHalation = false) else lifted
         }
         // The ISP has already denoised and sharpened the preview stream: the looks' colour denoise changed nothing that can be
         // seen in it, even at ISO 3200 (docs/high-iso-denoise.md), and its up to 147 taps a pixel took most of a frame. The raw's

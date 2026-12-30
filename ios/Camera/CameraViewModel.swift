@@ -2473,6 +2473,8 @@ final class CameraViewModel: ObservableObject {
         p.denoise = 0
         p.sharpening = 0
         p.skinRetouch = 0
+        // A RAW interval series is developed without it: don't show a glow the clip won't have.
+        if intervalOn { p.extremeHalation = false }
         // Drop colour denoise when a GPU can't keep up (ViewfinderQuality, e.g. an iPhone 11): photos keep it.
         if renderer.quality.dropsColorDenoise { p.colorDenoise = 0 }
         // A hot phone: the heaviest viewfinder-only effects go (the photo is developed from the raw with all of them).

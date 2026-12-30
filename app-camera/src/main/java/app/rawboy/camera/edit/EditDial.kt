@@ -178,10 +178,13 @@ enum class EditDial(
     private val span: Float get() = if (this == FILM_GRAIN) 2f else 1f
 
     /** How far an effect was turned, the same number for either grain. */
-    fun turned(p: DevelopParams, shot: DevelopParams): Float = if (isHome(p, shot)) 0f else (value(p, shot) - home(shot)) / span
+    fun turned(p: DevelopParams, shot: DevelopParams): Float = if (isHome(p, shot)) 0f else (value(p, shot) - carried(shot)) / span
 
     /** The other way: [p] with an effect turned as far as [by]. */
-    fun turn(by: Float, p: DevelopParams, shot: DevelopParams): DevelopParams = set(home(shot) + by * span, p, shot)
+    fun turn(by: Float, p: DevelopParams, shot: DevelopParams): DevelopParams = set(if (by == 0f) home(shot) else carried(shot) + by * span, p, shot)
+
+    /** What a carried distance is counted from: Extreme halation reads 100, but the number turned to goes on from the film's own. */
+    private fun carried(shot: DevelopParams): Float = if (this == HALATION && shot.extremeHalation) shot.filmHalo else home(shot)
 
     // ---- The ruler ----
 

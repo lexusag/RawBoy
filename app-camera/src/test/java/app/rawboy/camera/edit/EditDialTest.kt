@@ -46,6 +46,11 @@ class EditDialTest {
         assertEquals(40f, d.set(40f, extreme, extreme).filmHalo, 0f)
         assertEquals("pasting effects that didn't turn it keeps it", extreme, d.turn(0f, extreme, extreme))
         assertFalse(d.set(100f, shot, shot).extremeHalation)
+        // Copied from one photo to another, it is the number that was turned to.
+        assertEquals(40f, d.turn(d.turned(d.set(40f, extreme, extreme), extreme), shot, shot).filmHalo, 0f)
+        val onExtreme = d.turn(d.turned(d.set(40f, shot, shot), shot), extreme, extreme)
+        assertEquals(40f, onExtreme.filmHalo, 0f)
+        assertFalse(onExtreme.extremeHalation)
     }
 
     @Test

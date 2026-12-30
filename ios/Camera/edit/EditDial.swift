@@ -246,10 +246,13 @@ enum EditDial: String, CaseIterable {
     private var span: Float { self == .filmGrain ? 2 : 1 }
 
     /** How far an effect was turned, the same number for either grain. */
-    func turned(_ p: DevelopParams, from shot: DevelopParams) -> Float { isHome(p, shot) ? 0 : (value(p, from: shot) - home(shot)) / span }
+    func turned(_ p: DevelopParams, from shot: DevelopParams) -> Float { isHome(p, shot) ? 0 : (value(p, from: shot) - carried(shot)) / span }
 
     /** The other way: turns an effect as far as [by] on [p]. */
-    func turn(_ by: Float, on p: inout DevelopParams, from shot: DevelopParams) { set(home(shot) + by * span, on: &p, from: shot) }
+    func turn(_ by: Float, on p: inout DevelopParams, from shot: DevelopParams) { set(by == 0 ? home(shot) : carried(shot) + by * span, on: &p, from: shot) }
+
+    /** What a carried distance is counted from: Extreme halation reads 100, but the number turned to goes on from the film's own. */
+    private func carried(_ shot: DevelopParams) -> Float { self == .halation && shot.extremeHalation ? shot.filmHalo : home(shot) }
 
     // MARK: - The ruler
 
