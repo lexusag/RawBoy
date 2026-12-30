@@ -34,6 +34,21 @@ class EditDialTest {
     }
 
     @Test
+    fun aPhotoShotWithExtremeHalationReadsOnAndGetsItBack() {
+        val extreme = shot.copy(extremeHalation = true)
+        val d = EditDial.HALATION
+        assertEquals(100f, d.value(extreme, extreme), 0f)
+        assertTrue(d.isHome(extreme, extreme))
+        val off = d.set(0f, extreme, extreme)
+        assertFalse(off.extremeHalation)
+        assertEquals(0f, off.filmHalo, 0f)
+        assertEquals(extreme, d.set(d.home(extreme), off, extreme))
+        assertEquals(40f, d.set(40f, extreme, extreme).filmHalo, 0f)
+        assertEquals("pasting effects that didn't turn it keeps it", extreme, d.turn(0f, extreme, extreme))
+        assertFalse(d.set(100f, shot, shot).extremeHalation)
+    }
+
+    @Test
     fun valuesStayWithinTheSettingsLimits() {
         assertEquals(100f, EditDial.SHADOWS.set(500f, shot, shot).shadows, 0f)
         assertEquals(-100f, EditDial.SHADOWS.set(-500f, shot, shot).shadows, 0f)

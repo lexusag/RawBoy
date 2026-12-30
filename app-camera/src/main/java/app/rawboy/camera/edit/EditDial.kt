@@ -70,7 +70,7 @@ enum class EditDial(
     BLOOM("Bloom", { it.bloom }, { p, v -> p.copy(bloom = v) }, 0f..100f),
 
     /** The glow of a film's base around strong light, as an effect of its own: with any film, or none. */
-    HALATION("Halation", { it.filmHalo }, { p, v -> p.copy(filmHalo = v, extremeHalation = false) }, 0f..100f),
+    HALATION("Halation", { if (it.extremeHalation) 100f else it.filmHalo }, { p, v -> p.copy(filmHalo = v, extremeHalation = false) }, 0f..100f),
     LOCAL_CONTRAST("Local contrast", { it.localContrast }, { p, v -> p.copy(localContrast = v) });
 
     val isEffect: Boolean get() = this == GRAIN || this == FILM_GRAIN || this == BLOOM || this == HALATION
@@ -151,6 +151,8 @@ enum class EditDial(
         val r = range(shot)
         val within = value.coerceIn(r)
         val v = if (stepped) snapped(within).coerceIn(r) else within
+        // A photo shot with Extreme halation reads 100 here, and 100 is that again: Reset and the eye bring it back.
+        if (this == HALATION && shot.extremeHalation && v >= r.endInclusive) return p.copy(filmHalo = shot.filmHalo, extremeHalation = true)
         fun nearShot() = stepped && abs(within - read(shot)) <= step / 2
         return when {
             this in DETAIL -> {
