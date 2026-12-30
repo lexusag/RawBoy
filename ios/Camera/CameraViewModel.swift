@@ -2444,6 +2444,7 @@ final class CameraViewModel: ObservableObject {
             p.colorDenoise = 0
             p.sharpening = 0
             p.skinRetouch = 0
+            p.extremeHalation = false
             let params = p
             let lutId = p.lut
             let filmId = p.film
@@ -2472,6 +2473,8 @@ final class CameraViewModel: ObservableObject {
         p.denoise = 0
         p.sharpening = 0
         p.skinRetouch = 0
+        // A RAW interval series is developed without it: don't show a glow the clip won't have.
+        if intervalOn { p.extremeHalation = false }
         // Drop colour denoise when a GPU can't keep up (ViewfinderQuality, e.g. an iPhone 11): photos keep it.
         if renderer.quality.dropsColorDenoise { p.colorDenoise = 0 }
         // A hot phone: the heaviest viewfinder-only effects go (the photo is developed from the raw with all of them).
@@ -2480,6 +2483,7 @@ final class CameraViewModel: ObservableObject {
             p.filmGrain = 0
             p.bloom = 0
             p.halation = 0
+            p.extremeHalation = false
         }
         // As the photo will be (developShot). Not in CameraSettings.develop: video goes through it too and stays sRGB.
         let params = p.marked(wide: true)
@@ -3644,6 +3648,7 @@ final class CameraViewModel: ObservableObject {
     }
 
     func setRandomLightLeak(_ on: Bool) { change { $0.randomLightLeak = on } }
+    func setExtremeHalation(_ on: Bool) { change { $0.extremeHalation = on } }
 
     func setRandomLightLeakRate(_ rate: Int) {
         change { $0.randomLightLeakRate = min(max(rate, 1), CameraSettings.lightLeakSequenceSize) }
@@ -5749,6 +5754,9 @@ final class CameraViewModel: ObservableObject {
                     grainSizeScale: VideoDevelopPolicy.grainSizeScale,
                     grainStrength: grainStrength, film: film
                 )
+                if devParams.extremeHalation || devParams.filmHalo > 0 {
+                    shader.haloSource = PhotoSession.haloSourceOf(preview, clip: asShot.clipLevel, display: asShot.displaySource)
+                }
                 let cg = try await thumbRenderer.render(shader, preview: preview, maxDimension: 1080)
                 guard let self, !Task.isCancelled else { return }
                 self.longExposureResult?.previewImage = UIImage(cgImage: cg)
@@ -5926,6 +5934,7 @@ final class CameraViewModel: ObservableObject {
         base.exposure = first.developEv + first.captureEv - captureEv
         var params = s.develop(base, hasFace: false)
         params.skinRetouch = 0
+        params.extremeHalation = false
         if img.displayReferred {
             // The phone has cleaned and sharpened it already.
             params.denoise = 0
@@ -6110,6 +6119,9 @@ final class CameraViewModel: ObservableObject {
                                                    bloomSources: a.bloom, skinMask: a.skin,
                                                    grainSizeScale: Self.grainSizeScale(s), grainStrength: Self.grainStrength(s),
                                                    film: film)
+                    if params.extremeHalation || params.filmHalo > 0 {
+                        shader.haloSource = PhotoSession.haloSourceOf(img, clip: a.defaults.clipLevel, display: a.defaults.displaySource)
+                    }
                     var context = Self.renderContext(proRaw: proRaw, settings: s)
                     // Local tone (experimental): only on a DR shot of a wide scene, and not on a hot or tight phone.
                     let toneEv = max(shot.drEv, shot.drCurveEv)

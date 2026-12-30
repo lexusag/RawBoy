@@ -4,22 +4,24 @@ import SwiftUI
 /** The smallest hit area of a control (Apple's HIG: 44 × 44 pt), as the camera screen's. */
 private let fxHitSize: CGFloat = 44
 
-/** What the FX button, its chip and VoiceOver say about the two effects. */
+/** What the FX button, its chip and VoiceOver say about the effects. */
 enum FxText {
-    /** What is on, in words: "Light leak", "Pentax 645"; empty with all off. */
-    static func parts(leak: Bool, frame: PhotoFrame) -> [String] {
-        (leak ? [tr("Light leak")] : []) + (frame == .none ? [] : [tr(frame.label)])
+    /** What is on, in words: "Extreme halation", "Light leak", "Pentax 645"; empty with all off. */
+    static func parts(halation: Bool = false, leak: Bool, frame: PhotoFrame) -> [String] {
+        (halation ? [tr("Extreme halation")] : [])
+            + (leak ? [tr("Light leak")] : [])
+            + (frame == .none ? [] : [tr(frame.label)])
     }
 
     /** VoiceOver's value of the FX button. */
-    static func value(leak: Bool, frame: PhotoFrame) -> String {
-        let on = parts(leak: leak, frame: frame)
+    static func value(halation: Bool = false, leak: Bool, frame: PhotoFrame) -> String {
+        let on = parts(halation: halation, leak: leak, frame: frame)
         return on.isEmpty ? tr("Off") : on.joined(separator: ", ")
     }
 
-    /** The landscape chip: "FX" alone with all off, else "FX · Light leak · Pentax 645". */
-    static func chip(leak: Bool, frame: PhotoFrame) -> String {
-        ([tr("FX")] + parts(leak: leak, frame: frame)).joined(separator: " · ")
+    /** The landscape chip: "FX" alone with all off, else "FX · Extreme halation · Light leak · Pentax 645". */
+    static func chip(halation: Bool = false, leak: Bool, frame: PhotoFrame) -> String {
+        ([tr("FX")] + parts(halation: halation, leak: leak, frame: frame)).joined(separator: " · ")
     }
 
     /** How often a leak lands, as the chips read it: "Every shot", "3 of 5". */
@@ -33,10 +35,16 @@ enum FxText {
         return rate >= CameraSettings.lightLeakSequenceSize ? tr("Light leak: every shot")
             : tr("Light leak: %s of %s shots", rate, CameraSettings.lightLeakSequenceSize)
     }
+
+    /** The pill shown over the viewfinder when Extreme halation toggles. */
+    static func halationHint(on: Bool) -> String {
+        on ? tr("Extreme halation: on") : tr("Extreme halation: off")
+    }
 }
 
 /** The portrait FX button, a grey square like the film and B&W buttons on the other side of the shutter: a menu, not a switch. */
 struct FxButton: View {
+    let halation: Bool
     let leak: Bool
     let frame: PhotoFrame
     let open: Bool
@@ -52,9 +60,10 @@ struct FxButton: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        // Under the square: the light leak and the frame; a dot shows only while its effect is on.
+        // Under the square: extreme halation, light leak and the frame; a dot shows only while its effect is on.
         .overlay(alignment: .bottom) {
             HStack(spacing: 4) {
+                Circle().fill(halation ? Color.white : Color.clear).frame(width: 5, height: 5)
                 Circle().fill(leak ? Color.white : Color.clear).frame(width: 5, height: 5)
                 Circle().fill(frame != .none ? Color.white : Color.clear).frame(width: 5, height: 5)
             }
@@ -63,7 +72,7 @@ struct FxButton: View {
             .accessibilityHidden(true)
         }
         .accessibilityLabel(tr("Film effects"))
-        .accessibilityValue(FxText.value(leak: leak, frame: frame))
+        .accessibilityValue(FxText.value(halation: halation, leak: leak, frame: frame))
         .accessibilityAddTraits(open ? .isSelected : [])
     }
 }
@@ -123,15 +132,17 @@ private struct FxChip: View {
 }
 
 /**
- * The quick panel behind the FX button: the random light leak (on or off, how often, sprockets on the short sides) and
- * the frame. It takes the stock tray's place over the viewfinder's foot, in the tray's colours; the shutter keeps working.
- * Tapping the chosen frame again turns the frame off, so it has no switch of its own.
+ * The quick panel behind the FX button: the random light leak (on or off, how often, sprockets on the short sides),
+ * extreme halation, and the frame. It takes the stock tray's place over the viewfinder's foot, in the tray's colours;
+ * the shutter keeps working. Tapping the chosen frame again turns the frame off, so it has no switch of its own.
  */
 struct EffectsPanel: View {
+    let halation: Bool
     let leak: Bool
     let rate: Int
     let shortSides: Bool
     let frame: PhotoFrame
+    let onHalation: (Bool) -> Void
     let onLeak: (Bool) -> Void
     let onRate: (Int) -> Void
     let onShortSides: (Bool) -> Void
@@ -149,7 +160,7 @@ struct EffectsPanel: View {
         .fixedSize()
     }
 
-    /** Everything under the header: the leak's options and the frame. */
+    /** Everything under the header: the leak's options, extreme halation, and the frame. */
     private var settings: some View {
         VStack(alignment: .leading, spacing: 0) {
             Group {
@@ -174,6 +185,15 @@ struct EffectsPanel: View {
             // Without a leak these have nothing to say: they stay, dimmed, so the panel keeps its height.
             .disabled(!leak)
             .opacity(leak ? 1 : 0.4)
+
+            Rectangle().fill(Color(white: 0.2)).frame(height: 1).padding(.vertical, 2)
+
+            Toggle(isOn: Binding(get: { halation }, set: onHalation)) {
+                Text(tr("Extreme halation")).font(.subheadline.weight(.semibold)).foregroundStyle(Color.white)
+            }
+            .tint(Color.cameraAccent)
+            .frame(minHeight: fxHitSize)
+            .accessibilityIdentifier("fx.halation")
 
             Rectangle().fill(Color(white: 0.2)).frame(height: 1).padding(.vertical, 2)
 

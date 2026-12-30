@@ -71,7 +71,7 @@ uClipWarn          kWhole         0.0
 uToneParts         kWhole         vec4(0.0)
 uFinishParts       kWhole         vec4(0.0)
 uColorEdit         kWhole         vec4(0.0)
-uFilmHalo          kWhole         vec4(0.0)
+uFilmHalo          kFilmHalo      vec4(0.0)
 uLayerCount        kWhole         0
 uMaskView          kWhole         0
 uBokehScale        kWhole         0.0

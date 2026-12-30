@@ -75,6 +75,8 @@ class StringsTest {
             "merges %s",
             "%s of %s frames",
             "Merging frames",
+            "Extreme halation",
+            "Strong red-orange glow around bright lights on the viewfinder and photos (white in B&W)",
         )) {
             assertEquals(false, tr(key) == key)
         }

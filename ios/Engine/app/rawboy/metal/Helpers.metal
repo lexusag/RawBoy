@@ -529,7 +529,7 @@ fragment float4 bokehGatherFragment(PassOut in [[stage_in]], texture2d<float> sr
 // across and then down, where they are added up.
 
 struct FilmHaloKernel {
-    float4 setup;     // taps to each side, exposure
+    float4 setup;     // taps to each side, exposure, output texel x, output texel y
     float4 shares;    // of the three Gaussians, in all 1
     float4 taps[32];  // each Gaussian's weight at this distance
 };
@@ -542,16 +542,19 @@ struct FilmHaloOut {
 
 fragment FilmHaloOut filmHaloAcrossFragment(PassOut in [[stage_in]], texture2d<float> source [[texture(0)]],
                                             constant FilmHaloKernel& u [[buffer(0)]]) {
+    constexpr sampler s(filter::linear, address::clamp_to_edge);
     int2 at = int2(in.position.xy);
-    int last = int(source.get_width()) - 1, reach = int(u.setup.x);
+    int reach = int(u.setup.x);
+    float2 texel = u.setup.zw;
     float3 a = 0.0, b = 0.0, c = 0.0;
     for (int i = -reach; i <= reach; ++i) {
-        float3 s = source.read(uint2(clamp(at.x + i, 0, last), at.y)).rgb;
-        s *= smoothstep(0.36, 1.44, max(s.r, max(s.g, s.b)) * u.setup.y);  // bloomKnee from develop.glsl
+        float2 uv = (float2(float(at.x + i), float(at.y)) + 0.5) * texel;
+        float3 sample = source.sample(s, uv).rgb;
+        sample *= smoothstep(0.36, 1.44, max(sample.r, max(sample.g, sample.b)) * u.setup.y);  // bloomKnee from develop.glsl
         float4 w = u.taps[abs(i)];
-        a += w.x * s;
-        b += w.y * s;
-        c += w.z * s;
+        a += w.x * sample;
+        b += w.y * sample;
+        c += w.z * sample;
     }
     return { float4(a, 1.0), float4(b, 1.0), float4(c, 1.0) };
 }

@@ -51,6 +51,7 @@ object Edits {
         values["finish"] = p.finish.toJson()
         values["faces"] = p.faces.toJson()
         values["filmHalo"] = num(p.filmHalo)
+        values["extremeHalation"] = p.extremeHalation
         return values
     }
 
@@ -145,6 +146,7 @@ object Edits {
             faces = if (v.has("faces")) FaceRetouch.parse(v.opt("faces")) else p.faces,
             finish = if (v.has("finish")) Finish.parse(v.opt("finish")) else p.finish,
             filmHalo = f("filmHalo", 0f, 100f) ?: p.filmHalo,
+            extremeHalation = v.opt("extremeHalation") as? Boolean ?: p.extremeHalation,
         )
     }
 

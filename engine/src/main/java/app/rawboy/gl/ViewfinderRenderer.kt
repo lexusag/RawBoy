@@ -339,6 +339,9 @@ class ViewfinderRenderer(
     /** This frame's develop reads [halationPrepass]'s texture on the bloom-halo unit (set by the copies). */
     private var haloPre = false
     private var bloomPrepass: BloomPrepass? = null
+    private var filmHalo: FilmHalo? = null
+    /** This frame's develop reads [filmHalo]'s map on [FilmHalo.UNIT] (wide Extreme halation mode). */
+    private var filmHaloReady = false
     /** A photo's grain, which stays put: the whole picture's, and that of what is drawn besides it (the loupe, a clip). */
     private var grainField = GrainField()
     private var grainAside = GrainField()
@@ -414,6 +417,7 @@ class ViewfinderRenderer(
         boost = null
         halationPrepass = null
         bloomPrepass = null
+        filmHalo = null
         grainField = GrainField()
         grainAside = GrainField()
         rawLinearize = null
@@ -714,11 +718,13 @@ class ViewfinderRenderer(
         val sw = max(1, (w * scale).roundToInt())
         val sh = max(1, (h * scale).roundToInt())
         val needBloom = p != null && p.bloom > 0f
-        val needHalo = needBloom || (p != null && p.film != null && p.filmAmount > 0f && p.halation > 0f)
+        val needFilmHalo = p != null && p.filmHalo[0] > 0f
+        val needHalo = needBloom || needFilmHalo || (p != null && p.film != null && p.filmAmount > 0f && p.halation > 0f)
         haloPre = false
+        filmHaloReady = false
         if (needCopies) {
             makeCopies(w, h, sw, sh, needHalo)
-            // Bloom and halation gathered once on the copy instead of per screen/encoder pixel (BloomPrepass, HalationPrepass).
+            // Bloom and halation gathered once on the copy instead of per screen/encoder pixel (BloomPrepass, HalationPrepass, FilmHalo).
             if (p != null && needBloom) {
                 (bloomPrepass ?: BloomPrepass().also { bloomPrepass = it }).draw(quad!!, halo.texture, sw, sh, p.exposure)
             }
@@ -726,6 +732,10 @@ class ViewfinderRenderer(
                 val pre = halationPrepass ?: HalationPrepass().also { halationPrepass = it }
                 pre.draw(quad!!, halo.texture, sw, sh, f.fullWidth, f.fullHeight, p)
                 haloPre = true
+            }
+            if (p != null && needFilmHalo) {
+                val fh = filmHalo ?: FilmHalo(quad!!).also { filmHalo = it }
+                filmHaloReady = fh.drawLive(halo.texture, sw, sh, p.exposure, p.extremeHalation)
             }
         }
         timer?.end()
@@ -804,6 +814,7 @@ class ViewfinderRenderer(
             dev.bind(p, geometry, outW * cover / pw, outH * cover / ph, flipY = true)
             dev.bindLiveCopies(p, sw, sh)
             dev.setHaloPre(haloPre)
+            if (filmHaloReady) dev.setFilmHalo(p)
             dev.setGrainFrame(grainFrame)
             timer?.begin(GPU_DEVELOP)
             quad!!.draw()
@@ -854,6 +865,7 @@ class ViewfinderRenderer(
         dev.bind(p, geometry, tr[2] / targetW, tr[3] / targetH, flipY = true)
         dev.bindLiveCopies(p, sw, sh)
         dev.setHaloPre(haloPre)
+        if (filmHaloReady) dev.setFilmHalo(p)
         dev.setGrainFrame(grainFrame)
         timer?.begin(GPU_DEVELOP)
         quad!!.draw()
@@ -864,6 +876,7 @@ class ViewfinderRenderer(
             dev.bind(p, geometry, 1f, 1f, flipY = true, uvRect = l.uvRect)
             dev.bindLiveCopies(p, sw, sh)
             dev.setHaloPre(haloPre)
+            if (filmHaloReady) dev.setFilmHalo(p)
             quad!!.draw()
             GLES30.glViewport(0, 0, targetW, targetH)
         }
@@ -1120,6 +1133,8 @@ class ViewfinderRenderer(
         val haloTexture = if (haloPre) halationPrepass!!.texture else halo.texture
         bindUnit(ImageTexture.BLOOM_HALO_UNIT, if (haloTexture != 0) haloTexture else small.texture)
         bindUnit(ImageTexture.BLOOM_TAIL_UNIT, bloomPrepass?.texture?.takeIf { it != 0 } ?: small.texture)
+        if (filmHaloReady) bindUnit(FilmHalo.UNIT, filmHalo!!.texture)
+        else if (p.filmHalo[0] > 0f) bindUnit(FilmHalo.UNIT, small.texture)
         if (grain != null) bindUnit(MaskTexture.UNIT, grain.texture) else maskTexture!!.bind(p.skinMask)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, linear.texture)
@@ -1248,6 +1263,7 @@ class ViewfinderRenderer(
         dev.bind(p, geometry, outW * cover / pw, outH * cover / ph, flipY = true)
         dev.bindLiveCopies(p, sw, sh)
         dev.setHaloPre(haloPre)
+        if (filmHaloReady) dev.setFilmHalo(p)
         dev.setGrainFrame(grainFrame)
         quad!!.draw()
         finishVideo(sink, enc, target.texture, k, pts)

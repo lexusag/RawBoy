@@ -273,6 +273,41 @@ final class PhotoEditStoreTests: XCTestCase {
         XCTAssertEqual(EditDial.contrast.dragged(from: 0, travel: 4800, in: -100...100), 100)
     }
 
+    func testExtremeHalationDialReadsOnAndGetsItBack() throws {
+        var extreme = shot
+        extreme.extremeHalation = true
+        let d = EditDial.halation
+        XCTAssertEqual(d.value(extreme, from: extreme), 100)
+        XCTAssertTrue(d.isHome(extreme, extreme))
+        var off = extreme
+        d.set(0, on: &off, from: extreme)
+        XCTAssertFalse(off.extremeHalation)
+        XCTAssertEqual(off.filmHalo, 0)
+        var back = off
+        d.set(d.home(extreme), on: &back, from: extreme)
+        XCTAssertEqual(back, extreme)
+        var mid = extreme
+        d.set(40, on: &mid, from: extreme)
+        XCTAssertFalse(mid.extremeHalation)
+        XCTAssertEqual(mid.filmHalo, 40)
+        var pasted = extreme
+        d.turn(0, on: &pasted, from: extreme)
+        XCTAssertEqual(pasted, extreme, "pasting effects that didn't turn it keeps it")
+        var normal = shot
+        d.set(100, on: &normal, from: shot)
+        XCTAssertFalse(normal.extremeHalation)
+
+        // Older CaptureRecipe.Pick JSON without extremeHalation still decodes cleanly.
+        let legacyJson = Data(#"{"lookId":"portra400","strength":80,"exposureEv":0,"film":true,"mono":false}"#.utf8)
+        let decoded = try JSONDecoder().decode(CaptureRecipe.Pick.self, from: legacyJson)
+        XCTAssertFalse(decoded.extremeHalation)
+        let roundTrip = try JSONDecoder().decode(
+            CaptureRecipe.Pick.self,
+            from: JSONEncoder().encode(CaptureRecipe.Pick(lookId: "portra400", strength: 80, exposureEv: 0, film: true, mono: false, extremeHalation: true))
+        )
+        XCTAssertTrue(roundTrip.extremeHalation)
+    }
+
     func testValueTexts() {
         XCTAssertEqual(EditDial.exposure.text(0.7), "+0.7")
         XCTAssertEqual(EditDial.exposure.text(-0.65), "\u{2212}0.65")

@@ -445,6 +445,10 @@ struct CameraScreen: View {
             guard !showSettings else { return }
             showHint(FxText.leakHint(on: value != 0, rate: value))
         }
+        .onChange(of: vm.settings.extremeHalation) { _, on in
+            guard !showSettings else { return }
+            showHint(FxText.halationHint(on: on))
+        }
         #if DEBUG
         .task { await probe() }
         #endif
@@ -1744,10 +1748,10 @@ struct CameraScreen: View {
                 .accessibilityIdentifier("cam.mono")
             }
             if fxAvailable {
-                ScreenChip(title: FxText.chip(leak: vm.settings.randomLightLeak, frame: vm.settings.photoFrame), selected: fxShown,
-                           action: toggleFx)
+                ScreenChip(title: FxText.chip(halation: vm.settings.extremeHalation, leak: vm.settings.randomLightLeak, frame: vm.settings.photoFrame),
+                           selected: fxShown, action: toggleFx)
                     .accessibilityLabel(tr("Film effects"))
-                    .accessibilityValue(FxText.value(leak: vm.settings.randomLightLeak, frame: vm.settings.photoFrame))
+                    .accessibilityValue(FxText.value(halation: vm.settings.extremeHalation, leak: vm.settings.randomLightLeak, frame: vm.settings.photoFrame))
                     .accessibilityIdentifier("cam.fx")
             }
             if doubleChipShown { DoubleExposureChip(vm: vm, compact: true) }
@@ -1760,10 +1764,12 @@ struct CameraScreen: View {
     /** The FX panel's content, over the picture's foot in both orientations. */
     private var effectsPanel: some View {
         EffectsPanel(
+            halation: vm.settings.extremeHalation,
             leak: vm.settings.randomLightLeak,
             rate: vm.settings.randomLightLeakRate,
             shortSides: vm.settings.shortSideSprockets,
             frame: vm.settings.photoFrame,
+            onHalation: vm.setExtremeHalation,
             onLeak: vm.setRandomLightLeak,
             onRate: vm.setRandomLightLeakRate,
             onShortSides: vm.setShortSideSprockets,
@@ -2299,7 +2305,8 @@ struct CameraScreen: View {
     /** Portrait's FX button: its place stays while the screen is in video mode, the button itself doesn't. */
     @ViewBuilder private var fxButton: some View {
         if vm.settings.showEffectsButton {
-            FxButton(leak: vm.settings.randomLightLeak, frame: vm.settings.photoFrame, open: fxShown, action: toggleFx)
+            FxButton(halation: vm.settings.extremeHalation, leak: vm.settings.randomLightLeak,
+                     frame: vm.settings.photoFrame, open: fxShown, action: toggleFx)
                 .accessibilityIdentifier("cam.fx")
                 .hidden(when: !vm.takesPhotos || vm.recordingSeconds != nil)
         }

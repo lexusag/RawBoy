@@ -167,5 +167,8 @@ final class PhotoEffectsTests: XCTestCase {
         XCTAssertEqual(p.imprint, u.imprint)
         XCTAssertEqual(p.filmLeaks.count, 1)
         XCTAssertEqual(p.leakStrength, 100)
+        var eh = DevelopParams()
+        eh.extremeHalation = true
+        XCTAssertTrue(BakedEffect.of(eh).contains(.halation))
     }
 }

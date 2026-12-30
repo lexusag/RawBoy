@@ -501,9 +501,10 @@ struct DevelopProgram {
      * The viewfinder's whole-image copies: textures it renders from the current frame and binds to the base and
      * bloom slots itself, instead of ShaderParams.base / bloomHalo / bloomTail (copies made from a readback lag the
      * live image; bloom then trails behind moving lights). [halationReady]: the halo slot holds HalationPrepass's result.
+     * [filmHaloReady]: the uHaloMap slot holds FilmHalo's live spread map.
      */
     static func liveCopies(_ u: inout UniformBlock, _ p: ShaderParams, baseWidth: Int, baseHeight: Int,
-                           tailWidth: Int, tailHeight: Int, halationReady: Bool = false) {
+                           tailWidth: Int, tailHeight: Int, halationReady: Bool = false, filmHaloReady: Bool = false) {
         u.float("uClarity", p.highpassContrast)
         u.float("uBloom", p.bloom)
         // No anamorphic flare in the viewfinder (no flare source; Pro only): uAnamorphic stays as the develop set it.
@@ -511,6 +512,7 @@ struct DevelopProgram {
         u.vec2("uBloomHaloTexel", 1 / Float(baseWidth), 1 / Float(baseHeight))
         u.vec2("uBloomTailTexel", 1 / Float(tailWidth), 1 / Float(tailHeight))
         u.float("uHaloPre", halationReady ? 1 : 0)
+        if filmHaloReady { u.vec4("uFilmHalo", p.filmHalo[0], p.filmHalo[1], p.filmHalo[2], p.filmHalo[3]) }
     }
 
     private static func bindLens(_ u: inout UniformBlock, _ l: LensTransform) {
@@ -720,7 +722,8 @@ final class DevelopTextures {
         if let c = p.censor, let censor {
             from = censor.encode(commands, c, .glow, input: haloSource, at: .whole(source.width, source.height, of: source))
         }
-        if let made = filmHalo.encode(commands, source: from, stamp: p.censor == nil ? 0 : censor?.generation(.glow) ?? 0, exposure: p.exposure) {
+        if let made = filmHalo.encode(commands, source: from, stamp: p.censor == nil ? 0 : censor?.generation(.glow) ?? 0,
+                                      exposure: p.exposure, extreme: p.extremeHalation) {
             haloMap = made
         }
     }

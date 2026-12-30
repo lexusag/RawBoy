@@ -21,7 +21,7 @@ public enum Edits {
     private static let geometry = [
         "rotation", "flipHorizontal", "flipVertical", "straighten", "perspectiveVertical", "perspectiveHorizontal", "scale",
         "cropLeft", "cropTop", "cropRight", "cropBottom", "masks", "leaks", "filmLeaks", "flares", "censor", "fx",
-        "healSpots", "disabled", "tone", "finish", "faces", "filmHalo", "colorEdits",
+        "healSpots", "disabled", "tone", "finish", "faces", "filmHalo", "extremeHalation", "colorEdits",
     ]
     private static let known = Set(sliders + geometry)
 
@@ -66,6 +66,7 @@ public enum Edits {
         out["faces"] = p.faces.toJson()
         out["finish"] = p.finish.toJson()
         out["filmHalo"] = Masks.num(p.filmHalo)
+        out["extremeHalation"] = p.extremeHalation
         return out
     }
 
@@ -191,6 +192,7 @@ public enum Edits {
         p.perspectiveHorizontal = f("perspectiveHorizontal", -100, 100) ?? p.perspectiveHorizontal
         p.scale = f("scale", 100, 200) ?? p.scale
         p.filmHalo = f("filmHalo", 0, 100) ?? p.filmHalo
+        p.extremeHalation = v["extremeHalation"] as? Bool ?? p.extremeHalation
         if cropOk {
             p.cropLeft = left
             p.cropTop = top

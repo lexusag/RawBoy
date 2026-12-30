@@ -32,6 +32,8 @@ struct LiveShader: Hashable {
     var clarity = false
     /** Halation gathered per pixel; false where `HalationPrepass` did it, or without any. */
     var haloSum = false
+    /** Wide halation (`uFilmHalo`, FilmHalo.swift): live viewfinder Extreme halation or photo editor Halation. */
+    var filmHalo = false
     /** 8-bit SDR video: its frames are display pixels taken back to scene light. */
     var displaySource = false
     /** Only in the frames of a RAW series: a live picture isn't sharpened. */
@@ -58,14 +60,15 @@ struct LiveShader: Hashable {
         warp = p.lens.warp != nil
         clarity = p.highpassContrast != 0
         haloSum = film != .off && p.halation > 0 && !HalationPrepass.applies(p)
+        filmHalo = p.filmHalo[0] > 0
         displaySource = p.displaySource > 0
     }
 
     /** gen.sh's switches by name: false leaves the effect out. */
     var switches: [String: Bool] {
         ["kWhole": false, "kFilm": film != .off, "kToneMapper": film != .only, "kLut": lut, "kBloom": bloom, "kGrain": grain,
-         "kColorDenoise": colorDenoise, "kClarity": clarity, "kHaloSum": haloSum, "kDisplaySource": displaySource,
-         "kSharpen": sharpen, "kWarp": warp]
+         "kColorDenoise": colorDenoise, "kClarity": clarity, "kHaloSum": haloSum, "kFilmHalo": filmHalo,
+         "kDisplaySource": displaySource, "kSharpen": sharpen, "kWarp": warp]
     }
 
     /** Whether [p] has anything on that gen.sh's `kWhole` leaves out. */
@@ -74,7 +77,7 @@ struct LiveShader: Hashable {
         if p.toneMapper != 0 || p.localContrast != 0 { return true }
         if !series, p.denoise > 0 || p.sharpening > 0 { return true }
         if p.skinRetouch > 0 || p.skinFix != 0 || p.anamorphic > 0 || p.curve != nil { return true }
-        if p.tone != nil || p.finish != nil || (p.haloSource != nil && p.filmHalo[0] > 0) { return true }
+        if p.tone != nil || p.finish != nil { return true }
         if p.colors != nil { return true }
         if p.layers.count > 0 || p.layers.view != 0 || p.bokehSource != nil || p.depthBlurPx > 0 { return true }
         if p.leaks.count > 0 || p.filmLeaks.count > 0 || p.flares.count > 0 || p.fx.count > 0 { return true }

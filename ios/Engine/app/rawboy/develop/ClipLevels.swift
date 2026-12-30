@@ -29,6 +29,7 @@ public struct ClipLevels: Equatable, Sendable {
         flat.cropRight = 1
         flat.cropBottom = 1
         flat.rotation = 0
+        flat.extremeHalation = false
         flat.colorDenoise = nil
         flat.masks = []
         flat.leaks = []

@@ -31,6 +31,8 @@ internal data class LiveShader(
     val haloSum: Boolean,
     /** [grain] drawn once and kept ([GrainField]). */
     val grainHeld: Boolean = false,
+    /** Wide halation effect ([FilmHalo], shaders/film_halo.glsl), gathered on the live copy. */
+    val filmHalo: Boolean = false,
 ) {
     enum class Film {
         OFF,
@@ -63,7 +65,7 @@ internal data class LiveShader(
             put("uGrainHeld", if (grainHeld) "1.0" else "0.0")
         }
 
-    fun source(): String = withConstants(Shaders.fragment(forExport = false), constants)
+    fun source(): String = withConstants(Shaders.fragment(forExport = false, filmHalo = filmHalo), constants)
 
     companion object {
         /** The version that draws [p], or null when only the whole shader can. [holdsGrain]: for a renderer that draws a still grain once. */
@@ -86,6 +88,7 @@ internal data class LiveShader(
                 clarity = p.highpassContrast != 0f,
                 haloSum = film != Film.OFF && p.halation > 0f && !HalationPrepass.applies(p),
                 grainHeld = grain && holdsGrain && p.stillGrain,
+                filmHalo = p.filmHalo[0] > 0f,
             )
         }
 
@@ -161,8 +164,11 @@ internal class LivePrograms(
     /** A program that a picture waits for is there (any thread): draw again. */
     private val onReady: () -> Unit = {},
 ) {
-    private val programs = HashMap<LiveShader?, DevelopProgram>()
-    private val making = HashMap<LiveShader?, ShaderMaker.Order>()
+    /** A [LiveShader], or the whole one, which has the wide halation only for a picture with it. */
+    private data class Key(val shader: LiveShader?, val halo: Boolean)
+
+    private val programs = HashMap<Key, DevelopProgram>()
+    private val making = HashMap<Key, ShaderMaker.Order>()
     private var drawn: ShaderParams? = null
 
     /** What to draw now: [wanted], or the last picture's params while the program for [wanted] is being made. */
@@ -170,32 +176,37 @@ internal class LivePrograms(
         val last = drawn
         // Another picture size (a lens change): the last params don't fit it, so that one is made at once.
         val fits = last != null && last.lens.outputWidth == wanted.lens.outputWidth && last.lens.outputHeight == wanted.lens.outputHeight
-        if (last == null || !fits || last === wanted || isReady(LiveShader.of(wanted, holdsGrain))) {
+        if (last == null || !fits || last === wanted || isReady(keyOf(wanted))) {
             drawn = wanted
             return wanted
         }
         return last
     }
 
-    private fun isReady(shader: LiveShader?): Boolean {
-        if (shader in programs) return true
-        val order = making[shader] ?: run {
+    private fun keyOf(p: ShaderParams): Key {
+        val shader = LiveShader.of(p, holdsGrain)
+        return Key(shader, shader == null && p.filmHalo[0] > 0f)
+    }
+
+    private fun isReady(key: Key): Boolean {
+        if (key in programs) return true
+        val order = making[key] ?: run {
             // Made in an earlier run: loading it takes a few milliseconds.
-            val source = sourceOf(shader)
+            val source = sourceOf(key)
             if (!GlUtil.canCache() || GlUtil.isCached(Shaders.VERTEX, source)) return true
-            ShaderMaker.make(Shaders.VERTEX, source, onReady).also { making[shader] = it }
+            ShaderMaker.make(Shaders.VERTEX, source, onReady).also { making[key] = it }
         }
         return order.done
     }
 
     /** The program for [p] (from [drawable]); made here if there is none yet. */
     fun of(p: ShaderParams): DevelopProgram {
-        val shader = LiveShader.of(p, holdsGrain)
-        making.remove(shader)
-        return programs.getOrPut(shader) { DevelopProgram(forExport = false, fragment = sourceOf(shader)) }
+        val key = keyOf(p)
+        making.remove(key)
+        return programs.getOrPut(key) { DevelopProgram(forExport = false, fragment = sourceOf(key)) }
     }
 
-    private fun sourceOf(shader: LiveShader?) = shader?.source() ?: Shaders.fragment(forExport = false)
+    private fun sourceOf(key: Key) = key.shader?.source() ?: Shaders.fragment(forExport = false, filmHalo = key.halo)
 
     /** The program for [p] reads its grain from a [GrainField]. */
     fun holdsGrain(p: ShaderParams): Boolean = LiveShader.of(p, holdsGrain)?.grainHeld == true

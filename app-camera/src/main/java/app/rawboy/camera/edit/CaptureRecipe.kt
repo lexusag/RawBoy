@@ -49,17 +49,18 @@ internal data class CaptureRecipe(
         val warmth: Float = 0f,
         val filter: BwFilter = BwFilter.NONE,
         val grain: Boolean = true,
+        val extremeHalation: Boolean = false,
     ) {
         /** Camera settings that develop with this look, and nothing else of the camera's. */
         fun settings(): CameraSettings = look.applied(
             CameraSettings(
                 exposureEv = exposureEv, warmth = warmth, grain = grain, filter = filter, film = filmMono,
-                mono = look.kind == LookPick.Kind.MONO,
+                mono = look.kind == LookPick.Kind.MONO, extremeHalation = extremeHalation,
             ),
         )
 
         companion object {
-            fun of(s: CameraSettings) = Pick(LookPick.of(s), s.filmMono, s.exposureEv, s.warmth, s.filter, s.grain)
+            fun of(s: CameraSettings) = Pick(LookPick.of(s), s.filmMono, s.exposureEv, s.warmth, s.filter, s.grain, s.extremeHalation)
         }
     }
 
@@ -114,7 +115,8 @@ internal data class CaptureRecipe(
         o.put(
             "pick",
             JSONObject().put("look", pick.look.text).put("filmMono", pick.filmMono).put("exposureEv", num(pick.exposureEv))
-                .put("warmth", num(pick.warmth)).put("filter", pick.filter.key).put("grain", pick.grain),
+                .put("warmth", num(pick.warmth)).put("filter", pick.filter.key).put("grain", pick.grain)
+                .apply { if (pick.extremeHalation) put("extremeHalation", true) },
         )
         o.put("render", render.toJson())
         scene?.let { s ->
@@ -163,7 +165,7 @@ internal data class CaptureRecipe(
             fun JSONObject.orNull(key: String) = optDouble(key).toFloat().takeIf { it.isFinite() }
             val pick = Pick(
                 LookPick.parse(p.optString("look")) ?: return null, p.optBoolean("filmMono"), p.f("exposureEv"), p.f("warmth"),
-                BwFilter.fromKey(p.optString("filter")) ?: BwFilter.NONE, p.optBoolean("grain", true),
+                BwFilter.fromKey(p.optString("filter")) ?: BwFilter.NONE, p.optBoolean("grain", true), p.optBoolean("extremeHalation"),
             )
             val scene = o.optJSONObject("scene")?.let { s ->
                 val shot = s.optJSONObject("shot")

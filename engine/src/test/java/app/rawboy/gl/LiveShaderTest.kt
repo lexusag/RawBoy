@@ -67,6 +67,13 @@ class LiveShaderTest {
         // Bloom and halation are both gathered ahead (BloomPrepass, HalationPrepass).
         assertEquals(only.copy(bloom = true), shader(DevelopParams(film = stock, bloom = 20f)))
         assertEquals(only.copy(bloom = true), shader(DevelopParams(film = stock, bloom = 20f, halation = 0f)))
+        // Extreme halation gets a lean live shader with film_halo.glsl alone (no tone/finish).
+        val extreme = shader(DevelopParams(film = stock, extremeHalation = true))!!
+        assertEquals(only.copy(filmHalo = true), extreme)
+        val src = extreme.source()
+        assertTrue("#define RB_FILM_HALO 1" in src)
+        assertTrue("uniform highp sampler2D uHaloMap;" in src)
+        assertFalse("uniform highp sampler2D uToneTable;" in src)
     }
 
     @Test

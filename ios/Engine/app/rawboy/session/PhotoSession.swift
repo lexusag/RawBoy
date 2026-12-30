@@ -404,7 +404,7 @@ public final class PhotoSession: ObservableObject {
                           depthMap: depthMap, checkView: checkView, censorFor: { [unowned self] in self.censorRaster($0) },
                           censorSource: preview, censorView: censorView, colorView: colorView)
         s.localTone = localTone
-        if p.filmHalo > 0 { s.haloSource = haloSource(clip: defaults.clipLevel, display: defaults.displaySource) }
+        if p.filmHalo > 0 || p.extremeHalation { s.haloSource = haloSource(clip: defaults.clipLevel, display: defaults.displaySource) }
         return s
     }
 
@@ -1178,6 +1178,16 @@ public final class PhotoSession: ObservableObject {
     public nonisolated static func bloomSourcesOf(_ image: RawImage) -> BloomSources {
         BloomSources(halo: image.createPreview(maxDimension: baseMaxDimension, boostHighlights: true),
                      tail: BloomTail.scatter(image.createPreview(maxDimension: bloomTailMaxDimension, boostHighlights: true)))
+    }
+
+    /** The highlight-boosted copy the Halation effect spreads light from (FilmHalo.source), for a shot being developed. */
+    public nonisolated static func haloSourceOf(_ image: RawImage, clip: Float, display: Bool) -> PreviewImage {
+        FilmHalo.source(image.createPreview(maxDimension: FilmHalo.sourceMaxDimension), clip: clip, display: display)
+    }
+
+    /** Same as `haloSourceOf(_:clip:display:)` from an existing preview image (e.g. long-exposure review). */
+    public nonisolated static func haloSourceOf(_ preview: PreviewImage, clip: Float, display: Bool) -> PreviewImage {
+        FilmHalo.source(preview, clip: clip, display: display)
     }
 
     /** A decoded photo with its previews, not yet shown ([prepare]). */

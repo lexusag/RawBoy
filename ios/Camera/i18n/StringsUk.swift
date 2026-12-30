@@ -1361,8 +1361,18 @@ let ukrainian: [String: String] = [
         "Засвічення плівки: кожен знімок",
     "Light leak: %s of %s shots":
         "Засвічення плівки: %s з %s знімків",
+    "Extreme halation":
+        "Екстремальна галація",
+    "Extreme halation: on":
+        "Екстремальна галація: увімкнено",
+    "Extreme halation: off":
+        "Екстремальна галація: вимкнено",
+    "Strong red-orange glow around bright lights on the viewfinder and photos (white in B&W)":
+        "Сильне червоно-помаранчеве світіння навколо яскравих джерел світла у видошукачі та на фото (біле у Ч/Б)",
     "Effects button on main screen":
         "Кнопка ефектів на головному екрані",
+    "Light leak, halation and frame switch next to the shutter":
+        "Засвічення плівки, галація й рамка поруч із затвором",
     "Light leak and frame switch next to the shutter":
         "Засвічення плівки й рамка поруч із затвором",
     "The FX button on the other side of the shutter sets the light leak and the film frame; tap the chosen frame again to turn it off.":

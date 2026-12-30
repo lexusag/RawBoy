@@ -62,6 +62,7 @@ import app.rawboy.lut.LutData
 import app.rawboy.lut.LutLoader
 import app.rawboy.raw.DngJxlNative
 import app.rawboy.raw.RawImage
+import app.rawboy.session.PhotoSession
 import app.rawboy.session.RenderContext
 import app.rawboy.retouch.DualPixelDepth
 import app.rawboy.retouch.DualPixelMetric
@@ -736,11 +737,17 @@ internal object ShotSaver {
             } else {
                 0f
             }
+            val haloSource = if (params.extremeHalation || params.filmHalo > 0f) {
+                PhotoSession.haloSourceOf(img, a.defaults.clipLevel, displaySource)
+            } else {
+                null
+            }
             val shader = ShaderParams.from(
                 params, a.defaults, lut, LensTransform(img.lens, params), a.base, a.bloom, a.skin,
                 CameraViewModel.grainSizeScale(s), CameraViewModel.grainStrength(s), film = film,
                 bokehSource = bokehSource, depthMap = depthMap, depthBlurPx = depthBlurPx,
                 depthFocus = depthMap?.focusDepth ?: 0.2f, depthFalloff = 0.5f, depthEdge = PORTRAIT_EDGE,
+                haloSource = haloSource,
             )
             val info = img.shotInfo
             val facts = ImprintFacts(

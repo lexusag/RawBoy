@@ -167,20 +167,23 @@ enum EditDial: String, CaseIterable {
 
     // MARK: - Reading and setting
 
+    private func read(_ p: DevelopParams) -> Float { self == .halation && p.extremeHalation ? 100 : p[keyPath: path] }
+
     /** The value of a photo nobody has touched. */
-    func home(_ shot: DevelopParams) -> Float { self == .temperature || plain ? shot[keyPath: path] : 0 }
+    func home(_ shot: DevelopParams) -> Float { self == .temperature || plain ? read(shot) : 0 }
 
     /** Whether the photo has its shot's value. */
     func isHome(_ p: DevelopParams, _ shot: DevelopParams) -> Bool {
         switch self {
-        case .temperature, .warmth, .sharpening, .noise, .colorNoise, .grain, .filmGrain, .bloom, .halation: p[keyPath: path] == shot[keyPath: path]
+        case .halation: p.extremeHalation == shot.extremeHalation && p.filmHalo == shot.filmHalo
+        case .temperature, .warmth, .sharpening, .noise, .colorNoise, .grain, .filmGrain, .bloom: p[keyPath: path] == shot[keyPath: path]
         default: value(p, from: shot) == 0
         }
     }
 
     func value(_ p: DevelopParams, from shot: DevelopParams) -> Float {
         switch self {
-        case .temperature, .sharpening, .noise, .colorNoise, .grain, .filmGrain, .bloom, .halation: p[keyPath: path]
+        case .temperature, .sharpening, .noise, .colorNoise, .grain, .filmGrain, .bloom, .halation: read(p)
         case .warmth: snapped((1e6 / shot.temperature - 1e6 / p.temperature) / Self.miredPerWarmth)
         default: snapped(p[keyPath: path] - shot[keyPath: path])
         }
@@ -205,13 +208,22 @@ enum EditDial: String, CaseIterable {
         let r = range(from: shot)
         let within = min(max(value, r.lowerBound), r.upperBound)
         let v = stepped ? min(max(snapped(within), r.lowerBound), r.upperBound) : within
+        // A photo shot with Extreme halation reads 100 here, and 100 is that again: Reset and the eye bring it back.
+        if self == .halation, shot.extremeHalation, v >= r.upperBound {
+            p.filmHalo = shot.filmHalo
+            p.extremeHalation = true
+            return
+        }
         switch self {
         case .sharpening, .noise, .colorNoise:
             // Without a value of its own the colour noise follows the other: turning that one must not move it.
             if self == .noise { p.colorNoise = p.colorNoise }
             p[keyPath: path] = stepped && abs(within - shot[keyPath: path]) <= step / 2 ? shot[keyPath: path] : v
             if p.denoise == shot.denoise, p.colorNoise == shot.colorNoise { p.colorDenoise = shot.colorDenoise }
-        case .grain, .filmGrain, .bloom, .halation:
+        case .halation:
+            p.filmHalo = stepped && abs(within - read(shot)) <= step / 2 ? shot.filmHalo : v
+            p.extremeHalation = false
+        case .grain, .filmGrain, .bloom:
             p[keyPath: path] = stepped && abs(within - shot[keyPath: path]) <= step / 2 ? shot[keyPath: path] : v
         case .temperature:
             p.temperature = stepped && abs(within - shot.temperature) <= step / 2 ? shot.temperature : v
@@ -234,10 +246,13 @@ enum EditDial: String, CaseIterable {
     private var span: Float { self == .filmGrain ? 2 : 1 }
 
     /** How far an effect was turned, the same number for either grain. */
-    func turned(_ p: DevelopParams, from shot: DevelopParams) -> Float { isHome(p, shot) ? 0 : (value(p, from: shot) - home(shot)) / span }
+    func turned(_ p: DevelopParams, from shot: DevelopParams) -> Float { isHome(p, shot) ? 0 : (value(p, from: shot) - carried(shot)) / span }
 
     /** The other way: turns an effect as far as [by] on [p]. */
-    func turn(_ by: Float, on p: inout DevelopParams, from shot: DevelopParams) { set(home(shot) + by * span, on: &p, from: shot) }
+    func turn(_ by: Float, on p: inout DevelopParams, from shot: DevelopParams) { set(by == 0 ? home(shot) : carried(shot) + by * span, on: &p, from: shot) }
+
+    /** What a carried distance is counted from: Extreme halation reads 100, but the number turned to goes on from the film's own. */
+    private func carried(_ shot: DevelopParams) -> Float { self == .halation && shot.extremeHalation ? shot.filmHalo : home(shot) }
 
     // MARK: - The ruler
 

@@ -410,7 +410,7 @@ class PhotoSession(
     private fun ensureHaloSource(p: DevelopParams = params) {
         val img = image ?: return
         val from = _preview.value ?: return
-        if (_haloSource.value != null || haloJob?.isActive == true || p.filmHalo <= 0f) return
+        if (_haloSource.value != null || haloJob?.isActive == true || (p.filmHalo <= 0f && !p.extremeHalation)) return
         haloJob = scope.launch {
             try {
                 val source = withContext(Dispatchers.Default) { FilmHalo.source(from, p.clipLevel, p.displaySource) }
@@ -1233,6 +1233,10 @@ class PhotoSession(
             val (base, halo, tail) = image.createCopies(BASE_MAX_DIMENSION, BLOOM_TAIL_MAX_DIMENSION)
             return base to BloomSources(halo = halo, tail = BloomTail.scatter(tail))
         }
+
+        /** Builds the highlight-boosted source copy for [FilmHalo] (1024 px long side, lamps boosted and large blown skies damped). */
+        fun haloSourceOf(image: RawImage, clip: Float, display: Boolean): PreviewImage =
+            FilmHalo.source(image.createPreview(FilmHalo.SOURCE_MAX_DIMENSION), clip, display)
 
         private fun load(context: Context, uri: Uri, render: RenderContext): Loaded {
             val img = RawImage.open(context, uri, render.extraBlack, render.black)

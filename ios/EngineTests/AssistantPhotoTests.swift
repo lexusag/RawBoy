@@ -728,6 +728,7 @@ final class AssistantPhotoTests: XCTestCase {
             ("scale", { $0.scale = 120 }),
             ("monoFx", { $0.monoFx = true }),
             ("filmHalo", { $0.filmHalo = 50 }),
+            ("extremeHalation", { $0.extremeHalation = true }),
             ("tone", {
                 var t = Tone.none
                 t[levels: .rgb] = LevelsSetting(black: 10)

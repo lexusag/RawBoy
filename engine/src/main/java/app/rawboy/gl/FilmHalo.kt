@@ -41,32 +41,65 @@ internal class FilmHalo(private val quad: FullscreenQuad) {
 
     /** The exposure [map] was made for. */
     private var exposure = Float.NaN
+    private var lastExtreme = false
+
+    /** The blurred halation map (`uHaloMap`), 0 before the first draw. */
+    val texture: Int get() = map
 
     /** Brings `uHaloMap` up to date for [p] and binds it to [UNIT]; false: nothing to draw. Leaves [framebuffer] bound, the viewport as it was and unit 0 active. */
     fun bind(p: ShaderParams, framebuffer: Int): Boolean {
         val from = p.haloSource
         if (!supported || from == null || p.filmHalo[0] <= 0f) return false
-        if (from !== uploaded || p.exposure != exposure) render(from, p.exposure, framebuffer)
+        if (from !== uploaded || p.exposure != exposure || p.extremeHalation != lastExtreme) {
+            render(from, p.exposure, p.extremeHalation, framebuffer)
+        }
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + UNIT)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, map)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         return true
     }
 
-    private fun render(from: PreviewImage, gain: Float, framebuffer: Int) {
+    /**
+     * Live renderers (viewfinder): gathers halation directly from the GPU highlight-boosted copy [sourceTexture]
+     * ([sourceWidth] x [sourceHeight]) at [gain], with no CPU readback. Leaves its framebuffer bound and unit 0 active.
+     */
+    fun drawLive(sourceTexture: Int, sourceWidth: Int, sourceHeight: Int, gain: Float, extreme: Boolean): Boolean {
+        if (!supported || sourceTexture == 0 || sourceWidth <= 0 || sourceHeight <= 0) return false
+        val (tw, th) = targetSize(sourceWidth, sourceHeight, extreme, live = true)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + UNIT)
+        ensureProgramsAndTargets(tw, th)
+        blur(sourceTexture, gain, extreme)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+        exposure = Float.NaN
+        return true
+    }
+
+    private fun render(from: PreviewImage, gain: Float, extreme: Boolean, framebuffer: Int) {
         val viewport = IntArray(4).also { GLES30.glGetIntegerv(GLES30.GL_VIEWPORT, it, 0) }
         val unit = IntArray(1).also { GLES30.glGetIntegerv(GLES30.GL_ACTIVE_TEXTURE, it, 0) }
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + UNIT)
-        prepare(from)
-        val u = kernel(FilmTextures.FRAME_WIDTH_UM / max(from.width, from.height))
+        prepare(from, extreme)
+        blur(source, gain, extreme)
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, framebuffer)
+        GLES30.glViewport(viewport[0], viewport[1], viewport[2], viewport[3])
+        GLES30.glActiveTexture(unit[0])
+        exposure = gain
+        lastExtreme = extreme
+    }
+
+    private fun blur(sourceTexture: Int, gain: Float, extreme: Boolean) {
+        val spreadSpec = if (extreme) EXTREME_SPREAD else SPREAD
+        val u = kernel(FilmTextures.FRAME_WIDTH_UM / max(width, height), spreadSpec)
         GLES30.glDisable(GLES30.GL_BLEND)
         GLES30.glViewport(0, 0, width, height)
 
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, framebuffers[0])
         GLES30.glUseProgram(across)
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, source)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + UNIT)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, sourceTexture)
         GLES30.glUniform1i(GLES30.glGetUniformLocation(across, "uSource"), UNIT)
         GLES30.glUniform1f(GLES30.glGetUniformLocation(across, "uExposure"), gain)
+        GLES30.glUniform2f(GLES30.glGetUniformLocation(across, "uOutTexel"), 1f / width, 1f / height)
         setKernel(across, u)
         quad.draw()
 
@@ -82,17 +115,12 @@ internal class FilmHalo(private val quad: FullscreenQuad) {
             GLES30.glUniform1i(GLES30.glGetUniformLocation(down, "uSpread$i"), b)
         }
         setKernel(down, u)
-        GLES30.glUniform3f(GLES30.glGetUniformLocation(down, "uShares"), SPREAD[0].share, SPREAD[1].share, SPREAD[2].share)
+        GLES30.glUniform3f(GLES30.glGetUniformLocation(down, "uShares"), spreadSpec[0].share, spreadSpec[1].share, spreadSpec[2].share)
         quad.draw()
         borrowed.forEachIndexed { i, b ->
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0 + b)
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, if (b == UNIT) 0 else was[i])
         }
-
-        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, framebuffer)
-        GLES30.glViewport(viewport[0], viewport[1], viewport[2], viewport[3])
-        GLES30.glActiveTexture(unit[0])
-        exposure = gain
     }
 
     private fun setKernel(program: Int, u: FloatArray) {
@@ -100,18 +128,19 @@ internal class FilmHalo(private val quad: FullscreenQuad) {
         GLES30.glUniform3fv(GLES30.glGetUniformLocation(program, "uTaps"), u.size / 3, u, 0)
     }
 
-    private fun prepare(from: PreviewImage) {
+    private fun ensureProgramsAndTargets(tw: Int, th: Int) {
         if (across == 0) {
             across = GlUtil.createProgram(ShaderSources.DENOISE_VERT, ACROSS)
             down = GlUtil.createProgram(ShaderSources.DENOISE_VERT, DOWN)
             GLES30.glGenFramebuffers(2, framebuffers, 0)
-            source = GlUtil.createTexture(GLES30.GL_NEAREST)
+            // GL_LINEAR: exact texel centres at 1:1, exact 2x2 box average when extreme halation blurs a source at half its size.
+            source = GlUtil.createTexture(GLES30.GL_LINEAR)
             for (i in 0 until 3) spread[i] = GlUtil.createTexture(GLES30.GL_NEAREST)
             map = GlUtil.createTexture(GLES30.GL_NEAREST)
         }
-        if (from.width != width || from.height != height) {
-            width = from.width
-            height = from.height
+        if (tw != width || th != height) {
+            width = tw
+            height = th
             for (t in spread + map) {
                 GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, t)
                 GLES30.glTexImage2D(
@@ -125,6 +154,11 @@ internal class FilmHalo(private val quad: FullscreenQuad) {
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, framebuffers[1])
             GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, targets[0], GLES30.GL_TEXTURE_2D, map, 0)
         }
+    }
+
+    private fun prepare(from: PreviewImage, extreme: Boolean) {
+        val (tw, th) = targetSize(from.width, from.height, extreme)
+        ensureProgramsAndTargets(tw, th)
         if (from !== uploaded) {
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, source)
             GlUtil.uploadHalfRgb(from.width, from.height, from.pixels)
@@ -151,10 +185,33 @@ internal class FilmHalo(private val quad: FullscreenQuad) {
         /** Long side of the copy the light is taken from. */
         const val SOURCE_MAX_DIMENSION = 1024
 
+        /**
+         * Long side of the blurred map for [EXTREME_SPREAD]: at 512 px (`70.3 um/texel`) the widest 720 um Gaussian's 3-sigma
+         * tail (`2160 um`, ~6% of the frame) fits inside [MAX_TAPS] without clipping.
+         */
+        const val EXTREME_MAX_DIMENSION = 512
+
+        /** The viewfinder's [EXTREME_SPREAD] map: half that, about an eighth of the work each frame; the glow is wide enough not to show it. */
+        const val EXTREME_LIVE_MAX_DIMENSION = 256
+
         val SPREAD = listOf(Gaussian(80f, 0.556f), Gaussian(110f, -0.68f), Gaussian(230f, 1.124f))
+
+        /**
+         * Extreme halation spread (Android Camera FX): intense inner orange-peach core (160 um) transitioning smoothly into
+         * a wide, saturated crimson-red outer aura (380 + 720 um, reaching ~2.1 mm / ~6% of the long side on a 36 mm frame).
+         */
+        val EXTREME_SPREAD = listOf(Gaussian(160f, 0.32f), Gaussian(380f, 0.34f), Gaussian(720f, 0.34f))
 
         /** Room for the weights of one side in the passes' `uTaps`, the middle included. */
         private const val MAX_TAPS = 32
+
+        internal fun targetSize(sourceWidth: Int, sourceHeight: Int, extreme: Boolean, live: Boolean = false): Pair<Int, Int> {
+            if (!extreme) return sourceWidth to sourceHeight
+            val long = max(sourceWidth, sourceHeight)
+            val most = if (live) EXTREME_LIVE_MAX_DIMENSION else EXTREME_MAX_DIMENSION
+            if (long <= most) return sourceWidth to sourceHeight
+            return max(1, sourceWidth * most / long) to max(1, sourceHeight * most / long)
+        }
 
         /**
          * The share of the light each layer gets back at 100, red first (`uFilmHalo`). Black and white film has one layer, which gets
@@ -167,11 +224,18 @@ internal class FilmHalo(private val quad: FullscreenQuad) {
             return if (mono) floatArrayOf(0.12f * k, 0.12f * k, 0.12f * k, 1f) else floatArrayOf(0.2f * k, 0.044f * k, 0.004f * k, 0f)
         }
 
+        /**
+         * Extreme halation returned-light shares (`uFilmHalo`): ~4.5x normal 100 with a redder outer halo (R:G:B = 0.90:0.16:0.014)
+         * so bright light sources blaze peach-orange close in and radiate deep crimson-red outward through AgX and film print curves.
+         */
+        fun extremeStrength(mono: Boolean): FloatArray =
+            if (mono) floatArrayOf(0.50f, 0.50f, 0.50f, 1f) else floatArrayOf(0.90f, 0.16f, 0.014f, 0f)
+
         /** The weights of each tap from the middle outwards, one per Gaussian; each side's sum with the middle once is 1. */
-        internal fun kernel(texelUm: Float): FloatArray {
-            val reach = min(MAX_TAPS - 1, ceil(3f * SPREAD.maxOf { it.um } / texelUm).toInt())
+        internal fun kernel(texelUm: Float, spread: List<Gaussian> = SPREAD): FloatArray {
+            val reach = min(MAX_TAPS - 1, ceil(3f * spread.maxOf { it.um } / texelUm).toInt())
             val out = FloatArray((reach + 1) * 3)
-            SPREAD.forEachIndexed { k, g ->
+            spread.forEachIndexed { k, g ->
                 val w = FloatArray(reach + 1) { exp(-0.5f * (it * texelUm / g.um) * (it * texelUm / g.um)) }
                 val sum = 2f * w.sum() - w[0]
                 for (i in 0..reach) out[i * 3 + k] = w[i] / sum
@@ -275,17 +339,18 @@ precision highp float;
 precision highp int;
 uniform highp sampler2D uSource;
 uniform float uExposure;
+uniform vec2 uOutTexel;
 uniform int uReach;
 uniform vec3 uTaps[32];
 layout(location = 0) out vec4 outA;
 layout(location = 1) out vec4 outB;
 layout(location = 2) out vec4 outC;
 void main() {
-    ivec2 at = ivec2(gl_FragCoord.xy);
-    int last = textureSize(uSource, 0).x - 1;
+    vec2 at = floor(gl_FragCoord.xy);
+    float y = (at.y + 0.5) * uOutTexel.y;
     vec3 a = vec3(0.0), b = vec3(0.0), c = vec3(0.0);
     for (int i = -uReach; i <= uReach; ++i) {
-        vec3 s = texelFetch(uSource, ivec2(clamp(at.x + i, 0, last), at.y), 0).rgb;
+        vec3 s = texture(uSource, vec2((at.x + float(i) + 0.5) * uOutTexel.x, y)).rgb;
         s *= smoothstep(0.36, 1.44, max(s.r, max(s.g, s.b)) * uExposure);
         vec3 w = uTaps[abs(i)];
         a += w.x * s;

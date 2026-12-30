@@ -30,6 +30,7 @@ enum DevelopFieldChanges {
         ("depthEdge", { $0.depthEdge = 56 }),
         ("lut", { $0.lut = nil }), ("lutAmount", { $0.lutAmount = 43 }), ("film", { $0.film = nil }), ("filmAmount", { $0.filmAmount = 53 }),
         ("filmGrain", { $0.filmGrain = 132 }), ("halation", { $0.halation = 155 }), ("filmHalo", { $0.filmHalo = 60 }),
+        ("extremeHalation", { $0.extremeHalation = true }),
         ("curves", { $0.curves = ToneCurves.parse(["rgb": [[0, 0.05], [0.5, 0.42], [1, 0.97]]]) ?? .none }),
         ("tone", {
             $0.tone[levels: .rgb] = LevelsSetting(black: 18, mid: 1.3, white: 236)

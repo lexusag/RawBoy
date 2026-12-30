@@ -659,7 +659,7 @@ extension CameraSettings {
     /** The look as picked, for a shot's record. */
     var capturePick: CaptureRecipe.Pick {
         CaptureRecipe.Pick(lookId: look.id, strength: strength, exposureEv: exposureEv, warmth: warmth, film: film, mono: monoMode,
-                           filter: filter.key, grain: grain, drCurve: drCurve)
+                           filter: filter.key, grain: grain, drCurve: drCurve, extremeHalation: extremeHalation)
     }
 
     /** Settings that develop with [pick]. */
@@ -673,6 +673,7 @@ extension CameraSettings {
         filter = BwFilter.fromKey(pick.filter) ?? .off
         grain = pick.grain
         drCurve = pick.drCurve
+        extremeHalation = pick.extremeHalation
         if pick.mono { monoLookId = pick.lookId } else if pick.film { filmLookId = pick.lookId } else { lookId = pick.lookId }
     }
 }

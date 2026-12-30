@@ -149,6 +149,8 @@ data class CameraSettings(
     val randomLightLeakRate: Int = LIGHT_LEAK_SEQUENCE_SIZE,
     /** Allow randomly generated sprocket holes on the short edges of the frame as well as the long edges. */
     val shortSideSprockets: Boolean = false,
+    /** Wide, intense CineStill-style red-orange halation around bright lights (live viewfinder and saved photos; white glow in B&W). */
+    val extremeHalation: Boolean = false,
     /** Frame / stamp option: Off by default, or Date stamp / Pentax 645 (mutually exclusive). */
     val photoFrame: PhotoFrame = PhotoFrame.NONE,
     /** Last enabled frame / stamp option, restored when toggling frames back on from the top bar. */
@@ -362,7 +364,7 @@ data class CameraSettings(
      */
     fun develop(base: DevelopParams, hasFace: Boolean, noise: NoiseProfile): DevelopParams {
         // B&W: the leaks and effects go grey with the picture (monoFx).
-        val p = developLook(base, hasFace, noise).copy(monoFx = monoMode)
+        val p = developLook(base, hasFace, noise).copy(monoFx = monoMode, extremeHalation = extremeHalation)
         return if (grain) p else p.copy(grain = 0f, filmGrain = 0f)
     }
 
@@ -500,6 +502,7 @@ data class CameraSettings(
             longExposure = 0,
             experimental = false,
             randomLightLeak = false,
+            extremeHalation = false,
             hdrGainMap = false,
             scanQr = false,
             trackFocus = false,
@@ -529,6 +532,7 @@ data class CameraSettings(
             longExposure = 0,
             experimental = false,
             randomLightLeak = false,
+            extremeHalation = false,
             trackFocus = false,
             flatVideo = false,
             videoStabilizationMode = stabilizationWithoutMotion,
@@ -704,6 +708,7 @@ object CameraSettingsStore {
             randomLightLeakRate = p.getInt("randomLightLeakRate", d.randomLightLeakRate)
                 .takeIf { it in CameraSettings.LIGHT_LEAK_RATES } ?: d.randomLightLeakRate,
             shortSideSprockets = p.getBoolean("shortSideSprockets", d.shortSideSprockets),
+            extremeHalation = p.getBoolean("extremeHalation", d.extremeHalation),
             photoFrame = p.getString("photoFrame", null)
                 ?.let { runCatching { PhotoFrame.valueOf(it) }.getOrNull() }
                 ?: if (p.getBoolean("dateStamp", false)) PhotoFrame.DATE_STAMP else d.photoFrame,
@@ -871,6 +876,7 @@ object CameraSettingsStore {
             .putBoolean("randomLightLeak", s.randomLightLeak)
             .putInt("randomLightLeakRate", s.randomLightLeakRate)
             .putBoolean("shortSideSprockets", s.shortSideSprockets)
+            .putBoolean("extremeHalation", s.extremeHalation)
             .putString("photoFrame", s.photoFrame.name)
             .putString("lastPhotoFrame", (if (s.photoFrame != PhotoFrame.NONE) s.photoFrame else s.lastPhotoFrame).name)
             .putBoolean("dateStamp", s.photoFrame == PhotoFrame.DATE_STAMP)

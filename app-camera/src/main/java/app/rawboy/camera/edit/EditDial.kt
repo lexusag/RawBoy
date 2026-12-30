@@ -70,7 +70,7 @@ enum class EditDial(
     BLOOM("Bloom", { it.bloom }, { p, v -> p.copy(bloom = v) }, 0f..100f),
 
     /** The glow of a film's base around strong light, as an effect of its own: with any film, or none. */
-    HALATION("Halation", { it.filmHalo }, { p, v -> p.copy(filmHalo = v) }, 0f..100f),
+    HALATION("Halation", { if (it.extremeHalation) 100f else it.filmHalo }, { p, v -> p.copy(filmHalo = v, extremeHalation = false) }, 0f..100f),
     LOCAL_CONTRAST("Local contrast", { it.localContrast }, { p, v -> p.copy(localContrast = v) });
 
     val isEffect: Boolean get() = this == GRAIN || this == FILM_GRAIN || this == BLOOM || this == HALATION
@@ -151,6 +151,8 @@ enum class EditDial(
         val r = range(shot)
         val within = value.coerceIn(r)
         val v = if (stepped) snapped(within).coerceIn(r) else within
+        // A photo shot with Extreme halation reads 100 here, and 100 is that again: Reset and the eye bring it back.
+        if (this == HALATION && shot.extremeHalation && v >= r.endInclusive) return p.copy(filmHalo = shot.filmHalo, extremeHalation = true)
         fun nearShot() = stepped && abs(within - read(shot)) <= step / 2
         return when {
             this in DETAIL -> {
@@ -176,10 +178,13 @@ enum class EditDial(
     private val span: Float get() = if (this == FILM_GRAIN) 2f else 1f
 
     /** How far an effect was turned, the same number for either grain. */
-    fun turned(p: DevelopParams, shot: DevelopParams): Float = if (isHome(p, shot)) 0f else (value(p, shot) - home(shot)) / span
+    fun turned(p: DevelopParams, shot: DevelopParams): Float = if (isHome(p, shot)) 0f else (value(p, shot) - carried(shot)) / span
 
     /** The other way: [p] with an effect turned as far as [by]. */
-    fun turn(by: Float, p: DevelopParams, shot: DevelopParams): DevelopParams = set(home(shot) + by * span, p, shot)
+    fun turn(by: Float, p: DevelopParams, shot: DevelopParams): DevelopParams = set(if (by == 0f) home(shot) else carried(shot) + by * span, p, shot)
+
+    /** What a carried distance is counted from: Extreme halation reads 100, but the number turned to goes on from the film's own. */
+    private fun carried(shot: DevelopParams): Float = if (this == HALATION && shot.extremeHalation) shot.filmHalo else home(shot)
 
     // ---- The ruler ----
 

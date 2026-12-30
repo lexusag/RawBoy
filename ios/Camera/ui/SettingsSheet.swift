@@ -113,9 +113,12 @@ private struct PhotoSettingsPage: View {
                     Binding(get: { vm.settings.grain }, set: vm.setGrain))
             }
             Section(tr("Effects")) {
-                row("Effects button on main screen", "Light leak and frame switch next to the shutter",
+                row("Effects button on main screen", "Light leak, halation and frame switch next to the shutter",
                     Binding(get: { vm.settings.showEffectsButton }, set: vm.setShowEffectsButton))
                     .accessibilityIdentifier("settings.effectsButton")
+                row("Extreme halation", "Strong red-orange glow around bright lights on the viewfinder and photos (white in B&W)",
+                    Binding(get: { vm.settings.extremeHalation }, set: vm.setExtremeHalation))
+                    .accessibilityIdentifier("settings.extremeHalation")
                 row("Random light leak", "Adds a random film light leak to saved photos",
                     Binding(get: { vm.settings.randomLightLeak }, set: vm.setRandomLightLeak))
                 if vm.settings.randomLightLeak {

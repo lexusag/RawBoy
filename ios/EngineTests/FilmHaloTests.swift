@@ -137,5 +137,40 @@ final class FilmHaloTests: XCTestCase {
         p.filmHalo = 0
         canvas.draw(copy.shaderParams(p, lut: nil, film: film))
         XCTAssertEqual(canvas.renderer.filmHaloRuns, 2)
+        p.extremeHalation = true
+        canvas.draw(copy.shaderParams(p, lut: nil, film: film))
+        XCTAssertEqual(canvas.renderer.filmHaloRuns, 3)
+        canvas.draw(copy.shaderParams(p, lut: nil, film: film))
+        XCTAssertEqual(canvas.renderer.filmHaloRuns, 3)
+    }
+
+    func testExtremeHalationIsWiderStrongerAndGreyInBw() throws {
+        XCTAssertEqual(FilmHalo.targetSize(sourceWidth: 1024, sourceHeight: 768, extreme: true).0, 512)
+        XCTAssertEqual(FilmHalo.targetSize(sourceWidth: 512, sourceHeight: 384, extreme: true, live: true).0, 256, "the viewfinder's map")
+        let copy = Self.scene()
+        let base = plain(copy, film: false)
+        let off = try render(copy, base)
+        var normal = base
+        normal.filmHalo = 100
+        let normalOut = try render(copy, normal)
+        var extreme = base
+        extreme.extremeHalation = true
+        let extremeOut = try render(copy, extreme)
+        let nearNormal = at(normalOut, off, Self.lamp.0 + 17, Self.lamp.1)
+        let nearExtreme = at(extremeOut, off, Self.lamp.0 + 17, Self.lamp.1)
+        let wideNormal = at(normalOut, off, Self.lamp.0 + 48, Self.lamp.1)
+        let wideExtreme = at(extremeOut, off, Self.lamp.0 + 48, Self.lamp.1)
+        XCTAssertGreaterThan(nearExtreme.x, nearNormal.x)
+        XCTAssertGreaterThan(wideExtreme.x, wideNormal.x + 8)
+        XCTAssertGreaterThan(wideExtreme.x, 2 * wideExtreme.y)
+        XCTAssertLessThan(most(at(extremeOut, off, 560, 80)), 1.0, "the grey card")
+
+        var bw = base
+        bw.saturation = -100
+        let bwOff = try render(copy, bw)
+        bw.extremeHalation = true
+        let bwDiff = at(try render(copy, bw), bwOff, Self.lamp.0 + 17, Self.lamp.1)
+        XCTAssertGreaterThan(bwDiff.x, 20)
+        XCTAssertLessThan(bwDiff.max() - bwDiff.min(), 1)
     }
 }

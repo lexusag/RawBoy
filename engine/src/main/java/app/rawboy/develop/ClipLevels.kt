@@ -24,7 +24,7 @@ data class ClipLevels(val white: List<Float>, val black: List<Float>) {
 
         /** [p] with only what a tone goes through: nothing that looks at its surroundings or its place. */
         internal fun flat(p: DevelopParams) = p.copy(
-            grain = 0f, filmGrain = 0f, halation = 0f, filmHalo = 0f, bloom = 0f, anamorphic = 0f, localContrast = 0f, highpassContrast = 0f,
+            grain = 0f, filmGrain = 0f, halation = 0f, filmHalo = 0f, extremeHalation = false, bloom = 0f, anamorphic = 0f, localContrast = 0f, highpassContrast = 0f,
             lumaContrast = 0f, denoise = 0f, colorDenoise = null, sharpening = 0f, skinRetouch = 0f, vignetteAmount = 0f, portraitRetouch = 0f,
             depthBlur = 0f, straighten = 0f, perspectiveVertical = 0f, perspectiveHorizontal = 0f, lensDistortion = 0f, lensAnamorphic = 0f,
             lensFisheye = 0f, caRed = 0f, caBlue = 0f, scale = 100f, cropLeft = 0f, cropTop = 0f, cropRight = 1f, cropBottom = 1f, rotation = 0,
