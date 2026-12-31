@@ -76,6 +76,13 @@ object LookApplier {
         return p.copy(denoise = luma, colorDenoise = color)
     }
 
+    /** [p] with a look's own denoise [boost] on top of the auto one; display sources get none. */
+    private fun boosted(p: DevelopParams, boost: Float): DevelopParams {
+        if (p.displaySource || boost == 0f) return p
+        val (luma, color) = denoise(p, boost)
+        return p.copy(denoise = luma, colorDenoise = color)
+    }
+
     /**
      * [strength] 0..100 scales the LUT and every adjustment of [look] (0 = the auto
      * develop alone); [adjust] comes on top, at full strength. When [noise] or [iso] is supplied, the base denoise
@@ -92,19 +99,24 @@ object LookApplier {
     ): DevelopParams {
         val k = strength / 100f
         val exposure = (base.exposure + look.exposure * k + adjust.brightness / 100f * BRIGHTNESS_EV).coerceIn(-5f, 5f)
-        val (lumaDenoise, colorDenoise) = denoise(denoiseBase(base, exposure, base.shadows, noise, iso), adjust.denoise)
         fun add(value: Float, delta: Float, min: Float = -100f, max: Float = 100f) = (value + delta * k).coerceIn(min, max)
+        val shadows = add(base.shadows, look.shadows)
+        val lookDenoised = boosted(denoiseBase(base, exposure, shadows, noise, iso), look.denoiseBoost * k)
+        val (lumaDenoise, colorDenoise) = denoise(lookDenoised, adjust.denoise)
         val developed = base.copy(
             exposure = exposure,
             contrast = (base.contrast + look.contrast * k + adjust.contrast).coerceIn(-100f, 100f),
-            lumaContrast = (base.lumaContrast + adjust.lumaContrast).coerceIn(-100f, 100f),
+            lumaContrast = (base.lumaContrast + look.lumaContrast * k + adjust.lumaContrast).coerceIn(-100f, 100f),
             saturation = saturation(base.saturation + look.saturation * k, adjust.saturation),
             denoise = lumaDenoise,
             colorDenoise = colorDenoise,
             highlights = add(base.highlights, look.highlights),
+            shadows = shadows,
             blacks = add(base.blacks, look.blacks),
             whites = add(base.whites, look.whites),
             grain = (base.grain + look.grain * k + adjust.grain).coerceIn(0f, 100f),
+            sharpening = if (base.displaySource) base.sharpening else add(base.sharpening, look.sharpening, 0f, 100f),
+            localContrast = add(base.localContrast, look.localContrast),
             bloom = add(base.bloom, look.bloom, 0f),
             highpassContrast = add(base.highpassContrast, look.highpass),
             vignetteAmount = add(base.vignetteAmount, look.vignette),

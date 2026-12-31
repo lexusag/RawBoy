@@ -42,6 +42,20 @@ class LookBasesTest {
     private val film = CameraSettings(film = true, filmLookId = "portra400", exposureEv = 2f / 3f, warmth = -10f)
 
     @Test
+    fun cleansOwnSlidersComeAndGoWithTheLook() {
+        val plain = auto.copy(lumaContrast = 0f, localContrast = 0f)
+        val clean = plain.copy(lumaContrast = 14f, localContrast = -14f, sharpening = plain.sharpening + 8f)
+        val there = LookBase.with(plain, old = plain, new = clean, hasSkin = false)
+        assertEquals(14f, there.lumaContrast, 0f)
+        assertEquals(-14f, there.localContrast, 0f)
+        assertEquals(20f, there.sharpening, 0f)
+        val back = LookBase.carry(there, old = clean, new = plain)
+        assertEquals(0f, back.lumaContrast, 0f)
+        assertEquals(0f, back.localContrast, 0f)
+        assertEquals(12f, back.sharpening, 0f)
+    }
+
+    @Test
     fun aLookPickIsKeptAsText() {
         val pick = LookPick(LookPick.Kind.FILM, "portra400", 72f)
         assertEquals(pick, LookPick.parse(pick.text))

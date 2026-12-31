@@ -21,6 +21,32 @@ class LookApplierTest {
     }
 
     @Test
+    fun cleanLookIsGrainFreeAndSmoothsSurfaces() {
+        val raw = DevelopParams(contrast = 15f, saturation = 30f, grain = 5f, denoise = 10f, colorDenoise = 25f, sharpening = 15f)
+        val full = LookApplier.apply(raw, Looks.CLEAN, 100f, Adjustments.NONE, hasFace = true)
+        assertEquals("asset:luts/Clean.cube", full.lut)
+        assertEquals(0f, full.grain, 0f)
+        assertEquals(24f, full.contrast, 1e-4f)
+        assertEquals(52f, full.saturation, 1e-4f)
+        assertEquals(14f, full.lumaContrast, 1e-4f)
+        assertEquals(15f, full.shadows, 1e-4f)
+        assertEquals(-14f, full.localContrast, 1e-4f)
+        assertEquals(23f, full.sharpening, 1e-4f)
+        assertEquals(19.6f, full.denoise, 1e-3f)
+        assertEquals(89f, full.colorDenoise!!, 1e-3f)
+
+        val display = LookApplier.apply(DevelopParams(displaySource = true, grain = 5f), Looks.CLEAN, 100f, Adjustments.NONE, hasFace = false)
+        assertEquals(0f, display.grain, 0f)
+        assertEquals(0f, display.denoise, 0f)
+        assertEquals(0f, display.sharpening, 0f)
+
+        val none = LookApplier.apply(raw, Looks.CLEAN, 0f, Adjustments.NONE, hasFace = true)
+        assertEquals(5f, none.grain, 0f)
+        assertEquals(10f, none.denoise, 0f)
+        assertEquals(0f, none.localContrast, 0f)
+    }
+
+    @Test
     fun presetOverridesItsGroupsAndAdjustmentsStillApply() {
         val edited = DevelopParams(
             exposure = 0.7f, contrast = 20f, lut = "asset:luts/x.cube", lutAmount = 60f, lensProfile = false,

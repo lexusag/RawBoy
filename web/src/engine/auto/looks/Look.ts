@@ -12,13 +12,22 @@ export interface Look {
   lutAmount: number;
   exposure: number;
   contrast: number;
+  /** Luminance-only contrast delta (preserves colour ratios). */
+  lumaContrast: number;
   saturation: number;
   highlights: number;
+  shadows: number;
   blacks: number;
   whites: number;
   grain: number;
   bloom: number;
   highpass: number;
+  /** Edge-aware mid-frequency detail delta (< 0 smooths surface grit while keeping geometric edges sharp). */
+  localContrast: number;
+  /** Denoise adjustment delta (colour first, luma gently; skipped on display sources like JPEG/HEIC). */
+  denoiseBoost: number;
+  /** Sharpening delta (skipped on display sources). */
+  sharpening: number;
   vignette: number;
   /** Kelvin added to the white balance; + is warmer. */
   warmth: number;
@@ -27,6 +36,8 @@ export interface Look {
   monochrome: boolean;
   /** An unusual colour look (Redscale, Movie Green, Lagoon…): pickers list these in their own section. */
   experimental: boolean;
+  /** Camera adds no film-LUT contrast/saturation punch of its own on this look. */
+  noCameraPunch: boolean;
   /** Film stock id (film/FilmStocks.ts) rendered as negative + print instead of AgX + LUT, or null. */
   film: string | null;
   /** Film grain and halation, 100 = the stock's own. */
@@ -35,9 +46,10 @@ export interface Look {
 }
 
 const look = (id: string, name: string, lutFile: string | null, p: Partial<Look> = {}): Look => ({
-  id, name, lutFile, lutAmount: 100, exposure: 0, contrast: 0, saturation: 0, highlights: 0, blacks: 0, whites: 0,
-  grain: 0, bloom: 0, highpass: 0, vignette: 0, warmth: 0, portraitRetouch: 0, monochrome: false, experimental: false,
-  film: null, filmGrain: 75, halation: 100, ...p,
+  id, name, lutFile, lutAmount: 100, exposure: 0, contrast: 0, lumaContrast: 0, saturation: 0,
+  highlights: 0, shadows: 0, blacks: 0, whites: 0, grain: 0, bloom: 0, highpass: 0, localContrast: 0,
+  denoiseBoost: 0, sharpening: 0, vignette: 0, warmth: 0, portraitRetouch: 0, monochrome: false,
+  experimental: false, noCameraPunch: false, film: null, filmGrain: 75, halation: 100, ...p,
 });
 
 /** LutEntry id, as LutRepository names bundled LUTs. */
@@ -50,6 +62,12 @@ export const lutIdOf = (l: Look): string | null => (l.lutFile ? `asset:luts/${l.
  */
 export const Looks = {
   NATURAL: look('natural', 'Natural', null),
+  /** Studio / archviz 3D render clean look: zero grain, PBR Neutral–inspired tone/albedo, smooth micro-surfaces and crisp edges (tools/render3d_luts). */
+  CLEAN: look('clean', 'Clean', 'Clean.cube', {
+    contrast: 9, lumaContrast: 14, shadows: 15, highlights: -6, blacks: -8, whites: 5,
+    saturation: 22, grain: -5, bloom: 5, highpass: 10, localContrast: -14, denoiseBoost: 40,
+    sharpening: 8, portraitRetouch: 12, noCameraPunch: true,
+  }),
   /** The default: suggested for portraits and everyday scenes. */
   PORTRA_400: look('portra400', 'Yellow Portrait 400', 'Yellow Portrait 400.cube', { grain: 20, bloom: 5, portraitRetouch: 20 }),
   PORTRA_800: look('portra800', 'Yellow Portrait 800', 'Yellow Portrait 800.cube', { grain: 35, bloom: 15, portraitRetouch: 20 }),
@@ -89,7 +107,7 @@ export const Looks = {
 };
 
 export const ALL_LOOKS: Look[] = [
-  Looks.NATURAL, Looks.PORTRA_400, Looks.PORTRA_800, Looks.EKTAR_100, Looks.GOLD_200,
+  Looks.NATURAL, Looks.CLEAN, Looks.PORTRA_400, Looks.PORTRA_800, Looks.EKTAR_100, Looks.GOLD_200,
   Looks.SUPERIA_400, Looks.FUJI_400H, Looks.VISION3_500T, Looks.VELVIA_50, Looks.FILM_FLASH, Looks.MOVIE_GREEN, Looks.MOVIE_GREEN_V2, Looks.REDSCALE, Looks.REDSCALE_V2,
   Looks.LAGOON, Looks.VIOLET_DUST, Looks.UNSEEN,
   Looks.TRIX_SOFT, Looks.TRIX_400, Looks.TRIX_PUSH, Looks.TRIX_HARD, Looks.DOUBLE_X, Looks.DOUBLE_X_SOFT,

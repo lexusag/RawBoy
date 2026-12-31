@@ -747,6 +747,9 @@ viewfinder shows black and white live. Each mode keeps its own pick, so switchin
 - In RawBoy Camera the colour **Look** menu no longer lists the black and white looks; a black and white look remembered
   from before opens in B&W mode. With Film off, it lists the colour looks under **Color** and **Experimental** (Movie
   Green, Movie Green V2, Redscale, Redscale V2, Lagoon, Violet Dust, Unseen).
+- **Clean** (first under **Color**, after Natural) is a studio 3D-render finish: no grain, smoother surfaces, crisp
+  edges. It gets no extra contrast or saturation on top, as other looks do. The smoothing of surfaces (local contrast)
+  is in photos only, not in the live viewfinder or video.
 
 ## Film mode
 

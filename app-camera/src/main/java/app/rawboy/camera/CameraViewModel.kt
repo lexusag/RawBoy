@@ -4017,7 +4017,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         // The ISP has already denoised and sharpened the preview stream: the looks' colour denoise changed nothing that can be
         // seen in it, even at ISO 3200 (docs/high-iso-denoise.md), and its up to 147 taps a pixel took most of a frame. The raw's
         // own colour noise goes with the live denoise below. Photos keep the full one.
-        val light = developed.copy(denoise = 0f, sharpening = 0f, skinRetouch = 0f, colorDenoise = 0f)
+        // Clean's local-contrast smoothing is a whole-shader pass the live path leaves out; photos keep it.
+        val light = developed.copy(denoise = 0f, sharpening = 0f, skinRetouch = 0f, colorDenoise = 0f, localContrast = 0f)
         // A hot phone: the heaviest viewfinder-only effects go (the photo is developed from the raw with all of them).
         // Not in video mode, where the viewfinder's develop is what the file records.
         val p = if (_heat.value.lightPreview && !inVideo) {

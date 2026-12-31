@@ -130,6 +130,7 @@ lenses, burst merge), iOS drives AVFoundation (**ProRAW at 12 MP by default**, o
 |---|---|---|---|---|
 | Look & stock picker: non-blocking bottom-docked tray with family filters (Colour negative, Cinema print, Slide; Colour, Experimental) and 1-line character notes per stock | ≤1.1.1; tray/groups unreleased | ✓ | ✓ | Keeps the upper viewfinder live while auditioning stocks; Pro's stock dropdown also groups film stocks with notes |
 | **Swipe viewfinder to switch stock/look** (orientation-aware horizontal swipe + background neighbour preloading; Android: transient HUD; iOS: animated name and note under the picture, also for a pick in the stock tray; the name under the lenses changes sideways) | unreleased | ✓ | ✓ | Wraps through the active mode's list with haptics; locked during video recording and in Android Easy/Street modes; TalkBack / VoiceOver step actions |
+| **Clean** look (LUT looks: studio 3D-render finish, no grain, smooth surfaces) | unreleased | ✓ | ✓ | No extra contrast or saturation on top; local-contrast smoothing is in photos, not in the live viewfinder or video. Not tried on a phone yet |
 | **Film mode** (12 stocks in Colour negative, Cinema print & Slide families, grain, halation) | 1.7.0 (was RawBoy Film) | ✓ | ✓ | On by default; its own pick |
 | **B&W mode** with filters (None, Yellow, Orange, Red, Green) | 1.6.3 | ✓ | ✓ | Filter as a menu 1.8.5; the DNG stays colour |
 | **B&W film colour response** (filter None: the stock sees colour) and finer grain on the soft stocks | unreleased | ✓ | ✓ | Default filter is None |

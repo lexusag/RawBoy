@@ -155,6 +155,7 @@ Kotlin lack only `filmLeaks` web-only prototype fields). So most gaps here are *
 | Analysis, auto develop, suggested look | ≤1.1.1 | ✓ | ✓ 1.17.2 | ✓ 1.32.0 | ✓ | ✓ | Desktop analyses up to 3 at once, with a 1 GB analysis cache (1.17.4) |
 | Looks (Color / Experimental / B&W), Strength | ≤1.1.1 | ✓ | ✓ 1.17.2 | ✓ 1.32.0 | ✓ | ✓ | |
 | Film mode (Import as Looks / Film) | ≤1.1.1 | ✓ | ✓ 1.17.2 | ✓ 1.32.0 | ✓ | ✓ | |
+| **Clean** look (studio 3D-render finish) | unreleased | ✓ | ✓ | ✓ 1.32.0 | ✓ | ✓ | `tools/render3d_luts`. Adds luma contrast, shadows, local contrast, sharpening and denoise, not only a LUT. RawBoy Camera: no extra contrast/saturation punch; the viewfinder skips local contrast |
 | Import as **As is** | ≤1.1.1 | ✓ | ✓ 1.17.8 | ✓ 1.32.0 | — | — | |
 | Brightness, Warmth, Contrast, Saturation, Tint, Grain, Denoise | ≤1.1.1 | ✓ | ✓ 1.17.2 | ✓ 1.32.0 | ✓ | ✓ | Luma contrast: web 1.12.5, Desktop and iOS 1.18.3, Android unreleased |
 | White balance picker | 1.9.0 | ✓ | ✓ 1.17.2 | ✓ 1.32.0 | ✓ | ✓ | |
