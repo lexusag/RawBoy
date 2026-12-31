@@ -176,11 +176,9 @@ object LookApplier {
         adjust: Adjustments,
         noise: NoiseLevel = NoiseLevel.NONE,
         iso: Float = 0f,
-        boost: Float = 0f,
     ): DevelopParams {
         val exposure = (p.exposure + adjust.brightness / 100f * BRIGHTNESS_EV).coerceIn(-5f, 5f)
-        val measured = denoiseBase(p, exposure, p.shadows, noise, iso)
-        val (lumaDenoise, colorDenoise) = denoise(if (measured === p) p else boosted(measured, boost), adjust.denoise)
+        val (lumaDenoise, colorDenoise) = denoise(denoiseBase(p, exposure, p.shadows, noise, iso), adjust.denoise)
         val developed = p.copy(
             exposure = exposure,
             contrast = (p.contrast + adjust.contrast).coerceIn(-100f, 100f),

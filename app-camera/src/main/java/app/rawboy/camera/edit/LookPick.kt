@@ -81,6 +81,7 @@ object LookBase {
     private val ADDED: List<Added> = listOf(
         Added({ it.exposure }, { p, v -> p.copy(exposure = v) }, -5f..5f),
         Added({ it.contrast }, { p, v -> p.copy(contrast = v) }, -100f..100f),
+        Added({ it.lumaContrast }, { p, v -> p.copy(lumaContrast = v) }, -100f..100f),
         Added({ it.highlights }, { p, v -> p.copy(highlights = v) }, -100f..100f),
         Added({ it.shadows }, { p, v -> p.copy(shadows = v) }, -100f..100f),
         Added({ it.whites }, { p, v -> p.copy(whites = v) }, -100f..100f),
@@ -92,6 +93,8 @@ object LookBase {
         Added({ it.highpassContrast }, { p, v -> p.copy(highpassContrast = v) }, -100f..100f),
         Added({ it.vignetteAmount }, { p, v -> p.copy(vignetteAmount = v) }, -100f..100f),
         Added({ it.skinRetouch }, { p, v -> p.copy(skinRetouch = v) }, 0f..100f),
+        Added({ it.sharpening }, { p, v -> p.copy(sharpening = v) }, 0f..100f),
+        Added({ it.localContrast }, { p, v -> p.copy(localContrast = v) }, -100f..100f),
         Added({ it.denoise }, { p, v -> p.copy(denoise = v) }, 0f..100f),
         Added({ it.filmGrain }, { p, v -> p.copy(filmGrain = v) }, 0f..200f),
     )

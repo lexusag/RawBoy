@@ -59,9 +59,10 @@ struct LookPick: Equatable, Hashable {
 enum LookBase {
     /** Values a look adds to, with their limits. */
     private static let added: [(WritableKeyPath<DevelopParams, Float>, ClosedRange<Float>)] = [
-        (\.exposure, -5...5), (\.contrast, -100...100), (\.highlights, -100...100), (\.shadows, -100...100), (\.whites, -100...100),
+        (\.exposure, -5...5), (\.contrast, -100...100), (\.lumaContrast, -100...100), (\.highlights, -100...100), (\.shadows, -100...100), (\.whites, -100...100),
         (\.blacks, -100...100), (\.saturation, -100...100), (\.tint, -150...150), (\.grain, 0...100), (\.bloom, 0...100),
         (\.highpassContrast, -100...100), (\.vignetteAmount, -100...100), (\.skinRetouch, 0...100), (\.denoise, 0...100),
+        (\.sharpening, 0...100), (\.localContrast, -100...100),
         (\.filmGrain, 0...200),
     ]
 
