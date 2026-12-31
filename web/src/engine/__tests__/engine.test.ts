@@ -700,6 +700,16 @@ describe('presets', () => {
     expect(display.localContrast).toBe(-14);
   });
 
+  it('keeps the Clean look denoise under a partial preset on a measured photo', () => {
+    const base = developParams({ denoise: 10, colorDenoise: 25 });
+    const preset: Preset = { id: 'p', name: 'Vignette', groups: ['lens'], values: {} };
+    const noise = { luma: 0.02, chroma: 0.02 };
+    const plain = developAuto(base, Looks.CLEAN, 100, NO_ADJUSTMENTS, false, null, null, noise, 3200);
+    const layered = developAuto(base, Looks.CLEAN, 100, NO_ADJUSTMENTS, false, preset, null, noise, 3200);
+    expect(layered.denoise).toBeCloseTo(plain.denoise, 4);
+    expect(layered.colorDenoise).toBeCloseTo(plain.colorDenoise!, 4);
+  });
+
   const edited = developParams({
     exposure: 0.7, contrast: 20, temperature: 4200, tint: 8, grain: 30, lut: 'asset:luts/x.cube', lutAmount: 60,
     lensProfile: false, rotation: 1, straighten: 3, cropLeft: 0.1,

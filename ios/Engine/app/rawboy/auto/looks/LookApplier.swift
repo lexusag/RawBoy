@@ -115,6 +115,7 @@ public enum LookApplier {
         d.lumaContrast = (base.lumaContrast + look.lumaContrast * k + adjust.lumaContrast).clamped(-100, 100)
         d.saturation = saturation(base.saturation + look.saturation * k, adjust.saturation)
         var lookDenoised = denoiseBase(base, exposure: exposure, shadows: shadows, noise: noise, iso: iso)
+        // The look's own denoise on top of the auto one; display sources get none.
         if !base.displaySource && look.denoiseBoost != 0 && k > 0 {
             (lookDenoised.denoise, lookDenoised.colorDenoise) = denoise(lookDenoised, adjust: look.denoiseBoost * k)
         }
