@@ -24,6 +24,7 @@ it is turned sideways (or on a tablet or a wide window). Android, iPhone and the
 | Look | Character | Suggested for |
 |---|---|---|
 | Natural | none | — (the auto develop alone) |
+| Clean | studio 3D-render cleanliness: zero grain, PBR Neutral–inspired tone and colour, smooth micro-surfaces, crisp edges (Web and RawBoy Desktop) | — (never suggested; pick it by hand) |
 | Yellow Portrait 400 | soft colour negative, kind to skin | portraits and everyday scenes; the default |
 | Yellow Portrait 800 | the same at a higher speed | low light / ISO ≥ 3200 (more grain, some bloom) |
 | Yellow Vivid 100 | saturated, fine-grained negative | colourful green/blue scenes |

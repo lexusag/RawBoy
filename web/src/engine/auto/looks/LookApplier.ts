@@ -107,20 +107,31 @@ export function applyLook(
   const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v));
   const add = (value: number, delta: number, min = -100, max = 100) => clamp(value + delta * k, min, max);
   const exposure = clamp(base.exposure + look.exposure * k + (adjust.brightness / 100) * BRIGHTNESS_EV, -5, 5);
-  const [denoise, colorDenoise] = denoiseWith(denoiseBase(base, exposure, base.shadows, noise, iso), adjust.denoise);
+  const shadows = add(base.shadows, look.shadows);
+  const baseDenoised = denoiseBase(base, exposure, shadows, noise, iso);
+  const lookDenoised = !base.displaySource && look.denoiseBoost !== 0 && k > 0
+    ? (() => {
+        const [d, cd] = denoiseWith(baseDenoised, look.denoiseBoost * k);
+        return { ...baseDenoised, denoise: d, colorDenoise: cd };
+      })()
+    : baseDenoised;
+  const [denoise, colorDenoise] = denoiseWith(lookDenoised, adjust.denoise);
   const developed: DevelopParams = {
     ...base,
     exposure,
     contrast: clamp(base.contrast + look.contrast * k + adjust.contrast, -100, 100),
-    lumaContrast: clamp(base.lumaContrast + adjust.lumaContrast, -100, 100),
+    lumaContrast: clamp(base.lumaContrast + look.lumaContrast * k + adjust.lumaContrast, -100, 100),
     saturation: saturation(base.saturation + look.saturation * k, adjust.saturation),
     denoise,
     colorDenoise,
     aiDenoise: clamp((base.aiDenoise ?? 0) + adjust.aiDenoise, 0, 100),
     highlights: add(base.highlights, look.highlights),
+    shadows,
     blacks: add(base.blacks, look.blacks),
     whites: add(base.whites, look.whites),
     grain: clamp(base.grain + look.grain * k + adjust.grain, 0, 100),
+    sharpening: base.displaySource ? base.sharpening : add(base.sharpening, look.sharpening, 0, 100),
+    localContrast: add(base.localContrast, look.localContrast),
     bloom: add(base.bloom, look.bloom, 0),
     highpassContrast: add(base.highpassContrast, look.highpass),
     vignetteAmount: add(base.vignetteAmount, look.vignette),

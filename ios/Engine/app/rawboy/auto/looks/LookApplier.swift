@@ -109,16 +109,24 @@ public enum LookApplier {
         }
         var d = base
         let exposure = (base.exposure + look.exposure * k + adjust.brightness / 100 * brightnessEv).clamped(-5, 5)
+        let shadows = add(base.shadows, look.shadows)
         d.exposure = exposure
         d.contrast = (base.contrast + look.contrast * k + adjust.contrast).clamped(-100, 100)
-        d.lumaContrast = (base.lumaContrast + adjust.lumaContrast).clamped(-100, 100)
+        d.lumaContrast = (base.lumaContrast + look.lumaContrast * k + adjust.lumaContrast).clamped(-100, 100)
         d.saturation = saturation(base.saturation + look.saturation * k, adjust.saturation)
-        (d.denoise, d.colorDenoise) = denoise(denoiseBase(base, exposure: exposure, shadows: base.shadows, noise: noise, iso: iso), adjust: adjust.denoise)
+        var lookDenoised = denoiseBase(base, exposure: exposure, shadows: shadows, noise: noise, iso: iso)
+        if !base.displaySource && look.denoiseBoost != 0 && k > 0 {
+            (lookDenoised.denoise, lookDenoised.colorDenoise) = denoise(lookDenoised, adjust: look.denoiseBoost * k)
+        }
+        (d.denoise, d.colorDenoise) = denoise(lookDenoised, adjust: adjust.denoise)
         d.aiDenoise = (base.aiDenoise + adjust.aiDenoise).clamped(0, 100)
         d.highlights = add(base.highlights, look.highlights)
+        d.shadows = shadows
         d.blacks = add(base.blacks, look.blacks)
         d.whites = add(base.whites, look.whites)
         d.grain = (base.grain + look.grain * k + adjust.grain).clamped(0, 100)
+        d.sharpening = base.displaySource ? base.sharpening : add(base.sharpening, look.sharpening, 0, 100)
+        d.localContrast = add(base.localContrast, look.localContrast)
         d.bloom = add(base.bloom, look.bloom, 0)
         d.highpassContrast = add(base.highpassContrast, look.highpass)
         d.vignetteAmount = add(base.vignetteAmount, look.vignette)
