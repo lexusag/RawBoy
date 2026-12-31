@@ -36,10 +36,8 @@ public struct Look: Equatable, Hashable, Sendable, Identifiable {
     public var monochrome: Bool = false
     /** An unusual colour look (Redscale, Movie Green, Lagoon…): pickers list these in their own section. */
     public var experimental: Bool = false
-    /** Skip Camera's extra film-LUT contrast/saturation punch when ported to Camera. */
+    /** Camera adds no film-LUT contrast/saturation punch of its own on this look. */
     public var noCameraPunch: Bool = false
-    /** Kept in Auto only until the look is ported to Camera's live viewfinder. */
-    public var autoOnly: Bool = false
     /** Film stock id (FilmStocks) rendered instead of AgX + LUT, or nil. */
     public var film: String? = nil
     /** Film grain and halation, 100 = the stock as formation.json describes it. */
@@ -55,7 +53,7 @@ public struct Look: Equatable, Hashable, Sendable, Identifiable {
          grain: Float = 0, bloom: Float = 0, highpass: Float = 0, localContrast: Float = 0,
          denoiseBoost: Float = 0, sharpening: Float = 0, vignette: Float = 0, warmth: Float = 0,
          portraitRetouch: Float = 0, monochrome: Bool = false, experimental: Bool = false,
-         noCameraPunch: Bool = false, autoOnly: Bool = false, film: String? = nil,
+         noCameraPunch: Bool = false, film: String? = nil,
          note: String? = nil, filmGroup: FilmStockGroup? = nil) {
         self.id = id
         self.name = name
@@ -79,7 +77,6 @@ public struct Look: Equatable, Hashable, Sendable, Identifiable {
         self.monochrome = monochrome
         self.experimental = experimental
         self.noCameraPunch = noCameraPunch
-        self.autoOnly = autoOnly
         self.film = film
         self.note = note
         self.filmGroup = filmGroup
@@ -163,11 +160,11 @@ public enum Looks {
     public static let natural = Look("natural", "Natural", nil, note: "Auto develop, no film look")
     /** Studio / archviz 3D render clean look: zero grain, PBR Neutral–inspired tone/albedo, smooth micro-surfaces and crisp edges (tools/render3d_luts). */
     public static let clean = Look("clean", "Clean", "Clean.cube",
-                                   contrast: -5, lumaContrast: 14, saturation: -5,
+                                   contrast: 9, lumaContrast: 14, saturation: 22,
                                    highlights: -6, shadows: 15, blacks: -8, whites: 5,
                                    grain: -5, bloom: 5, highpass: 10, localContrast: -14,
                                    denoiseBoost: 40, sharpening: 8, portraitRetouch: 12,
-                                   noCameraPunch: true, autoOnly: true,
+                                   noCameraPunch: true,
                                    note: "Zero grain, studio 3D render cleanliness")
     /** The default: suggested for portraits and everyday scenes. */
     public static let portra400 = Look("portra400", "Yellow Portrait 400", "Yellow Portrait 400.cube",

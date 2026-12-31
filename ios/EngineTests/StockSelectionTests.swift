@@ -23,7 +23,6 @@ final class StockSelectionTests: XCTestCase {
     func testCleanLookAppliesSpatialCleanliness() {
         XCTAssertEqual(Looks.byId("clean"), Looks.clean)
         XCTAssertEqual(Looks.lutGroup("asset:luts/Clean.cube"), .color)
-        XCTAssertTrue(Looks.clean.autoOnly)
         XCTAssertTrue(Looks.clean.noCameraPunch)
 
         var rawBase = DevelopParams()
@@ -37,6 +36,8 @@ final class StockSelectionTests: XCTestCase {
         let full = LookApplier.apply(rawBase, look: Looks.clean, strength: 100, adjust: .none, hasFace: true)
         XCTAssertEqual(full.lut, "asset:luts/Clean.cube")
         XCTAssertEqual(full.grain, 0)
+        XCTAssertEqual(full.contrast, 24)
+        XCTAssertEqual(full.saturation, 52)
         XCTAssertEqual(full.lumaContrast, 14)
         XCTAssertEqual(full.shadows, 15)
         XCTAssertEqual(full.localContrast, -14)

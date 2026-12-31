@@ -36,10 +36,8 @@ export interface Look {
   monochrome: boolean;
   /** An unusual colour look (Redscale, Movie Green, Lagoon…): pickers list these in their own section. */
   experimental: boolean;
-  /** Skip Camera's extra film-LUT contrast/saturation punch when ported to Camera. */
+  /** Camera adds no film-LUT contrast/saturation punch of its own on this look. */
   noCameraPunch: boolean;
-  /** Kept in Auto only until the look is ported to Camera's live viewfinder. */
-  autoOnly: boolean;
   /** Film stock id (film/FilmStocks.ts) rendered as negative + print instead of AgX + LUT, or null. */
   film: string | null;
   /** Film grain and halation, 100 = the stock's own. */
@@ -51,7 +49,7 @@ const look = (id: string, name: string, lutFile: string | null, p: Partial<Look>
   id, name, lutFile, lutAmount: 100, exposure: 0, contrast: 0, lumaContrast: 0, saturation: 0,
   highlights: 0, shadows: 0, blacks: 0, whites: 0, grain: 0, bloom: 0, highpass: 0, localContrast: 0,
   denoiseBoost: 0, sharpening: 0, vignette: 0, warmth: 0, portraitRetouch: 0, monochrome: false,
-  experimental: false, noCameraPunch: false, autoOnly: false, film: null, filmGrain: 75, halation: 100, ...p,
+  experimental: false, noCameraPunch: false, film: null, filmGrain: 75, halation: 100, ...p,
 });
 
 /** LutEntry id, as LutRepository names bundled LUTs. */
@@ -66,9 +64,9 @@ export const Looks = {
   NATURAL: look('natural', 'Natural', null),
   /** Studio / archviz 3D render clean look: zero grain, PBR Neutral–inspired tone/albedo, smooth micro-surfaces and crisp edges (tools/render3d_luts). */
   CLEAN: look('clean', 'Clean', 'Clean.cube', {
-    contrast: -5, lumaContrast: 14, shadows: 15, highlights: -6, blacks: -8, whites: 5,
-    saturation: -5, grain: -5, bloom: 5, highpass: 10, localContrast: -14, denoiseBoost: 40,
-    sharpening: 8, portraitRetouch: 12, noCameraPunch: true, autoOnly: true,
+    contrast: 9, lumaContrast: 14, shadows: 15, highlights: -6, blacks: -8, whites: 5,
+    saturation: 22, grain: -5, bloom: 5, highpass: 10, localContrast: -14, denoiseBoost: 40,
+    sharpening: 8, portraitRetouch: 12, noCameraPunch: true,
   }),
   /** The default: suggested for portraits and everyday scenes. */
   PORTRA_400: look('portra400', 'Yellow Portrait 400', 'Yellow Portrait 400.cube', { grain: 20, bloom: 5, portraitRetouch: 20 }),

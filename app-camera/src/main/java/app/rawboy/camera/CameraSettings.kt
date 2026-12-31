@@ -397,7 +397,8 @@ data class CameraSettings(
         val color = if (experimental) noise.experimentalColorFloor else noise.lutColorFloor
         // Neutral and plain LUT looks start a little punchier than Auto's base (2026-11-07, tuned on Pixel night/stage DNGs
         // through the web develop); the colour-swap looks keep their own colour.
-        val punch = !experimental
+        // Clean has its contrast and saturation in the look itself.
+        val punch = !experimental && !look.noCameraPunch
         return p.copy(
             denoise = maxOf(p.denoise, luma),
             colorDenoise = maxOf(p.colorDenoise ?: p.denoise, color),

@@ -6,8 +6,8 @@ import RawBoyEngine
  * target, RawBoy Film, had its own copy.)
  */
 enum Edition {
-    /** Colour looks; the black and white ones are B&W mode's (monoLooks), autoOnly looks stay in Auto until ported. */
-    static let looks: [Look] = Looks.all.filter { !$0.monochrome && !$0.autoOnly }
+    /** Colour looks; the black and white ones are B&W mode's (monoLooks), */
+    static let looks: [Look] = Looks.all.filter { !$0.monochrome }
     static let defaultLookId = Looks.portra400.id
 
     static func look(_ id: String) -> Look { Looks.byId(id) }

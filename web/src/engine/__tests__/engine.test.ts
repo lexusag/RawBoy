@@ -658,13 +658,13 @@ describe('presets', () => {
     expect(full.lut).toBe('asset:luts/Clean.cube');
     expect(full.lutAmount).toBe(100);
     expect(full.grain).toBe(0);
-    expect(full.contrast).toBe(10);
+    expect(full.contrast).toBe(24);
     expect(full.lumaContrast).toBe(14);
     expect(full.shadows).toBe(15);
     expect(full.highlights).toBe(-6);
     expect(full.blacks).toBe(-8);
     expect(full.whites).toBe(5);
-    expect(full.saturation).toBe(25);
+    expect(full.saturation).toBe(52);
     expect(full.bloom).toBe(5);
     expect(full.highpassContrast).toBe(10);
     expect(full.localContrast).toBe(-14);

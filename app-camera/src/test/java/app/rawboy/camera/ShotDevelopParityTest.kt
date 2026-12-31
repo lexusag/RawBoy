@@ -117,7 +117,7 @@ class ShotDevelopParityTest {
         val experimental = s.look.experimental
         val luma = if (experimental) 22f /* LUT_LUMA_DENOISE_EXPERIMENTAL */ else 12f /* LUT_LUMA_DENOISE */
         val color = if (experimental) 70f /* LUT_COLOR_DENOISE_EXPERIMENTAL */ else 70f /* LUT_COLOR_DENOISE */
-        val punch = !experimental
+        val punch = !experimental && !s.look.noCameraPunch
         return p.copy(
             denoise = maxOf(p.denoise, luma),
             colorDenoise = maxOf(p.colorDenoise ?: p.denoise, color),
