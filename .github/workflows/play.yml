@@ -34,6 +34,10 @@ on:
         description: RawBoy Camera (app.rawboy.camera)
         type: boolean
         default: true
+      rawboy_video:
+        description: RawBoy Video (app.rawboy.video)
+        type: boolean
+        default: false
       track:
         description: Play track
         type: choice
@@ -84,6 +88,7 @@ jobs:
           PRO: ${{ inputs.rawboy }}
           AUTO: ${{ inputs.rawboy_auto }}
           CAMERA: ${{ inputs.rawboy_camera }}
+          VIDEO: ${{ inputs.rawboy_video }}
           NOTES: ${{ inputs.release_notes }}
         run: |
           if [[ "$VERSION_NAME" =~ ^([0-9]+)\.([0-9]{1,2})\.([0-9]{1,2})$ ]]; then
@@ -101,6 +106,7 @@ jobs:
           [ "$PRO" = true ] && add :app-pro:bundleRelease app.rawboy
           [ "$AUTO" = true ] && add :app-auto:bundleRelease app.rawboy.auto
           [ "$CAMERA" = true ] && add :app-camera:bundleRelease app.rawboy.camera
+          [ "$VIDEO" = true ] && add :app-video:bundleRelease app.rawboy.video
           [ -n "$tasks" ] || { echo "::error::Tick at least one app"; exit 1; }
           [ "${#NOTES}" -le 500 ] || { echo "::error::Release notes are ${#NOTES} characters; Play allows 500"; exit 1; }
           echo "TASKS=$tasks" >> "$GITHUB_ENV"
@@ -186,6 +192,8 @@ jobs:
             app-auto/build/outputs/mapping/release/mapping.txt
           collect app.rawboy.camera app-camera/build/outputs/bundle/release/app-camera-release.aab \
             app-camera/build/outputs/mapping/release/mapping.txt
+          collect app.rawboy.video app-video/build/outputs/bundle/release/app-video-release.aab \
+            app-video/build/outputs/mapping/release/mapping.txt
 
       - name: Remove signing files
         if: always()

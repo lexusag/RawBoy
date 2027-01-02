@@ -6,9 +6,9 @@
     <meta name="color-scheme" content="dark" />
     <meta name="theme-color" content="#121212" />
     <title>Privacy policy · RawBoy Android apps</title>
-    <meta name="description" content="How the RawBoy Android apps handle your photos and data: everything is developed on your phone, with no accounts, ads or analytics of our own." />
+    <meta name="description" content="How the RawBoy Android apps handle your photos, videos and data: everything is processed on your phone, with no accounts, ads or analytics of our own." />
     <link rel="icon" href="favicon.svg" type="image/svg+xml" />
-    <!-- Static page served as is (public/), the privacy policy link of the three Android apps on Google Play (docs/google-play.md). -->
+    <!-- Static page served as is (public/), the privacy policy link of the Android apps on Google Play (docs/google-play.md). -->
     <style>
       html { background: #121212; }
       body { max-width: 720px; margin: 0 auto; padding: 40px 16px 64px; color: #ececec; font: 16px/1.6 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; }
@@ -21,49 +21,79 @@
   </head>
   <body>
     <h1>Privacy policy</h1>
-    <p class="muted">RawBoy, RawBoy Auto and RawBoy Camera for Android · Last updated 23 November 2026</p>
+    <p class="muted">RawBoy, RawBoy Auto, RawBoy Camera, RawBoy Video and RawBoy Viewer for Android · Last updated 2 January 2027</p>
     <p>
-      The RawBoy apps are free photo apps made by an independent developer, Oleksii Mitskevych, not a company. They
-      have no accounts, no ads, no in-app purchases and no analytics of their own. This page explains what happens to
-      your photos and data.
+      The RawBoy apps are free photo and video apps made by an independent developer, Oleksii Mitskevych, not a
+      company. They have no accounts, no ads, no in-app purchases and no analytics of their own. This page explains
+      what happens to your photos, videos and data.
     </p>
 
-    <h2>Your photos stay on your phone</h2>
+    <h2>Your photos and videos stay on your phone</h2>
     <ul>
-      <li>Photos you open are decoded and developed on your phone, by the app itself. They are never uploaded to
-        RawBoy or to any server: RawBoy runs no server.</li>
-      <li>Exports and photos you take are saved in your phone's Pictures folder (for example <code>Pictures/RawBoy</code>),
-        where only you and the apps you allow can see them.</li>
-      <li>Faces and skin are found on the phone (for exposure, skin retouch and blemish removal) with Google's
-        MediaPipe library. The photo never leaves the phone for this.</li>
+      <li>Photos and videos are developed, edited and shown on your phone, by the app itself. They are never uploaded
+        to RawBoy or to any server on the internet: RawBoy runs no server.</li>
+      <li>What you save or take goes where you expect to find it: your phone's Pictures, Movies or Downloads folders,
+        the folder you picked (also on a memory card or a USB drive), or the app's own storage.</li>
+      <li>A photo or video leaves your phone only when you send it yourself: with Android's Share menu, by handing it
+        to another app, or over your own Wi-Fi (below).</li>
+      <li>Faces, skin, people and animals are found on the phone (for exposure, skin retouch, blemish removal and
+        subject tracking) with Google's MediaPipe library. The picture never leaves the phone for this.</li>
       <li>Depth maps (RawBoy Camera, only if you turn on the experimental <em>Save depth map</em>) are made on the
         phone: from the camera's own depth or focus pixels, or estimated from the photo by an AI model that ships
         inside the app (Depth Anything V2). The map is saved inside the photo's own file. Nothing is uploaded.</li>
     </ul>
 
+    <h2>Sharing over your own Wi-Fi</h2>
+    <p>
+      RawBoy Video's <em>Send to PC</em> and RawBoy Camera's <em>Wi-Fi</em> sharing in its gallery let a browser on
+      the same network download the recordings or photos from your phone. It runs only while that screen is open (or a
+      download is in progress) and only because you started it. The connection is not encrypted, and anyone on the
+      same network who has the address shown on the screen can download, so use a network you trust. Nothing goes
+      through RawBoy or any other server.
+    </p>
+
     <h2>Permissions</h2>
     <ul>
-      <li><strong>Camera</strong> (RawBoy Camera): to show the viewfinder and take photos.</li>
-      <li><strong>Location</strong> (RawBoy Camera, only if you turn on Geotag): to write where a photo
-        was taken into that photo's own file. It is asked for only when you turn Geotag on, used only while the camera
-        is on screen, and never sent anywhere by the app.</li>
+      <li><strong>Camera</strong> (RawBoy Camera, RawBoy Video): to show the viewfinder and take photos or record
+        video.</li>
+      <li><strong>Microphone</strong> (RawBoy Camera, RawBoy Video): to record the sound of your videos, saved with
+        the video. If you refuse it, videos are silent.</li>
+      <li><strong>Location</strong> (RawBoy Camera, only if you turn on Geotag): to write where a photo or video was
+        taken into its own file. It is asked for only when you turn Geotag on, used only while the camera is on
+        screen, and never sent anywhere by the app.</li>
+      <li><strong>Nearby devices (Bluetooth)</strong> (RawBoy Camera, RawBoy Video, only if you turn on the gimbal):
+        to find and talk to a DJI Osmo Mobile gimbal. On Android 11 and older, Android asks for location access to
+        search for Bluetooth devices; the apps do not read your location for this.</li>
+      <li><strong>Photos and videos</strong> (RawBoy Viewer): to show the pictures and videos on your phone, and to
+        copy, rename, move or delete the ones you choose. RawBoy Viewer also works with folders you pick yourself.
+        Your ratings, turns and crops are kept in the app, and written into small sidecar files beside your photos.
+        It does not ask for internet access.</li>
+      <li><strong>Notifications, network state and keeping the phone awake</strong>: to show and finish work that
+        takes a while, such as saving a shot, an export or a transfer.</li>
       <li>RawBoy and RawBoy Auto ask for no permissions: you choose each photo with Android's own file picker or
         "Open with".</li>
     </ul>
 
     <h2>What is stored on your phone</h2>
     <p>
-      Your settings, presets, the batch you are working on, lens presets and RawBoy Camera's learned camera
-      calibration (including the dual-pixel distance calibration) are kept in the app's private storage on your phone. They are deleted when you uninstall the app or clear its data in Android's settings.
+      Your settings, presets, the batch you are working on, lens presets, RawBoy Viewer's ratings and list of
+      folders, RawBoy Camera's learned camera calibration (including the dual-pixel distance calibration), and any
+      photos or takes you keep inside an app are kept in the app's private storage on your phone. They are deleted
+      when you uninstall the app or clear its data in Android's settings. If Android's own backup is switched on,
+      Google may keep a copy of some of the apps' private data in your Google account; RawBoy has no access to it.
+    </p>
+    <p>
+      If an app crashes, it may keep a short report on the phone. The report is sent only if you choose to share it,
+      as are the device reports you can make in RawBoy Camera and RawBoy Video.
     </p>
 
     <h2>Usage statistics sent by Google's MediaPipe library</h2>
     <p>
-      MediaPipe, the Google library that finds faces and skin on the phone, may send anonymous technical statistics
-      to Google: which of its features ran, how long it took, errors, the app's name and version, the phone model and
-      the Android version. It sends no photos, no images, no location and nothing that identifies you. RawBoy does not
-      receive this data. Google handles it under
-      <a href="https://policies.google.com/privacy">Google's privacy policy</a>.
+      MediaPipe, the Google library used by RawBoy, RawBoy Auto, RawBoy Camera and RawBoy Video, may send anonymous
+      technical statistics to Google: which of its features ran, how long it took, errors, the app's name and version,
+      the phone model and the Android version. It sends no photos, no images, no location and nothing that identifies
+      you. RawBoy does not receive this data. Google handles it under
+      <a href="https://policies.google.com/privacy">Google's privacy policy</a>. RawBoy Viewer does not include it.
     </p>
 
     <h2>Google Play Services for AR (ARCore)</h2>
