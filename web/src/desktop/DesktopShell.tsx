@@ -1,8 +1,10 @@
 import { check } from '@tauri-apps/plugin-updater';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { CrashReport } from '@rawboy/viewer/ui';
 import type { CrashReports, MenuChanges, QuitQuestion, ShellHost } from '@rawboy/viewer/host';
 import type { DesktopParts } from '../App';
+import { chordFrom } from '../hotkeys/chord';
+import { hotkeys } from '../hotkeys/Hotkeys';
 import { LutRepository } from '../engine/lut/LutRepository';
 import type { PackerStore } from '../packer/PackerStore';
 import type { DesktopPlatform } from '../platform/DesktopPlatform';
@@ -15,7 +17,7 @@ import { PHOTO_ACCEPT, pickFiles } from '../ui/common/files';
 import { shortcutKey } from '../ui/common/shortcutKey';
 import { isPressedSlider } from '../ui/common/sliderFocus';
 import { versionLabel } from '../ui/common/version';
-import { changesBetween, commandFor, commandOf, keyEventOf, menuBar, menus, statesOf, type CommandActions, type DesktopControls, type Menu } from './commands';
+import { changesBetween, commandFor, commandOf, menuBar, menus, statesOf, type CommandActions, type DesktopControls, type Menu } from './commands';
 import { Filmstrip } from './Filmstrip';
 import { BrowsePage, browseModel, toggleImmersive } from './browse';
 import { FilmstripBar } from './FilmstripBar';
@@ -122,6 +124,8 @@ function DesktopShell({ shell, platform, crashes, updates, settings, report, str
   useEffect(() => void (report.open = () => setShowReport(true)), [report]);
   useEffect(() => void updates.look(), [updates]);
 
+  const map = useSyncExternalStore(hotkeys.subscribe, () => hotkeys.map);
+  const tabOfKeys = map.changed.length ? app.tab : null; // Pro's changed keys show only there
   const refreshMenu = useRef(() => {});
   useEffect(() => {
     let sent: MenuChanges = statesOf(all, latest.current);
@@ -130,7 +134,7 @@ function DesktopShell({ shell, platform, crashes, updates, settings, report, str
       if (!command || dialogOpen() || !(command.enabled?.(latest.current) ?? true)) return;
       if (command.run) command.run();
       else if ((id === 'undo' || id === 'redo' || id === 'selectAll') && isTextEntry(document.activeElement)) document.execCommand(id);
-      else if (command.keys) document.body.dispatchEvent(new KeyboardEvent('keydown', keyEventOf(command.keys)));
+      else if (command.keys) hotkeys.press(chordFrom(command.keys));
     };
     const refresh = () => {
       const now = statesOf(all, latest.current);
@@ -138,7 +142,7 @@ function DesktopShell({ shell, platform, crashes, updates, settings, report, str
       sent = now;
       if (Object.keys(changes).length) void shell.updateMenu(changes);
     };
-    void shell.setMenu(menuBar(all, latest.current), choose).then(refresh);
+    void shell.setMenu(menuBar(all, latest.current, map), choose).then(refresh);
     refreshMenu.current = refresh;
     const { stores: { pro, auto }, packer, batch, browse } = latest.current;
     const stops = [
@@ -147,7 +151,7 @@ function DesktopShell({ shell, platform, crashes, updates, settings, report, str
       browse.hosts.settings.onChange(refresh),
     ];
     return () => stops.forEach((stop) => stop());
-  }, [all, shell]);
+  }, [all, shell, map, tabOfKeys]);
   // The tab is not in a store.
   useEffect(() => refreshMenu.current(), [app.tab]);
 
@@ -253,7 +257,10 @@ function DesktopShell({ shell, platform, crashes, updates, settings, report, str
         crashes={crashes} appName="RawBoy Desktop" reveal={(path) => platform.files.reveal(path)}
         isOpen={showReport} onOpen={() => setShowReport(true)} onClose={() => setShowReport(false)}
       />
-      {showSettings && <SettingsDialog browse={app.browse} onDismiss={closeSettings} />}
+      {showSettings && <SettingsDialog browse={app.browse} onDismiss={closeSettings} onHotkeys={() => {
+        closeSettings();
+        app.openHotkeys();
+      }} />}
     </>
   );
 }
@@ -359,6 +366,7 @@ function actionsOf(shell: ShellHost, updates: Updates, settings: { open: () => v
       else await shell.windows.enterFullScreen();
     },
     help: () => app().openHelp(),
+    hotkeys: () => app().openHotkeys(),
     checkForUpdates: () => void updates.look(true),
     crashReport: () => report.open(),
   };

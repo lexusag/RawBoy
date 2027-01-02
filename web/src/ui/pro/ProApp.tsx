@@ -46,6 +46,7 @@ import { shortcutKey } from '../common/shortcutKey';
 import { isPressedSlider } from '../common/sliderFocus';
 import { desktopAction, nudgedExposure, type EditorTool } from './desktopKeys';
 import { useEditClipboardKeys } from '../common/EditClipboardKeys';
+import { hotkeys } from '../../hotkeys/Hotkeys';
 
 /** Frame around the photo in the fit view, CSS pixels (click outside the photo to change its colour). */
 const FRAME_WIDTH = 12;
@@ -103,6 +104,7 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
 }) {
   const state = useSyncExternalStore(store.subscribe, () => store.state);
   const wide = useMediaQuery(WIDE_WINDOW) && desktop;
+  useSyncExternalStore(hotkeys.subscribe, () => hotkeys.map); // the tooltips have the keys
   const session = useSyncExternalStore(store.session.subscribe, () => store.session.state);
   const aiDenoise = useAiDenoisePreview(session, state.params);
   const aiDenoiseOffered = useAiDenoiseOffered();
@@ -343,6 +345,10 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
   useEffect(() => {
     if (tool || !hasImage) setPhotoOnly(false); // tools need their panel
   }, [tool, hasImage]);
+  const nudgeExposure = (step: number | null) => {
+    const { params, defaults } = store.state;
+    store.update({ ...params, exposure: step == null ? defaults.exposure : nudgedExposure(params.exposure, step) });
+  };
   const desktopKeys = useRef<(e: KeyboardEvent) => void>(() => {});
   desktopKeys.current = (e) => {
     if (!isTabShown('pro') || e.defaultPrevented || !hasImage) return;
@@ -372,8 +378,7 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
       setCensorMode(false);
       setMasksMode(action === 'masks');
     } else {
-      const { params, defaults } = store.state;
-      store.update({ ...params, exposure: action.exposure == null ? defaults.exposure : nudgedExposure(params.exposure, action.exposure) });
+      nudgeExposure(action.exposure);
     }
   };
   useEffect(() => {
@@ -811,6 +816,33 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
     }
   };
 
+  // For keys the user gives to what has none from the start (the others are pressed as their usual key).
+  const actions: Record<string, () => void> = {
+    'pro.clipping': () => setClipWarning((on) => !on),
+    'pro.exposureUp': () => nudgeExposure(0.1),
+    'pro.exposureDown': () => nudgeExposure(-0.1),
+    'pro.exposureUpMore': () => nudgeExposure(1 / 3),
+    'pro.exposureDownMore': () => nudgeExposure(-1 / 3),
+    'pro.exposureReset': () => nudgeExposure(null),
+    'pro.rotateLeft': () => store.rotate(-1),
+    'pro.rotateRight': () => store.rotate(1),
+    'pro.flipHorizontal': () => store.flip(false),
+    'pro.flipVertical': () => store.flip(true),
+  };
+  const latestActions = useRef(actions);
+  latestActions.current = actions;
+  const ready = useRef(false);
+  ready.current = hasImage && !busy;
+  useEffect(() => hotkeys.setActions(Object.fromEntries(Object.keys(latestActions.current).map((id) => [id, () => {
+    if (isTabShown('pro') && ready.current) latestActions.current[id]();
+  }]))), []);
+  useEffect(() => {
+    hotkeys.tool = looksAt ? 'looks' : tool === 'presets' ? null : tool;
+    return () => {
+      hotkeys.tool = null;
+    };
+  }, [looksAt, tool]);
+
   const copyDialog = useEditClipboardKeys('pro', hasImage && !busy, store.copyEdits, store.pasteEdits);
   // The tool bar's parts, which the website and the Windows app's wide window put in an order of their own.
   const bar = {
@@ -828,7 +860,7 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
       </SourceMenu>
     ),
     crop: (
-      <button type="button" className={`icon${geometryMode ? ' active' : ''}`} title="Crop & rotate"
+      <button type="button" className={`icon${geometryMode ? ' active' : ''}`} title={`Crop & rotate${hotkeys.hint('pro.crop')}`}
         onClick={() => {
           if (!geometryMode && session.zoomCenter) store.session.exitZoom(); // the crop tool works on the fit view
           setGeometryMode(!geometryMode);
@@ -848,7 +880,7 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
       <button
         type="button"
         className={`icon${presetsMode ? ' active' : ''}`}
-        title="Presets"
+        title={`Presets${hotkeys.hint('pro.presets')}`}
         data-command="presets"
         onClick={() => {
           setPresetsMode(!presetsMode);
@@ -870,7 +902,7 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
       <button
         type="button"
         className={`icon${masksMode ? ' active' : ''}`}
-        title="Masks"
+        title={`Masks${hotkeys.hint('pro.masks')}`}
         data-command="masks"
         onClick={() => {
           setMasksMode(!masksMode);
@@ -892,7 +924,7 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
       <button
         type="button"
         className={`icon${leaksMode ? ' active' : ''}`}
-        title="Light leaks"
+        title={`Light leaks${hotkeys.hint('pro.leaks')}`}
         data-command="leaks"
         onClick={() => {
           setLeaksMode(!leaksMode);
@@ -914,7 +946,7 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
       <button
         type="button"
         className={`icon${fxMode ? ' active' : ''}`}
-        title="Light effects: lightning, sparks, trails, swirls"
+        title={`Light effects${hotkeys.hint('pro.effects')}: lightning, sparks, trails, swirls`}
         data-command="effects"
         onClick={() => {
           setFxMode(!fxMode);
@@ -936,7 +968,7 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
       <button
         type="button"
         className={`icon${flaresMode ? ' active' : ''}`}
-        title="Lens flares: sun stars, ghosts, streaks, glare"
+        title={`Lens flares${hotkeys.hint('pro.flares')}: sun stars, ghosts, streaks, glare`}
         data-command="flares"
         onClick={() => {
           setFlaresMode(!flaresMode);
@@ -958,7 +990,7 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
       <button
         type="button"
         className={`icon${healMode ? ' active' : ''}`}
-        title="Healing brush (B): remove dust, blemishes and small objects"
+        title={`Healing brush${hotkeys.hint('pro.heal')}: remove dust, blemishes and small objects`}
         data-command="heal"
         onClick={() => {
           setHealMode(!healMode);
@@ -980,7 +1012,7 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
       <button
         type="button"
         className={`icon${censorMode ? ' active' : ''}`}
-        title="Censor (X): cover parts of the photo with a lens blur, light or a painted look"
+        title={`Censor${hotkeys.hint('pro.censor')}: cover parts of the photo with a lens blur, light or a painted look`}
         onClick={() => openCensor(!censorMode)}
         disabled={!hasImage || busy}
       >
@@ -989,19 +1021,19 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
       </button>
     ),
     undo: (
-      <button type="button" className="icon" title="Undo (Ctrl/⌘ Z)" aria-label="Undo" onClick={store.undo} disabled={!state.canUndo || busy}>
+      <button type="button" className="icon" title={`Undo${hotkeys.hint('app.undo')}`} aria-label="Undo" onClick={store.undo} disabled={!state.canUndo || busy}>
         <UndoIcon />
         <span className="tool-label">Undo</span>
       </button>
     ),
     redo: (
-      <button type="button" className="icon" title="Redo (Shift Ctrl/⌘ Z)" aria-label="Redo" onClick={store.redo} disabled={!state.canRedo || busy}>
+      <button type="button" className="icon" title={`Redo${hotkeys.hint('app.redo')}`} aria-label="Redo" onClick={store.redo} disabled={!state.canRedo || busy}>
         <UndoIcon redo />
         <span className="tool-label">Redo</span>
       </button>
     ),
     reset: (
-      <button type="button" className="icon" title="Reset all" aria-label="Reset all" onClick={store.reset} disabled={!hasImage || busy}>
+      <button type="button" className="icon" title={`Reset all${hotkeys.hint('pro.reset')}`} data-command="reset" aria-label="Reset all" onClick={store.reset} disabled={!hasImage || busy}>
         <ResetIcon />
         <span className="tool-label">Reset</span>
       </button>
@@ -1010,7 +1042,8 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
       <button
         type="button"
         className={`icon${looksArmed ? ' active' : ''}`}
-        title="Looks: click the photo to see that area in every LUT and film stock"
+        title={`Looks${hotkeys.hint('pro.looks')}: click the photo to see that area in every LUT and film stock`}
+        data-command="looks"
         aria-pressed={looksArmed}
         onClick={() => {
           if (looksArmed) closeLooks();
@@ -1027,13 +1060,13 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
       </button>
     ),
     autoDev: (
-      <button type="button" className={wide ? 'icon' : 'auto-button'} title="Auto light and colour (keeps the LUT)" onClick={store.applyAuto} disabled={!hasImage || busy}>{wide ? <><AutoIcon /><span className="tool-label">Auto Dev</span></> : 'Auto Dev'}</button>
+      <button type="button" className={wide ? 'icon' : 'auto-button'} title={`Auto light and colour (keeps the LUT)${hotkeys.hint('pro.autoDev')}`} data-command="autoDev" onClick={store.applyAuto} disabled={!hasImage || busy}>{wide ? <><AutoIcon /><span className="tool-label">Auto Dev</span></> : 'Auto Dev'}</button>
     ),
     copyPrevious: (
       <button
         type="button"
         className={wide ? 'icon' : 'text copy-previous-edits'}
-        title={state.previousFileName ? `Copy edits from ${state.previousFileName} (Shift+C)` : 'Copy edits from the previous photo (Shift+C)'}
+        title={`Copy edits from ${state.previousFileName ?? 'the previous photo'}${hotkeys.hint('pro.copyPrevious')}`}
         onClick={store.copyPreviousEdits}
         disabled={!hasImage || busy || state.previousFileName == null}
       >
@@ -1044,7 +1077,8 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
       <button
         type="button"
         className={wide ? 'icon' : 'text to-auto'}
-        title={backToAuto ? 'Back to the Auto tab with these edits' : 'Add to the Auto tab with these edits'}
+        title={`${backToAuto ? 'Back to' : 'Add to'} the Auto tab with these edits${hotkeys.hint('pro.toAuto')}`}
+        data-command="toAuto"
         onClick={onSendToAuto}
         disabled={!hasImage || busy}
       >

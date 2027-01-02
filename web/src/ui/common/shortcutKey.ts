@@ -1,5 +1,7 @@
 /** Latin characters of the keys a shortcut can use, by physical key (`KeyboardEvent.code`). */
-const LATIN: Record<string, string> = { BracketLeft: '[', BracketRight: ']', Backslash: '\\', Slash: '/', Comma: ',' };
+export const LATIN: Record<string, string> = {
+  BracketLeft: '[', BracketRight: ']', Backslash: '\\', Slash: '/', Comma: ',', Period: '.', Semicolon: ';', Quote: "'", Backquote: '`', Equal: '=', Minus: '-',
+};
 for (let i = 0; i < 26; i++) LATIN[`Key${String.fromCharCode(65 + i)}`] = String.fromCharCode(97 + i);
 for (let i = 0; i < 10; i++) LATIN[`Digit${i}`] = String(i);
 

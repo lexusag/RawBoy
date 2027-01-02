@@ -126,6 +126,7 @@ Kotlin lack only `filmLeaks` web-only prototype fields). So most gaps here are *
 | Wheel over a slider (Shift, ⌘ fine) | 1.2.0 | ✓ | ✓ 1.17.0 | ✓ 1.32.0 | n/a | n/a | Mouse wheel only; a trackpad scrolls the panel, Option + scroll moves the slider (unreleased) |
 | Middle button pans, Space pans | 1.15.3 | ✓ | ✓ 1.17.0 | ✓ 1.32.0 | n/a | n/a | |
 | Keyboard shortcuts + non-Latin layouts | 1.2.0 | ✓ | ✓ 1.17.0 (physical key codes) | ✓ 1.32.0 | n/a | n/a | |
+| Your own keys for every command (Pro; Video on the Mac) | unreleased | ✓ help › Change keys… | ✓ Settings › Shortcuts | ✓ Help › Keyboard Shortcuts… | n/a | n/a | Also for commands without a key from the start. Auto, Browse and Pack keep theirs |
 | `D` frame colour | 1.14.0 | ✓ | ✓ 1.17.0 | ✓ 1.32.0 | — | — | tap outside the photo on the phones |
 | `X` Censor (O ellipse, R rectangle, S stripe, P paint, E erase, I pick colour, M show cover, `[` `]`) | unreleased | ✓ | ✓ unreleased | ✓ 1.32.0; O, R, S, M unreleased | n/a | n/a | |
 | `C` Crop & rotate, `⇧C` Copy previous, Enter finishes heal | 1.15.10 | ✓ | ✓ | ✓ 1.32.0 | n/a | n/a | |

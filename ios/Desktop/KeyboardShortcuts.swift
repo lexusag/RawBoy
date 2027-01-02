@@ -7,6 +7,9 @@ import RawBoyEngine
  * ⌘ shortcuts are matched the same way, so they work on those layouts too. Menu items show the keys; this monitor sees a
  * key before the menu does and takes it.
  *
+ * The handlers below know only the keys from the start. The user's own (Settings › Shortcuts) are turned into those in [dispatch], so a shortcut
+ * added here also needs its line in `HotkeyCommand.all`, or it can't be changed.
+ *
  * Nothing here fires while text is being typed (a text field has focus) or a sheet is open.
  */
 @MainActor
@@ -30,7 +33,7 @@ final class KeyboardShortcuts {
         MenuTracking.start()
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
             guard let self else { return event }
-            return MainActor.assumeIsolated { self.handle(event) }
+            return MainActor.assumeIsolated { self.dispatch(event) }
         }
     }
 
@@ -285,6 +288,119 @@ final class KeyboardShortcuts {
         case .i: .censorTool(.pick)
         case .m: .toggleCover
         default: nil
+        }
+    }
+
+    // MARK: - The user's own keys
+
+    /** Every key comes here first. With nothing changed in Settings › Shortcuts it goes straight to [handle]. */
+    private func dispatch(_ event: NSEvent) -> NSEvent? {
+        let hotkeys = Hotkeys.shared
+        if hotkeys.take(event) { return nil }
+        // Nothing works behind Settings, and its buttons and switches keep their keys.
+        if let settings = hotkeys.settingsWindow, event.window === settings { return event }
+        let map = hotkeys.map
+        guard !map.changed.isEmpty, !MenuTracking.isOpen, !typing, let chord = Chord(event) else { return handle(event) }
+        if event.type == .keyUp {
+            // Lets go of what works while held, whatever else is held by now.
+            for command in map.changed where command.hold && map.keys(command.id).contains(where: { $0.key == chord.key }) {
+                if let up = command.keys.first?.event(like: event) { _ = handle(up) }
+                return nil
+            }
+            return handle(event)
+        }
+        switch map.decide(chord, in: scopes) {
+        case .pass:
+            return handle(event)
+        case .block:
+            // Its command has another key now. Focus and focused controls keep the keys they use.
+            let forControls = ["Tab", "Space", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].contains(chord.text)
+            return chord.key == "Tab" || (forControls && NSApp.keyWindow?.firstResponder is NSControl) ? event : nil
+        case let .press(before, command):
+            // What only the menu does is not in the handlers.
+            if let press = before.event(like: event), handle(press) != nil, !event.isARepeat { perform(command.id) }
+            return nil
+        case let .run(command):
+            if !event.isARepeat { perform(command.id) }
+            return nil
+        }
+    }
+
+    /** What the keys are for now, the innermost first. */
+    private var scopes: [HotkeyScope] {
+        let commands = model.commands
+        switch model.mode {
+        case .video: return [.video, .app]
+        case .pro:
+            let tool: HotkeyScope? = commands.looksOpen ? .looks : commands.masksOpen ? .masks : commands.healOpen ? .heal : commands.censorOpen ? .censor : nil
+            return (tool.map { [$0] } ?? []) + (commands.toolOpen ? [.tools] : []) + [.pro, .app]
+        default: return [.app]
+        }
+    }
+
+    /** The commands that have no key from the start, and those whose key is only the menu's; under the same conditions as their menu items. */
+    private func perform(_ id: String) {
+        switch id {
+        case "app.open": model.openForMode()
+        case "app.addFolder": model.addFolderPanel()
+        case "app.export": model.exportForMode()
+        case "app.undo": model.undoOrTextUndo()
+        case "app.redo": model.redoOrTextRedo()
+        case "app.modePro": model.mode = .pro
+        case "app.modeAuto": model.mode = .auto
+        case "app.modeBrowse": model.mode = .browse
+        case "app.modeVideo": model.mode = .video
+        case "app.modePack": model.mode = .packer
+        case "app.newInstance": AppDelegate.launchNewInstance()
+        case "app.help": model.helpForMode()
+        default:
+            if id.hasPrefix("pro.") { performInPro(id) } else if id.hasPrefix("video.") { performInVideo(id) }
+        }
+    }
+
+    private func performInPro(_ id: String) {
+        let commands = model.commands
+        let vm = model.vm
+        guard model.mode == .pro, !vm.state.busy else { return }
+        if id == "pro.presets" { return commands.send(.toggleMode(.presets)) }
+        guard vm.state.hasImage else { return }
+        switch id {
+        case "pro.masks": commands.send(.toggleMode(.masks))
+        case "pro.leaks": commands.send(.toggleMode(.leaks))
+        case "pro.effects": commands.send(.toggleMode(.fx))
+        case "pro.flares": commands.send(.toggleMode(.flares))
+        case "pro.looks": commands.send(commands.looksOpen ? .done : .openLooks(nil))
+        case "pro.clipping": vm.toggleClipWarning()
+        case "pro.autoDev": vm.applyAuto()
+        case "pro.reset": vm.reset()
+        case "pro.toAuto": model.sendToAuto()
+        case "pro.rotateLeft": vm.rotate(-1)
+        case "pro.rotateRight": vm.rotate(1)
+        case "pro.flipHorizontal": vm.flip(false)
+        case "pro.flipVertical": vm.flip(true)
+        default: break
+        }
+    }
+
+    private func performInVideo(_ id: String) {
+        let video = model.video
+        guard model.mode == .video else { return }
+        let hasClips = !video.project.clips.isEmpty
+        let hasClip = video.selectedClip != nil
+        switch id {
+        case "video.newProject": video.newProject()
+        case "video.save": if hasClips { video.save() }
+        case "video.saveAs": if hasClips { video.saveAs() }
+        case "video.insert": if hasClips { video.insertPanel() }
+        case "video.replace": if hasClip { video.replacePanel() }
+        case "video.addSound": video.addSoundPanel()
+        case "video.voiceOver": if hasClips { video.toggleVoiceOver() }
+        case "video.freezeFrame": if hasClips { video.freezeFrame() }
+        case "video.alignToBeat": if hasClips, video.canAlignBeats(for: video.songForBeatAlign) { video.alignCutsToBeat() }
+        case "video.rotateRight": if hasClip { video.rotateSelected(1) }
+        case "video.rotateLeft": if hasClip { video.rotateSelected(-1) }
+        case "video.mirror": if hasClip { video.flipSelected() }
+        default: break
         }
     }
 

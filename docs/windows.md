@@ -67,6 +67,8 @@ section with edits; its Reset takes back that section only. Narrower windows hav
 
 The wheel over a slider moves it (Shift: larger steps, Ctrl: finer), and a double-click resets it. Letters work on any keyboard layout.
 
+These are Pro's keys from the start. **Help › Keyboard Shortcuts…** (also in Settings) gives any command of Pro, and those that work everywhere, other keys or more of them: **Add**, then press the keys. The menus and tooltips show yours. Auto, Browse and Pack keep their own keys.
+
 In Browse:
 
 | Key | |

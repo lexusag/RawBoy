@@ -541,6 +541,12 @@ Gradle modules: `:engine` (Android library, namespace `app.rawboy.engine`; Kotli
   Workers in WebView2: a worker inside a worker never gets its script from `tauri.localhost` and hangs without an error, so
   the WASM engine's threads start from a blob (`web/src/worker/loadEngine.ts`) and ONNX Runtime uses `onnxThreads()`. A
   missing file is answered with the start page and status 200: check with `assetExists` (both in `engine/util/windowsApp.ts`).
+- **The user's own keys** (2027-01-02; Pro everywhere, Video on the Mac): the key handlers know only the keys from the start; a layer before them turns the user's into those.
+  `web/src/hotkeys/` (`commands.ts` list, `KeyMap.ts` rules, `Hotkeys.ts` the window's first key listener) and `ios/Desktop/Hotkeys/` (the same in Swift;
+  `KeyboardShortcuts.dispatch`, and `perform` for what only the menu does). A new shortcut: the handler as before **and** a line in both lists (else it can't be changed);
+  without a default key: web `button` (the `data-command` to click) or `setActions`, Mac a case in `perform`. Show keys with `hotkeys.hint('id')` / `hotkey("id")`, never written out
+  (`hotkeys.test.ts` checks the ids and that both lists agree). Ids are saved (`rawboy.hotkeys`, UserDefaults `hotkeys`, only differences) and are meant for scripts later: never rename or reuse one;
+  unknown ids in a saved map are kept.
 - `.raw/` (git-ignored) — test files: `retouch.RAF` (GFX 50R portrait, orientation 8 after decode), `DSCF3079.RAF`
   (same body, ISO 6400, ~7 stops under: hot/warm pixels),
   `P4270088-compressed.dng` (Olympus, DNG 1.7 JPEG XL, Linear Raw), `IMG_4239/4259/4260.DNG` (iPhone 17 Pro Max

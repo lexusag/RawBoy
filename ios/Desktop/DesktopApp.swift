@@ -36,6 +36,8 @@ struct RawBoyDesktopApp: App {
             TabView {
                 ViewerSettingsRoot(app: model.browse)
                     .tabItem { Label("General", systemImage: "gearshape") }
+                HotkeysSettings()
+                    .tabItem { Label("Shortcuts", systemImage: "keyboard") }
                 VideoScratchSettings()
                     .tabItem { Label("Video", systemImage: "film") }
                 AssistantSettingsView(
@@ -61,6 +63,7 @@ struct RawBoyDesktopApp: App {
                 .tabItem { Label("Claude", systemImage: "sparkles") }
             }
             .tint(DesktopTheme.amber)
+            .background(SettingsWindowMark())
         }
     }
 }
@@ -220,6 +223,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 /** The menu bar: every shortcut of the editor, the way the web lists them in its help. */
 struct DesktopCommands: Commands {
     @ObservedObject var model: DesktopModel
+    @ObservedObject var hotkeys = Hotkeys.shared
+
+    /** The menu shows one key of a command, the first unless [index] says otherwise. */
+    private func key(_ id: String, _ index: Int = 0) -> KeyboardShortcut? { hotkeys.shortcut(id, index) }
+    /** [title] with the keys that the menu item itself doesn't show. */
+    private func titled(_ title: String, _ id: String, shown: Int = 0) -> String {
+        let rest = hotkeys.map.keys(id).enumerated().filter { $0.offset != shown }.map(\.element.label)
+        return rest.isEmpty ? title : "\(title) (\(rest.joined(separator: ", ")))"
+    }
 
     private var state: EditorState { model.vm.state }
     private var proMode: Bool { model.mode == .pro }
@@ -239,11 +251,22 @@ struct DesktopCommands: Commands {
     private var autoReady: Bool { model.mode == .auto && auto.export == nil }
     private var autoExportable: Bool { autoReady && auto.photos.contains { $0.analysis != nil } }
 
+    /** The one with ⌘: E alone is Auto's Edit in Pro too. */
+    private var toAutoKey: Int { max(0, hotkeys.map.keys("pro.toAuto").count - 1) }
+
     private var undoMenuTitle: String {
         if videoMode, let l = video.undoLabel { return "Undo \(l)" }
         if proMode, let l = model.vm.undoLabel { return "Undo \(l)" }
         if model.mode == .auto, let id = auto.selected, let l = auto.undoLabel(id) { return "Undo \(l)" }
         return "Undo"
+    }
+
+    /** Auto has ⌘C whatever Pro's key is. */
+    private var copyKeys: String { proMode ? hotkey("pro.copyEdits") : " (⌘C)" }
+    private var pasteKeys: String { proMode ? hotkey("pro.pasteEdits") : " (⌘V)" }
+
+    private var voiceOverTitle: String {
+        (video.recordingFrom == nil ? "Record a Voice-over" : "Stop Recording") + hotkey("video.voiceOver")
     }
 
     private var redoMenuTitle: String {
@@ -256,38 +279,37 @@ struct DesktopCommands: Commands {
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
             Button(packerMode ? "Add Files to Pack…" : proMode ? "Open…" : browseMode ? "Open Folder…" : videoMode ? "Add Clips…" : "Add Photos…") {
-                if packerMode { PackerModel.shared.addFilesPanel() } else if proMode { model.openPanel() } else if browseMode { model.browse.openFolderPanel() }
-                else if videoMode { video.addClipsPanel() } else { model.addPhotosPanel() }
+                model.openForMode()
             }
-            .keyboardShortcut("o")
-            Button("Add a Folder to Auto…") { model.addFolderPanel() }.keyboardShortcut("o", modifiers: [.command, .shift])
-            Button("Pack Raws…") { model.mode = .packer }.keyboardShortcut("p", modifiers: [.command, .shift])
-            Button("New Instance") { AppDelegate.launchNewInstance() }.keyboardShortcut("n", modifiers: [.command, .shift])
+            .keyboardShortcut(key("app.open"))
+            Button("Add a Folder to Auto…") { model.addFolderPanel() }.keyboardShortcut(key("app.addFolder"))
+            Button("Pack Raws…") { model.mode = .packer }.keyboardShortcut(key("app.modePack", 1))
+            Button("New Instance") { AppDelegate.launchNewInstance() }.keyboardShortcut(key("app.newInstance"))
             Divider()
             Button(proMode ? (proBatch > 1 ? "Export \(proBatch) Photos…" : "Export…") : videoMode ? "Export Video…" : "Export All…") {
-                if proMode { model.commands.send(.export) } else if videoMode { video.showingExport = true } else { auto.requestExport() }
+                model.exportForMode()
             }
-            .keyboardShortcut("e")
+            .keyboardShortcut(key("app.export"))
             .disabled(browseMode || (proMode ? !ready : videoMode ? (!videoReady || video.project.clips.isEmpty) : !autoExportable))
             Button("Show Last Export in Finder") { if videoMode { video.showLastExportInFinder() } else { model.showLastExportInFinder() } }
                 .disabled(packerMode || (proMode ? model.vm.lastExport == nil : videoMode ? video.lastExport == nil : model.lastAutoExport == nil))
             Button("Show Sidecar in Finder") { model.showSidecarInFinder() }.disabled(model.vm.currentURL == nil || !proMode)
         }
         CommandGroup(replacing: .undoRedo) {
-            Button(undoMenuTitle) { model.undoOrTextUndo() }.keyboardShortcut("z")
+            Button(undoMenuTitle) { model.undoOrTextUndo() }.keyboardShortcut(key("app.undo"))
                 .disabled(packerMode || (browseMode ? false : videoMode ? !video.canUndo : proMode ? !state.canUndo : !(auto.selected.map(auto.canUndo) ?? false)))
-            Button(redoMenuTitle) { model.redoOrTextRedo() }.keyboardShortcut("z", modifiers: [.command, .shift])
+            Button(redoMenuTitle) { model.redoOrTextRedo() }.keyboardShortcut(key("app.redo"))
                 .disabled(packerMode || browseMode || (videoMode ? !video.canRedo : proMode ? !state.canRedo : !(auto.selected.map(auto.canRedo) ?? false)))
             Divider()
-            Button("Reset All") { model.vm.reset() }.disabled(!ready)
-            Button("Auto Dev") { model.vm.applyAuto() }.disabled(!ready)
+            Button("Reset All") { model.vm.reset() }.keyboardShortcut(key("pro.reset")).disabled(!ready)
+            Button("Auto Dev") { model.vm.applyAuto() }.keyboardShortcut(key("pro.autoDev")).disabled(!ready)
         }
         CommandMenu("Mode") {
-            Button("Pro: One Photo in the Editor") { model.mode = .pro }.keyboardShortcut("1").disabled(model.mode == .pro)
-            Button("Auto: a Batch Developed Automatically") { model.mode = .auto }.keyboardShortcut("2").disabled(model.mode == .auto)
-            Button("Browse: Folders, Ratings and Culling") { model.mode = .browse }.keyboardShortcut("3").disabled(browseMode)
-            Button("Video: Cut, Grade and Export Clips") { model.mode = .video }.keyboardShortcut("4").disabled(videoMode)
-            Button("Pack: Raws to Smaller DNGs") { model.mode = .packer }.keyboardShortcut("5").disabled(packerMode)
+            Button("Pro: One Photo in the Editor") { model.mode = .pro }.keyboardShortcut(key("app.modePro")).disabled(model.mode == .pro)
+            Button("Auto: a Batch Developed Automatically") { model.mode = .auto }.keyboardShortcut(key("app.modeAuto")).disabled(model.mode == .auto)
+            Button("Browse: Folders, Ratings and Culling") { model.mode = .browse }.keyboardShortcut(key("app.modeBrowse")).disabled(browseMode)
+            Button("Video: Cut, Grade and Export Clips") { model.mode = .video }.keyboardShortcut(key("app.modeVideo")).disabled(videoMode)
+            Button("Pack: Raws to Smaller DNGs") { model.mode = .packer }.keyboardShortcut(key("app.modePack")).disabled(packerMode)
             Toggle("Full-Screen Viewer in Browse", isOn: $model.immersiveViewer)
             Button("Open Selection in the Other Viewer") { model.browse.openSelectedInViewer(inHostWindow: model.immersiveViewer) }
                 .keyboardShortcut(.return, modifiers: [.command, .option]).disabled(!browseMode)
@@ -299,7 +321,7 @@ struct DesktopCommands: Commands {
                 .keyboardShortcut(.deleteForward, modifiers: []).disabled(!autoReady || auto.selected == nil)
             Button("Edit in Pro (E)") { model.editInPro() }.keyboardShortcut(.return, modifiers: .command)
                 .disabled(!autoReady || model.autoPhotoForPro == nil)
-            Button("Send to Auto (E)") { model.sendToAuto() }.keyboardShortcut("a", modifiers: [.command, .shift])
+            Button(titled("Send to Auto", "pro.toAuto", shown: toAutoKey)) { model.sendToAuto() }.keyboardShortcut(key("pro.toAuto", toAutoKey))
                 .disabled(!proMode || model.vm.currentURL == nil)
             Divider()
             Button("Select All Photos") { auto.selectAll() }.disabled(!autoReady || auto.selected != nil || auto.photos.isEmpty)
@@ -314,20 +336,20 @@ struct DesktopCommands: Commands {
         ViewerPhotoCommands(app: model.browse, title: "Browse", enabled: browseMode)
         CommandMenu("Video") {
             // Single keys (Space, S, Q, W, ⌫) come through the key monitor (KeyboardShortcuts.handleVideo).
-            Button("New Project") { video.newProject() }.keyboardShortcut("n").disabled(!videoReady)
+            Button("New Project") { video.newProject() }.keyboardShortcut(key("video.newProject")).disabled(!videoReady)
             Button("Open Project…") { video.openPanel() }.disabled(!videoReady)
             Menu("Open Recent") {
                 ForEach(video.recent, id: \.self) { url in Button(url.deletingPathExtension().lastPathComponent) { video.open(url) } }
             }.disabled(!videoReady || video.recent.isEmpty)
-            Button("Save Project") { video.save() }.keyboardShortcut("s").disabled(!videoReady || video.project.clips.isEmpty)
-            Button("Save Project As…") { video.saveAs() }.keyboardShortcut("s", modifiers: [.command, .shift])
+            Button("Save Project") { video.save() }.keyboardShortcut(key("video.save")).disabled(!videoReady || video.project.clips.isEmpty)
+            Button("Save Project As…") { video.saveAs() }.keyboardShortcut(key("video.saveAs"))
                 .disabled(!videoReady || video.project.clips.isEmpty)
             Divider()
             Button("Add Clips, Photos and RAW Takes…") { video.addClipsPanel() }.disabled(!videoReady)
-            Button("Insert at Playhead…") { video.insertPanel() }.disabled(!hasVideo)
-            Button("Replace Clip…") { video.replacePanel() }.disabled(!videoReady || clip == nil)
+            Button("Insert at Playhead…\(hotkey("video.insert"))") { video.insertPanel() }.disabled(!hasVideo)
+            Button("Replace Clip…\(hotkey("video.replace"))") { video.replacePanel() }.disabled(!videoReady || clip == nil)
             Menu("Add Above the Clips") {
-                Button("Title (T)") { video.addTitle(.plain) }
+                Button("Title\(hotkey("video.title"))") { video.addTitle(.plain) }
                 ForEach(VideoTitleStyle.allCases.filter { $0 != .plain }, id: \.self) { style in
                     Button(style.label) { video.addTitle(style) }
                 }
@@ -335,71 +357,71 @@ struct DesktopCommands: Commands {
                 Button("Picture or Clip…") { video.addAbovePanel() }
                 ForEach(VideoLightKind.allCases, id: \.self) { kind in Button(kind.label) { video.addLight(kind) } }
             }.disabled(!hasVideo)
-            Button("Add Sound…") { video.addSoundPanel() }.disabled(!videoReady)
+            Button("Add Sound…\(hotkey("video.addSound"))") { video.addSoundPanel() }.disabled(!videoReady)
             Button("Generate Music…") { video.showMusic() }.disabled(!videoReady || video.musicMaker == nil)
-            Button(video.recordingFrom == nil ? "Record a Voice-over" : "Stop Recording") { video.toggleVoiceOver() }.disabled(!hasVideo)
+            Button(voiceOverTitle) { video.toggleVoiceOver() }.disabled(!hasVideo)
             Button("New Montage…") { video.showingMontage = true }.disabled(!videoReady)
             Divider()
             Menu("Play") {
-                Button("Play / Pause (Space)") { video.togglePlay() }
-                Button("Play Backwards (J)") { video.shuttle(-1) }
-                Button("Stop (K)") { video.shuttle(0) }
-                Button("Play Forwards (L)") { video.shuttle(1) }
-                Button("Next Marker or Cut (↓)") { video.jump(forward: true) }
-                Button("Previous Marker or Cut (↑)") { video.jump(forward: false) }
-                Button("Full Screen (F)") { video.toggleFullScreen() }
+                Button("Play / Pause\(hotkey("video.play"))") { video.togglePlay() }
+                Button("Play Backwards\(hotkey("video.playBackwards"))") { video.shuttle(-1) }
+                Button("Stop\(hotkey("video.stop"))") { video.shuttle(0) }
+                Button("Play Forwards\(hotkey("video.playForwards"))") { video.shuttle(1) }
+                Button("Next Marker or Cut\(hotkey("video.nextMark"))") { video.jump(forward: true) }
+                Button("Previous Marker or Cut\(hotkey("video.previousMark"))") { video.jump(forward: false) }
+                Button("Full Screen\(hotkey("video.fullScreen"))") { video.toggleFullScreen() }
             }.disabled(!videoMode || !hasClips)
             Menu("Timeline") {
-                Button("Zoom In (=)") { video.timelineZoom(1.5) }
-                Button("Zoom Out (−)") { video.timelineZoom(1 / 1.5) }
-                Button("Show the Whole Video (0)") { video.timelineZoom(nil) }
-                Toggle("Snapping (N)", isOn: Binding { video.snapping } set: { video.snapping = $0 })
+                Button("Zoom In\(hotkey("video.zoomIn"))") { video.timelineZoom(1.5) }
+                Button("Zoom Out\(hotkey("video.zoomOut"))") { video.timelineZoom(1 / 1.5) }
+                Button("Show the Whole Video\(hotkey("video.zoomAll"))") { video.timelineZoom(nil) }
+                Toggle("Snapping\(hotkey("video.snapping"))", isOn: Binding { video.snapping } set: { video.snapping = $0 })
                 Divider()
-                Button("Add or Remove Marker (M)") { video.toggleMarker() }
-                Button("Export From Here (I)") { video.markIn() }
-                Button("Export Up To Here (O)") { video.markOut() }
-                Button("Export the Whole Timeline (X)") { video.clearRange() }
+                Button("Add or Remove Marker\(hotkey("video.marker"))") { video.toggleMarker() }
+                Button("Export From Here\(hotkey("video.exportFrom"))") { video.markIn() }
+                Button("Export Up To Here\(hotkey("video.exportTo"))") { video.markOut() }
+                Button("Export the Whole Timeline\(hotkey("video.exportAll"))") { video.clearRange() }
                     .disabled(video.project.rangeIn == nil && video.project.rangeOut == nil)
             }.disabled(!videoReady || !hasClips)
             Menu("Version") {
                 Button("Main") { video.versionID = nil }
                 ForEach(video.project.versions) { v in Button(v.name) { video.versionID = v.id } }
             }.disabled(!videoReady || video.project.versions.isEmpty)
-            Button("Before and After (B)") { video.toggleDivider() }.disabled(!videoMode || !hasClips)
-            Button("Save Frame as Picture… (G)") { video.grabFrame() }.disabled(!videoMode || !hasClips)
+            Button("Before and After\(hotkey("video.beforeAfter"))") { video.toggleDivider() }.disabled(!videoMode || !hasClips)
+            Button("Save Frame as Picture…\(hotkey("video.grabFrame"))") { video.grabFrame() }.disabled(!videoMode || !hasClips)
             Divider()
-            Button("Split at Playhead (S)") { video.splitAtPlayhead() }.disabled(!hasVideo)
-            Button("Trim Start to Playhead (Q)") { video.trimStartAtPlayhead() }.disabled(!hasVideo)
-            Button("Trim End to Playhead (W)") { video.trimEndAtPlayhead() }.disabled(!hasVideo)
-            Button("Align Cuts to Beat") { video.alignCutsToBeat() }
+            Button("Split at Playhead\(hotkey("video.split"))") { video.splitAtPlayhead() }.disabled(!hasVideo)
+            Button("Trim Start to Playhead\(hotkey("video.trimStart"))") { video.trimStartAtPlayhead() }.disabled(!hasVideo)
+            Button("Trim End to Playhead\(hotkey("video.trimEnd"))") { video.trimEndAtPlayhead() }.disabled(!hasVideo)
+            Button("Align Cuts to Beat\(hotkey("video.alignToBeat"))") { video.alignCutsToBeat() }
                 .disabled(!hasVideo || !video.canAlignBeats(for: video.songForBeatAlign))
-            Button("Freeze Frame") { video.freezeFrame() }.disabled(!hasVideo)
-            Button("Duplicate (⌘D)") { video.duplicateSelected() }.disabled(!videoReady || video.selected == nil)
-            Button("Select All Clips (⌘A)") { video.selectAllClips() }.disabled(!videoReady || !hasClips)
-            Button("Leave Out or Show Again (H)") { video.toggleHidden() }.disabled(!videoReady || video.selected == nil)
-            Button("Delete (⌫)") { video.deleteSelected() }.disabled(!videoReady || video.selected == nil)
+            Button("Freeze Frame\(hotkey("video.freezeFrame"))") { video.freezeFrame() }.disabled(!hasVideo)
+            Button("Duplicate\(hotkey("video.duplicate"))") { video.duplicateSelected() }.disabled(!videoReady || video.selected == nil)
+            Button("Select All Clips\(hotkey("video.selectAll"))") { video.selectAllClips() }.disabled(!videoReady || !hasClips)
+            Button("Leave Out or Show Again\(hotkey("video.hide"))") { video.toggleHidden() }.disabled(!videoReady || video.selected == nil)
+            Button("Delete\(hotkey("video.delete"))") { video.deleteSelected() }.disabled(!videoReady || video.selected == nil)
             Divider()
-            Button("Copy Look and Settings (⌘C)") { video.copyGrade() }.disabled(!videoReady || clip == nil)
-            Button("Paste Look (⌘V)") { video.pasteGrade() }.disabled(!videoReady || clip == nil || video.copiedClip == nil)
-            Button("Paste Settings… (⌥⌘V)") { video.showingPaste = true }.disabled(!videoReady || clip == nil || video.copiedClip == nil)
-            Button("Turn Clip Right") { video.rotateSelected(1) }.disabled(!videoReady || clip == nil)
-            Button("Turn Clip Left") { video.rotateSelected(-1) }.disabled(!videoReady || clip == nil)
-            Button("Mirror Clip") { video.flipSelected() }.disabled(!videoReady || clip == nil)
+            Button("Copy Look and Settings\(hotkey("video.copyLook"))") { video.copyGrade() }.disabled(!videoReady || clip == nil)
+            Button("Paste Look\(hotkey("video.pasteLook"))") { video.pasteGrade() }.disabled(!videoReady || clip == nil || video.copiedClip == nil)
+            Button("Paste Settings…\(hotkey("video.pasteSettings"))") { video.showingPaste = true }.disabled(!videoReady || clip == nil || video.copiedClip == nil)
+            Button("Turn Clip Right\(hotkey("video.rotateRight"))") { video.rotateSelected(1) }.disabled(!videoReady || clip == nil)
+            Button("Turn Clip Left\(hotkey("video.rotateLeft"))") { video.rotateSelected(-1) }.disabled(!videoReady || clip == nil)
+            Button("Mirror Clip\(hotkey("video.mirror"))") { video.flipSelected() }.disabled(!videoReady || clip == nil)
         }
         CommandMenu("Photo") {
-            Button("Crop & Rotate") { model.commands.send(.toggleMode(.geometry)) }.keyboardShortcut("c", modifiers: []).disabled(!ready)
-            Button("Masks") { model.commands.send(.toggleMode(.masks)) }.disabled(!ready)
-            Button("Healing Brush") { model.commands.send(.toggleMode(.heal)) }.disabled(!ready)
-            Button("Censor (X)") { model.commands.send(.toggleMode(.censor)) }.disabled(!ready)
-            Button("Light Leaks & Effects") { model.commands.send(.toggleMode(.leaks)) }.disabled(!ready)
-            Button("Lens Flares") { model.commands.send(.toggleMode(.flares)) }.disabled(!ready)
-            Button("Presets") { model.commands.send(.toggleMode(.presets)) }.disabled(!proMode || state.busy)
+            Button("Crop & Rotate") { model.commands.send(.toggleMode(.geometry)) }.keyboardShortcut(key("pro.crop")).disabled(!ready)
+            Button("Masks\(hotkey("pro.masks"))") { model.commands.send(.toggleMode(.masks)) }.disabled(!ready)
+            Button("Healing Brush\(hotkey("pro.heal"))") { model.commands.send(.toggleMode(.heal)) }.disabled(!ready)
+            Button("Censor\(hotkey("pro.censor"))") { model.commands.send(.toggleMode(.censor)) }.disabled(!ready)
+            Button("Light Leaks & Effects\(hotkey("pro.leaks"))") { model.commands.send(.toggleMode(.leaks)) }.disabled(!ready)
+            Button("Lens Flares\(hotkey("pro.flares"))") { model.commands.send(.toggleMode(.flares)) }.disabled(!ready)
+            Button("Presets\(hotkey("pro.presets"))") { model.commands.send(.toggleMode(.presets)) }.disabled(!proMode || state.busy)
             // ⌘C and ⌘V are taken by the key monitor (KeyboardShortcuts), which leaves text fields their own copy and paste.
-            Button("Copy Edits (⌘C)") { model.copyEdits(nil) }.disabled(!(proMode ? ready : autoReady))
-            Button("Copy Edits…  (⌘C ⌘C)") { model.copyingGroups = true }.disabled(!(proMode ? ready : autoReady))
-            Button("Paste Edits (⌘V)") { model.pasteEdits() }.disabled(!(proMode ? ready : autoReady))
+            Button("Copy Edits\(copyKeys)") { model.copyEdits(nil) }.disabled(!(proMode ? ready : autoReady))
+            Button("Copy Edits…\(copyKeys + copyKeys)") { model.copyingGroups = true }.disabled(!(proMode ? ready : autoReady))
+            Button("Paste Edits\(pasteKeys)") { model.pasteEdits() }.disabled(!(proMode ? ready : autoReady))
             Button("Copy Previous Photo's Settings") { model.commands.send(.copyPrevious) }
-                .keyboardShortcut("c", modifiers: .shift).disabled(!ready || !model.vm.canCopyPrevious)
+                .keyboardShortcut(key("pro.copyPrevious")).disabled(!ready || !model.vm.canCopyPrevious)
             Divider()
             // Picking photos in the filmstrip for a batch export (also ⌘-click and ⇧-click there).
             Button("Select All in Filmstrip") { model.filmstrip.selectAll() }
@@ -407,10 +429,10 @@ struct DesktopCommands: Commands {
             Button("Deselect Filmstrip") { model.filmstrip.deselectAll() }.disabled(!proMode || proBatch == 0)
             Button("Stop Batch Export") { model.batchExport.stop() }.disabled(!model.batchExport.running)
             Divider()
-            Button("Rotate Left") { model.vm.rotate(-1) }.keyboardShortcut("[", modifiers: .command).disabled(!ready)
-            Button("Rotate Right") { model.vm.rotate(1) }.keyboardShortcut("]", modifiers: .command).disabled(!ready)
-            Button("Flip Horizontal") { model.vm.flip(false) }.disabled(!ready)
-            Button("Flip Vertical") { model.vm.flip(true) }.disabled(!ready)
+            Button("Rotate Left") { model.vm.rotate(-1) }.keyboardShortcut(key("pro.rotateLeft")).disabled(!ready)
+            Button("Rotate Right") { model.vm.rotate(1) }.keyboardShortcut(key("pro.rotateRight")).disabled(!ready)
+            Button("Flip Horizontal\(hotkey("pro.flipHorizontal"))") { model.vm.flip(false) }.disabled(!ready)
+            Button("Flip Vertical\(hotkey("pro.flipVertical"))") { model.vm.flip(true) }.disabled(!ready)
             if model.commands.showClaudeCheck {
                 Divider()
                 if model.mode == .auto {
@@ -441,35 +463,59 @@ struct DesktopCommands: Commands {
         }
         CommandMenu("View") {
             Button("100% at the Pointer / Whole Photo") { model.commands.send(.zoom100AtPointer) }
-                .keyboardShortcut("z", modifiers: []).disabled(!ready)
+                .keyboardShortcut(key("pro.zoom")).disabled(!ready)
             Button("Whole Photo") { model.commands.send(.zoomFit) }.disabled(!ready)
             Button("Compare with As Shot") { model.commands.send(.toggleCompare) }
-                .keyboardShortcut("\\", modifiers: []).disabled(!ready)
+                .keyboardShortcut(key("pro.compare")).disabled(!ready)
             Button("Before/After Slider") { model.commands.send(.toggleSplit) }
-                .keyboardShortcut("y", modifiers: []).disabled(!ready)
-            Button("Photo Only (Tab)") { model.commands.send(.togglePhotoOnly) }
-                .keyboardShortcut("f", modifiers: []).disabled(!ready)
-            Button("Frame Colour") { model.commands.send(.cycleFrame) }.keyboardShortcut("d", modifiers: []).disabled(!ready)
-            Button("Mark Clipped Highlights and Shadows") { model.vm.toggleClipWarning() }.disabled(!ready)
+                .keyboardShortcut(key("pro.split")).disabled(!ready)
+            Button(titled("Photo Only", "pro.photoOnly")) { model.commands.send(.togglePhotoOnly) }
+                .keyboardShortcut(key("pro.photoOnly")).disabled(!ready)
+            Button("Frame Colour") { model.commands.send(.cycleFrame) }.keyboardShortcut(key("pro.frame")).disabled(!ready)
+            Button("Mark Clipped Highlights and Shadows\(hotkey("pro.clipping"))") { model.vm.toggleClipWarning() }.disabled(!ready)
         }
         CommandMenu("Masks") {
-            Button("Brush (Healing brush outside Masks)") { model.commands.send(.maskTool(.brush)) }.keyboardShortcut("b", modifiers: []).disabled(!ready)
-            Button("Erase (To Auto outside Masks)") { model.commands.send(.maskTool(.erase)) }.keyboardShortcut("e", modifiers: []).disabled(!ready)
-            Button("Move") { model.commands.send(.maskTool(.move)) }.keyboardShortcut("v", modifiers: []).disabled(!ready)
-            Button("Smaller Brush") { model.commands.send(.brushSize(-1)) }.keyboardShortcut("[", modifiers: []).disabled(!ready)
-            Button("Larger Brush") { model.commands.send(.brushSize(1)) }.keyboardShortcut("]", modifiers: []).disabled(!ready)
+            Button("Brush (Healing brush outside Masks)") { model.commands.send(.maskTool(.brush)) }.keyboardShortcut(key("masks.brush")).disabled(!ready)
+            Button("Erase (To Auto outside Masks)") { model.commands.send(.maskTool(.erase)) }.keyboardShortcut(key("masks.erase")).disabled(!ready)
+            Button("Move") { model.commands.send(.maskTool(.move)) }.keyboardShortcut(key("masks.move")).disabled(!ready)
+            Button("Smaller Brush") { model.commands.send(.brushSize(-1)) }.keyboardShortcut(key("tools.smaller")).disabled(!ready)
+            Button("Larger Brush") { model.commands.send(.brushSize(1)) }.keyboardShortcut(key("tools.larger")).disabled(!ready)
         }
         CommandGroup(replacing: .help) {
             // The version, at the top of the Help menu (the standard About panel is still the app menu's).
             Button("About \(AppVersion.line)") {}.disabled(true)
             Divider()
-            Button("RawBoy Desktop Help") { if videoMode { video.showHelp() } else { model.commands.send(.help) } }
-                .keyboardShortcut("/", modifiers: .command)
+            Button("RawBoy Desktop Help") { model.helpForMode() }.keyboardShortcut(key("app.help"))
         }
     }
 }
 
 extension DesktopModel {
+    /** ⌘O: what each mode opens. */
+    func openForMode() {
+        switch mode {
+        case .pro: openPanel()
+        case .auto: addPhotosPanel()
+        case .browse: browse.openFolderPanel()
+        case .video: video.addClipsPanel()
+        case .packer: PackerModel.shared.addFilesPanel()
+        }
+    }
+
+    /** ⌘E, where there is something to export. */
+    func exportForMode() {
+        switch mode {
+        case .pro: if vm.state.hasImage, !vm.state.busy { commands.send(.export) }
+        case .auto: if auto.export == nil, auto.photos.contains(where: { $0.analysis != nil }) { auto.requestExport() }
+        case .video: if !video.project.clips.isEmpty { video.showingExport = true }
+        case .browse, .packer: break
+        }
+    }
+
+    func helpForMode() {
+        if mode == .video { video.showHelp() } else { commands.send(.help) }
+    }
+
     /** ⌘Z while text is being edited undoes the text; otherwise the photo's edit. */
     func undoOrTextUndo() {
         if let text = NSApp.keyWindow?.firstResponder as? NSTextView { text.undoManager?.undo() }

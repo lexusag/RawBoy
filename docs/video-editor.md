@@ -45,7 +45,8 @@ timeline and the sheets; the picture stays sharp.
   it, **F** fills the screen, and **View** in the bar above shows the histogram and clipping, and each site's **safe area**. Nothing
   else lies on the picture: what RawBoy is working on is behind the progress button in the bar, notes stand in a line under it.
 
-**?** (beside Export and on the empty screen, or ⌘/) explains the window and lists every shortcut.
+**?** (beside Export and on the empty screen, or ⌘/) explains the window and lists every shortcut. These are the keys from the start: Settings › **Shortcuts** gives any of them, and commands without one such as Freeze
+frame, a key of your own ([desktop.md](desktop.md), Keys and mouse).
 
 | Key | Does |
 |---|---|

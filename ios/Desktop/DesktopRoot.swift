@@ -7,6 +7,8 @@ import ViewerUI
 /** The window's content: the editor, a drop target for photos, the toast and the window title. */
 struct DesktopRoot: View {
     @ObservedObject var model: DesktopModel
+    /** For the keys in the tooltips. */
+    @ObservedObject var hotkeys = Hotkeys.shared
     @State private var dropping = false
 
     var body: some View {
@@ -55,7 +57,7 @@ struct DesktopRoot: View {
                 .pickerStyle(.segmented)
                 .neutralSegments()
                 .frame(width: 310)
-                .help("Pro edits one photo (⌘1); Auto develops a batch (⌘2); Browse culls a folder (⌘3); Video cuts and grades clips (⌘4); Pack re-saves raws as smaller DNGs (⌘5)")
+                .help("Pro edits one photo\(hotkey("app.modePro")); Auto develops a batch\(hotkey("app.modeAuto")); Browse culls a folder\(hotkey("app.modeBrowse")); Video cuts and grades clips\(hotkey("app.modeVideo")); Pack re-saves raws as smaller DNGs\(hotkey("app.modePack"))")
             }
         }
         .overlay {
@@ -125,13 +127,15 @@ struct DesktopRoot: View {
 /** Video mode's New Project, in the title bar. The menu's command and ⌘N do the same. */
 struct NewProjectButton: View {
     @ObservedObject var video: VideoEditorModel
+    /** For the keys in the tooltips. */
+    @ObservedObject var hotkeys = Hotkeys.shared
 
     var body: some View {
         Button { video.newProject() } label: {
             Label("New Project", systemImage: "doc.badge.plus").labelStyle(.titleAndIcon)
         }
         .disabled(!video.canStartNew)
-        .help("New project (⌘N)")
+        .help("New project\(hotkey("video.newProject"))")
         .accessibilityLabel("New Project")
     }
 }

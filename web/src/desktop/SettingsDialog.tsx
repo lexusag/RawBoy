@@ -4,7 +4,7 @@ import { INTERFACE_SIZES, interfaceSize, setInterfaceSize } from './interfaceSiz
 import './desktop.css';
 
 /** File › Settings: applied as they are chosen. */
-export function SettingsDialog({ browse, onDismiss }: { browse: AppModel; onDismiss: () => void }) {
+export function SettingsDialog({ browse, onDismiss, onHotkeys }: { browse: AppModel; onDismiss: () => void; onHotkeys: () => void }) {
   const [size, setSize] = useState(interfaceSize);
   useEffect(() => {
     // Before the page's own keys, which shouldn't work behind it.
@@ -34,6 +34,10 @@ export function SettingsDialog({ browse, onDismiss }: { browse: AppModel; onDism
             ))}
           </div>
           <span className="hint">Sizes text and controls in every mode. Photos stay sharp.</span>
+        </div>
+        <div className="settings-row">
+          <span>Keyboard shortcuts</span>
+          <div><button type="button" onClick={onHotkeys}>Change keys…</button></div>
         </div>
         <h3>Browse</h3>
         <SettingsPanel app={browse} sizesItself={false} />

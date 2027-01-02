@@ -3,7 +3,10 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { inMemory, PathFile } from '../../platform/PathFile';
-import { changesBetween, commandFor, keyEventOf, menuBar, menus, statesOf, type CommandActions, type DesktopControls } from '../commands';
+import { chordFrom, eventOf } from '../../hotkeys/chord';
+import { commandsFor } from '../../hotkeys/Hotkeys';
+import { KeyMap } from '../../hotkeys/KeyMap';
+import { changesBetween, commandFor, menuBar, menus, statesOf, type CommandActions, type DesktopControls } from '../commands';
 import { browseHelp, helpOf, OTHERWISE } from '../help';
 import { handOff, openActions } from '../openRequest';
 import { rawsIn } from '../packFiles';
@@ -221,9 +224,25 @@ describe('the menu bar', () => {
   });
 
   it('presses the page’s keys', () => {
-    expect(keyEventOf('Ctrl+Shift+Z')).toMatchObject({ key: 'Z', code: 'KeyZ', ctrlKey: true, shiftKey: true, altKey: false });
-    expect(keyEventOf('C')).toMatchObject({ key: 'c', code: 'KeyC', ctrlKey: false, shiftKey: false });
-    expect(keyEventOf('\\')).toMatchObject({ key: '\\', code: 'Backslash' });
+    expect(eventOf(chordFrom('Ctrl+Shift+Z'), false)).toMatchObject({ key: 'Z', code: 'KeyZ', ctrlKey: true, shiftKey: true, altKey: false });
+    expect(eventOf(chordFrom('C'), false)).toMatchObject({ key: 'c', code: 'KeyC', ctrlKey: false, shiftKey: false });
+    expect(eventOf(chordFrom('\\'), false)).toMatchObject({ key: '\\', code: 'Backslash' });
+  });
+
+  const keys = KeyMap.of(commandsFor('win'));
+
+  it('has the key map’s keys, and the user’s once they are changed', () => {
+    for (const c of all.flatMap((m) => m.items)) {
+      if (c === 'separator' || !c.hotkey) continue;
+      const hotkey = keys.command(c.hotkey);
+      expect(hotkey, c.hotkey).toBeDefined();
+      if (c.keys) expect(hotkey!.keys, c.id).toContain(chordFrom(c.keys));
+    }
+    const mine = keys.adding('pro.presets', 'Mod+Alt+p').removing('pro.crop', 'c').removing('app.export', 'Mod+e').adding('app.export', 'Mod+Shift+e');
+    const shown = (tab: 'pro' | 'auto') => menuBar(all, app({ tab }), mine).flatMap((m) => ('items' in m ? m.items : []) as { id: string; keys?: string }[]).filter((i) => ['presets', 'crop', 'export'].includes(i.id)).map((i) => i.keys);
+    expect(shown('pro')).toEqual(['Ctrl+Shift+E', undefined, 'Ctrl+Alt+P']);
+    // Auto's C is its own.
+    expect(shown('auto')).toEqual(['Ctrl+Shift+E', 'C', undefined]);
   });
 
   it('follows the app', () => {
@@ -236,7 +255,7 @@ describe('the menu bar', () => {
     expect(changes).not.toHaveProperty('redo');
     expect(changes).not.toHaveProperty('open');
     expect(changesBetween(empty, statesOf(all, app({ tab: 'browser' })))).toMatchObject({ pro: { checked: false }, browser: { checked: true } });
-    expect(menuBar(all, app({}))[0]).toMatchObject({ label: '&File', items: [{ id: 'open', keys: 'Ctrl+O', enabled: true }, {}, { id: 'showInExplorer', enabled: false }, { id: 'newFolder', enabled: false }, { id: 'rename' }, { separator: true }, { id: 'export', enabled: false }, { id: 'collage' }, { id: 'editInPro', enabled: false }, {}, {}, { id: 'packRaws' }, {}, { id: 'settings', enabled: true }] });
+    expect(menuBar(all, app({}), keys)[0]).toMatchObject({ label: '&File', items: [{ id: 'open', keys: 'Ctrl+O', enabled: true }, {}, { id: 'showInExplorer', enabled: false }, { id: 'newFolder', enabled: false }, { id: 'rename' }, { separator: true }, { id: 'export', enabled: false }, { id: 'collage' }, { id: 'editInPro', enabled: false }, {}, {}, { id: 'packRaws' }, {}, { id: 'settings', enabled: true }] });
     const forBrowse = ['showInExplorer', 'newFolder', 'otherWay', 'export', 'collage', 'editInPro', 'sendToAuto', 'rotateLeft', 'undo'];
     const enabledIn = (over: Parameters<typeof app>[0]) => forBrowse.filter((id) => statesOf(all, app(over))[id].enabled);
     expect(enabledIn({ tab: 'browser', folder: 'C:\\Shoot' })).toEqual(['showInExplorer', 'newFolder', 'otherWay']);
