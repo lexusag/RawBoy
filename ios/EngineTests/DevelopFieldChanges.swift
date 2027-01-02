@@ -16,7 +16,7 @@ enum DevelopFieldChanges {
         ("saturation", { $0.saturation = 27 }), ("redHue", { $0.redHue = 12 }), ("redPurity", { $0.redPurity = 40 }),
         ("greenHue", { $0.greenHue = -9 }), ("greenPurity", { $0.greenPurity = 33 }), ("blueHue", { $0.blueHue = 14 }),
         ("bluePurity", { $0.bluePurity = -35 }), ("tintHue", { $0.tintHue = 60 }), ("tintPurity", { $0.tintPurity = 21 }),
-        ("bwFilter", { $0.bwFilter = .red }), ("monoFx", { $0.monoFx = true }),
+        ("channelOrder", { $0.channelOrder = .bgr }), ("bwFilter", { $0.bwFilter = .red }), ("monoFx", { $0.monoFx = true }),
         ("denoise", { $0.denoise = 83 }), ("colorDenoise", { $0.colorDenoise = 91 }), ("aiDenoise", { $0.aiDenoise = 44 }),
         ("grain", { $0.grain = 62 }), ("grainSize", { $0.grainSize = 57 }), ("grainRoughness", { $0.grainRoughness = 36 }),
         ("grainColor", { $0.grainColor = 71 }), ("sharpening", { $0.sharpening = 55 }), ("localContrast", { $0.localContrast = 48 }),

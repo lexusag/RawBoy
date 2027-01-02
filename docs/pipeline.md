@@ -26,7 +26,7 @@ flowchart TD
         geo["Geometry: crop → rotate/straighten →<br/>auto-scale → distortion → DNG warp (+ lateral CA) → manual CA"]
         spatial["Fine colour denoise → skin retouch → sharpening →<br/>local contrast → high-pass contrast → bloom"]
         vig["Lens vignetting"]
-        light["WB re-balance × RGB primaries →<br/>exposure → shadows/highlights →<br/>purity-limited saturation"]
+        light["WB re-balance × channel order × RGB primaries →<br/>exposure → shadows/highlights →<br/>purity-limited saturation"]
         agx["Tone mapper: log2 → grain → contrast →<br/>AgX (inset/outset) · Filmic · Sigmoid · web and Desktop: ACES, Neutral, GT, OpenDRT"]
         levels["Whites / blacks"]
         disp["Soft gamut compression →<br/>Rec.709 / sRGB encode"]
@@ -53,7 +53,7 @@ raw ──LibRaw (or Adobe DNG SDK)──▶ defective column + hot pixel remova
     ──GPU pre-pass, per source texel (denoise on; not the camera viewfinder)──▶ wavelet denoise: luma + colour blotches
     ──GPU, per output pixel──▶ crop ▶ rotate/straighten ▶ lens geometry (auto-scale, distortion, DNG warp)
        ▶ fine colour denoise ▶ skin retouch ▶ sharpening ▶ local contrast ▶ high-pass contrast ▶ bloom ▶ lens vignetting
-       ▶ WB re-balance × RGB primaries ▶ exposure ▶ shadows/highlights ▶ purity-limited saturation
+       ▶ WB re-balance × channel order × RGB primaries ▶ exposure ▶ shadows/highlights ▶ purity-limited saturation
        ▶ tone mapper (AgX: inset ▶ log2 ▶ grain ▶ contrast ▶ sigmoid ▶ outset; every other tone mapper: log2 ▶ grain ▶ contrast ▶ curve) ▶ whites/blacks ▶ soft gamut compression ▶ Rec.709/sRGB ▶ LUT ▶ point curves
 ```
 

@@ -198,6 +198,7 @@ enum AssistantPhotoSchema {
     static let curveChannels = ["rgb", "red", "green", "blue"]
     static let toneMappers = ["agx", "filmic", "sigmoid", "aces", "neutral", "gt", "opendrt"]
     static let bwFilters = ["none", "yellow", "orange", "red", "green"]
+    static let channelOrders = ["rgb", "bgr", "grb", "rbg", "gbr", "brg"]
     static let anamorphicColors = ["neutral", "blue", "golden", "magenta"]
     static let cropAspects = ["free", "original", "1:1", "5:4", "4:3", "3:2", "16:9", "2:1", "2.39:1"]
     static let fixedCropAspects = ["original", "1:1", "5:4", "4:3", "3:2", "16:9", "2:1", "2.39:1"]
@@ -260,6 +261,8 @@ enum AssistantPhotoSchema {
                     description: "Scene-linear saturation (-100 is monochrome)."),
         SettingSpec(name: "bw_filter", section: "colour", kind: .enumeration(values: bwFilters, defaultValue: "none"),
                     description: "B&W colour channel filter (none, yellow, orange, red, green)."),
+        SettingSpec(name: "channel_order", section: "colour", kind: .enumeration(values: channelOrders, defaultValue: "rgb"),
+                    description: "Which of the photo's channels red, green and blue show (rgb = as shot; bgr swaps red and blue, for infrared colour)."),
 
         // RGB primaries
         SettingSpec(name: "red_hue", section: "primaries", kind: .number(min: -45, max: 45, defaultValue: 0, unit: "deg", asShotDefault: false),

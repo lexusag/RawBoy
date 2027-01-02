@@ -14,6 +14,8 @@ public final class ShaderParams: @unchecked Sendable {
     public private(set) var labSaturation: Float = 0
     /** `uFilmHalo` (FilmHalo.strength / FilmHalo.extremeStrength); drawn with [haloSource] or the viewfinder's live map. */
     public private(set) var filmHalo: [Float] = [0, 0, 0, 0]
+    /** DevelopParams.channelOrder, already in [whiteBalance]: a film's halation is added before it and keeps its own colour. */
+    public private(set) var channelOrder: ChannelOrder = .rgb
     /** Camera's Extreme halation mode: wider spread kernel in FilmHalo.encode. */
     public private(set) var extremeHalation: Bool = false
     /** FilmHalo.source of the photo's preview; set once after `from`, before it crosses threads. */
@@ -262,10 +264,12 @@ public final class ShaderParams: @unchecked Sendable {
         let filmUsed = film.flatMap { $0.stock.id == p.film ? $0 : nil }
         let sourceWhite = WhiteBalance.xyFromTempTint(Double(asShot.temperature), Double(asShot.tint))
         let targetWhite = WhiteBalance.xyFromTempTint(Double(p.temperature), Double(p.tint))
-        // White balance, then the RGB primaries adjustment, then the B&W filter; all 3x3 in linear Rec.2020.
+        // White balance, then the channel order, the RGB primaries adjustment and the B&W filter; all 3x3 in linear Rec.2020.
         let whiteBalance = Mat3.toGlColumnMajor(
             Mat3.multiply(p.bwFilter.matrix(),
-                          Mat3.multiply(Primaries.fromParams(p), WhiteBalance.rebalanceMatrix(asShotXY: sourceWhite, targetXY: targetWhite))))
+                          Mat3.multiply(Primaries.fromParams(p),
+                                        Mat3.multiply(p.channelOrder.matrix(),
+                                                      WhiteBalance.rebalanceMatrix(asShotXY: sourceWhite, targetXY: targetWhite)))))
         let exposure = powf(2, p.exposure + baseExposureEv)
         let contrast = powf(2, p.contrast / 100 * 0.7)
         let (w, h) = (lens.width, lens.height)
@@ -323,8 +327,9 @@ public final class ShaderParams: @unchecked Sendable {
             curve: p.curves.table(),
             clipLevel: asShot.clipLevel,
             anamorphic: p.anamorphic / 100 * (0.35 + 0.65 * p.anamorphic / 100),
-            anamorphicTint: p.anamorphicColor.tintVec(ghosts: p.anamorphicGhosts),
-            anamorphicLength: p.anamorphicColor.lengthVec, anamorphicBar: p.anamorphicColor.barVec,
+            anamorphicTint: p.channelOrder.before(p.anamorphicColor.tintVec(ghosts: p.anamorphicGhosts)),
+            anamorphicLength: p.channelOrder.before(p.anamorphicColor.lengthVec),
+            anamorphicBar: p.channelOrder.before(p.anamorphicColor.barVec),
             flareSource: flareSource, bokehSource: bokehSource, retouchMap: retouchMap,
             skinFix: PortraitRetouch.skinFix(params: p, map: retouchMap),
             lumaContrast: powf(2, p.lumaContrast / 100 * 0.7) - 1,
@@ -333,6 +338,7 @@ public final class ShaderParams: @unchecked Sendable {
             depthBlurPx: p.depthBlur / 100 * Masks.maxLensBlur * Float(max(lens.width, lens.height)),
             depthFocus: (p.depthFocus / 100).clamped(0, 1), depthFalloff: (p.depthFalloff / 100).clamped(0, 1),
             depthEdge: (p.depthEdge / 100).clamped(0, 1))
+        made.channelOrder = p.channelOrder
         made.tone = ToneTable.of(p.tone)
         // The layers' colours in the order the layers were packed in; the view names its layer by id.
         var shown: (row: Int, index: Int)?

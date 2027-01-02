@@ -5,6 +5,7 @@ import { anySide, CROP_ASPECTS, cropAspectLabel, cropOf, isFullCrop, type CropAs
 import { ExtendChips } from '../common/ExtendChips';
 import { FILM_STOCKS } from '../../engine/auto/looks/FilmLooks';
 import { LOOK_GROUP_LABELS, LOOK_GROUPS, lutGroup } from '../../engine/auto/looks/Look';
+import { CHANNEL_ORDERS } from '../../engine/color/ChannelOrder';
 import { ANAMORPHIC_COLORS, TONE_MAPPERS, effectiveColorDenoise, type DevelopParams, type SliderKey } from '../../engine/develop/DevelopParams';
 import { TAB_SECTIONS, sectionHasEdits, withSectionsEnabled, type EditSectionId } from '../../engine/develop/EditSections';
 import type { LensInfo } from '../../engine/lens/LensInfo';
@@ -288,6 +289,22 @@ export function ControlsPanel({
         <TemperatureSlider kelvin={params.temperature} defaultKelvin={defaults.temperature} onChange={(t) => onChange({ ...params, temperature: t })} />
         {slider('Tint', 'tint', -WhiteBalance.MAX_TINT, WhiteBalance.MAX_TINT)}
         {slider('Saturation', 'saturation', -100, 100)}
+        <SectionLabel>Channel order</SectionLabel>
+        <div className="chips" role="group" aria-label="Channel order">
+          {CHANNEL_ORDERS.map((o) => (
+            <button
+              key={o.key}
+              type="button"
+              className={params.channelOrder === o.key ? 'active' : ''}
+              aria-pressed={params.channelOrder === o.key}
+              title={o.note}
+              onClick={() => onChange({ ...params, channelOrder: o.key })}
+            >
+              {o.label}
+            </button>
+          ))}
+        </div>
+        <Note>{(CHANNEL_ORDERS.find((o) => o.key === params.channelOrder) ?? CHANNEL_ORDERS[0]).note}</Note>
       </>
     ),
     primaries: () => (

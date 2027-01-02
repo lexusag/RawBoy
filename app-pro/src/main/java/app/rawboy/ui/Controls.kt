@@ -45,6 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import app.rawboy.color.ChannelOrder
 import app.rawboy.color.PrimariesSlider
 import app.rawboy.color.PrimariesTrack
 import app.rawboy.color.WhiteBalance
@@ -228,6 +229,25 @@ fun ControlsPanel(
                 ParamSlider("Saturation", params.saturation, -100f..100f, defaults.saturation) {
                     onChange(params.copy(saturation = it))
                 }
+
+                SectionLabel("Channel order")
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    for (o in ChannelOrder.entries) {
+                        FilterChip(
+                            selected = params.channelOrder == o,
+                            onClick = { onChange(params.copy(channelOrder = o)) },
+                            label = { Text(o.label) },
+                        )
+                    }
+                }
+                Text(
+                    params.channelOrder.note,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
 
                 SectionLabel("RGB primaries")
                 val degrees = { v: Float -> String.format(Locale.ROOT, "%+.1f°", v) }

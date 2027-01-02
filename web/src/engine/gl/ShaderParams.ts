@@ -1,5 +1,6 @@
 import { Mat3 } from '../color/Mat3';
 import { bwFilterMatrix } from '../color/BwFilter';
+import { beforeChannelOrder, channelOrderMatrix, type ChannelOrder } from '../color/ChannelOrder';
 import { Primaries } from '../color/Primaries';
 import { WhiteBalance } from '../color/WhiteBalance';
 import { anamorphicBarOf, anamorphicLengthOf, anamorphicTintOf, effectiveColorDenoise, toneMapperId, type DevelopParams } from '../develop/DevelopParams';
@@ -250,6 +251,8 @@ export class ShaderParams {
     readonly aiDenoise = 0,
     /** Lens flares over the finished picture, after the film leaks (shaders/lens_flare.glsl). */
     readonly flares: FlareUniforms = NO_FLARES,
+    /** DevelopParams.channelOrder, already in [whiteBalance]: a film's halation is added before it and keeps its own colour. */
+    readonly channelOrder: ChannelOrder = 'rgb',
   ) {}
 
   /** Extra source pixels needed around an output region for the spatial effects, so tiles join seamlessly. */
@@ -315,11 +318,14 @@ export class ShaderParams {
     const depthFocus = Math.min(1, Math.max(0, (p.depthFocus ?? 20) / 100));
     const depthFalloff = Math.min(1, Math.max(0, (p.depthFalloff ?? 50) / 100));
     const depthEdge = Math.min(1, Math.max(0, (p.depthEdge ?? 30) / 100));
-    // White balance, then the RGB primaries adjustment, then the B&W filter; all 3x3 in linear Rec.2020.
+    // White balance, then the channel order, the RGB primaries adjustment and the B&W filter; all 3x3 in linear Rec.2020.
     const whiteBalance = Mat3.toGlColumnMajor(
       Mat3.multiply(
         bwFilterMatrix(p.bwFilter),
-        Mat3.multiply(Primaries.fromParams(p), WhiteBalance.rebalanceMatrix(sourceWhite, targetWhite)),
+        Mat3.multiply(
+          Primaries.fromParams(p),
+          Mat3.multiply(channelOrderMatrix(p.channelOrder), WhiteBalance.rebalanceMatrix(sourceWhite, targetWhite)),
+        ),
       ),
     );
     const exposure = 2 ** (p.exposure + BASE_EXPOSURE_EV);
@@ -369,9 +375,9 @@ export class ShaderParams {
       packLeaks(p.leaks, lens.width, lens.height),
       bokehSource,
       (p.anamorphic / 100) * (0.35 + (0.65 * p.anamorphic) / 100),
-      anamorphicTintOf(p.anamorphicColor, p.anamorphicGhosts),
-      anamorphicLengthOf(p.anamorphicColor),
-      anamorphicBarOf(p.anamorphicColor),
+      beforeChannelOrder(p.channelOrder, anamorphicTintOf(p.anamorphicColor, p.anamorphicGhosts)),
+      beforeChannelOrder(p.channelOrder, anamorphicLengthOf(p.anamorphicColor)),
+      beforeChannelOrder(p.channelOrder, anamorphicBarOf(p.anamorphicColor)),
       flareSource,
       packEffects(p.fx ?? [], lens.width, lens.height),
       retouchMap,
@@ -390,6 +396,7 @@ export class ShaderParams {
       ),
       Math.min(1, Math.max(0, (p.aiDenoise ?? 0) / 100)),
       packFlares([...censorFlares(p.censor ?? [], lens.width, lens.height), ...(p.flares ?? [])], lens.width, lens.height),
+      p.channelOrder,
     );
   }
 

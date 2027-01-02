@@ -2,6 +2,7 @@ package app.rawboy.develop
 
 import app.rawboy.auto.looks.Looks
 import app.rawboy.auto.looks.RetiredLooks
+import app.rawboy.color.ChannelOrder
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -24,7 +25,7 @@ enum class PresetGroup(val key: String, val label: String, val fields: List<Stri
     COLOR(
         "color", "Color",
         listOf(
-            "saturation", "redHue", "redPurity", "greenHue", "greenPurity", "blueHue", "bluePurity",
+            "saturation", "channelOrder", "redHue", "redPurity", "greenHue", "greenPurity", "blueHue", "bluePurity",
             "tintHue", "tintPurity",
         ),
     ),
@@ -304,6 +305,7 @@ object Presets {
         "temperature" -> p.temperature
         "tint" -> p.tint
         "saturation" -> p.saturation
+        "channelOrder" -> p.channelOrder.key
         "redHue" -> p.redHue
         "redPurity" -> p.redPurity
         "greenHue" -> p.greenHue
@@ -368,6 +370,7 @@ object Presets {
         if (field == "lensProfile") return if (value is Boolean) p.copy(lensProfile = value) else p
         if (field == "lensFisheyeAuto") return if (value is Boolean) p.copy(lensFisheyeAuto = value) else p
         if (field == "toneMapper") return ToneMapper.fromKey(value as? String)?.let { p.copy(toneMapper = it) } ?: p
+        if (field == "channelOrder") return ChannelOrder.fromKey(value as? String)?.let { p.copy(channelOrder = it) } ?: p
         if (field == "anamorphicColor") return AnamorphicColor.fromKey(value as? String)?.let { p.copy(anamorphicColor = it) } ?: p
         if (field == "curves") return if (value is ToneCurves) p.copy(curves = value) else p
         if (field == "masks") {

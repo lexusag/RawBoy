@@ -66,6 +66,7 @@ Kotlin lack only `filmLeaks` web-only prototype fields). So most gaps here are *
 | Temperature / Tint, Pick white balance | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ 1.32.0 | ✓ | ✓ | |
 | Auto WB rectangle, Reset WB | 1.9.0 | ✓ | ✓ 1.17.2 | ✓ 1.32.0 | ✓ 1.17.2 | ✓ | |
 | Saturation, RGB primaries | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ 1.32.0 | ✓ | ✓ | |
+| Channel order (swap red, green and blue) | after 1.34.3 | ✓ | ✓ | ✓ | ✓ | ✓ | Same field in edits, presets (Color group) and Auto |
 | Luma / Colour denoise (wavelet), Sharpening | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ 1.32.0 | ✓ | ✓ | |
 | AI denoise, experimental (RawNIND Linear Rec.2020, after wavelet denoise) | unreleased | ✓ (Chrome/Edge, WebGPU) | ✓ unreleased | ✓ 1.32.0 (DirectML, else the processor) | — | — | Desktop (Core ML) and Web (ONNX WebGPU): 100% view and export tiles (not the fit view), seamless across tiles; switching it on with Luma/Colour at 0 turns Auto denoise on; not carried over |
 | Local contrast, High-pass contrast | ≤1.1.1 | ✓ | ✓ 1.17.0 | ✓ 1.32.0 | ✓ | ✓ | |

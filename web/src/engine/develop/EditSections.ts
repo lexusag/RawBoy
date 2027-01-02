@@ -11,7 +11,7 @@ export type EditSectionId = (typeof EDIT_SECTIONS)[number];
 export const EDIT_SECTION_FIELDS: Record<EditSectionId, readonly (keyof DevelopParams)[]> = {
   light: ['exposure', 'contrast', 'lumaContrast', 'highlights', 'shadows', 'whites', 'blacks', 'filmAmount', 'filmGrain', 'halation'],
   curve: ['curves'],
-  colour: ['temperature', 'tint', 'saturation'],
+  colour: ['temperature', 'tint', 'saturation', 'channelOrder'],
   primaries: ['redHue', 'redPurity', 'greenHue', 'greenPurity', 'blueHue', 'bluePurity', 'tintHue', 'tintPurity'],
   detail: ['denoise', 'colorDenoise', 'aiDenoise', 'sharpening', 'localContrast', 'highpassContrast'],
   portrait: [
