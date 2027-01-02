@@ -1,5 +1,6 @@
-# Builds signed Android App Bundles (.aab) of the chosen apps and uploads them to Google Play. Runs only by hand:
-# Actions → "Publish to Google Play" → Run workflow. Setup and first-time use: docs/google-play.md.
+# Builds signed Android App Bundles (.aab) of the chosen apps and uploads them to Google Play. Run by hand:
+# Actions → "Publish to Google Play" → Run workflow. release.yml also calls it, to put RawBoy Video on Play with each
+# release that changes it. Setup and first-time use: docs/google-play.md.
 #
 # Secrets: KEYSTORE_FILE and KEYSTORE_PASS (the same key as release.yml; Play App Signing signs with that same key,
 # so Play installs and the GitHub APKs update each other) and PLAY_SERVICE_ACCOUNT_JSON (the JSON key of a Google
@@ -62,6 +63,26 @@ on:
         description: Upload to Play (untick to only build the bundles and download them from the run)
         type: boolean
         default: true
+  workflow_call:
+    inputs:
+      version_name: { type: string, required: true }
+      version_code: { type: string, default: "" }
+      rawboy: { type: boolean, default: false }
+      rawboy_auto: { type: boolean, default: false }
+      rawboy_camera: { type: boolean, default: false }
+      rawboy_video: { type: boolean, default: false }
+      track: { type: string, default: internal }
+      status: { type: string, default: completed }
+      release_notes: { type: string, default: "" }
+      upload: { type: boolean, default: true }
+      ref:
+        description: Tag or branch to build (empty = the one the run started from)
+        type: string
+        default: ""
+      optional:
+        description: A failed upload only warns, so that it doesn't fail the caller's run
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -113,8 +134,10 @@ jobs:
           echo "packages=[$packages]" >> "$GITHUB_OUTPUT"
           echo "versionName $VERSION_NAME, versionCode $code, apps: [$packages]"
 
-      # Builds the branch or tag picked in "Use workflow from".
+      # Builds the branch or tag picked in "Use workflow from", or the one a caller names.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.ref }}
 
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
@@ -236,6 +259,8 @@ jobs:
           fi
 
       - name: Upload ${{ matrix.package }}
+        id: upload
+        continue-on-error: ${{ inputs.optional == true }}
         uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1
         with:
           serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
@@ -246,3 +271,11 @@ jobs:
           status: ${{ inputs.status }}
           releaseName: ${{ inputs.version_name }}
           whatsNewDirectory: ${{ inputs.release_notes != '' && 'whatsnew' || '' }}
+
+      - name: Warn about a failed upload
+        if: steps.upload.outcome == 'failure'
+        env:
+          PACKAGE: ${{ matrix.package }}
+        run: >
+          echo "::warning::$PACKAGE was not uploaded to Google Play (see the upload step). Before its first upload by hand
+          this is expected: docs/google-play.md."

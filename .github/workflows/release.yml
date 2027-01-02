@@ -21,6 +21,8 @@
 # can't be restored by later tags, so the builds run on main (sources still come from the tag).
 # RawBoy Desktop for Windows is built and attached too (input "windows" skips it; secrets WINDOWS_UPDATE_KEY and
 # WINDOWS_UPDATE_KEY_PASSWORD, variable WINDOWS_UPDATE_PUBLIC_KEY: docs/windows-release.md).
+# RawBoy Video also goes to Google Play when its APK is built anew (play.yml; secret PLAY_SERVICE_ACCOUNT_JSON; variables
+# PLAY_VIDEO_TRACK, default internal, and PLAY_VIDEO_STATUS, default completed: docs/google-play.md).
 name: Release RawBoy
 
 on:
@@ -101,6 +103,7 @@ jobs:
       auto: ${{ steps.check.outputs.auto }}
       camera: ${{ steps.check.outputs.camera }}
       video: ${{ steps.check.outputs.video }}
+      version: ${{ steps.check.outputs.version }}
     env:
       TAG: ${{ inputs.tag }}
       FORCE: ${{ inputs.force_apks }}
@@ -118,6 +121,7 @@ jobs:
       - name: Check for app changes
         id: check
         run: |
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
           out() {  # out <pro> <auto> <camera> <video>: which apps to build
             echo "pro=$1" >> "$GITHUB_OUTPUT"; echo "auto=$2" >> "$GITHUB_OUTPUT"; echo "camera=$3" >> "$GITHUB_OUTPUT"; echo "video=$4" >> "$GITHUB_OUTPUT"
             [ "$1$2$3$4" = falsefalsefalsefalse ] && echo "build=false" >> "$GITHUB_OUTPUT" || echo "build=true" >> "$GITHUB_OUTPUT"
@@ -301,6 +305,24 @@ jobs:
       - name: Remove signing files
         if: always()
         run: rm -f keystore.properties "$RUNNER_TEMP/release.jks"
+
+  # RawBoy Video's bundle, built from the tag and uploaded to Google Play. A failed upload only warns: Play takes an
+  # app's first bundle by hand only, and no version code twice (a release run again).
+  play-video:
+    name: RawBoy Video to Google Play
+    needs: apk-changes
+    if: needs.apk-changes.outputs.video == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/play.yml
+    with:
+      version_name: ${{ needs.apk-changes.outputs.version }}
+      rawboy_video: true
+      track: ${{ vars.PLAY_VIDEO_TRACK || 'internal' }}
+      status: ${{ vars.PLAY_VIDEO_STATUS || 'completed' }}
+      ref: ${{ inputs.tag }}
+      optional: true
+    secrets: inherit
 
   # Compares the tag with the one that RawBoy Desktop's newest DMG, and the newest Windows installers, on another release were
   # built for (it is in their names). Only paths that surely aren't in them are left out, so anything new counts as a change.
@@ -864,7 +886,7 @@ jobs:
   # others, so that it is over at once.
   lost:
     name: Ask for lost jobs to be started again
-    needs: [apk-changes, apks-reuse, apks, desktop-changes, desktop-reuse, desktop, windows-wasm, windows-native, windows-version, windows, windows-attach, web-changes, web]
+    needs: [apk-changes, apks-reuse, apks, play-video, desktop-changes, desktop-reuse, desktop, windows-wasm, windows-native, windows-version, windows, windows-attach, web-changes, web]
     if: always() && needs.desktop.result != 'success' && needs.desktop.result != 'skipped'
     runs-on: ubuntu-latest
     timeout-minutes: 5
