@@ -2754,7 +2754,7 @@ dependencies = [
 [[package]]
 name = "rawboy-host"
 version = "0.1.0"
-source = "git+https://github.com/lexusag/RawBoyImageViewer?tag=v0.7.10#88f554031e8febdbef9a24244a506750e416d4fd"
+source = "git+https://github.com/lexusag/RawBoyImageViewer?tag=v1.0.0#ab4410848281b623832e32c73d69e672a0c5f876"
 dependencies = [
  "percent-encoding",
  "serde",
@@ -2778,7 +2778,7 @@ dependencies = [
 [[package]]
 name = "rawboy-shell"
 version = "0.1.0"
-source = "git+https://github.com/lexusag/RawBoyImageViewer?tag=v0.7.10#88f554031e8febdbef9a24244a506750e416d4fd"
+source = "git+https://github.com/lexusag/RawBoyImageViewer?tag=v1.0.0#ab4410848281b623832e32c73d69e672a0c5f876"
 dependencies = [
  "rawboy-host",
  "serde",

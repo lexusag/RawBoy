@@ -24,7 +24,9 @@ const APART = { JPEG: 0.0005, losslessJxl: 0, small: 0.002, micro: 0.002 };
 /** The same for the networks, whose arithmetic is each processor's own. */
 const NETWORKS_APART = { 'AI denoise': 0.001, Depth: 0.02 };
 const exe = resolve(process.argv[2]);
-const photos = mkdtempSync(join(tmpdir(), 'rawboy-smoke-'));
+const root = mkdtempSync(join(tmpdir(), 'rawboy-smoke-'));
+const photos = join(root, 'photos');
+mkdirSync(photos);
 for (const name of ['Київ 1.png', 'b.png']) copyFileSync(resolve(import.meta.dirname, '../../web/public/icon-192.png'), join(photos, name));
 
 const start = (...args) => spawn(exe, args, {
@@ -158,7 +160,7 @@ try {
   }
   const raw = compared.findLast((path) => path.endsWith('.dng'));
   if (raw) {
-    const out = join(photos, 'written');
+    const out = join(root, 'written');
     mkdirSync(out);
     for (const what of ['Exports', 'Packed']) {
       const files = await page.evaluate(`rawboyCompare${what}(${JSON.stringify(raw)}, ${JSON.stringify(out)})`);
@@ -269,7 +271,8 @@ try {
   await until('  and Esc closes it', () => page.evaluate(`document.querySelector('.rbv-viewer') === null`));
   if (raw) {
     // The next one before the last is developed, back and forth between R and the camera's pictures, and off to Auto.
-    const raws = join(photos, 'raws');
+    // Outside `photos`: creating a subfolder inside the watched folder triggers a reload that can race with opening it.
+    const raws = join(root, 'raws');
     mkdirSync(raws);
     const names = ['1', '2', '3', '4'].map((name) => `${name}.dng`);
     for (const name of names) copyFileSync(raw, join(raws, name));
@@ -296,7 +299,7 @@ try {
       page.evaluate(`document.body.dataset.tab === 'auto' && document.querySelector('.page:not(.hidden) [data-command=export]')?.textContent.includes('(7)')`));
     console.log(`     the page was held up for ${Math.round(await page.evaluate('held'))} ms at most`);
 
-    const packs = join(photos, 'packs');
+    const packs = join(root, 'packs');
     mkdirSync(packs);
     for (const name of ['a.dng', 'b.dng']) copyFileSync(raw, join(packs, name));
     copyFileSync(sidecar, join(packs, 'a.xmp'));
@@ -364,7 +367,7 @@ try {
   await until('after its graphics crashed Pro shows the same', async () => (await apart(await page.photo(), picture)) < 0.01);
   await until('  and says so', () => page.evaluate('window.toldOfGraphics === true'));
   if (raw) {
-    const developed = join(photos, 'raws', '1.dng');
+    const developed = join(root, 'raws', '1.dng');
     await crashGraphics();
     start(developed);
     await until('after they crashed again Browse develops a raw', () => viewing(basename(developed)));
@@ -378,7 +381,7 @@ try {
   app.kill();
   process.exitCode = 1;
 } finally {
-  rmSync(photos, { recursive: true, force: true, maxRetries: 5 });
+  rmSync(root, { recursive: true, force: true, maxRetries: 5 });
 }
 // A socket to a page that is gone would keep Node here.
 process.exit();
