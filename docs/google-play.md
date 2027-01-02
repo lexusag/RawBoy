@@ -1,8 +1,8 @@
 # Publishing to Google Play
 
 `.github/workflows/play.yml` ("Publish to Google Play") builds signed Android App Bundles (`.aab`, the format Play
-wants instead of APKs) of the apps you tick and uploads them to the Play track you choose. It never runs by itself:
-only when you start it from the Actions tab.
+wants instead of APKs) of the apps you tick and uploads them to the Play track you choose. You start it from the Actions
+tab; for RawBoy Video a release starts it too (see *RawBoy Video on each release* below).
 
 ## How it fits together
 
@@ -21,6 +21,16 @@ only when you start it from the Actions tab.
   release `v1.6.2` and a Play upload `1.6.2` then carry the same numbers.
 - **Tracks.** `internal` (up to 100 testers you list, available within minutes, no review), `closed` (testers you
   invite, reviewed), `open` (anyone can join the test from the listing) and `production` (everyone).
+
+## RawBoy Video on each release
+
+When a release changes RawBoy Video (its module, or anything the apps share), `release.yml` also builds its bundle from
+the tag and uploads it to Play: version name and code from the tag, **internal** testing, rolled out at once. The
+repository variables `PLAY_VIDEO_TRACK` (`internal`, `closed`, `open`, `production`) and `PLAY_VIDEO_STATUS`
+(`completed`, `draft`) change that; Play accepts only `draft` while the app has never been through review.
+
+A failed upload leaves the release green with a warning on the run. Until the setup below is done, and the app's first
+bundle is uploaded by hand, that is what happens.
 
 ## One-time setup
 
