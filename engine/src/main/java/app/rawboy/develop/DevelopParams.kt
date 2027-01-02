@@ -1,6 +1,7 @@
 package app.rawboy.develop
 
 import app.rawboy.color.BwFilter
+import app.rawboy.color.ChannelOrder
 
 /**
  * Slider values as the user sees them.
@@ -38,6 +39,8 @@ import app.rawboy.color.BwFilter
  *   a bundled monochrome LUT at full strength does the same without it. Not a slider or preset value.
  * - bwFilter: colour filter for black and white ([app.rawboy.color.BwFilter], RawBoy Camera's B&W mode; NONE = identity),
  *   channel gains after white balance and the RGB primaries
+ * - channelOrder: which channels the red, green and blue show ([ChannelOrder]; RGB = as shot), after white balance and
+ *   before the RGB primaries
  * - RGB primaries (after darktable): redHue/greenHue/blueHue in degrees (-45..45),
  *   red/green/bluePurity -200..200 (0 = unchanged), tintHue degrees (-180..180), tintPurity 0..100
  * - rotation: clockwise quarter turns; straighten: degrees -45..45, + turns clockwise (auto crop).
@@ -66,6 +69,7 @@ data class DevelopParams(
     val temperature: Float = 5500f,
     val tint: Float = 0f,
     val saturation: Float = 0f,
+    val channelOrder: ChannelOrder = ChannelOrder.RGB,
     val redHue: Float = 0f,
     val redPurity: Float = 0f,
     val greenHue: Float = 0f,

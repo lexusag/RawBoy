@@ -23,7 +23,7 @@ object PrimariesTrack {
         0.0690970, 0.9195400, 0.0113612,
         0.0163916, 0.0880132, 0.8955950,
     )
-    private val REC2020_TO_SRGB = doubleArrayOf(
+    internal val REC2020_TO_SRGB = doubleArrayOf(
         1.6604910, -0.5876411, -0.0728499,
         -0.1245505, 1.1328999, -0.0083494,
         -0.0181508, -0.1005789, 1.1187297,

@@ -36,6 +36,8 @@ import Foundation
  * - caRed, caBlue: -100..100, lateral chromatic aberration: + enlarges the red (blue) plane around the image centre
  * - vignetteAmount: -100..100, + brightens corners; vignetteMidpoint: 0..100 (higher = only the corners)
  * - curves: point curves (RGB, then red, green, blue) on the final display-encoded image (see ToneCurves)
+ * - channelOrder: which channels the red, green and blue show (ChannelOrder; .rgb = as shot), after white balance and
+ *   before the RGB primaries
  * - RGB primaries (after darktable): redHue/greenHue/blueHue in degrees (-45..45),
  *   red/green/bluePurity -200..200 (0 = unchanged), tintHue degrees (-180..180), tintPurity 0..100
  * - monoFx: the picture is black and white (Camera's B&W mode): leaks and effects go grey too (`uMonoFx`);
@@ -67,6 +69,7 @@ public struct DevelopParams: Equatable, Sendable {
     public var temperature: Float = 5500
     public var tint: Float = 0
     public var saturation: Float = 0
+    public var channelOrder: ChannelOrder = .rgb
     public var redHue: Float = 0
     public var redPurity: Float = 0
     public var greenHue: Float = 0

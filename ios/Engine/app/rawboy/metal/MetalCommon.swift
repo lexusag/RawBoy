@@ -426,9 +426,9 @@ struct DevelopProgram {
         u.float("uFilmGrain", p.filmGrain * (g.renderScale > 1 ? ScanScale.grain : 1))
         let form = s.formation
         u.vec3("uFormGrainRms", form.grainRms)
-        u.vec3("uFormHalation", form.halation, optics)
+        u.vec3("uFormHalation", p.channelOrder.before(form.halation), optics)
         u.float("uFormHaloUm", form.haloRadiusUm)
-        u.vec3("uFormScatter", form.scatter, min(optics, 1))
+        u.vec3("uFormScatter", p.channelOrder.before(form.scatter), min(optics, 1))
         u.float("uFormScatterUm", form.scatterUm)
     }
 

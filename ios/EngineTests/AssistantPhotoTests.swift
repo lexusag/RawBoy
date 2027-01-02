@@ -243,6 +243,7 @@ final class AssistantPhotoTests: XCTestCase {
         XCTAssertEqual(AssistantPhotoSchema.maxTint, WhiteBalance.maxTint)
         XCTAssertEqual(AssistantPhotoSchema.toneMappers, ToneMapper.allCases.map(\.key))
         XCTAssertEqual(AssistantPhotoSchema.bwFilters, BwFilter.allCases.map(\.key))
+        XCTAssertEqual(AssistantPhotoSchema.channelOrders, ChannelOrder.allCases.map(\.key))
         XCTAssertEqual(AssistantPhotoSchema.anamorphicColors, AnamorphicColor.allCases.map(\.key))
         XCTAssertEqual(AssistantPhotoSchema.curveMaxPoints, ToneCurves.maxPoints)
         XCTAssertEqual(Double(ToneCurves.minGap), AssistantPhotoSchema.curveMinGap, accuracy: 1e-6)

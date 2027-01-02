@@ -1,4 +1,5 @@
 import type { BwFilter } from '../color/BwFilter';
+import type { ChannelOrder } from '../color/ChannelOrder';
 import type { MaskLayer } from './Masks';
 import type { FilmLeak } from './FilmLeaks';
 import type { CensorLayer } from './Censor';
@@ -99,6 +100,8 @@ export const anamorphicBarOf = (c: AnamorphicColor): Float32Array => new Float32
  * - curves: point curves (RGB, then red, green, blue) on the final display-encoded image (see ToneCurve.ts)
  * - RGB primaries (after darktable): red/green/blueHue in degrees (-45..45), red/green/bluePurity -200..200,
  *   tintHue degrees (-180..180), tintPurity 0..100
+ * - channelOrder: which channels the red, green and blue show (ChannelOrder.ts; 'rgb' = as shot), after white balance and
+ *   before the RGB primaries
  * - monoFx: the picture is black and white (Camera's B&W mode): leaks and effects go grey too (`uMonoFx`);
  *   a bundled monochrome LUT at full strength does the same without it. Not a slider or preset value.
  * - bwFilter: colour filter for black and white (BwFilter.ts, RawBoy Camera's B&W mode; 'none' = identity), channel gains
@@ -137,6 +140,7 @@ export interface DevelopParams {
   temperature: number;
   tint: number;
   saturation: number;
+  channelOrder: ChannelOrder;
   redHue: number;
   redPurity: number;
   greenHue: number;
@@ -248,6 +252,7 @@ export const DEFAULT_PARAMS: Readonly<DevelopParams> = Object.freeze({
   temperature: 5500,
   tint: 0,
   saturation: 0,
+  channelOrder: 'rgb',
   redHue: 0,
   redPurity: 0,
   greenHue: 0,

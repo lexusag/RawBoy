@@ -1,3 +1,4 @@
+import { beforeChannelOrder } from '../color/ChannelOrder';
 import { Mat3 } from '../color/Mat3';
 import type { BrushRaster } from '../develop/BrushRaster';
 import { FRAME_WIDTH_UM, type FilmData } from '../film/FilmStocks';
@@ -348,9 +349,9 @@ export class DevelopProgram {
     // A film scan export (finer pixels) matches the grain's strength at print size, not per pixel (see ScanUpscaler).
     this.f1('uFilmGrain', p.filmGrain * (g.renderScale > 1 ? SCAN_GRAIN : 1));
     this.f3('uFormGrainRms', form.grainRms);
-    this.f3('uFormHalation', form.halation, optics);
+    this.f3('uFormHalation', beforeChannelOrder(p.channelOrder, form.halation), optics);
     this.f1('uFormHaloUm', form.haloRadiusUm);
-    this.f3('uFormScatter', form.scatter, Math.min(optics, 1));
+    this.f3('uFormScatter', beforeChannelOrder(p.channelOrder, form.scatter), Math.min(optics, 1));
     this.f1('uFormScatterUm', form.scatterUm);
   }
 

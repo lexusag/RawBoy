@@ -633,9 +633,9 @@ internal class DevelopProgram(forExport: Boolean, fragment: String = Shaders.fra
         GLES30.glUniform1f(uFilmGrain, p.filmGrain * (if (g.renderScale > 1f) ScanScale.GRAIN else 1f))
         val form = s.formation
         vec3(uFormGrainRms, form.grainRms)
-        vec3(uFormHalation, form.halation, optics)
+        vec3(uFormHalation, p.channelOrder.before(form.halation), optics)
         GLES30.glUniform1f(uFormHaloUm, form.haloRadiusUm)
-        vec3(uFormScatter, form.scatter, optics.coerceAtMost(1f))
+        vec3(uFormScatter, p.channelOrder.before(form.scatter), optics.coerceAtMost(1f))
         GLES30.glUniform1f(uFormScatterUm, form.scatterUm)
     }
 

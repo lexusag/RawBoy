@@ -1,5 +1,6 @@
 package app.rawboy.gl
 
+import app.rawboy.color.ChannelOrder
 import app.rawboy.color.Mat3
 import app.rawboy.color.Primaries
 import app.rawboy.color.WhiteBalance
@@ -112,6 +113,8 @@ class ShaderParams(
     val anamorphicTint: FloatArray = AnamorphicColor.NEUTRAL.tintVec(false),
     val anamorphicLength: FloatArray = AnamorphicColor.NEUTRAL.lengthVec(),
     val anamorphicBar: FloatArray = AnamorphicColor.NEUTRAL.barVec(),
+    /** [DevelopParams.channelOrder], already in [whiteBalance]: a film's halation is added before it and keeps its own colour. */
+    val channelOrder: ChannelOrder = ChannelOrder.RGB,
     /** What the flare scatters light from ([FlareSource], `uFlare`), or null: no flare. */
     val flareSource: PreviewImage? = null,
     /** `uMonoFx`: 1 when the picture is black and white, so the leaks and effects go grey too. */
@@ -253,11 +256,14 @@ class ShaderParams(
             val targetWhite = WhiteBalance.xyFromTempTint(p.temperature.toDouble(), p.tint.toDouble())
             val skinFix = PortraitRetouch.skinFix(p, retouchMap)
             return ShaderParams(
-                // White balance, then the RGB primaries adjustment, then the B&W filter; all 3x3 in linear Rec.2020.
+                // White balance, then the channel order, the RGB primaries adjustment and the B&W filter; all 3x3 in linear Rec.2020.
                 whiteBalance = Mat3.toGlColumnMajor(
                     Mat3.multiply(
                         p.bwFilter.matrix(),
-                        Mat3.multiply(Primaries.fromParams(p), WhiteBalance.rebalanceMatrix(sourceWhite, targetWhite)),
+                        Mat3.multiply(
+                            Primaries.fromParams(p),
+                            Mat3.multiply(p.channelOrder.matrix(), WhiteBalance.rebalanceMatrix(sourceWhite, targetWhite)),
+                        ),
                     ),
                 ),
                 exposure = 2f.pow(p.exposure + BASE_EXPOSURE_EV),
@@ -300,6 +306,7 @@ class ShaderParams(
                 ),
                 film = filmUsed,
                 filmAmount = if (filmUsed != null) (p.filmAmount / 100f).coerceIn(0f, 1f) else 0f,
+                channelOrder = p.channelOrder,
                 filmGrain = p.filmGrain / 100f,
                 halation = halationGain(p.halation),
                 curve = p.curves.table(),
@@ -309,9 +316,9 @@ class ShaderParams(
                 fx = LightEffects.pack(p.fx, lens.width, lens.height),
                 bokehSource = bokehSource,
                 anamorphic = p.anamorphic / 100f * (0.35f + 0.65f * p.anamorphic / 100f),
-                anamorphicTint = p.anamorphicColor.tintVec(p.anamorphicGhosts),
-                anamorphicLength = p.anamorphicColor.lengthVec(),
-                anamorphicBar = p.anamorphicColor.barVec(),
+                anamorphicTint = p.channelOrder.before(p.anamorphicColor.tintVec(p.anamorphicGhosts)),
+                anamorphicLength = p.channelOrder.before(p.anamorphicColor.lengthVec()),
+                anamorphicBar = p.channelOrder.before(p.anamorphicColor.barVec()),
                 flareSource = flareSource,
                 monoFx = if (isMono(p)) 1f else 0f,
                 depthMap = depthMap,

@@ -1,5 +1,6 @@
 import { isMonochromeLut } from '../auto/looks/Look';
 import { RetiredLooks } from '../auto/looks/RetiredLooks';
+import { CHANNEL_ORDERS } from '../color/ChannelOrder';
 import { ANAMORPHIC_COLORS, TONE_MAPPERS, type DevelopParams } from './DevelopParams';
 import { parseFilmLeaks, type FilmLeak } from './FilmLeaks';
 import { forPreset, MAX_LAYERS, parseLayers, type MaskLayer } from './Masks';
@@ -23,7 +24,7 @@ export const PRESET_GROUPS: readonly { key: PresetGroup; label: string; fields: 
   {
     key: 'color',
     label: 'Color',
-    fields: ['saturation', 'redHue', 'redPurity', 'greenHue', 'greenPurity', 'blueHue', 'bluePurity', 'tintHue', 'tintPurity'],
+    fields: ['saturation', 'channelOrder', 'redHue', 'redPurity', 'greenHue', 'greenPurity', 'blueHue', 'bluePurity', 'tintHue', 'tintPurity'],
   },
   {
     key: 'detail',
@@ -252,6 +253,8 @@ export function applyPreset(preset: Preset, params: DevelopParams): DevelopParam
       if (typeof value === 'boolean') p[field] = value;
     } else if (field === 'toneMapper') {
       if (TONE_MAPPERS.some((m) => m.key === value)) p.toneMapper = value;
+    } else if (field === 'channelOrder') {
+      if (CHANNEL_ORDERS.some((m) => m.key === value)) p.channelOrder = value;
     } else if (field === 'anamorphicColor') {
       if (ANAMORPHIC_COLORS.some((m) => m.key === value)) p.anamorphicColor = value;
     } else if (typeof value === 'number' && Number.isFinite(value) && typeof p[field] === 'number') {

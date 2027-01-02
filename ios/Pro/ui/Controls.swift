@@ -272,6 +272,17 @@ struct ControlsPanel: View {
         TemperatureSlider(kelvin: params.temperature, defaultValue: defaults.temperature) { k in set { $0.temperature = k } }
         slider("Tint", \.tint, -Float(WhiteBalance.maxTint)...Float(WhiteBalance.maxTint))
         slider("Saturation", \.saturation, -100...100)
+        SectionLabel("Channel order")
+        Picker("Channel order", selection: Binding(
+            get: { params.channelOrder },
+            set: { o in set { $0.channelOrder = o } })) {
+            ForEach(ChannelOrder.allCases, id: \.self) { Text($0.label).tag($0) }
+        }
+        .pickerStyle(.segmented)
+        .neutralSegments()
+        .labelsHidden()
+        .padding(.vertical, 4)
+        Note(params.channelOrder.note)
     }
 
     @ViewBuilder private var primariesSliders: some View {

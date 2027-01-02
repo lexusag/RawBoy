@@ -33,8 +33,8 @@ public enum PresetGroup: String, CaseIterable, Sendable {
                       "exposure", "contrast", "lumaContrast", "highlights", "shadows", "whites", "blacks"]
         case .whiteBalance: ["temperature", "tint"]
         case .curves: ["curves"]
-        case .color: ["saturation", "redHue", "redPurity", "greenHue", "greenPurity", "blueHue", "bluePurity", "tintHue",
-                      "tintPurity"]
+        case .color: ["saturation", "channelOrder", "redHue", "redPurity", "greenHue", "greenPurity", "blueHue", "bluePurity",
+                      "tintHue", "tintPurity"]
         case .detail: ["localContrast", "highpassContrast", "grain", "grainSize", "grainRoughness", "grainColor", "bloom",
                        "anamorphic", "anamorphicColor", "anamorphicGhosts", "depthBlur", "depthFalloff", "depthEdge"]
         // Its own group, off by default: RawBoy Auto measures denoise and sharpening on each photo (its ISO and noise),
@@ -385,6 +385,7 @@ public enum Presets {
     static func get(_ p: DevelopParams, _ field: String) -> PresetValue {
         switch field {
         case "toneMapper": .text(p.toneMapper.key)
+        case "channelOrder": .text(p.channelOrder.key)
         case "anamorphicColor": .text(p.anamorphicColor.key)
         case "lut": .text(p.lut)
         case "film": .text(p.film)
@@ -412,6 +413,7 @@ public enum Presets {
         case ("colorDenoise", .text(.none)): out.colorDenoise = nil
         case let ("curves", .curves(c)): out.curves = c
         case let ("toneMapper", .text(s)): if let t = ToneMapper.fromKey(s) { out.toneMapper = t }
+        case let ("channelOrder", .text(s)): if let o = ChannelOrder.fromKey(s) { out.channelOrder = o }
         case let ("anamorphicColor", .text(s)): if let c = AnamorphicColor.fromKey(s) { out.anamorphicColor = c }
         case let ("masks", .layers(layers)):
             // Fresh ids, so two photos never share a layer id; existing brush layers belong to the photo and stay.

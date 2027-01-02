@@ -36,7 +36,7 @@ enum AssistantPhotoEdits {
         "exposure", "contrast", "lumaContrast", "highlights", "shadows", "whites", "blacks",
         "temperature", "tint", "saturation",
         "redHue", "redPurity", "greenHue", "greenPurity", "blueHue", "bluePurity", "tintHue", "tintPurity",
-        "bwFilter",
+        "bwFilter", "channelOrder",
         "curves",
         "denoise", "colorDenoise", "sharpening", "localContrast", "highpassContrast",
         "grain", "grainSize", "grainRoughness", "grainColor",
@@ -745,6 +745,11 @@ enum AssistantPhotoEdits {
                 throw opError(index, "Invalid 'bw_filter'.", allowed: AssistantPhotoSchema.bwFilters)
             }
             p.bwFilter = f
+        case "channel_order":
+            guard let s = raw.stringValue, let o = ChannelOrder.fromKey(s) else {
+                throw opError(index, "Invalid 'channel_order'.", allowed: AssistantPhotoSchema.channelOrders)
+            }
+            p.channelOrder = o
         case "color_denoise":
             if raw == .null {
                 p.colorDenoise = nil
@@ -819,6 +824,7 @@ enum AssistantPhotoEdits {
             p[keyPath: kp] = defaults[keyPath: kp]
         }
         p.bwFilter = defaults.bwFilter
+        p.channelOrder = defaults.channelOrder
         p.colorDenoise = defaults.colorDenoise
         p.anamorphicColor = defaults.anamorphicColor
         p.anamorphicGhosts = defaults.anamorphicGhosts
@@ -883,6 +889,7 @@ enum AssistantPhotoEdits {
             changed["tint"] = .double(AssistantJSON.round3(Double(params.tint)))
         }
         if params.bwFilter != defaults.bwFilter { changed["bw_filter"] = .string(params.bwFilter.key) }
+        if params.channelOrder != defaults.channelOrder { changed["channel_order"] = .string(params.channelOrder.key) }
         if params.colorDenoise != defaults.colorDenoise {
             changed["color_denoise"] = params.colorDenoise.map { .double(AssistantJSON.round3(Double($0))) } ?? .null
         }
