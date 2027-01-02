@@ -94,6 +94,13 @@ function denoiseBase(p: DevelopParams, exposure: number, shadows: number, noise:
   return { ...p, denoise, colorDenoise };
 }
 
+/** [p] with a look's own denoise on top of the auto one; display sources get none. */
+function boosted(p: DevelopParams, boost: number): DevelopParams {
+  if (p.displaySource || boost === 0) return p;
+  const [denoise, colorDenoise] = denoiseWith(p, boost);
+  return { ...p, denoise, colorDenoise };
+}
+
 /**
  * [strength] 0..100 scales the LUT and every adjustment of [look] (0 = the auto develop alone); [adjust] comes on
  * top, at full strength. When [noise] or [iso] is supplied, the base denoise adapts to the final exposure and shadows
@@ -107,20 +114,25 @@ export function applyLook(
   const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v));
   const add = (value: number, delta: number, min = -100, max = 100) => clamp(value + delta * k, min, max);
   const exposure = clamp(base.exposure + look.exposure * k + (adjust.brightness / 100) * BRIGHTNESS_EV, -5, 5);
-  const [denoise, colorDenoise] = denoiseWith(denoiseBase(base, exposure, base.shadows, noise, iso), adjust.denoise);
+  const shadows = add(base.shadows, look.shadows);
+  const lookDenoised = boosted(denoiseBase(base, exposure, shadows, noise, iso), look.denoiseBoost * k);
+  const [denoise, colorDenoise] = denoiseWith(lookDenoised, adjust.denoise);
   const developed: DevelopParams = {
     ...base,
     exposure,
     contrast: clamp(base.contrast + look.contrast * k + adjust.contrast, -100, 100),
-    lumaContrast: clamp(base.lumaContrast + adjust.lumaContrast, -100, 100),
+    lumaContrast: clamp(base.lumaContrast + look.lumaContrast * k + adjust.lumaContrast, -100, 100),
     saturation: saturation(base.saturation + look.saturation * k, adjust.saturation),
     denoise,
     colorDenoise,
     aiDenoise: clamp((base.aiDenoise ?? 0) + adjust.aiDenoise, 0, 100),
     highlights: add(base.highlights, look.highlights),
+    shadows,
     blacks: add(base.blacks, look.blacks),
     whites: add(base.whites, look.whites),
     grain: clamp(base.grain + look.grain * k + adjust.grain, 0, 100),
+    sharpening: base.displaySource ? base.sharpening : add(base.sharpening, look.sharpening, 0, 100),
+    localContrast: add(base.localContrast, look.localContrast),
     bloom: add(base.bloom, look.bloom, 0),
     highpassContrast: add(base.highpassContrast, look.highpass),
     vignetteAmount: add(base.vignetteAmount, look.vignette),
@@ -171,6 +183,7 @@ export function applyPresetOnLook(
     adjust,
     hasDenoise ? NO_NOISE : noise,
     hasDenoise ? 0 : iso,
+    hasDenoise ? 0 : look.denoiseBoost * (strength / 100),
   );
 }
 
@@ -182,11 +195,14 @@ export function applyEditsDevelop(edits: DevelopParams, adjust: Adjustments): De
   return adjustDevelop(edits, adjust);
 }
 
-/** [p] with [adjust] on top. */
-function adjustDevelop(p: DevelopParams, adjust: Adjustments, noise: NoiseLevel = NO_NOISE, iso = 0): DevelopParams {
+/** [p] with [adjust] on top. [boost] is the denoise of the look under [p], put back when the auto one is recomputed. */
+function adjustDevelop(
+  p: DevelopParams, adjust: Adjustments, noise: NoiseLevel = NO_NOISE, iso = 0, boost = 0,
+): DevelopParams {
   const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v));
   const exposure = clamp(p.exposure + (adjust.brightness / 100) * BRIGHTNESS_EV, -5, 5);
-  const [denoise, colorDenoise] = denoiseWith(denoiseBase(p, exposure, p.shadows, noise, iso), adjust.denoise);
+  const measured = denoiseBase(p, exposure, p.shadows, noise, iso);
+  const [denoise, colorDenoise] = denoiseWith(measured === p ? p : boosted(measured, boost), adjust.denoise);
   const developed: DevelopParams = {
     ...p,
     exposure,

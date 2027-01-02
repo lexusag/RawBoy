@@ -973,6 +973,8 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "Чорно-білі",
     "Auto develop, no film look" to
         "Автопроявлення, без стилю плівки",
+    "Zero grain, studio 3D render cleanliness" to
+        "Без зерна, чистота студійного 3D-рендера",
     "Soft skin tones, wide latitude" to
         "М’які тони шкіри, широка широта",
     "Warm shadows, punchier grain" to

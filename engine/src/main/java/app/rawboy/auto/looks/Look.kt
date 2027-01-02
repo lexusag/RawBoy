@@ -15,12 +15,20 @@ data class Look(
     val exposure: Float = 0f,
     val contrast: Float = 0f,
     val saturation: Float = 0f,
+    /** Contrast on luminance only, colour saturation holds. */
+    val lumaContrast: Float = 0f,
     val highlights: Float = 0f,
+    val shadows: Float = 0f,
     val blacks: Float = 0f,
     val whites: Float = 0f,
     val grain: Float = 0f,
     val bloom: Float = 0f,
     val highpass: Float = 0f,
+    /** Local contrast; negative smooths micro-surfaces. */
+    val localContrast: Float = 0f,
+    /** The look's own denoise on top of the auto one (Denoise adjustment units); display sources get none. */
+    val denoiseBoost: Float = 0f,
+    val sharpening: Float = 0f,
     val vignette: Float = 0f,
     /** Kelvin added to the white balance; + is warmer. */
     val warmth: Float = 0f,
@@ -38,6 +46,8 @@ data class Look(
     val note: String? = null,
     /** Film stock family for Film mode pickers, or null for non-film looks. */
     val filmGroup: FilmStockGroup? = null,
+    /** RawBoy Camera adds no contrast or saturation punch of its own on this look. */
+    val noCameraPunch: Boolean = false,
 ) {
     /** LutEntry id, as LutRepository names bundled LUTs. */
     val lutId: String? get() = lutFile?.let { "asset:luts/$it" }
@@ -84,6 +94,16 @@ data class LookPickerSection(
 object Looks {
     /** The auto develop alone (which already has a fine grain). */
     val NATURAL = Look("natural", "Natural", lutFile = null, note = "Auto develop, no film look")
+    /** Studio / archviz 3D render clean look: zero grain, PBR Neutral–inspired tone and albedo, smooth surfaces, crisp edges (tools/render3d_luts). */
+    val CLEAN = Look(
+        "clean", "Clean", "Clean.cube",
+        contrast = 9f, lumaContrast = 14f, saturation = 22f,
+        highlights = -6f, shadows = 15f, blacks = -8f, whites = 5f,
+        grain = -5f, bloom = 5f, highpass = 10f, localContrast = -14f,
+        denoiseBoost = 40f, sharpening = 8f, portraitRetouch = 12f,
+        noCameraPunch = true,
+        note = "Zero grain, studio 3D render cleanliness",
+    )
     /** The default: suggested for portraits and everyday scenes. */
     val PORTRA_400 = Look(
         "portra400", "Yellow Portrait 400", "Yellow Portrait 400.cube",
@@ -210,7 +230,7 @@ object Looks {
     )
 
     val ALL = listOf(
-        NATURAL, PORTRA_400, PORTRA_800, EKTAR_100, GOLD_200, SUPERIA_400, FUJI_400H,
+        NATURAL, CLEAN, PORTRA_400, PORTRA_800, EKTAR_100, GOLD_200, SUPERIA_400, FUJI_400H,
         VISION3_500T, VELVIA_50, FILM_FLASH, MOVIE_GREEN, MOVIE_GREEN_V2, REDSCALE, REDSCALE_V2, LAGOON, VIOLET_DUST, UNSEEN, TRIX_SOFT, TRIX_400, TRIX_PUSH, TRIX_HARD, DOUBLE_X, DOUBLE_X_SOFT,
     )
 

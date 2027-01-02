@@ -20,6 +20,41 @@ final class StockSelectionTests: XCTestCase {
         }
     }
 
+    func testCleanLookAppliesSpatialCleanliness() {
+        XCTAssertEqual(Looks.byId("clean"), Looks.clean)
+        XCTAssertEqual(Looks.lutGroup("asset:luts/Clean.cube"), .color)
+        XCTAssertTrue(Looks.clean.noCameraPunch)
+
+        var rawBase = DevelopParams()
+        rawBase.contrast = 15
+        rawBase.saturation = 30
+        rawBase.grain = 5
+        rawBase.denoise = 10
+        rawBase.colorDenoise = 25
+        rawBase.sharpening = 15
+
+        let full = LookApplier.apply(rawBase, look: Looks.clean, strength: 100, adjust: .none, hasFace: true)
+        XCTAssertEqual(full.lut, "asset:luts/Clean.cube")
+        XCTAssertEqual(full.grain, 0)
+        XCTAssertEqual(full.contrast, 24)
+        XCTAssertEqual(full.saturation, 52)
+        XCTAssertEqual(full.lumaContrast, 14)
+        XCTAssertEqual(full.shadows, 15)
+        XCTAssertEqual(full.localContrast, -14)
+        XCTAssertEqual(full.sharpening, 23)
+        XCTAssertEqual(full.denoise, 19.6, accuracy: 1e-3)
+        XCTAssertEqual(full.colorDenoise ?? -1, 89, accuracy: 1e-3)
+
+        var displayBase = DevelopParams()
+        displayBase.displaySource = true
+        displayBase.grain = 5
+        let display = LookApplier.apply(displayBase, look: Looks.clean, strength: 100, adjust: .none, hasFace: false)
+        XCTAssertEqual(display.grain, 0)
+        XCTAssertEqual(display.denoise, 0)
+        XCTAssertNil(display.colorDenoise)
+        XCTAssertEqual(display.sharpening, 0)
+    }
+
     func testStepAndNeighborsWrapCleanly() {
         let list = FilmLooks.all
         XCTAssertEqual(Looks.step(list, currentId: list[0].id, delta: 1)?.id, list[1].id)

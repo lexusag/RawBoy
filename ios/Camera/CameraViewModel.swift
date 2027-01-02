@@ -2443,6 +2443,7 @@ final class CameraViewModel: ObservableObject {
             p.denoise = 0
             p.colorDenoise = 0
             p.sharpening = 0
+            p.localContrast = 0
             p.skinRetouch = 0
             p.extremeHalation = false
             let params = p
@@ -2472,6 +2473,7 @@ final class CameraViewModel: ObservableObject {
         // The camera has already denoised and sharpened the preview stream.
         p.denoise = 0
         p.sharpening = 0
+        p.localContrast = 0
         p.skinRetouch = 0
         // A RAW interval series is developed without it: don't show a glow the clip won't have.
         if intervalOn { p.extremeHalation = false }
@@ -5730,6 +5732,7 @@ final class CameraViewModel: ObservableObject {
         devParams.denoise = 0
         devParams.colorDenoise = 0
         devParams.sharpening = 0
+        devParams.localContrast = 0
         devParams.skinRetouch = 0
         let lutId = devParams.lut
         let filmId = devParams.film

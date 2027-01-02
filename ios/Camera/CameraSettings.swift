@@ -367,7 +367,8 @@ struct CameraSettings: Equatable {
         p.denoise = max(p.denoise, luma)
         p.colorDenoise = max(p.colorDenoise ?? p.denoise, color)
         // Neutral and plain LUT looks start a little punchier than Auto's base; see Android CameraSettings.LOOK_*.
-        if !look.experimental {
+        // Clean has its contrast and saturation in the look itself.
+        if !look.experimental && !look.noCameraPunch {
             p.contrast = min(100, p.contrast + Self.lookContrast)
             p.saturation = min(100, p.saturation + Self.lookSaturation)
         }

@@ -12,13 +12,22 @@ public struct Look: Equatable, Hashable, Sendable, Identifiable {
     public var lutAmount: Float = 100
     public var exposure: Float = 0
     public var contrast: Float = 0
+    /** Luminance-only contrast delta (preserves colour ratios). */
+    public var lumaContrast: Float = 0
     public var saturation: Float = 0
     public var highlights: Float = 0
+    public var shadows: Float = 0
     public var blacks: Float = 0
     public var whites: Float = 0
     public var grain: Float = 0
     public var bloom: Float = 0
     public var highpass: Float = 0
+    /** Edge-aware mid-frequency detail delta (< 0 smooths surface grit while keeping geometric edges sharp). */
+    public var localContrast: Float = 0
+    /** Denoise adjustment delta (colour first, luma gently; skipped on display sources like JPEG/HEIC). */
+    public var denoiseBoost: Float = 0
+    /** Sharpening delta (skipped on display sources). */
+    public var sharpening: Float = 0
     public var vignette: Float = 0
     /** Kelvin added to the white balance; + is warmer. */
     public var warmth: Float = 0
@@ -27,6 +36,8 @@ public struct Look: Equatable, Hashable, Sendable, Identifiable {
     public var monochrome: Bool = false
     /** An unusual colour look (Redscale, Movie Green, Lagoon…): pickers list these in their own section. */
     public var experimental: Bool = false
+    /** Camera adds no film-LUT contrast/saturation punch of its own on this look. */
+    public var noCameraPunch: Bool = false
     /** Film stock id (FilmStocks) rendered instead of AgX + LUT, or nil. */
     public var film: String? = nil
     /** Film grain and halation, 100 = the stock as formation.json describes it. */
@@ -37,22 +48,35 @@ public struct Look: Equatable, Hashable, Sendable, Identifiable {
     /** Film stock family for Film mode pickers, or nil for non-film looks. */
     public var filmGroup: FilmStockGroup? = nil
 
-    init(_ id: String, _ name: String, _ lutFile: String?, contrast: Float = 0, grain: Float = 0, bloom: Float = 0,
-         highpass: Float = 0, vignette: Float = 0, warmth: Float = 0, portraitRetouch: Float = 0,
-         monochrome: Bool = false, experimental: Bool = false, film: String? = nil,
+    init(_ id: String, _ name: String, _ lutFile: String?, contrast: Float = 0, lumaContrast: Float = 0,
+         saturation: Float = 0, highlights: Float = 0, shadows: Float = 0, blacks: Float = 0, whites: Float = 0,
+         grain: Float = 0, bloom: Float = 0, highpass: Float = 0, localContrast: Float = 0,
+         denoiseBoost: Float = 0, sharpening: Float = 0, vignette: Float = 0, warmth: Float = 0,
+         portraitRetouch: Float = 0, monochrome: Bool = false, experimental: Bool = false,
+         noCameraPunch: Bool = false, film: String? = nil,
          note: String? = nil, filmGroup: FilmStockGroup? = nil) {
         self.id = id
         self.name = name
         self.lutFile = lutFile
         self.contrast = contrast
+        self.lumaContrast = lumaContrast
+        self.saturation = saturation
+        self.highlights = highlights
+        self.shadows = shadows
+        self.blacks = blacks
+        self.whites = whites
         self.grain = grain
         self.bloom = bloom
         self.highpass = highpass
+        self.localContrast = localContrast
+        self.denoiseBoost = denoiseBoost
+        self.sharpening = sharpening
         self.vignette = vignette
         self.warmth = warmth
         self.portraitRetouch = portraitRetouch
         self.monochrome = monochrome
         self.experimental = experimental
+        self.noCameraPunch = noCameraPunch
         self.film = film
         self.note = note
         self.filmGroup = filmGroup
@@ -134,6 +158,14 @@ public struct LookPickerSection: Identifiable, Sendable {
 public enum Looks {
     /** The auto develop alone (which already has a fine grain). */
     public static let natural = Look("natural", "Natural", nil, note: "Auto develop, no film look")
+    /** Studio / archviz 3D render clean look: zero grain, PBR Neutral–inspired tone/albedo, smooth micro-surfaces and crisp edges (tools/render3d_luts). */
+    public static let clean = Look("clean", "Clean", "Clean.cube",
+                                   contrast: 9, lumaContrast: 14, saturation: 22,
+                                   highlights: -6, shadows: 15, blacks: -8, whites: 5,
+                                   grain: -5, bloom: 5, highpass: 10, localContrast: -14,
+                                   denoiseBoost: 40, sharpening: 8, portraitRetouch: 12,
+                                   noCameraPunch: true,
+                                   note: "Zero grain, studio 3D render cleanliness")
     /** The default: suggested for portraits and everyday scenes. */
     public static let portra400 = Look("portra400", "Yellow Portrait 400", "Yellow Portrait 400.cube",
                                        grain: 20, bloom: 5, portraitRetouch: 20,
@@ -201,7 +233,7 @@ public enum Looks {
                                          note: "Soft cinema monochrome, open shadows")
 
     public static let all: [Look] = [
-        natural, portra400, portra800, ektar100, gold200, superia400, fuji400h,
+        natural, clean, portra400, portra800, ektar100, gold200, superia400, fuji400h,
         vision3500t, velvia50, filmFlash, movieGreen, movieGreenV2, redscale, redscaleV2, lagoon, violetDust, unseen, trixSoft, trix400, trixPush, trixHard, doubleX, doubleXSoft,
     ]
 

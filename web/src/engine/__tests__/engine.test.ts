@@ -644,8 +644,70 @@ describe('presets', () => {
     expect(lutGroup('asset:luts/Yellow Mono 400.cube')).toBe('monochrome');
     expect(lutGroup('asset:luts/Yellow Vivid 100.cube')).toBe('color');
     expect(lutGroup('asset:luts/Film Flash.cube')).toBe('color');
+    expect(lutGroup('asset:luts/Clean.cube')).toBe('color');
     expect(lutGroup(null)).toBe('color');
     expect(lookById('filmflash')).toBe(Looks.FILM_FLASH);
+    expect(lookById('clean')).toBe(Looks.CLEAN);
+  });
+
+  it('applies Clean 3D-render look with zero grain, spatial cleanliness, strength scaling, and display-source guard', () => {
+    const rawBase = developParams({
+      contrast: 15, saturation: 30, grain: 5, denoise: 10, colorDenoise: 25, sharpening: 15,
+    });
+    const full = applyLook(rawBase, Looks.CLEAN, 100, NO_ADJUSTMENTS, true);
+    expect(full.lut).toBe('asset:luts/Clean.cube');
+    expect(full.lutAmount).toBe(100);
+    expect(full.grain).toBe(0);
+    expect(full.contrast).toBe(24);
+    expect(full.lumaContrast).toBe(14);
+    expect(full.shadows).toBe(15);
+    expect(full.highlights).toBe(-6);
+    expect(full.blacks).toBe(-8);
+    expect(full.whites).toBe(5);
+    expect(full.saturation).toBe(52);
+    expect(full.bloom).toBe(5);
+    expect(full.highpassContrast).toBe(10);
+    expect(full.localContrast).toBe(-14);
+    expect(full.sharpening).toBe(23);
+    expect(full.skinRetouch).toBe(12);
+    expect(full.denoise).toBeCloseTo(19.6, 4);
+    expect(full.colorDenoise).toBeCloseTo(89, 4);
+
+    // User Denoise -100 still clears both luma and colour denoise completely.
+    const noDenoise = applyLook(rawBase, Looks.CLEAN, 100, { ...NO_ADJUSTMENTS, denoise: -100 }, false);
+    expect(noDenoise.denoise).toBe(0);
+    expect(noDenoise.colorDenoise).toBe(0);
+    expect(noDenoise.skinRetouch).toBe(0);
+
+    // Strength 0 leaves the auto base completely unchanged.
+    const zero = applyLook(rawBase, Looks.CLEAN, 0, NO_ADJUSTMENTS, true);
+    expect(zero.lut).toBeNull();
+    expect(zero.grain).toBe(5);
+    expect(zero.lumaContrast).toBe(0);
+    expect(zero.localContrast).toBe(0);
+    expect(zero.denoise).toBe(10);
+    expect(zero.colorDenoise).toBe(25);
+    expect(zero.sharpening).toBe(15);
+
+    // Display sources (JPEG/HEIC) get zero grain and the tone/LUT polish without raw denoiseBoost or sharpening.
+    const displayBase = developParams({ displaySource: true, grain: 5, denoise: 0, colorDenoise: null, sharpening: 0 });
+    const display = applyLook(displayBase, Looks.CLEAN, 100, NO_ADJUSTMENTS, false);
+    expect(display.grain).toBe(0);
+    expect(display.denoise).toBe(0);
+    expect(display.colorDenoise).toBeNull();
+    expect(display.sharpening).toBe(0);
+    expect(display.lumaContrast).toBe(14);
+    expect(display.localContrast).toBe(-14);
+  });
+
+  it('keeps the Clean look denoise under a partial preset on a measured photo', () => {
+    const base = developParams({ denoise: 10, colorDenoise: 25 });
+    const preset: Preset = { id: 'p', name: 'Vignette', groups: ['lens'], values: {} };
+    const noise = { luma: 0.02, chroma: 0.02 };
+    const plain = developAuto(base, Looks.CLEAN, 100, NO_ADJUSTMENTS, false, null, null, noise, 3200);
+    const layered = developAuto(base, Looks.CLEAN, 100, NO_ADJUSTMENTS, false, preset, null, noise, 3200);
+    expect(layered.denoise).toBeCloseTo(plain.denoise, 4);
+    expect(layered.colorDenoise).toBeCloseTo(plain.colorDenoise!, 4);
   });
 
   const edited = developParams({
