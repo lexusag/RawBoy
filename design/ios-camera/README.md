@@ -24,7 +24,7 @@ Pages:
 | 21 B&W toggle | B&W beside the shutter; sideways a chip beside the film name |
 | 22 Timelapse | in code: quick timelapse, editor, export, gallery, free space. Tile 6b: the line about the iPhone backup. Interval mode: page 43; the screens without RAW: page 44 |
 | 23 Tracking | subject tracking: tap to track, states and settings |
-| 25 Film effects | FX button beside the shutter: light leak and frame panel, dots, Effects section in Settings; landscape chips |
+| 25 Film effects | FX button beside the shutter: light leak, Extreme halation and frame panel, dots, Effects section in Settings; landscape chips |
 | 26 Video stabilization | stabilization button: on / off / recording, both orientations |
 | 27 Manual panel | manual panel over the picture, video and photo |
 | 28 Merge button | Burst merge button beside the flash (On, Auto, Off, capturing, stacking: the sheets spring together and open beside the frame count, unsaved), seconds on the shutter, "Hold still"; a long save shows on the gallery button |
