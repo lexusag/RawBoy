@@ -12,7 +12,7 @@ import { HelpDialog, isHelpShortcut, type HelpSection } from './ui/common/HelpDi
 import { AppNavContext, TAB_NAMES, type TabNames } from './ui/common/AppNav';
 import { PRO_HELP } from './ui/pro/help';
 import { AUTO_HELP } from './ui/auto/help';
-import { BrowserApp } from './ui/browser/BrowserApp';
+import { BrowserApp, openPhotos } from './ui/browser/BrowserApp';
 import { BrowserStore } from './ui/browser/BrowserStore';
 import type { EditsSidecar } from './engine/browse/XmpSidecar';
 import { BROWSER_HELP } from './ui/browser/help';
@@ -23,6 +23,7 @@ import { versionLabel } from './ui/common/version';
 import { SCOPES } from './hotkeys/commands';
 import { hotkeys } from './hotkeys/Hotkeys';
 import { HotkeysDialog } from './hotkeys/HotkeysDialog';
+import { PHOTO_ACCEPT, pickFiles } from './ui/common/files';
 import { createLeaveGuard } from './ui/common/leaveGuard';
 import { PHONE_SCREEN, useMediaQuery } from './ui/common/useMediaQuery';
 
@@ -106,6 +107,16 @@ const isLutFile = (f: File) => /\.(cube|png)$/i.test(f.name);
 /** Not a phone or tablet on its own. */
 const HAS_KEYBOARD = window.matchMedia('(any-hover: hover)').matches;
 
+/** Open, by a key of the user's (the website has none for it from the start; the Windows app has its own Open). */
+async function openIn(tab: TabId) {
+  if (tab === 'browser') return openPhotos(browser);
+  if (tab === 'auto' ? auto.state.export != null : pro.busy) return;
+  const files = await pickFiles(tab === 'auto', PHOTO_ACCEPT);
+  if (!files.length) return;
+  if (tab === 'auto') auto.add(files);
+  else void pro.open(files[0]);
+}
+
 /** The store whose messages show in [tab]; the Packer has none, so RawBoy's do there. */
 const storeOf = (tab: TabId) => stores[tab === 'pack' ? 'pro' : tab];
 
@@ -170,6 +181,7 @@ export function App({ desktop }: { desktop?: DesktopParts }) {
   }, [openHelp]);
 
   useEffect(() => hotkeys.setActions({
+    'app.open': () => void openIn(document.body.dataset.tab as TabId),
     'app.modePro': () => setTab('pro'),
     'app.modeAuto': () => setTab('auto'),
     'app.modeBrowse': () => setTab('browser'),

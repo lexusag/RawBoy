@@ -21,6 +21,10 @@ private let panelMax: CGFloat = 320
 private let histogramHeight: CGFloat = 56
 
 struct EditorScreen: View {
+    #if os(macOS)
+    /** For the keys in the tooltips. */
+    @ObservedObject var hotkeys = Hotkeys.shared
+    #endif
     @ObservedObject var vm: EditorViewModel
     @ObservedObject var session: PhotoSession
     /** nil (RawBoy Desktop): there is only one place to open from. */

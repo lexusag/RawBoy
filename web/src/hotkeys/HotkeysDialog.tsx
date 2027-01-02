@@ -48,7 +48,7 @@ export function HotkeysDialog({ onDismiss }: { onDismiss: () => void }) {
   // The page's own keys shouldn't work behind it.
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (e.key === 'Tab' || e.key === 'Enter' || e.key === ' ') return;
+      if (e.key === 'Tab') return;
       e.stopPropagation();
       if (e.key !== 'Escape') return;
       e.preventDefault();

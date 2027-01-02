@@ -7,6 +7,8 @@ import ViewerUI
 /** The window's content: the editor, a drop target for photos, the toast and the window title. */
 struct DesktopRoot: View {
     @ObservedObject var model: DesktopModel
+    /** For the keys in the tooltips. */
+    @ObservedObject var hotkeys = Hotkeys.shared
     @State private var dropping = false
 
     var body: some View {
@@ -125,6 +127,8 @@ struct DesktopRoot: View {
 /** Video mode's New Project, in the title bar. The menu's command and ⌘N do the same. */
 struct NewProjectButton: View {
     @ObservedObject var video: VideoEditorModel
+    /** For the keys in the tooltips. */
+    @ObservedObject var hotkeys = Hotkeys.shared
 
     var body: some View {
         Button { video.newProject() } label: {

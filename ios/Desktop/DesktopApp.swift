@@ -63,6 +63,7 @@ struct RawBoyDesktopApp: App {
                 .tabItem { Label("Claude", systemImage: "sparkles") }
             }
             .tint(DesktopTheme.amber)
+            .background(SettingsWindowMark())
         }
     }
 }

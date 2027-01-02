@@ -817,7 +817,6 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
 
   // For keys the user gives to what has none from the start (the others are pressed as their usual key).
   const actions: Record<string, () => void> = {
-    'app.open': () => void open(),
     'pro.clipping': () => setClipWarning((on) => !on),
     'pro.exposureUp': () => nudgeExposure(0.1),
     'pro.exposureDown': () => nudgeExposure(-0.1),
@@ -834,10 +833,10 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
   const ready = useRef(false);
   ready.current = hasImage && !busy;
   useEffect(() => hotkeys.setActions(Object.fromEntries(Object.keys(latestActions.current).map((id) => [id, () => {
-    if (isTabShown('pro') && (id === 'app.open' ? !store.busy : ready.current)) latestActions.current[id]();
-  }]))), [store]);
+    if (isTabShown('pro') && ready.current) latestActions.current[id]();
+  }]))), []);
   useEffect(() => {
-    hotkeys.tool = looksAt ? 'looks' : tool;
+    hotkeys.tool = looksAt ? 'looks' : tool === 'presets' ? null : tool;
     return () => {
       hotkeys.tool = null;
     };

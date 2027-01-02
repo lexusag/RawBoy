@@ -10,11 +10,18 @@ const isTextEntry = (t: EventTarget | null) =>
   t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement || (t instanceof HTMLElement && t.isContentEditable)
   || (t instanceof HTMLInputElement && !['range', 'checkbox', 'radio', 'button'].includes(t.type));
 
+/** What the browser or Windows does by itself with these, which is never wanted for a key that was given away. */
+const isTheirs = (e: KeyboardEvent) => e.ctrlKey || e.metaKey || e.altKey || /^F\d+$/.test(e.key);
+
 const dialogOpen = () => document.querySelector('.dialog, [role="dialog"], [aria-modal="true"], dialog[open]') != null;
 
 /** The commands of the website, or of the Windows app, with the keys they have there. */
-export function commandsFor(where: 'web' | 'win'): HotkeyCommand[] {
-  return COMMANDS.filter((c) => !c.only || c.only === where).map((c) => (where === 'web' && c.web ? { ...c, keys: c.web } : c));
+export function commandsFor(where: 'web' | 'win', apple = isApple): HotkeyCommand[] {
+  return COMMANDS.filter((c) => !c.only || c.only === where).map((c) => {
+    if (where === 'web' && c.web) return { ...c, keys: c.web };
+    // Redo's second key is Windows' alone: ⌘Y is the browser's history.
+    return where === 'web' && apple && c.id === 'app.redo' ? { ...c, keys: c.keys.filter((k) => k !== 'Mod+y') } : c;
+  });
 }
 
 /**
@@ -23,7 +30,7 @@ export function commandsFor(where: 'web' | 'win'): HotkeyCommand[] {
  */
 export class Hotkeys {
   map: KeyMap;
-  /** Pro's open tool, or the Look selector while it is over the photo. */
+  /** Pro's open tool (not Presets, which has no keys), or the Look selector while it is over the photo. */
   tool: string | null = null;
   private listeners = new Set<() => void>();
   private actions: Record<string, () => void> = {};
@@ -113,6 +120,7 @@ export class Hotkeys {
   private scopes(): Scope[] {
     if (document.body.dataset.tab !== 'pro') return ['app'];
     if (this.tool == null) return ['pro', 'app'];
+    if (this.tool === 'looks') return ['looks', 'pro', 'app'];
     return [this.tool as Scope, 'tools', 'pro', 'app']; // tools without keys of their own have no commands
   }
 
@@ -129,16 +137,18 @@ export class Hotkeys {
     if (!chord) return;
     const what = this.map.decide(chord, this.scopes());
     if (what.kind === 'pass') return;
+    // A dialog's own keys (Space on a button) are its own, and nothing works behind it. Help's key closes Help.
+    if (dialogOpen() && !(what.kind === 'press' && what.command.id === 'app.help')) return;
     e.stopImmediatePropagation();
     if (what.kind === 'block') {
       // Not the browser's Print or Save in its place.
-      if (e.ctrlKey || e.metaKey || /^F\d+$/.test(e.key)) e.preventDefault();
+      if (isTheirs(e)) e.preventDefault();
     } else if (what.kind === 'run') {
       e.preventDefault();
       if (!e.repeat) this.run(what.command);
     } else {
-      e.preventDefault();
-      this.press(what.chord, 'keydown', e.target ?? document.body, e.repeat);
+      // Not taken: a slider or a button keeps what it does with the key.
+      if (this.press(what.chord, 'keydown', e.target ?? document.body, e.repeat) || isTheirs(e)) e.preventDefault();
     }
   };
 

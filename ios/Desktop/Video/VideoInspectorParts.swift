@@ -633,6 +633,8 @@ struct VideoLevels: @unchecked Sendable {
  */
 struct VideoLooks: View {
     @ObservedObject var model: VideoEditorModel
+    /** For the keys in the tooltips. */
+    @ObservedObject var hotkeys = Hotkeys.shared
     let clip: VideoClip
     @State private var frame: CVPixelBuffer?
     @State private var films = false

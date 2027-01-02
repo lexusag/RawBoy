@@ -20,6 +20,9 @@ final class Hotkeys: ObservableObject {
     private var recordingWindow: NSWindow?
     private var onStop: (() -> Void)?
 
+    /** The Settings window, whose keys are its own. */
+    fileprivate(set) weak var settingsWindow: NSWindow?
+
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         map = KeyMap(json: defaults.string(forKey: Self.settingsKey))
@@ -81,6 +84,21 @@ final class Hotkeys: ObservableObject {
         }
         if event.type == .keyDown, !event.isARepeat, let chord = Chord(event) { recorder(chord) }
         return true
+    }
+}
+
+/** Tells [Hotkeys] which window is Settings (SwiftUI gives it no name of ours). */
+struct SettingsWindowMark: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView { MarkView() }
+
+    func updateNSView(_ view: NSView, context: Context) {}
+
+    @MainActor
+    final class MarkView: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let window { Hotkeys.shared.settingsWindow = window }
+        }
     }
 }
 

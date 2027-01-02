@@ -110,6 +110,12 @@ describe('the commands', () => {
   });
 });
 
+it('Redo has Ctrl+Y, but not ⌘Y, which is the browser’s', () => {
+  const redo = (apple: boolean) => commandsFor('web', apple).find((c) => c.id === 'app.redo')!.keys;
+  expect(redo(false)).toEqual(['Mod+Shift+z', 'Mod+y']);
+  expect(redo(true)).toEqual(['Mod+Shift+z']);
+});
+
 describe('a key map', () => {
   const inPro: Scope[] = ['pro', 'app'];
   const inMasks: Scope[] = ['masks', 'tools', 'pro', 'app'];

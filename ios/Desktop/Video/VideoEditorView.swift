@@ -604,20 +604,20 @@ struct VideoEditBar: View {
             VideoTool("scissors", "Split", "Cut what is under the playhead in two\(hotkey("video.split"))", words: words) { model.splitAtPlayhead() }
             VideoTool("arrow.right.to.line", "Start here", "The clip under the playhead starts here\(hotkey("video.trimStart"))", words: words) { model.trimStartAtPlayhead() }
             VideoTool("arrow.left.to.line", "End here", "The clip under the playhead ends here\(hotkey("video.trimEnd"))", words: words) { model.trimEndAtPlayhead() }
-            VideoTool("snowflake", "Freeze", "Hold this frame for two seconds", words: words) { model.freezeFrame() }
+            VideoTool("snowflake", "Freeze", "Hold this frame for two seconds\(hotkey("video.freezeFrame"))", words: words) { model.freezeFrame() }
             VideoTool("bookmark", "Marker", "Add or remove a marker at the playhead\(hotkey("video.marker"))", words: words) { model.toggleMarker() }
         }
         .disabled(model.shown.clips.isEmpty)
-        VideoTool("trash", "Delete", "Remove what is selected (⌫)", words: words) { model.deleteSelected() }.disabled(model.selected == nil)
+        VideoTool("trash", "Delete", "Remove what is selected\(hotkey("video.delete"))", words: words) { model.deleteSelected() }.disabled(model.selected == nil)
     }
 
     /** Snapping and the timeline's zoom. */
     @ViewBuilder
     private var view: some View {
         icon("arrow.right.and.line.vertical.and.arrow.left", "Snapping", "Edges stick to cuts, markers, beats and the playhead\(hotkey("video.snapping"))", on: model.snapping) { model.snapping.toggle() }
-        icon("minus.magnifyingglass", "Shorter timeline", "Shorter timeline (-)") { model.timelineZoom(1 / 1.5) }
-        icon("arrow.left.and.right.square", "Whole timeline", "Show the whole timeline (0)") { model.timelineZoom(nil) }
-        icon("plus.magnifyingglass", "Longer timeline", "Longer timeline (=)") { model.timelineZoom(1.5) }
+        icon("minus.magnifyingglass", "Shorter timeline", "Shorter timeline\(hotkey("video.zoomOut"))") { model.timelineZoom(1 / 1.5) }
+        icon("arrow.left.and.right.square", "Whole timeline", "Show the whole timeline\(hotkey("video.zoomAll"))") { model.timelineZoom(nil) }
+        icon("plus.magnifyingglass", "Longer timeline", "Longer timeline\(hotkey("video.zoomIn"))") { model.timelineZoom(1.5) }
     }
 
     private func icon(_ symbol: String, _ name: String, _ help: String, on: Bool? = nil, _ run: @escaping () -> Void) -> some View {

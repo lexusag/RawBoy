@@ -44,6 +44,10 @@ struct CensorPanelActions {
  * ellipses, rectangles, stripes and what is painted on it (CensorOverlay).
  */
 struct CensorPanel: View {
+    #if os(macOS)
+    /** For the keys in the tooltips. */
+    @ObservedObject var hotkeys = Hotkeys.shared
+    #endif
     let layers: [CensorLayer]
     let selectedId: String?
     let shapeId: String?

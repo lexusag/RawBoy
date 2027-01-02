@@ -297,6 +297,8 @@ final class KeyboardShortcuts {
     private func dispatch(_ event: NSEvent) -> NSEvent? {
         let hotkeys = Hotkeys.shared
         if hotkeys.take(event) { return nil }
+        // Nothing works behind Settings, and its buttons and switches keep their keys.
+        if let settings = hotkeys.settingsWindow, event.window === settings { return event }
         let map = hotkeys.map
         guard !map.changed.isEmpty, !MenuTracking.isOpen, !typing, let chord = Chord(event) else { return handle(event) }
         if event.type == .keyUp {

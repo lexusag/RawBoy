@@ -74,6 +74,8 @@ let videoHelp: [HelpSection] = [
 /** The "?" button; `showingHelp` also opens its sheet from the Help menu (⌘/). */
 struct VideoHelpButton: View {
     @ObservedObject var model: VideoEditorModel
+    /** For the keys in the tooltips. */
+    @ObservedObject var hotkeys = Hotkeys.shared
 
     var body: some View {
         HelpButton("RawBoy Video", sections: Hotkeys.shared.help([.app, .video]) + videoHelp, isPresented: $model.showingHelp)
