@@ -37,4 +37,12 @@ final class ChannelOrderTests: XCTestCase {
         let unknown = text.replacingOccurrences(of: "gbr", with: "rrr")
         XCTAssertEqual(Edits.decode(unknown, defaults: DevelopParams())?.channelOrder, .rgb)
     }
+
+    func testIsKeptInColorPresets() throws {
+        var p = DevelopParams()
+        p.channelOrder = .gbr
+        let presets = try Presets.decode(Presets.encode([Presets.capture("IR", p, [.color])]))
+        let preset = try XCTUnwrap(presets.first)
+        XCTAssertEqual(Presets.apply(preset, DevelopParams()).channelOrder, .gbr)
+    }
 }
