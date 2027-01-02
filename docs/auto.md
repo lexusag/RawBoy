@@ -88,6 +88,10 @@ grid when it was the last).
 the batch after asking; the files and exported photos stay.
 **Undo** and **Redo** (arrows in the photo view's top bar; Ctrl/⌘ Z and Shift Ctrl/⌘ Z on the web) take back the
 photo's edits one step at a time: a look, a slider drag, a preset, a turn, Apply to all.
+**Histogram** (web in wide windows of 1100 px or more, RawBoy Desktop): above the panel, the red, green and blue levels of
+the developed photo with the share of crushed shadows and clipped highlights, as in Pro. Click it to mark those pixels
+blue and red on the photo.
+
 **Apply to all** copies the look (and the Looks/Film mode), strength, warmth, tint, contrast, saturation, grain and retouch to
 every photo, including photos still being analysed, which keep it instead of their suggested look (brightness and
 denoise stay per photo). **🎲 Leak** (in the Look / Adjust tab bar; web, Android, iOS, RawBoy Desktop) places a random generated film leak or defect on top of the photo's look or preset; tapping again rerolls it, and × or a long-press removes it (open in the RawBoy tab to move, stretch or fine-tune it). **Copy previous** (at the end of the Look / Adjust tabs) copies the same settings, plus

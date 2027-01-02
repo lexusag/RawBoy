@@ -22,6 +22,7 @@ let autoHelp = [
         HelpItem("Space, ⌫", "Next and previous photo, as ← and →; also right after using a slider. The photos next to the open one are prepared ahead, so stepping to them is quick."),
         HelpItem("⌦ (fn-Delete)", "Take this photo out of the batch (the file stays) and go on to the next."),
         HelpItem("C", "Crop & rotate; C, Return or Esc puts it down again (the crop stays as drawn)."),
+        HelpItem("Histogram", "Above the panel's sections: red, green and blue levels of the developed photo, with the share of crushed shadows (left) and clipped highlights (right). Click it to mark them blue and red on the photo."),
         HelpItem("Panel", "Look (or Film): Looks or Film, Strength and every look as a thumbnail; click one to use it. Light: Brightness, Contrast, Luma contrast (contrast that leaves colour alone). Colour: Pick white balance, Warmth, Tint, Saturation. Detail: Grain, Denoise, AI denoise (experimental, Mac: a neural denoiser on top of the measured denoise, shown at 100% and in exports). Retouch: a natural portrait retouch (40 is about Reblum Natural 40) on top of the look or preset; Apply to All and Copy copy it. Click a section's name to open or close it; an amber dot and the arrow beside it reset that section."),
         HelpItem("Pick white balance", "Colour section: click something in the photo that should be neutral grey, and Warmth and Tint make it grey."),
         HelpItem("Double-click", "100% view at that point; drag to pan, double-click again to go back. A trackpad pinch zooms too."),
