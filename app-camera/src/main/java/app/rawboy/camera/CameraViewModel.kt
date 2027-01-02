@@ -4394,6 +4394,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     fun setVideoAspect(aspect: app.rawboy.lens.FrameAspect) {
         if (_recordingMs.value != null) return
         change { it.copy(videoAspect = aspect) }
+        // RAW video's viewfinder is cut to the take's shape when the session starts.
+        syncVideoSession()
     }
     fun setPhotoFrame(frame: PhotoFrame) = change {
         it.copy(
@@ -4467,9 +4469,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             tiltFilter.reset()
             _tilt.value = null
         }
-        if (prev.videoMotionData != next.videoMotionData) {
-            applyStabilization()
-            if (_recordingMs.value == null) syncVideoSession()
+        if (prev.videoMotionData != next.videoMotionData) applyStabilization()
+        // Easy mode records 16:9 without motion data, whatever is stored.
+        if (_recordingMs.value == null && (prev.videoMotionData != next.videoMotionData || prev.videoShape != next.videoShape)) {
+            syncVideoSession()
         }
         syncSnapFocus()
         syncRawRing()
@@ -4607,6 +4610,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 videoStabilizationMode = prev.videoStabilizationMode, video4k = prev.video4k,
                 videoFps = prev.videoFps, videoTenBit = prev.videoTenBit,
                 videoHorizonLock = prev.videoHorizonLock, videoSavedFiles = prev.videoSavedFiles,
+                videoAspect = prev.videoAspect,
             ) else it
         }
         change { next }
@@ -4656,12 +4660,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
         if (!recording) {
             if (prev.videoFps != next.videoFps) controller.setVideoFps(activeVideoFps())
-            if (prev.video4k != next.video4k || prev.videoTenBit != next.videoTenBit || prev.videoMotionData != next.videoMotionData) {
+            if (prev.video4k != next.video4k || prev.videoTenBit != next.videoTenBit ||
+                prev.videoMotionData != next.videoMotionData || prev.videoShape != next.videoShape
+            ) {
                 syncVideoSession()
-            }
-            // RAW video's viewfinder is cut to the take's shape when the session starts.
-            if (prev.videoMotionData == next.videoMotionData && prev.videoShape != next.videoShape && controller.rawVideoSession) {
-                if (activeCaptures == 0) restartCamera() else restartAfterCapture = true
             }
         }
         if ((prev.saveDepth != next.saveDepth || prev.depthSource != next.depthSource) && !recording) {

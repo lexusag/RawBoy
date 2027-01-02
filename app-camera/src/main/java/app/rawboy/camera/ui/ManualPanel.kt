@@ -477,15 +477,19 @@ private fun spokenName(c: ManualControl, video: Boolean): String = when (c) {
 @Composable
 private fun FramePicker(vm: CameraViewModel, video: Boolean, tick: () -> Unit, modifier: Modifier) {
     val settings by vm.settings.collectAsStateWithLifecycle()
+    // Enhanced stabilization records 16:9 only: no shapes to pick.
+    val switchesOnly = video && settings.videoMotionData
     @Composable
     fun switches(grid: Boolean) = FrameSwitch(
-        if (grid) tr("Grid") else tr("Level"), grid, if (grid) settings.showGrid else settings.showLevel, wide = video,
+        if (grid) tr("Grid") else tr("Level"), grid, if (grid) settings.showGrid else settings.showLevel, wide = switchesOnly,
     ) { on ->
         tick()
         if (grid) vm.setShowGrid(on) else vm.setShowLevel(on)
     }
-    // Enhanced stabilization records 16:9 only: no shapes to pick.
-    if (video && settings.videoMotionData) {
+    // A take keeps the shape it started with.
+    val recording = vm.recordingMs.collectAsStateWithLifecycle().value != null
+    val locked = video && recording
+    if (switchesOnly) {
         Row(modifier, Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
             switches(true)
             switches(false)
@@ -506,7 +510,8 @@ private fun FramePicker(vm: CameraViewModel, video: Boolean, tick: () -> Unit, m
                         .bringIntoViewRequester(views.getValue(shape))
                         .heightIn(min = 48.dp)
                         .widthIn(min = 44.dp)
-                        .selectable(on, role = Role.RadioButton) {
+                        .alpha(if (locked) 0.35f else 1f)
+                        .selectable(on, enabled = !locked, role = Role.RadioButton) {
                             tick()
                             if (video) vm.setVideoAspect(shape) else vm.setFrameAspect(shape)
                         }
