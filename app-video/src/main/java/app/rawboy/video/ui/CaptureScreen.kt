@@ -66,6 +66,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.rawboy.gimbal.Gimbal
 import app.rawboy.gl.RawPreviewFrames
+import app.rawboy.video.DEFAULT_MONITOR_MODE
 import app.rawboy.video.MonitorMode
 import app.rawboy.video.VideoUiState
 import app.rawboy.video.capture.RawVideoCameraController
@@ -717,7 +718,7 @@ private fun PortraitControlDeck(
 ) {
     val manualExposure = state.exposure.shutterPreset.isManual || state.exposure.manualIso != null
     val expModified = manualExposure || abs(state.exposure.evCompensation) > 0.05f || state.lockOnRecord
-    val lookModified = state.monitorMode != MonitorMode.GRADED || abs(state.monitorExposureEv) > 0.05f
+    val lookModified = state.monitorMode != DEFAULT_MONITOR_MODE || abs(state.monitorExposureEv) > 0.05f
     val fmtSummary = VideoUiHelpers.formatSummary(
         crop = state.cropPreset,
         frameRate = state.frameRate,
@@ -829,7 +830,7 @@ private fun LandscapeControlRail(
 ) {
     val manualExposure = state.exposure.shutterPreset.isManual || state.exposure.manualIso != null
     val expModified = manualExposure || abs(state.exposure.evCompensation) > 0.05f || state.lockOnRecord
-    val lookModified = state.monitorMode != MonitorMode.GRADED || abs(state.monitorExposureEv) > 0.05f
+    val lookModified = state.monitorMode != DEFAULT_MONITOR_MODE || abs(state.monitorExposureEv) > 0.05f
 
     Row(modifier = Modifier.fillMaxSize().background(VideoColors.GraphiteSurface)) {
         VerticalDivider(color = VideoColors.Hairline, thickness = 1.dp)

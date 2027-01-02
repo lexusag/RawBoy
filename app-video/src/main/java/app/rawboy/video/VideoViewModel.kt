@@ -68,6 +68,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.NonCancellable
@@ -98,7 +100,14 @@ enum class MonitorMode(val label: String, val chipLabel: String) {
 
     /** Always use low-power ungraded Rec.709 preview (and 12 fps preview while recording). */
     FAST_ALWAYS("Fast Raw", "MON Fast"),
+    ;
+
+    /** Every how many preview frames are shown while recording. */
+    val previewStride: Int get() = if (this == GRADED) 1 else 2
 }
+
+/** What a new install monitors with: the full look while framing, the fast preview while recording. */
+val DEFAULT_MONITOR_MODE = MonitorMode.FAST_ON_REC
 
 data class VideoUiState(
     val screen: AppScreen = AppScreen.CAPTURE,
@@ -123,7 +132,7 @@ data class VideoUiState(
     val lockOnRecord: Boolean = false,
     /** The lock came from a long press on the viewfinder (the HUD shows it on the spot). */
     val lockedAtSpot: Boolean = false,
-    val monitorMode: MonitorMode = MonitorMode.GRADED,
+    val monitorMode: MonitorMode = DEFAULT_MONITOR_MODE,
     val exposure: RawVideoCameraController.ExposureControl = RawVideoCameraController.ExposureControl(),
     val telemetry: RawVideoCameraController.LiveTelemetry = RawVideoCameraController.LiveTelemetry(),
     val viewfinderFrame: ViewfinderRenderer.Frame? = null,
@@ -366,6 +375,13 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         looks = subjectFinder.looks,
     )
 
+    // Both are set in `init` by restoreSettings, so they have to be declared above it.
+    /** Remembers the crop preset active before turning GYRO on, so turning GYRO off restores it unless the user changed crop manually. */
+    private var cropPresetBeforeGyro: RbrawFormat.CropPreset? = null
+
+    /** The saved lens, when this phone still has it. */
+    private var restoredLens: RawVideoCameraController.RawLens? = null
+
     init {
         viewModelScope.launch { transfer.state.collect { s -> _ui.update { it.copy(transfer = s) } } }
         // Linked shader binaries on disk: without them every viewfinder (Capture, Player, each clip opened) compiled the
@@ -389,6 +405,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
             }
         }
         viewModelScope.launch { follower.following.collect { on -> _ui.update { it.copy(following = on) } } }
+        restoreSettings()
         // Denoise on export is opt-in and remembered: the last choice comes back, Off the first time.
         val savedDenoise = VideoDenoise.Level.entries.firstOrNull { it.name == settings.getString(KEY_EXPORT_DENOISE, null) }
         if (savedDenoise != null) _ui.update { it.copy(exportSettings = it.exportSettings.copy(denoise = savedDenoise)) }
@@ -408,7 +425,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
             showToast(msg)
         }
 
-        val initialLens = camera.activeLens
+        val initialLens = restoredLens ?: camera.activeLens
         val hwCaps = runCatching { LiveHwVideoRecorder.queryHardwareEncoders() }.getOrNull()
         _ui.update {
             it.copy(
@@ -425,10 +442,78 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
                 ssdMeasuredMBps = ssdStore.measuredMBps,
                 ssdFallbackToPhone = ssdStore.fallbackToPhone,
             ) }
+        restoreCameraSettings(initialLens)
+        saveSettingsOnChange()
         refreshStorageEstimate()
         refreshSsd()
         rebuildShaderParams()
         thermal.start()
+    }
+
+    /** Puts the choices of the last run into the UI state, before the camera is told about them. */
+    private fun restoreSettings() {
+        val saved = SavedSettings.from { settings.getString(it, null) }
+        restoredLens = camera.lenses.firstOrNull { SavedSettings.lensKey(it.cameraId, it.physicalId) == saved.lens }
+        cropPresetBeforeGyro = saved.cropBeforeGyro
+        _ui.update {
+            it.copy(
+                cropPreset = saved.crop,
+                recordingCodec = saved.codec,
+                hwBitratePreset = saved.hwBitrate,
+                sensorBusFormat = saved.sensorBus,
+                frameRate = saved.frameRate,
+                motionData = saved.motionData,
+                monitorMode = saved.monitorMode,
+                selectedLook = it.looks.firstOrNull { look -> look.id == saved.look } ?: it.selectedLook,
+                exportSettings = it.exportSettings.copy(
+                    resolution = SavedSettings.exportResolution(settings.getString(SavedSettings.EXPORT_RESOLUTION, null))
+                        ?: it.exportSettings.resolution,
+                    bitrate = SavedSettings.exportBitrate(settings.getString(SavedSettings.EXPORT_BITRATE, null))
+                        ?: it.exportSettings.bitrate,
+                    stabilize = settings.getBoolean(SavedSettings.EXPORT_STABILIZE, it.exportSettings.stabilize),
+                ),
+            )
+        }
+    }
+
+    /** Hands the restored choices to the camera, dropping what [lens] (or the phone) can't do. */
+    private fun restoreCameraSettings(lens: RawVideoCameraController.RawLens?) {
+        val state = _ui.value
+        val codec = state.recordingCodec.takeIf { it != RbrawFormat.RecordingCodec.LOG_AV1 || state.hwAv1Supported }
+            ?: RbrawFormat.RecordingCodec.LOSSLESS10
+        val bus = state.sensorBusFormat.takeIf { lens != null && camera.supportsRaw10(lens) } ?: RbrawFormat.SensorBusFormat.RAW16
+        val rate = state.frameRate.takeIf { lens == null || camera.supports(lens, it) } ?: RbrawFormat.FrameRate.FPS_24
+        restoredLens?.let(camera::selectLens)
+        camera.setCropPreset(state.cropPreset)
+        camera.setSensorBusFormat(bus)
+        camera.setFrameRate(rate)
+        camera.setMotionData(state.motionData)
+        camera.previewStrideWhileRecording = state.monitorMode.previewStride
+        _ui.update { it.copy(recordingCodec = codec, sensorBusFormat = bus, frameRate = rate) }
+    }
+
+    /** Saves the capture choices whenever one of them changes, whatever changed it. */
+    private fun saveSettingsOnChange() {
+        viewModelScope.launch {
+            _ui.map { state ->
+                SavedSettings(
+                    lens = state.activeLens?.let { SavedSettings.lensKey(it.cameraId, it.physicalId) },
+                    crop = state.cropPreset,
+                    codec = state.recordingCodec,
+                    hwBitrate = state.hwBitratePreset,
+                    sensorBus = state.sensorBusFormat,
+                    frameRate = state.frameRate,
+                    motionData = state.motionData,
+                    cropBeforeGyro = cropPresetBeforeGyro,
+                    monitorMode = state.monitorMode,
+                    look = state.selectedLook.id,
+                )
+            }.distinctUntilChanged().collect { saved ->
+                val edit = settings.edit()
+                saved.toStrings().forEach { (key, value) -> edit.putString(key, value) }
+                edit.apply()
+            }
+        }
     }
 
     fun onPermissionsReady(hasAudio: Boolean) {
@@ -502,9 +587,6 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         refreshStorageEstimate()
     }
 
-    /** Remembers the crop preset active before turning GYRO on, so turning GYRO off restores it unless the user changed crop manually. */
-    private var cropPresetBeforeGyro: RbrawFormat.CropPreset? = null
-
     fun selectCrop(preset: RbrawFormat.CropPreset) {
         if (_ui.value.recording) return
         cropPresetBeforeGyro = null
@@ -560,10 +642,15 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
         camera.setFrameRate(defaultRate)
         camera.setSensorBusFormat(defaultBus)
         camera.setMotionData(false)
-        camera.previewStrideWhileRecording = 1
+        camera.previewStrideWhileRecording = DEFAULT_MONITOR_MODE.previewStride
         camera.updateExposure(defaultExp)
         ssdStore.recordToSsd = false
-        settings.edit().putBoolean(KEY_LOCK_ON_RECORD, false).apply()
+        settings.edit()
+            .putBoolean(KEY_LOCK_ON_RECORD, false)
+            .remove(SavedSettings.EXPORT_RESOLUTION)
+            .remove(SavedSettings.EXPORT_BITRATE)
+            .remove(SavedSettings.EXPORT_STABILIZE)
+            .apply()
 
         _ui.update {
             it.copy(
@@ -576,11 +663,12 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
                 motionData = false,
                 lockOnRecord = false,
                 lockedAtSpot = false,
-                monitorMode = MonitorMode.GRADED,
+                monitorMode = DEFAULT_MONITOR_MODE,
                 exposure = defaultExp,
                 selectedLook = defaultLook,
                 monitorExposureEv = 0f,
                 monitorWarmth = 0f,
+                exportSettings = ExportSettings(denoise = it.exportSettings.denoise),
             )
         }
         refreshStorageEstimate()
@@ -615,7 +703,7 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun setMonitorMode(mode: MonitorMode) {
-        camera.previewStrideWhileRecording = if (mode == MonitorMode.GRADED) 1 else 2
+        camera.previewStrideWhileRecording = mode.previewStride
         _ui.update { it.copy(monitorMode = mode) }
     }
 
@@ -1808,8 +1896,14 @@ class VideoViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun changeExportSettings(settings: ExportSettings) {
+        val before = _ui.value.exportSettings
         _ui.update { it.copy(exportSettings = settings) }
-        this.settings.edit().putString(KEY_EXPORT_DENOISE, settings.denoise.name).apply()
+        val edit = this.settings.edit().putString(KEY_EXPORT_DENOISE, settings.denoise.name)
+        // Only what was picked here: the dialog lowers resolution and stabilization for takes that can't have them.
+        if (settings.resolution != before.resolution) edit.putString(SavedSettings.EXPORT_RESOLUTION, settings.resolution.name)
+        if (settings.bitrate != before.bitrate) edit.putString(SavedSettings.EXPORT_BITRATE, settings.bitrate.name)
+        if (settings.stabilize != before.stabilize) edit.putBoolean(SavedSettings.EXPORT_STABILIZE, settings.stabilize)
+        edit.apply()
     }
 
     fun dismissExportDialog() {
