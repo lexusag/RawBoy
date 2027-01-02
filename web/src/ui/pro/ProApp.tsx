@@ -1864,7 +1864,7 @@ export function CopyIcon() {
 }
 
 /** Healing brush: a bandage across a circle. */
-function HealIcon() {
+export function HealIcon() {
   return (
     <svg width={20} height={20} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" style={{ display: 'block' }} aria-hidden="true">
       <rect x={2.5} y={8.5} width={19} height={7} rx={3.5} transform="rotate(-45 12 12)" />

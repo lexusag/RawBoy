@@ -28,7 +28,7 @@ import { analysisLanes, analysisWorker, rawWorker } from '../../engine/raw/RawWo
 import { Lock } from '../../engine/util/Lock';
 import type { SkinMask } from '../../engine/retouch/SkinMask';
 import type { PreviewImage } from '../../engine/gl/PreviewImage';
-import { packHealStrokes } from '../../engine/develop/HealSpots';
+import { MAX_HEAL_POINTS, MAX_HEAL_SPOTS, packHealStrokes, type HealSpot } from '../../engine/develop/HealSpots';
 import { blemishesToHeal, brushLookup, censorLookup, editTexturesOf, healSpotsOf, PhotoSession, PREVIEW_MAX_DIMENSION, type Prepared } from '../../engine/session/PhotoSession';
 import type { CensorLookup } from '../../engine/gl/CensorPass';
 import type { CensorLayer } from '../../engine/develop/Censor';
@@ -121,7 +121,7 @@ export function photoDate(p: AutoPhoto): string | null {
  * same fields, so a photo that comes back edited is not unedited.
  */
 export function isUnedited(p: AutoPhoto): boolean {
-  return p.plain && activeLook(p) === Looks.NATURAL && !p.preset && !p.lensPreset && !p.edits && !p.filmLeaks?.length
+  return p.plain && activeLook(p) === Looks.NATURAL && !p.preset && !p.lensPreset && !p.edits && !p.filmLeaks?.length && !p.healSpots?.length
     && sameAdjustments(p.adjust, NO_ADJUSTMENTS);
 }
 
@@ -236,13 +236,18 @@ export interface AutoPhoto {
   autoDenoise: boolean;
   /** Generated film leaks rolled directly in Auto (on top of the look or preset). */
   filmLeaks?: readonly FilmLeak[];
+  /**
+   * Healing brush strokes painted in Auto. They belong to this photo's content: they stay whatever look or preset develops
+   * it, and are never copied to another. With RawBoy edits the strokes are in [edits] instead (see healSpotsIn).
+   */
+  healSpots?: readonly HealSpot[];
 }
 
 /** A photo's edits, as Undo and Redo bring them back. */
-type Develop = Pick<AutoPhoto, 'look' | 'mode' | 'filmLook' | 'strength' | 'adjust' | 'preset' | 'edits' | 'looksApplied' | 'autoDenoise' | 'filmLeaks'>;
+type Develop = Pick<AutoPhoto, 'look' | 'mode' | 'filmLook' | 'strength' | 'adjust' | 'preset' | 'edits' | 'looksApplied' | 'autoDenoise' | 'filmLeaks' | 'healSpots'>;
 
-const developOf = ({ look, mode, filmLook, strength, adjust, preset, edits, looksApplied, autoDenoise, filmLeaks }: AutoPhoto): Develop =>
-  ({ look, mode, filmLook, strength, adjust, preset, edits, looksApplied, autoDenoise, filmLeaks });
+const developOf = ({ look, mode, filmLook, strength, adjust, preset, edits, looksApplied, autoDenoise, filmLeaks, healSpots }: AutoPhoto): Develop =>
+  ({ look, mode, filmLook, strength, adjust, preset, edits, looksApplied, autoDenoise, filmLeaks, healSpots });
 
 /**
  * [p] with the look (or preset), strength, warmth, tint, contrast, luma contrast, saturation and grain of [source] ("Apply to all", "Copy previous");
@@ -340,7 +345,17 @@ export function paramsOf(p: AutoPhoto): DevelopParams | null {
     useAutoNoise ? a.noise : NO_NOISE, useAutoNoise ? a.stats.iso : 0,
   );
   // p.filmLeaks set (even empty: leaks cleared on top of a preset that has some) wins over the preset's.
-  return p.filmLeaks ? { ...developed, filmLeaks: p.filmLeaks } : developed;
+  return p.filmLeaks || p.healSpots
+    ? { ...developed, ...(p.filmLeaks && { filmLeaks: p.filmLeaks }), ...(p.healSpots && { healSpots: p.healSpots }) }
+    : developed;
+}
+
+/** [p]'s healing brush strokes: those in its RawBoy edits when it has them, else the ones painted in Auto. */
+export const healSpotsIn = (p: AutoPhoto): readonly HealSpot[] => (p.edits ? p.edits.healSpots : p.healSpots ?? []);
+
+function withHealSpots(p: AutoPhoto, healSpots: readonly HealSpot[]): AutoPhoto {
+  if (p.edits) return { ...p, edits: { ...p.edits, healSpots } };
+  return { ...p, healSpots: healSpots.length ? healSpots : undefined };
 }
 
 /** True when [p] has any generated film leaks (rolled in Auto, in its RawBoy edits, or from a preset). */
@@ -965,7 +980,7 @@ export class AutoStore {
       p = find();
       if (!p) return false;
     }
-    this.changeDevelop(p.id, (q) => ({ ...q, edits: params, adjust: NO_ADJUSTMENTS, filmLeaks: undefined }), true);
+    this.changeDevelop(p.id, (q) => ({ ...q, edits: params, adjust: NO_ADJUSTMENTS, filmLeaks: undefined, healSpots: undefined }), true);
     if (p.analysis) this.openDetail(p.id);
     else {
       this.closeDetail();
@@ -1002,6 +1017,68 @@ export class AutoStore {
       }),
       true,
     );
+
+  private changeHeal(id: string, change: (spots: readonly HealSpot[]) => readonly HealSpot[], force: boolean | null) {
+    if (this._state.export) return;
+    this.changeDevelop(id, (p) => withHealSpots(p, change(healSpotsIn(p))), force);
+  }
+
+  /** Starts a healing brush stroke on photo [id] (up to MAX_HEAL_SPOTS), one undo step; false when full or exporting. */
+  addHeal = (id: string, spot: HealSpot): boolean => {
+    this.flushHeal();
+    const p = this.photo(id);
+    if (!p || this._state.export || healSpotsIn(p).length >= MAX_HEAL_SPOTS) return false;
+    this.changeHeal(id, (spots) => [...spots, spot], true);
+    return true;
+  };
+
+  /** A stroke's slider, move or source drag; [force] for a button (source on/off). */
+  updateHeal = (id: string, spotId: string, change: (s: HealSpot) => HealSpot, force = false) =>
+    this.changeHeal(id, (spots) => spots.map((s) => (s.id === spotId ? change(s) : s)), force);
+
+  /** Points of the stroke being painted that haven't reached its photo yet (one update per frame, as Pro's). */
+  private pendingHeal: { id: string; spotId: string; points: number[] } | null = null;
+  private healFrame = 0;
+
+  /** The stroke [spotId] grows by flat x, y image fractions [points]; part of the step addHeal started. */
+  extendHeal = (id: string, spotId: string, points: number[]) => {
+    if (this.pendingHeal && this.pendingHeal.spotId !== spotId) this.flushHeal();
+    if (!this.pendingHeal) this.pendingHeal = { id, spotId, points: [] };
+    this.pendingHeal.points.push(...points);
+    if (!this.healFrame) this.healFrame = requestAnimationFrame(this.flushHeal);
+  };
+
+  /** Gives the stroke being painted the points waiting for the next frame. */
+  flushHeal = () => {
+    if (this.healFrame) cancelAnimationFrame(this.healFrame);
+    this.healFrame = 0;
+    const pending = this.pendingHeal;
+    this.pendingHeal = null;
+    if (!pending) return;
+    this.changeHeal(
+      pending.id,
+      (spots) => spots.map((s) => (s.id === pending.spotId ? { ...s, path: [...s.path, ...pending.points].slice(0, MAX_HEAL_POINTS * 2) } : s)),
+      null,
+    );
+  };
+
+  /** Drops the stroke just begun on photo [id], with no redo step (a second finger turned the press into a pinch). */
+  cancelHeal = (id: string) => {
+    this.flushHeal();
+    const before = this.histories.get(id)?.drop();
+    if (before) this.changeDevelop(id, (p) => ({ ...p, ...before }), null);
+  };
+
+  removeHeal = (id: string, spotId: string) => {
+    this.flushHeal();
+    this.changeHeal(id, (spots) => spots.filter((s) => s.id !== spotId), true);
+  };
+
+  /** Takes every healing brush stroke off photo [id] (one undo step). */
+  clearHeal = (id: string) => {
+    this.flushHeal();
+    this.changeHeal(id, () => [], true);
+  };
 
   /** The presets in a RawBoy preset file (.rawboy.json, as RawBoy exports them, also from Android); null if it isn't one. */
   async readPresetFile(file: File): Promise<Preset[] | null> {
@@ -1238,7 +1315,8 @@ export class AutoStore {
     const p = this.photo(id);
     const h = this.histories.get(id);
     if (!p || !h || this._state.export) return;
-    const d = step(h, developOf(p));
+    this.flushHeal();
+    const d = step(h, developOf(this.photo(id)!));
     if (d) this.changeDevelop(id, (q) => ({ ...q, ...d }), null);
   }
 

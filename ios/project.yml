@@ -291,6 +291,7 @@ targets:
           - FilmstripSelectionTests.swift  # Desktop's filmstrip pick, macOS only
           - AutoToProTests.swift  # Desktop's step from Auto to Pro, macOS only
           - HotkeysTests.swift  # Desktop's own keys, macOS only
+          - AutoHealTests.swift  # Auto's healing brush (its view model), macOS only
           - VideoBodyTests.swift
           - VideoEditorTests.swift  # Desktop's Video mode, macOS only
           - VideoRulesTests.swift

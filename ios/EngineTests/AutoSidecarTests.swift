@@ -70,6 +70,18 @@ final class AutoSidecarTests: XCTestCase {
         XCTAssertNil(AutoSidecar.decode(full)?.adjust.crop)
     }
 
+    func testKeepsHealingBrushStrokesAndWritesNoneWhereThereAreNone() throws {
+        var s = saved()
+        XCTAssertFalse(AutoSidecar.encode(s).contains("healSpots"))
+        XCTAssertEqual(try XCTUnwrap(AutoSidecar.decode(AutoSidecar.encode(s))).healSpots, [])
+        s.healSpots = [
+            HealSpot(x: 0.2, y: 0.3, radius: 0.01, source: [0.4, 0.3], feather: 40, opacity: 80, mode: .clone, path: [0.25, 0.3]),
+            HealSpot(x: 0.6, y: 0.7, radius: 0.02),
+        ]
+        let back = try XCTUnwrap(AutoSidecar.decode(AutoSidecar.encode(s))).healSpots
+        XCTAssertEqual(back.map { var b = $0; b.id = ""; return b }, s.healSpots.map { var b = $0; b.id = ""; return b })
+    }
+
     func testKeepsAPhotosPickedLensPresetOrNone_ByLensIsntStored() throws {
         var base = SavedAuto()
         XCTAssertNil(try XCTUnwrap(AutoSidecar.decode(AutoSidecar.encode(base))).lensChoice)

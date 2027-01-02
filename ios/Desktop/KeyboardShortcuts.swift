@@ -68,10 +68,15 @@ final class KeyboardShortcuts {
     /**
      * Auto: the arrows move through the grid (and between photos in the photo view, as Space and ⌫ do there), Return opens,
      * Esc goes back, ⌫ / ⌦ in the grid removes the selection after confirming, ⌦ in the photo view removes the photo from
-     * the batch, C opens Crop & rotate, E opens the photo in Pro with its edits, ⇧C copies the previous photo's look; ⌘E,
+     * the batch, C opens Crop & rotate, B the healing brush, E opens the photo in Pro with its edits, ⇧C copies the previous photo's look; ⌘E,
      * ⌘O, ⌘Z and the mode keys are the menu's. Nothing here fires while text is being typed or a sheet is open.
      */
     private func handleAuto(_ event: NSEvent, _ key: Key) -> NSEvent? {
+        // The healing brush: Space held pans the zoomed photo, so its release matters too.
+        if key == .space, model.auto.healing, !typing {
+            AutoHealTool.shared.spaceHeld = event.type == .keyDown
+            return nil
+        }
         guard event.type == .keyDown, !typing else { return event }
         let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
         let auto = model.auto
@@ -102,6 +107,7 @@ final class KeyboardShortcuts {
             }
             return nil
         }
+        if auto.healing, let id = auto.selected { return handleAutoHealing(event, key, flags, id) }
         // ⇧C in the photo view: Copy previous (the look, brightness and settings of the photo before it), as on the web.
         if flags == [.shift], key == .c, auto.export == nil, let id = auto.selected {
             auto.copyPrevious(id)
@@ -124,7 +130,7 @@ final class KeyboardShortcuts {
         if let id = auto.selected {
             // Crop & rotate open: Return, Esc or C put it down (the crop stays as drawn); the batch keys wait until then.
             // A held C doesn't flick the tool open and shut, and a held E doesn't bounce between Auto and Pro.
-            if (key == .c || key == .e), event.isARepeat { return nil }
+            if (key == .c || key == .b || key == .e), event.isARepeat { return nil }
             if auto.cropping {
                 switch key {
                 case .return, .keypadEnter, .escape, .c: auto.cropping = false
@@ -139,6 +145,7 @@ final class KeyboardShortcuts {
             // ⌦ (fn-Delete, the web's Delete): out of the batch, on to the next photo.
             case .forwardDelete: auto.removeOpened(id)
             case .c: auto.requestCrop()
+            case .b: auto.toggleHealing()
             case .e: model.editInPro()
             case .escape: auto.goBack()
             default: return event
@@ -154,6 +161,39 @@ final class KeyboardShortcuts {
         case .delete, .forwardDelete:
             guard !event.isARepeat, !auto.selection.isEmpty else { return event }
             auto.requestRemoveSelection()
+        default: return event
+        }
+        return nil
+    }
+
+    /**
+     * Auto's healing brush (as in Pro, and the web's Auto): [ ] size, ⇧[ ⇧] feather, 1 / 2 Heal / Clone, H pins, V visualize spots,
+     * \ before healing, Z 100% at the pointer, ⌫ / ⌦ remove the selected stroke; Esc lets go of a stroke, then puts the brush
+     * down, as Return and B do. The batch's keys wait until then.
+     */
+    private func handleAutoHealing(_ event: NSEvent, _ key: Key, _ flags: NSEvent.ModifierFlags, _ id: String) -> NSEvent? {
+        let auto = model.auto
+        let tool = AutoHealTool.shared
+        let bracket = key == .leftBracket || key == .rightBracket
+        guard auto.export == nil, flags.isEmpty || (flags == [.shift] && bracket) else { return event }
+        if event.isARepeat, !bracket { return nil }
+        switch key {
+        case .leftBracket, .rightBracket:
+            if flags == [.shift] {
+                tool.changeFeather(auto, id, softer: key == .rightBracket)
+            } else {
+                tool.changeSize(auto, id, larger: key == .rightBracket)
+            }
+        case .one: tool.setMode(auto, id, .heal)
+        case .two: tool.setMode(auto, id, .clone)
+        case .h: tool.cyclePins()
+        case .v: tool.toggleSpots()
+        case .backslash: tool.before.toggle()
+        case .z: tool.toggleZoom(auto.session, atPointer: true)
+        case .delete, .forwardDelete: tool.removeSelected(auto, id)
+        case .escape: tool.escape(auto, id)
+        case .b, .return, .keypadEnter: auto.healing = false
+        case .c, .e, .zero, .equal, .minus: break
         default: return event
         }
         return nil

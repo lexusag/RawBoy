@@ -21,7 +21,7 @@ interface Resettable {
 
 /**
  * "Reset all photos" (port of the Mac's AutoReset.swift): what a photo carries on top of its look is cleared: a RawBoy
- * preset or edits, Strength (back to the default), film leaks, and every adjustment, crop and rotation included. Its auto
+ * preset or edits, Strength (back to the default), film leaks, healing brush strokes, and every adjustment, crop and rotation included. Its auto
  * develop is its analysis and stays, and so does its lens preset choice.
  */
 export function resetTo<P extends Resettable>(p: P, target: ResetTarget) {
@@ -33,6 +33,7 @@ export function resetTo<P extends Resettable>(p: P, target: ResetTarget) {
     preset: null,
     edits: null,
     filmLeaks: undefined,
+    healSpots: undefined,
     looksApplied: true,
   };
 }

@@ -5,6 +5,7 @@ import { NO_ADJUSTMENTS, type Adjustments } from '../../engine/auto/looks/LookAp
 import { developParams, type DevelopParams } from '../../engine/develop/DevelopParams';
 import { decodeEdits, encodeEdits, EDITS_FORMAT, EDITS_VERSION } from '../../engine/develop/Edits';
 import { parseFilmLeaks, type FilmLeak } from '../../engine/develop/FilmLeaks';
+import { parseHealSpots, type HealSpot } from '../../engine/develop/HealSpots';
 import { decodePresets, encodePresets, isLensPreset, NO_LENS_PRESET, type Preset } from '../../engine/develop/Presets';
 
 /**
@@ -31,6 +32,8 @@ export interface SavedAuto {
   autoDenoise: boolean;
   /** Generated film leaks rolled in Auto on top of the look or preset. */
   filmLeaks?: readonly FilmLeak[];
+  /** Healing brush strokes painted in Auto (those of RawBoy edits are in [edits]). */
+  healSpots?: readonly HealSpot[];
 }
 
 export const AUTO_FORMAT = 'rawboy-auto';
@@ -39,6 +42,7 @@ export const AUTO_VERSION = 1;
 export function encodeAuto(s: SavedAuto): string {
   const edits = s.edits ? JSON.parse(encodeEdits(s.edits, developParams()) ?? JSON.stringify({ format: EDITS_FORMAT, version: EDITS_VERSION, values: {} })) : null;
   const filmLeaks = s.filmLeaks ? s.filmLeaks.map(({ id: _id, ...l }) => l) : undefined;
+  const healSpots = s.healSpots?.length ? s.healSpots.map(({ id: _id, ...h }) => h) : undefined;
   return JSON.stringify({
     format: AUTO_FORMAT, version: AUTO_VERSION, mode: s.mode, look: s.look.id, filmLook: s.filmLook.id, strength: s.strength,
     adjust: s.adjust, preset: s.preset ? JSON.parse(encodePresets([s.preset])) : null, edits,
@@ -46,6 +50,7 @@ export function encodeAuto(s: SavedAuto): string {
     plain: s.plain || undefined,
     autoDenoise: s.autoDenoise || undefined,
     filmLeaks,
+    healSpots,
     lens: s.lensChoice === NO_LENS_PRESET ? NO_LENS_PRESET : s.lensChoice !== null && s.lensPreset ? JSON.parse(encodePresets([s.lensPreset])) : undefined,
   });
 }
@@ -90,6 +95,7 @@ export function decodeAuto(text: string): SavedAuto | null {
   } catch {
     // not a preset: the look develops it
   }
+  const healSpots = parseHealSpots(o.healSpots);
   return {
     mode: o.mode === 'film' ? 'film' : 'looks',
     look: lookById(typeof o.look === 'string' ? o.look : ''),
@@ -103,5 +109,6 @@ export function decodeAuto(text: string): SavedAuto | null {
     plain: o.plain === true,
     autoDenoise: o.autoDenoise === true,
     ...(Array.isArray(o.filmLeaks) ? { filmLeaks: parseFilmLeaks(o.filmLeaks) } : {}),
+    ...(healSpots.length ? { healSpots } : {}),
   };
 }

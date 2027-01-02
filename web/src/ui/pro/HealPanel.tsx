@@ -52,6 +52,8 @@ interface Props {
   checkMode: RetouchCheckMode;
   spotSensitivity: number;
   working: boolean;
+  /** Where to find automatic healing, at the end of the first note (null where there is none). */
+  autoHint?: string | null;
   onSelect: (id: string | null) => void;
   onBrush: (brush: HealBrush) => void;
   onPinVisibility: (v: HealPinVisibility) => void;
@@ -90,6 +92,7 @@ export function HealPanel({
   checkMode,
   spotSensitivity,
   working,
+  autoHint = 'For automatic spots and bumps, use Auto healing in the Detail tab.',
   onSelect,
   onBrush,
   onPinVisibility,
@@ -278,7 +281,7 @@ export function HealPanel({
       {spots.length === 0 ? (
         <Note>
           {MODE_HINTS[uiMode]} Click for a spot or drag to paint a stroke. Hold Alt/Option and click to pick a source. Keys: 1 Heal, 2 Clone,
-          [ ] size, Shift+[ ] feather, \ compare, V visualize spots, H pins. For automatic spots and bumps, use Auto healing in the Detail tab.
+          [ ] size, Shift+[ ] feather, \ compare, V visualize spots, H pins. {autoHint}
         </Note>
       ) : (
         <>

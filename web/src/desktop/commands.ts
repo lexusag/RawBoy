@@ -126,7 +126,7 @@ export function menus(on: CommandActions, version: string): Menu[] {
       items: [
         { id: 'crop', hotkey: 'pro.crop', label: '&Crop && Rotate', keys: 'C', enabled: developing },
         { id: 'masks', hotkey: 'pro.masks', label: '&Masks', run: () => on.press('masks'), enabled: editing },
-        { id: 'heal', hotkey: 'pro.heal', label: '&Healing Brush', run: () => on.press('heal'), enabled: editing },
+        { id: 'heal', hotkey: 'pro.heal', label: '&Healing Brush', run: () => on.press('heal'), enabled: developing },
         { id: 'leaks', hotkey: 'pro.leaks', label: 'Light &Leaks', run: () => on.press('leaks'), enabled: editing },
         { id: 'effects', hotkey: 'pro.effects', label: 'Light &Effects', run: () => on.press('effects'), enabled: editing },
         { id: 'flares', hotkey: 'pro.flares', label: 'Le&ns Flares', run: () => on.press('flares'), enabled: editing },

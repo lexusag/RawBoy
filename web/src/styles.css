@@ -1893,6 +1893,13 @@ select {
   }
 }
 
+/* Auto's photo view: with the healing brush too, the bar needs this much for Export and ? to fit; B still opens it below. */
+@media (max-width: 819px) {
+  .toolbar .heal-tool {
+    display: none;
+  }
+}
+
 /* Narrow tool bars (by width, in either orientation): shorter button labels. */
 @media (max-width: 760px) {
   .wide-only {

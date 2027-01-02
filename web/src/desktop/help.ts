@@ -79,7 +79,7 @@ const OWN: Partial<Record<WebTab, HelpSection[]>> = {
     title: 'The batch and its settings',
     items: [
       { how: 'Saved settings', text: 'Written as you work into each photo\'s XMP sidecar (NAME.xmp beside it). Add the photo again, here or in RawBoy on the Mac, and it comes back as you left it.' },
-      { how: 'Reset all photos…', text: 'Puts every photo back to one look, one film stock or As is, without its adjustments, preset, crop and edits. Undo in a photo\'s view brings that photo\'s back.' },
+      { how: 'Reset all photos…', text: 'Puts every photo back to one look, one film stock or As is, without its adjustments, preset, crop, healing brush strokes and edits. Undo in a photo\'s view brings that photo\'s back.' },
       { how: 'Clear batch…', text: 'Takes every photo out of the batch. The files and their saved settings stay.' },
       { how: 'Replace the RawBoy edits?', text: 'Asked before a look or preset takes the place of what you did to a photo in Pro.' },
     ],
