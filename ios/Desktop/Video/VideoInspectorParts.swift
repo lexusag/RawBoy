@@ -649,8 +649,8 @@ struct VideoLooks: View {
                 .disabled(!chosen).opacity(chosen ? 1 : 0.4)
             VideoRow {
                 Button("Onto All Clips") { model.applyGradeToAll() }.help("Give every clip this look, light and colour (each keeps how it was recorded)")
-                Button("Copy") { model.copyGrade() }.help("Copy this clip's look and settings (⌘C)")
-                Button("Paste") { model.pasteGrade() }.disabled(model.copiedClip == nil).help("Paste the look (⌘V); ⌥⌘V asks which settings")
+                Button("Copy") { model.copyGrade() }.help("Copy this clip's look and settings\(hotkey("video.copyLook"))")
+                Button("Paste") { model.pasteGrade() }.disabled(model.copiedClip == nil).help("Paste the look\(hotkey("video.pasteLook")), or choose which settings\(hotkey("video.pasteSettings"))")
             }
             .controlSize(.small)
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible())], spacing: 10) {

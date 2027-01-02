@@ -190,6 +190,7 @@ struct EditorScreen: View {
         }
         .onChange(of: commands.serial) { _, _ in if let a = commands.action { perform(a) } }
         .onChange(of: mode) { _, m in
+            commands.toolOpen = m != .none && m != .presets
             commands.masksOpen = m == .masks
             commands.healOpen = m == .heal
             commands.censorOpen = m == .censor
@@ -203,6 +204,7 @@ struct EditorScreen: View {
             #endif
         }
         .onDisappear {
+            commands.toolOpen = false
             commands.masksOpen = false
             commands.healOpen = false
             commands.censorOpen = false
@@ -623,7 +625,7 @@ struct EditorScreen: View {
                         }
                     } else {
                         Button(action: openFromFiles) {
-                            Text("Open a photo (⌘O), or drop one here").padding(.horizontal, 20).padding(.vertical, 10)
+                            Text("Open a photo\(hotkey("app.open")), or drop one here").padding(.horizontal, 20).padding(.vertical, 10)
                                 .background(Capsule().fill(Color.accentColor)).foregroundStyle(.black)
                         }
                         .buttonStyle(.plain)
@@ -1034,6 +1036,10 @@ struct EditorScreen: View {
  * focal length) in small type, with Reset all, Undo and Redo at its end (the first row is full on a small iPhone).
  */
 struct EditorTopBar: View {
+    #if os(macOS)
+    /** For the keys in the tooltips. */
+    @ObservedObject var hotkeys = Hotkeys.shared
+    #endif
     let fileName: String?
     let info: String?
     let enabled: Bool
@@ -1101,7 +1107,7 @@ struct EditorTopBar: View {
         HStack(spacing: 14) {
             Button(action: openFromFiles) { ToolLabel(icon: "folder", label: "Open") }
                 .disabled(!canOpen)
-                .help("Open a photo (⌘O)")
+                .help("Open a photo\(hotkey("app.open"))")
                 .accessibilityLabel("Open")
                 .buttonStyle(BarButtonStyle())
             VStack(alignment: .leading, spacing: 1) {
@@ -1111,12 +1117,12 @@ struct EditorTopBar: View {
             .frame(minWidth: 60, maxWidth: 300, alignment: .leading)
             .help([fileName, info].compactMap { $0 }.joined(separator: "\n"))
             Spacer(minLength: 8)
-            modeButton(.geometry, "crop.rotate", "Crop", "Crop & rotate (C)")
-            modeButton(.masks, "square.stack.3d.down.forward", "Masks", "Masks")
+            modeButton(.geometry, "crop.rotate", "Crop", "Crop & rotate\(hotkey("pro.crop"))")
+            modeButton(.masks, "square.stack.3d.down.forward", "Masks", "Masks\(hotkey("pro.masks"))")
             lightButton
-            modeButton(.heal, "bandage", "Heal", "Healing brush (B)")
-            modeButton(.censor, "eye.slash", "Censor", "Censor: cover parts of the photo (X)")
-            modeButton(.presets, "bookmark", "Presets", "Presets", withoutPhoto: true)
+            modeButton(.heal, "bandage", "Heal", "Healing brush\(hotkey("pro.heal"))")
+            modeButton(.censor, "eye.slash", "Censor", "Censor: cover parts of the photo\(hotkey("pro.censor"))")
+            modeButton(.presets, "bookmark", "Presets", "Presets\(hotkey("pro.presets"))", withoutPhoto: true)
             if let onLooks {
                 Button(action: onLooks) {
                     ToolLabel(icon: "rectangle.split.3x1", label: "Looks")
@@ -1124,19 +1130,19 @@ struct EditorTopBar: View {
                 }
                 .buttonStyle(ToolButtonStyle(name: "Looks", tip: $tip))
                 .disabled(!enabled)
-                .help("Looks: click the photo to see that area in every LUT and film stock")
+                .help("Looks: click the photo to see that area in every LUT and film stock\(hotkey("pro.looks"))")
                 .accessibilityLabel("Looks")
                 .accessibilityAddTraits(looksArmed ? .isSelected : [])
             }
             Spacer(minLength: 8)
-            tool("wand.and.stars", "Auto Dev", "Auto light and colour (keeps the LUT)", action: onAuto)
-            if let onSendToAuto { tool("square.stack.3d.up", "To Auto", "Send this photo to Auto's batch (E, ⇧⌘A)", action: onSendToAuto) }
+            tool("wand.and.stars", "Auto Dev", "Auto light and colour (keeps the LUT)\(hotkey("pro.autoDev"))", action: onAuto)
+            if let onSendToAuto { tool("square.stack.3d.up", "To Auto", "Send this photo to Auto's batch\(hotkey("pro.toAuto"))", action: onSendToAuto) }
             if let onCopyPrevious {
-                tool("doc.on.doc", "Copy", "Copy the previous photo's settings (⇧C)", disabled: !canCopyPrevious, action: onCopyPrevious)
+                tool("doc.on.doc", "Copy", "Copy the previous photo's settings\(hotkey("pro.copyPrevious"))", disabled: !canCopyPrevious, action: onCopyPrevious)
             }
-            tool("clock.arrow.circlepath", "Reset", "Reset all edits", action: onReset)
-            tool("arrow.uturn.backward", "Undo", "Undo (⌘Z)", disabled: !canUndo, action: onUndo)
-            tool("arrow.uturn.forward", "Redo", "Redo (⇧⌘Z)", disabled: !canRedo, action: onRedo)
+            tool("clock.arrow.circlepath", "Reset", "Reset all edits\(hotkey("pro.reset"))", action: onReset)
+            tool("arrow.uturn.backward", "Undo", "Undo\(hotkey("app.undo"))", disabled: !canUndo, action: onUndo)
+            tool("arrow.uturn.forward", "Redo", "Redo\(hotkey("app.redo"))", disabled: !canRedo, action: onRedo)
             if showClaudeCheck, let onToggleClaudeCheck {
                 let blocked = claudeCheckBlockedReason != nil
                 let helpText = claudeCheckBlockedReason
@@ -1152,8 +1158,8 @@ struct EditorTopBar: View {
                 .accessibilityLabel(claudeChecked ? "Marked OK for Claude, take back" : "Mark OK for Claude")
                 .accessibilityAddTraits(claudeChecked ? .isSelected : [])
             }
-            tool("square.and.arrow.down", "Export", "Export (⌘E)", primary: true, action: onExport)
-            HelpButton("RawBoy", sections: proHelp, licences: true, isPresented: $helpShown)
+            tool("square.and.arrow.down", "Export", "Export\(hotkey("app.export"))", primary: true, action: onExport)
+            HelpButton("RawBoy", sections: Hotkeys.shared.help([.app, .pro, .tools, .masks, .heal, .censor, .looks]) + proHelp, licences: true, isPresented: $helpShown)
                 .font(.title3)
                 .buttonStyle(BarButtonStyle())
         }

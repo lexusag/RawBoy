@@ -76,10 +76,10 @@ struct VideoHelpButton: View {
     @ObservedObject var model: VideoEditorModel
 
     var body: some View {
-        HelpButton("RawBoy Video", sections: videoHelp, isPresented: $model.showingHelp)
+        HelpButton("RawBoy Video", sections: Hotkeys.shared.help([.app, .video]) + videoHelp, isPresented: $model.showingHelp)
             .font(.title3)
             .buttonStyle(BarButtonStyle())
-            .help("What everything does, and the shortcuts (⌘/)")
+            .help("What everything does, and the shortcuts\(hotkey("app.help"))")
     }
 }
 

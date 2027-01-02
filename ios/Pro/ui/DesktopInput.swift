@@ -4,6 +4,11 @@ import SwiftUI
 import AppKit
 #endif
 
+#if !os(macOS)
+/** The Mac's tooltips name their keys (`Desktop/Hotkeys/Hotkeys.swift`); there are none here. */
+func hotkey(_ id: String) -> String { "" }
+#endif
+
 /**
  * What the menu bar, the keyboard and the pointer ask of the editor (RawBoy Desktop). The editor's own state (open tool,
  * Compare, the export sheet) lives in `EditorScreen`, so these go through [EditorCommands]; iOS never sends any.
@@ -63,6 +68,8 @@ final class EditorCommands: ObservableObject {
     var spaceHeld = false
     /** The Look selector is armed or open: ← → turn its pages instead of stepping through the folder. */
     var looksOpen = false
+    /** Any tool is open: the brush sizes, Delete and Space are its own. */
+    var toolOpen = false
     /** The Masks tool is open: E selects its Erase tool instead of sending the photo back to Auto. */
     var masksOpen = false
     /** Heal & Clone tool is open: 1/2/3 pick mode, H cycles pins, V toggles Visualize Spots. */

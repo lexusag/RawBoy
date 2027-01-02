@@ -1,6 +1,7 @@
 import { TauriCrashReports, TauriFileHost, TauriShellHost } from '@rawboy/viewer/host-tauri';
 import { DesktopPlatform } from '../platform/DesktopPlatform';
 import { noteLowMemory } from '../engine/util/lowMemory';
+import { commandsFor, hotkeys } from '../hotkeys/Hotkeys';
 import { setPlatform } from '../platform/platform';
 import { RawWorker, setRawWorker } from '../engine/raw/RawWorker';
 import { setAiHost } from '../engine/retouch/AiHost';
@@ -21,6 +22,7 @@ crashes.catchErrors();
 export const shell = new TauriShellHost();
 export const platform = new DesktopPlatform(new TauriFileHost(), shell);
 setPlatform(platform);
+hotkeys.useCommands(commandsFor('win'));
 shell.onLowMemory(noteLowMemory);
 // Before anything is drawn. WebView2 starts at 100 % every time.
 if (interfaceSize() !== 1) void setInterfaceSize(interfaceSize());

@@ -201,6 +201,8 @@ private struct VideoToolMenu<Content: View>: View {
 /** Over the picture: the shapes the video goes out in, undo, what the picture shows besides itself, and Export. */
 struct VideoTopBar: View {
     @ObservedObject var model: VideoEditorModel
+    /** For the keys in the tooltips. */
+    @ObservedObject var hotkeys = Hotkeys.shared
     @State private var renaming: UUID?
     @State private var name = ""
 
@@ -234,7 +236,7 @@ struct VideoTopBar: View {
             Button("Export…") { model.showingExport = true }
                 .buttonStyle(.rawboyPrimary).foregroundStyle(RawBoyColors.amberInk).fixedSize()
                 .disabled(model.project.clips.isEmpty)
-                .help("Files for YouTube, Reels and the others, or one with your own settings (⌘E)")
+                .help("Files for YouTube, Reels and the others, or one with your own settings\(hotkey("app.export"))")
         }
     }
 
@@ -296,10 +298,10 @@ struct VideoTopBar: View {
 
     @ViewBuilder
     private func tools(words: Bool) -> some View {
-        VideoTool("arrow.uturn.backward", "Undo", model.undoLabel.map { "Undo \($0) (⌘Z)" } ?? "Undo (⌘Z)", words: words) { model.undo() }.disabled(!model.canUndo)
-        VideoTool("arrow.uturn.forward", "Redo", model.redoLabel.map { "Redo \($0) (⇧⌘Z)" } ?? "Redo (⇧⌘Z)", words: words) { model.redo() }.disabled(!model.canRedo)
+        VideoTool("arrow.uturn.backward", "Undo", model.undoLabel.map { "Undo \($0)\(hotkey("app.undo"))" } ?? "Undo\(hotkey("app.undo"))", words: words) { model.undo() }.disabled(!model.canUndo)
+        VideoTool("arrow.uturn.forward", "Redo", model.redoLabel.map { "Redo \($0)\(hotkey("app.redo"))" } ?? "Redo\(hotkey("app.redo"))", words: words) { model.redo() }.disabled(!model.canRedo)
         Divider().frame(height: 26)
-        VideoTool("square.split.2x1", "Compare", "Before and after: drag the line (B)", words: words, on: model.aids.divider > 0) { model.toggleDivider() }
+        VideoTool("square.split.2x1", "Compare", "Before and after: drag the line\(hotkey("video.beforeAfter"))", words: words, on: model.aids.divider > 0) { model.toggleDivider() }
         VideoToolMenu(icon: "iphone", label: "Safe area", help: "Show what an app's buttons and text cover", words: words, on: model.safeAreaOf != nil) {
             Picker("Safe area", selection: $model.safeAreaOf) {
                 Text("None").tag(String?.none)
@@ -310,8 +312,8 @@ struct VideoTopBar: View {
         VideoTool("chart.bar.xaxis", "Scopes", "Histogram and waveform of the picture, in the side panel", words: words, on: model.scopesShown) { model.scopesShown.toggle() }
         VideoTool("exclamationmark.triangle", "Clipping", "Mark burnt-out (red) and blocked-up (blue) parts", words: words, on: model.aids.clipping) { model.aids.clipping.toggle() }
         Divider().frame(height: 26)
-        VideoTool("camera", "Frame", "Save this frame as a picture (G)", words: words) { model.grabFrame() }.disabled(model.shown.clips.isEmpty)
-        VideoTool("arrow.up.left.and.arrow.down.right", "Full screen", "The video alone on the whole screen (F)", words: words) { model.toggleFullScreen() }
+        VideoTool("camera", "Frame", "Save this frame as a picture\(hotkey("video.grabFrame"))", words: words) { model.grabFrame() }.disabled(model.shown.clips.isEmpty)
+        VideoTool("arrow.up.left.and.arrow.down.right", "Full screen", "The video alone on the whole screen\(hotkey("video.fullScreen"))", words: words) { model.toggleFullScreen() }
             .disabled(model.shown.clips.isEmpty)
     }
 
@@ -482,6 +484,8 @@ struct VideoRecoveryNotice: View {
 /** The row under the picture: adding, the time and playing, cutting at the playhead, the timeline's zoom. */
 struct VideoEditBar: View {
     @ObservedObject var model: VideoEditorModel
+    /** For the keys in the tooltips. */
+    @ObservedObject var hotkeys = Hotkeys.shared
     @State private var playing = false
 
     var body: some View {
@@ -533,14 +537,14 @@ struct VideoEditBar: View {
         HStack(spacing: 10) {
             VideoTimeReadout(model: model, clock: model.clock)
             HStack(spacing: 6) {
-                icon("backward.fill", "Play backwards", "Play backwards, faster each press (J)") { model.shuttle(-1) }
+                icon("backward.fill", "Play backwards", "Play backwards, faster each press\(hotkey("video.playBackwards"))") { model.shuttle(-1) }
                 Button { model.togglePlay() } label: {
                     Image(systemName: playing ? "pause.fill" : "play.fill").font(.system(size: 14))
                         .frame(width: 32, height: 32).background(Color.white.opacity(0.13), in: Circle()).contentShape(Circle())
                 }
                 .buttonStyle(BarButtonStyle())
-                .help("Play or pause (Space; K stops)").accessibilityLabel(playing ? "Pause" : "Play")
-                icon("forward.fill", "Play forwards", "Play forwards, faster each press (L)") { model.shuttle(1) }
+                .help("Play or pause\(hotkey("video.play"))").accessibilityLabel(playing ? "Pause" : "Play")
+                icon("forward.fill", "Play forwards", "Play forwards, faster each press\(hotkey("video.playForwards"))") { model.shuttle(1) }
             }
         }
         .disabled(model.shown.clips.isEmpty)
@@ -561,7 +565,7 @@ struct VideoEditBar: View {
             Divider()
             Button("New Montage…") { model.showingMontage = true }
         }
-        VideoToolMenu(icon: "textformat", label: "Title", help: "A title at the playhead, typed right in the picture (T)", words: words) {
+        VideoToolMenu(icon: "textformat", label: "Title", help: "A title at the playhead, typed right in the picture\(hotkey("video.title"))", words: words) {
             ForEach(VideoTitleStyle.allCases, id: \.self) { s in Button(s.label) { model.addTitle(s) } }
         }
         .disabled(empty)
@@ -597,11 +601,11 @@ struct VideoEditBar: View {
     @ViewBuilder
     private func cutting(words: Bool) -> some View {
         Group {
-            VideoTool("scissors", "Split", "Cut what is under the playhead in two (S)", words: words) { model.splitAtPlayhead() }
-            VideoTool("arrow.right.to.line", "Start here", "The clip under the playhead starts here (Q)", words: words) { model.trimStartAtPlayhead() }
-            VideoTool("arrow.left.to.line", "End here", "The clip under the playhead ends here (W)", words: words) { model.trimEndAtPlayhead() }
+            VideoTool("scissors", "Split", "Cut what is under the playhead in two\(hotkey("video.split"))", words: words) { model.splitAtPlayhead() }
+            VideoTool("arrow.right.to.line", "Start here", "The clip under the playhead starts here\(hotkey("video.trimStart"))", words: words) { model.trimStartAtPlayhead() }
+            VideoTool("arrow.left.to.line", "End here", "The clip under the playhead ends here\(hotkey("video.trimEnd"))", words: words) { model.trimEndAtPlayhead() }
             VideoTool("snowflake", "Freeze", "Hold this frame for two seconds", words: words) { model.freezeFrame() }
-            VideoTool("bookmark", "Marker", "Add or remove a marker at the playhead (M)", words: words) { model.toggleMarker() }
+            VideoTool("bookmark", "Marker", "Add or remove a marker at the playhead\(hotkey("video.marker"))", words: words) { model.toggleMarker() }
         }
         .disabled(model.shown.clips.isEmpty)
         VideoTool("trash", "Delete", "Remove what is selected (⌫)", words: words) { model.deleteSelected() }.disabled(model.selected == nil)
@@ -610,7 +614,7 @@ struct VideoEditBar: View {
     /** Snapping and the timeline's zoom. */
     @ViewBuilder
     private var view: some View {
-        icon("arrow.right.and.line.vertical.and.arrow.left", "Snapping", "Edges stick to cuts, markers, beats and the playhead (N)", on: model.snapping) { model.snapping.toggle() }
+        icon("arrow.right.and.line.vertical.and.arrow.left", "Snapping", "Edges stick to cuts, markers, beats and the playhead\(hotkey("video.snapping"))", on: model.snapping) { model.snapping.toggle() }
         icon("minus.magnifyingglass", "Shorter timeline", "Shorter timeline (-)") { model.timelineZoom(1 / 1.5) }
         icon("arrow.left.and.right.square", "Whole timeline", "Show the whole timeline (0)") { model.timelineZoom(nil) }
         icon("plus.magnifyingglass", "Longer timeline", "Longer timeline (=)") { model.timelineZoom(1.5) }

@@ -20,6 +20,9 @@ import type { TabId } from './ui/common/tabs';
 import { platform } from './platform/platform';
 import { UpdateBanner } from './ui/common/UpdateBanner';
 import { versionLabel } from './ui/common/version';
+import { SCOPES } from './hotkeys/commands';
+import { hotkeys } from './hotkeys/Hotkeys';
+import { HotkeysDialog } from './hotkeys/HotkeysDialog';
 import { createLeaveGuard } from './ui/common/leaveGuard';
 import { PHONE_SCREEN, useMediaQuery } from './ui/common/useMediaQuery';
 
@@ -64,6 +67,8 @@ export interface AppControls {
   tab: TabId;
   setTab: (tab: TabId) => void;
   openHelp: () => void;
+  /** The list of keys, to change them. */
+  openHotkeys: () => void;
   /** A short message over the page, whatever the tab. */
   showMessage: (message: string) => void;
   /** The RawBoy tab's photo to Auto, with its edits. */
@@ -98,6 +103,9 @@ let proFromAuto: { id: string; file: File } | null = null;
 
 const isLutFile = (f: File) => /\.(cube|png)$/i.test(f.name);
 
+/** Not a phone or tablet on its own. */
+const HAS_KEYBOARD = window.matchMedia('(any-hover: hover)').matches;
+
 /** The store whose messages show in [tab]; the Packer has none, so RawBoy's do there. */
 const storeOf = (tab: TabId) => stores[tab === 'pack' ? 'pro' : tab];
 
@@ -121,6 +129,7 @@ export function App({ desktop }: { desktop?: DesktopParts }) {
   const [dragging, setDragging] = useState(false);
   const [showLicenses, setShowLicenses] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
+  const [showHotkeys, setShowHotkeys] = useState(false);
   const proState = useSyncExternalStore(pro.subscribe, () => pro.state);
   const autoState = useSyncExternalStore(auto.subscribe, () => auto.state);
   const browserState = useSyncExternalStore(browser.subscribe, () => browser.state);
@@ -159,6 +168,12 @@ export function App({ desktop }: { desktop?: DesktopParts }) {
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
   }, [openHelp]);
+
+  useEffect(() => hotkeys.setActions({
+    'app.modePro': () => setTab('pro'),
+    'app.modeAuto': () => setTab('auto'),
+    'app.modeBrowse': () => setTab('browser'),
+  }), []);
 
   // Messages disappear after a few seconds, like Android's snackbar.
   useEffect(() => {
@@ -208,6 +223,12 @@ export function App({ desktop }: { desktop?: DesktopParts }) {
   }, [tab]);
 
   const closeHelp = useCallback(() => setShowHelp(false), []);
+  const openHotkeys = useCallback(() => {
+    setShowHelp(false);
+    setShowHotkeys(true);
+  }, []);
+  const closeHotkeys = useCallback(() => setShowHotkeys(false), []);
+  const help = tab === 'browser' && desktop ? undefined : ((tab !== 'browser' && desktop?.help(tab)) || WEB_HELP[tab]!);
   const nav = useMemo(() => ({ tabs, tab, setTab, openHelp }), [tabs, tab, openHelp]);
 
   // Browser → RawBoy: one photo; Browser → Auto: the chosen photos join Auto's batch.
@@ -254,7 +275,7 @@ export function App({ desktop }: { desktop?: DesktopParts }) {
   return (
     <AppNavContext.Provider value={nav}>
       <div className="app">
-        {desktop?.shell({ stores, tab, setTab, openHelp: nav.openHelp, showMessage: (text) => storeOf(tab).showMessage(text), sendToAuto })}
+        {desktop?.shell({ stores, tab, setTab, openHelp: nav.openHelp, openHotkeys, showMessage: (text) => storeOf(tab).showMessage(text), sendToAuto })}
         <main>
           <section className={tab === 'pro' ? 'page' : 'page hidden'}>
             <ProApp store={pro} backToAuto={fromAuto} onSendToAuto={sendToAuto} desktop={desktop != null} filmstrip={desktop?.filmstrip(pro)} picked={desktop?.picked(pro)} />
@@ -273,10 +294,13 @@ export function App({ desktop }: { desktop?: DesktopParts }) {
         <SaveToPhotosSheet />
         {!desktop && <UpdateBanner />}
         {showLicenses && <LicensesDialog onDismiss={() => setShowLicenses(false)} />}
-        {showHelp && (
+        {showHotkeys && <HotkeysDialog onDismiss={closeHotkeys} />}
+        {showHelp && help && (
           <HelpDialog
-            {...((tab !== 'browser' && desktop?.help(tab)) || WEB_HELP[tab]!)}
+            title={help.title}
+            sections={tab === 'pro' ? [...hotkeys.help(SCOPES.map((s) => s.scope)), ...help.sections] : help.sections}
             onDismiss={closeHelp}
+            onChangeKeys={tab === 'pro' && HAS_KEYBOARD ? openHotkeys : undefined}
             about={
               <>
                 <span>

@@ -109,7 +109,7 @@ struct CensorPanel: View {
         // Five words are wider than the panel as a segmented Picker, whose segments all take the widest one's width.
         FittedSegments("Tool", [CensorTool.ellipse, .rect, .stripe, .paint, .erase].map { ($0, $0.label) }, selection: tool,
                        onPick: actions.onTool)
-        .help("Ellipse (O) and Rectangle (R): drag one out on the photo, ⇧ for a circle or a square. Stripe (S): drag it from end to end, ⇧ for steps of 15°. Paint (P) and Erase (E, or hold ⌥)")
+        .help("Ellipse\(hotkey("censor.ellipse")) and Rectangle\(hotkey("censor.rectangle")): drag one out on the photo, ⇧ for a circle or a square. Stripe\(hotkey("censor.stripe")): drag it from end to end, ⇧ for steps of 15°. Paint\(hotkey("censor.paint")) and Erase\(hotkey("censor.erase")), or hold ⌥ to erase")
     }
 
     // MARK: - Layers
@@ -137,7 +137,7 @@ struct CensorPanel: View {
                 Toggle("Show cover", isOn: Binding(get: { showCover }, set: actions.onShowCover))
                     .toggleStyle(.checkbox)
                     .disabled(layers.isEmpty)
-                    .help("Mark the covered area on the photo (M): red is fully covered, yellow is the soft edge")
+                    .help("Mark the covered area on the photo\(hotkey("censor.cover")): red is fully covered, yellow is the soft edge")
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
@@ -370,7 +370,7 @@ struct CensorPanel: View {
                 }
             }
             if let shapeId, l.shapes.contains(where: { $0.id == shapeId }) {
-                Button("Remove shape") { actions.onRemoveShape(shapeId) }.help("Remove the selected shape (⌫)")
+                Button("Remove shape") { actions.onRemoveShape(shapeId) }.help("Remove the selected shape\(hotkey("tools.delete"))")
             }
             HStack(spacing: 6) {
                 Button("Undo stroke") { actions.onUndoStroke(l.id) }.disabled(l.strokes.isEmpty)
@@ -443,7 +443,7 @@ struct CensorPanel: View {
                 .padding(.horizontal, 9).padding(.vertical, 4)
                 .chipStyle(selected: tool == .pick)
                 .tapButton(selected: tool == .pick, hint: "Picks the brush colour from the photo") { actions.onTool(tool == .pick ? .paint : .pick) }
-                .help("Pick the brush colour from the photo (I)")
+                .help("Pick the brush colour from the photo\(hotkey("censor.pick"))")
         }
         .padding(.vertical, 4)
         if !recent.isEmpty {

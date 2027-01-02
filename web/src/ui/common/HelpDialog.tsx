@@ -1,5 +1,9 @@
 import { useEffect, type ReactNode } from 'react';
+import { capsOf } from '../../hotkeys/chord';
+import { isApple } from './isApple';
 import { shortcutKey } from './shortcutKey';
+
+export { isApple };
 
 /** One line of a help sheet: the keys (each a combination such as "Mod+Z"), or the gesture, and what it does. */
 export interface HelpItem {
@@ -15,11 +19,6 @@ export interface HelpSection {
   items: HelpItem[];
 }
 
-/** ⌘ instead of Ctrl, as macOS and iPadOS keyboards label it. */
-export const isApple = /Mac|iPhone|iPad|iPod/.test(
-  (navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData?.platform || navigator.platform || navigator.userAgent,
-);
-
 const keyLabel = (k: string) => (k === 'Mod' ? (isApple ? '⌘' : 'Ctrl') : k);
 
 /** The shortcut that opens and closes the help: Ctrl+/ (⌘/ on Apple devices), as in Google's apps. */
@@ -28,13 +27,13 @@ export const isHelpShortcut = (e: KeyboardEvent) => shortcutKey(e) === '/' && (i
 /** The shortcut's label for the "?" button's tooltip. */
 export const HELP_SHORTCUT = isApple ? '⌘/' : 'Ctrl+/';
 
-function Keys({ combos }: { combos: string[] }) {
+export function Keys({ combos }: { combos: string[] }) {
   return (
     <>
       {combos.map((combo, i) => (
         <span key={combo} className="help-combo">
           {i > 0 && <span className="help-or">or</span>}
-          {combo.split('+').map((k) => <kbd key={k}>{keyLabel(k)}</kbd>)}
+          {capsOf(combo, isApple).map((k) => <kbd key={k}>{k}</kbd>)}
         </span>
       ))}
     </>
@@ -45,7 +44,14 @@ function Keys({ combos }: { combos: string[] }) {
  * The "?" sheet: what the tab does, its mouse and touch gestures and its keyboard shortcuts. Esc or the shortcut
  * closes it; while it is open other shortcuts (Z, arrows, mask keys) don't reach the page.
  */
-export function HelpDialog({ title, sections, onDismiss, about }: { title: string; sections: HelpSection[]; onDismiss: () => void; about?: ReactNode }) {
+export function HelpDialog({ title, sections, onDismiss, onChangeKeys, about }: {
+  title: string;
+  sections: HelpSection[];
+  onDismiss: () => void;
+  /** Opens the list of keys to change them. */
+  onChangeKeys?: () => void;
+  about?: ReactNode;
+}) {
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.key === 'Tab') return;
@@ -64,6 +70,7 @@ export function HelpDialog({ title, sections, onDismiss, about }: { title: strin
       <div className="dialog help" onClick={(e) => e.stopPropagation()} role="dialog" aria-label={`${title} help`}>
         <div className="help-header">
           <h2>{title}</h2>
+          {onChangeKeys && <button type="button" className="text" onClick={onChangeKeys}>Change keys…</button>}
           <button type="button" className="text" onClick={onDismiss} autoFocus>Close</button>
         </div>
         <div className="help-body">

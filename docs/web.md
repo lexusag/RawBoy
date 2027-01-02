@@ -91,5 +91,8 @@ blemish removal use the same MediaPipe models in the browser.
   keys for itself. **Ctrl+C** copies the open photo's edits (not Lens, Masks, Denoise, Detail or generated leaks; never crop or rotation), pressed twice quickly it asks which groups, **Ctrl+V** pastes them onto the open photo or the grid's selection (Pro and Auto share them). **Shift+C** is Copy previous, **C** opens Crop & rotate (by key position, so it works on any keyboard layout). **Delete** takes the
   photo out of the batch (the file stays) and goes on to the next.
 - **?** in the top bar, or **Ctrl+/** (**⌘/** on a Mac), shows the open tab's basics and keyboard shortcuts; Esc closes it.
+- **Your own keys:** **Change keys…** in Pro's help lists every command of Pro with its keys, also those without one. **Add**, then press the
+  keys (a key that is taken says by what, and can be moved); **×** removes one, **Reset** and **Reset all** bring back the ones from the start.
+  Kept in this browser. Auto and Browser keep their own keys.
 - Opens JPEG XL DNGs with the Adobe DNG SDK, like the apps. **Licences** at the end of the help (**?**) lists the
   third-party licences. Setup and builds: [web/README.md](../web/README.md).

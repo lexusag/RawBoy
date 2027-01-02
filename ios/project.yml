@@ -290,6 +290,7 @@ targets:
           - EngineRealPreviewTests.swift  # Desktop's provider, macOS only
           - FilmstripSelectionTests.swift  # Desktop's filmstrip pick, macOS only
           - AutoToProTests.swift  # Desktop's step from Auto to Pro, macOS only
+          - HotkeysTests.swift  # Desktop's own keys, macOS only
           - VideoBodyTests.swift
           - VideoEditorTests.swift  # Desktop's Video mode, macOS only
           - VideoRulesTests.swift
@@ -634,6 +635,8 @@ targets:
       - path: Desktop/AutoToPro.swift
       # Video mode, all of it but the captions' speech model (Desktop/Speech).
       - path: Desktop/Video
+      # The user's own keys: Video's tooltips show them.
+      - path: Desktop/Hotkeys
       # Pro's view model, persistence protocol, Lensfun store and Desktop sidecar persistence (tested with MCP photo tools).
       - path: Pro/EditorViewModel.swift
       - path: Pro/EditsPersistence.swift
