@@ -55,7 +55,7 @@ enum class RetouchCheckMode {
 
 /** What new healing strokes start with when no existing spot is selected. */
 data class HealBrush(
-    val radius: Float = 0.008f,
+    val radius: Float = sessionRadius,
     val feather: Float = HealSpots.DEFAULT_FEATHER,
     val opacity: Float = HealSpots.DEFAULT_OPACITY,
     val mode: HealMode = HealSpots.DEFAULT_MODE,
@@ -66,7 +66,12 @@ data class HealBrush(
     val offsetY: Float = 0f,
     /** Absolute source point picked via Pick source (used to derive offset on the next stroke start). */
     val pickedSource: Pair<Float, Float>? = null,
-)
+) {
+    companion object {
+        /** The size last chosen, for as long as the app runs. */
+        var sessionRadius = HealSpots.DEFAULT_RADIUS
+    }
+}
 
 class HealPanelActions(
     val onSelect: (String?) -> Unit,
@@ -155,10 +160,11 @@ fun HealPanel(
                 label = "Size",
                 value = HealSpots.sizeValue(radius),
                 range = 0f..100f,
-                default = HealSpots.sizeValue(0.008f),
+                default = HealSpots.sizeValue(HealSpots.DEFAULT_RADIUS),
                 format = { v -> String.format(Locale.ROOT, "%.1f%%", HealSpots.sizeRadius(v) * 200f) },
             ) { v ->
                 val r = HealSpots.sizeRadius(v)
+                HealBrush.sessionRadius = r
                 actions.onBrush(brush.copy(radius = r))
                 if (spot != null) actions.onUpdate(spot.id, false) { it.copy(radius = r) }
             }

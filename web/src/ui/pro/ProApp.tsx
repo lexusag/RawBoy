@@ -22,7 +22,7 @@ import { CensorOverlay, type CensorBrush, type CensorTool } from './CensorOverla
 import { CensorPanel, DEFAULT_CENSOR_BRUSH, censorBrushSize, rememberCensorColour } from './CensorPanel';
 import { censorFlareCount, censorLeakCount, colourHex, newCensorShape, type CensorShape } from '../../engine/develop/Censor';
 import { samplePreview, sceneToDisplay } from '../../engine/develop/CensorColour';
-import { HealPanel, checkViewCode, defaultHealBrush, healSize, type HealBrush, type HealPinVisibility, type RetouchCheckMode } from './HealPanel';
+import { HealPanel, checkViewCode, defaultHealBrush, healSize, rememberHealRadius, type HealBrush, type HealPinVisibility, type RetouchCheckMode } from './HealPanel';
 import { HEAL_RADIUS_MAX, HEAL_RADIUS_MIN, newHealSpot } from '../../engine/develop/HealSpots';
 import { LookSelector } from './LookSelector';
 import type { FilmLeak } from '../../engine/develop/FilmLeaks';
@@ -742,6 +742,7 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
         const curR = selSpot ? selSpot.radius : k.healBrush.radius;
         const size = healSize.to(curR) + (key === ']' ? 5 : -5);
         const radius = Math.min(HEAL_RADIUS_MAX, Math.max(HEAL_RADIUS_MIN, healSize.from(Math.min(100, Math.max(0, size)))));
+        rememberHealRadius(radius);
         setHealBrush({ ...k.healBrush, radius });
         if (selSpot) store.updateHeal(selSpot.id, (s) => ({ ...s, radius }));
       } else if (!e.shiftKey && !e.repeat && (key === '1' || key === '2')) {

@@ -58,6 +58,8 @@ object HealSpots {
     /** The brush radius range, fractions of the image's long side (the engine floors a disk at 2 px). */
     const val RADIUS_MIN = 0.0004f
     const val RADIUS_MAX = 0.05f
+    /** A new brush's radius, until the user picks another. */
+    const val DEFAULT_RADIUS = 0.004f
     const val DEFAULT_FEATHER = 75f
     const val DEFAULT_OPACITY = 100f
     val DEFAULT_MODE = HealMode.HEAL

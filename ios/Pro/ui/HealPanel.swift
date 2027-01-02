@@ -20,7 +20,10 @@ enum RetouchCheckMode: String, Equatable, CaseIterable {
 
 /** What new healing strokes start with when no existing spot is selected. */
 struct HealBrush: Equatable {
-    var radius: Float = 0.008
+    /** The size last chosen, for as long as the app runs. */
+    static var sessionRadius = HealSpots.defaultRadius
+
+    var radius: Float = HealBrush.sessionRadius
     var feather: Float = HealSpots.defaultFeather
     var opacity: Float = HealSpots.defaultOpacity
     var mode: HealMode = HealSpots.defaultMode
@@ -107,9 +110,10 @@ struct HealPanel: View {
                     }
 
                     ParamSlider(label: "Size", value: HealSpots.sizeValue(radius), range: 0...100,
-                                defaultValue: HealSpots.sizeValue(0.008),
+                                defaultValue: HealSpots.sizeValue(HealSpots.defaultRadius),
                                 format: { String(format: "%.1f%%", HealSpots.sizeRadius($0) * 200) }) { v in
                         let r = HealSpots.sizeRadius(v)
+                        HealBrush.sessionRadius = r
                         var b = brush
                         b.radius = r
                         actions.onBrush(b)

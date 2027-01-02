@@ -318,6 +318,7 @@ struct EditorScreen: View {
                 let cur = sel?.radius ?? healBrush.radius
                 let size = (HealSpots.sizeValue(cur) + (direction > 0 ? 5 : -5)).clamped(0, 100)
                 let radius = HealSpots.sizeRadius(size).clamped(HealSpots.radiusMin, HealSpots.radiusMax)
+                HealBrush.sessionRadius = radius
                 healBrush.radius = radius
                 if let sel { vm.updateHeal(sel.id) { $0.radius = radius } }
                 return
