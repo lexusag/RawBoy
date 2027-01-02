@@ -30,13 +30,13 @@ val VIDEO_HELP_SECTIONS: List<HelpSection> = listOf(
             HelpItem("HW Bitrate (Std / High / Intra)", "Shown for Log HEVC/AV1: Std (~100 Mbps) for longest recording, High (~180 Mbps) for extra detail, Intra (~200 Mbps, every frame a keyframe) for smooth timeline scrubbing."),
             HelpItem("3K / 2K / Scope crops", "Recording a smaller sensor crop (e.g. 3K 16:9 or 2K 2×) cuts data rate proportionally while keeping crisp native pixels."),
             HelpItem("RAW10 Bus", "Optional sensor bus format (when supported by the lens). Cuts camera-to-CPU memory traffic by 37.5% to reduce heat; default is RAW16."),
-            HelpItem("Restore defaults…", "At the bottom of the Format tray; asks first, then resets crop (4K), rate (24p), codec (L10), RAW16 bus, phone target, Gyro data, monitor, film stock and exposure."),
+            HelpItem("Restore defaults…", "At the bottom of the Format tray; asks first, then resets crop (4K), rate (24p), codec (L10), RAW16 bus, phone target, Gyro data, monitor (Fast on REC), film stock, export options and exposure. Your format, lens, monitor, film stock and export options are otherwise kept between launches; exposure and the lock are not."),
         ),
     ),
     HelpSection(
         title = "Monitoring & exposure",
         items = listOf(
-            HelpItem("MON pill / Look", "Switches between Film Look, Fast on REC (12 fps ungraded while rolling to cut heat), and Fast Raw, plus film stock and monitor exposure. Picking a stock while on Fast Raw switches the monitor back to Film Look."),
+            HelpItem("MON pill / Look", "Switches between Film Look, Fast on REC (the default: 12 fps ungraded while rolling to cut heat), and Fast Raw, plus film stock and monitor exposure. Picking a stock while on Fast Raw switches the monitor back to Film Look."),
             HelpItem("Tray", "Format, EXP and Look open a tray over the bottom of the picture, so the framing never moves. Close it with ✕ or Back."),
             HelpItem("Mon EV", "Brightens or darkens the viewfinder only (to judge shadows or highlights): never the recording and never an export."),
             HelpItem("Sliders", "Exposure (EV) and Mon EV on Capture, Exposure and Warmth in the player. Double-tap a slider or tap its value readout to reset it to 0."),

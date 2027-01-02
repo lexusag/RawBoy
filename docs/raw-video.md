@@ -241,6 +241,10 @@ level. Each take stores its hottest reading (`maxTemperatureC` in `take.json`), 
   (resolution / crop, 24p / 30p, L10 vs P10, PHONE / SSD target, OIS, GYRO), a dedicated **AE/WB Lock** button, a **MON** pill
   (Film Look, Fast on REC, Fast Raw) and a clip counter (SSD + phone). A `?` button opens an in-app help sheet
   (`VideoHelp.kt`); the system Back button closes trays and screens first.
+- The monitor starts on **Fast on REC** (2027-01-02). Lens, crop, codec, bitrate, sensor bus, frame rate, Gyro, monitor,
+  film stock and the MP4 export's size, bitrate and stabilization are kept between launches (`SavedSettings.kt`, beside
+  the lock-on-record, SSD, gimbal and export denoise choices already kept). Shutter, ISO, EV, Mon EV, the lock and the
+  torch start fresh each time.
 - Sliders (EV, monitor EV, WB, grade) are the engine's `CompactSlider` (centre-filled amber track, double-tap or value tap resets).
 - **Clips** separates SSD and phone takes into sections and asks before deleting. The **Player** has icon transport
   controls, `MM:SS:FF` timecode and a menu for the secondary exports (Save Frame as DNG, Export CinemaDNG Sequence, Save RAW Take to Downloads); MP4 stays one tap.
