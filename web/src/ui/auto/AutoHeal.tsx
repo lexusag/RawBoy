@@ -5,10 +5,10 @@ import type { SessionState } from '../../engine/session/PhotoSession';
 import { shortcutKey } from '../common/shortcutKey';
 import { isTabShown } from '../common/tabs';
 import { HealOverlay } from '../pro/HealOverlay';
-import { checkViewCode, defaultHealBrush, HealPanel, healSize, type HealBrush, type HealPinVisibility, type RetouchCheckMode } from '../pro/HealPanel';
+import { checkViewCode, defaultHealBrush, HealPanel, healSize, rememberHealRadius, type HealBrush, type HealPinVisibility, type RetouchCheckMode } from '../pro/HealPanel';
 import { healSpotsIn, type AutoPhoto, type AutoStore } from './AutoStore';
 
-/** The brush as last set: kept until the page is closed, also while the grid shows. */
+/** The brush as last set: kept until the page is closed, also while the grid shows. Its size is the one Pro's brush shares. */
 let sessionBrush: HealBrush | null = null;
 
 const isTyping = (t: EventTarget | null) =>
@@ -50,7 +50,10 @@ export function useAutoHeal(store: AutoStore, photo: AutoPhoto | undefined, usab
     setBrushState((b) => (b.pickedSource ? { ...b, pickedSource: null } : b));
   }, [id]);
   useEffect(() => {
-    if (open) return;
+    if (open) {
+      setBrushState((b) => ({ ...b, radius: defaultHealBrush().radius })); // the size last chosen, in Pro too
+      return;
+    }
     store.flushHeal();
     setCheck('off');
     setUnhealed(false);
@@ -84,6 +87,7 @@ export function useAutoHeal(store: AutoStore, photo: AutoPhoto | undefined, usab
       } else if (key === '[' || key === ']') {
         const size = clamp(healSize.to((spot ?? k.brush).radius) + (key === ']' ? 5 : -5), 0, 100);
         const radius = clamp(healSize.from(size), HEAL_RADIUS_MIN, HEAL_RADIUS_MAX);
+        rememberHealRadius(radius);
         k.setBrush({ ...k.brush, radius });
         if (spot) store.updateHeal(k.id, spot.id, (s) => ({ ...s, radius }));
       } else if (once && (key === '1' || key === '2')) {

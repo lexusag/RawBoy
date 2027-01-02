@@ -38,9 +38,13 @@ final class AutoHealTool: ObservableObject {
     /** The check view the shader draws over the photo, 0 for none. */
     var checkView: Int { before ? 0 : check.shaderCode(spotSensitivity: sensitivity) }
 
-    /** The tool opens, closes or comes to another photo: what belongs to one photo or one look at it goes, the brush stays. */
+    /**
+     * The tool opens, closes or comes to another photo: what belongs to one photo or one look at it goes, the brush stays, with the size
+     * last chosen here or in Pro.
+     */
     func rest() {
         selectedId = nil
+        brush.radius = HealBrush.sessionRadius
         brush.pickedSource = nil
         check = .off
         before = false
@@ -53,6 +57,7 @@ final class AutoHealTool: ObservableObject {
         let current = spot(vm, id)
         let size = (HealSpots.sizeValue(current?.radius ?? brush.radius) + (larger ? 5 : -5)).clamped(0, 100)
         let radius = HealSpots.sizeRadius(size).clamped(HealSpots.radiusMin, HealSpots.radiusMax)
+        HealBrush.sessionRadius = radius
         brush.radius = radius
         if let current { vm.updateHeal(id, current.id) { $0.radius = radius } }
     }
