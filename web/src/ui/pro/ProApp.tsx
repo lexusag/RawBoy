@@ -20,7 +20,7 @@ import { FlareOverlay } from './FlareOverlay';
 import { FlaresPanel } from './FlaresPanel';
 import { CensorOverlay, type CensorBrush, type CensorTool } from './CensorOverlay';
 import { CensorPanel, DEFAULT_CENSOR_BRUSH, censorBrushSize, rememberCensorColour } from './CensorPanel';
-import { censorFlareCount, censorLeakCount, colourHex, newCensorShape, type CensorShape } from '../../engine/develop/Censor';
+import { CENSOR_BAR_WIDTH, INK_LOOKS, censorFlareCount, censorLeakCount, colourHex, newCensorShape, placedStripes, type CensorShape, type StripePlace } from '../../engine/develop/Censor';
 import { samplePreview, sceneToDisplay } from '../../engine/develop/CensorColour';
 import { HealPanel, checkViewCode, defaultHealBrush, healSize, rememberHealRadius, type HealBrush, type HealPinVisibility, type RetouchCheckMode } from './HealPanel';
 import { HEAL_RADIUS_MAX, HEAL_RADIUS_MIN, newHealSpot } from '../../engine/develop/HealSpots';
@@ -605,12 +605,19 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
     return () => window.removeEventListener('keydown', down);
   }, [masksMode]);
 
-  /** The eyedropper: the photo's colour, as it develops, at image fractions (x, y) becomes the brush colour. */
+  /** The eyedropper: the photo's colour, as it develops, at image fractions (x, y) becomes the brush colour, or that of the layer's stripes or tape. */
   const pickCensorColour = (x: number, y: number) => {
     const preview = session.preview;
     if (!preview || !shaderParams) return;
-    const hex = colourHex(sceneToDisplay(samplePreview(preview, x, y), shaderParams.whiteBalance, shaderParams.exposure, shaderParams.contrast));
+    const ink = censorLayer != null && INK_LOOKS.includes(censorLayer.effect);
+    const agxMatrices = ink && shaderParams.toneMapper === 0 && !shaderParams.displaySource;
+    const hex = colourHex(sceneToDisplay(samplePreview(preview, x, y), shaderParams.whiteBalance, shaderParams.exposure, shaderParams.contrast, agxMatrices));
     rememberCensorColour(hex);
+    if (ink) {
+      store.updateCensor(censorLayer.id, (l) => ({ ...l, ink: hex }), true);
+      setCensorTool('stripe');
+      return;
+    }
     setCensorBrush({ ...censorBrush, colour: hex });
     setCensorTool('paint');
   };
@@ -630,11 +637,16 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
     if (id) setSelectedCensor(id);
     return id;
   };
-  const addCensorShape = (shape: CensorShape): boolean => {
+  const addCensorShapes = (...shapes: CensorShape[]): boolean => {
     const id = censorTarget();
-    if (!id || !store.addCensorShape(id, shape)) return false;
-    setSelectedShape(shape.id);
+    if (!id || !store.addCensorShapes(id, ...shapes)) return false;
+    setSelectedShape(shapes[shapes.length - 1].id);
     return true;
+  };
+  /** Stripes through the middle of the photo or along its sides, as wide as the layer's others. */
+  const placeCensorStripes = (place: StripePlace) => {
+    if (!shaderParams) return;
+    addCensorShapes(...placedStripes(place, shaderParams.lens, censorShapes.find((s) => s.kind === 'stripe')?.ry ?? CENSOR_BAR_WIDTH));
   };
 
   // Censor keys: O ellipse, R rectangle, S stripe, P paint, E erase, I pick a colour, M show cover, [ ] brush size, Delete removes the
@@ -1012,7 +1024,7 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
       <button
         type="button"
         className={`icon${censorMode ? ' active' : ''}`}
-        title={`Censor${hotkeys.hint('pro.censor')}: cover parts of the photo with a lens blur, light or a painted look`}
+        title={`Censor${hotkeys.hint('pro.censor')}: cover parts of the photo with a lens blur, light, stripes, tape or a painted look`}
         onClick={() => openCensor(!censorMode)}
         disabled={!hasImage || busy}
       >
@@ -1337,7 +1349,7 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
               onEnd={store.endCensorStroke}
               onCancel={store.cancelCensorStroke}
               onSelectShape={setSelectedShape}
-              onAddShape={addCensorShape}
+              onAddShape={addCensorShapes}
               onShape={(shape) => censorId && store.updateCensor(censorId, (l) => ({ ...l, shapes: l.shapes.map((x) => (x.id === shape.id ? shape : x)) }))}
               onPick={pickCensorColour}
             />
@@ -1566,7 +1578,8 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
                 onUndoStroke={store.undoCensorStroke}
                 onClear={store.clearCensor}
                 shapeId={shapeId}
-                onAddShape={(kind) => addCensorShape(newCensorShape(kind, ...viewCentre()))}
+                onAddShape={(kind) => addCensorShapes(newCensorShape(kind, ...viewCentre()))}
+                onPlaceStripes={placeCensorStripes}
                 onRemoveShape={(id) => censorId && store.removeCensorShape(censorId, id)}
                 hasRoom={store.censorRoom}
                 showCover={showCover}

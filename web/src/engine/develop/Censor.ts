@@ -26,10 +26,11 @@ import { newId } from './Masks';
  * ellipse is still written as `ellipse`, the rest as `shapes`: RawBoy before shapes covers at least that one, and draws a
  * look it doesn't know as oil paint.
  */
-export type CensorEffect = 'blur' | 'leak' | 'flare' | 'paint' | 'mosaic' | 'smear' | 'glass' | 'halftone' | 'hatching' | 'brush' | 'wash';
+export type CensorEffect = 'blur' | 'leak' | 'flare' | 'paint' | 'mosaic' | 'smear' | 'glass' | 'halftone' | 'hatching' | 'brush' | 'wash' | 'bar' | 'tape';
 export type MosaicShape = 'square' | 'hex' | 'shards';
+export type TapeKind = 'masking' | 'clear' | 'duct';
 
-export const CENSOR_EFFECTS: readonly CensorEffect[] = ['blur', 'leak', 'flare', 'paint', 'mosaic', 'smear', 'glass', 'halftone', 'hatching', 'brush', 'wash'];
+export const CENSOR_EFFECTS: readonly CensorEffect[] = ['blur', 'leak', 'flare', 'paint', 'mosaic', 'smear', 'glass', 'halftone', 'hatching', 'brush', 'wash', 'bar', 'tape'];
 export const CENSOR_EFFECT_NAMES: Record<CensorEffect, string> = {
   blur: 'Lens blur',
   leak: 'Light leak',
@@ -42,11 +43,19 @@ export const CENSOR_EFFECT_NAMES: Record<CensorEffect, string> = {
   hatching: 'Hatching',
   brush: 'Ink brush',
   wash: 'Soft colour',
+  bar: 'Comic stripes',
+  tape: 'Sticky tape',
 };
 export const MOSAIC_SHAPES: readonly MosaicShape[] = ['square', 'hex', 'shards'];
 
-/** Shader ids of the effects (censor.frag's uCensorKind.x) and mosaic shapes (uCensorKind.z). */
-export const CENSOR_EFFECT_ID: Record<CensorEffect, number> = { paint: 0, mosaic: 1, smear: 2, glass: 3, halftone: 4, hatching: 5, brush: 6, blur: 7, leak: 8, flare: 9, wash: 10 };
+export const TAPE_KINDS: readonly TapeKind[] = ['masking', 'clear', 'duct'];
+/** The looks with one colour of their own for shapes and strokes alike ([CensorLayer.ink]) and a hard edge: Edge softness doesn't apply. */
+export const INK_LOOKS: readonly CensorEffect[] = ['bar', 'tape'];
+const TAPE_INKS: Record<TapeKind, string> = { masking: '#e2cf9f', clear: '#f1ead0', duct: '#a9adb1' };
+
+/** Shader ids of the effects (censor.frag's uCensorKind.x), mosaic shapes and tapes (uCensorKind.z). */
+export const CENSOR_EFFECT_ID: Record<CensorEffect, number> = { paint: 0, mosaic: 1, smear: 2, glass: 3, halftone: 4, hatching: 5, brush: 6, blur: 7, leak: 8, flare: 9, wash: 10, bar: 11, tape: 12 };
+export const TAPE_KIND_ID: Record<TapeKind, number> = { masking: 0, clear: 1, duct: 2 };
 export const MOSAIC_SHAPE_ID: Record<MosaicShape, number> = { square: 0, hex: 1, shards: 2 };
 /** Each effect's own default Effect size (fraction of the long side): oil strokes and mosaic read best finer. */
 export const CENSOR_DEFAULT_SIZES: Record<CensorEffect, number> = {
@@ -61,6 +70,8 @@ export const CENSOR_DEFAULT_SIZES: Record<CensorEffect, number> = {
   hatching: 0.02,
   brush: 0.02,
   wash: 0.025,
+  bar: 0.025,
+  tape: 0.06,
 };
 /** Each effect's own default Edge softness: a blur and a wash fade out wide, patterns keep an edge. */
 export const CENSOR_DEFAULT_SOFTNESS: Record<CensorEffect, number> = {
@@ -75,6 +86,8 @@ export const CENSOR_DEFAULT_SOFTNESS: Record<CensorEffect, number> = {
   hatching: 0,
   brush: 0,
   wash: 60,
+  bar: 0,
+  tape: 0,
 };
 /** The least Edge softness a layer starts with once it has a stripe: pulled over the photo's side it fades out like a gradient. */
 export const CENSOR_STRIPE_SOFTNESS = 80;
@@ -137,6 +150,12 @@ export interface CensorLayer {
   contrast: number;
   /** 0..100, Hatching: how much of the area's colour the paper and lines keep (0 = ink on paper). */
   keepColour: number;
+  /** Sticky tape: what it is made of. */
+  tapeKind: TapeKind;
+  /** Comic stripes and Sticky tape: their colour (display sRGB "#rrggbb"), or null: the look's own (censorInk). */
+  ink: string | null;
+  /** 0..100, Comic stripes: the width of the line round them (100 = CENSOR_OUTLINE_MAX). */
+  outline: number;
   /** Lens blur: the iris's blades (0 = round), 5..9. */
   blades: number;
   /** Light leak: the leak laid over the cover (its place comes from the cover, see fitLeak; angle adds to it), or null. */
@@ -167,6 +186,12 @@ export const CENSOR_SIZE_MAX = 0.08;
 /** Lens blur goes on below that, down to a disc of this size: a light blur, which no longer hides what is under it. */
 export const CENSOR_BLUR_MIN = 0.001;
 export const DEFAULT_CENSOR_SIZE = 0.025;
+/** Comic stripes' outline at 100 (fraction of the long side). */
+export const CENSOR_OUTLINE_MAX = 0.02;
+/** Half the width of the stripes put across the photo or along its sides, and the range of Stripe width (fractions of the long side). */
+export const CENSOR_BAR_WIDTH = 0.05;
+export const CENSOR_BAR_MIN = 0.003;
+export const CENSOR_BAR_MAX = 0.3;
 /** Defaults of the effects' own sliders. */
 export const DEFAULT_GLASS_COLOUR = 0;
 export const DEFAULT_HALFTONE_CONTRAST = 50;
@@ -220,6 +245,9 @@ export function newCensorLayer(effect: CensorEffect = 'blur', name = CENSOR_EFFE
     glassColour: DEFAULT_GLASS_COLOUR,
     contrast: effect === 'hatching' ? DEFAULT_HATCHING_CONTRAST : DEFAULT_HALFTONE_CONTRAST,
     keepColour: DEFAULT_KEEP_COLOUR,
+    tapeKind: 'masking',
+    ink: null,
+    outline: 0,
     blades: 0,
     light: effect === 'leak' ? firstLeak() : null,
     flare: effect === 'flare' ? censorFlare() : null,
@@ -231,6 +259,48 @@ export function newCensorLayer(effect: CensorEffect = 'blur', name = CENSOR_EFFE
 /** A new shape centred on image fractions (x, y). */
 export const newCensorShape = (kind: CensorShapeKind = 'ellipse', x = 0.5, y = 0.5, r = 0.05): CensorShape =>
   kind === 'stripe' ? { id: newId(), kind, cx: x, cy: y, rx: r * 5, ry: r, angle: 0, bend: 0 } : { id: newId(), kind, cx: x, cy: y, rx: r, ry: r * 0.8, angle: 0 };
+
+/** Where stripes can be put at once: through the middle, along a side, or all round. */
+export type StripePlace = 'across' | 'down' | 'top' | 'bottom' | 'left' | 'right' | 'frame';
+export const STRIPE_PLACES: readonly StripePlace[] = ['across', 'down', 'top', 'bottom', 'left', 'right', 'frame'];
+
+/** What [placedStripes] needs of LensTransform: the photo as it is cropped and turned. */
+export interface PhotoView {
+  width: number;
+  height: number;
+  outputWidth: number;
+  outputHeight: number;
+  source(x: number, y: number): ArrayLike<number>;
+}
+
+/**
+ * Stripes [half] wide to each side of their middle line, from end to end of the cropped and turned photo of [view]. Those
+ * along a side have their middle line on it, so that half of them shows and a change of width never opens a gap there; those
+ * through the middle are as long as the diagonal, to be turned.
+ */
+export function placedStripes(place: StripePlace, view: PhotoView, half = CENSOR_BAR_WIDTH): CensorShape[] {
+  if (place === 'frame') return (['top', 'bottom', 'left', 'right'] as const).flatMap((p) => placedStripes(p, view, half));
+  const { width, height, outputWidth: w, outputHeight: h } = view;
+  const ends: Record<Exclude<StripePlace, 'frame'>, [number, number, number, number]> = {
+    across: [0, h / 2, w, h / 2],
+    down: [w / 2, 0, w / 2, h],
+    top: [0, 0, w, 0],
+    bottom: [0, h, w, h],
+    left: [0, 0, 0, h],
+    right: [w, 0, w, h],
+  };
+  const [x0, y0, x1, y1] = ends[place];
+  const [a, b] = [view.source(x0, y0), view.source(x1, y1)];
+  const [dx, dy] = [b[0] - a[0], b[1] - a[1]];
+  const middle = place === 'across' || place === 'down';
+  // What the photo measures along the stripe, as far as the stripe has to reach.
+  const length = Math.hypot(dx, dy) * (middle ? Math.hypot(w, h) / (place === 'across' ? w : h) : 1);
+  const angle = Math.round(((Math.atan2(dy, dx) * 180) / Math.PI) * 100) / 100;
+  return [{
+    id: newId(), kind: 'stripe', cx: (a[0] + b[0]) / 2 / width, cy: (a[1] + b[1]) / 2 / height,
+    rx: Math.min(1, (0.51 * length) / Math.max(width, height)), ry: half, angle, bend: 0,
+  }];
+}
 
 /** A rounded rectangle's (and a stripe's) corner radius over its short half side (censor.frag's shapeCover). */
 export const CENSOR_CORNER = 0.35;
@@ -262,15 +332,15 @@ export function lengthTo(s: CensorShape, u: number, v: number): number {
 
 /**
  * [s]'s outline in its own, unturned frame (flat u, v, fractions of the long side), [grow] wider on every side: a stripe's
- * where its soft edge ends. The same shape as censor.frag's shapeCover.
+ * where its soft edge ends. The same shape as censor.frag's shapeCover ([corner] 0: as the looks with a hard edge draw it).
  */
-export function shapeOutline(s: CensorShape, grow = 0): number[] {
+export function shapeOutline(s: CensorShape, grow = 0, corner = CENSOR_CORNER): number[] {
   const out: number[] = [];
   if (s.kind === 'ellipse') {
     for (let i = 0; i < 72; i++) out.push((s.rx + grow) * Math.cos((i / 36) * Math.PI), (s.ry + grow) * Math.sin((i / 36) * Math.PI));
     return out;
   }
-  const c = CENSOR_CORNER * Math.min(s.rx, s.ry);
+  const c = corner * Math.min(s.rx, s.ry);
   const add = (along: number, across: number) => out.push(...shapeAt(s, along, across));
   for (let quarter = 0; quarter < 4; quarter++) {
     const sx = quarter === 0 || quarter === 3 ? 1 : -1;
@@ -287,8 +357,11 @@ export function shapeOutline(s: CensorShape, grow = 0): number[] {
 
 const hasStripe = (l: CensorLayer): boolean => l.shapes.some((s) => s.kind === 'stripe');
 
-/** The Edge softness [l] starts with: its look's own, more once it has a stripe. */
-export const censorSoftness = (l: CensorLayer): number => Math.max(CENSOR_DEFAULT_SOFTNESS[l.effect], hasStripe(l) ? CENSOR_STRIPE_SOFTNESS : 0);
+/** The Edge softness [l] starts with: its look's own, more once it has a stripe (but for the looks with a hard edge). */
+export const censorSoftness = (l: CensorLayer): number => INK_LOOKS.includes(l.effect) ? 0 : Math.max(CENSOR_DEFAULT_SOFTNESS[l.effect], hasStripe(l) ? CENSOR_STRIPE_SOFTNESS : 0);
+
+/** The colour [l]'s stripes or tape have: the one picked, or the look's own. */
+export const censorInk = (l: CensorLayer): string => l.ink ?? (l.effect === 'tape' ? TAPE_INKS[l.tapeKind] : '#ffffff');
 
 /** Whether the layer covers anything at all. */
 export const censorHasCoverage = (l: CensorLayer): boolean => l.shapes.length > 0 || l.strokes.some((s) => !s.erase);
@@ -597,6 +670,9 @@ export function parseCensor(raw: unknown): CensorLayer[] {
       glassColour: finite(l.glassColour) ? clamp(l.glassColour, 0, 100) : DEFAULT_GLASS_COLOUR,
       contrast: finite(l.contrast) ? clamp(l.contrast, 0, 100) : effect === 'hatching' ? DEFAULT_HATCHING_CONTRAST : DEFAULT_HALFTONE_CONTRAST,
       keepColour: finite(l.keepColour) ? clamp(l.keepColour, 0, 100) : DEFAULT_KEEP_COLOUR,
+      tapeKind: TAPE_KINDS.includes(l.tapeKind as TapeKind) ? (l.tapeKind as TapeKind) : 'masking',
+      ink: typeof l.ink === 'string' && parseColour(l.ink) ? l.ink.toLowerCase() : null,
+      outline: finite(l.outline) ? clamp(l.outline, 0, 100) : 0,
       blades: CENSOR_BLADES.includes(l.blades as number) ? (l.blades as number) : 0,
       light: parseFilmLeak(l.light) ?? (effect === 'leak' ? censorLeak(undefined, 0.5) : null),
       flare: parseFlare(l.flare) ?? (effect === 'flare' ? censorFlare(undefined, 0.5) : null),
@@ -613,10 +689,10 @@ export function censorForEdits(layers: readonly CensorLayer[]): unknown[] {
   const r5 = (v: number) => Math.round(v * 1e5) / 1e5;
   const r3 = (v: number) => Math.round(v * 1e3) / 1e3;
   const shapeJson = ({ id: _id, kind, ...s }: CensorShape) => ({ kind, ...s });
-  return layers.map(({ id: _id, shapes, light, flare, blades, ...l }) => {
+  return layers.map(({ id: _id, shapes, light, flare, blades, tapeKind, ink, outline, ...l }) => {
     const first = shapes.find((s) => s.kind === 'ellipse');
     const rest = shapes.filter((s) => s !== first);
-    // Only what a look uses: a lens blur's blades, the light of the light looks.
+    // Only what a look uses: a lens blur's blades, the light of the light looks, the stripes' and the tape's own.
     const { id: _lid, ...leak } = l.effect === 'leak' && light ? light : { id: null };
     const { id: _fid, ...lens } = l.effect === 'flare' && flare ? flare : { id: null };
     return {
@@ -624,6 +700,9 @@ export function censorForEdits(layers: readonly CensorLayer[]): unknown[] {
       ellipse: first ? { cx: first.cx, cy: first.cy, rx: first.rx, ry: first.ry, angle: first.angle } : null,
       ...(rest.length ? { shapes: rest.map(shapeJson) } : {}),
       ...(blades ? { blades } : {}),
+      ...(l.effect === 'tape' ? { tapeKind } : {}),
+      ...(ink ? { ink } : {}),
+      ...(outline ? { outline } : {}),
       ...(l.effect === 'leak' ? { light: leak } : {}),
       ...(l.effect === 'flare' ? { flare: lens } : {}),
       strokes: l.strokes.map(({ id: _sid, ...s }) => ({ ...s, points: s.points.map(r5), ...(s.widths ? { widths: s.widths.map(r3) } : {}) })),

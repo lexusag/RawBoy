@@ -393,6 +393,7 @@ export class ShaderParams {
       packCensor(
         p.censor ?? [], lens.width, lens.height, censorFor, censorSource, whiteBalance, exposure, contrast,
         { leaks: p.filmLeaks ?? [], flares: p.flares ?? [] }, censorView,
+        toneMapperId(p.toneMapper) === 0 && !asShot.displaySource,
       ),
       Math.min(1, Math.max(0, (p.aiDenoise ?? 0) / 100)),
       packFlares([...censorFlares(p.censor ?? [], lens.width, lens.height), ...(p.flares ?? [])], lens.width, lens.height),

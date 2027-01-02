@@ -214,17 +214,18 @@ struct CensorOverlay: View {
     }
 
     private func draw(_ ctx: GraphicsContext, _ g: MaskGeometry) {
+        let ink = layer?.effect.isInk ?? false
         for s in shapes {
             let on = s.id == shapeId
             func outline(_ grow: CGFloat = 0) -> Path {
                 var path = Path()
-                path.addLines(s.outline(g.w, g.h, grow: grow).map { onScreen(g, $0) })
+                path.addLines(s.outline(g.w, g.h, grow: grow, square: ink).map { onScreen(g, $0) })
                 path.closeSubpath()
                 return path
             }
             let path = outline()
             // Where the selected stripe's soft edge ends: how far its gradient reaches.
-            if on, s.kind == .stripe, let softness = layer?.softness, softness > 0 {
+            if on, !ink, s.kind == .stripe, let softness = layer?.softness, softness > 0 {
                 let reach = CGFloat(Censor.fadeMax * softness / 100 * min(s.rx, s.ry))
                 ctx.stroke(outline(reach), with: .color(.white.opacity(0.45)), lineWidth: 1)
             }

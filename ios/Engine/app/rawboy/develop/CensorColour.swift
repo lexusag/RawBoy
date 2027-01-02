@@ -4,7 +4,7 @@ import Foundation
  * The censor brush's eyedropper: a colour of the photo, as it develops, picked from the session preview (scene-linear
  * Rec.2020) and taken through the develop's white balance, exposure, contrast and AgX curve to display sRGB. It is the
  * forward of censor.frag's `displayToScene` (per channel, no AgX matrices, LUTs or film), so a picked colour painted back
- * reads as the same colour. Port of web's CensorColour.ts.
+ * reads as the same colour; with `agxMatrices`, of its `inkToScene` (the stripes' and the tape's colour). Port of web's CensorColour.ts.
  */
 public enum CensorColour {
     private static let minEv: Float = -12.47393
@@ -31,13 +31,17 @@ public enum CensorColour {
     }
 
     /** Scene-linear Rec.2020 `rgb` -> display sRGB 0..1 through `whiteBalance` (column-major 3x3), `exposure` and `contrast`. */
-    public static func sceneToDisplay(_ rgb: [Float], whiteBalance wb: [Float], exposure: Float, contrast: Float) -> [Float] {
-        let disp: [Float] = (0..<3).map { r in
-            let v = wb[r] * rgb[0] + wb[3 + r] * rgb[1] + wb[6 + r] * rgb[2]
+    public static func sceneToDisplay(_ rgb: [Float], whiteBalance wb: [Float], exposure: Float, contrast: Float,
+                                      agxMatrices: Bool = false) -> [Float] {
+        var bal: [Float] = (0..<3).map { r in wb[r] * rgb[0] + wb[3 + r] * rgb[1] + wb[6 + r] * rgb[2] }
+        if agxMatrices { bal = InkColour.mul(InkColour.inset, bal.map { Double($0) }).map { Float($0) } }
+        var disp: [Float] = bal.map { v in
             let ev = log2(max(v * exposure, 1e-10))
             let x = ((ev - minEv) / (maxEv - minEv) - pivot) * max(contrast, 0.05) + pivot
-            return pow(max(0, agxCurve(min(1, max(0, x)))), 2.2)
+            return agxCurve(min(1, max(0, x)))
         }
+        if agxMatrices { disp = InkColour.mul(InkColour.outset, disp.map { Double($0) }).map { Float($0) } }
+        disp = disp.map { pow(max(0, $0), 2.2) }
         return toRec709.map { encode($0[0] * disp[0] + $0[1] * disp[1] + $0[2] * disp[2]) }
     }
 

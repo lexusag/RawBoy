@@ -341,4 +341,91 @@ final class CensorTests: XCTestCase {
         XCTAssertNil(Censor.parseColour("ff8000"))
         XCTAssertEqual(Censor.colourHex([1, 0.5, 0]), "#ff8000")
     }
+
+    // MARK: - Comic stripes and sticky tape
+
+    func testStripesAndTapeHaveAHardEdge() throws {
+        let stripe = shape(.stripe, rx: 0.3)
+        XCTAssertEqual(Censor.withCover(layer(.bar), layer(.bar, shapes: [stripe])).softness, 0)
+        var blur = layer(.blur, shapes: [stripe])
+        blur.softness = 80
+        var tape = blur.with(effect: .tape)
+        XCTAssertEqual(tape.softness, 0)
+        tape.softness = 50
+        XCTAssertEqual(try XCTUnwrap(pack([tape])).values.edge[0], 0)
+        XCTAssertEqual(tape.with(effect: .wash).softness, 80)
+    }
+
+    func testStripesAndTapePackTheirColourOutlineAndKind() throws {
+        var bar = layer(.bar, shapes: [shape()])
+        (bar.ink, bar.outline) = ("#808080", 50)
+        var duct = layer(.tape, shapes: [shape()])
+        (duct.tapeKind, duct.outline) = (.duct, 50)
+        let v = try XCTUnwrap(pack([bar, duct])).values
+        XCTAssertEqual([v.kind[0], v.kind[4], v.kind[6]], [11, 12, 2])
+        XCTAssertEqual(Array(v.ink[0..<3]), [Float](repeating: 128 / 255, count: 3))
+        XCTAssertEqual(v.ink[3], 0.5 * Censor.outlineMax * 4000, accuracy: 1e-3)
+        XCTAssertEqual(Censor.colourHex(Array(v.ink[4..<7])), duct.inkColour)
+        XCTAssertEqual(v.ink[7], 0)
+    }
+
+    func testStripesAndTapeKeepWhatTheyUseInSavedEdits() {
+        var bar = layer(.bar, shapes: [shape(.stripe)])
+        (bar.ink, bar.outline) = ("#ffd400", 30)
+        var tape = layer(.tape, shapes: [shape(.rect)])
+        tape.tapeKind = .clear
+        let json = Censor.toJson([bar, tape])
+        XCTAssertNil(json[0]["tapeKind"])
+        XCTAssertNil(json[1]["ink"])
+        let back = Censor.parse(json)
+        XCTAssertEqual([back[0].effect, back[1].effect], [.bar, .tape])
+        XCTAssertEqual(back[0].ink, "#ffd400")
+        XCTAssertEqual(back[0].outline, 30)
+        XCTAssertEqual(back[1].tapeKind, .clear)
+        XCTAssertNil(back[1].ink)
+        let odd = Censor.parse([["effect": "bar", "ink": "red", "outline": 900, "tapeKind": "rope"] as [String: Any]])[0]
+        XCTAssertNil(odd.ink)
+        XCTAssertEqual(odd.outline, 100)
+        XCTAssertEqual(odd.tapeKind, .masking)
+        XCTAssertEqual(odd.inkColour, "#ffffff")
+    }
+
+    func testPlacedStripesLieOnTheCroppedPhoto() {
+        var turned = DevelopParams()
+        (turned.rotation, turned.straighten) = (1, 3)
+        (turned.cropLeft, turned.cropTop, turned.cropRight, turned.cropBottom) = (0.1, 0.2, 0.9, 0.7)
+        for params in [DevelopParams(), turned] {
+            let lens = LensTransform(info: LensInfo.none(width: 4000, height: 3000), params: params)
+            let (w, h) = (Double(lens.outputWidth), Double(lens.outputHeight))
+            func covered(_ s: CensorShape, _ x: Double, _ y: Double) -> Bool {
+                let p = lens.source(x, y)
+                let a = Double(s.angle) * .pi / 180
+                let (dx, dy) = (p[0] - Double(s.cx) * 4000, p[1] - Double(s.cy) * 3000)
+                let along = abs(cos(a) * dx + sin(a) * dy)
+                let across = abs(cos(a) * dy - sin(a) * dx)
+                return along <= Double(s.rx) * 4000 + 1 && across <= Double(s.ry) * 4000 + 1
+            }
+            let across = Censor.placedStripes(.across, lens)[0]
+            XCTAssertTrue(covered(across, 1, h / 2) && covered(across, w - 1, h / 2))
+            XCTAssertFalse(covered(across, w / 2, 1))
+            let left = Censor.placedStripes(.left, lens, half: 0.02)[0]
+            XCTAssertTrue(covered(left, 1, 1) && covered(left, 70, h - 1))
+            XCTAssertFalse(covered(left, 90, h / 2))
+            let frame = Censor.placedStripes(.frame, lens)
+            XCTAssertEqual(frame.count, 4)
+            for (x, y) in [(2, 2), (w - 2, 2), (2, h - 2), (w - 2, h - 2)] { XCTAssertTrue(frame.contains { covered($0, x, y) }) }
+            XCTAssertFalse(frame.contains { covered($0, w / 2, h / 2) })
+        }
+    }
+
+    func testInkIsThePickedColourOrTheNearestAgXCanMake() {
+        func shown(_ hex: String) -> String { Censor.colourHex(InkColour.reachable(Censor.parseColour(hex)!)) }
+        for c in ["#ffffff", "#000000", "#808080", "#f0a0c0"] { XCTAssertEqual(shown(c), c) }
+        // The web's numbers.
+        for (c, want) in [("#ff0000", "#e8484a"), ("#ffd400", "#e6d37b"), ("#1040c0", "#2a46b5")] {
+            for (a, b) in zip(Censor.parseColour(shown(c))!, Censor.parseColour(want)!) { XCTAssertEqual(a, b, accuracy: 1.5 / 255, c) }
+        }
+        let back = CensorColour.sceneToDisplay([1.4638, 0.2839, 0.6999], whiteBalance: Self.identity, exposure: 1, contrast: 1, agxMatrices: true)
+        XCTAssertEqual(Censor.colourHex(back), "#f0a0c0")
+    }
 }

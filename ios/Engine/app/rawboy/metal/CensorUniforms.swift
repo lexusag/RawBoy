@@ -5,7 +5,7 @@ public struct CensorUniforms: @unchecked Sendable {
     /** Everything the picture depends on besides the source copy and the painted coverage (which has versions of its own). */
     struct Values: Equatable {
         var count = 0
-        /** maxLayers x vec4: effect, the cover's radius px, mosaic shape, seed. */
+        /** maxLayers x vec4: effect, the cover's radius px, mosaic shape or kind of tape, seed. */
         var kind = [Float](repeating: 0, count: Censor.maxLayers * 4)
         /** maxLayers x vec4: size px, strength, first shape, shapes. */
         var param = [Float](repeating: 0, count: Censor.maxLayers * 4)
@@ -15,12 +15,16 @@ public struct CensorUniforms: @unchecked Sendable {
         var turn = [Float](repeating: 0, count: Censor.maxLayers * Censor.maxShapes * 4)
         /** maxLayers x vec4: glass colour, contrast, keep colour (0..1), lens blur's blades. */
         var extra = [Float](repeating: 0, count: Censor.maxLayers * 4)
+        /** maxLayers x vec4: comic stripes' and tape's colour (display sRGB), the stripes' outline px. */
+        var ink = [Float](repeating: 0, count: Censor.maxLayers * 4)
         /** Per layer: how far its shapes fade out past their outline (fraction of their radius). */
         var edge = [Float](repeating: 0, count: Censor.maxLayers)
         /** Column-major 3x3, and the develop's exposure and contrast: they turn picked colours into scene light. */
         var invWhiteBalance: [Float] = [1, 0, 0, 0, 1, 0, 0, 0, 1]
         var exposure: Float = 1
         var contrast: Float = 1
+        /** The develop runs AgX with its matrices: the ink looks' colours have to go back through them. */
+        var agxMatrices = true
         /** The leaks and flares that hide what is under them, and how far the photo is averaged there (full-res px). */
         var hideLeaks = FilmLeakUniforms.none
         var hideFlares = FlareUniforms.none
@@ -41,11 +45,11 @@ public struct CensorUniforms: @unchecked Sendable {
     /**
      * The active ones of `layers` for an image `imageWidth` x `imageHeight` (full resolution), with the `leaks` and `flares`
      * of the Light tool that hide what is under them, or nil when nothing hides anything or there is no `source` copy yet.
-     * `whiteBalance` (column-major), `exposure`, `contrast`: the develop's.
+     * `whiteBalance` (column-major), `exposure`, `contrast`, `agxMatrices`: the develop's.
      */
     static func pack(_ layers: [CensorLayer], imageWidth: Int, imageHeight: Int, rasterFor: (CensorLayer) -> CensorRaster?,
                      source: PreviewImage?, whiteBalance: [Float], exposure: Float, contrast: Float, leaks: [FilmLeak] = [],
-                     flares: [LensFlare] = [], view: Bool = false) -> CensorUniforms? {
+                     flares: [LensFlare] = [], view: Bool = false, agxMatrices: Bool = true) -> CensorUniforms? {
         let used = Censor.active(layers)
         let hiding = leaks.filter(\.hide)
         let hidingFlares = flares.filter(\.hide)
@@ -57,6 +61,7 @@ public struct CensorUniforms: @unchecked Sendable {
         v.invWhiteBalance = inverted(whiteBalance)
         v.exposure = exposure
         v.contrast = contrast
+        v.agxMatrices = agxMatrices
         v.hideLeaks = FilmLeaks.pack(hiding, imageWidth: imageWidth, imageHeight: imageHeight)
         v.hideFlares = LensFlares.pack(hidingFlares, imageWidth: imageWidth, imageHeight: imageHeight)
         v.hidePx = hideSize * long
@@ -65,9 +70,14 @@ public struct CensorUniforms: @unchecked Sendable {
         var rasters: [CensorRaster?] = []
         for (i, l) in used.enumerated() {
             let o = i * 4..<i * 4 + 4
-            v.edge[i] = Censor.fadeMax * l.softness / 100
+            v.edge[i] = l.effect.isInk ? 0 : Censor.fadeMax * l.softness / 100
+            if l.effect.isInk, let picked = Censor.parseColour(l.inkColour) {
+                let c = agxMatrices ? InkColour.reachable(picked) : picked
+                let outline = l.effect == .bar ? l.outline / 100 * Censor.outlineMax * long : 0
+                v.ink.replaceSubrange(o, with: [c[0], c[1], c[2], outline])
+            }
             let cover = Censor.coverRadius(l) * long
-            v.kind.replaceSubrange(o, with: [l.effect.shaderId, cover, l.mosaicShape.shaderId, Float(l.seed)])
+            v.kind.replaceSubrange(o, with: [l.effect.shaderId, cover, l.effect == .tape ? l.tapeKind.shaderId : l.mosaicShape.shaderId, Float(l.seed)])
             let first = l.effect == .blur ? Censor.blurRadius(max(l.size, Censor.sizeMin), cover: cover, long: long) : l.glassColour / 100
             v.extra.replaceSubrange(o, with: [first, l.contrast / 100, l.keepColour / 100, Float(l.blades)])
             let size = l.effect == .blur ? Censor.blurRadius(l.size, cover: cover, long: long) : max(2, l.size * long)

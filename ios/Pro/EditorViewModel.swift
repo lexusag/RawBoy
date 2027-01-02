@@ -887,12 +887,12 @@ final class EditorViewModel: ObservableObject {
         session.dropBrush(id)
     }
 
-    /** Starts a shape on a layer (its own undo step); false when the layer is full. */
-    func addCensorShape(_ layerId: String, _ shape: CensorShape) -> Bool {
-        guard let l = state.params.censor.first(where: { $0.id == layerId }), l.shapes.count < Censor.maxShapes else { return false }
+    /** Puts shapes on a layer (one undo step); false when it can't take them all. */
+    func addCensorShapes(_ layerId: String, _ shapes: [CensorShape]) -> Bool {
+        guard let l = state.params.censor.first(where: { $0.id == layerId }), l.shapes.count + shapes.count <= Censor.maxShapes else { return false }
         updateCensor(layerId, force: true) { l in
             var next = l
-            next.shapes.append(shape)
+            next.shapes += shapes
             l = Censor.withCover(l, next)
         }
         return true

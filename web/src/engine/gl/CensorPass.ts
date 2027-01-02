@@ -8,16 +8,22 @@ import {
   activeCensorLayers,
   CENSOR_EFFECT_ID,
   CENSOR_FADE_MAX,
+  CENSOR_OUTLINE_MAX,
   CENSOR_SIZE_MIN,
+  INK_LOOKS,
+  TAPE_KIND_ID,
   blurRadius,
+  censorInk,
   coverRadius,
   MAX_CENSOR_LAYERS,
   MAX_CENSOR_SHAPES,
   MOSAIC_SHAPE_ID,
+  parseColour,
   shapeCurve,
   type CensorLayer,
   type CensorShapeKind,
 } from '../develop/Censor';
+import { reachableInk } from '../develop/InkColour';
 import type { CensorRaster } from '../develop/CensorRaster';
 import { NO_FILM_LEAKS, packFilmLeaks, type FilmLeak, type FilmLeakUniforms } from '../develop/FilmLeaks';
 import { NO_FLARES, packFlares, type FlareUniforms, type LensFlare } from '../develop/LensFlares';
@@ -49,11 +55,12 @@ const SHAPE_ID: Record<CensorShapeKind, number> = { ellipse: 0, rect: 1, stripe:
 /** The censor layers packed for censor.frag (null in ShaderParams = nothing to censor). */
 export interface CensorUniforms {
   count: number;
-  kind: Float32Array; // MAX x vec4: effect, the cover's radius px, mosaic shape, seed
+  kind: Float32Array; // MAX x vec4: effect, the cover's radius px, mosaic shape or kind of tape, seed
   param: Float32Array; // MAX x vec4: size px, strength, first shape, shapes
   shape: Float32Array; // MAX x MAX_CENSOR_SHAPES x vec4: centre px, half sizes px
   turn: Float32Array; // as shape: cos, sin, soft edge (a stripe: its bend, 1/px), 0 ellipse / 1 rounded rectangle / 2 stripe
   extra: Float32Array; // MAX x vec4: glass colour, contrast, keep colour (0..1), lens blur's blades
+  ink: Float32Array; // MAX x vec4: comic stripes' and tape's colour (display sRGB), the stripes' outline px
   edge: Float32Array; // one per layer: how far its shapes fade out past their outline
   rasters: (CensorRaster | null)[];
   /** Whole-image copy the effects average (the session preview). */
@@ -61,6 +68,8 @@ export interface CensorUniforms {
   invWhiteBalance: Float32Array; // column-major 3x3
   exposure: number;
   contrast: number;
+  /** The develop runs AgX with its matrices: the ink looks' colours have to go back through them. */
+  agxMatrices: boolean;
   /** The leaks and flares that hide what is under them, and how far the photo is averaged there (full-res px). */
   hideLeaks: FilmLeakUniforms;
   hideFlares: FlareUniforms;
@@ -74,7 +83,7 @@ export interface CensorUniforms {
 /**
  * The active layers of [layers] for an image [width] x [height] (full resolution), with the [light] of the Light tool
  * that hides what is under it, or null when nothing hides anything or there is no [source] copy yet. [whiteBalance]
- * (column-major), [exposure], [contrast]: the develop's, to turn picked colours into scene light.
+ * (column-major), [exposure], [contrast], [agxMatrices]: the develop's, to turn picked colours into scene light.
  */
 export function packCensor(
   layers: readonly CensorLayer[],
@@ -87,6 +96,7 @@ export function packCensor(
   contrast: number,
   light: HidingLight = NO_LIGHT,
   view = false,
+  agxMatrices = true,
 ): CensorUniforms | null {
   const used = activeCensorLayers(layers);
   const leaks = light.leaks.filter((l) => l.hide);
@@ -100,12 +110,14 @@ export function packCensor(
     shape: new Float32Array(MAX_CENSOR_LAYERS * MAX_CENSOR_SHAPES * 4),
     turn: new Float32Array(MAX_CENSOR_LAYERS * MAX_CENSOR_SHAPES * 4),
     extra: new Float32Array(MAX_CENSOR_LAYERS * 4),
+    ink: new Float32Array(MAX_CENSOR_LAYERS * 4),
     edge: new Float32Array(4),
     rasters: [],
     source,
     invWhiteBalance: invertColumnMajor(whiteBalance),
     exposure,
     contrast,
+    agxMatrices,
     hideLeaks: leaks.length ? packFilmLeaks(leaks, width, height) : NO_FILM_LEAKS,
     hideFlares: flares.length ? packFlares(flares, width, height) : NO_FLARES,
     hidePx: HIDE_SIZE * long,
@@ -115,9 +127,12 @@ export function packCensor(
   let next = 0;
   used.forEach((l, i) => {
     const o = i * 4;
-    u.edge[i] = (CENSOR_FADE_MAX * l.softness) / 100;
+    const inked = INK_LOOKS.includes(l.effect);
+    u.edge[i] = inked ? 0 : (CENSOR_FADE_MAX * l.softness) / 100;
+    const ink = inked ? parseColour(censorInk(l))! : null;
+    if (ink) u.ink.set([...(agxMatrices ? reachableInk(ink) : ink), l.effect === 'bar' ? (l.outline / 100) * CENSOR_OUTLINE_MAX * long : 0], o);
     const cover = coverRadius(l) * long;
-    u.kind.set([CENSOR_EFFECT_ID[l.effect], cover, MOSAIC_SHAPE_ID[l.mosaicShape], l.seed], o);
+    u.kind.set([CENSOR_EFFECT_ID[l.effect], cover, l.effect === 'tape' ? TAPE_KIND_ID[l.tapeKind] : MOSAIC_SHAPE_ID[l.mosaicShape], l.seed], o);
     u.extra.set([l.effect === 'blur' ? blurRadius(Math.max(l.size, CENSOR_SIZE_MIN), cover, long) : l.glassColour / 100, l.contrast / 100, l.keepColour / 100, l.blades], o);
     u.param.set([l.effect === 'blur' ? blurRadius(l.size, cover, long) : Math.max(2, l.size * long), l.strength / 100, next, l.shapes.length], o);
     for (const e of l.shapes) {
@@ -133,8 +148,8 @@ export function packCensor(
     u.rasters.push(l.strokes.length ? rasterFor(l) : null);
   });
   u.key = [
-    width, height, exposure, contrast, Array.from(u.invWhiteBalance).join(','),
-    Array.from(u.kind).join(','), Array.from(u.param).join(','), Array.from(u.shape.subarray(0, next * 4)).join(','), Array.from(u.turn.subarray(0, next * 4)).join(','), Array.from(u.extra).join(','), Array.from(u.edge).join(','),
+    width, height, exposure, contrast, agxMatrices, Array.from(u.invWhiteBalance).join(','),
+    Array.from(u.kind).join(','), Array.from(u.param).join(','), Array.from(u.shape.subarray(0, next * 4)).join(','), Array.from(u.turn.subarray(0, next * 4)).join(','), Array.from(u.extra).join(','), Array.from(u.ink).join(','), Array.from(u.edge).join(','),
     ...(leaks.length ? [u.hideLeaks.box, u.hideLeaks.form, u.hideLeaks.tint, u.hideLeaks.tint2, u.hideLeaks.look].map((a) => Array.from(a).join(',')) : []),
     ...(flares.length ? [u.hideFlares.at, u.hideFlares.form, u.hideFlares.tint, u.hideFlares.look].map((a) => Array.from(a).join(',')) : []),
   ].join('|');
@@ -300,10 +315,12 @@ export class CensorPass {
     gl.uniform4fv(this.u('uCensorShape'), c.shape);
     gl.uniform4fv(this.u('uCensorTurn'), c.turn);
     gl.uniform4fv(this.u('uCensorExtra'), c.extra);
+    gl.uniform4fv(this.u('uCensorInk'), c.ink);
     gl.uniform4fv(this.u('uCensorEdge'), c.edge);
     gl.uniformMatrix3fv(this.u('uInvWhiteBalance'), false, c.invWhiteBalance);
     gl.uniform1f(this.u('uExposure'), c.exposure);
     gl.uniform1f(this.u('uContrast'), c.contrast);
+    gl.uniform1f(this.u('uAgxMatrices'), c.agxMatrices ? 1 : 0);
     gl.uniform1f(this.u('uCensorView'), view);
     gl.uniform1f(this.u('uHidePx'), c.hidePx);
     const fl = c.hideLeaks;

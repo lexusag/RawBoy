@@ -1,5 +1,8 @@
 import { useState } from 'react';
 import {
+  CENSOR_BAR_MAX,
+  CENSOR_BAR_MIN,
+  CENSOR_BAR_WIDTH,
   CENSOR_BLADES,
   CENSOR_BLUR_MIN,
   CENSOR_EFFECT_NAMES,
@@ -17,9 +20,13 @@ import {
   MAX_CENSOR_LAYERS,
   MAX_CENSOR_SHAPES,
   MAX_CENSOR_STROKES,
+  INK_LOOKS,
   MOSAIC_SHAPES,
+  STRIPE_PLACES,
+  TAPE_KINDS,
   blurRadius,
   censorFlare,
+  censorInk,
   censorLeak,
   censorSoftness,
   coverRadius,
@@ -30,6 +37,8 @@ import {
   type CensorLayer,
   type CensorShapeKind,
   type MosaicShape,
+  type StripePlace,
+  type TapeKind,
   withCensorEffect,
 } from '../../engine/develop/Censor';
 import { FILM_LEAK_LABELS, FILM_PALETTES, FILM_PALETTE_LABELS, filmPaletteCss, newVariation, type FilmLeak, type FilmLeakType, type FilmPalette } from '../../engine/develop/FilmLeaks';
@@ -46,6 +55,7 @@ const logScale = (lo: number, hi: number) => ({
 });
 export const censorBrushSize = logScale(CENSOR_RADIUS_MIN, CENSOR_RADIUS_MAX);
 const effectSize = logScale(CENSOR_SIZE_MIN, CENSOR_SIZE_MAX);
+const barWidth = logScale(CENSOR_BAR_MIN, CENSOR_BAR_MAX);
 const blurSize = logScale(CENSOR_BLUR_MIN, CENSOR_SIZE_MAX);
 /** The disc a lens blur really has on [l]'s cover, fraction of the long side. */
 const blurOf = (l: CensorLayer, size: number) => blurRadius(size, coverRadius(l) * 1e4, 1e4) / 1e4;
@@ -62,6 +72,20 @@ const SHAPE_NAMES: Record<MosaicShape, string> = {
   square: 'Squares',
   hex: 'Hexagons',
   shards: 'Shards',
+};
+const TAPE_NAMES: Record<TapeKind, string> = {
+  masking: 'Masking tape',
+  clear: 'Clear tape',
+  duct: 'Duct tape',
+};
+const PLACES: Record<StripePlace, { name: string; title: string }> = {
+  across: { name: 'Across', title: 'From side to side through the middle' },
+  down: { name: 'Down', title: 'From top to bottom through the middle' },
+  top: { name: 'Top', title: 'Along the top' },
+  bottom: { name: 'Bottom', title: 'Along the bottom' },
+  left: { name: 'Left', title: 'Along the left side' },
+  right: { name: 'Right', title: 'Along the right side' },
+  frame: { name: 'Frame', title: 'Along all four sides' },
 };
 const TOOL_NAMES: Record<CensorTool, string> = {
   paint: 'Paint',
@@ -83,10 +107,13 @@ const TOOL_TITLES: Record<CensorTool, string> = {
 const EFFECT_GROUPS: readonly { label: string; effects: readonly CensorEffect[] }[] = [
   { label: 'Light', effects: ['blur', 'leak', 'flare'] },
   { label: 'Texture', effects: ['wash', 'smear', 'glass', 'mosaic'] },
+  { label: 'Laid on top', effects: ['bar', 'tape'] },
   { label: 'Drawn', effects: ['paint', 'halftone', 'hatching', 'brush'] },
 ];
 /** The light looks: they have a size, a pattern and colours of their own. */
 const LIGHT_LOOKS: readonly CensorEffect[] = ['leak', 'flare'];
+/** Whether stripes, each one strip of tape, are all that [l] covers. */
+const onlyStripes = (l: CensorLayer) => l.shapes.length > 0 && l.shapes.every((s) => s.kind === 'stripe') && l.strokes.every((s) => s.erase);
 const RECENT_KEY = 'rawboy.censor.recentColours';
 const RECENT_MAX = 8;
 
@@ -125,6 +152,8 @@ interface Props {
   shapeId: string | null;
   /** Adds a shape in the middle of the view. */
   onAddShape: (kind: CensorShapeKind) => void;
+  /** Puts stripes through the middle of the photo or along its sides. */
+  onPlaceStripes: (place: StripePlace) => void;
   onRemoveShape: (shapeId: string) => void;
   /** Whether a layer can take [effect] now (the light looks share the Light tool's leaks and flares). */
   hasRoom: (effect: CensorEffect) => boolean;
@@ -136,7 +165,7 @@ interface Props {
 
 /**
  * Censor: cover parts of the photo (nudity, for posting) with a look that hides what is under it: a lens blur, a light
- * leak, a lens flare, or a painted, printed or drawn one. Each layer is one look over its ellipses, rectangles, stripes and what is
+ * leak, a lens flare, flat stripes, sticky tape, or a painted, printed or drawn one. Each layer is one look over its ellipses, rectangles, stripes and what is
  * painted on it (CensorOverlay). A top-bar mode like Healing brush.
  */
 export function CensorPanel(props: Props) {
@@ -147,9 +176,14 @@ export function CensorPanel(props: Props) {
   const full = layers.length >= MAX_CENSOR_LAYERS;
   const stripe = layer?.shapes.find((s) => s.id === props.shapeId && s.kind === 'stripe') ?? null;
 
+  /** Stripes and tape have a hard edge and one colour, the layer's. */
+  const inked = layer != null && INK_LOOKS.includes(layer.effect);
+  const colour = inked ? (layer.effect === 'bar' ? censorInk(layer) : layer.ink) : brush.colour;
+
   const set = (change: (l: CensorLayer) => CensorLayer, force = false) => layer && onUpdate(layer.id, change, force);
+  const setColour = (c: string | null, force = false) => (inked ? set((l) => ({ ...l, ink: c }), force) : onBrush({ ...brush, colour: c }));
   const pickColour = (c: string | null) => {
-    onBrush({ ...brush, colour: c });
+    if (c !== colour) setColour(c, true);
     if (c) {
       rememberCensorColour(c);
       setRecent(loadRecent());
@@ -280,7 +314,68 @@ export function CensorPanel(props: Props) {
               ))}
             </div>
           )}
+          {layer.effect === 'tape' && (
+            <div className="segmented" role="group" aria-label="Kind of tape">
+              {TAPE_KINDS.map((k) => (
+                <button key={k} type="button" className={layer.tapeKind === k ? 'active' : ''} onClick={() => set((l) => ({ ...l, tapeKind: k }), true)}>
+                  {TAPE_NAMES[k]}
+                </button>
+              ))}
+            </div>
+          )}
+          {inked && (
+            <div className="chips" role="group" aria-label="Put stripes on the photo">
+              {STRIPE_PLACES.map((p) => {
+                const noRoom = layer.shapes.length + (p === 'frame' ? 4 : 1) > MAX_CENSOR_SHAPES;
+                return (
+                  <button
+                    key={p}
+                    type="button"
+                    className="chip"
+                    disabled={noRoom}
+                    title={noRoom ? `Up to ${MAX_CENSOR_SHAPES} shapes on a layer` : PLACES[p].title}
+                    onClick={() => props.onPlaceStripes(p)}
+                  >
+                    + {PLACES[p].name}
+                  </button>
+                );
+              })}
+            </div>
+          )}
           <>
+            {inked && layer.shapes.some((s) => s.kind === 'stripe') && (
+              <ParamSlider
+                label={layer.effect === 'tape' ? 'Strip width' : 'Stripe width'}
+                value={barWidth.to((stripe ?? layer.shapes.find((s) => s.kind === 'stripe')!).ry)}
+                min={0}
+                max={100}
+                defaultValue={barWidth.to(CENSOR_BAR_WIDTH)}
+                format={(v) => `${(barWidth.from(v) * 200).toFixed(1)}%`}
+                onChange={(v) => set((l) => ({ ...l, shapes: l.shapes.map((s) => (s.kind === 'stripe' ? { ...s, ry: barWidth.from(v) } : s)) }))}
+              />
+            )}
+            {inked && stripe && (
+              <ParamSlider
+                label="Angle"
+                value={Math.round((stripe.angle - 360 * Math.round(stripe.angle / 360)) * 10) / 10}
+                min={-180}
+                max={180}
+                defaultValue={0}
+                format={degrees}
+                onChange={(v) => set((l) => ({ ...l, shapes: l.shapes.map((s) => (s.id === stripe.id ? { ...s, angle: v } : s)) }))}
+              />
+            )}
+            {layer.effect === 'bar' && (
+              <ParamSlider
+                label="Outline"
+                value={layer.outline}
+                min={0}
+                max={100}
+                defaultValue={0}
+                format={formatPlain}
+                onChange={(v) => set((l) => ({ ...l, outline: v }))}
+              />
+            )}
             {layer.effect === 'blur' && (
               <ParamSlider
                 label="Blur"
@@ -293,8 +388,8 @@ export function CensorPanel(props: Props) {
               />
             )}
             {layer.effect === 'blur' && layer.size < CENSOR_SIZE_MIN * 0.999 && <Note>A blur this light leaves what is underneath recognisable. Raise Blur for a cover that hides it.</Note>}
-            {!LIGHT_LOOKS.includes(layer.effect) && layer.effect !== 'wash' && layer.effect !== 'blur' && <ParamSlider
-              label="Effect size"
+            {!LIGHT_LOOKS.includes(layer.effect) && layer.effect !== 'wash' && layer.effect !== 'blur' && layer.effect !== 'bar' && !(layer.effect === 'tape' && onlyStripes(layer)) && <ParamSlider
+              label={layer.effect === 'tape' ? 'Tape width' : 'Effect size'}
               value={effectSize.to(layer.size)}
               min={0}
               max={100}
@@ -313,7 +408,7 @@ export function CensorPanel(props: Props) {
                 onChange={(v) => set((l) => ({ ...l, shapes: l.shapes.map((s) => (s.id === stripe.id ? { ...s, bend: v } : s)) }))}
               />
             )}
-            {layer.shapes.length > 0 && (
+            {layer.shapes.length > 0 && !inked && (
               <ParamSlider
                 label="Edge softness"
                 value={layer.softness}
@@ -368,7 +463,7 @@ export function CensorPanel(props: Props) {
               />
             )}
             <div className="button-row">
-              {layer.effect !== 'blur' && layer.effect !== 'wash' && !LIGHT_LOOKS.includes(layer.effect) && (
+              {layer.effect !== 'blur' && layer.effect !== 'wash' && layer.effect !== 'bar' && !LIGHT_LOOKS.includes(layer.effect) && (
                 <button
                   type="button"
                   className="text"
@@ -439,42 +534,44 @@ export function CensorPanel(props: Props) {
             <div className="censor-colour">
               <div className="censor-colour-row">
                 <span className="censor-colour-label">Colour</span>
-                <button
-                  type="button"
-                  className={`chip${brush.colour == null ? ' active' : ''}`}
-                  onClick={() => pickColour(null)}
-                  title="The area’s own colours"
-                >
-                  Auto
-                </button>
+                {layer.effect !== 'bar' && (
+                  <button
+                    type="button"
+                    className={`chip${colour == null ? ' active' : ''}`}
+                    onClick={() => pickColour(null)}
+                    title={inked ? 'The tape’s own colour' : 'The area’s own colours'}
+                  >
+                    Auto
+                  </button>
+                )}
                 <input
                   type="color"
-                  aria-label="Brush colour"
-                  value={brush.colour ?? '#c8a088'}
-                  onChange={(e) => onBrush({ ...brush, colour: e.target.value.toLowerCase() })}
-                  onBlur={(e) => brush.colour && pickColour(e.target.value.toLowerCase())}
+                  aria-label={inked ? 'Colour of the stripes' : 'Brush colour'}
+                  value={colour ?? (inked ? censorInk(layer) : '#c8a088')}
+                  onChange={(e) => setColour(e.target.value.toLowerCase())}
+                  onBlur={(e) => colour && pickColour(e.target.value.toLowerCase())}
                 />
                 <input
                   className="censor-hex"
                   aria-label="Colour as hex"
                   spellCheck={false}
-                  value={hexText ?? brush.colour ?? ''}
+                  value={hexText ?? colour ?? ''}
                   placeholder="#rrggbb"
                   onChange={(e) => {
                     const v = e.target.value.trim();
                     setHexText(v);
                     const c = v.startsWith('#') ? v : `#${v}`;
-                    if (parseColour(c)) onBrush({ ...brush, colour: c.toLowerCase() });
+                    if (parseColour(c)) setColour(c.toLowerCase());
                   }}
                   onBlur={() => {
+                    if (hexText != null && colour) pickColour(colour);
                     setHexText(null);
-                    if (brush.colour) pickColour(brush.colour);
                   }}
                 />
                 <button
                   type="button"
                   className={`text${tool === 'pick' ? ' active' : ''}`}
-                  onClick={() => onTool(tool === 'pick' ? 'paint' : 'pick')}
+                  onClick={() => onTool(tool === 'pick' ? (inked ? 'stripe' : 'paint') : 'pick')}
                   title={TOOL_TITLES.pick}
                 >
                   Pick
@@ -486,7 +583,7 @@ export function CensorPanel(props: Props) {
                     <button
                       key={c}
                       type="button"
-                      className={`censor-swatch${brush.colour === c ? ' active' : ''}`}
+                      className={`censor-swatch${colour === c ? ' active' : ''}`}
                       style={{ background: c }}
                       title={c}
                       aria-label={c}
@@ -495,7 +592,7 @@ export function CensorPanel(props: Props) {
                   ))}
                 </div>
               )}
-              {brush.colour && (
+              {brush.colour && !inked && (
                 <ParamSlider
                   label="Colour mix"
                   value={brush.colourMix}
