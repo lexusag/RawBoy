@@ -72,7 +72,7 @@ internal class RetouchEditor(private val model: PhotoEditorModel) {
         private set
 
     /** What the next spot gets. */
-    private val brush = mutableStateMapOf<RetouchDial, Float>()
+    private val brush = mutableStateMapOf(RetouchDial.SIZE to sessionSize)
 
     /** The stroke under the finger, in fractions of the image. */
     var stroke by mutableStateOf<List<Vec>>(emptyList())
@@ -310,15 +310,21 @@ internal class RetouchEditor(private val model: PhotoEditorModel) {
         return p.copy(healSpots = p.healSpots.map { if (it.id == spot) d.set(v, it, lens.width / long, lens.height / long) else it })
     }
 
+    /** A spot's value, for the next one; the size also for the next photo's editor. */
+    private fun keep(d: RetouchDial, v: Float) {
+        brush[d] = v
+        if (d == RetouchDial.SIZE) sessionSize = v
+    }
+
     fun turn(v: Float) {
         val to = dial.snapped(v)
-        if (dial.face == null) brush[dial] = to
+        if (dial.face == null) keep(dial, to)
         with(dial, to)?.let(model::turnParams)
     }
 
     fun set(d: RetouchDial, v: Float) {
         val to = d.snapped(v)
-        if (d.face == null) brush[d] = to
+        if (d.face == null) keep(d, to)
         with(d, to)?.let(model::changeParams)
     }
 
@@ -421,6 +427,8 @@ internal class RetouchEditor(private val model: PhotoEditorModel) {
 
     companion object {
         private const val TAG = "RawBoyCamera"
+        /** The brush size last chosen, for as long as the app runs. */
+        private var sessionSize = RetouchDial.SIZE.home
         private const val WORDS_DELAY_MS = 300L
         private const val THUMB = 96
 

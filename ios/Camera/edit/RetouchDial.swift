@@ -58,7 +58,7 @@ enum RetouchDial: String, CaseIterable, RulerScale {
     /** A new spot's, and where a double tap puts it back; a face starts without retouch. */
     var home: Float {
         switch self {
-        case .size: 70
+        case .size: 56
         case .feather: 50
         case .opacity: 100
         default: 0

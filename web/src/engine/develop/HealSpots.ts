@@ -45,6 +45,8 @@ export const MAX_HEAL_POINTS = 1500;
 /** The brush radius range, fractions of the image's long side (0.04% of 6000 px = 2.4 px, 5% = 300 px; engine floors at 2 px). */
 export const HEAL_RADIUS_MIN = 0.0004;
 export const HEAL_RADIUS_MAX = 0.05;
+/** A new brush's radius, until the user picks another. */
+export const DEFAULT_HEAL_RADIUS = 0.004;
 export const DEFAULT_HEAL_FEATHER = 75;
 export const DEFAULT_HEAL_OPACITY = 100;
 export const DEFAULT_HEAL_MODE: HealMode = 'heal';

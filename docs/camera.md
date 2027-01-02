@@ -324,7 +324,7 @@ correctly); **Settings › Mirror selfies** (Android; iOS: *Mirror front camera*
     - Every face has values of its own. The row over the photo has **All** and each face; a dot marks a face that differs, **Mixed** a value that isn't the same
       for everybody. Tap a face in the photo to pick it and tap it again to look closer. A face that was missed: **+**, then tap it.
       The **eye** over the photo's lower right corner tints the skin the retouch works on and outlines the face; the eyes and lips, which are left out, are dashed.
-    - **Heal**: tap a spot or paint over it. **Heal** blends in a clean place nearby, **Clone** copies it as it is; drag the source's ring to take it from elsewhere.
+    - **Heal**: tap a spot or paint over it. **Heal** blends in a clean place nearby, **Clone** copies it as it is; drag the source's ring to take it from elsewhere. The Size you choose is kept for the next photos until the app is closed.
       Size, Feather and Opacity are on the ruler, the bin takes the selected spot away. It works on any photo; where no face is found, the tab opens it by itself.
     - Holding the photo shows it without the retouch too, and **Revert to original** removes it all. **Copy edits** takes the selected face's values for everybody in the
       other photo; healed spots only when **Healing spots** is ticked in Choose parts.

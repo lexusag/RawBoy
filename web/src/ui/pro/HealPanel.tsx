@@ -2,6 +2,7 @@ import {
   DEFAULT_HEAL_FEATHER,
   DEFAULT_HEAL_MODE,
   DEFAULT_HEAL_OPACITY,
+  DEFAULT_HEAL_RADIUS,
   HEAL_RADIUS_MAX,
   HEAL_RADIUS_MIN,
   MAX_HEAL_SPOTS,
@@ -119,6 +120,7 @@ export function HealPanel({
     if (spot) onUpdate(spot.id, (s) => ({ ...s, mode: m }), true);
   };
   const setRadius = (r: number) => {
+    rememberHealRadius(r);
     onBrush({ ...brush, radius: r });
     if (spot) onUpdate(spot.id, (s) => ({ ...s, radius: r }));
   };
@@ -183,7 +185,7 @@ export function HealPanel({
         value={healSize.to(radius)}
         min={0}
         max={100}
-        defaultValue={healSize.to(0.008)}
+        defaultValue={healSize.to(DEFAULT_HEAL_RADIUS)}
         format={(v) => `${(healSize.from(v) * 200).toFixed(1)}%`}
         onChange={(v) => setRadius(healSize.from(v))}
       />
@@ -313,8 +315,15 @@ export function HealPanel({
   );
 }
 
+/** The size last chosen, for as long as the page or app is open. */
+let sessionRadius = DEFAULT_HEAL_RADIUS;
+
+export const rememberHealRadius = (radius: number): void => {
+  sessionRadius = radius;
+};
+
 export const defaultHealBrush = (): HealBrush => ({
-  radius: 0.008,
+  radius: sessionRadius,
   feather: DEFAULT_HEAL_FEATHER,
   opacity: DEFAULT_HEAL_OPACITY,
   mode: DEFAULT_HEAL_MODE,

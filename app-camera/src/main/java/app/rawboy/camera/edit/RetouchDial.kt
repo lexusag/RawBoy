@@ -42,7 +42,7 @@ internal enum class RetouchDial(
     IRIS_COLOR("Iris color", RetouchSection.EYES, FaceValue.IRIS_COLOR, adds = true),
     SHARPNESS("Sharpness", RetouchSection.EYES, FaceValue.SHARPNESS),
     TEETH("Teeth", RetouchSection.EYES, FaceValue.TEETH, adds = true),
-    SIZE("Size", RetouchSection.HEAL, null, home = 70f),
+    SIZE("Size", RetouchSection.HEAL, null, home = 56f),
     FEATHER("Feather", RetouchSection.HEAL, null, home = 50f),
     OPACITY("Opacity", RetouchSection.HEAL, null, home = 100f);
 

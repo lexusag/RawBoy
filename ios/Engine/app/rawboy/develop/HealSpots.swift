@@ -65,6 +65,8 @@ public enum HealSpots {
     /** The brush radius range, fractions of the image's long side (the engine floors a disk at 2 px). */
     public static let radiusMin: Float = 0.0004
     public static let radiusMax: Float = 0.05
+    /** A new brush's radius, until the user picks another. */
+    public static let defaultRadius: Float = 0.004
     public static let defaultFeather: Float = 75
     public static let defaultOpacity: Float = 100
     public static let defaultMode: HealMode = .heal

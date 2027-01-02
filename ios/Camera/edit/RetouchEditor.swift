@@ -33,7 +33,9 @@ final class RetouchEditor: ObservableObject {
     @Published private(set) var spot: String?
     @Published private(set) var mode: HealMode = .heal
     /** What the next spot gets. */
-    @Published private var brush: [RetouchDial: Float] = [:]
+    @Published private var brush: [RetouchDial: Float] = [.size: RetouchEditor.sessionSize]
+    /** The brush size last chosen, for as long as the app runs. */
+    private static var sessionSize = RetouchDial.size.home
     /** The stroke under the finger, in fractions of the image. */
     @Published private(set) var stroke: [SIMD2<Float>] = []
 
@@ -389,14 +391,20 @@ final class RetouchEditor: ObservableObject {
         return p
     }
 
+    /** A spot's value, for the next one; the size also for the next photo's editor. */
+    private func keep(_ d: RetouchDial, _ v: Float) {
+        brush[d] = v
+        if d == .size { Self.sessionSize = v }
+    }
+
     func drag(to v: Float) {
-        if dial.face == nil { brush[dial] = dial.snapped(v) }
+        if dial.face == nil { keep(dial, dial.snapped(v)) }
         if let p = with(dial, dial.snapped(v)) { owner?.change(p) }
     }
 
     func set(_ d: RetouchDial, to v: Float) {
         let v = d.snapped(v)
-        if d.face == nil { brush[d] = v }
+        if d.face == nil { keep(d, v) }
         if let p = with(d, v) { owner?.apply(p) }
     }
 
