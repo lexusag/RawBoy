@@ -3,26 +3,30 @@ import RawBoyEngine
 import SwiftUI
 
 /**
- * Generate Music…: a description, a length and a tempo; the take is listened to here and only then added to the video.
- * The model (Stable Audio 3 Small) is downloaded the first time somebody asks for music.
+ * Generate Music…: a model (or both), a description, a length and a tempo; a take is listened to here and only then added
+ * to the video. A model is downloaded the first time somebody asks it for music.
  */
 struct VideoMusicSheet: View {
     @ObservedObject var model: VideoEditorModel
-    /** The take's player, kept while the take is, so that a pause or a click on the timeline stays where it was. */
+    /** The player of the take listened to last, kept so that a pause or a click on the timeline stays where it was. */
     @State private var listening: AVAudioPlayer?
     @State private var playing = false
     /** Where the take is, in seconds. */
     @State private var at = 0.0
-    @State private var removing = false
+    @State private var removing: VideoMusicEngine?
 
     private static let stability = URL(string: "https://stability.ai")!
     private static let stabilityLicence = URL(string: "https://stability.ai/community-license-agreement")!
     private static let gemmaTerms = URL(string: "https://ai.google.dev/gemma/terms")!
+    private static let aceStepLicence = URL(string: "https://huggingface.co/ACE-Step/Ace-Step1.5")!
+    private static let qwenLicence = URL(string: "https://huggingface.co/Qwen/Qwen3-Embedding-0.6B")!
 
     var body: some View {
         let unavailable = model.musicMaker?.unavailable
         let running = model.music.work != nil
         let installed = model.musicInstalled
+        let takes = model.music.takes
+        let have = model.musicEngines.filter { model.installed($0) }
         VStack(alignment: .leading, spacing: 12) {
             Text("Generate Music").font(.headline)
             if let unavailable {
@@ -34,32 +38,41 @@ struct VideoMusicSheet: View {
                 if let error = model.music.error {
                     Text(error).font(.caption).foregroundStyle(RawBoyColors.danger).fixedSize(horizontal: false, vertical: true)
                 }
-                if let take = model.music.take, !running { listen(take) }
+                if !running { ForEach(takes, id: \.url) { listen($0, among: takes.count) } }
             }
             footer
             HStack {
-                if installed && !running {
-                    Button("Remove Model") { removing = true }.controlSize(.small)
-                        .help("Deletes the downloaded music model (\(VideoMusicDownload.text(model.musicModel.size)))")
+                if !have.isEmpty && !running {
+                    if have.count == 1 {
+                        Button("Remove Model") { removing = have[0] }.controlSize(.small)
+                            .help("Deletes the downloaded \(have[0].name) model (\(VideoMusicDownload.text(model.model(for: have[0]).size)))")
+                    } else {
+                        Menu("Remove Model") {
+                            ForEach(have, id: \.self) { engine in Button("\(engine.name)…") { removing = engine } }
+                        }
+                        .controlSize(.small).fixedSize()
+                    }
                 }
                 Spacer()
                 Button(running ? "Cancel" : "Close") { forget(); if running { model.cancelMusic() } else { model.closeMusic() } }
                     .keyboardShortcut(.cancelAction)
-                if unavailable == nil && model.music.take == nil {
+                if unavailable == nil && takes.isEmpty {
                     Button(installed ? "Generate" : "Download and Generate") { forget(); model.generateMusic() }
                         .keyboardShortcut(.defaultAction).buttonStyle(.rawboyPrimary)
                         .disabled(running || model.music.description.trimmingCharacters(in: .whitespaces).isEmpty)
                 } else if unavailable == nil {
                     Button("Another") { forget(); model.generateAnotherMusic() }.disabled(running)
                         .help("Makes it again from other noise")
-                    Button("Add to Video") { forget(); model.addMusicTake() }
-                        .keyboardShortcut(.defaultAction).buttonStyle(.rawboyPrimary).disabled(running)
+                    if takes.count == 1 {
+                        Button("Add to Video") { forget(); model.addMusicTake() }
+                            .keyboardShortcut(.defaultAction).buttonStyle(.rawboyPrimary).disabled(running)
+                    }
                 }
             }
         }
         .padding(20)
         .frame(width: 460)
-        .onChange(of: model.music.take?.url) { forget() }
+        .onChange(of: takes.map(\.url)) { forget() }
         .onDisappear { forget() }
         .task(id: playing) {
             while playing, !Task.isCancelled, let player = listening {
@@ -69,15 +82,25 @@ struct VideoMusicSheet: View {
                 try? await Task.sleep(nanoseconds: 33_000_000)
             }
         }
-        .confirmationDialog("Remove the music model?", isPresented: $removing) {
-            Button("Remove Model", role: .destructive) { model.removeMusicModel() }
-        } message: {
-            Text("It frees \(VideoMusicDownload.text(model.musicModel.size)). Making music again downloads it again. Music already in your videos stays.")
+        .confirmationDialog("Remove the \(removing?.name ?? "") model?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+                            presenting: removing) { engine in
+            Button("Remove Model", role: .destructive) { model.removeMusicModel(engine) }
+        } message: { engine in
+            Text("It frees \(VideoMusicDownload.text(model.model(for: engine).size)). Making music again downloads it again. Music already in your videos stays.")
         }
     }
 
     @ViewBuilder
     private var form: some View {
+        if model.musicEngines.count > 1 {
+            Picker("Model", selection: $model.music.choice) {
+                Text("Stable Audio 3 (lighter)").tag(VideoMusicChoice.stableAudio)
+                Text("ACE-Step 1.5").tag(VideoMusicChoice.aceStep)
+                Text("Both").tag(VideoMusicChoice.both)
+            }
+            .pickerStyle(.segmented)
+            .help("Both makes one take with each model, to compare")
+        }
         TextField("Describe the music, in English", text: $model.music.description, axis: .vertical)
             .lineLimit(2...4).textFieldStyle(.roundedBorder).accessibilityLabel("Description of the music")
         HStack(spacing: 6) {
@@ -102,12 +125,22 @@ struct VideoMusicSheet: View {
     }
 
     private var download: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("The first time, RawBoy downloads the music model, \(VideoMusicDownload.text(model.musicModel.size)), from Hugging Face. Downloading it means you accept its terms:")
+        let missing = model.chosenEngines.filter { !model.installed($0) }
+        let size = missing.reduce(0) { $0 + model.model(for: $1).size }
+        return VStack(alignment: .leading, spacing: 4) {
+            Text("The first time, RawBoy downloads \(missing.count > 1 ? "both models" : "the \(missing.first?.name ?? "") model"), \(VideoMusicDownload.text(size)), from Hugging Face. Downloading means you accept the terms:")
                 .fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: 14) {
-                Link("Stability AI Community License", destination: Self.stabilityLicence)
-                Link("Gemma Terms of Use", destination: Self.gemmaTerms)
+            if missing.contains(.stableAudio) {
+                HStack(spacing: 14) {
+                    Link("Stability AI Community License", destination: Self.stabilityLicence)
+                    Link("Gemma Terms of Use", destination: Self.gemmaTerms)
+                }
+            }
+            if missing.contains(.aceStep) {
+                HStack(spacing: 14) {
+                    Link("ACE-Step (MIT)", destination: Self.aceStepLicence)
+                    Link("Qwen (Apache 2.0)", destination: Self.qwenLicence)
+                }
             }
         }
         .font(.caption)
@@ -123,34 +156,48 @@ struct VideoMusicSheet: View {
         }
     }
 
-    private func listen(_ take: (url: URL, seconds: Double)) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            VideoTrackTimeline(peaks: model.music.peaks, seconds: take.seconds, at: at) { seek(take.url, to: $0) }
+    private func listen(_ take: VideoMusicTake, among count: Int) -> some View {
+        // Only the take listened to has a position and plays.
+        let mine = listening?.url == take.url
+        return VStack(alignment: .leading, spacing: 6) {
+            if count > 1 || model.music.choice == .both { Text(take.engine.name).font(.subheadline) }
+            VideoTrackTimeline(peaks: take.peaks, seconds: take.seconds, at: mine ? at : 0) { seek(take.url, to: $0) }
                 .frame(height: 48)
             HStack {
                 Button {
-                    if playing { pause() } else { play(take.url) }
+                    if mine && playing { pause() } else { play(take.url) }
                 } label: {
-                    Label(playing ? "Pause" : "Listen", systemImage: playing ? "pause.fill" : "play.fill")
+                    Label(mine && playing ? "Pause" : "Listen", systemImage: mine && playing ? "pause.fill" : "play.fill")
                 }
-                Text("\(VideoTrackTimeline.clock(at)) / \(VideoTrackTimeline.clock(take.seconds))")
+                Text("\(VideoTrackTimeline.clock(mine ? at : 0)) / \(VideoTrackTimeline.clock(take.seconds))")
                     .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 Spacer()
-                Text("Click the track to hear it from there").font(.caption).foregroundStyle(.secondary)
+                if count > 1 {
+                    Button("Add to Video") { forget(); model.addMusicTake(take) }
+                } else {
+                    Text("Click the track to hear it from there").font(.caption).foregroundStyle(.secondary)
+                }
             }
         }
     }
 
     private var footer: some View {
         HStack(spacing: 4) {
-            Link("Powered by Stability AI", destination: Self.stability)
-            Text("· Made on this Mac; nothing you type leaves it.").foregroundStyle(.secondary)
+            // Stability's licence asks for this wherever its model is used.
+            if model.chosenEngines.contains(.stableAudio) {
+                Link("Powered by Stability AI", destination: Self.stability)
+                Text("·").foregroundStyle(.secondary)
+            }
+            Text("Made on this Mac; nothing you type leaves it.").foregroundStyle(.secondary)
         }
         .font(.caption)
     }
 
     private func opened(_ url: URL) -> AVAudioPlayer? {
-        if listening == nil { listening = try? AVAudioPlayer(contentsOf: url) }
+        if listening?.url != url {
+            forget()
+            listening = try? AVAudioPlayer(contentsOf: url)
+        }
         return listening
     }
 

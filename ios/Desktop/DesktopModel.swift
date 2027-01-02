@@ -116,6 +116,7 @@ final class DesktopModel: ObservableObject {
         ViewerHost.handOff = DesktopHandOff(model: self)
         video.captioner = VideoCaptioner()
         video.musicMaker = MusicMaker()
+        video.aceMaker = AceStepMaker()
         vm.persistence = sidecars
         sidecars.onError = { [weak vm] in vm?.fail($0) }
         auto.persistence = autoSidecars

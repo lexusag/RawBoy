@@ -216,8 +216,8 @@ final class VideoMusicTests: XCTestCase {
         model.music.description = "calm piano"
         model.music.tempo = "70"
         model.generateMusic()
-        for _ in 0..<200 where model.music.take == nil || model.music.work != nil { try await Task.sleep(nanoseconds: 50_000_000) }
-        let take = try XCTUnwrap(model.music.take)
+        for _ in 0..<200 where model.music.takes.isEmpty || model.music.work != nil { try await Task.sleep(nanoseconds: 50_000_000) }
+        let take = try XCTUnwrap(model.music.takes.first)
         XCTAssertEqual(take.seconds, 6)
         XCTAssertEqual(maker.asked?.prompt, "calm piano, 70 BPM, instrumental")
         XCTAssertEqual(maker.asked?.seconds, 6 + VideoMusicRules.spare)
@@ -232,5 +232,96 @@ final class VideoMusicTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: take.url.path))
         model.undo()
         XCTAssertTrue(model.project.audio.isEmpty)
+    }
+}
+
+/** Generate Music with ACE-Step, and with both models. */
+final class VideoAceStepTests: XCTestCase {
+    private var folder = URL(fileURLWithPath: "/")
+
+    override func setUpWithError() throws {
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent("ace-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    }
+
+    override func tearDown() { try? FileManager.default.removeItem(at: folder) }
+
+    /** The description goes as typed, never to be rewritten by the planner; the tempo is the field's before the text's. */
+    func testRequestKeepsTheDescription() {
+        let asked = AceStepMaker.request(VideoMusicRequest(prompt: "folk, ~110 BPM, 6/8 lilt", seconds: 32, seed: 42))
+        XCTAssertEqual(asked["caption"] as? String, "folk, ~110 BPM, 6/8 lilt")
+        XCTAssertEqual(asked["use_cot_caption"] as? Bool, false)
+        XCTAssertEqual(asked["lyrics"] as? String, "[Instrumental]")
+        XCTAssertEqual(asked["bpm"] as? Int, 110)
+        XCTAssertEqual(asked["timesignature"] as? String, "6")
+        XCTAssertEqual(AceStepMaker.request(VideoMusicRequest(prompt: "90 BPM, 70 BPM", seconds: 5, seed: 1, bpm: 120))["bpm"] as? Int, 120)
+        XCTAssertEqual(AceStepMaker.tempo(in: "90 BPM, 70 BPM"), 70)
+        XCTAssertNil(AceStepMaker.request(VideoMusicRequest(prompt: "calm piano", seconds: 5, seed: 1))["bpm"])
+    }
+
+    /** Stand-ins for the two programs: the first writes the second's request, the second a WAV; a failure says why. */
+    func testRunsBothProgramsAndReadsTheirSound() async throws {
+        let sound = folder.appendingPathComponent("sound.wav")
+        let tone = [Float](repeating: 0.25, count: 4800)
+        try VideoMusicFinish.wav(VideoMusicAudio(left: tone, right: tone, sampleRate: 48_000)).write(to: sound)
+        func program(_ name: String, _ body: String) throws {
+            let url = folder.appendingPathComponent(name)
+            try "#!/bin/sh\n\(body)\n".write(to: url, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+        }
+        let maker = AceStepMaker(helpers: folder)
+        XCTAssertNotNil(maker.unavailable)
+        try program("ace-lm", "cp \"$4\" \"${4%.json}0.json\"")
+        try program("ace-synth", "cp '\(sound.path)' \"${4%.json}0.wav\"")
+        XCTAssertNil(maker.unavailable)
+        let audio = try await maker.make(VideoMusicRequest(prompt: "piano", seconds: 5, seed: 1), models: folder, work: VideoWork())
+        XCTAssertEqual(audio.sampleRate, 48_000)
+        XCTAssertEqual(audio.count, 4800)
+        XCTAssertEqual(audio.left[100], 0.25, accuracy: 0.001)
+        try program("ace-synth", "echo '[Ace-Synth] FATAL: no room' >&2; exit 1")
+        do {
+            _ = try await maker.make(VideoMusicRequest(prompt: "piano", seconds: 5, seed: 1), models: folder, work: VideoWork())
+            XCTFail("the failure was lost")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("no room"))
+        }
+    }
+
+    private final class Silence: VideoMusicMaking, @unchecked Sendable {
+        var unavailable: String? { nil }
+        func make(_ request: VideoMusicRequest, models: URL, work: VideoWork) async throws -> VideoMusicAudio {
+            let wave = [Float](repeating: 0.1, count: Int(request.seconds) * VideoMusicRules.sampleRate)
+            return VideoMusicAudio(left: wave, right: wave)
+        }
+    }
+
+    /** The lighter model is offered first; Both makes a take with each, either of which can be added; the choice is kept. */
+    @MainActor
+    func testBothModelsMakeATakeEach() async throws {
+        let store = try XCTUnwrap(UserDefaults(suiteName: folder.lastPathComponent))
+        defer { store.removePersistentDomain(forName: folder.lastPathComponent) }
+        let model = VideoEditorModel(store: store, recovery: folder.appendingPathComponent("Autosave"))
+        model.musicMaker = Silence()
+        model.aceMaker = Silence()
+        model.musicModel = VideoMusicModel(files: [])
+        model.aceModel = VideoMusicModel(files: [])
+        model.musicFolder = folder
+        model.aceFolder = folder
+        model.projectURL = folder.appendingPathComponent("p.rbvideo")
+        model.showMusic()
+        XCTAssertEqual(model.chosenEngines, [.stableAudio])
+        model.music.choice = .both
+        model.music.seconds = 6
+        model.music.description = "calm piano"
+        model.generateMusic()
+        for _ in 0..<200 where model.music.takes.count < 2 || model.music.work != nil { try await Task.sleep(nanoseconds: 50_000_000) }
+        XCTAssertEqual(model.music.takes.map(\.engine), [.stableAudio, .aceStep])
+        let takes = model.music.takes
+        guard takes.count == 2 else { return }
+        model.addMusicTake(takes[1])
+        XCTAssertTrue(takes.allSatisfy { !FileManager.default.fileExists(atPath: $0.url.path) })
+        model.music.choice = .stableAudio
+        model.showMusic()
+        XCTAssertEqual(model.music.choice, .both)
     }
 }

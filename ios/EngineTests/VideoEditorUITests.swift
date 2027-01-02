@@ -1878,9 +1878,16 @@ final class VideoEditorUITests: XCTestCase {
         m.music.tempo = "85"
         try await show("10-music-first-time", CGSize(width: 500, height: 420), VideoMusicSheet(model: m))
         m.musicModel = VideoMusicModel(files: [])
-        m.music.peaks = (0..<160).map { Float(0.25 + 0.75 * abs(sin(Double($0) / 11))) }
-        m.music.take = (folder.appendingPathComponent("take.wav"), 30)
+        m.music.takes = [VideoMusicTake(engine: .stableAudio, url: folder.appendingPathComponent("take.wav"), seconds: 30,
+                                        peaks: (0..<160).map { Float(0.25 + 0.75 * abs(sin(Double($0) / 11))) })]
         try await show("11-music-take", CGSize(width: 500, height: 420), VideoMusicSheet(model: m))
+        // With ACE-Step too: a choice of model, and a take from each.
+        m.aceMaker = Silent()
+        m.aceModel = VideoMusicModel(files: [])
+        m.music.choice = .both
+        m.music.takes.append(VideoMusicTake(engine: .aceStep, url: folder.appendingPathComponent("take2.wav"), seconds: 30,
+                                            peaks: (0..<160).map { Float(0.25 + 0.75 * abs(cos(Double($0) / 7))) }))
+        try await show("11b-music-both", CGSize(width: 500, height: 520), VideoMusicSheet(model: m))
     }
 
     /** The line that says what Claude is doing, with Stop, and what it says once stopped. */

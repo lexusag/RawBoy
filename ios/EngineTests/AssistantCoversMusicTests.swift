@@ -1057,7 +1057,7 @@ final class AssistantCoversMusicTests: XCTestCase {
         try Data("owner".utf8).write(to: userTakeURL)
         vm.showingMusic = true
         vm.music.description = "owner secret prompt"
-        vm.music.take = (userTakeURL, 10.0)
+        vm.music.takes = [VideoMusicTake(engine: .stableAudio, url: userTakeURL, seconds: 10, peaks: [])]
 
         let genStart = try await callObj(handler, "video_music", [
             "action": .string("generate"),
@@ -1085,7 +1085,7 @@ final class AssistantCoversMusicTests: XCTestCase {
         // Owner's sheet state & take untouched!
         XCTAssertTrue(vm.showingMusic)
         XCTAssertEqual(vm.music.description, "owner secret prompt")
-        XCTAssertEqual(vm.music.take?.url, userTakeURL)
+        XCTAssertEqual(vm.music.takes.first?.url, userTakeURL)
 
         // Generated file counts as "in the project" even when recordingFolder is NOT in approvedFolders!
         let (_, hostUnapp, handlerUnapp) = makeHarness()

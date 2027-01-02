@@ -557,9 +557,11 @@ jobs:
                 codesign --force --timestamp --options runtime --keychain "$keychain" --sign "$identity" "$item"
               done
           fi
-          if [ -f "$app/Contents/Helpers/rawboy-mcp" ]; then
-            codesign --force --timestamp --options runtime --keychain "$keychain" --sign "$identity" "$app/Contents/Helpers/rawboy-mcp"
-          fi
+          for helper in rawboy-mcp ace-lm ace-synth; do
+            if [ -f "$app/Contents/Helpers/$helper" ]; then
+              codesign --force --timestamp --options runtime --keychain "$keychain" --sign "$identity" "$app/Contents/Helpers/$helper"
+            fi
+          done
           # The entitlement is the microphone's (Video mode's voice-over), which the Hardened Runtime closes otherwise.
           codesign --force --timestamp --options runtime --entitlements ios/Desktop.entitlements --keychain "$keychain" --sign "$identity" "$app"
           codesign --verify --deep --strict --verbose=2 "$app"

@@ -129,4 +129,6 @@ xcframework() {  # xcframework <name> <build dir prefix>
 }
 xcframework RawBoyNative ""
 xcframework RawBoyJpeg ""
+# Generate Music's second model runs in programs of its own (Mac only).
+[ "$MODE" = ios ] || ./acestep.sh
 ls -la "$OUT"
