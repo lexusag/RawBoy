@@ -160,6 +160,12 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "Формат кадру",
     "Full %s" to
         "Увесь %s",
+    "Video shape" to
+        "Формат відео",
+    "Enhanced stabilization records 16:9" to
+        "Покращена стабілізація записує 16:9",
+    "Other shapes are cut from the middle; held upright they stand upright" to
+        "Інші формати вирізаються з середини; якщо тримати телефон вертикально, кадр теж вертикальний",
     "Full" to
         "Увесь",
     "The whole sensor, no crop" to
@@ -582,6 +588,8 @@ internal val UKRAINIAN: Map<String, String> = mapOf(
         "Портретне розмиття (експериментально)",
     "Photo shape (in FX)" to
         "Форма фото (у FX)",
+    "16:9, 4:3, 1:1, 4:5, 3:2, 2.39:1 or 65:24. The video is recorded in that shape, cut from the middle and standing the way you hold the phone. Pick it under FRAME in the manual controls or in Settings › Video. It can't change while recording, and Enhanced stabilization records 16:9." to
+        "16:9, 4:3, 1:1, 4:5, 3:2, 2.39:1 або 65:24. Відео записується в цьому форматі, вирізаному з середини, і стоїть так, як ви тримаєте телефон. Оберіть його під КАДР у ручному керуванні або в Налаштування › Відео. Під час запису формат не змінюється, а покращена стабілізація записує 16:9.",
     "Blurs the background of saved photos from a depth map: switch on Portrait blur in the FX panel (it switches Save depth map in DNG and Generate portrait in camera together; Settings › Experimental › Depth from picks how the depth is found). The focused subject stays sharp. Saving takes a few seconds longer." to
         "Розмиває фон збережених фото за картою глибини: увімкніть «Портретне розмиття» в панелі FX (воно разом вмикає «Зберігати карту глибини в DNG» і «Генерувати портрет у камері»; Налаштування › Експериментальне › «Глибина з» обирає, як знайти глибину). Предмет у фокусі лишається різким. Збереження триває на кілька секунд довше.",
     "Generate portrait in camera" to

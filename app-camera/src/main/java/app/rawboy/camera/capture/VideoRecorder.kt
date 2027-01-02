@@ -19,6 +19,8 @@ import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Log
 import android.os.storage.StorageManager
+import app.rawboy.lens.FrameAspect
+import app.rawboy.rawvideo.RawVideoFormat
 import app.rawboy.camera.Edition
 import app.rawboy.camera.VideoQuality
 import app.rawboy.gl.EncoderConfig
@@ -584,6 +586,8 @@ class VideoRecorder private constructor(
             uhd: Boolean = false,
             fps: Int = 30,
             tenBit: Boolean = false,
+            /** The picture's shape ([RawVideoFormat.shapeSize]); ignored with [fullFrame]. */
+            shape: FrameAspect = FrameAspect.SIXTEEN_NINE,
         ): VideoRecorder {
             val minFree = if (uhd) ThermalLadder.START_FREE_BYTES_4K else ThermalLadder.START_FREE_BYTES_1080P
             availableStorageBytes(context)?.let { free ->
@@ -592,8 +596,7 @@ class VideoRecorder private constructor(
 
             val landscape = turns % 2 != 0
             // Full frame: the whole 4:3 viewfinder (1920 x 1440), for stabilizing afterwards with the motion data.
-            val long = if (uhd) UHD_LONG_SIDE else LONG_SIDE
-            val short = if (uhd) UHD_SHORT_SIDE else if (fullFrame) FULL_FRAME_SHORT_SIDE else SHORT_SIDE
+            val (long, short) = if (fullFrame && !uhd) LONG_SIDE to FULL_FRAME_SHORT_SIDE else RawVideoFormat.shapeSize(shape, uhd)
             var width = if (landscape) long else short
             var height = if (landscape) short else long
             var sinkTurns = turns

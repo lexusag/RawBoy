@@ -141,14 +141,14 @@ internal fun ManualPanel(
         ManualControl.ISO, ManualControl.SHUTTER -> byHand || aeLocked || ev != 0f
         ManualControl.WB -> white != null
         ManualControl.EV -> ev != 0f || aeLocked
-        ManualControl.FRAME -> !video && settings.frameAspect != FrameAspect.FULL
+        ManualControl.FRAME -> if (video) settings.videoShape != FrameAspect.SIXTEEN_NINE else settings.frameAspect != FrameAspect.FULL
     }
     fun text(c: ManualControl): String = when (c) {
         ManualControl.ISO -> readout.iso?.toString() ?: NONE
         ManualControl.SHUTTER -> readout.exposureNs?.let(InfoReadout::shutterText) ?: NONE
         ManualControl.WB -> readout.kelvin?.let(InfoReadout::kelvinText) ?: NONE
         ManualControl.EV -> if (video) VideoExposure.formatEvShort(ev) else formatExposure(ev)
-        ManualControl.FRAME -> (if (video) FrameAspect.SIXTEEN_NINE else settings.frameAspect).panelLabel
+        ManualControl.FRAME -> (if (video) settings.videoShape else settings.frameAspect).panelLabel
     }
     fun returnToAuto(c: ManualControl) {
         when (c) {
@@ -162,7 +162,7 @@ internal fun ManualPanel(
                 vm.setExposure(0f)
                 vm.setExposureLock(false)
             }
-            ManualControl.FRAME -> if (!video) vm.setFrameAspect(FrameAspect.FULL)
+            ManualControl.FRAME -> if (video) vm.setVideoAspect(FrameAspect.SIXTEEN_NINE) else vm.setFrameAspect(FrameAspect.FULL)
         }
     }
     val scale = if (current == ManualControl.FRAME) null
@@ -181,7 +181,7 @@ internal fun ManualPanel(
                 val manualNow = isManual(c)
                 val value = text(c)
                 val known = value != NONE
-                val spoken = spokenName(c)
+                val spoken = spokenName(c, video)
                 Column(
                     Modifier
                         .weight(1f)
@@ -259,7 +259,7 @@ internal fun ManualPanel(
                 modifier = Modifier
                     .alpha(if (isOff(current)) 0.35f else 1f)
                     .semantics {
-                        contentDescription = spokenName(current)
+                        contentDescription = spokenName(current, video)
                         stateDescription = text(current)
                     },
             )
@@ -280,7 +280,7 @@ internal fun ManualPanel(
                             .weight(1f)
                             .height(44.dp)
                             .clickable(enabled = scale.set != null, role = Role.Button) { scale.set?.invoke(step) }
-                            .semantics { contentDescription = "${spokenName(current)} $title"; this.selected = on },
+                            .semantics { contentDescription = "${spokenName(current, video)} $title"; this.selected = on },
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
@@ -324,7 +324,7 @@ internal fun ManualPanel(
                     .widthIn(min = 48.dp)
                     .alpha(if (isOff(current)) 0.35f else 1f)
                     .clip(RoundedCornerShape(16.dp))
-                    .clickable(enabled = !isOff(current), role = Role.Button, onClickLabel = tr("Automatic %s", spokenName(current))) {
+                    .clickable(enabled = !isOff(current), role = Role.Button, onClickLabel = tr("Automatic %s", spokenName(current, video))) {
                         tick()
                         returnToAuto(current)
                     }
@@ -461,17 +461,18 @@ private fun name(c: ManualControl): String = when (c) {
     ManualControl.FRAME -> tr("FRAME")
 }
 
-private fun spokenName(c: ManualControl): String = when (c) {
+private fun spokenName(c: ManualControl, video: Boolean): String = when (c) {
     ManualControl.ISO -> "ISO"
     ManualControl.SHUTTER -> tr("Shutter speed")
     ManualControl.WB -> tr("White balance")
     ManualControl.EV -> tr("Exposure")
-    ManualControl.FRAME -> tr("Photo shape")
+    ManualControl.FRAME -> tr(if (video) "Video shape" else "Photo shape")
 }
 
 /**
  * The panel's FRAME: the photo's shapes, scrolling between the grid's and the level's switches. The same settings as Settings ›
- * Grid, Level and Photo shape. Video has no shapes: two wide switches. Port of iOS `FramePicker`.
+ * Grid, Level and Photo (or Video) shape. With Enhanced stabilization video has no shapes: two wide switches. Port of iOS
+ * `FramePicker` (which has no video shapes yet).
  */
 @Composable
 private fun FramePicker(vm: CameraViewModel, video: Boolean, tick: () -> Unit, modifier: Modifier) {
@@ -483,21 +484,23 @@ private fun FramePicker(vm: CameraViewModel, video: Boolean, tick: () -> Unit, m
         tick()
         if (grid) vm.setShowGrid(on) else vm.setShowLevel(on)
     }
-    if (video) {
+    // Enhanced stabilization records 16:9 only: no shapes to pick.
+    if (video && settings.videoMotionData) {
         Row(modifier, Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
             switches(true)
             switches(false)
         }
         return
     }
+    val picked = if (video) settings.videoShape else settings.frameAspect
     val views = remember { FrameAspect.PANEL_ORDER.associateWith { BringIntoViewRequester() } }
-    LaunchedEffect(settings.frameAspect) { views[settings.frameAspect]?.bringIntoView() }
+    LaunchedEffect(picked) { views[picked]?.bringIntoView() }
     Row(modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         switches(true)
         Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp), Arrangement.spacedBy(6.dp)) {
             for (shape in FrameAspect.PANEL_ORDER) {
-                val on = settings.frameAspect == shape
-                val spoken = tr("Photo shape") + ", " + shape.panelLabel
+                val on = picked == shape
+                val spoken = tr(if (video) "Video shape" else "Photo shape") + ", " + shape.panelLabel
                 Box(
                     Modifier
                         .bringIntoViewRequester(views.getValue(shape))
@@ -505,7 +508,7 @@ private fun FramePicker(vm: CameraViewModel, video: Boolean, tick: () -> Unit, m
                         .widthIn(min = 44.dp)
                         .selectable(on, role = Role.RadioButton) {
                             tick()
-                            vm.setFrameAspect(shape)
+                            if (video) vm.setVideoAspect(shape) else vm.setFrameAspect(shape)
                         }
                         .semantics { contentDescription = spoken },
                     contentAlignment = Alignment.Center,

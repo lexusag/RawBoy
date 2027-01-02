@@ -624,8 +624,17 @@ square or tall post. Frames and the date stamp sit on the cropped picture; a ran
 shape. The DNG keeps the whole sensor. Android: chips in the **FX** panel, and
 **Settings › Photo › Photo shape**; Easy mode, which has no FX, has a button beside RAW that opens the list. iOS:
 **Settings › Photo shape**. Both: the manual panel's **FRAME** column, a page of shapes with the grid and level switches; the shade and
-the grid follow the shape. In video the page has the two switches only. Not in video. On a selfie camera whose raw is wider than its preview
+the grid follow the shape. Video has its own choice (below). On a selfie camera whose raw is wider than its preview
 (Pixel 9 Pro, 1.40:1 raw, 4:3 preview) a wide shape keeps a little more width than the shade shows.
+
+### Video shape (Android, 2027-01-02)
+
+**16:9** (the default), **4:3**, **1:1**, **4:5**, **3:2**, **2.39:1** or **65:24**, in the manual panel's **FRAME** column or
+**Settings › Video › Video shape**. Unlike a photo, the file itself is recorded in that shape, cut from the middle and
+kept the way the phone is held. It stays inside 1920 × 1080 (4K: 3840 × 2160): 1440 × 1080, 1080 × 1080, 1344 × 1080,
+1616 × 1080, 1920 × 800 and 1920 × 704. RAW video cuts the shape from the sensor, so 4:3 and 1:1 keep the full height;
+video from the ISP cuts it from the 16:9 stream, so those lose some width. The shape can't change while recording.
+**Enhanced** stabilization records 16:9, and Easy and Street modes do too. Not on iOS yet, and not yet tried on a phone.
 
 ## Settings and Help (Android, 2026-12-13)
 

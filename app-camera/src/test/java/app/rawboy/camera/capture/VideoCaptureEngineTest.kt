@@ -145,4 +145,18 @@ class VideoCaptureEngineTest {
         assertEquals(0.5f, VideoCaptureEngines.screenScale(1), 0f)
         assertEquals(0.5f, VideoCaptureEngines.screenScale(2), 0f)
     }
+
+    @Test fun `a video shape cuts the take and turns with the phone`() {
+        val square = app.rawboy.lens.FrameAspect.SQUARE
+        val cinema = app.rawboy.lens.FrameAspect.CINEMA
+        val crop = VideoCaptureEngines.crop(4080, 3072, motionData = false, uhd = false, shape = square)
+        assertEquals(crop.width, crop.height)
+        assertEquals(800 to 1920, VideoCaptureEngines.outputSize(false, false, cinema, 90))
+        // Enhanced records the whole 4:3 frame whatever the shape.
+        assertEquals(1440 to 1920, VideoCaptureEngines.outputSize(true, false, cinema, 90))
+        assertEquals(
+            app.rawboy.rawvideo.RawVideoFormat.CropRect(0, 0, 4080, 3072),
+            VideoCaptureEngines.crop(4080, 3072, motionData = true, uhd = false, shape = square),
+        )
+    }
 }
