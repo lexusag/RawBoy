@@ -420,6 +420,23 @@ describe('light scattered from under a cover', () => {
     expect(soft.reduce((a, b) => a + b)).toBeGreaterThan(1.5 * c.reduce((a, b) => a + b));
   });
 
+  it('covers up to the hard edge of stripes and tape, corners and all', () => {
+    for (const effect of ['bar', 'tape'] as const) {
+      const over = (s: CensorShape) => censorCover(packCensor([{ ...newCensorLayer(effect), shapes: [s] }], 4000, 3000, () => null, halo, IDENTITY, 1, 1)!, 64, 48);
+      const box = over(shape({ kind: 'rect', cx: 0.5, cy: 0.5, rx: 0.25, ry: 0.25 }));
+      // 32 x 32 cells, each all or nothing.
+      expect(box.reduce((a, b) => a + b)).toBe(32 * 32);
+      expect([box[8 * 64 + 16], box[8 * 64 + 15], box[7 * 64 + 16]]).toEqual([1, 0, 0]);
+      expect(over(shape({ rx: 0.25, ry: 0.25 })).every((v) => v === 0 || v === 1)).toBe(true);
+    }
+    // The same shape under another look is made anew.
+    const scatter = new CensorScatter();
+    const tail: PreviewImage = { width: 16, height: 12 * BLOOM_TAIL_BANDS, pixels: new Uint16Array(16 * 12 * BLOOM_TAIL_BANDS * 3), fullWidth: 4000, fullHeight: 3000 };
+    const s = shape({ kind: 'rect', rx: 0.2, ry: 0.15 });
+    const ink = packCensor([{ ...newCensorLayer('bar'), shapes: [s] }], 4000, 3000, () => null, halo, IDENTITY, 1, 1)!;
+    expect(scatter.tail(pack([s]), halo, tail)).not.toBe(scatter.tail(ink, halo, tail));
+  });
+
   it('leaves a covered lamp out of the bloom tail', () => {
     const scatter = new CensorScatter();
     const tail: PreviewImage = { width: 16, height: 12 * BLOOM_TAIL_BANDS, pixels: new Uint16Array(16 * 12 * BLOOM_TAIL_BANDS * 3).fill(floatToHalf(1)), fullWidth: 4000, fullHeight: 3000 };

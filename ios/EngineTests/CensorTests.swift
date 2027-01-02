@@ -313,6 +313,15 @@ final class CensorTests: XCTestCase {
 
     // MARK: - Scattered light and colours
 
+    func testStripesAndTapeCoverUpToTheirHardEdge() throws {
+        let halo = PreviewImage(width: 64, height: 48, pixels: [UInt16](repeating: 0, count: 64 * 48 * 3), fullWidth: 4000, fullHeight: 3000)
+        for effect in [CensorEffect.bar, .tape] {
+            let box = CensorScatter.cover(try XCTUnwrap(pack([layer(effect, shapes: [shape(.rect, rx: 0.25, ry: 0.25)])], source: halo)), 64, 48)
+            XCTAssertEqual(box.reduce(0, +), 32 * 32)
+            XCTAssertEqual([box[8 * 64 + 16], box[8 * 64 + 15], box[7 * 64 + 16]], [1, 0, 0])
+        }
+    }
+
     func testACoveredLampLeavesTheBloomTail() throws {
         var pixels = [UInt16](repeating: 0, count: 64 * 48 * 3)
         for y in 22..<26 { for x in 30..<34 { for c in 0..<3 { pixels[(y * 64 + x) * 3 + c] = Float16(20).bitPattern } } }

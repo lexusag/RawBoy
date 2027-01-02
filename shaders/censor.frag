@@ -505,11 +505,13 @@ vec4 comicStripes(int i, vec2 p, float aa, out float alpha) {
         if (k >= count) break;
         d = min(d, hardDistance(first + k, p));
     }
-    alpha = max((1.0 - smoothstep(-aa, aa, d)) * (1.0 - m.y), m.x);
+    float shape = 1.0 - smoothstep(-aa, aa, d);
+    alpha = max(shape * (1.0 - m.y), m.x);
     vec3 ink = srgbToDisp(uCensorInk[i].rgb);
     float width = uCensorInk[i].w;
     if (width > 0.0) {
-        float line = smoothstep(-width - aa, aa - width, d) * (1.0 - m.x);
+        // Only within a shape: the soft edge of what is painted outside one has no line.
+        float line = smoothstep(-width - aa, aa - width, d) * shape * (1.0 - m.x);
         ink = mix(ink, vec3(dot(ink, LUMA) < 0.3 ? 1.0 : 0.0), line);
     }
     return vec4(inkToScene(ink), 1.0);

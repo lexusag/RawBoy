@@ -216,7 +216,8 @@ interface Output {
  * the Censor panel says.
  */
 export class CensorPass {
-  private readonly program: WebGLProgram;
+  /** Made when something is first censored: a large shader, which a slow GPU takes seconds to compile. */
+  private program: WebGLProgram | null = null;
   private readonly fbo: WebGLFramebuffer;
   private readonly quad: FullscreenQuad;
   private readonly loc = new Map<string, WebGLUniformLocation | null>();
@@ -232,7 +233,6 @@ export class CensorPass {
 
   constructor(private readonly gl: WebGL2RenderingContext) {
     this.supported = gl.getExtension('EXT_color_buffer_float') != null;
-    this.program = createProgram(gl, DENOISE_VERT, FRAGMENT);
     this.fbo = gl.createFramebuffer()!;
     this.quad = new FullscreenQuad(gl);
     this.source = createTexture(gl, gl.LINEAR);
@@ -259,6 +259,7 @@ export class CensorPass {
   apply(c: CensorUniforms | null, role: string, input: WebGLTexture, inputKey: string, width: number, height: number, at: InputPlacement, mipmapped = false): WebGLTexture {
     if (!this.active(c)) return input;
     const gl = this.gl;
+    this.program ??= createProgram(gl, DENOISE_VERT, FRAGMENT);
     this.uploadSource(c.source);
     this.uploadRasters(c.rasters);
     let out = this.outputs.get(role);
@@ -395,7 +396,7 @@ export class CensorPass {
   }
 
   private u(name: string): WebGLUniformLocation | null {
-    if (!this.loc.has(name)) this.loc.set(name, this.gl.getUniformLocation(this.program, name));
+    if (!this.loc.has(name)) this.loc.set(name, this.gl.getUniformLocation(this.program!, name));
     return this.loc.get(name)!;
   }
 

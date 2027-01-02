@@ -60,6 +60,8 @@ struct CensorPanel: View {
     let actions: CensorPanelActions
     /** The hex field's text while it is being typed. */
     @State private var hex: String?
+    /** A colour from the colour picker or the hex field that the recent ones don’t have yet. */
+    @State private var picked: String?
 
     static let brushSize = LogSlider(lo: Censor.radiusMin, hi: Censor.radiusMax)
     private static let effectSize = LogSlider(lo: Censor.sizeMin, hi: Censor.sizeMax)
@@ -504,8 +506,9 @@ struct CensorPanel: View {
         // Stripes and tape have one colour, the layer's; the other looks take the brush's for each stroke.
         let ink = l.effect.isInk
         let current: String? = l.effect == .bar ? l.inkColour : ink ? l.ink : brush.colour
-        let pick = { (c: String?) -> Void in
-            if ink { set(l) { $0.ink = c } } else { change { $0.colour = c } }
+        let pick = { (c: String?, force: Bool) -> Void in
+            if force, let c { CensorColours.remember(c) }
+            if ink { set(l, force) { $0.ink = c } } else { change { $0.colour = c } }
         }
         HStack(spacing: 6) {
             Text("Colour").font(.subheadline)
@@ -515,18 +518,18 @@ struct CensorPanel: View {
                     .font(.caption)
                     .padding(.horizontal, 9).padding(.vertical, 4)
                     .chipStyle(selected: current == nil)
-                    .tapButton(selected: current == nil, hint: own) { pick(nil) }
+                    .tapButton(selected: current == nil, hint: own) { pick(nil, true) }
                     .help(own)
             }
             ColorPicker(ink ? "Colour of the stripes" : "Brush colour", selection: Binding(get: { Self.color(current ?? (ink ? l.inkColour : "#c8a088")) }, set: { c in
-                if let picked = Self.hex(c) { pick(picked) }
+                if let c = Self.hex(c) { pick(c, false); picked = c }
             }), supportsOpacity: false)
             .labelsHidden()
             TextField("#rrggbb", text: Binding(get: { hex ?? current ?? "" }, set: { text in
                 hex = text
                 let typed = text.trimmingCharacters(in: .whitespaces).lowercased()
                 let c = typed.hasPrefix("#") ? typed : "#" + typed
-                if Censor.parseColour(c) != nil { pick(c) }
+                if Censor.parseColour(c) != nil { pick(c, false); picked = c }
             }))
             .textFieldStyle(.roundedBorder)
             .font(.caption.monospaced())
@@ -542,10 +545,17 @@ struct CensorPanel: View {
                 .help("Pick the colour from the photo\(hotkey("censor.pick"))")
         }
         .padding(.vertical, 4)
+        // A colour being dragged or typed joins the recent ones once it rests.
+        .task(id: picked) {
+            guard let c = picked else { return }
+            do { try await Task.sleep(for: .seconds(1)) } catch { return }
+            CensorColours.remember(c)
+            picked = nil
+        }
         if !recent.isEmpty {
             HStack(spacing: 6) {
                 ForEach(recent, id: \.self) { c in
-                    Button { pick(c) } label: {
+                    Button { pick(c, true) } label: {
                         RoundedRectangle(cornerRadius: 4)
                             .fill(Self.color(c))
                             .frame(width: 20, height: 20)
