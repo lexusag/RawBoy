@@ -10,9 +10,9 @@
 //
 // Our own method (no third-party code): every effect starts from the photo averaged over at least a good part of the
 // cover's own radius (gFloor, the larger of that and the effect's Size), so no shape of what is covered survives, then
-// draws its look on top (oil strokes, tiles, smear, glass, print dots, hatching, a dry ink brush, a flat soft colour). A lens
-// blur is the photo out of focus instead: its discs grow from nothing at the cover's edge to their full size inside it. The
-// light looks (a film leak or a lens flare over the cover) are drawn after the develop with the photo's other leaks and
+// draws its look on top (oil strokes, tiles, smear, glass, print dots, hatching, a dry ink brush, a flat soft colour, strips of
+// tape). Comic stripes are a flat colour with nothing of the photo in it. A lens blur is the photo out of focus instead: its
+// discs grow from nothing at the cover's edge to their full size inside it. The light looks (a film leak or a lens flare over the cover) are drawn after the develop with the photo's other leaks and
 // flares; here they only get their smooth ground. The edge falls off smoothly with the brush's own coverage.
 //
 // Light that hides what is under it (a leak's or flare's Hide what's under) gets the same ground wherever it is bright:
@@ -35,11 +35,12 @@ uniform vec2 uImageSize;         // full-resolution image size (px)
 uniform vec2 uSourceSize;        // uCensorSource level 0 size (texels)
 uniform int uCensorCount;
 uniform vec4 uCensorSlot[MAX_CENSOR];    // atlas origin.xy, size.zw (uv); size 0 = no strokes
-uniform vec4 uCensorKind[MAX_CENSOR];    // effect (0 oil paint, 1 mosaic, 2 smear, 3 glass, 4 halftone, 5 hatching, 6 ink brush, 7 lens blur, 8 light leak, 9 lens flare, 10 soft colour), the cover's radius (full-res px), mosaic shape, seed
+uniform vec4 uCensorKind[MAX_CENSOR];    // effect (0 oil paint, 1 mosaic, 2 smear, 3 glass, 4 halftone, 5 hatching, 6 ink brush, 7 lens blur, 8 light leak, 9 lens flare, 10 soft colour, 11 comic stripes, 12 sticky tape), the cover's radius (full-res px), mosaic shape or kind of tape, seed
 uniform vec4 uCensorParam[MAX_CENSOR];   // effect size (full-res px; lens blur: the disc's radius), strength 0..1, first shape, shapes
 uniform vec4 uCensorShape[MAX_SHAPES];   // centre (full-res px), half sizes (px)
 uniform vec4 uCensorTurn[MAX_SHAPES];    // cos, sin of its angle; soft edge (fraction of the short half; a stripe: its bend, 1/px); 0 ellipse, 1 rounded rectangle, 2 stripe
 uniform vec4 uCensorExtra[MAX_CENSOR];   // mosaic glass colour, halftone/hatching contrast, hatching keep colour (0..1), lens blur's blades (0 = round); a lens blur's first: the least disc that hides (full-res px)
+uniform vec4 uCensorInk[MAX_CENSOR];     // comic stripes and sticky tape: the picked colour (display sRGB), the stripes' outline (full-res px)
 uniform vec4 uCensorEdge;                // per layer: how far its shapes fade out past their outline (fraction of the radius)
 uniform float uCensorView;               // 1 = show the cover (solid red, its soft edge yellow)
 uniform float uHidePx;                   // how far the photo is averaged under light that hides it (full-res px)
@@ -47,6 +48,7 @@ uniform float uHidePx;                   // how far the photo is averaged under 
 uniform mat3 uInvWhiteBalance;
 uniform float uExposure;
 uniform float uContrast;
+uniform float uAgxMatrices;              // 1 = the develop runs AgX with its inset and outset matrices (a raw, tone mapper AgX)
 
 out vec4 o;
 
@@ -122,19 +124,22 @@ vec3 smoothAt(vec2 p, float px) {
     }
     return sum / 16.0;
 }
+// The place of [p] in shape [k]'s own frame (px): along and across it, along its arc for a bent stripe.
+vec2 shapeFrame(int k, vec2 p) {
+    vec4 t = uCensorTurn[k];
+    vec2 d = p - uCensorShape[k].xy;
+    vec2 q = vec2(t.x * d.x + t.y * d.y, -t.y * d.x + t.x * d.y);
+    return t.w > 1.5 ? alongArc(q, t.z) : q;
+}
 // How much shape [k] covers at [p]: all of it inside its soft edge, fading out [fade] past its outline.
 float shapeCover(int k, vec2 p, float fade) {
     vec4 e = uCensorShape[k];
     vec4 t = uCensorTurn[k];
-    vec2 d = p - e.xy;
-    vec2 q = vec2(t.x * d.x + t.y * d.y, -t.y * d.x + t.x * d.y);
+    vec2 q = shapeFrame(k, p);
     if (t.w < 0.5) return 1.0 - smoothstep(1.0 - t.z, 1.0 + fade, length(q / e.zw));
     float m = min(e.z, e.w);
     float soft = t.z;
-    if (t.w > 1.5) {
-        q = alongArc(q, t.z);
-        soft = clamp(2.0 / m, 0.15, 0.9);
-    }
+    if (t.w > 1.5) soft = clamp(2.0 / m, 0.15, 0.9);
     vec2 b = abs(q) - e.zw + 0.35 * m;
     float dist = length(max(b, 0.0)) + min(max(b.x, b.y), 0.0) - 0.35 * m;
     return 1.0 - smoothstep(-soft * m, fade * m, dist);
@@ -182,6 +187,32 @@ vec3 sceneToDisp(vec3 scene) {
     vec3 x = (log2(max(c, vec3(1e-10))) - MIN_EV) / (MAX_EV - MIN_EV);
     x = clamp((x - PIVOT) * uContrast + PIVOT, 0.0, 1.0);
     return clamp(vec3(agxCurve(x.r), agxCurve(x.g), agxCurve(x.b)), 0.0, 1.0);
+}
+// The same two for the ink looks, whose picked colour should come out as picked: through AgX's own matrices where the
+// develop uses them. Without them saturated colours came out washed (pure yellow as cream). A colour AgX can't make from
+// non-negative light comes out as the nearest it can.
+const mat3 INK_INSET = mat3(
+    vec3(0.856627153315983, 0.137318972929847, 0.11189821299995),
+    vec3(0.0951212405381588, 0.761241990602591, 0.0767994186031903),
+    vec3(0.0482516061458583, 0.101439036467562, 0.811302368396859));
+const mat3 INK_OUTSET = mat3(
+    vec3(1.1271005818144368, -0.1413297634984383, -0.14132976349843826),
+    vec3(-0.11060664309660323, 1.157823702216272, -0.11060664309660294),
+    vec3(-0.016493938717834573, -0.016493938717834257, 1.2519364065950405));
+vec3 inkToScene(vec3 disp) {
+    if (uAgxMatrices < 0.5) return dispToScene(disp);
+    disp = clamp(inverse(INK_OUTSET) * disp, 0.004, 0.99);
+    vec3 x = vec3(agxInverse(disp.r), agxInverse(disp.g), agxInverse(disp.b));
+    x = (x - PIVOT) / max(uContrast, 0.05) + PIVOT;
+    vec3 scene = max(inverse(INK_INSET) * exp2(x * (MAX_EV - MIN_EV) + MIN_EV), 0.0) / max(uExposure, 1e-4);
+    return max(uInvWhiteBalance * scene, 0.0);
+}
+vec3 sceneToInk(vec3 scene) {
+    if (uAgxMatrices < 0.5) return sceneToDisp(scene);
+    vec3 c = INK_INSET * (inverse(uInvWhiteBalance) * scene * uExposure);
+    vec3 x = (log2(max(c, vec3(1e-10))) - MIN_EV) / (MAX_EV - MIN_EV);
+    x = clamp((x - PIVOT) * uContrast + PIVOT, 0.0, 1.0);
+    return clamp(INK_OUTSET * vec3(agxCurve(x.r), agxCurve(x.g), agxCurve(x.b)), 0.0, 1.0);
 }
 vec3 srgbToDisp(vec3 srgb) {
     vec3 lin = mix(srgb / 12.92, pow((srgb + 0.055) / 1.055, vec3(2.4)), step(0.04045, srgb));
@@ -446,6 +477,160 @@ vec3 lensBlur(vec2 p, float r, float base, float blades) {
     return mix(sum / wsum, smoothAt(p, max(base, r)), 0.25);
 }
 
+// ---- looks with a hard edge of their own: flat stripes and tape ----
+// What is painted, with a hard edge (x), and how much of the shapes is erased (y).
+vec2 hardPaint(int i, vec2 p) {
+    vec4 m = maskAt(i, p / uImageSize);
+    return vec2(smoothstep(0.2, 0.26, m.r), smoothstep(0.45, 0.55, m.g));
+}
+// How far [p] lies outside shape [k] (px, negative inside), its corners square.
+float hardDistance(int k, vec2 p) {
+    vec2 b = uCensorShape[k].zw;
+    vec2 q = shapeFrame(k, p);
+    if (uCensorTurn[k].w < 0.5) {
+        float k0 = length(q / b);
+        return k0 < 1e-3 ? -min(b.x, b.y) : k0 * (k0 - 1.0) / length(q / (b * b));
+    }
+    q = abs(q) - b;
+    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);
+}
+// Comic stripes: one flat colour, as the gutters between a comic's panels, with an optional ink line round all of a layer's
+// shapes together. Nothing of the photo is in it. [aa]: half an input texel.
+vec4 comicStripes(int i, vec2 p, float aa, out float alpha) {
+    vec2 m = hardPaint(i, p);
+    int first = int(uCensorParam[i].z + 0.5);
+    int count = int(uCensorParam[i].w + 0.5);
+    float d = 1e9;
+    for (int k = 0; k < MAX_SHAPES; k++) {
+        if (k >= count) break;
+        d = min(d, hardDistance(first + k, p));
+    }
+    float shape = 1.0 - smoothstep(-aa, aa, d);
+    alpha = max(shape * (1.0 - m.y), m.x);
+    vec3 ink = srgbToDisp(uCensorInk[i].rgb);
+    float width = uCensorInk[i].w;
+    if (width > 0.0) {
+        // Only within a shape: the soft edge of what is painted outside one has no line.
+        float line = smoothstep(-width - aa, aa - width, d) * shape * (1.0 - m.x);
+        ink = mix(ink, vec3(dot(ink, LUMA) < 0.3 ? 1.0 : 0.0), line);
+    }
+    return vec4(inkToScene(ink), 1.0);
+}
+
+// One strip of tape over what is there so far: [q] along and across it from its middle, [hl] and [hw] its half length and
+// width (px). [col]: the colour so far (display), [open]: how much of the photo is still uncovered, [shade]: the strips'
+// shadow on it. Kinds: 0 masking tape (crepe paper, torn off), 1 clear tape (glossy, a serrated cut), 2 duct tape (a silver weave).
+void tapeStrip(vec2 q, float hl, float hw, vec4 h, float seed, int kind, vec3 tint, float aa, inout vec3 col, inout float open, inout float shade) {
+    vec2 s = q / hw + h.xy * 50.0;  // the tape's own surface, in half widths
+    float tear = kind == 1 ? 0.18 * abs(fract(s.y * 7.0) - 0.5)
+        : (kind == 0 ? 0.16 : 0.07) * (0.6 * valueNoise(vec2(s.y * 8.0, sign(q.x) * 3.0), seed) + 0.4 * valueNoise(vec2(s.y * 30.0, sign(q.x) * 5.0), seed));
+    float d = max(abs(q.x) - hl - tear * hw, abs(q.y) - hw);
+    if (d > 0.4 * hw) return;
+    float dark = 1.0 - (kind == 1 ? 0.14 : 0.3) * exp(-max(d, 0.0) / (0.05 * hw));
+    col *= dark;
+    shade *= dark;
+    float cover = 1.0 - smoothstep(-aa, aa, d);
+    if (cover <= 0.0) return;
+    // Texture finer than the picture can show is left out rather than sampled into speckles.
+    float fine = smoothstep(0.3, 1.0, hw / (100.0 * aa));
+    // A few creases across the strip, each a light and a dark side.
+    vec2 w = vec2(s.x * 1.1 + 0.5 * valueNoise(s * 0.9, seed + 5.0), s.y * 0.35);
+    float r0 = 1.0 - abs(2.0 * valueNoise(w, seed + 7.0) - 1.0);
+    float r1 = 1.0 - abs(2.0 * valueNoise(w + vec2(0.035, 0.01), seed + 7.0) - 1.0);
+    float crease = clamp((pow(r0, 10.0) - pow(r1, 10.0)) * 1.2, -1.0, 1.0);
+    float blotch = fbm(s * 1.3, seed + 9.0) - 0.5;
+    float rim = exp(min(d, 0.0) / (0.025 * hw));
+    vec3 t;
+    float solid;
+    if (kind == 0) {
+        float crepe = valueNoise(vec2(s.x * 34.0 + 3.0 * valueNoise(s * 3.0, seed), s.y * 5.0), seed + 11.0) - 0.5;
+        float fibre = valueNoise(s * vec2(60.0, 22.0), seed + 13.0) - 0.5;
+        t = tint * (1.0 + 0.09 * crepe * fine + 0.05 * fibre * fine + 0.08 * blotch + 0.11 * crease - 0.05 * rim);
+        solid = 0.94;
+    } else if (kind == 1) {
+        // Light slides along it in streaks, and lifted patches look milky.
+        float streak = valueNoise(vec2(s.x * 0.5, s.y * 5.0), seed + 15.0);
+        float gloss = smoothstep(0.55, 0.95, valueNoise(vec2(s.x * 0.8 + s.y * 0.7, 3.5), seed + 17.0));
+        float lifted = smoothstep(0.48, 0.78, fbm(s * 1.6, seed + 19.0));
+        t = tint * (0.95 + 0.05 * streak) + 0.10 * crease + 0.25 * gloss + 0.10 * rim;
+        solid = clamp(0.26 + 0.05 * streak + 0.30 * gloss + 0.12 * lifted + 0.18 * abs(crease) + 0.22 * rim, 0.0, 1.0);
+    } else {
+        float weave = 0.5 * sin(s.x * 70.0) + 0.5 * sin(s.y * 70.0);
+        float sheen = exp(-2.5 * (q.y / hw + 0.25) * (q.y / hw + 0.25));
+        t = tint * (0.86 + 0.045 * weave * fine + 0.24 * sheen + 0.12 * blotch + 0.17 * crease - 0.10 * rim);
+        solid = 1.0;
+    }
+    col = mix(col, mix(col, clamp(t, 0.0, 1.0), solid), cover);
+    open *= 1.0 - cover;
+}
+// Sticky tape: a stripe is one strip, an ellipse or a rectangle is taped over with strips of the layer's width side by side,
+// their ends past its outline, and what is painted is taped in lanes. They lie on the averaged photo, so even clear tape
+// shows nothing of it.
+vec4 stickyTape(int i, vec2 p, float size, float seed, float aa, out float alpha, out float shade) {
+    vec2 m = hardPaint(i, p);
+    int kind = int(uCensorKind[i].z + 0.5);
+    vec3 tint = srgbToDisp(uCensorInk[i].rgb);
+    vec3 ground = sceneToInk(smoothAt(p, 2.0 * gFloor));
+    vec3 col = ground;
+    float open = 1.0;
+    shade = 1.0;
+    int first = int(uCensorParam[i].z + 0.5);
+    int count = int(uCensorParam[i].w + 0.5);
+    for (int k = 0; k < MAX_SHAPES; k++) {
+        if (k >= count) break;
+        vec2 b = uCensorShape[first + k].zw;
+        vec2 q = shapeFrame(first + k, p);
+        float form = uCensorTurn[first + k].w;
+        bool one = form > 1.5;
+        if (!one && b.y > b.x) {
+            b = b.yx;
+            q = vec2(q.y, -q.x);
+        }
+        float n = one ? 1.0 : max(1.0, ceil(2.0 * b.y / size - 0.25));
+        float pitch = 2.0 * b.y / n;
+        float hw = one ? b.y : 0.62 * pitch;
+        if (abs(q.y) > b.y + 2.0 * hw || abs(q.x) > b.x + 2.5 * hw) continue;
+        float at = floor((q.y + b.y) / pitch);
+        for (int j = -1; j <= 1; j++) {
+            float id = at + float(j);
+            if (id < 0.0 || id >= n) continue;
+            vec4 h = hash4(vec2(id, float(k) * 7.0), seed);
+            float yc = (id + 0.5) * pitch - b.y;
+            float hl = b.x;
+            if (form < 0.5) {
+                // As long as the ellipse is anywhere under this strip.
+                float v = max(abs(yc) - 0.5 * pitch, 0.0) / b.y;
+                hl *= sqrt(1.0 - v * v);
+            }
+            float slope = 0.0;
+            if (!one) {
+                // Laid by hand: not quite level, and not all as long. The overlap hides the gap a tilt would open.
+                slope = (2.0 * h.z - 1.0) * min(0.04, 0.11 * pitch / b.x);
+                hl += hw * (0.1 + 0.9 * (q.x > 0.0 ? h.x : h.y));
+            }
+            tapeStrip(vec2(q.x, q.y - yc - slope * q.x), hl, hw, h, seed + id, kind, tint, aa, col, open, shade);
+        }
+    }
+    open = mix(open, 1.0, m.y);
+    shade = mix(shade, 1.0, m.y);
+    if (m.x > 0.0) {
+        float a = (hash4(vec2(3.0, 9.0), seed).x - 0.5) * 0.6;
+        vec2 q = vec2(cos(a) * p.x + sin(a) * p.y, -sin(a) * p.x + cos(a) * p.y);
+        vec3 lanes = ground;
+        float none = 1.0;
+        float dark = 1.0;
+        float at = floor(q.y / size);
+        for (int j = -1; j <= 1; j++) {
+            float id = at + float(j);
+            tapeStrip(vec2(q.x, q.y - (id + 0.5) * size), 1e6, 0.62 * size, hash4(vec2(id, 91.0), seed), seed + id, kind, tint, aa, lanes, none, dark);
+        }
+        col = mix(col, lanes, m.x);
+        open *= 1.0 - m.x;
+    }
+    alpha = 1.0 - open;
+    return vec4(inkToScene(col), 1.0);
+}
+
 void main() {
     ivec2 texel = ivec2(gl_FragCoord.xy);
     vec4 orig = texelFetch(uInput, texel, 0);
@@ -461,11 +646,24 @@ void main() {
     }
     for (int i = 0; i < MAX_CENSOR; i++) {
         if (i >= uCensorCount) break;
+        vec4 kind = uCensorKind[i];
+        vec4 par = uCensorParam[i];
+        if (kind.x > 10.5) {
+            // These end where they end, not where the cover's soft edge does, and have one colour for shapes and strokes.
+            gFloor = 0.7 * kind.y;
+            float laid;
+            float shade = 1.0;
+            float aa = 0.5 * max(uInputRect.z, 1.0);
+            vec4 e = kind.x < 11.5 ? comicStripes(i, p, aa, laid) : stickyTape(i, p, par.x, kind.w, aa, laid, shade);
+            c *= mix(1.0, pow(shade, 2.2), par.y);
+            c = mix(c, e.rgb, laid * par.y);
+            shown = max(shown, laid);
+            hidden = max(hidden, laid * par.y);
+            continue;
+        }
         float cov = coverage(i, p);
         if (cov <= 0.002) continue;
         shown = max(shown, cov);
-        vec4 kind = uCensorKind[i];
-        vec4 par = uCensorParam[i];
         float size = par.x;
         float seed = kind.w;
         vec4 extra = uCensorExtra[i];

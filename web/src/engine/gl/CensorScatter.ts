@@ -1,12 +1,16 @@
 import { floatToHalf, halfToFloat } from '../util/half';
 import { scatterBloomTail, BLOOM_TAIL_BANDS } from './BloomTail';
+import { CENSOR_EFFECT_ID, INK_LOOKS } from '../develop/Censor';
 import { imageKey, type CensorUniforms } from './CensorPass';
 import { maskFlareSource } from './FlareSource';
 import type { PreviewImage } from './PreviewImage';
 
+/** The looks with a hard edge of their own, as the shader numbers them. */
+const INK_IDS = new Set(INK_LOOKS.map((l) => CENSOR_EFFECT_ID[l]));
+
 /**
  * How much of an image of [w] x [h] cells the censor layers cover (0..1 per cell, row 0 = top), the CPU's twin of
- * censor.frag's coverage(): what the bloom's wide tail and the anamorphic flare, both made on the CPU, must not scatter.
+ * censor.frag's coverage(), or of its hard edges for stripes and tape: what the bloom's wide tail and the anamorphic flare, both made on the CPU, must not scatter.
  */
 export function censorCover(c: CensorUniforms, w: number, h: number): Float32Array {
   const out = new Float32Array(w * h);
@@ -21,6 +25,7 @@ export function censorCover(c: CensorUniforms, w: number, h: number): Float32Arr
     const first = c.param[i * 4 + 2];
     const count = c.param[i * 4 + 3];
     const fade = c.edge[i];
+    const hard = INK_IDS.has(c.kind[i * 4]);
     const r = c.rasters[i];
     for (let y = 0; y < h; y++) {
       for (let x = 0; x < w; x++) {
@@ -32,6 +37,11 @@ export function censorCover(c: CensorUniforms, w: number, h: number): Float32Arr
           const o = (Math.min(r.height - 1, Math.floor(((y + 0.5) / h) * r.height)) * r.width + Math.min(r.width - 1, Math.floor(((x + 0.5) / w) * r.width))) * 4;
           cov = r.mask[o] / 255;
           erase = r.mask[o + 1] / 255;
+          if (hard) {
+            // hardPaint.
+            cov = step(0.2, 0.26, cov);
+            erase = step(0.45, 0.55, erase);
+          }
         }
         for (let k = first; k < first + count; k++) {
           const o = k * 4;
@@ -52,7 +62,8 @@ export function censorCover(c: CensorUniforms, w: number, h: number): Float32Arr
             soft = Math.min(0.9, Math.max(0.15, 2 / Math.min(hx, hy)));
           }
           let s: number;
-          if (c.turn[o + 3] < 0.5) s = 1 - step(1 - soft, 1 + fade, Math.hypot(u / hx, v / hy));
+          if (hard) s = (c.turn[o + 3] < 0.5 ? Math.hypot(u / hx, v / hy) <= 1 : Math.abs(u) <= hx && Math.abs(v) <= hy) ? 1 : 0;
+          else if (c.turn[o + 3] < 0.5) s = 1 - step(1 - soft, 1 + fade, Math.hypot(u / hx, v / hy));
           else {
             const m = Math.min(hx, hy);
             const bx = Math.abs(u) - hx + 0.35 * m;
@@ -108,7 +119,7 @@ export class CensorScatter {
   }
 
   private cached(role: string, c: CensorUniforms, img: PreviewImage, make: () => PreviewImage): PreviewImage {
-    const key = `${imageKey(img)}|${c.shape.join()}|${c.turn.join()}|${c.param.join()}|${c.edge.join()}|${c.rasters.map((r) => (r ? `${imageKey(r)}@${r.version}` : '')).join()}`;
+    const key = `${imageKey(img)}|${c.kind.filter((_, i) => i % 4 === 0).join()}|${c.shape.join()}|${c.turn.join()}|${c.param.join()}|${c.edge.join()}|${c.rasters.map((r) => (r ? `${imageKey(r)}@${r.version}` : '')).join()}`;
     let m = this.made.get(role);
     if (m?.key !== key) {
       m = { key, image: make() };

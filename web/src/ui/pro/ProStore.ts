@@ -1068,11 +1068,11 @@ export class ProStore {
     if (p) this.show(p);
   };
 
-  /** Starts a shape on a layer (its own undo step); false when the layer is full. */
-  addCensorShape = (layerId: string, shape: CensorShape): boolean => {
+  /** Puts shapes on a layer (one undo step); false when it can't take them all. */
+  addCensorShapes = (layerId: string, ...shapes: CensorShape[]): boolean => {
     const layer = this._state.params.censor.find((l) => l.id === layerId);
-    if (!layer || layer.shapes.length >= MAX_CENSOR_SHAPES) return false;
-    this.updateCensor(layerId, (l) => withCover(l, { ...l, shapes: [...l.shapes, shape] }), true);
+    if (!layer || layer.shapes.length + shapes.length > MAX_CENSOR_SHAPES) return false;
+    this.updateCensor(layerId, (l) => withCover(l, { ...l, shapes: [...l.shapes, ...shapes] }), true);
     return true;
   };
 

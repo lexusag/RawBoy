@@ -29,9 +29,12 @@ final class CensorScatter {
         return Self.cached(&flareMade, c, flare) { FlareSource.masked(flare) { Self.cover(c, $0, $1) } }
     }
 
+    /** The layers' looks; the rest of `kind` (the variation's seed...) doesn't move a cover's edge. */
+    private static func effects(_ v: CensorUniforms.Values) -> [Float] { stride(from: 0, to: v.kind.count, by: 4).map { v.kind[$0] } }
+
     private static func cached(_ slot: inout Made?, _ c: CensorUniforms, _ img: PreviewImage, _ make: () -> PreviewImage) -> PreviewImage {
         if let m = slot, m.source.withUnsafeBufferPointer({ $0.baseAddress }) == img.pixels.withUnsafeBufferPointer({ $0.baseAddress }),
-           m.values.count == c.values.count, m.values.shape == c.values.shape, m.values.turn == c.values.turn, m.values.param == c.values.param,
+           m.values.count == c.values.count, effects(m.values) == effects(c.values), m.values.shape == c.values.shape, m.values.turn == c.values.turn, m.values.param == c.values.param,
            m.values.edge == c.values.edge,
            m.rasters.count == c.rasters.count,
            zip(m.rasters, c.rasters).allSatisfy({ $0?.0 === $1 && ($0 == nil || $0?.1 == $1?.version) }) {
@@ -43,9 +46,12 @@ final class CensorScatter {
         return image
     }
 
+    /** The looks with a hard edge of their own, as the shader numbers them. */
+    private static let inkIds = Set(CensorEffect.allCases.filter(\.isInk).map(\.shaderId))
+
     /**
      * How much of an image of `w` x `h` cells the censor layers cover (0..1 per cell, row 0 = top), the CPU's twin of
-     * censor.frag's coverage().
+     * censor.frag's coverage(), or of its hard edges for stripes and tape.
      */
     static func cover(_ c: CensorUniforms, _ w: Int, _ h: Int) -> [Float] {
         var out = [Float](repeating: 0, count: w * h)
@@ -59,6 +65,7 @@ final class CensorScatter {
             let strength = v.param[i * 4 + 1]
             let first = Int(v.param[i * 4 + 2]), last = first + Int(v.param[i * 4 + 3])
             let fade = v.edge[i]
+            let hard = inkIds.contains(v.kind[i * 4])
             // The painted coverage and what was erased, per cell.
             var painted = [Float](repeating: 0, count: w * h)
             var erased = painted
@@ -69,8 +76,10 @@ final class CensorScatter {
                         for x in 0..<w {
                             let rx = min(r.width - 1, (2 * x + 1) * r.width / (2 * w))
                             let from = (ry * r.width + rx) * 4
-                            painted[y * w + x] = Float(m[from]) / 255
-                            erased[y * w + x] = Float(m[from + 1]) / 255
+                            let (p, e) = (Float(m[from]) / 255, Float(m[from + 1]) / 255)
+                            // hardPaint for the hard edges.
+                            painted[y * w + x] = hard ? step(0.2, 0.26, p) : p
+                            erased[y * w + x] = hard ? step(0.45, 0.55, e) : e
                         }
                     }
                 }
@@ -97,7 +106,10 @@ final class CensorScatter {
                             soft = min(0.9, max(0.15, 2 / min(hx, hy)))
                         }
                         var s: Float
-                        if v.turn[o + 3] < 0.5 {
+                        if hard {
+                            let inside = v.turn[o + 3] < 0.5 ? hypot(a / hx, b / hy) <= 1 : abs(a) <= hx && abs(b) <= hy
+                            s = inside ? 1 : 0
+                        } else if v.turn[o + 3] < 0.5 {
                             s = 1 - step(1 - soft, 1 + fade, hypot(a / hx, b / hy))
                         } else {
                             let m = min(hx, hy)

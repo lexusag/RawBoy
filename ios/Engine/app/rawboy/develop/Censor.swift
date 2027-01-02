@@ -18,7 +18,7 @@ import Foundation
  * ellipse is still written as `ellipse`, the rest as `shapes`: RawBoy before shapes covers at least that one.
  */
 public enum CensorEffect: String, CaseIterable, Sendable {
-    case blur, leak, flare, paint, mosaic, smear, glass, halftone, hatching, brush, wash
+    case blur, leak, flare, paint, mosaic, smear, glass, halftone, hatching, brush, wash, bar, tape
 
     public var label: String {
         switch self {
@@ -33,6 +33,8 @@ public enum CensorEffect: String, CaseIterable, Sendable {
         case .hatching: "Hatching"
         case .brush: "Ink brush"
         case .wash: "Soft colour"
+        case .bar: "Comic stripes"
+        case .tape: "Sticky tape"
         }
     }
 
@@ -50,14 +52,20 @@ public enum CensorEffect: String, CaseIterable, Sendable {
         case .leak: 8
         case .flare: 9
         case .wash: 10
+        case .bar: 11
+        case .tape: 12
         }
     }
+
+    /** The looks with one colour of their own for shapes and strokes alike (`CensorLayer.ink`) and a hard edge: Edge softness doesn't apply. */
+    public var isInk: Bool { self == .bar || self == .tape }
 
     /** The effect's own default Effect size (fraction of the long side): oil strokes and mosaic read best finer. */
     public var defaultSize: Float {
         switch self {
         case .blur: 0.022
-        case .leak, .flare, .smear, .glass, .wash: 0.025
+        case .leak, .flare, .smear, .glass, .wash, .bar: 0.025
+        case .tape: 0.06
         case .paint: 0.011
         case .mosaic: 0.013
         case .halftone, .hatching, .brush: 0.02
@@ -83,6 +91,26 @@ public enum MosaicShape: String, CaseIterable, Sendable {
     /** Shader id (censor.frag's uCensorKind.z). */
     var shaderId: Float { Float(MosaicShape.allCases.firstIndex(of: self)!) }
 }
+
+/** What Sticky tape is made of. */
+public enum TapeKind: String, CaseIterable, Sendable {
+    case masking, clear, duct
+
+    /** Shader id (censor.frag's uCensorKind.z). */
+    var shaderId: Float { Float(TapeKind.allCases.firstIndex(of: self)!) }
+
+    /** The tape's own colour. */
+    var ink: String {
+        switch self {
+        case .masking: "#e2cf9f"
+        case .clear: "#f1ead0"
+        case .duct: "#a9adb1"
+        }
+    }
+}
+
+/** Where stripes can be put at once: through the middle, along a side, or all round. */
+public enum StripePlace: String, CaseIterable, Sendable { case across, down, top, bottom, left, right, frame }
 
 /**
  * Strokes are vectors: points (flat x, y image fractions) through which a centripetal Catmull-Rom spline is drawn as
@@ -177,6 +205,12 @@ public struct CensorLayer: Equatable, Identifiable, Sendable {
     public var contrast: Float
     /** 0..100, Hatching: how much of the area's colour the paper and lines keep (0 = ink on paper). */
     public var keepColour: Float = 60
+    /** Sticky tape: what it is made of. */
+    public var tapeKind: TapeKind = .masking
+    /** Comic stripes and Sticky tape: their colour (display sRGB "#rrggbb"), or nil: the look's own (`inkColour`). */
+    public var ink: String?
+    /** 0..100, Comic stripes: the width of the line round them (100 = `Censor.outlineMax`). */
+    public var outline: Float = 0
     /** Lens blur: the iris's blades (0 = round), 5..9. */
     public var blades = 0
     /** Light leak: the leak laid over the cover (its place comes from the cover, see `fitLeak`; angle adds to it), or nil. */
@@ -203,8 +237,14 @@ public struct CensorLayer: Equatable, Identifiable, Sendable {
 
     var hasStripe: Bool { shapes.contains { $0.kind == .stripe } }
 
-    /** The Edge softness the layer starts with: its look's own, more once it has a stripe. */
-    public var startSoftness: Float { max(effect.defaultSoftness, hasStripe ? Censor.stripeSoftness : 0) }
+    /** The colour the layer's stripes or tape have: the one picked, or the look's own. */
+    public var inkColour: String { ink ?? (effect == .tape ? tapeKind.ink : "#ffffff") }
+
+    /** Whether stripes, each one strip of tape, are all that the layer covers. */
+    public var onlyStripes: Bool { !shapes.isEmpty && shapes.allSatisfy { $0.kind == .stripe } && strokes.allSatisfy(\.erase) }
+
+    /** The Edge softness the layer starts with: its look's own, more once it has a stripe (but for the looks with a hard edge). */
+    public var startSoftness: Float { effect.isInk ? 0 : max(effect.defaultSoftness, hasStripe ? Censor.stripeSoftness : 0) }
 
     /** The stripe that is all the layer covers, or nil. */
     public var loneStripe: CensorShape? {
@@ -255,6 +295,12 @@ public enum Censor {
     /** Lens blur goes on below that, down to a disc of this size: a light blur, which no longer hides what is under it. */
     public static let blurMin: Float = 0.001
     static let defaultSize: Float = 0.025
+    /** Comic stripes' outline at 100 (fraction of the long side). */
+    static let outlineMax: Float = 0.02
+    /** Half the width of the stripes put across the photo or along its sides, and the range of Stripe width (fractions of the long side). */
+    public static let barWidth: Float = 0.05
+    public static let barMin: Float = 0.003
+    public static let barMax: Float = 0.3
     /** The least Edge softness a layer starts with once it has a stripe: pulled over the photo's side it fades out like a gradient. */
     static let stripeSoftness: Float = 80
     /** How far past its outline a shape fades out at Edge softness 100 (fraction of its radius). */
@@ -314,6 +360,35 @@ public enum Censor {
     /** Layers the GPU pass draws: enabled, covering something, with some strength. */
     public static func active(_ layers: [CensorLayer]) -> [CensorLayer] {
         Array(layers.filter { $0.enabled && $0.strength > 0 && $0.hasCoverage }.prefix(maxLayers))
+    }
+
+    /**
+     * Stripes `half` wide to each side of their middle line, from end to end of the cropped and turned photo of `lens`. Those
+     * along a side have their middle line on it, so that half of them shows and a change of width never opens a gap there;
+     * those through the middle are as long as the diagonal, to be turned.
+     */
+    public static func placedStripes(_ place: StripePlace, _ lens: LensTransform, half: Float = barWidth) -> [CensorShape] {
+        let (w, h) = (Double(lens.outputWidth), Double(lens.outputHeight))
+        let ends: (Double, Double, Double, Double)
+        switch place {
+        case .frame: return [StripePlace.top, .bottom, .left, .right].flatMap { placedStripes($0, lens, half: half) }
+        case .across: ends = (0, h / 2, w, h / 2)
+        case .down: ends = (w / 2, 0, w / 2, h)
+        case .top: ends = (0, 0, w, 0)
+        case .bottom: ends = (0, h, w, h)
+        case .left: ends = (0, 0, 0, h)
+        case .right: ends = (w, 0, w, h)
+        }
+        let (a, b) = (lens.source(ends.0, ends.1), lens.source(ends.2, ends.3))
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1])
+        // What the photo measures along the stripe, as far as the stripe has to reach.
+        var length = hypot(dx, dy)
+        if place == .across { length *= hypot(w, h) / w }
+        if place == .down { length *= hypot(w, h) / h }
+        let (width, height) = (Double(lens.width), Double(lens.height))
+        let angle = (atan2(dy, dx) * 180 / .pi * 100).rounded() / 100
+        return [CensorShape(kind: .stripe, cx: Float((a[0] + b[0]) / 2 / width), cy: Float((a[1] + b[1]) / 2 / height),
+                            rx: Float(min(1, 0.51 * length / max(width, height))), ry: half, angle: Float(angle))]
     }
 
     // MARK: - The cover
@@ -578,6 +653,9 @@ public enum Censor {
             l.glassColour = num(o["glassColour"], 0, 100) ?? 0
             l.contrast = num(o["contrast"], 0, 100) ?? effect.defaultContrast
             l.keepColour = num(o["keepColour"], 0, 100) ?? 60
+            l.tapeKind = (o["tapeKind"] as? String).flatMap(TapeKind.init(rawValue:)) ?? .masking
+            l.ink = (o["ink"] as? String).flatMap { parseColour($0) != nil ? $0.lowercased() : nil }
+            l.outline = num(o["outline"], 0, 100) ?? 0
             l.blades = number(o["blades"]).flatMap { v in blades.first { Float($0) == v } } ?? 0
             l.light = FilmLeaks.parseLeak(o["light"]) ?? (effect == .leak ? leak(seed: 0.5) : nil)
             l.flare = LensFlares.parseFlare(o["flare"]) ?? (effect == .flare ? flare(seed: 0.5) : nil)
@@ -620,8 +698,11 @@ public enum Censor {
                 toJson(l.shapes[i]).merging(["kind": l.shapes[i].kind.rawValue]) { a, _ in a }
             }
             if !rest.isEmpty { o["shapes"] = rest }
-            // Only what a look uses: a lens blur's blades, the light of the light looks.
+            // Only what a look uses: a lens blur's blades, the light of the light looks, the stripes' and the tape's own.
             if l.blades != 0 { o["blades"] = l.blades }
+            if l.effect == .tape { o["tapeKind"] = l.tapeKind.rawValue }
+            if let ink = l.ink { o["ink"] = ink }
+            if l.outline != 0 { o["outline"] = Masks.num(l.outline) }
             if l.effect == .leak, let light = l.light { o["light"] = FilmLeaks.toJson([light])[0] }
             if l.effect == .flare, let flare = l.flare { o["flare"] = LensFlares.toJson(flare) }
             return o

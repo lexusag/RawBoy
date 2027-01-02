@@ -1,11 +1,12 @@
 import type { PreviewImage } from '../gl/PreviewImage';
 import { halfToFloat } from '../util/half';
+import { INSET, OUTSET, matTimes } from './InkColour';
 
 /**
  * The censor brush's eyedropper: a colour of the photo, as it develops, picked from the session preview (scene-linear
  * Rec.2020) and taken through the develop's white balance, exposure, contrast and AgX curve to display sRGB. It is the
  * forward of censor.frag's `displayToScene` (per channel, no AgX matrices, LUTs or film), so a picked colour painted
- * back reads as the same colour.
+ * back reads as the same colour; with [agxMatrices], of its `inkToScene` (the stripes' and the tape's colour).
  */
 
 const MIN_EV = -12.47393;
@@ -31,15 +32,16 @@ const encode = (v: number) => {
 };
 
 /** Scene-linear Rec.2020 [rgb] → display sRGB 0..1 through [whiteBalance] (column-major 3x3), [exposure] and [contrast]. */
-export function sceneToDisplay(rgb: readonly number[], whiteBalance: ArrayLike<number>, exposure: number, contrast: number): [number, number, number] {
+export function sceneToDisplay(rgb: readonly number[], whiteBalance: ArrayLike<number>, exposure: number, contrast: number, agxMatrices = false): [number, number, number] {
   const wb = whiteBalance;
+  const through = (m: number[][], v: number[]) => (agxMatrices ? matTimes(m, v) : v);
   const bal = [0, 1, 2].map((r) => wb[r] * rgb[0] + wb[3 + r] * rgb[1] + wb[6 + r] * rgb[2]);
-  const disp = bal.map((v) => {
+  const disp = through(OUTSET, through(INSET, bal).map((v) => {
     const ev = Math.log2(Math.max(v * exposure, 1e-10));
     let x = (ev - MIN_EV) / (MAX_EV - MIN_EV);
     x = (x - PIVOT) * Math.max(contrast, 0.05) + PIVOT;
-    return Math.max(0, agxCurve(Math.min(1, Math.max(0, x)))) ** 2.2;
-  });
+    return agxCurve(Math.min(1, Math.max(0, x)));
+  })).map((v) => Math.max(0, v) ** 2.2);
   const out = REC2020_TO_REC709.map((row) => encode(row[0] * disp[0] + row[1] * disp[1] + row[2] * disp[2]));
   return [out[0], out[1], out[2]];
 }

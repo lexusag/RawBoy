@@ -760,7 +760,7 @@ struct EditorScreen: View {
                 },
                 onExtend: vm.extendCensorStroke,
                 onSelectShape: { selectedCensorShape = $0 },
-                onAddShape: addCensorShape,
+                onAddShape: { addCensorShapes([$0]) },
                 onShape: { id, shape in
                     vm.updateCensor(id) { l in
                         if let i = l.shapes.firstIndex(where: { $0.id == shape.id }) { l.shapes[i] = shape }
@@ -785,8 +785,9 @@ struct EditorScreen: View {
                 onRemove: vm.removeCensor,
                 onAddShape: { kind in
                     let (x, y) = viewCentre
-                    _ = addCensorShape(CensorShape(kind: kind, cx: x, cy: y))
+                    _ = addCensorShapes([CensorShape(kind: kind, cx: x, cy: y)])
                 },
+                onPlaceStripes: placeCensorStripes,
                 onRemoveShape: { shape in if let layer = censorLayer { vm.removeCensorShape(layer.id, shape) } },
                 onUndoStroke: vm.undoCensorStroke,
                 onClear: vm.clearCensor,
@@ -804,11 +805,17 @@ struct EditorScreen: View {
         return id
     }
 
-    /** Puts [shape] on the layer; the layer's id, nil when it is full. */
-    private func addCensorShape(_ shape: CensorShape) -> String? {
-        guard let id = censorTarget(), vm.addCensorShape(id, shape) else { return nil }
-        selectedCensorShape = shape.id
+    /** Puts [shapes] on the layer; the layer's id, nil when it can't take them. */
+    private func addCensorShapes(_ shapes: [CensorShape]) -> String? {
+        guard let id = censorTarget(), vm.addCensorShapes(id, shapes) else { return nil }
+        selectedCensorShape = shapes.last?.id
         return id
+    }
+
+    /** Stripes through the middle of the photo or along its sides, as wide as the layer's others. */
+    private func placeCensorStripes(_ place: StripePlace) {
+        let half = censorLayer?.shapes.first { $0.kind == .stripe }?.ry ?? Censor.barWidth
+        _ = addCensorShapes(Censor.placedStripes(place, vm.lensFor(state.params), half: half))
     }
 
     /** Image fractions at the middle of what the preview shows. */
@@ -819,13 +826,20 @@ struct EditorScreen: View {
         return (Float(p[0] / Double(lens.width)).clamped(0, 1), Float(p[1] / Double(lens.height)).clamped(0, 1))
     }
 
-    /** The eyedropper: the photo's colour, as it develops, at image fractions (x, y) becomes the brush colour. */
+    /** The eyedropper: the photo's colour, as it develops, at image fractions (x, y) becomes the brush colour, or that of the layer's stripes or tape. */
     private func pickCensorColour(_ shader: ShaderParams, _ x: Float, _ y: Float) {
         guard let preview = session.preview else { return }
         let scene = CensorColour.sample(preview, x: x, y: y)
+        let ink = censorLayer?.effect.isInk ?? false
+        let agxMatrices = ink && shader.toneMapper == 0 && shader.displaySource == 0
         let colour = Censor.colourHex(CensorColour.sceneToDisplay(scene, whiteBalance: shader.whiteBalance, exposure: shader.exposure,
-                                                                  contrast: shader.contrast))
+                                                                  contrast: shader.contrast, agxMatrices: agxMatrices))
         CensorColours.remember(colour)
+        if ink, let layer = censorLayer {
+            vm.updateCensor(layer.id, force: true) { $0.ink = colour }
+            censorTool = .stripe
+            return
+        }
         censorBrush.colour = colour
         censorTool = .paint
     }

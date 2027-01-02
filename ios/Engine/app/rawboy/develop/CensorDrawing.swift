@@ -70,9 +70,9 @@ extension CensorShape {
 
     /**
      * The outline in the shape's own, unturned frame (fractions of the long side), [grow] wider on every side: a stripe's
-     * where its soft edge ends. The same shape as censor.frag's shapeCover.
+     * where its soft edge ends. The same shape as censor.frag's shapeCover (`square`: as the looks with a hard edge draw it).
      */
-    func outline(grow: CGFloat = 0) -> [CGPoint] {
+    func outline(grow: CGFloat = 0, square: Bool = false) -> [CGPoint] {
         let (rx, ry) = (CGFloat(rx), CGFloat(ry))
         if kind == .ellipse {
             return (0..<72).map { i in
@@ -80,7 +80,7 @@ extension CensorShape {
                 return CGPoint(x: (rx + grow) * cos(t), y: (ry + grow) * sin(t))
             }
         }
-        let c = Self.corner * min(rx, ry)
+        let c = square ? 0 : Self.corner * min(rx, ry)
         var out: [CGPoint] = []
         func add(_ along: CGFloat, _ across: CGFloat) { out.append(at(along, across)) }
         for quarter in 0..<4 {
@@ -99,8 +99,8 @@ extension CensorShape {
     }
 
     /** The outline as a closed polygon, image pixels, [grow] (fraction of the long side) wider on every side. */
-    public func outline(_ width: CGFloat, _ height: CGFloat, grow: CGFloat = 0) -> [CGPoint] {
-        outline(grow: grow).map { point($0.x / CGFloat(rx), $0.y / CGFloat(ry), width, height) }
+    public func outline(_ width: CGFloat, _ height: CGFloat, grow: CGFloat = 0, square: Bool = false) -> [CGPoint] {
+        outline(grow: grow, square: square).map { point($0.x / CGFloat(rx), $0.y / CGFloat(ry), width, height) }
     }
 
     /**

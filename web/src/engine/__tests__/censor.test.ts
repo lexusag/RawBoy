@@ -5,6 +5,8 @@ import {
   CENSOR_DEFAULT_SOFTNESS,
   CENSOR_FLARES,
   CENSOR_LEAKS,
+  CENSOR_OUTLINE_MAX,
+  censorInk,
   censorFlare,
   censorFlares,
   censorLeak,
@@ -20,6 +22,7 @@ import {
   newCensorShape,
   parseCensor,
   parseColour,
+  placedStripes,
   lengthTo,
   shapeAt,
   shapeOutline,
@@ -33,6 +36,7 @@ import { agxCurve, sceneToDisplay } from '../develop/CensorColour';
 import { CensorRaster } from '../develop/CensorRaster';
 import { developParams } from '../develop/DevelopParams';
 import { decodeEdits, encodeEdits } from '../develop/Edits';
+import { reachableInk } from '../develop/InkColour';
 import { capturePreset, PRESET_GROUPS } from '../develop/Presets';
 import { packFilmLeaks, randomFilmLeak } from '../develop/FilmLeaks';
 import { randomFlare } from '../develop/LensFlares';
@@ -40,6 +44,8 @@ import { packCensor } from '../gl/CensorPass';
 import { CensorScatter, censorCover } from '../gl/CensorScatter';
 import { BLOOM_TAIL_BANDS } from '../gl/BloomTail';
 import type { PreviewImage } from '../gl/PreviewImage';
+import { LensInfo } from '../lens/LensInfo';
+import { LensTransform } from '../lens/LensTransform';
 import { floatToHalf } from '../util/half';
 
 const stroke = (points: number[], extra: Partial<CensorStroke> = {}): CensorStroke => ({
@@ -414,6 +420,23 @@ describe('light scattered from under a cover', () => {
     expect(soft.reduce((a, b) => a + b)).toBeGreaterThan(1.5 * c.reduce((a, b) => a + b));
   });
 
+  it('covers up to the hard edge of stripes and tape, corners and all', () => {
+    for (const effect of ['bar', 'tape'] as const) {
+      const over = (s: CensorShape) => censorCover(packCensor([{ ...newCensorLayer(effect), shapes: [s] }], 4000, 3000, () => null, halo, IDENTITY, 1, 1)!, 64, 48);
+      const box = over(shape({ kind: 'rect', cx: 0.5, cy: 0.5, rx: 0.25, ry: 0.25 }));
+      // 32 x 32 cells, each all or nothing.
+      expect(box.reduce((a, b) => a + b)).toBe(32 * 32);
+      expect([box[8 * 64 + 16], box[8 * 64 + 15], box[7 * 64 + 16]]).toEqual([1, 0, 0]);
+      expect(over(shape({ rx: 0.25, ry: 0.25 })).every((v) => v === 0 || v === 1)).toBe(true);
+    }
+    // The same shape under another look is made anew.
+    const scatter = new CensorScatter();
+    const tail: PreviewImage = { width: 16, height: 12 * BLOOM_TAIL_BANDS, pixels: new Uint16Array(16 * 12 * BLOOM_TAIL_BANDS * 3), fullWidth: 4000, fullHeight: 3000 };
+    const s = shape({ kind: 'rect', rx: 0.2, ry: 0.15 });
+    const ink = packCensor([{ ...newCensorLayer('bar'), shapes: [s] }], 4000, 3000, () => null, halo, IDENTITY, 1, 1)!;
+    expect(scatter.tail(pack([s]), halo, tail)).not.toBe(scatter.tail(ink, halo, tail));
+  });
+
   it('leaves a covered lamp out of the bloom tail', () => {
     const scatter = new CensorScatter();
     const tail: PreviewImage = { width: 16, height: 12 * BLOOM_TAIL_BANDS, pixels: new Uint16Array(16 * 12 * BLOOM_TAIL_BANDS * 3).fill(floatToHalf(1)), fullWidth: 4000, fullHeight: 3000 };
@@ -443,5 +466,79 @@ describe('censor colours', () => {
     expect(sceneToDisplay([0.5, 0.5, 0.5], IDENTITY, 1, 1)[0]).toBeGreaterThan(d[0]);
     expect(agxCurve(0)).toBeLessThan(0.01);
     expect(agxCurve(1)).toBeGreaterThan(0.95);
+  });
+});
+
+describe('comic stripes and sticky tape', () => {
+  const source: PreviewImage = { width: 4, height: 3, pixels: new Uint16Array(36), fullWidth: 4000, fullHeight: 3000 };
+  const pack = (...layers: CensorLayer[]) => packCensor(layers, 4000, 3000, () => null, source, IDENTITY, 1, 1)!;
+
+  it('have a hard edge, with stripes too', () => {
+    const l = withCover(newCensorLayer('bar'), { ...newCensorLayer('bar'), shapes: [shape({ kind: 'stripe' })] });
+    expect(l.softness).toBe(0);
+    const tape = withCensorEffect({ ...newCensorLayer('blur'), shapes: [shape({ kind: 'stripe' })], softness: 80 }, 'tape');
+    expect(tape.softness).toBe(0);
+    expect(pack({ ...tape, softness: 50 }).edge[0]).toBe(0);
+    expect(withCensorEffect(tape, 'wash').softness).toBe(80);
+  });
+
+  it('pack their colour, outline and tape', () => {
+    const bar = { ...newCensorLayer('bar'), shapes: [shape()], ink: '#808080', outline: 50 };
+    const duct = { ...newCensorLayer('tape'), shapes: [shape()], tapeKind: 'duct' as const, outline: 50 };
+    const u = pack(bar, duct);
+    expect([u.kind[0], u.kind[4], u.kind[6]]).toEqual([11, 12, 2]);
+    expect(Array.from(u.ink.slice(0, 3))).toEqual(new Array(3).fill(Math.fround(128 / 255)));
+    expect(u.ink[3]).toBeCloseTo(0.5 * CENSOR_OUTLINE_MAX * 4000);
+    expect(colourHex(Array.from(u.ink.slice(4, 7)))).toBe(censorInk(duct));
+    expect(u.ink[7]).toBe(0);
+  });
+
+  it('keep what they use in saved edits', () => {
+    const defaults = developParams();
+    const bar = { ...newCensorLayer('bar'), shapes: [shape({ kind: 'stripe', bend: 0 })], ink: '#ffd400', outline: 30 };
+    const tape = { ...newCensorLayer('tape'), shapes: [shape({ kind: 'rect' })], tapeKind: 'clear' as const };
+    const text = encodeEdits({ ...defaults, censor: [bar, tape] }, defaults)!;
+    const [a, b] = decodeEdits(text, defaults)!.censor;
+    expect([a.effect, a.ink, a.outline, b.effect, b.tapeKind, b.ink]).toEqual(['bar', '#ffd400', 30, 'tape', 'clear', null]);
+    expect(censorInk(b)).toBe(censorInk(tape));
+    expect(text.match(/tapeKind/g)).toHaveLength(1);
+    const [odd] = parseCensor([{ effect: 'bar', ink: 'red', outline: 900, tapeKind: 'rope' }]);
+    expect([odd.ink, odd.outline, odd.tapeKind, censorInk(odd)]).toEqual([null, 100, 'masking', '#ffffff']);
+  });
+
+  it('lie where they are put on the cropped and turned photo', () => {
+    const p = { ...developParams(), rotation: 1, straighten: 3, cropLeft: 0.1, cropTop: 0.2, cropRight: 0.9, cropBottom: 0.7 };
+    for (const params of [developParams(), p]) {
+      const lens = new LensTransform(LensInfo.none(4000, 3000), params);
+      const [w, h] = [lens.outputWidth, lens.outputHeight];
+      const covered = (s: CensorShape, x: number, y: number): boolean => {
+        const [px, py] = lens.source(x, y);
+        const a = (s.angle * Math.PI) / 180;
+        const [dx, dy] = [px - s.cx * 4000, py - s.cy * 3000];
+        return Math.abs(Math.cos(a) * dx + Math.sin(a) * dy) <= s.rx * 4000 + 1 && Math.abs(Math.cos(a) * dy - Math.sin(a) * dx) <= s.ry * 4000 + 1;
+      };
+      const [across] = placedStripes('across', lens);
+      expect([covered(across, 1, h / 2), covered(across, w - 1, h / 2), covered(across, w / 2, 1)]).toEqual([true, true, false]);
+      const [left] = placedStripes('left', lens, 0.02);
+      expect([covered(left, 1, 1), covered(left, 70, h - 1), covered(left, 90, h / 2)]).toEqual([true, true, false]);
+      const frame = placedStripes('frame', lens);
+      expect(frame).toHaveLength(4);
+      for (const [x, y] of [[2, 2], [w - 2, 2], [2, h - 2], [w - 2, h - 2], [w / 2, 2], [2, h / 2]]) expect(frame.some((s) => covered(s, x, y))).toBe(true);
+      expect(frame.some((s) => covered(s, w / 2, h / 2))).toBe(false);
+    }
+  });
+
+  it('show the picked colour where AgX can make it, else the nearest it can', () => {
+    const shown = (hex: string) => colourHex(reachableInk(parseColour(hex)!));
+    // InkColour.swift's test has the same numbers.
+    expect(['#ffffff', '#000000', '#808080', '#f0a0c0'].map(shown)).toEqual(['#ffffff', '#000000', '#808080', '#f0a0c0']);
+    expect(['#ff0000', '#ffd400', '#1040c0'].map(shown)).toEqual(['#e8484a', '#e6d37b', '#2a46b5']);
+  });
+
+  it('the eyedropper picks for them through the matrices', () => {
+    const grey = sceneToDisplay([0.18, 0.18, 0.18], IDENTITY, 1, 1, true);
+    expect(grey[0]).toBeCloseTo(sceneToDisplay([0.18, 0.18, 0.18], IDENTITY, 1, 1)[0], 3);
+    // What the shader makes of #f0a0c0 (linear Rec.2020), back to the colour.
+    expect(colourHex(sceneToDisplay([1.4638, 0.2839, 0.6999], IDENTITY, 1, 1, true))).toBe('#f0a0c0');
   });
 });

@@ -28,6 +28,8 @@ struct CensorPanelActions {
     let onRemove: (String) -> Void
     /** Adds a shape in the middle of the view. */
     let onAddShape: (CensorShape.Kind) -> Void
+    /** Puts stripes through the middle of the photo or along its sides. */
+    let onPlaceStripes: (StripePlace) -> Void
     let onRemoveShape: (String) -> Void
     let onUndoStroke: (String) -> Void
     let onClear: (String) -> Void
@@ -40,7 +42,7 @@ struct CensorPanelActions {
 
 /**
  * Censor (port of the web's CensorPanel): cover parts of the photo, before posting it, with a look that hides what is
- * under it: a lens blur, a light leak, a lens flare, or a painted, printed or drawn one. Each layer is one look over its
+ * under it: a lens blur, a light leak, a lens flare, flat stripes, sticky tape, or a painted, printed or drawn one. Each layer is one look over its
  * ellipses, rectangles, stripes and what is painted on it (CensorOverlay).
  */
 struct CensorPanel: View {
@@ -58,14 +60,18 @@ struct CensorPanel: View {
     let actions: CensorPanelActions
     /** The hex field's text while it is being typed. */
     @State private var hex: String?
+    /** A colour from the colour picker or the hex field that the recent ones don’t have yet. */
+    @State private var picked: String?
 
     static let brushSize = LogSlider(lo: Censor.radiusMin, hi: Censor.radiusMax)
     private static let effectSize = LogSlider(lo: Censor.sizeMin, hi: Censor.sizeMax)
+    private static let barWidth = LogSlider(lo: Censor.barMin, hi: Censor.barMax)
     private static let blurSize = LogSlider(lo: Censor.blurMin, hi: Censor.sizeMax)
     /** The looks, plainest first: optics and light, then textures, then painted and printed ones. */
     private static let groups: [(label: String, effects: [CensorEffect])] = [
         ("Light", [.blur, .leak, .flare]),
         ("Texture", [.wash, .smear, .glass, .mosaic]),
+        ("Laid on top", [.bar, .tape]),
         ("Drawn", [.paint, .halftone, .hatching, .brush]),
     ]
 
@@ -163,8 +169,8 @@ struct CensorPanel: View {
     private func look(_ l: CensorLayer) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(Self.groups, id: \.label) { g in
-                // Rows of three: the panel is too narrow for the four drawn looks side by side.
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: g.effects.count > 3 ? 2 : 3), spacing: 6) {
+                // Rows of two or three: the panel is too narrow for the four drawn looks side by side.
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: g.effects.count == 3 ? 3 : 2), spacing: 6) {
                     ForEach(g.effects, id: \.self) { e in effectChip(l, e) }
                 }
                 .accessibilityElement(children: .contain)
@@ -186,6 +192,16 @@ struct CensorPanel: View {
                         }
                     }) { s in set(l, true) { $0.mosaicShape = s } }
                 }
+                if l.effect == .tape {
+                    segments("Tape", l.tapeKind, TapeKind.allCases, { k in
+                        switch k {
+                        case .masking: "Masking"
+                        case .clear: "Clear"
+                        case .duct: "Duct"
+                        }
+                    }) { k in set(l, true) { $0.tapeKind = k } }
+                }
+                if l.effect.isInk { stripes(l) }
                 if l.effect == .blur {
                     let cover = Censor.coverRadius(l) * 10000
                     ParamSlider(label: "Blur", value: Self.blurSize.to(l.size), range: 0...100,
@@ -200,8 +216,8 @@ struct CensorPanel: View {
                         Note("A blur this light leaves what is underneath recognisable. Raise Blur for a cover that hides it.")
                     }
                 }
-                if !isLight(l) && l.effect != .wash && l.effect != .blur {
-                    ParamSlider(label: "Effect size", value: Self.effectSize.to(l.size), range: 0...100,
+                if hasSize(l) {
+                    ParamSlider(label: l.effect == .tape ? "Tape width" : "Effect size", value: Self.effectSize.to(l.size), range: 0...100,
                                 defaultValue: Self.effectSize.to(l.effect.defaultSize),
                                 format: { String(format: "%.1f%%", Self.effectSize.from($0) * 100) }) { v in
                         set(l) { $0.size = Self.effectSize.from(v) }
@@ -214,7 +230,7 @@ struct CensorPanel: View {
                         }
                     }
                 }
-                if !l.shapes.isEmpty {
+                if !l.shapes.isEmpty && !l.effect.isInk {
                     ParamSlider(label: "Edge softness", value: l.softness, range: 0...100, defaultValue: l.startSoftness,
                                 format: formatPlain) { v in set(l) { $0.softness = v } }
                 }
@@ -239,7 +255,7 @@ struct CensorPanel: View {
                     }
                 }
             }
-            if l.effect != .blur && l.effect != .wash && !isLight(l) {
+            if l.effect != .blur && l.effect != .wash && l.effect != .bar && !isLight(l) {
                 Button("New pattern") { set(l, true) { $0.seed = Censor.newSeed() } }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
@@ -247,6 +263,75 @@ struct CensorPanel: View {
             }
             if isLight(l) && l.shapes.count > 1 {
                 Note("One light covers all of the layer’s shapes. Put shapes far apart on layers of their own.")
+            }
+        }
+    }
+
+    /** Whether the look has a size: not the plainest ones, nor tape that is all single strips. */
+    private func hasSize(_ l: CensorLayer) -> Bool {
+        if isLight(l) || l.effect == .wash || l.effect == .blur || l.effect == .bar { return false }
+        return l.effect != .tape || !l.onlyStripes
+    }
+
+    private static let places: [(place: StripePlace, name: String, help: String)] = [
+        (.across, "Across", "From side to side through the middle"),
+        (.down, "Down", "From top to bottom through the middle"),
+        (.frame, "Frame", "Along all four sides"),
+        (.top, "Top", "Along the top"),
+        (.bottom, "Bottom", "Along the bottom"),
+        (.left, "Left", "Along the left side"),
+        (.right, "Right", "Along the right side"),
+    ]
+
+    /** Comic stripes' and tape's own controls: where stripes go, their width, and the selected one's angle. */
+    @ViewBuilder
+    private func stripes(_ l: CensorLayer) -> some View {
+        VStack(spacing: 6) {
+            placeButtons(l, Array(Self.places.prefix(3)))
+            placeButtons(l, Array(Self.places.dropFirst(3)))
+        }
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Put stripes on the photo")
+        let selected = l.shapes.first { $0.id == shapeId && $0.kind == .stripe }
+        if let any = selected ?? l.shapes.first(where: { $0.kind == .stripe }) {
+            ParamSlider(label: l.effect == .tape ? "Strip width" : "Stripe width", value: Self.barWidth.to(any.ry), range: 0...100,
+                        defaultValue: Self.barWidth.to(Censor.barWidth),
+                        format: { String(format: "%.1f%%", Self.barWidth.from($0) * 200) }) { v in
+                set(l) { l in
+                    for i in l.shapes.indices where l.shapes[i].kind == .stripe { l.shapes[i].ry = Self.barWidth.from(v) }
+                }
+            }
+        }
+        if let stripe = selected {
+            ParamSlider(label: "Angle", value: stripe.angle.remainder(dividingBy: 360), range: -180...180, defaultValue: 0,
+                        format: { "\(Int($0.rounded()))°" }) { v in
+                set(l) { l in
+                    if let i = l.shapes.firstIndex(where: { $0.id == stripe.id }) { l.shapes[i].angle = v }
+                }
+            }
+        }
+        if l.effect == .bar {
+            ParamSlider(label: "Outline", value: l.outline, range: 0...100, defaultValue: 0, format: formatPlain) { v in
+                set(l) { $0.outline = v }
+            }
+        }
+    }
+
+    private func placeButtons(_ l: CensorLayer, _ places: [(place: StripePlace, name: String, help: String)]) -> some View {
+        HStack(spacing: 6) {
+            ForEach(places, id: \.place) { p in
+                let noRoom = l.shapes.count + (p.place == .frame ? 4 : 1) > Censor.maxShapes
+                Text(p.name)
+                    .font(.caption)
+                    .lineLimit(1)
+                    .padding(.vertical, 5)
+                    .frame(maxWidth: .infinity)
+                    .chipStyle(selected: false)
+                    .tapButton(selected: false, hint: p.help) { if !noRoom { actions.onPlaceStripes(p.place) } }
+                    .opacity(noRoom ? 0.4 : 1)
+                    .disabled(noRoom)
+                    .help(noRoom ? "Up to \(Censor.maxShapes) shapes on a layer" : p.help)
             }
         }
     }
@@ -410,55 +495,72 @@ struct CensorPanel: View {
             ParamSlider(label: "Smoothing", value: brush.smoothing, range: 0...100, defaultValue: start.smoothing, format: formatPlain) { v in
                 change { $0.smoothing = v }
             }
-            if !isLight(l) { colour(change) }
+            if !isLight(l) { colour(l, change) }
             Note("Brush settings and colour apply to new strokes. A tablet pen’s pressure changes the brush size. Space pans the zoomed photo.")
         }
     }
 
     @ViewBuilder
-    private func colour(_ change: @escaping ((inout CensorBrush) -> Void) -> Void) -> some View {
+    private func colour(_ l: CensorLayer, _ change: @escaping ((inout CensorBrush) -> Void) -> Void) -> some View {
         let recent = CensorColours.load()
+        // Stripes and tape have one colour, the layer's; the other looks take the brush's for each stroke.
+        let ink = l.effect.isInk
+        let current: String? = l.effect == .bar ? l.inkColour : ink ? l.ink : brush.colour
+        let pick = { (c: String?, force: Bool) -> Void in
+            if force, let c { CensorColours.remember(c) }
+            if ink { set(l, force) { $0.ink = c } } else { change { $0.colour = c } }
+        }
         HStack(spacing: 6) {
             Text("Colour").font(.subheadline)
-            Text("Auto")
-                .font(.caption)
-                .padding(.horizontal, 9).padding(.vertical, 4)
-                .chipStyle(selected: brush.colour == nil)
-                .tapButton(selected: brush.colour == nil, hint: "The area’s own colours") { change { $0.colour = nil } }
-                .help("The area’s own colours")
-            ColorPicker("Brush colour", selection: Binding(get: { Self.color(brush.colour ?? "#c8a088") }, set: { c in
-                if let picked = Self.hex(c) { change { $0.colour = picked } }
+            if l.effect != .bar {
+                let own = ink ? "The tape’s own colour" : "The area’s own colours"
+                Text("Auto")
+                    .font(.caption)
+                    .padding(.horizontal, 9).padding(.vertical, 4)
+                    .chipStyle(selected: current == nil)
+                    .tapButton(selected: current == nil, hint: own) { pick(nil, true) }
+                    .help(own)
+            }
+            ColorPicker(ink ? "Colour of the stripes" : "Brush colour", selection: Binding(get: { Self.color(current ?? (ink ? l.inkColour : "#c8a088")) }, set: { c in
+                if let c = Self.hex(c) { pick(c, false); picked = c }
             }), supportsOpacity: false)
             .labelsHidden()
-            TextField("#rrggbb", text: Binding(get: { hex ?? brush.colour ?? "" }, set: { text in
+            TextField("#rrggbb", text: Binding(get: { hex ?? current ?? "" }, set: { text in
                 hex = text
                 let typed = text.trimmingCharacters(in: .whitespaces).lowercased()
                 let c = typed.hasPrefix("#") ? typed : "#" + typed
-                if Censor.parseColour(c) != nil { change { $0.colour = c } }
+                if Censor.parseColour(c) != nil { pick(c, false); picked = c }
             }))
             .textFieldStyle(.roundedBorder)
             .font(.caption.monospaced())
             .frame(width: 76)
             .onSubmit { hex = nil }
-            .onChange(of: brush.colour) { _, c in if c != hex { hex = nil } }
+            .onChange(of: current) { _, c in if c != hex { hex = nil } }
             .accessibilityLabel("Colour as hex")
             Text("Pick")
                 .font(.caption)
                 .padding(.horizontal, 9).padding(.vertical, 4)
                 .chipStyle(selected: tool == .pick)
-                .tapButton(selected: tool == .pick, hint: "Picks the brush colour from the photo") { actions.onTool(tool == .pick ? .paint : .pick) }
-                .help("Pick the brush colour from the photo\(hotkey("censor.pick"))")
+                .tapButton(selected: tool == .pick, hint: "Picks the colour from the photo") { actions.onTool(tool != .pick ? .pick : ink ? .stripe : .paint) }
+                .help("Pick the colour from the photo\(hotkey("censor.pick"))")
         }
         .padding(.vertical, 4)
+        // A colour being dragged or typed joins the recent ones once it rests.
+        .task(id: picked) {
+            guard let c = picked else { return }
+            do { try await Task.sleep(for: .seconds(1)) } catch { return }
+            CensorColours.remember(c)
+            picked = nil
+        }
         if !recent.isEmpty {
             HStack(spacing: 6) {
                 ForEach(recent, id: \.self) { c in
-                    Button { change { $0.colour = c } } label: {
+                    Button { pick(c, true) } label: {
                         RoundedRectangle(cornerRadius: 4)
                             .fill(Self.color(c))
                             .frame(width: 20, height: 20)
-                            .overlay(RoundedRectangle(cornerRadius: 4).stroke(brush.colour == c ? Color.accentColor : .white.opacity(0.2),
-                                                                             lineWidth: brush.colour == c ? 2 : 1))
+                            .overlay(RoundedRectangle(cornerRadius: 4).stroke(current == c ? Color.accentColor : .white.opacity(0.2),
+                                                                             lineWidth: current == c ? 2 : 1))
                     }
                     .buttonStyle(.plain)
                     .help(c)
@@ -467,7 +569,7 @@ struct CensorPanel: View {
             }
             .padding(.vertical, 2)
         }
-        if brush.colour != nil {
+        if brush.colour != nil && !ink {
             ParamSlider(label: "Colour mix", value: brush.colourMix, range: 0...100, defaultValue: 100, format: formatPlain) { v in
                 change { $0.colourMix = v }
             }

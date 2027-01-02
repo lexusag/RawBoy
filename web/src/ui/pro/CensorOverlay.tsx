@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { CENSOR_FADE_MAX, PRESSURE_MIN_RADIUS, bendTowards, lengthTo, newCensorShape, shapeAt, shapeOutline, type CensorLayer, type CensorShape, type CensorStroke } from '../../engine/develop/Censor';
+import { CENSOR_CORNER, CENSOR_FADE_MAX, INK_LOOKS, PRESSURE_MIN_RADIUS, bendTowards, lengthTo, newCensorShape, shapeAt, shapeOutline, type CensorLayer, type CensorShape, type CensorStroke } from '../../engine/develop/Censor';
 import { newId } from '../../engine/develop/Masks';
 import { ZoomMath } from '../../engine/gl/Zoom';
 import type { LensTransform } from '../../engine/lens/LensTransform';
@@ -195,7 +195,7 @@ export function CensorOverlay(props: Props) {
   const shape = shapes.find((s) => s.id === shapeId) ?? null;
   const outline = (e: CensorShape, grow = 0): string => {
     const pts: Pt[] = [];
-    const uv = shapeOutline(e, grow);
+    const uv = shapeOutline(e, grow, layer && INK_LOOKS.includes(layer.effect) ? 0 : CENSOR_CORNER);
     for (let i = 0; i < uv.length; i += 2) pts.push(toScreen(...shapePoint(e, uv[i], uv[i + 1])));
     return `M${pts.map((p) => `${p[0]},${p[1]}`).join(' L')} Z`;
   };
@@ -212,7 +212,7 @@ export function CensorOverlay(props: Props) {
           const on = e.id === shapeId;
           const at = on ? null : toScreen(e.cx * W, e.cy * H);
           // Where the selected stripe's soft edge ends: how far its gradient reaches.
-          const fade = on && e.kind === 'stripe' ? ((CENSOR_FADE_MAX * (layer?.softness ?? 0)) / 100) * Math.min(e.rx, e.ry) : 0;
+          const fade = on && e.kind === 'stripe' && layer && !INK_LOOKS.includes(layer.effect) ? ((CENSOR_FADE_MAX * layer.softness) / 100) * Math.min(e.rx, e.ry) : 0;
           return (
             <g key={e.id} opacity={on ? 1 : 0.6}>
               {fade > 0 && <path d={outline(e, fade)} fill="none" stroke="rgba(255,255,255,0.45)" strokeWidth={1} />}
