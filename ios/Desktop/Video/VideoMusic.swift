@@ -1,9 +1,9 @@
 import Foundation
 
 /*
- * Generate Music in Video mode: the rules that need neither the model nor the screen. The model itself is Stable Audio 3
- * Small (Desktop/Music, MLX, the only code that needs it); the files it reads are VideoMusicModel's, fetched by
- * VideoMusicDownload, and VideoMusicFinish turns what it makes into the track.
+ * Generate Music in Video mode: the rules that need neither a model nor the screen. The models are Stable Audio 3 Small
+ * (Desktop/Music, MLX, the only code that needs it) and ACE-Step 1.5 (VideoAceStep.swift, programs of its own); the files
+ * they read are VideoMusicModel's, fetched by VideoMusicDownload, and VideoMusicFinish turns what they make into a track.
  */
 
 /** What to make: [prompt] as the model reads it, [seconds] of sound, [seed] for the noise it starts from. */
@@ -11,6 +11,28 @@ struct VideoMusicRequest: Equatable, Sendable {
     var prompt: String
     var seconds: Double
     var seed: UInt64
+    /** The tempo field's, which [prompt] names too. */
+    var bpm: Int? = nil
+}
+
+/** The models, the lighter first: it is the one offered. */
+enum VideoMusicEngine: String, CaseIterable, Sendable {
+    case stableAudio, aceStep
+
+    var name: String { self == .stableAudio ? "Stable Audio 3" : "ACE-Step 1.5" }
+}
+
+/** What Generate is asked for: one model, or a take from each to compare. */
+enum VideoMusicChoice: String, CaseIterable, Sendable {
+    case stableAudio, aceStep, both
+
+    var engines: [VideoMusicEngine] {
+        switch self {
+        case .stableAudio: return [.stableAudio]
+        case .aceStep: return [.aceStep]
+        case .both: return VideoMusicEngine.allCases
+        }
+    }
 }
 
 /** Stereo sound at [sampleRate], one array a channel, in -1…1 (the model may go a little over). */

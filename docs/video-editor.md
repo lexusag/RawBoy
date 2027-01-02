@@ -199,16 +199,25 @@ stay pinned while titles, overlays, markers and voice-overs follow, and any cut 
 (the action reports how many were left).
 
 **Generate Music…** (the Add menu, the panel's *Music and voice* section, the Video menu) makes an instrumental track
-from a description, on this Mac: **Stable Audio 3 Small** (Stability AI). Pick a starting point or write your own (in English),
-a length (the video's own, 5 to 120 s; a longer video gets 120 s with *Repeat to the end* on) and, if you like, a tempo.
-**Listen**: the take is shown as a timeline of its loudness with the playhead and the time, and a click or a drag
-anywhere on it plays from there. Ask for **Another**, then **Add to Video**: a normal music track, one step to undo, saved as `Music N.wav`
-(24-bit) beside the project, where voice-overs go. It is levelled to -1 dBFS at most (never clipped) and faded out at the
-end. The model, 1.7 GB, is downloaded the first time (from Hugging Face, checked by size and SHA-256, into Application
-Support; **Remove Model** takes it off again); nothing you type leaves the Mac. The download is under the
-[Stability AI Community License](https://stability.ai/community-license-agreement) and the
-[Gemma Terms of Use](https://ai.google.dev/gemma/terms). Making a minute of music takes a few seconds and about 2.5 GB of
-memory on an M4.
+from a description, on this Mac. Two models: **Stable Audio 3 Small** (Stability AI; the lighter one, offered first) and
+**ACE-Step 1.5** (2B turbo), or **Both**, which makes a take with each to compare; the choice is remembered. Pick a
+starting point or write your own (in English), a length (the video's own, 5 to 120 s; a longer video gets 120 s with
+*Repeat to the end* on) and, if you like, a tempo. **Listen**: a take is shown as a timeline of its loudness with the
+playhead and the time, and a click or a drag anywhere on it plays from there. Ask for **Another**, then **Add to Video**:
+a normal music track, one step to undo, saved as `Music N.wav` (24-bit) beside the project, where voice-overs go. It is
+levelled to -1 dBFS at most (never clipped) and faded out at the end. A model is downloaded the first time it is asked
+for (from Hugging Face, checked by size and SHA-256, into Application Support; **Remove Model** takes it off again);
+nothing you type leaves the Mac. Claude's `video_music` generates with Stable Audio only.
+
+| | Stable Audio 3 Small | ACE-Step 1.5 2B turbo |
+|---|---|---|
+| Download | 1.7 GB | 5.6 GB |
+| A minute on an M4 | a few seconds, about 2.5 GB of memory | about 25 s, about 4.3 GB |
+| Terms | [Stability AI Community License](https://stability.ai/community-license-agreement), [Gemma Terms of Use](https://ai.google.dev/gemma/terms) | MIT ([ACE-Step](https://huggingface.co/ACE-Step/Ace-Step1.5)), Apache 2.0 ([Qwen](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B)) |
+
+ACE-Step is run by [acestep.cpp](https://github.com/ServeurpersoCom/acestep.cpp)'s `ace-lm` and `ace-synth`, built from
+a pinned commit by `ios/native/acestep.sh` (part of `ios/native/build.sh macos`) into the app's `Contents/Helpers`. The
+description goes to it unchanged (`use_cot_caption` off): its planner otherwise writes a new one, about other music.
 
 *Powered by [Stability AI](https://stability.ai).*
 

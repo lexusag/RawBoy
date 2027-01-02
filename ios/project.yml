@@ -569,6 +569,16 @@ targets:
       - target: RawBoyEngineMac
       - framework: native/out/RawBoyNative.xcframework
       - framework: native/out/RawBoyJpeg.xcframework
+    postBuildScripts:
+      # ACE-Step's runner (ios/native/acestep.sh), run by Generate Music as separate programs; release.yml signs them.
+      - name: ACE-Step runner
+        basedOnDependencyAnalysis: false
+        script: |
+          src="$SRCROOT/native/out/acestep"
+          [ -x "$src/ace-synth" ] || { echo "warning: ios/native/out/acestep is missing (ios/native/build.sh macos): no ACE-Step in this build"; exit 0; }
+          dst="$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Helpers"
+          mkdir -p "$dst"
+          cp -f "$src/ace-lm" "$src/ace-synth" "$dst/"
     info:
       path: build/info/Desktop-Info.plist
       properties:

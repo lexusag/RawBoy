@@ -249,6 +249,27 @@ extension DownloadableModel {
         .appendingPathComponent("RawBoy Desktop/Music", isDirectory: true)
 }
 
+extension DownloadableModel {
+    static let aceStepRevision = "666ac70204440867d8c01ba4b119cc79c95b370a"
+
+    /** ACE-Step 1.5 as GGUF files, from acestep.cpp's author's repository on Hugging Face, at one commit. */
+    static let aceStep: DownloadableModel = {
+        func file(_ name: String, _ size: Int64, _ sha: String) -> File {
+            File(name: name, size: size, sha256: sha,
+                 url: URL(string: "https://huggingface.co/Serveurperso/ACE-Step-1.5-GGUF/resolve/\(aceStepRevision)/\(name)")!)
+        }
+        return DownloadableModel(label: "the ACE-Step model", files: [
+            file("Qwen3-Embedding-0.6B-Q8_0.gguf", 784_144_960, "972f23255e46adfe744a0eb9a0039f3c63988f65753b0968d776e8b27168c321"),
+            file(AceStepMaker.lm, 1_975_837_568, "726f99a82f050b32ebc5c5e36acaa9d7acd06bfe5e579a62b00e0d0d6d0b7ec6"),
+            file(AceStepMaker.synth, 2_549_528_000, "288f708a61cfc241013a98a62f98ba331f83fe34d0d3559acdd9b0f6a2f7cd6b"),
+            file("vae-BF16.gguf", 337_420_928, "0599862ac5d15cd308e1d2e368373aea6c02e25ebd1737ad4a4562a0901b0ef8"),
+        ])
+    }()
+
+    /** Where the app keeps ACE-Step: a folder of its own beside the other model's files. */
+    static let aceStepFolder = folder.appendingPathComponent("ACE-Step", isDirectory: true)
+}
+
 /** Music model download entry point delegating to the generalised `ModelDownload`. */
 enum VideoMusicDownload {
     static var margin: Int64 { ModelDownload.margin }

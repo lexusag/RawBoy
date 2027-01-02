@@ -274,6 +274,10 @@ final class VideoEditorModel: ObservableObject {
     /** The model's files and where they are kept. */
     var musicModel = VideoMusicModel.standard
     var musicFolder = VideoMusicModel.folder
+    /** The second model, ACE-Step: nil means Generate Music offers no choice. */
+    var aceMaker: VideoMusicMaking?
+    var aceModel = VideoMusicModel.aceStep
+    var aceFolder = VideoMusicModel.aceStepFolder
     @Published var showingMusic = false
     /** What Generate Music holds: the form, the job and the take being listened to. */
     @Published var music = VideoMusicState()

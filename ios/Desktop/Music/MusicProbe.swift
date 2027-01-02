@@ -8,13 +8,15 @@ import RawBoyEngine
  * With `RAWBOY_MUSIC_PARITY=<folder of tokens.json and reference.npz>` it compares each stage with the Python reference's.
  * Otherwise it makes tracks of `RAWBOY_MUSIC_SECONDS` (default 5,30,60,120) into the folder, as the app does, printing
  * time and memory; `RAWBOY_MUSIC_DOWNLOAD=1` fetches the model first, `RAWBOY_MUSIC_CANCEL=1` cancels a job half way.
+ * `RAWBOY_MUSIC_ENGINE=aceStep` does the same with ACE-Step (its memory is its programs', not in the footprint).
  */
 enum MusicProbe {
     static func runIfRequested() {
         let env = ProcessInfo.processInfo.environment
         guard let out = env["RAWBOY_MUSIC_PROBE"] else { return }
         setbuf(stdout, nil)
-        let models = env["RAWBOY_MUSIC_MODELS"].map { URL(fileURLWithPath: $0) } ?? VideoMusicModel.folder
+        let standard = env["RAWBOY_MUSIC_ENGINE"] == "aceStep" ? VideoMusicModel.aceStepFolder : VideoMusicModel.folder
+        let models = env["RAWBOY_MUSIC_MODELS"].map { URL(fileURLWithPath: $0) } ?? standard
         Task.detached {
             do {
                 if let parity = env["RAWBOY_MUSIC_PARITY"] {
@@ -90,7 +92,8 @@ enum MusicProbe {
 
     private static func make(_ out: URL, _ models: URL, _ env: [String: String]) async throws {
         try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
-        let model = VideoMusicModel.standard
+        let ace = env["RAWBOY_MUSIC_ENGINE"] == "aceStep"
+        let model = ace ? VideoMusicModel.aceStep : VideoMusicModel.standard
         print("MUSIC models \(models.path), installed \(model.isInstalled(in: models)), missing \(model.missing(in: models)) bytes")
         if env["RAWBOY_MUSIC_DOWNLOAD"] != nil {
             let work = VideoWork()
@@ -114,7 +117,7 @@ enum MusicProbe {
             }
             watch.cancel()
         }
-        let maker = MusicMaker()
+        let maker: VideoMusicMaking = ace ? AceStepMaker() : MusicMaker()
         let prompt = VideoMusicRules.prompt(VideoMusicRules.starts[1].text, bpm: 85)
         for seconds in (env["RAWBOY_MUSIC_SECONDS"] ?? "5,30,60,120").split(separator: ",").compactMap({ Double($0) }) {
             let from = Date()
