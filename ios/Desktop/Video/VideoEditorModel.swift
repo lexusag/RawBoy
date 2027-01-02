@@ -13,6 +13,8 @@ struct VideoTaskLine: Identifiable {
     var name: String
     let work: VideoWork
     var progress = 0.0
+    /** Another job has the turn; this one hasn't started. */
+    var waiting = false
 }
 
 /** The playhead, apart from the rest of the model: it moves 20 times a second, and only what shows it needs to follow. */
@@ -368,6 +370,10 @@ final class VideoEditorModel: ObservableObject {
     /** Paths reserved by in-flight client extra writes (chapters, captions, covers) so concurrent jobs never collide. */
     var reservedExportPaths = Set<String>()
     var queueRunning = false
+    /** The jobs that have or want the turn, in the order they asked: only the first one works (see `takeTurn`). */
+    var jobLine: [UUID] = []
+    /** The export that has made what it needs and waits for the turn to be written. */
+    @Published var exportWaiting: UUID?
     private var timeObserver: Any?
     private var defaultsObserver: AnyCancellable?
     private var stampRefreshTask: Task<Void, Never>?
@@ -1285,6 +1291,12 @@ final class VideoEditorModel: ObservableObject {
             self.importCancel.set(false)
             let cancel = self.importCancel
             defer { self.busy = nil }
+            let ticket = UUID()
+            if Self.needsConversion(urls) {
+                if !self.jobLine.isEmpty { self.busy = "Waiting for other jobs to import…" }
+                guard await self.takeTurn(ticket, VideoWork(), stopped: { cancel.isSet }) else { return }
+            }
+            defer { self.endTurn(ticket) }
             let (added, sounds, problems) = await self.importClips(urls, isCancelled: { cancel.isSet }) { [weak self] status in
                 self?.busy = status
             }
@@ -1535,6 +1547,15 @@ final class VideoEditorModel: ObservableObject {
             let shown = StatusLine()
             shown.show = { [weak self] text in self?.busy = text }
             defer { shown.show = nil }
+            let ticket = UUID()
+            if Self.needsConversion(files) {
+                // The waiting line's Cancel is the import's.
+                self.importCancel.set(false)
+                let cancel = self.importCancel
+                if !self.jobLine.isEmpty { self.busy = "Waiting for other jobs to make the montage…" }
+                guard await self.takeTurn(ticket, VideoWork(), stopped: { cancel.isSet }) else { return }
+            }
+            defer { self.endTurn(ticket) }
             do {
                 let built = try await Self.buildMontage(
                     files: files,

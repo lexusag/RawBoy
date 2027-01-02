@@ -267,7 +267,7 @@ flat clips quickly on a phone; editing moves to **RawBoy Desktop's Video mode** 
   Log, HLG, Sony S-Log3, Fujifilm F-Log / F-Log2, Nikon N-Log; every look shown on your own frame, matching two clips, histogram and
   clipping; speed 10-2000% with ramps, blended or drawn frames for slow motion (one job at a time, free disk space checked, a scratch folder of your choice in Settings), dropped frames found and patched, denoise per clip (Auto or manual), automatic skin retouch, nine transitions, light leaks and lens flares, photos with Ken Burns moves.
 - **Export:** YouTube, Shorts, Reels, TikTok and Patreon in one go, with words moved clear of the apps' buttons, chapters, cover, preview and captions; or one file in
-  H.264 / HEVC (8 or 10 bit) / ProRes 422 HQ by quality, bitrate or file size, multi-pass, presets, queue, In/Out range.
+  H.264 / HEVC (8 or 10 bit) / ProRes 422 HQ by quality, bitrate or file size, multi-pass, presets, queue, In/Out range. One job runs at a time, the rest are listed as queued.
 - An auto montage to music (the web Montage page's planner), RawBoy Video's `.rbraw` takes (developed into Apple Log
   ProRes), other formats (MKV, MPG, AVI…) through ProRes proxies made by a separately installed ffmpeg.
 - **MCP assistant:** embedded `rawboy-mcp` stdio helper + private Unix socket (off by default in Settings › *Claude*,

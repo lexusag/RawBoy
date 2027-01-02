@@ -10,6 +10,8 @@ struct VideoMusicState {
     var work: VideoWork?
     /** Made and not added yet: a file in the temporary folder, and its length. */
     var take: (url: URL, seconds: Double)?
+    /** The take's loudness along its length, 0 to 1, for its timeline. */
+    var peaks: [Float] = []
     var error: String?
 }
 
@@ -57,20 +59,22 @@ extension VideoEditorModel {
             }
             let work = VideoWork()
             music.work = work
-            let made: Result<(URL, Double), Error>? = await perform("Making music", work: work) { work in
+            let made: Result<(URL, Double, [Float]), Error>? = await perform("Making music", work: work) { work in
                 do {
                     let audio = try await maker.make(request, models: folder, work: work)
                     let track = VideoMusicFinish.track(audio, seconds: seconds)
                     let url = FileManager.default.temporaryDirectory.appendingPathComponent("rawboy-music-\(UUID().uuidString).wav")
                     try VideoMusicFinish.wav(track).write(to: url)
                     try work.check()
-                    return .success((url, track.seconds))
+                    return .success((url, track.seconds, VideoMusicFinish.peaks(track)))
                 } catch where !(error is CancellationError) {
                     return .failure(error)
                 }
             }
             switch made {
-            case .success(let take) where !work.isCancelled: music.take = (take.0, take.1)
+            case .success(let take) where !work.isCancelled:
+                music.peaks = take.2
+                music.take = (take.0, take.1)
             case .success(let take): try? FileManager.default.removeItem(at: take.0)
             case .failure(let error): music.error = error.localizedDescription
             case nil: break

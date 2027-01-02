@@ -116,6 +116,20 @@ enum VideoMusicFinish {
         return out
     }
 
+    /** The loudest sample of each of [count] equal stretches of [audio], against the loudest of all (all zero for silence). */
+    static func peaks(_ audio: VideoMusicAudio, count: Int = 160) -> [Float] {
+        let frames = audio.count
+        guard frames > 0, count > 0 else { return [] }
+        var out = [Float](repeating: 0, count: count)
+        var top: Float = 0
+        for k in 0..<count {
+            let from = k * frames / count, to = min(frames, max(from + 1, (k + 1) * frames / count))
+            for i in from..<to { out[k] = max(out[k], abs(audio.left[i]), abs(audio.right[i])) }
+            top = max(top, out[k])
+        }
+        return top > 0 ? out.map { $0 / top } : out
+    }
+
     /** [audio] as a 24-bit stereo WAV file. */
     static func wav(_ audio: VideoMusicAudio) -> Data {
         let frames = audio.count, bytes = frames * 6

@@ -344,13 +344,15 @@ struct VideoProgressButton: View {
     var body: some View {
         let jobs = lines
         if !jobs.isEmpty {
-            let known = jobs.compactMap(\.progress)
+            let queued = jobs.filter(\.waiting).count, running = jobs.count - queued
+            let summary = queued == 0 ? (running == 1 ? "1 job" : "\(running) jobs") : "\(running) running, \(queued) queued"
+            let known = jobs.filter { !$0.waiting }.compactMap(\.progress)
             let done = known.isEmpty ? nil : known.reduce(0, +) / Double(known.count)
             Button { open.toggle() } label: {
                 HStack(spacing: 7) {
                     if let done { ProgressView(value: min(1, max(0, done))).progressViewStyle(.circular).controlSize(.small) } else { ProgressView().controlSize(.small) }
                     if words {
-                        Text((jobs.count == 1 ? "1 job" : "\(jobs.count) jobs") + (done.map { ", \(Int(($0 * 100).rounded()))%" } ?? ""))
+                        Text(summary + (done.map { ", \(Int(($0 * 100).rounded()))%" } ?? ""))
                             .font(.callout.monospacedDigit()).fixedSize()
                     }
                 }
@@ -358,49 +360,63 @@ struct VideoProgressButton: View {
             }
             .buttonStyle(.plain)
             .help("What is running: \(jobs[0].name)")
-            .accessibilityLabel("\(jobs.count) running").accessibilityValue(done.map { "\(Int(($0 * 100).rounded()))%" } ?? "")
+            .accessibilityLabel(summary).accessibilityValue(done.map { "\(Int(($0 * 100).rounded()))%" } ?? "")
             .popover(isPresented: $open, arrowEdge: .bottom) {
-                VStack(alignment: .leading, spacing: 12) {
+                ScrollView { VStack(alignment: .leading, spacing: 12) {
                     ForEach(jobs) { j in
                         HStack(spacing: 10) {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(j.name).font(.callout).lineLimit(2).fixedSize(horizontal: false, vertical: true)
-                                if let p = j.progress { ProgressView(value: min(1, max(0, p))) } else { ProgressView().progressViewStyle(.linear) }
+                                if j.waiting {
+                                    Text("Queued").font(.caption).foregroundStyle(.secondary)
+                                } else if let p = j.progress {
+                                    ProgressView(value: min(1, max(0, p)))
+                                } else {
+                                    ProgressView().progressViewStyle(.linear)
+                                }
                             }
                             Button("Cancel", action: j.cancel).controlSize(.small)
                         }
                     }
                 }
-                .padding(14).frame(width: 340)
+                .padding(14) }
+                .frame(width: 340).frame(maxHeight: 420)
             }
         }
     }
 
     private struct Line: Identifiable {
-        let id: UUID
+        let id: AnyHashable
         let name: String
         /** 0 to 1, nil when nobody knows. */
         let progress: Double?
+        /** In the queue, not started. */
+        var waiting = false
         let cancel: () -> Void
     }
 
     private static let importing = UUID()
-
+    /** What runs, then what is queued in the order it will run, then the exports behind the current one. */
     private var lines: [Line] {
         var out: [Line] = []
         if let busy = model.busy { out.append(Line(id: Self.importing, name: busy, progress: nil) { model.cancelImport() }) }
-        out += model.works.map { w in
-            // The frame jobs behind the running one have no line of their own yet.
-            let behind = model.frameQueue.first === w.work ? model.frameQueue.dropFirst().filter { !$0.isCancelled }.count : 0
-            return Line(id: w.id, name: behind == 0 ? w.name : "\(w.name), \(behind) more after it", progress: w.progress) { w.work.cancel() }
-        }
-        let waiting = model.jobs.filter { $0.state == .waiting }.count
         for j in model.jobs {
             guard case .running(let p, let pass) = j.state else { continue }
-            let more = waiting == 0 ? "" : ", \(waiting) more after it"
-            out.append(Line(id: j.id, name: "Exporting \(j.url.lastPathComponent)\(pass > 1 ? ", pass \(pass)" : "")\(more)", progress: p) { model.cancelExport() })
+            out.append(Line(id: j.id, name: "Exporting \(j.url.lastPathComponent)\(pass > 1 ? ", pass \(pass)" : "")", progress: p,
+                            waiting: model.exportWaiting == j.id) { model.cancelExport(id: j.id) })
         }
-        return out
+        out += model.works.map { w in
+            Line(id: w.id, name: w.name, progress: w.progress, waiting: w.waiting) { w.work.cancel() }
+        }
+        // Frame jobs behind the running one line up in `inTurn`, before they have a line of their own.
+        let behind = model.frameQueue.dropFirst().filter { !$0.isCancelled }
+        out += behind.map { work in
+            Line(id: ObjectIdentifier(work), name: "Making frames", progress: nil, waiting: true) { work.cancel() }
+        }
+        for j in model.jobs where j.state == .waiting {
+            out.append(Line(id: j.id, name: "Export \(j.url.lastPathComponent)", progress: nil, waiting: true) { model.cancelExport(id: j.id) })
+        }
+        return out.filter { !$0.waiting } + out.filter(\.waiting)
     }
 }
 

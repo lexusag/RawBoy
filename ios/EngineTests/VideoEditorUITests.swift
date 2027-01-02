@@ -1308,6 +1308,32 @@ final class VideoEditorUITests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: gone.path))
     }
 
+    /** Every long job takes a turn: one works, the rest are listed as queued in the order asked; a queued one can be cancelled. */
+    func testJobsRunOneAtATime() async throws {
+        let m = model()
+        let works = (0..<3).map { _ in VideoWork() }
+        let release = VideoWork()
+        var jobs: [Task<Bool, Never>] = []
+        for (i, work) in works.enumerated() {
+            jobs.append(Task {
+                await m.perform("Job \(i)", work: work) { _ -> Bool in
+                    while i == 0, !release.isCancelled { try await Task.sleep(nanoseconds: 20_000_000) }
+                    return true
+                } == true
+            })
+            try await wait("job \(i) listed") { m.works.count == i + 1 }
+        }
+        XCTAssertEqual(m.works.map(\.waiting), [false, true, true])
+        works[1].cancel()
+        try await wait("the cancelled one to leave", seconds: 3) { m.works.map(\.name) == ["Job 0", "Job 2"] }
+        release.cancel()
+        var results: [Bool] = []
+        for job in jobs { results.append(await job.value) }
+        XCTAssertEqual(results, [true, false, true])
+        XCTAssertTrue(m.works.isEmpty)
+        XCTAssertTrue(m.jobLine.isEmpty)
+    }
+
     func testFrameJobsRunOneAtATime() async throws {
         let m = model()
         let works = (0..<4).map { _ in VideoWork() }
@@ -1852,6 +1878,7 @@ final class VideoEditorUITests: XCTestCase {
         m.music.tempo = "85"
         try await show("10-music-first-time", CGSize(width: 500, height: 420), VideoMusicSheet(model: m))
         m.musicModel = VideoMusicModel(files: [])
+        m.music.peaks = (0..<160).map { Float(0.25 + 0.75 * abs(sin(Double($0) / 11))) }
         m.music.take = (folder.appendingPathComponent("take.wav"), 30)
         try await show("11-music-take", CGSize(width: 500, height: 420), VideoMusicSheet(model: m))
     }

@@ -8,7 +8,11 @@ import SwiftUI
  */
 struct VideoMusicSheet: View {
     @ObservedObject var model: VideoEditorModel
+    /** The take's player, kept while the take is, so that a pause or a click on the timeline stays where it was. */
     @State private var listening: AVAudioPlayer?
+    @State private var playing = false
+    /** Where the take is, in seconds. */
+    @State private var at = 0.0
     @State private var removing = false
 
     private static let stability = URL(string: "https://stability.ai")!
@@ -39,24 +43,32 @@ struct VideoMusicSheet: View {
                         .help("Deletes the downloaded music model (\(VideoMusicDownload.text(model.musicModel.size)))")
                 }
                 Spacer()
-                Button(running ? "Cancel" : "Close") { stop(); if running { model.cancelMusic() } else { model.closeMusic() } }
+                Button(running ? "Cancel" : "Close") { forget(); if running { model.cancelMusic() } else { model.closeMusic() } }
                     .keyboardShortcut(.cancelAction)
                 if unavailable == nil && model.music.take == nil {
-                    Button(installed ? "Generate" : "Download and Generate") { stop(); model.generateMusic() }
+                    Button(installed ? "Generate" : "Download and Generate") { forget(); model.generateMusic() }
                         .keyboardShortcut(.defaultAction).buttonStyle(.rawboyPrimary)
                         .disabled(running || model.music.description.trimmingCharacters(in: .whitespaces).isEmpty)
                 } else if unavailable == nil {
-                    Button("Another") { stop(); model.generateAnotherMusic() }.disabled(running)
+                    Button("Another") { forget(); model.generateAnotherMusic() }.disabled(running)
                         .help("Makes it again from other noise")
-                    Button("Add to Video") { stop(); model.addMusicTake() }
+                    Button("Add to Video") { forget(); model.addMusicTake() }
                         .keyboardShortcut(.defaultAction).buttonStyle(.rawboyPrimary).disabled(running)
                 }
             }
         }
         .padding(20)
         .frame(width: 460)
-        .onChange(of: model.music.take?.url) { stop() }
-        .onDisappear { stop() }
+        .onChange(of: model.music.take?.url) { forget() }
+        .onDisappear { forget() }
+        .task(id: playing) {
+            while playing, !Task.isCancelled, let player = listening {
+                // At its end the player stops and goes back to the start by itself.
+                at = player.currentTime
+                if !player.isPlaying { playing = false }
+                try? await Task.sleep(nanoseconds: 33_000_000)
+            }
+        }
         .confirmationDialog("Remove the music model?", isPresented: $removing) {
             Button("Remove Model", role: .destructive) { model.removeMusicModel() }
         } message: {
@@ -105,25 +117,27 @@ struct VideoMusicSheet: View {
     private var progress: some View {
         if let line = model.works.first(where: { $0.work === model.music.work }) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(line.name).font(.caption)
+                Text(line.waiting ? "\(line.name): waiting for other jobs" : line.name).font(.caption)
                 ProgressView(value: line.progress)
             }
         }
     }
 
     private func listen(_ take: (url: URL, seconds: Double)) -> some View {
-        HStack {
-            Button {
-                if listening != nil {
-                    stop()
-                } else {
-                    listening = try? AVAudioPlayer(contentsOf: take.url)
-                    listening?.play()
+        VStack(alignment: .leading, spacing: 6) {
+            VideoTrackTimeline(peaks: model.music.peaks, seconds: take.seconds, at: at) { seek(take.url, to: $0) }
+                .frame(height: 48)
+            HStack {
+                Button {
+                    if playing { pause() } else { play(take.url) }
+                } label: {
+                    Label(playing ? "Pause" : "Listen", systemImage: playing ? "pause.fill" : "play.fill")
                 }
-            } label: {
-                Label(listening == nil ? "Listen" : "Stop", systemImage: listening == nil ? "play.fill" : "stop.fill")
+                Text("\(VideoTrackTimeline.clock(at)) / \(VideoTrackTimeline.clock(take.seconds))")
+                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                Spacer()
+                Text("Click the track to hear it from there").font(.caption).foregroundStyle(.secondary)
             }
-            Text("\(Int(take.seconds.rounded())) s ready").font(.caption).foregroundStyle(.secondary)
         }
     }
 
@@ -135,8 +149,72 @@ struct VideoMusicSheet: View {
         .font(.caption)
     }
 
-    private func stop() {
+    private func opened(_ url: URL) -> AVAudioPlayer? {
+        if listening == nil { listening = try? AVAudioPlayer(contentsOf: url) }
+        return listening
+    }
+
+    private func play(_ url: URL) {
+        playing = opened(url)?.play() ?? false
+    }
+
+    private func pause() {
+        listening?.pause()
+        playing = false
+    }
+
+    private func seek(_ url: URL, to seconds: Double) {
+        guard let player = opened(url) else { return }
+        // The very end would count as finished and jump back to the start.
+        player.currentTime = min(max(0, seconds), max(0, player.duration - 0.05))
+        at = player.currentTime
+        if !playing { play(url) }
+    }
+
+    /** Drops the take's player, before the take changes or goes. */
+    private func forget() {
         listening?.stop()
         listening = nil
+        playing = false
+        at = 0
+    }
+}
+
+/** A track as loudness bars with the part already passed and a playhead; a click or a drag goes there. */
+struct VideoTrackTimeline: View {
+    let peaks: [Float]
+    let seconds: Double
+    let at: Double
+    let seek: (Double) -> Void
+
+    var body: some View {
+        GeometryReader { geo in
+            let width = geo.size.width, done = seconds > 0 ? min(1, max(0, at / seconds)) : 0
+            Canvas { context, size in
+                let step = size.width / CGFloat(max(1, peaks.count))
+                for (i, peak) in peaks.enumerated() {
+                    let h = max(2, CGFloat(peak) * size.height)
+                    let bar = CGRect(x: CGFloat(i) * step, y: (size.height - h) / 2, width: max(1, step - 1), height: h)
+                    context.fill(Path(bar), with: .color(Double(i) + 0.5 < done * Double(peaks.count) ? RawBoyColors.amber : Color.secondary.opacity(0.55)))
+                }
+                context.fill(Path(CGRect(x: min(size.width - 2, CGFloat(done) * size.width), y: 0, width: 2, height: size.height)), with: .color(.primary))
+            }
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0).onChanged { drag in
+                guard width > 0 else { return }
+                seek(Double(min(1, max(0, drag.location.x / width))) * seconds)
+            })
+        }
+        .accessibilityElement()
+        .accessibilityLabel("Track timeline")
+        .accessibilityValue("\(Int(at.rounded())) of \(Int(seconds.rounded())) seconds")
+        .accessibilityAdjustableAction { direction in
+            seek(at + (direction == .increment ? 5 : -5))
+        }
+    }
+
+    static func clock(_ seconds: Double) -> String {
+        let s = max(0, Int(seconds.rounded(.down)))
+        return String(format: "%d:%02d", s / 60, s % 60)
     }
 }
