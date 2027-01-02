@@ -3102,10 +3102,10 @@ final class AssistantTests: XCTestCase {
     func testProjectStaysWhileTheUsersFilesAreComing() async throws {
         let (vm, host, handler) = makeHarness()
         defer { withExtendedLifetime(host) {} }
-        vm.busy = "Developing a take…"
+        vm.imports = [VideoTaskLine(name: "Developing a take…", work: VideoWork())]
         let refused = await callErr(handler, "video_project", ["action": .string("new")])
         XCTAssertEqual(refused, .app_busy)
-        vm.busy = nil
+        vm.imports = []
         // Markers alone are work too.
         vm.edit { $0.markers = [VideoMarker(time: 0, name: "Plan")] }
         let kept = await callErr(handler, "video_project", ["action": .string("new")])
