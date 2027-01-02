@@ -26,7 +26,7 @@ only when you start it from the Actions tab.
 
 ### 0. Privacy policy address
 
-Play asks for a public privacy policy URL for every app. The three Android apps share one: `https://app.rawboy.link/privacy-android` (`web/public/privacy-android.html`, deployed with the website by `release.yml`). Update it, and the date on it, if the apps start collecting anything new or a library's data use changes.
+Play asks for a public privacy policy URL for every app. All the Android apps, RawBoy Viewer included, share one: `https://app.rawboy.link/privacy-android` (`web/public/privacy-android.html`, deployed with the website by `release.yml`). Update it, and the date on it, if the apps start collecting anything new or a library's data use changes.
 
 ### 1. Play Console: the apps and the first upload
 
@@ -87,7 +87,7 @@ Actions → **Publish to Google Play** → **Run workflow**:
 | Use workflow from | the branch or tag to build (`main`, or a release tag such as `v1.6.2`) |
 | Version name | `1.6.2`: three numbers, the second and third below 100 |
 | Version code | empty (derived from the version name), or a number to force one, e.g. a second upload of the same version |
-| RawBoy, Auto, Camera | tick the apps to publish |
+| RawBoy, Auto, Camera, Video | tick the apps to publish (Video is unticked until you tick it) |
 | Play track | `internal` to try it yourself, `closed` for testers, `production` for everyone |
 | Release status | `completed` rolls it out; `draft` puts it in Play Console for you to send. Use `draft` while an app has never been through review: Play refuses `completed` then |
 | What's new | the release notes, English, up to 500 characters |
