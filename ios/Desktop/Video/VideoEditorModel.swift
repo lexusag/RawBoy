@@ -196,8 +196,13 @@ final class VideoEditorModel: ObservableObject {
     @Published private(set) var picturesAllowedForClaude = false
     @Published var jobs: [VideoExportJob] = []
     @Published var lastExport: URL?
-    /** What a long import is doing ("Developing VID_… 40 %"), nil when idle. */
-    @Published var busy: String?
+    /**
+     * The user's own imports and montages under way: each has its own line and Cancel, and `name` is what it says now
+     * ("Developing VID_… 40 %").
+     */
+    @Published var imports: [VideoTaskLine] = []
+    /** What the import that works says (else the first queued one); nil when the user imports nothing. */
+    var busy: String? { (imports.first { !$0.waiting } ?? imports.first)?.name }
     /** Long jobs running beside the editing. */
     @Published var works: [VideoTaskLine] = []
     @Published private(set) var canUndo = false
@@ -377,16 +382,6 @@ final class VideoEditorModel: ObservableObject {
     private var timeObserver: Any?
     private var defaultsObserver: AnyCancellable?
     private var stampRefreshTask: Task<Void, Never>?
-    private let importCancel = CancelFlag()
-
-    /** A flag a background job polls. */
-    final class CancelFlag: @unchecked Sendable {
-        private let lock = NSLock()
-        private var value = false
-        var isSet: Bool { lock.withLock { value } }
-        func set(_ v: Bool) { lock.withLock { value = v } }
-    }
-
     /** What forces a new composition (as opposed to a new video composition only): the project without what is only drawn. */
     private struct Structure: Equatable {
         let project: VideoProject
@@ -1114,7 +1109,7 @@ final class VideoEditorModel: ObservableObject {
 
     /**
      * Loads [urls] (videos, photos, RAW takes and sound files) off `@MainActor` without touching UI state
-     * (`busy`, `importCancel`, `selected`, playhead or `message`). [canRead], if given, is checked right
+     * (`imports`, `selected`, playhead or `message`). [canRead], if given, is checked right
      * before each file is opened (returning an error reason if refused).
      */
     nonisolated static func loadImportBatch(
@@ -1288,17 +1283,15 @@ final class VideoEditorModel: ObservableObject {
     func addFiles(_ urls: [URL], at gap: Int? = nil) {
         Task { [weak self] in
             guard let self else { return }
-            self.importCancel.set(false)
-            let cancel = self.importCancel
-            defer { self.busy = nil }
-            let ticket = UUID()
+            let job = VideoTaskLine(name: "Importing…", work: VideoWork())
+            let work = job.work
+            defer { self.endImport(job) }
             if Self.needsConversion(urls) {
-                if !self.jobLine.isEmpty { self.busy = "Waiting for other jobs to import…" }
-                guard await self.takeTurn(ticket, VideoWork(), stopped: { cancel.isSet }) else { return }
+                guard await self.takeImportTurn(job, waiting: "Waiting for other jobs to import…") else { return }
             }
-            defer { self.endTurn(ticket) }
-            let (added, sounds, problems) = await self.importClips(urls, isCancelled: { cancel.isSet }) { [weak self] status in
-                self?.busy = status
+            defer { self.endTurn(job.id) }
+            let (added, sounds, problems) = await self.importClips(urls, isCancelled: { work.isCancelled }) { [weak self] status in
+                self?.showImport(job, status)
             }
             if let lastProblem = problems.last {
                 message = lastProblem.message
@@ -1341,19 +1334,41 @@ final class VideoEditorModel: ObservableObject {
     }
 
     /** A clip of a whole file or a photo; sound files become sound tracks instead (nil), as do files that can't be read. */
-    func clip(from url: URL) async -> VideoClip? {
-        var showed = false
-        let (clips, sounds, problems) = await importClips([url], isCancelled: { [importCancel] in importCancel.isSet }) { [weak self] status in
-            showed = true
-            self?.busy = status
+    func clip(from url: URL, work: VideoWork = VideoWork()) async -> VideoClip? {
+        let job = VideoTaskLine(name: "Importing…", work: work)
+        defer { endImport(job) }
+        if Self.needsConversion([url]) {
+            guard await takeImportTurn(job, waiting: "Waiting for other jobs to import…") else { return nil }
         }
-        if showed { busy = nil }
+        defer { endTurn(job.id) }
+        let (clips, sounds, problems) = await importClips([url], isCancelled: { work.isCancelled }) { [weak self] status in
+            self?.showImport(job, status)
+        }
         if let problem = problems.last { message = problem.message }
         if let sound = sounds.first { addAudio(URL(fileURLWithPath: sound.path)) }
         return clips.first
     }
 
-    func cancelImport() { importCancel.set(true) }
+    func cancelImport() { imports.forEach { $0.work.cancel() } }
+
+    /** Puts [text] on the import's line, adding the line if it has none yet. */
+    private func showImport(_ job: VideoTaskLine, _ text: String, waiting: Bool = false) {
+        var line = job
+        line.name = text
+        line.waiting = waiting
+        if let i = imports.firstIndex(where: { $0.id == job.id }) { imports[i] = line } else { imports.append(line) }
+    }
+
+    private func endImport(_ job: VideoTaskLine) { imports.removeAll { $0.id == job.id } }
+
+    /** `takeTurn` for a user's import or montage, which says [text] while it is queued. */
+    private func takeImportTurn(_ job: VideoTaskLine, waiting text: String) async -> Bool {
+        let queued = !jobLine.isEmpty
+        showImport(job, queued ? text : job.name, waiting: queued)
+        guard await takeTurn(job.id, job.work) else { return false }
+        showImport(job, job.name)
+        return true
+    }
 
     /** A progress value a background job writes and the main thread reads. */
     private final class ProgressBox: @unchecked Sendable {
@@ -1543,19 +1558,16 @@ final class VideoEditorModel: ObservableObject {
         let existingStills = material.stills
         Task { [weak self] in
             guard let self else { return }
-            defer { self.busy = nil }
+            let job = VideoTaskLine(name: "Making a montage…", work: VideoWork())
+            let work = job.work
+            defer { self.endImport(job) }
             let shown = StatusLine()
-            shown.show = { [weak self] text in self?.busy = text }
+            shown.show = { [weak self] text in self?.showImport(job, text) }
             defer { shown.show = nil }
-            let ticket = UUID()
             if Self.needsConversion(files) {
-                // The waiting line's Cancel is the import's.
-                self.importCancel.set(false)
-                let cancel = self.importCancel
-                if !self.jobLine.isEmpty { self.busy = "Waiting for other jobs to make the montage…" }
-                guard await self.takeTurn(ticket, VideoWork(), stopped: { cancel.isSet }) else { return }
+                guard await self.takeImportTurn(job, waiting: "Waiting for other jobs to make the montage…") else { return }
             }
-            defer { self.endTurn(ticket) }
+            defer { self.endTurn(job.id) }
             do {
                 let built = try await Self.buildMontage(
                     files: files,
@@ -1569,8 +1581,10 @@ final class VideoEditorModel: ObservableObject {
                     strictMusic: false,
                     existingMedia: existingMedia,
                     existingStills: existingStills,
+                    isCancelled: { work.isCancelled },
                     onStatus: { text in Task { @MainActor in shown.show?(text) } }
                 )
+                try work.check()
                 self.applyBuiltMontage(built)
                 let made = "Montage of \(built.project.clips.count) shots at \(Int(built.bpm.rounded())) BPM, \(VideoEditBar.clock(built.project.duration)). "
                     + "Every cut, move and transition can be changed."

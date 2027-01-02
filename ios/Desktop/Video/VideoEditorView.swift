@@ -362,27 +362,38 @@ struct VideoProgressButton: View {
             .help("What is running: \(jobs[0].name)")
             .accessibilityLabel(summary).accessibilityValue(done.map { "\(Int(($0 * 100).rounded()))%" } ?? "")
             .popover(isPresented: $open, arrowEdge: .bottom) {
-                ScrollView { VStack(alignment: .leading, spacing: 12) {
-                    ForEach(jobs) { j in
-                        HStack(spacing: 10) {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(j.name).font(.callout).lineLimit(2).fixedSize(horizontal: false, vertical: true)
-                                if j.waiting {
-                                    Text("Queued").font(.caption).foregroundStyle(.secondary)
-                                } else if let p = j.progress {
-                                    ProgressView(value: min(1, max(0, p)))
-                                } else {
-                                    ProgressView().progressViewStyle(.linear)
-                                }
-                            }
-                            Button("Cancel", action: j.cancel).controlSize(.small)
-                        }
+                // A scroll view has no height of its own in a popover, so only a long list gets one.
+                Group {
+                    if jobs.count > 6 {
+                        ScrollView { list(jobs) }.frame(height: 420)
+                    } else {
+                        list(jobs)
                     }
                 }
-                .padding(14) }
-                .frame(width: 340).frame(maxHeight: 420)
+                .frame(width: 340)
             }
         }
+    }
+
+    private func list(_ jobs: [Line]) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ForEach(jobs) { j in
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(j.name).font(.callout).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                        if j.waiting {
+                            Text("Queued").font(.caption).foregroundStyle(.secondary)
+                        } else if let p = j.progress {
+                            ProgressView(value: min(1, max(0, p)))
+                        } else {
+                            ProgressView().progressViewStyle(.linear)
+                        }
+                    }
+                    Button("Cancel", action: j.cancel).controlSize(.small)
+                }
+            }
+        }
+        .padding(14)
     }
 
     private struct Line: Identifiable {
@@ -395,11 +406,12 @@ struct VideoProgressButton: View {
         let cancel: () -> Void
     }
 
-    private static let importing = UUID()
     /** What runs, then what is queued in the order it will run, then the exports behind the current one. */
     private var lines: [Line] {
         var out: [Line] = []
-        if let busy = model.busy { out.append(Line(id: Self.importing, name: busy, progress: nil) { model.cancelImport() }) }
+        out += model.imports.map { i in
+            Line(id: i.id, name: i.name, progress: nil, waiting: i.waiting) { i.work.cancel() }
+        }
         for j in model.jobs {
             guard case .running(let p, let pass) = j.state else { continue }
             out.append(Line(id: j.id, name: "Exporting \(j.url.lastPathComponent)\(pass > 1 ? ", pass \(pass)" : "")", progress: p,

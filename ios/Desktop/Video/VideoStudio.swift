@@ -58,13 +58,13 @@ extension VideoEditorModel {
 
     /**
      * Lines [ticket] up behind the jobs asked for earlier and returns when it is the first; false when [work] or the task
-     * was cancelled, or [stopped] said so, before that. After true, `endTurn` has to follow.
+     * was cancelled before that. After true, `endTurn` has to follow.
      * A job must not ask for a second turn while it has one: it would wait for itself.
      */
-    func takeTurn(_ ticket: UUID, _ work: VideoWork, stopped: @Sendable () -> Bool = { false }) async -> Bool {
+    func takeTurn(_ ticket: UUID, _ work: VideoWork) async -> Bool {
         jobLine.append(ticket)
         while true {
-            if work.isCancelled || Task.isCancelled || stopped() {
+            if work.isCancelled || Task.isCancelled {
                 endTurn(ticket)
                 return false
             }

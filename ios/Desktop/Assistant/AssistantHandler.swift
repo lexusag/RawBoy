@@ -2589,10 +2589,6 @@ final class AssistantHandler {
         let jobLabel = "Import \(capturedURLs.count) file\(capturedURLs.count == 1 ? "" : "s")"
 
         let snap = jobs.start(kind: "import", label: jobLabel) { [weak self] jobID, work in
-            let ticket = UUID()
-            if VideoEditorModel.needsConversion(capturedURLs) {
-                guard await video.takeTurn(ticket, work) else { throw CancellationError() }
-            }
             let run: @Sendable () async throws -> AssistantJSON = { [weak self] in
                 var combined = VideoImportBatch()
                 var loadedMedia = existingMedia
@@ -2602,6 +2598,7 @@ final class AssistantHandler {
                 for (idx, url) in capturedURLs.enumerated() {
                     try work.check()
                     let base = Double(idx) / Double(max(1, capturedURLs.count))
+                    work.progress = base
                     jobs.updateProgress(id: jobID, progress: base, detail: "Importing \(url.lastPathComponent) (\(idx + 1)/\(capturedURLs.count))")
 
                     // Re-check approval right before using each file.
@@ -2753,14 +2750,9 @@ final class AssistantHandler {
                 case .failure(let err): throw err
                 }
             }
-            do {
-                let result = try await run()
-                await video.endTurn(ticket)
-                return result
-            } catch {
-                await video.endTurn(ticket)
-                throw error
-            }
+            // Converting is as heavy as any other job: it takes a turn, with a line and Cancel of its own.
+            guard VideoEditorModel.needsConversion(capturedURLs) else { return try await run() }
+            return try await video.inQueue("Claude: Importing", work: work, run)
         }
 
         return .object([
@@ -4361,10 +4353,6 @@ final class AssistantHandler {
         let existingStills = video.material.stills
 
         let snap = jobs.start(kind: "montage", label: "making a montage") { [weak self] jobID, work in
-            let ticket = UUID()
-            if VideoEditorModel.needsConversion(fileURLs) {
-                guard await video.takeTurn(ticket, work) else { throw CancellationError() }
-            }
             let run: @Sendable () async throws -> AssistantJSON = { [weak self] in
                 let built: VideoMontageBuilt
                 do {
@@ -4484,14 +4472,8 @@ final class AssistantHandler {
                 case .failure(let err): throw err
                 }
             }
-            do {
-                let result = try await run()
-                await video.endTurn(ticket)
-                return result
-            } catch {
-                await video.endTurn(ticket)
-                throw error
-            }
+            guard VideoEditorModel.needsConversion(fileURLs) else { return try await run() }
+            return try await video.inQueue("Claude: Making a montage", work: work, run)
         }
 
         return .object([

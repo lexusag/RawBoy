@@ -487,6 +487,7 @@ extension VideoEditorModel {
         var movedTemp = false
         defer {
             endTurn(id)
+            if exportWaiting == id { exportWaiting = nil }
             self.exporter = nil
             exportWork = nil
             if runningJobID == id { runningJobID = nil }
@@ -502,6 +503,8 @@ extension VideoEditorModel {
             if let canWrite = job.canWriteToFolder, !canWrite() {
                 throw VideoExporter.Failure(message: "Folder is no longer approved for Claude exports.")
             }
+            // Behind another job from the start: it shows as queued while what it needs is made, too.
+            exportWaiting = jobLine.isEmpty ? nil : id
             // A timeline of its own: the player keeps its composition.
             let covered = try await withCovers(job.project, job.material, work: work)
             if let note = crowdedNote(covered, from: job.range.start, to: job.range.end) { throw VideoFinder.Trouble(message: "Nothing was written. \(note)") }
