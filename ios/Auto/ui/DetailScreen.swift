@@ -277,6 +277,7 @@ struct DetailScreen: View {
 
     private func startCrop(_ photo: AutoPhoto) {
         session.exitZoom()  // the crop tool works on the fit view
+        vm.healing = false
         vm.cropping = true
         // A remembered shape other than Original / Free shapes the frame at once, so the chip and the frame agree.
         if let f = frameLens, photo.adjust.crop == nil, vm.cropAspect != .free, vm.cropAspect != .original {
@@ -363,8 +364,14 @@ extension DetailScreen {
                     .overlay(alignment: .bottom) {
                         if let e = vm.export { ProgressView(value: Double(e.current)) }
                     }
-            } controls: { _ in
-                if vm.cropping { cropPanel(photo) } else { macPanel(photo) }
+            } controls: { beside in
+                if vm.cropping {
+                    cropPanel(photo)
+                } else if vm.healing {
+                    AutoHealPanel(vm: vm, session: session, tool: .shared, photo: photo).frame(maxHeight: beside ? CGFloat.infinity : 320)
+                } else {
+                    macPanel(photo)
+                }
             }
         }
         .background(Color(white: 0.07))
@@ -380,9 +387,14 @@ extension DetailScreen {
                 startCrop(p)
             }
         }
+        .onChange(of: vm.healing) { _, _ in
+            pickingWhite = false
+            AutoHealTool.shared.rest()
+        }
         .onChange(of: id) { _, _ in
             pickingWhite = false
             cropPortrait = nil
+            AutoHealTool.shared.rest()
         }
     }
 
@@ -406,14 +418,16 @@ extension DetailScreen {
             .frame(minWidth: 60, maxWidth: 260, alignment: .leading)
             .help(photo.name)
             BarTool("chevron.left", "Previous", "Previous photo (← or ⌫)") { vm.page(-1) }
-                .disabled(!idle || vm.cropping || (at?.index ?? 0) == 0)
+                .disabled(!idle || vm.cropping || vm.healing || (at?.index ?? 0) == 0)
             BarTool("chevron.right", "Next", "Next photo (→ or Space)") { vm.page(1) }
-                .disabled(!idle || vm.cropping || at.map { $0.index + 1 >= $0.count } ?? true)
+                .disabled(!idle || vm.cropping || vm.healing || at.map { $0.index + 1 >= $0.count } ?? true)
             Spacer(minLength: 8)
             BarTool("crop.rotate", "Crop", "Crop & rotate (C)", primary: vm.cropping) {
                 if vm.cropping { vm.cropping = false } else { startCrop(photo) }
             }
             .disabled(!idle || vm.sessionReady != id)
+            BarTool("bandage", "Heal", "Healing brush (B)", primary: vm.healing) { vm.toggleHealing() }
+                .disabled(!idle || vm.sessionReady != id)
             if let pickPreset {
                 BarTool("bookmark", "Preset", "Apply a RawBoy preset…") { pickPreset([id]) }.disabled(!idle)
             }
@@ -436,6 +450,7 @@ extension DetailScreen {
                 let blockedReason: String? = !idle ? "Wait for export to finish."
                     : photo.analysis == nil ? "Wait for analysis to finish."
                     : vm.cropping ? "Finish Crop & rotate before marking."
+                    : vm.healing ? "Put the healing brush down before marking."
                     : vm.sessionReady != id ? "Wait for the photo to finish loading."
                     : session.isHealingOrRetouching ? "Wait for healing or retouch to finish before marking."
                     : nil
@@ -662,6 +677,10 @@ private struct PhotoPage: View {
     /** The pinch's magnification at its last change, while two fingers zoom. */
     @State private var pinchLast: CGFloat?
     @Environment(\.displayScale) private var scale
+    #if os(macOS)
+    /** The healing brush's state: its check view and "before" change how the photo is drawn. */
+    @ObservedObject var heal = AutoHealTool.shared
+    #endif
     private var framePx: Int { Int(frameWidthPt * scale) }
 
     var body: some View {
@@ -674,11 +693,21 @@ private struct PhotoPage: View {
                     // Press and hold shows the auto develop without the look.
                     let uncropped = showAuto && live ? analysis.autoBase : photo.params ?? analysis.autoBase
                     let cropping = live && vm.cropping
+                    let healing = live && vm.healing
+                    #if os(macOS)
+                    let beforeHealing = healing && heal.before
+                    let checkView = healing ? heal.checkView : 0
+                    #else
+                    let beforeHealing = false
+                    let checkView = 0
+                    #endif
+                    let preview = beforeHealing ? session.unhealedPreview ?? session.preview : session.preview
+                    let detail = beforeHealing ? nil : showAuto ? session.detail : session.displayDetail
                     let shown = cropping ? uncropped.withCrop(CropMath.extendedView(sidesNow(photo))) : uncropped
                     #if os(macOS)
                     // The wheel zooms around the pointer (as Pro's and the web's), the middle button pans.
                     PointerSurface(
-                        onMove: { _ in },
+                        onMove: { heal.pointer = $0 },
                         onZoom: { p, factor in
                             guard live, !cropping else { return }
                             showAuto = false
@@ -690,15 +719,15 @@ private struct PhotoPage: View {
                     #endif
                     // One view for both, so it stays when the decoded preview replaces the cached one.
                     DevelopPreview(
-                        image: live ? session.preview : cached,
+                        image: live ? preview : cached,
                         params: live
                             ? session.shaderParams(shown, defaults: analysis.defaults, useSelectedLut: shown.lut != nil,
-                                                   film: shown.film != nil ? session.filmData : nil)
+                                                   film: shown.film != nil ? session.filmData : nil, checkView: checkView)
                             : vm.cachedShaderParams(photo.id, shown),
-                        zoomCenter: live ? session.zoomCenter : nil, detail: live ? (showAuto ? session.detail : session.displayDetail) : nil,
-                        frameWidth: framePx, frameColor: vm.frameColor, clipWarning: clipWarning && live && !showAuto && !cropping,
+                        zoomCenter: live ? session.zoomCenter : nil, detail: live ? detail : nil,
+                        frameWidth: framePx, frameColor: vm.frameColor, clipWarning: clipWarning && live && !showAuto && !cropping && !healing,
                         zoomScale: live ? session.zoomScale : 1)
-                    .gesture(previewGestures(live: live && !cropping))
+                    .gesture(previewGestures(live: live && !cropping && !healing))
                     .onAppear { session.setViewSize(Int(geo.size.width * scale), Int(geo.size.height * scale), frame: framePx) }
                     .onChange(of: geo.size) { _, s in
                         session.setViewSize(Int(s.width * scale), Int(s.height * scale), frame: framePx)
@@ -713,6 +742,18 @@ private struct PhotoPage: View {
                                     onCropChange: { vm.setCrop(photo.id, CropMath.fromView($0, sidesNow(photo))) },
                                     rotate: (angle: photo.adjust.straighten, onChange: { vm.setStraighten(photo.id, $0) }))
                     }
+                    #if os(macOS)
+                    if healing, !beforeHealing, session.preview != nil {
+                        AutoHealOverlay(
+                            vm: vm, session: session, tool: heal, photo: photo,
+                            lens: session.shaderParams(shown, defaults: analysis.defaults, useSelectedLut: shown.lut != nil,
+                                                       film: shown.film != nil ? session.filmData : nil).lens,
+                            framePx: framePx)
+                            .onAppear { place(geo.size) }
+                            .onChange(of: geo.size) { _, size in place(size) }
+                            .onChange(of: scale) { _, _ in place(geo.size) }
+                    }
+                    #endif
                     // The ISO in the bottom-left corner, to judge noise without zooming in (as the web's photo view).
                     if let iso = photo.isoLabel {
                         OverlayLabel(iso)
@@ -720,7 +761,11 @@ private struct PhotoPage: View {
                             .allowsHitTesting(false)
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
                     }
-                    if live, showAuto || session.zoomCenter != nil {
+                    if beforeHealing {
+                        OverlayLabel("Before healing")
+                            .allowsHitTesting(false)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    } else if live, showAuto || session.zoomCenter != nil {
                         OverlayLabel(!showAuto ? ZoomMath.label(session.zoomScale) : photo.preset != nil ? "Without preset" : "Without look")
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     }
@@ -745,6 +790,15 @@ private struct PhotoPage: View {
             .frame(width: geo.size.width, height: geo.size.height)
         }
     }
+
+    #if os(macOS)
+    /** Tells the healing brush where the photo is, for its zooms (Z and the panel's 100%). */
+    private func place(_ size: CGSize) {
+        heal.viewSize = size
+        heal.scale = scale
+        heal.framePx = framePx
+    }
+    #endif
 
     /** [live]: the session holds this photo; on the cached preview the session's image is still the previous photo's. */
     private func previewGestures(live: Bool) -> some Gesture {

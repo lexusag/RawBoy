@@ -22,7 +22,8 @@ import { ParamSlider, formatPlain, formatSigned } from '../common/ParamSlider';
 import { isPressedSlider } from '../common/sliderFocus';
 import { Preview, PreviewLabel, zoomLabel } from '../common/Preview';
 import { CropOverlay } from '../pro/CropOverlay';
-import { CopyIcon, CropRotateIcon } from '../pro/ProApp';
+import { CopyIcon, CropRotateIcon, HealIcon } from '../pro/ProApp';
+import { useAutoHeal } from './AutoHeal';
 import { CropPanel } from './CropPanel';
 import { anySide, cropAspectRatio, cropFromView, cropToView, cropWithAspect, cropWithin, extendedView, FULL_CROP, NO_SIDES, sameSides, sidesOf, unionSides, withCrop, withoutCrop, type CropAspect, type ExtendSides } from '../../engine/develop/CropMath';
 import { useTabScroll } from '../common/useTabScroll';
@@ -927,7 +928,7 @@ function ResetAllDialog({ count, onConfirm, onDismiss }: { count: number; onConf
         {kind === 'film' && pick('Film stock', film, ALL_FILM_LOOKS, setFilm)}
         {kind === 'asIs' && <div>No look: just the automatic exposure and tone.</div>}
         <div className="note">
-          This clears each photo’s Strength, adjustments, rotation and crop, its film leak, and any RawBoy preset or edits. The photos stay in the batch, and
+          This clears each photo’s Strength, adjustments, rotation and crop, its film leak and healing brush strokes, and any RawBoy preset or edits. The photos stay in the batch, and
           their saved settings are updated. Undo in a photo’s view brings its edits back.
         </div>
         <div className="dialog-actions">
@@ -1063,16 +1064,18 @@ function isoLabel(photo: AutoPhoto): string | null {
 }
 
 /** A button of the Windows app's one-row bar: an icon with its name, or the icon alone where the names don't fit. */
-function BarTool({ label, title, icon, active, disabled, onClick }: {
+function BarTool({ label, title, icon, active, command, disabled, onClick }: {
   label: string;
   title: string;
   icon: React.ReactNode;
   active?: boolean;
+  /** Its name for the Windows app's menu (data-command). */
+  command?: string;
   disabled?: boolean;
   onClick: () => void;
 }) {
   return (
-    <button type="button" className={`icon${active ? ' active' : ''}`} title={title} aria-label={label} disabled={disabled} onClick={onClick}>
+    <button type="button" className={`icon${active ? ' active' : ''}`} title={title} aria-label={label} data-command={command} disabled={disabled} onClick={onClick}>
       {icon}
       <span className="tool-label">{label}</span>
     </button>
@@ -1146,6 +1149,9 @@ function DetailView({ store, id, onEditInRawBoy, desktop }: {
   // Photos that can be opened, in grid order.
   const pages = useMemo(() => store.shown.filter((p) => p.analysis), [store, state.photos, state.filter]);
   const index = pages.findIndex((p) => p.id === id);
+  // The healing brush, Pro's on this photo. A tool has the photo and the keys to itself.
+  const heal = useAutoHeal(store, photo, loaded && state.export == null);
+  const toolOpen = cropMode || heal.open;
   const skinMask = session.skin.kind === 'ready' ? session.skin.mask : null;
   const params = useMemo(() => (photo ? paramsOf(photo) : null), [photo]);
   // Press and hold shows the auto develop without the look.
@@ -1159,10 +1165,10 @@ function DetailView({ store, id, onEditInRawBoy, desktop }: {
   const aiDenoiseOffered = useAiDenoiseOffered();
   const shaderParams = useMemo(
     () => (loaded && shown && analysis && session.preview
-      ? store.session.shaderParams(shown, analysis.defaults, shown.lut != null ? session.lutData : null, null, shown.film != null ? session.filmData : null)
+      ? store.session.shaderParams(shown, analysis.defaults, shown.lut != null ? session.lutData : null, null, shown.film != null ? session.filmData : null, session.retouchMap, heal.checkView)
       : null),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [loaded, shown, analysis, session.lutData, session.filmData, session.lensInfo, session.base, session.bloomSources, session.bokehSource, session.flareSource, skinMask, session.retouchMap, session.preview],
+    [loaded, shown, analysis, session.lutData, session.filmData, session.lensInfo, session.base, session.bloomSources, session.bokehSource, session.flareSource, skinMask, session.retouchMap, session.preview, heal.checkView],
   );
   // Until the raw is decoded, the photo's cached preview shows its develop (no 100% view yet).
   const cached = !loaded && state.cachedPreview?.id === id ? state.cachedPreview.image : null;
@@ -1190,6 +1196,7 @@ function DetailView({ store, id, onEditInRawBoy, desktop }: {
   };
   const startCrop = () => {
     if (session.zoomCenter) store.session.exitZoom(); // the crop tool works on the fit view
+    heal.setOpen(false);
     setCropMode(true);
     // A remembered shape other than Original / Free shapes the frame at once, so the chip and the frame agree.
     if (frameLens && photo && !photo.adjust.crop && cropAspect !== 'free' && cropAspect !== 'original') {
@@ -1199,8 +1206,8 @@ function DetailView({ store, id, onEditInRawBoy, desktop }: {
   };
   const quick = cached && cachedParams?.image === cached ? cachedParams : null;
   const previewSession = useMemo(
-    () => (loaded || !quick ? aiDenoise.displaySession : { ...session, preview: quick.image, zoomCenter: null, detail: null }),
-    [loaded, quick, session, aiDenoise.displaySession],
+    () => (loaded && heal.unhealed && session.unhealedPreview ? { ...session, preview: session.unhealedPreview, detail: null } : loaded || !quick ? aiDenoise.displaySession : { ...session, preview: quick.image, zoomCenter: null, detail: null }),
+    [loaded, quick, session, aiDenoise.displaySession, heal.unhealed],
   );
   // The thumbnail shown until the raw is decoded, by its size: the frame goes around it (Preview's placeholderSize).
   const [thumbSize, setThumbSize] = useState<{ src: string; size: [number, number] } | null>(null);
@@ -1233,8 +1240,8 @@ function DetailView({ store, id, onEditInRawBoy, desktop }: {
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [histogramShown, loaded, params, analysis, session.lutData, session.filmData, session.lensInfo, session.base, session.bloomSources, session.bokehSource, session.flareSource, skinMask, session.retouchMap, session.preview]);
-  useBrightnessKeys(store, desktop != null && !cropMode, () => [id]);
-  useEditInProKeys(desktop != null && !cropMode && !state.export, true, () => onEditInRawBoy(id));
+  useBrightnessKeys(store, desktop != null && !toolOpen, () => [id]);
+  useEditInProKeys(desktop != null && !toolOpen && !state.export, true, () => onEditInRawBoy(id));
   const copyPrevious = () => {
     const previous = store.previousPhoto(id);
     if (photo && previous) replacing(withEdits([photo]), lookName(previous), () => store.copyPrevious(id));
@@ -1264,6 +1271,7 @@ function DetailView({ store, id, onEditInRawBoy, desktop }: {
         }
         return;
       }
+      if (heal.open) return; // the brush has keys of its own (useAutoHeal)
       if (isTextEntry(e.target) || e.metaKey || e.ctrlKey || e.altKey || document.querySelector('.dialog')) return;
       // Space / Backspace as in darktable, also while a slider or button has focus (Enter still presses a button).
       if (e.key === ' ' || e.key === 'Backspace') {
@@ -1281,6 +1289,15 @@ function DetailView({ store, id, onEditInRawBoy, desktop }: {
       if (e.code === 'KeyC' && !e.shiftKey && !e.repeat) {
         e.preventDefault();
         if (loaded) startCrop();
+        return;
+      }
+      // B: the healing brush.
+      if (shortcutKey(e) === 'b' && !e.shiftKey && !e.repeat) {
+        e.preventDefault();
+        if (loaded) {
+          setPickingWhite(false);
+          heal.setOpen(true);
+        }
         return;
       }
       // Shift+C: Copy previous. By key position (code), so it works on any layout (e.g. Ukrainian).
@@ -1302,7 +1319,7 @@ function DetailView({ store, id, onEditInRawBoy, desktop }: {
   });
   // Swipe left/right on touch screens, when not zoomed (one finger pans then; the ‹ › buttons still work).
   const swipe = useRef<{ x: number; y: number } | null>(null);
-  const copyDialog = useEditClipboardKeys('auto', loaded && !cropMode, (groups) => store.copyEdits(id, groups), () => store.pasteEdits(new Set([id])));
+  const copyDialog = useEditClipboardKeys('auto', loaded && !toolOpen, (groups) => store.copyEdits(id, groups), () => store.pasteEdits(new Set([id])));
   if (!photo || !analysis) return null;
   // What the look strip's place holds and what press-and-hold takes away: RawBoy edits, a preset or the look.
   const develop = photo.edits ? 'RawBoy edits' : photo.preset ? 'preset' : 'look';
@@ -1424,6 +1441,11 @@ function DetailView({ store, id, onEditInRawBoy, desktop }: {
     </>
   );
   const exporting = state.export != null;
+  const toggleHeal = () => {
+    setCropMode(false);
+    setPickingWhite(false);
+    heal.setOpen(!heal.open);
+  };
   const exportButton = (
     <button
       type="button"
@@ -1497,11 +1519,12 @@ function DetailView({ store, id, onEditInRawBoy, desktop }: {
             {index >= 0 && <div className="info">Photo {index + 1} of {pages.length}</div>}
           </div>
           <div className="bar-group">
-            <BarTool label="Previous" title="Previous photo (← or Backspace)" icon={<ChevronIcon />} disabled={exporting || cropMode || index < 1} onClick={() => go(-1)} />
-            <BarTool label="Next" title="Next photo (→ or Space)" icon={<ChevronIcon right />} disabled={exporting || cropMode || index >= pages.length - 1} onClick={() => go(1)} />
+            <BarTool label="Previous" title="Previous photo (← or Backspace)" icon={<ChevronIcon />} disabled={exporting || toolOpen || index < 1} onClick={() => go(-1)} />
+            <BarTool label="Next" title="Next photo (→ or Space)" icon={<ChevronIcon right />} disabled={exporting || toolOpen || index >= pages.length - 1} onClick={() => go(1)} />
           </div>
           <div className="bar-group">
             <BarTool label="Crop" title="Crop & rotate (C)" icon={<CropRotateIcon />} active={cropMode} disabled={!loaded || exporting} onClick={() => (cropMode ? setCropMode(false) : startCrop())} />
+            <BarTool label="Heal" title="Healing brush (B): remove dust, blemishes and small objects" icon={<HealIcon />} active={heal.open} command="heal" disabled={!loaded || exporting} onClick={toggleHeal} />
             <BarTool label="Preset" title="Apply a RawBoy preset to this photo" icon={<PresetsIcon />} disabled={exporting} onClick={() => setChoosingPreset(true)} />
           </div>
           <div className="bar-group">
@@ -1544,6 +1567,9 @@ function DetailView({ store, id, onEditInRawBoy, desktop }: {
             <>
               <button type="button" className={`icon${cropMode ? ' active' : ''}`} title="Crop & rotate (C)" aria-label="Crop" disabled={!loaded || state.export != null} onClick={() => (cropMode ? setCropMode(false) : startCrop())}>
                 <CropRotateIcon />
+              </button>
+              <button type="button" className={`icon heal-tool${heal.open ? ' active' : ''}`} title="Healing brush (B): remove dust, blemishes and small objects" aria-label="Healing brush" data-command="heal" disabled={!loaded || exporting} onClick={toggleHeal}>
+                <HealIcon />
               </button>
               <button
                 type="button"
@@ -1599,7 +1625,7 @@ function DetailView({ store, id, onEditInRawBoy, desktop }: {
           onTouchEnd={(e) => {
             const s = swipe.current;
             swipe.current = null;
-            if (!s || zoomed) return;
+            if (!s || zoomed || heal.open) return;
             const dx = e.changedTouches[0].clientX - s.x;
             const dy = e.changedTouches[0].clientY - s.y;
             if (Math.abs(dx) > 60 && Math.abs(dx) > 2 * Math.abs(dy)) go(dx < 0 ? 1 : -1);
@@ -1625,8 +1651,9 @@ function DetailView({ store, id, onEditInRawBoy, desktop }: {
             onPan={(dx, dy) => !cropMode && store.session.pan(dx, dy)}
             onZoomBy={(x, y, f) => loaded && !cropMode && store.zoomBy(x, y, f)}
             onCompare={setShowAuto}
-            zoomHint={loaded && !cropMode}
-            clipWarning={histogramShown && clipWarning && loaded && !showAuto && !cropMode}
+            onPointerAt={heal.onPointerAt}
+            zoomHint={loaded && !toolOpen}
+            clipWarning={histogramShown && clipWarning && loaded && !showAuto && !toolOpen}
           >
             {cropMode && loaded && !session.zoomCenter && shaderParams && (
               <CropOverlay
@@ -1640,6 +1667,7 @@ function DetailView({ store, id, onEditInRawBoy, desktop }: {
                 rotate={{ angle: photo.adjust.straighten, onChange: (deg) => store.setStraighten(id, deg) }}
               />
             )}
+            {loaded && !showAuto && shaderParams && heal.overlay(shaderParams.lens, session, FRAME_WIDTH)}
             {!loaded && quick && <span className="spinner corner" />}
             {!loaded && !quick && (
               <>
@@ -1657,11 +1685,11 @@ function DetailView({ store, id, onEditInRawBoy, desktop }: {
               </>
             )}
             {isoLabel(photo) && <div className="preview-iso">{isoLabel(photo)}</div>}
-            {loaded && (showAuto || zoomed) && <PreviewLabel>{showAuto ? `Without ${develop}` : zoomLabel(session.zoomScale)}</PreviewLabel>}
+            {loaded && (showAuto || zoomed || heal.unhealed) && <PreviewLabel>{showAuto ? `Without ${develop}` : heal.unhealed ? 'Before healing' : zoomLabel(session.zoomScale)}</PreviewLabel>}
             {state.export && <progress className="export-progress" value={state.export.current} max={1} />}
           </Preview>
-          {index > 0 && <button type="button" className="nav prev" onClick={() => go(-1)} title="Previous (← or Backspace)">‹</button>}
-          {index < pages.length - 1 && <button type="button" className="nav next" onClick={() => go(1)} title="Next (→ or Space)">›</button>}
+          {index > 0 && !heal.open && <button type="button" className="nav prev" onClick={() => go(-1)} title="Previous (← or Backspace)">‹</button>}
+          {index < pages.length - 1 && !heal.open && <button type="button" className="nav next" onClick={() => go(1)} title="Next (→ or Space)">›</button>}
         </div>
         <aside className="sidebar auto-controls">
           {cropMode ? (
@@ -1688,7 +1716,7 @@ function DetailView({ store, id, onEditInRawBoy, desktop }: {
               }}
               onDone={() => setCropMode(false)}
             />
-          ) : (
+          ) : heal.open ? heal.panel(session) : (
           <>
           {histogramShown && <HistogramView histogram={histogram} active={clipWarning} onToggle={() => setClipWarning(!clipWarning)} />}
           {wide ? sections : (

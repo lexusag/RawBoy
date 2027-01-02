@@ -27,11 +27,13 @@ public struct SavedAuto: @unchecked Sendable {
     public var autoDenoise: Bool
     /** Generated film leaks/damage added in Auto (dice Leak), kept in the sidecar. */
     public var filmLeaks: [FilmLeak]
+    /** Healing brush strokes painted in Auto (a photo with RawBoy edits keeps them in those). */
+    public var healSpots: [HealSpot]
 
     public init(mode: LookMode = .looks, look: Look = Looks.natural, filmLook: Look = FilmLooks.portra400,
                 strength: Float = 100, adjust: Adjustments = .none, preset: Preset? = nil,
                 edits: [String: Any]? = nil, lensChoice: String? = nil, lensPreset: Preset? = nil, plain: Bool = false,
-                autoDenoise: Bool = false, filmLeaks: [FilmLeak] = []) {
+                autoDenoise: Bool = false, filmLeaks: [FilmLeak] = [], healSpots: [HealSpot] = []) {
         self.mode = mode
         self.look = look
         self.filmLook = filmLook
@@ -44,6 +46,7 @@ public struct SavedAuto: @unchecked Sendable {
         self.plain = plain
         self.autoDenoise = autoDenoise
         self.filmLeaks = filmLeaks
+        self.healSpots = healSpots
     }
 }
 
@@ -76,6 +79,7 @@ public enum AutoSidecar {
         if s.plain { o["plain"] = true }
         if s.autoDenoise { o["autoDenoise"] = true }
         if !s.filmLeaks.isEmpty { o["filmLeaks"] = FilmLeaks.toJson(s.filmLeaks) }
+        if !s.healSpots.isEmpty { o["healSpots"] = HealSpots.toJson(s.healSpots) }
         if s.lensChoice == Presets.noLensPreset {
             o["lens"] = Presets.noLensPreset
         } else if s.lensChoice != nil, let p = s.lensPreset {
@@ -146,6 +150,6 @@ public enum AutoSidecar {
             preset: preset(from: o["preset"]), edits: o["edits"] as? [String: Any],
             lensChoice: lensString == Presets.noLensPreset ? Presets.noLensPreset : lensPreset?.id, lensPreset: lensPreset,
             plain: o["plain"] as? Bool == true, autoDenoise: o["autoDenoise"] as? Bool == true,
-            filmLeaks: FilmLeaks.parseLeaks(o["filmLeaks"]))
+            filmLeaks: FilmLeaks.parseLeaks(o["filmLeaks"]), healSpots: HealSpots.parse(o["healSpots"]))
     }
 }

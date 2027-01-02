@@ -199,7 +199,9 @@ struct EditorScreen: View {
             commands.healOpen = m == .heal
             commands.censorOpen = m == .censor
             commands.cropOpen = m == .geometry
-            if m != .heal {
+            if m == .heal {
+                healBrush.radius = HealBrush.sessionRadius  // the size last chosen, in Auto too
+            } else {
                 retouchCheckMode = .off
                 pickingHealSource = false
             }

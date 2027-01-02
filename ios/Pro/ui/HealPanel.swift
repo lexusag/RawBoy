@@ -67,6 +67,8 @@ struct HealPanel: View {
     var pickingSource: Bool = false
     let working: Bool
     let zoomed: Bool
+    /** Where automatic healing is, at the end of the Mac's first note; nil where there is none (Auto). */
+    var autoHint: String? = "For automatic spots and bumps, use Auto healing in Portrait."
     let actions: HealPanelActions
 
     private var spotIndex: Int? { spots.firstIndex { $0.id == selectedId } }
@@ -217,7 +219,7 @@ struct HealPanel: View {
 
                     if spots.isEmpty {
                         #if os(macOS)
-                        Note(modeHint(uiMode) + " Option-click on the photo to sample a source. Keys: 1 Heal, 2 Clone, [ ] size, Shift-[ ] feather, \\ compare, V visualize spots, H pins. For automatic spots and bumps, use Auto healing in Portrait.")
+                        Note(modeHint(uiMode) + " Option-click on the photo to sample a source. Keys: 1 Heal, 2 Clone, [ ] size, Shift-[ ] feather, \\ compare, V visualize spots, H pins." + (autoHint.map { " " + $0 } ?? ""))
                         #else
                         Note(modeHint(uiMode) + " Tap or drag on the photo to heal. Use Pick source to sample a donor point, and pinch to zoom in.")
                         #endif

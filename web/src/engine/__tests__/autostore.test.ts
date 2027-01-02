@@ -1055,3 +1055,101 @@ describe('Auto presets keep brush edits', () => {
 });
 
 
+
+describe('Auto healing brush', () => {
+  const analysis = async () => {
+    const { developParams } = await import('../develop/DevelopParams');
+    const defaults = developParams({});
+    return { defaults, autoBase: defaults, stats: { hasFace: false }, noise: { luma: 0, chroma: 0 }, lens: { lensName: '', width: 6000, height: 4000 } };
+  };
+  const setup = async () => {
+    const { AutoStore, healSpotsIn, paramsOf, isUnedited } = await import('../../ui/auto/AutoStore');
+    const { newHealSpot } = await import('../develop/HealSpots');
+    vi.stubGlobal('window', { setTimeout: () => 1 });
+    vi.stubGlobal('requestAnimationFrame', () => 1);
+    vi.stubGlobal('cancelAnimationFrame', () => {});
+    const store = new AutoStore();
+    store.add([new File(['a'], 'a.CR2'), new File(['b'], 'b.CR2')]);
+    const a = await analysis();
+    const set = store as unknown as { updatePhoto: (id: string, f: (p: object) => object) => void };
+    for (const p of store.state.photos) set.updatePhoto(p.id, (q) => ({ ...q, analysis: a }));
+    store.openDetail = () => {}; // would decode the file
+    const photo = (i: number) => store.state.photos[i];
+    return { store, photo, healSpotsIn, paramsOf, isUnedited, spot: (x = 0.5) => newHealSpot(x, 0.5, 0.004, null) };
+  };
+
+  it('a stroke is one undo step, develops with the look, and stays when the look changes', async () => {
+    const { store, photo, healSpotsIn, paramsOf, spot } = await setup();
+    const { Looks } = await import('../auto/looks/Look');
+    const id = photo(0).id;
+    const s = spot();
+    expect(store.addHeal(id, s)).toBe(true);
+    store.extendHeal(id, s.id, [0.51, 0.5]);
+    store.extendHeal(id, s.id, [0.52, 0.5]);
+    store.flushHeal();
+    expect(healSpotsIn(photo(0))[0].path).toEqual([0.51, 0.5, 0.52, 0.5]);
+    expect(paramsOf(photo(0))!.healSpots).toHaveLength(1);
+    store.setLook(id, Looks.NATURAL);
+    expect(paramsOf(photo(0))!.healSpots).toHaveLength(1);
+    store.undo(id);
+    expect(healSpotsIn(photo(0))).toHaveLength(1);
+    store.undo(id);
+    expect(photo(0).healSpots).toBeUndefined();
+    store.redo(id);
+    expect(healSpotsIn(photo(0))[0].path).toHaveLength(4); // the whole stroke, not only its first point
+  });
+
+  it('Apply to all and Copy previous never copy strokes, and leave the other photo its own', async () => {
+    const { store, photo, healSpotsIn, spot } = await setup();
+    store.addHeal(photo(0).id, spot(0.2));
+    store.applyLookToAll(photo(0).id);
+    expect(healSpotsIn(photo(1))).toEqual([]);
+    store.addHeal(photo(1).id, spot(0.8));
+    store.applyLookToAll(photo(0).id);
+    store.copyPrevious(photo(1).id);
+    expect(healSpotsIn(photo(1)).map((s) => s.x)).toEqual([0.8]);
+  });
+
+  it('a photo with RawBoy edits keeps its strokes in them, and edits from Pro replace the ones painted here', async () => {
+    const { store, photo, healSpotsIn, paramsOf, spot } = await setup();
+    const id = photo(0).id;
+    store.addHeal(id, spot(0.2));
+    const edits = paramsOf(photo(0))!;
+    store.receiveEdits(photo(0).file, edits, id);
+    expect(photo(0).healSpots).toBeUndefined();
+    store.addHeal(id, spot(0.3));
+    expect(photo(0).edits!.healSpots.map((s) => s.x)).toEqual([0.2, 0.3]);
+    store.removeHeal(id, healSpotsIn(photo(0))[0].id);
+    expect(paramsOf(photo(0))!.healSpots.map((s) => s.x)).toEqual([0.3]);
+    store.clearHeal(id);
+    expect(healSpotsIn(photo(0))).toEqual([]);
+  });
+
+  it('a cancelled stroke leaves no redo step, and the limit holds', async () => {
+    const { store, photo, healSpotsIn, spot } = await setup();
+    const { MAX_HEAL_SPOTS } = await import('../develop/HealSpots');
+    const id = photo(0).id;
+    store.addHeal(id, spot());
+    store.cancelHeal(id);
+    expect([healSpotsIn(photo(0)).length, store.canUndo(id), store.canRedo(id)]).toEqual([0, false, false]);
+    for (let i = 0; i < MAX_HEAL_SPOTS; i++) expect(store.addHeal(id, spot())).toBe(true);
+    expect(store.addHeal(id, spot())).toBe(false);
+  });
+
+  it('strokes reach the sidecar and come back; a photo with one is edited; Reset all clears them', async () => {
+    const { store, photo, isUnedited, spot } = await setup();
+    const { decodeAuto, encodeAuto } = await import('../../ui/auto/AutoSidecar');
+    const { resetTo } = await import('../auto/AutoReset');
+    const { Looks } = await import('../auto/looks/Look');
+    expect(encodeAuto(photo(0))).not.toContain('healSpots');
+    store.addHeal(photo(0).id, spot());
+    const back = decodeAuto(encodeAuto(photo(0)))!;
+    const { id: _id, ...stroke } = photo(0).healSpots![0];
+    expect(back.healSpots).toHaveLength(1);
+    expect(back.healSpots![0]).toMatchObject(stroke);
+    const plain = { ...photo(1), plain: true, look: Looks.NATURAL };
+    expect(isUnedited(plain)).toBe(true);
+    expect(isUnedited({ ...plain, healSpots: [spot()] })).toBe(false);
+    expect(resetTo(photo(0), { kind: 'asIs' }).healSpots).toBeUndefined();
+  });
+});

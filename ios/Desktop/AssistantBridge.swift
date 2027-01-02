@@ -409,6 +409,10 @@ final class AssistantBridge: ObservableObject, AssistantHost, AssistantPhotoHost
                 auto.message = "Finish Crop & rotate before marking OK for Claude."
                 return
             }
+            if auto.healing {
+                auto.message = "Put the healing brush down before marking OK for Claude."
+                return
+            }
             if auto.sessionReady != ids[0] || auto.session.isHealingOrRetouching {
                 auto.message = "Wait for the photo to finish loading, healing or retouching before marking."
                 return

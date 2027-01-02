@@ -317,6 +317,7 @@ struct DesktopCommands: Commands {
             Button("Previous Photo") { auto.page(-1) }.keyboardShortcut(.leftArrow, modifiers: []).disabled(!autoReady || auto.selected == nil)
             Button("Next Photo") { auto.page(1) }.keyboardShortcut(.rightArrow, modifiers: []).disabled(!autoReady || auto.selected == nil)
             Button("Crop & Rotate Photo") { auto.requestCrop() }.disabled(!autoReady || auto.selected == nil || auto.sessionReady != auto.selected)
+            Button("Healing Brush on Photo (B)") { auto.toggleHealing() }.disabled(!autoReady || auto.selected == nil || auto.sessionReady != auto.selected)
             Button("Remove Photo from Batch") { if let id = auto.selected { auto.removeOpened(id) } }
                 .keyboardShortcut(.deleteForward, modifiers: []).disabled(!autoReady || auto.selected == nil)
             Button("Edit in Pro (E)") { model.editInPro() }.keyboardShortcut(.return, modifiers: .command)
@@ -439,7 +440,7 @@ struct DesktopCommands: Commands {
                     let targets: [String] = auto.selected.map { [$0] } ?? auto.photos.filter { auto.selection.contains($0.id) }.map(\.id)
                     let targetPhotos = targets.compactMap { auto.photo($0) }
                     let allAnalysed = !targetPhotos.isEmpty && targetPhotos.count == targets.count && targetPhotos.allSatisfy { $0.analysis != nil }
-                    let detailBlocked = auto.selected.map { id in auto.cropping || auto.sessionReady != id || auto.session.isHealingOrRetouching } ?? false
+                    let detailBlocked = auto.selected.map { id in auto.cropping || auto.healing || auto.sessionReady != id || auto.session.isHealingOrRetouching } ?? false
                     let allMarked = allAnalysed && targets.allSatisfy { auto.claudeCheckedIDs.contains($0) }
                     let title: String = {
                         if targets.count > 1 {

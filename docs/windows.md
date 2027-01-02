@@ -57,7 +57,7 @@ section with edits; its Reset takes back that section only. Narrower windows hav
 | Z, wheel | 100 %, zoom | the same |
 | `\`, Y | As shot, before/after slider | |
 | F or Tab | Photo only | |
-| C, V, B | Crop, Masks, Healing brush | C: Crop |
+| C, V, B | Crop, Masks, Healing brush | C: Crop, B: Healing brush |
 | `=` `-` `0` | Exposure up, down, back (Shift: larger steps) | Brightness, for the selected photos too |
 | Shift+C | Edits of the photo before | the same |
 | Ctrl+C, Ctrl+V | Copy and paste edits, also between Pro and Auto | the same |

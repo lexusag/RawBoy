@@ -104,6 +104,11 @@ struct AutoPhoto: Identifiable {
     var editsExtras = EditsExtras()
     /** Generated film leaks/damage added in Auto (`🎲 Leak`), layered over the developed photo. */
     var filmLeaks: [FilmLeak] = []
+    /**
+     * Healing brush strokes painted in Auto (RawBoy Desktop): the photo's own, so a look or preset change keeps them and nothing copies
+     * them. A photo with RawBoy edits keeps its strokes in those ([healStrokes] is whichever applies).
+     */
+    var healSpots: [HealSpot] = []
     #if os(macOS)
     /** File size and nanosecond mtime read when this photo was analysed (macOS OK-for-Claude guard). */
     var analyzedFileStamp: (size: Int64, modNanos: Int64)?
@@ -125,6 +130,7 @@ struct AutoPhoto: Identifiable {
         s.plain = plain
         s.autoDenoise = autoDenoise
         s.filmLeaks = filmLeaks
+        s.healSpots = healSpots
         // Against the global defaults, as the web keeps them, so reading them back needs no analysis.
         s.edits = edits.flatMap { Edits.encode($0, defaults: DevelopParams(), keepEmpty: true, extras: editsExtras.values) }
             .flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
@@ -149,7 +155,14 @@ struct AutoPhoto: Identifiable {
      * which raws added As is start with, doesn't count either.
      */
     var isUnedited: Bool {
-        plain && activeLook.id == Looks.natural.id && preset == nil && lensPreset == nil && edits == nil && filmLeaks.isEmpty && adjust == .none
+        plain && activeLook.id == Looks.natural.id && preset == nil && lensPreset == nil && edits == nil && filmLeaks.isEmpty && healSpots.isEmpty
+            && adjust == .none
+    }
+
+    /** The healing brush strokes the photo has now: its RawBoy edits' when it has edits, else its own. */
+    var healStrokes: [HealSpot] {
+        get { edits?.healSpots ?? healSpots }
+        set { if edits != nil { edits?.healSpots = newValue } else { healSpots = newValue } }
     }
 
     /** Generated film leaks on this photo: rolled in Auto, in its RawBoy edits, or from a preset (web's hasFilmLeak). */
@@ -210,6 +223,7 @@ struct AutoPhoto: Identifiable {
                                       preset: preset, lensPreset: lensPreset,
                                       noise: useAutoNoise ? a.noise : .none, iso: useAutoNoise ? a.stats.iso : 0)
         if !filmLeaks.isEmpty { out.filmLeaks = filmLeaks }
+        if !healSpots.isEmpty { out.healSpots = healSpots }
         return out
     }
 }
@@ -231,13 +245,14 @@ private struct Develop: Equatable {
     var looksApplied: Bool
     var autoDenoise: Bool
     var filmLeaks: [FilmLeak]
+    var healSpots: [HealSpot]
 }
 
 private extension AutoPhoto {
     var develop: Develop {
         get {
             Develop(look: look, mode: mode, filmLook: filmLook, strength: strength, adjust: adjust, preset: preset, edits: edits,
-                    looksApplied: looksApplied, autoDenoise: autoDenoise, filmLeaks: filmLeaks)
+                    looksApplied: looksApplied, autoDenoise: autoDenoise, filmLeaks: filmLeaks, healSpots: healSpots)
         }
         set {
             look = newValue.look
@@ -250,6 +265,7 @@ private extension AutoPhoto {
             looksApplied = newValue.looksApplied
             autoDenoise = newValue.autoDenoise
             filmLeaks = newValue.filmLeaks
+            healSpots = newValue.healSpots
         }
     }
 
@@ -257,6 +273,7 @@ private extension AutoPhoto {
     mutating func reset(to target: AutoReset.Target) {
         AutoReset.apply(target, look: &look, mode: &mode, filmLook: &filmLook, strength: &strength, adjust: &adjust, preset: &preset)
         edits = nil
+        healSpots = []
         looksApplied = true
     }
 
@@ -626,6 +643,7 @@ final class AutoViewModel: ObservableObject {
         p.plain = s.plain
         p.autoDenoise = s.autoDenoise
         p.filmLeaks = s.filmLeaks
+        p.healSpots = s.healSpots
         if let e = s.edits, let data = try? JSONSerialization.data(withJSONObject: e),
            let decoded = Edits.decodeAll(String(decoding: data, as: UTF8.self), defaults: DevelopParams()) {
             p.edits = decoded.params
@@ -900,6 +918,7 @@ final class AutoViewModel: ObservableObject {
             $0.edits = params
             $0.adjust = .none
             $0.filmLeaks = []
+            $0.healSpots = []
             $0.looksApplied = true
         }
         if p.analysis != nil { openDetail(p.id) }
@@ -1149,6 +1168,19 @@ final class AutoViewModel: ObservableObject {
 
     func requestCrop() { if selected != nil, export == nil { cropRequest += 1 } }
 
+    /** The healing brush is open in the photo view (RawBoy Desktop); like Crop & rotate it ends when the photo changes. */
+    @Published var healing = false
+
+    /** B, the bar and the menu: picks the healing brush up (once the photo is decoded), or puts it down. */
+    func toggleHealing() {
+        if healing {
+            healing = false
+        } else if let id = selected, sessionReady == id, export == nil {
+            cropping = false
+            healing = true
+        }
+    }
+
     /** Moves the grid's focus by [dx] photos and [dy] rows (the first arrow press focuses the first photo). */
     func moveFocus(dx: Int, dy: Int) {
         let photos = shown
@@ -1175,7 +1207,7 @@ final class AutoViewModel: ObservableObject {
 
     /** Left and right in the photo view: the previous or next analysed photo. */
     func page(_ delta: Int) {
-        guard let id = selected, export == nil, !cropping else { return }
+        guard let id = selected, export == nil, !cropping, !healing else { return }
         let pages = shown.filter { $0.analysis != nil }
         guard let i = pages.firstIndex(where: { $0.id == id }), pages.indices.contains(i + delta) else { return }
         openDetail(pages[i + delta].id)
@@ -1187,6 +1219,8 @@ final class AutoViewModel: ObservableObject {
             clearSelection()
         } else if cropping {
             cropping = false
+        } else if healing {
+            healing = false
         } else if selected != nil {
             focusedId = selected
             closeDetail()
@@ -1284,6 +1318,53 @@ final class AutoViewModel: ObservableObject {
                 setAdjust(id, force: true) { $0.warmth = wb.warmth; $0.tint = wb.tint }
             }
         }
+    }
+
+    // MARK: - Healing brush (see HealSpots.swift; as EditorViewModel's in Pro)
+
+    /** Starts a stroke on photo [id] (up to HealSpots.maxSpots); returns its id, nil when full or exporting. */
+    func addHeal(_ id: String, _ spot: HealSpot) -> String? {
+        guard export == nil, let p = photo(id), p.healStrokes.count < HealSpots.maxSpots else { return nil }
+        changeDevelop(id, force: true) { $0.healStrokes.append(spot) }
+        return spot.id
+    }
+
+    /** Changes stroke [spot]: a slider or a drag, or one undo step of its own with [force] (a button). */
+    func updateHeal(_ id: String, _ spot: String, force: Bool = false, _ change: (inout HealSpot) -> Void) {
+        guard export == nil, let p = photo(id), p.healStrokes.contains(where: { $0.id == spot }) else { return }
+        changeDevelop(id, force: force) { p in
+            var strokes = p.healStrokes
+            if let i = strokes.firstIndex(where: { $0.id == spot }) { change(&strokes[i]) }
+            p.healStrokes = strokes
+        }
+    }
+
+    /** The stroke grows by flat x, y image fractions: part of the undo step addHeal started, however slow the stroke. */
+    func extendHeal(_ id: String, _ spot: String, _ points: [Float]) {
+        guard export == nil, let p = photo(id), p.healStrokes.contains(where: { $0.id == spot }) else { return }
+        changeDevelop(id, force: nil) { p in
+            var strokes = p.healStrokes
+            if let i = strokes.firstIndex(where: { $0.id == spot }) {
+                strokes[i].path = Array((strokes[i].path + points).prefix(HealSpots.maxPoints * 2))
+            }
+            p.healStrokes = strokes
+        }
+    }
+
+    /** A stroke that turned into a pinch: gone, with no Redo. */
+    func cancelHeal(_ id: String, _ spot: String) {
+        guard let p = photo(id), p.healStrokes.contains(where: { $0.id == spot }), let before = histories[id]?.drop() else { return }
+        changeDevelop(id, force: nil) { $0.develop = before }
+    }
+
+    func removeHeal(_ id: String, _ spot: String) {
+        guard export == nil, let p = photo(id), p.healStrokes.contains(where: { $0.id == spot }) else { return }
+        changeDevelop(id, force: true) { $0.healStrokes.removeAll { $0.id == spot } }
+    }
+
+    func clearHeal(_ id: String) {
+        guard export == nil, let p = photo(id), !p.healStrokes.isEmpty else { return }
+        changeDevelop(id, force: true) { $0.healStrokes = [] }
     }
 
     func canUndo(_ id: String) -> Bool { histories[id]?.canUndo ?? false }
@@ -1766,7 +1847,10 @@ final class AutoViewModel: ObservableObject {
 
     func openDetail(_ id: String) {
         guard let p = photo(id), p.analysis != nil, export == nil else { return }
-        if selected != id { cropping = false }
+        if selected != id {
+            cropping = false
+            healing = false
+        }
         selected = id
         preloadNeighbours(id)
         if let n = next, n.id != id, sessionReady != id { discardNext() }
@@ -1823,6 +1907,7 @@ final class AutoViewModel: ObservableObject {
 
     func closeDetail() {
         cropping = false
+        healing = false
         session.exitZoom()
         // The grid comes back scrolled to the photo just viewed (it also carries the keyboard focus).
         if let selected { focusedId = selected }
@@ -1990,8 +2075,8 @@ final class AutoViewModel: ObservableObject {
 
     private func exportOne(_ p: AutoPhoto, _ settings: ExportSettings) async throws -> URL {
         guard let a = p.analysis, let params = p.params else { throw RawImageError(message: "not analysed") }
-        if p.edits != nil || PortraitWeights.of(params).isActive || Masks.maxLayerRetouch(params.masks) > 0 {
-            // RawBoy edits can hold painted masks, lens blur and healing strokes, which the session builds (as Pro's export does).
+        if p.edits != nil || !params.healSpots.isEmpty || PortraitWeights.of(params).isActive || Masks.maxLayerRetouch(params.masks) > 0 {
+            // Healing brush strokes, and RawBoy edits, which can hold painted masks and lens blur too: things the session builds (as Pro's export does).
             // Portrait retouch's map is made by the session too, from its preview and skin mask, as the photo view shows it.
             defer { session.close() }
             _ = try await session.open(p.url) { _ in params }
