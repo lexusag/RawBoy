@@ -2,6 +2,7 @@ package app.rawboy.camera.capture
 
 import android.content.Context
 import app.rawboy.camera.platform.RawVideoStream
+import app.rawboy.lens.FrameAspect
 import app.rawboy.rawvideo.RawVideoFormat
 
 /**
@@ -159,6 +160,23 @@ object VideoCaptureEngines {
         motionData -> RawVideoFormat.Framing.OPEN_GATE_4_3
         uhd -> RawVideoFormat.Framing.UHD_16_9
         else -> RawVideoFormat.Framing.HD_16_9
+    }
+
+    /**
+     * The sensor area a RAW take of [shape] records. With motion data it is the whole 4:3 frame whatever the shape (the
+     * stabilizer cuts its 16:9 out of it).
+     */
+    fun crop(sensorW: Int, sensorH: Int, motionData: Boolean, uhd: Boolean, shape: FrameAspect): RawVideoFormat.CropRect {
+        if (motionData) return RawVideoFormat.computeCrop(sensorW, sensorH, framing(true, uhd))
+        val (long, short) = RawVideoFormat.shapeSize(shape, uhd)
+        return RawVideoFormat.computeCrop(sensorW, sensorH, long.toFloat() / short)
+    }
+
+    /** The file's size for that take, turned by [rotation] (degrees) when the phone was held upright. */
+    fun outputSize(motionData: Boolean, uhd: Boolean, shape: FrameAspect, rotation: Int): Pair<Int, Int> {
+        if (motionData) return RawVideoFormat.outputSize(framing(true, uhd), rotation)
+        val (long, short) = RawVideoFormat.shapeSize(shape, uhd)
+        return if (rotation % 180 != 0) short to long else long to short
     }
 
     /**

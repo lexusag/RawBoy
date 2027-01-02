@@ -1944,7 +1944,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             withContext(Dispatchers.IO) {
                 VideoRecorder.create(
                     app, turns, withAudio, flat, variant, debug, quality,
-                    fullFrame = motionData, uhd = uhd, fps = fps, tenBit = tenBit,
+                    fullFrame = motionData, uhd = uhd, fps = fps, tenBit = tenBit, shape = current.videoShape,
                 )
             }
         } catch (e: NoEncoderException) {
@@ -2131,8 +2131,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     /** The viewfinder's frame while video mode records RAW: the binned raw, cropped to what the take records. */
     private fun rawVideoFrame(inf: CameraController.Info, gen: Int): ViewfinderRenderer.Frame {
-        val crop = RawVideoTake.cropOf(inf, current.videoMotionData, uhd = false)
+        val crop = RawVideoTake.cropOf(inf, current.videoMotionData, uhd = false, shape = current.videoShape)
         val (cx, cy) = RawVideoFormat.cropFractions(crop, inf.rawSize.width, inf.rawSize.height, 0)
+        controller.rawViewCrop = cx to cy
         val turned = inf.sensorOrientation % 180 != 0
         return ViewfinderRenderer.Frame(
             bufferWidth = (inf.rawSize.width * cx / 2f).toInt().coerceAtLeast(1),
@@ -2197,6 +2198,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             viewfinder = rawFrames,
             flatGainEv = { activeManual()?.developEv ?: takeDigitalEv },
             zoom = { _zoom.value },
+            shape = s.videoShape,
         )
         stopRequested = false
         rawStarting = true
@@ -4388,6 +4390,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     fun setShortSideSprockets(on: Boolean) = change { it.copy(shortSideSprockets = on) }
     fun setExtremeHalation(on: Boolean) = change { it.copy(extremeHalation = on) }
     fun setFrameAspect(aspect: app.rawboy.lens.FrameAspect) = change { it.copy(frameAspect = aspect) }
+    /** The shape video records; fixed while a take runs. */
+    fun setVideoAspect(aspect: app.rawboy.lens.FrameAspect) {
+        if (_recordingMs.value != null) return
+        change { it.copy(videoAspect = aspect) }
+        // RAW video's viewfinder is cut to the take's shape when the session starts.
+        syncVideoSession()
+    }
     fun setPhotoFrame(frame: PhotoFrame) = change {
         it.copy(
             photoFrame = frame,
@@ -4460,9 +4469,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             tiltFilter.reset()
             _tilt.value = null
         }
-        if (prev.videoMotionData != next.videoMotionData) {
-            applyStabilization()
-            if (_recordingMs.value == null) syncVideoSession()
+        if (prev.videoMotionData != next.videoMotionData) applyStabilization()
+        // Easy mode records 16:9 without motion data, whatever is stored.
+        if (_recordingMs.value == null && (prev.videoMotionData != next.videoMotionData || prev.videoShape != next.videoShape)) {
+            syncVideoSession()
         }
         syncSnapFocus()
         syncRawRing()
@@ -4600,6 +4610,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 videoStabilizationMode = prev.videoStabilizationMode, video4k = prev.video4k,
                 videoFps = prev.videoFps, videoTenBit = prev.videoTenBit,
                 videoHorizonLock = prev.videoHorizonLock, videoSavedFiles = prev.videoSavedFiles,
+                videoAspect = prev.videoAspect,
             ) else it
         }
         change { next }
@@ -4649,7 +4660,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
         if (!recording) {
             if (prev.videoFps != next.videoFps) controller.setVideoFps(activeVideoFps())
-            if (prev.video4k != next.video4k || prev.videoTenBit != next.videoTenBit || prev.videoMotionData != next.videoMotionData) {
+            if (prev.video4k != next.video4k || prev.videoTenBit != next.videoTenBit ||
+                prev.videoMotionData != next.videoMotionData || prev.videoShape != next.videoShape
+            ) {
                 syncVideoSession()
             }
         }

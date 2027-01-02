@@ -1,5 +1,6 @@
 package app.rawboy.rawvideo
 
+import app.rawboy.lens.FrameAspect
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -51,13 +52,32 @@ object RawVideoFormat {
     fun computeCrop(sensorW: Int, sensorH: Int, framing: Framing): CropRect {
         // Open gate keeps every row, whatever the sensor's exact aspect (4080 × 3072 isn't quite 4:3).
         if (framing == Framing.OPEN_GATE_4_3) return snapCrop(sensorW, sensorH, sensorW, sensorH)
+        return computeCrop(sensorW, sensorH, framing.aspect)
+    }
+
+    /** The largest centred area of [aspect] (width over height, sensor landscape) on the sensor. */
+    fun computeCrop(sensorW: Int, sensorH: Int, aspect: Float): CropRect {
         val fullAspect = sensorW.toFloat() / sensorH
-        return if (fullAspect >= framing.aspect) {
-            // A sensor wider than the framing (rare): full height, centred width.
-            snapCrop(sensorW, sensorH, (sensorH * framing.aspect).roundToInt(), sensorH)
+        return if (fullAspect >= aspect) {
+            // A sensor wider than the picture: full height, centred width.
+            snapCrop(sensorW, sensorH, (sensorH * aspect).roundToInt(), sensorH)
         } else {
-            snapCrop(sensorW, sensorH, sensorW, (sensorW / framing.aspect).roundToInt())
+            snapCrop(sensorW, sensorH, sensorW, (sensorW / aspect).roundToInt())
         }
+    }
+
+    /**
+     * The file's size, long side to short, for a video of [shape] ([FrameAspect.FULL] is 4:3 here): inside 1920 x 1080
+     * ([uhd]: 3840 x 2160), so 16:9 and wider keep the long side and narrower shapes the short one. Multiples of 8, as
+     * the encoders take them.
+     */
+    fun shapeSize(shape: FrameAspect, uhd: Boolean): Pair<Int, Int> {
+        val ratio = if (shape == FrameAspect.FULL) 4f / 3f else shape.ratio
+        val maxLong = if (uhd) 3840 else 1920
+        val maxShort = if (uhd) 2160 else 1080
+        val long = min(maxLong, (maxShort * ratio).roundToInt()) and 7.inv()
+        val short = min(maxShort, (maxLong / ratio).roundToInt()) and 7.inv()
+        return long to short
     }
 
     /**

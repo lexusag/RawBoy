@@ -316,7 +316,6 @@ fun CameraScreen(
     val recordingMs by vm.recordingMs.collectAsStateWithLifecycle()
     val videoSaving by vm.videoSaving.collectAsStateWithLifecycle()
     val videoSink by vm.videoSink.collectAsStateWithLifecycle()
-    val video16x9Stream by vm.video16x9Stream.collectAsStateWithLifecycle()
     val thermalWarning by vm.thermalWarning.collectAsStateWithLifecycle()
     val heat by vm.heat.collectAsStateWithLifecycle()
     val recordingScreenFps by vm.recordingScreenFps.collectAsStateWithLifecycle()
@@ -794,8 +793,11 @@ fun CameraScreen(
                         maxFps = if (seriesDark) 1 else if (recordingScreenFps > 0) recordingScreenFps else if (heat.previewFps24) 24 else 0,
                         screenScaleCap = recordingScreenScale,
                     )
-                    // Shade what a 16:9 clip will crop off only when the camera streams 4:3 without motion data.
-                    if (videoMode && !video16x9Stream && !shown.videoMotionData) FrameShade(if (turns % 2 == 1) 16f / 9f else 9f / 16f)
+                    // Shade what the video's shape crops off the camera's stream (RAW video's is already cut to it).
+                    val videoTarget = videoTargetOf(shown.videoShape, turns)
+                    if (videoMode && !shown.videoMotionData && kotlin.math.abs(pictureAspect / videoTarget - 1f) > 0.02f) {
+                        FrameShade(videoTarget)
+                    }
                     // Photos: shade what the chosen frame shape (1:1, 16:9...) crops off the saved JPEG.
                     if (!videoMode && shown.frameAspect != FrameAspect.FULL) FrameShade(FrameAspect.shown(shown.frameAspect, pictureAspect))
                     // Enhanced records the whole 4:3 frame: a thin line shows the steadied 16:9 video's frame.
@@ -1011,7 +1013,14 @@ fun CameraScreen(
                         shownFocus?.let { (x, y) -> FocusRing(x, y, if (dragPoint != null) null else afState, focusSize, searching = trackSearching && dragPoint == null) }
                         loupe?.let { LoupeFrame(it, focusSize) }
                     }
-                    if (shown.showGrid) GridOverlay(if (videoMode) FrameAspect.FULL else shown.frameAspect, Modifier.matchParentSize())
+                    if (shown.showGrid) {
+                        // Video's thirds are of the recorded shape (4:3 too, which FrameAspect.FULL doesn't crop to).
+                        val videoKept = videoMode && !shown.videoMotionData
+                        GridOverlay(
+                            if (videoMode) FrameAspect.FULL else shown.frameAspect, Modifier.matchParentSize(),
+                            target = if (videoKept) videoTargetOf(shown.videoShape, turns) else null,
+                        )
+                    }
                     if (shown.showLevel) LiveLevelOverlay(vm, Modifier.matchParentSize().turned(turns))
                     // Shutter blink over the viewfinder.
                     if (blink.value > 0f) {
@@ -2333,6 +2342,12 @@ private fun VideoFrameGuide(target: Float) {
     }
 }
 
+/** Width over height, as the window shows it, of video's [shape] ([FrameAspect.FULL] is 4:3) at [turns] quarter turns. */
+private fun videoTargetOf(shape: FrameAspect, turns: Int): Float {
+    val ratio = if (shape == FrameAspect.FULL) 4f / 3f else shape.ratio
+    return if (turns % 2 == 1) ratio else 1f / ratio
+}
+
 /**
  * Dims the parts of the viewfinder outside [target] (width / height as the window shows it): a 16:9 clip's frame, or the
  * photo's chosen [FrameAspect].
@@ -3185,6 +3200,19 @@ private fun SettingsContent(settings: CameraSettings, vm: CameraViewModel, recor
                 label = { it.label },
                 onSelect = vm::setVideoQuality,
                 enabled = !recording,
+            )
+            SettingChoice(
+                title = "Video shape",
+                subtitle = if (settings.videoMotionData) {
+                    "Enhanced stabilization records 16:9"
+                } else {
+                    "Other shapes are cut from the middle; held upright they stand upright"
+                },
+                options = FrameAspect.PANEL_ORDER,
+                selected = settings.videoShape,
+                label = { it.panelLabel },
+                onSelect = vm::setVideoAspect,
+                enabled = !recording && !settings.videoMotionData,
             )
             if (video24fps) {
                 SettingChoice(
@@ -5422,12 +5450,19 @@ private val SCREEN_FLASH_COLOUR = Color(0xFFFFF4E6)
 
 /** Thin lines at the thirds of the viewfinder; they take no touches. */
 @Composable
-private fun GridOverlay(aspect: FrameAspect, modifier: Modifier = Modifier) {
+private fun GridOverlay(aspect: FrameAspect, modifier: Modifier = Modifier, target: Float? = null) {
     Canvas(modifier) {
         val line = Color.White.copy(alpha = 0.45f)
         val w = 1.dp.toPx()
         // The thirds of what the photo keeps, not of the whole viewfinder.
-        val kept = FrameAspect.shownRect(aspect, size.width, size.height)
+        // [target] (width / height) is the rectangle FrameShade leaves clear.
+        val kept = if (target == null) {
+            FrameAspect.shownRect(aspect, size.width, size.height)
+        } else {
+            val kw = minOf(size.width, size.height * target)
+            val kh = minOf(size.height, size.width / target)
+            FrameAspect.Shown((size.width - kw) / 2f, (size.height - kh) / 2f, kw, kh)
+        }
         for (i in 1..2) {
             val x = kept.x + kept.width * i / 3f
             val y = kept.y + kept.height * i / 3f

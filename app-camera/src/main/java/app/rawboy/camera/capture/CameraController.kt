@@ -448,6 +448,13 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
     var rawVideoSession = false
         private set
 
+    /**
+     * In [rawVideoSession]: the share of the sensor's width and height the viewfinder shows (the take's shape), so a tap
+     * lands where it was made; null = as the preview.
+     */
+    @Volatile
+    var rawViewCrop: Pair<Float, Float>? = null
+
     /** While recording RAW video: gets every streamed frame (camera thread), with its levels and post-raw boost. */
     @Volatile
     var rawVideoRecorder: LiveRawVideoRecorder? = null
@@ -4537,9 +4544,10 @@ class CameraController(context: Context, private val platform: CameraPlatform) :
 
     private fun CaptureRequest.Builder.setRegions(inf: Info, point: Pair<Float, Float>) {
         val (px, py) = uprightToBuffer(inf.sensorOrientation, inf.isFront, point.first, point.second)
-        // Preview -> whole sensor, when the preview shows a centre crop.
-        val bx = 0.5f + (px - 0.5f) * inf.previewCropX
-        val by = 0.5f + (py - 0.5f) * inf.previewCropY
+        // Viewfinder -> whole sensor, when it shows a centre crop.
+        val (cropX, cropY) = rawViewCrop.takeIf { rawVideoSession } ?: (inf.previewCropX to inf.previewCropY)
+        val bx = 0.5f + (px - 0.5f) * cropX
+        val by = 0.5f + (py - 0.5f) * cropY
         val a = if (streamingPhysical != null) inf.regionArray else inf.activeArray
         // Squares around the point (MeterArea.Spot), moved inside the sensor near an edge rather than cut off.
         fun region(size: Float): MeteringRectangle {

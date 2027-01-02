@@ -12,6 +12,7 @@ import app.rawboy.camera.Edition
 import app.rawboy.camera.VideoQuality
 import app.rawboy.gl.RawPreviewFrames
 import app.rawboy.gl.ShaderParams
+import app.rawboy.lens.FrameAspect
 import app.rawboy.motion.MotionLens
 import app.rawboy.motion.MotionRecording
 import app.rawboy.motion.MotionSensors
@@ -91,14 +92,16 @@ class RawVideoTake private constructor(
         val flatGainEv: () -> Float = { 0f },
         /** The viewfinder's digital zoom, asked per frame ([LiveRawVideoRecorder.Config.zoomOf]). */
         val zoom: () -> Float = { 1f },
+        /** The picture's shape ([RawVideoFormat.shapeSize]); ignored with [motionData]. */
+        val shape: FrameAspect = FrameAspect.SIXTEEN_NINE,
     )
 
     companion object {
         private const val TAG = "RawBoyVideo"
 
         /** The sensor area a take records (also what the viewfinder shows while video mode is RAW). */
-        fun cropOf(info: CameraController.Info, motionData: Boolean, uhd: Boolean): RawVideoFormat.CropRect =
-            RawVideoFormat.computeCrop(info.rawSize.width, info.rawSize.height, VideoCaptureEngines.framing(motionData, uhd))
+        fun cropOf(info: CameraController.Info, motionData: Boolean, uhd: Boolean, shape: FrameAspect): RawVideoFormat.CropRect =
+            VideoCaptureEngines.crop(info.rawSize.width, info.rawSize.height, motionData, uhd, shape)
 
         /**
          * Starts a take (blocking: the encoder and its GL thread come up, up to a few seconds), or returns null when no
@@ -115,10 +118,9 @@ class RawVideoTake private constructor(
 
         fun start(context: Context, r: Request, params: () -> ShaderParams?, sensors: MotionSensors?): RawVideoTake? {
             val inf = r.info
-            val framing = VideoCaptureEngines.framing(r.motionData, r.uhd)
-            val crop = RawVideoFormat.computeCrop(inf.rawSize.width, inf.rawSize.height, framing)
+            val crop = cropOf(inf, r.motionData, r.uhd, r.shape)
             val rotation = VideoCaptureEngines.rotation(inf.sensorOrientation, inf.isFront, r.deviceDegrees)
-            val (outW, outH) = RawVideoFormat.outputSize(framing, rotation)
+            val (outW, outH) = VideoCaptureEngines.outputSize(r.motionData, r.uhd, r.shape, rotation)
             val bitrate = if (r.uhd) VideoRecorder.uhdBitrate(r.quality, r.flat) else r.quality.bitrate(r.flat)
             val caps = LiveRawVideoRecorder.queryHardwareEncoders()
             val encoders = RecorderRules.encoderOrder(

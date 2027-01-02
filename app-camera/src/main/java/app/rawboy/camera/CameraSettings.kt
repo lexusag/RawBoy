@@ -160,6 +160,8 @@ data class CameraSettings(
      * shades what falls outside; the DNG keeps the whole sensor. [FrameAspect.FULL] (no crop) by default.
      */
     val frameAspect: FrameAspect = FrameAspect.FULL,
+    /** The shape video records ([FrameAspect.FULL] is 4:3 there). Read [videoShape]. */
+    val videoAspect: FrameAspect = FrameAspect.SIXTEEN_NINE,
     /** Date order for [PhotoFrame.DATE_STAMP] and [Pentax645Field.DATE]: `DD MM 'YY` by default. */
     val dateStampFormat: DateStampFormat = DateStampFormat.DMY,
     /** Visual style for [PhotoFrame.DATE_STAMP]: `Classic` (yellow-orange Digital-7) or `Red LED`. */
@@ -456,6 +458,9 @@ data class CameraSettings(
      */
     val videoMotionData: Boolean get() = videoStabilizationMode == VideoStabilizationMode.ENHANCED
 
+    /** The shape the next video records: Enhanced stabilization always saves 16:9. */
+    val videoShape: FrameAspect get() = if (videoMotionData) FrameAspect.SIXTEEN_NINE else videoAspect
+
     /** [videoStabilizationMode] without Enhanced (Optical in its place), for modes and phones that can't run it. */
     private val stabilizationWithoutMotion: VideoStabilizationMode
         get() = if (videoMotionData) VideoStabilizationMode.OPTICAL else videoStabilizationMode
@@ -510,6 +515,7 @@ data class CameraSettings(
             flatVideo = false,
             videoStabilizationMode = stabilizationWithoutMotion,
             video4k = false,
+            videoAspect = FrameAspect.SIXTEEN_NINE,
             rawViewfinder = false,
             rawVideoUntested = false,
             zslBurst = false,
@@ -538,6 +544,7 @@ data class CameraSettings(
             flatVideo = false,
             videoStabilizationMode = stabilizationWithoutMotion,
             video4k = false,
+            videoAspect = FrameAspect.SIXTEEN_NINE,
             zslBurst = false,
             burstHighlightBracket = false,
             saveDepth = false,
@@ -721,6 +728,7 @@ object CameraSettingsStore {
                     ?.takeIf { it != PhotoFrame.NONE }
                     ?: if (p.getBoolean("dateStamp", false)) PhotoFrame.DATE_STAMP else d.lastPhotoFrame),
             frameAspect = FrameAspect.byId(p.getString("frameAspect", d.frameAspect.id)),
+            videoAspect = FrameAspect.byId(p.getString("videoAspect", d.videoAspect.id)),
             dateStampFormat = runCatching { DateStampFormat.valueOf(p.getString("dateStampFormat", null)!!) }.getOrDefault(d.dateStampFormat),
             dateStampStyle = runCatching { DateStampStyle.valueOf(p.getString("dateStampStyle", null)!!) }.getOrDefault(d.dateStampStyle),
             timeStampFormat = runCatching { TimeStampFormat.valueOf(p.getString("timeStampFormat", null)!!) }.getOrDefault(d.timeStampFormat),
@@ -882,6 +890,7 @@ object CameraSettingsStore {
             .putString("lastPhotoFrame", (if (s.photoFrame != PhotoFrame.NONE) s.photoFrame else s.lastPhotoFrame).name)
             .putBoolean("dateStamp", s.photoFrame == PhotoFrame.DATE_STAMP)
             .putString("frameAspect", s.frameAspect.id)
+            .putString("videoAspect", s.videoAspect.id)
             .putString("dateStampFormat", s.dateStampFormat.name)
             .putString("dateStampStyle", s.dateStampStyle.name)
             .putString("timeStampFormat", s.timeStampFormat.name)

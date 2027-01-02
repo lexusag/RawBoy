@@ -1,5 +1,6 @@
 package app.rawboy.rawvideo
 
+import app.rawboy.lens.FrameAspect
 import app.rawboy.rawvideo.RawVideoFormat.Framing
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -104,5 +105,25 @@ class RawVideoFormatTest {
         assertEquals(1920 to 1080, RawVideoFormat.encoderSize(1920, 1080))
         assertEquals(4080 to 2296, RawVideoFormat.encoderSize(4083, 2297))
         assertEquals(16 to 16, RawVideoFormat.encoderSize(3, 3))
+    }
+
+    @Test fun videoShapeSizesFitInsideTheFrame() {
+        assertEquals(1920 to 1080, RawVideoFormat.shapeSize(FrameAspect.SIXTEEN_NINE, false))
+        assertEquals(3840 to 2160, RawVideoFormat.shapeSize(FrameAspect.SIXTEEN_NINE, true))
+        assertEquals(1440 to 1080, RawVideoFormat.shapeSize(FrameAspect.FULL, false))
+        assertEquals(1080 to 1080, RawVideoFormat.shapeSize(FrameAspect.SQUARE, false))
+        assertEquals(1344 to 1080, RawVideoFormat.shapeSize(FrameAspect.FOUR_FIVE, false))
+        assertEquals(1616 to 1080, RawVideoFormat.shapeSize(FrameAspect.THREE_TWO, false))
+        assertEquals(1920 to 800, RawVideoFormat.shapeSize(FrameAspect.CINEMA, false))
+        assertEquals(1920 to 704, RawVideoFormat.shapeSize(FrameAspect.XPAN, false))
+        for (shape in FrameAspect.entries) for (uhd in listOf(false, true)) {
+            val (long, short) = RawVideoFormat.shapeSize(shape, uhd)
+            assertEquals(0, long % 8)
+            assertEquals(0, short % 8)
+        }
+    }
+
+    @Test fun aSquareTakeKeepsEveryRow() {
+        assertEquals(RawVideoFormat.CropRect(504, 0, 3072, 3072), RawVideoFormat.computeCrop(4080, 3072, 1f))
     }
 }
