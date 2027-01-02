@@ -43,6 +43,9 @@ import { DEFAULT_NAME_TEMPLATE, NAME_KEYWORDS } from '../../engine/export/NameTe
 import { activeLook, availableFilterOptions, EDITS_NAME, EXPORT_SIZES, hasFilmLeak, isFilterActive, lookName, paramsOf, SETTINGS, type AutoPhoto, type AutoStore, withPreset, type ImportMode, type LookMode } from './AutoStore';
 import { shortcutKey } from '../common/shortcutKey';
 import { useEditClipboardKeys } from '../common/EditClipboardKeys';
+import { HistogramView } from '../common/HistogramView';
+import { histogramFromRgba, type Histogram } from '../../engine/develop/Histogram';
+import { renderThumbnail } from '../../engine/gl/ThumbnailRenderer';
 
 /** The frame around the photo in the fit view, CSS pixels, as RawBoy's (grey, white or black: click outside the photo). */
 const FRAME_WIDTH = 12;
@@ -1208,6 +1211,28 @@ function DetailView({ store, id, onEditInRawBoy, desktop }: {
     const next = pages[index + delta];
     if (next) store.openDetail(next.id);
   };
+  // Histogram of the developed photo (without the crop tool's whole frame or the press-and-hold view), in windows with
+  // room for a side panel on the website too: from the 512 px base copy, a moment after the edits rest.
+  const histogramShown = useMediaQuery(WIDE_WINDOW);
+  const [histogram, setHistogram] = useState<Histogram | null>(null);
+  const [clipWarning, setClipWarning] = useState(false);
+  useEffect(() => {
+    const base = session.base;
+    if (!histogramShown || !loaded || !params || !analysis || !session.preview || !base) {
+      setHistogram(null);
+      return;
+    }
+    const t = window.setTimeout(() => {
+      try {
+        const p = store.session.shaderParams(params, analysis.defaults, params.lut != null ? session.lutData : null, null, params.film != null ? session.filmData : null);
+        setHistogram(histogramFromRgba(renderThumbnail(p, base, 256).data));
+      } catch {
+        setHistogram(null); // the warning stays usable; only the curve is missing
+      }
+    }, 150);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [histogramShown, loaded, params, analysis, session.lutData, session.filmData, session.lensInfo, session.base, session.bloomSources, session.bokehSource, session.flareSource, skinMask, session.retouchMap, session.preview]);
   useBrightnessKeys(store, desktop != null && !cropMode, () => [id]);
   useEditInProKeys(desktop != null && !cropMode && !state.export, true, () => onEditInRawBoy(id));
   const copyPrevious = () => {
@@ -1601,6 +1626,7 @@ function DetailView({ store, id, onEditInRawBoy, desktop }: {
             onZoomBy={(x, y, f) => loaded && !cropMode && store.zoomBy(x, y, f)}
             onCompare={setShowAuto}
             zoomHint={loaded && !cropMode}
+            clipWarning={histogramShown && clipWarning && loaded && !showAuto && !cropMode}
           >
             {cropMode && loaded && !session.zoomCenter && shaderParams && (
               <CropOverlay
@@ -1662,7 +1688,10 @@ function DetailView({ store, id, onEditInRawBoy, desktop }: {
               }}
               onDone={() => setCropMode(false)}
             />
-          ) : wide ? sections : (
+          ) : (
+          <>
+          {histogramShown && <HistogramView histogram={histogram} active={clipWarning} onToggle={() => setClipWarning(!clipWarning)} />}
+          {wide ? sections : (
           <>
           {short ? tabs : lookControls}
           <div className="controls-body" ref={scroll.ref} onScroll={scroll.onScroll}>
@@ -1684,6 +1713,8 @@ function DetailView({ store, id, onEditInRawBoy, desktop }: {
             )}
             {hint}
           </div>
+          </>
+          )}
           </>
           )}
         </aside>

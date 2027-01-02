@@ -15,6 +15,8 @@ struct DetailScreen: View {
     @State private var page: String?
     @State private var showExport = false
     @State private var pickingWhite = false
+    /** The Mac's histogram toggle: clipped highlights red and crushed shadows blue on the photo. Not remembered. */
+    @State private var clipWarning = false
     /** Crop & rotate's shape lock (UI only; the crop itself is in the photo's adjustments). Portrait nil = follow the frame. */
     @State private var cropPortrait: Bool?
     /** Extend: the tool shows the frame with room around the chosen sides and the crop may reach into it (the canvas is filled). */
@@ -354,7 +356,8 @@ extension DetailScreen {
         VStack(spacing: 0) {
             macBar(photo).interfaceScaled()  // the Viewer's Settings › Interface size; the panel scales in PhotoWithControls
             PhotoWithControls {
-                PhotoPage(vm: vm, session: session, photo: photo, current: true, pickingWhite: $pickingWhite, cropRatio: cropRatio, cropSides: cropSides)
+                PhotoPage(vm: vm, session: session, photo: photo, current: true, pickingWhite: $pickingWhite, cropRatio: cropRatio, cropSides: cropSides,
+                          clipWarning: clipWarning)
                     // Room between the photo's frame and the window's edges and bar.
                     .padding(macPhotoMargin)
                     .overlay(alignment: .bottom) {
@@ -461,7 +464,12 @@ extension DetailScreen {
     private func macPanel(_ photo: AutoPhoto) -> some View {
         let a = photo.adjust
         let disabled = vm.export != nil
-        return ScrollView {
+        return VStack(spacing: 0) {
+            // As Pro's, above the sections and outside the scroll; a click marks the clipped pixels on the photo.
+            AutoHistogram(vm: vm, session: session, photo: photo, clipWarning: $clipWarning)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 6)
+            ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 macSection(photo.edits != nil ? "Edits" : photo.preset != nil ? "Preset" : photo.mode == .film ? "Film" : "Look",
                            edited: false, reset: nil) {
@@ -590,6 +598,7 @@ extension DetailScreen {
             .disabled(disabled)
             .padding(.horizontal, 16)
             .padding(.bottom, 12)
+            }
         }
     }
 
@@ -642,6 +651,8 @@ private struct PhotoPage: View {
     let cropRatio: Double?
     /** Crop & rotate's Extend chips: the sides the crop may reach past the frame. */
     let cropSides: ExtendSides
+    /** The Mac's clipping warning (its histogram toggles it). */
+    var clipWarning = false
     private func sidesNow(_ photo: AutoPhoto) -> ExtendSides { cropSides.union(photo.adjust.crop?.sides ?? .off) }
 
     /** Press and hold shows the auto develop without the look. */
@@ -685,7 +696,8 @@ private struct PhotoPage: View {
                                                    film: shown.film != nil ? session.filmData : nil)
                             : vm.cachedShaderParams(photo.id, shown),
                         zoomCenter: live ? session.zoomCenter : nil, detail: live ? (showAuto ? session.detail : session.displayDetail) : nil,
-                        frameWidth: framePx, frameColor: vm.frameColor, zoomScale: live ? session.zoomScale : 1)
+                        frameWidth: framePx, frameColor: vm.frameColor, clipWarning: clipWarning && live && !showAuto && !cropping,
+                        zoomScale: live ? session.zoomScale : 1)
                     .gesture(previewGestures(live: live && !cropping))
                     .onAppear { session.setViewSize(Int(geo.size.width * scale), Int(geo.size.height * scale), frame: framePx) }
                     .onChange(of: geo.size) { _, s in
@@ -776,6 +788,61 @@ private struct PhotoPage: View {
             .simultaneously(with: pinch)
     }
 }
+
+#if os(macOS)
+/**
+ * The open photo's histogram (as Pro's): its 512 px base developed at 256 px with the current settings, once they have
+ * rested for ~150 ms. Empty until the photo is decoded.
+ */
+private struct AutoHistogram: View {
+    @ObservedObject var vm: AutoViewModel
+    @ObservedObject var session: PhotoSession
+    let photo: AutoPhoto
+    @Binding var clipWarning: Bool
+
+    @State private var histogram: Histogram?
+    @State private var renderer = ThumbnailRenderer()
+
+    /** What the histogram is made from, so a pan or zoom tile doesn't redo it. */
+    private struct Key: Equatable {
+        let id: String
+        let params: DevelopParams
+        let lut: String?
+        let film: String?
+        let skin: Bool
+        let retouched: Bool
+        let lens: ObjectIdentifier
+        /** The base copy's storage: healing replaces it at the same size. */
+        let base: Int
+    }
+
+    private var key: Key? {
+        guard vm.sessionReady == photo.id, let analysis = photo.analysis, let base = session.base else { return nil }
+        return Key(id: photo.id, params: photo.params ?? analysis.autoBase, lut: session.lutData?.id,
+                   film: session.filmData?.stock.id, skin: session.skin.mask != nil,
+                   retouched: session.retouchMap != nil && !session.retouchWorking, lens: ObjectIdentifier(session.lensInfo),
+                   base: base.pixels.withUnsafeBufferPointer { Int(bitPattern: $0.baseAddress) })
+    }
+
+    var body: some View {
+        HistogramView(histogram: histogram, active: clipWarning, onTap: { clipWarning.toggle() })
+            .frame(height: 56)
+            .help(clipWarning ? "Hide the clipping warning" : "Show clipped highlights (red) and shadows (blue) on the photo")
+            .task(id: key) {
+                guard let key, let analysis = photo.analysis, let base = session.base else {
+                    histogram = nil
+                    return
+                }
+                try? await Task.sleep(nanoseconds: 150_000_000)
+                guard !Task.isCancelled else { return }
+                let shader = session.shaderParams(key.params, defaults: analysis.defaults, useSelectedLut: key.params.lut != nil,
+                                                  film: key.params.film != nil ? session.filmData : nil)
+                guard let image = try? await renderer.render(shader, preview: base, maxDimension: 256), !Task.isCancelled else { return }
+                histogram = Histogram(image: image)
+            }
+    }
+}
+#endif
 
 /**
  * The name of the look or film stock the photo has now (the web shows it on each grid cell; here also above the strip, whose
