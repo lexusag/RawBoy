@@ -1888,6 +1888,17 @@ final class VideoEditorUITests: XCTestCase {
         m.music.takes.append(VideoMusicTake(engine: .aceStep, url: folder.appendingPathComponent("take2.wav"), seconds: 30,
                                             peaks: (0..<160).map { Float(0.25 + 0.75 * abs(cos(Double($0) / 7))) }))
         try await show("11b-music-both", CGSize(width: 500, height: 520), VideoMusicSheet(model: m))
+        // The app can draw every segment as wide as the widest one, which the test's windows don't: wider than the sheet's
+        // 420 points of content, the picker pushes everything off both edges (the three models' names once did).
+        func segmented(_ view: NSView) -> NSSegmentedControl? {
+            view as? NSSegmentedControl ?? view.subviews.lazy.compactMap { segmented($0) }.first
+        }
+        let host = NSHostingView(rootView: VideoMusicSheet(model: m))
+        host.frame = CGRect(x: 0, y: 0, width: 460, height: 520)
+        host.layoutSubtreeIfNeeded()
+        let picker = try XCTUnwrap(segmented(host))
+        picker.segmentDistribution = .fillEqually
+        XCTAssertLessThanOrEqual(picker.intrinsicContentSize.width, 420)
     }
 
     /** The line that says what Claude is doing, with Stop, and what it says once stopped. */
