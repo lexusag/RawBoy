@@ -65,7 +65,12 @@ dependencies {
     implementation(libs.androidx.compose.material.icons.core)
     implementation(libs.androidx.exifinterface)
     implementation(libs.androidx.heifwriter)
-    implementation(libs.mediapipe.tasks.vision)
+    implementation(libs.mediapipe.tasks.vision) {
+        // LiteRT's optional AiPackModelProvider pulls in Play AI Delivery -> Asset Delivery -> WorkManager -> Room 2.5.0,
+        // whose consumer rules omit RoomDatabase.<init>() under R8 full mode and crash WorkManagerInitializer on startup.
+        // All models are bundled in assets, so Play AI Delivery is unused.
+        exclude(group = "com.google.android.play", module = "ai-delivery")
+    }
     // JVM unit tests (./gradlew :engine:testDebugUnitTest); org.json is only a stub in android.jar.
     testImplementation(libs.junit)
     testImplementation(libs.org.json)
