@@ -94,12 +94,13 @@ struct VideoMusicSheet: View {
     private var form: some View {
         if model.musicEngines.count > 1 {
             Picker("Model", selection: $model.music.choice) {
-                Text("Stable Audio 3 (lighter)").tag(VideoMusicChoice.stableAudio)
+                Text("Stable Audio 3").tag(VideoMusicChoice.stableAudio)
                 Text("ACE-Step 1.5").tag(VideoMusicChoice.aceStep)
                 Text("Both").tag(VideoMusicChoice.both)
             }
-            .pickerStyle(.segmented)
-            .help("Both makes one take with each model, to compare")
+            // No "Model" before it: the segments are as wide as the widest name, and must fit the sheet.
+            .pickerStyle(.segmented).labelsHidden()
+            .help("Stable Audio 3 is the lighter model. Both makes one take with each, to compare")
         }
         TextField("Describe the music, in English", text: $model.music.description, axis: .vertical)
             .lineLimit(2...4).textFieldStyle(.roundedBorder).accessibilityLabel("Description of the music")
