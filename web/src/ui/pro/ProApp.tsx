@@ -693,6 +693,10 @@ export function ProApp({ store, backToAuto, onSendToAuto, desktop = false, films
   }, [censorMode]);
 
   // B opens (or closes) the Healing brush from any other tool; inside Masks it stays that tool's brush.
+  // The size last chosen, in Auto too.
+  useEffect(() => {
+    if (healMode) setHealBrush((b) => ({ ...b, radius: defaultHealBrush().radius }));
+  }, [healMode]);
   const healToggle = useRef({ healMode, usable: false });
   healToggle.current = { healMode, usable: hasImage && !busy };
   useEffect(() => {

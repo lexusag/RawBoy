@@ -102,7 +102,11 @@ export function useAutoHeal(store: AutoStore, photo: AutoPhoto | undefined, usab
         setUnhealed((u) => !u);
       } else if (once && key === 'z') {
         if (store.session.state.zoomCenter) store.session.exitZoom();
-        else if (pointer.current) store.toggleZoom(...pointer.current);
+        else {
+          // At the pointer, or the middle when it is off the photo (as after clicking Heal).
+          if (pointer.current) store.toggleZoom(...pointer.current);
+          if (!store.session.state.zoomCenter) store.toggleZoom(...store.session.viewCentre);
+        }
       } else if (e.key === 'Escape') {
         if (spot) setSelected(null);
         else setOpen(false);

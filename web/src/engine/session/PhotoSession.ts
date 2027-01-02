@@ -182,6 +182,10 @@ export class PhotoSession {
   private healChain: Promise<void> = Promise.resolve();
   private viewWidth = 0;
   private viewHeight = 0;
+  /** The middle of the photo's view, device pixels. */
+  get viewCentre(): [number, number] {
+    return [this.viewWidth / 2, this.viewHeight / 2];
+  }
   /** The frame the zoomed view keeps around the photo, device pixels (ZoomMath's [frame]). */
   private viewFrame = 0;
   private tileLoading = false;

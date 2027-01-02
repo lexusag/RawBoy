@@ -87,8 +87,9 @@ final class KeyboardShortcuts {
             case .e: if auto.photos.contains(where: { $0.analysis != nil }) { auto.requestExport() }
             case .a: if auto.selected == nil { auto.selectAll() }
             // Copy and paste edits (the web's Ctrl+C / Ctrl+V); a text field keeps its own (`typing` above).
-            case .c: model.copyKey()
-            case .v: model.pasteEdits()
+            // They rest while the healing brush is out.
+            case .c where !auto.healing: model.copyKey()
+            case .v where !auto.healing: model.pasteEdits()
             case .return, .keypadEnter: model.editInPro()
             case .one: model.mode = .pro
             case .three: model.mode = .browse

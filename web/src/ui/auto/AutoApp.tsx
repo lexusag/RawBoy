@@ -1294,7 +1294,10 @@ function DetailView({ store, id, onEditInRawBoy, desktop }: {
       // B: the healing brush.
       if (shortcutKey(e) === 'b' && !e.shiftKey && !e.repeat) {
         e.preventDefault();
-        if (loaded) heal.setOpen(true);
+        if (loaded) {
+          setPickingWhite(false);
+          heal.setOpen(true);
+        }
         return;
       }
       // Shift+C: Copy previous. By key position (code), so it works on any layout (e.g. Ukrainian).
