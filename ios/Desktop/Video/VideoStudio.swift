@@ -18,29 +18,66 @@ struct VideoBetweenJob {
 
 // Finding things in the clips and making things from them: following, covering, steadying, captions, voices.
 extension VideoEditorModel {
-    /** Runs a long job beside the editing, with its progress and Cancel in the corner; nil when it stopped or failed. */
+    /**
+     * Runs a long job beside the editing, with its progress and Cancel in the corner; nil when it stopped or failed.
+     * One job works at a time: this one waits until those asked for before it are done.
+     */
     func perform<T: Sendable>(_ name: String, work: VideoWork = VideoWork(), _ body: @escaping @Sendable (VideoWork) async throws -> T) async -> T? {
-        let line = VideoTaskLine(name: name, work: work)
-        works.append(line)
-        let ticker = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 250_000_000)
-                guard let self, let i = self.works.firstIndex(where: { $0.id == line.id }) else { return }
-                if abs(self.works[i].progress - line.work.progress) > 0.004 { self.works[i].progress = line.work.progress }
-            }
-        }
-        defer {
-            ticker.cancel()
-            works.removeAll { $0.id == line.id }
-        }
         do {
-            return try await Task.detached(priority: .userInitiated) { try await body(line.work) }.value
+            return try await inQueue(name, work: work) {
+                try await Task.detached(priority: .userInitiated) { try await body(work) }.value
+            }
         } catch is CancellationError {
             return nil
         } catch {
             message = "\(name): \(error.localizedDescription)"
             return nil
         }
+    }
+
+    /** `perform` for a caller that handles its own failures: throws them, and CancellationError when [work] is cancelled while waiting. */
+    func inQueue<T: Sendable>(_ name: String, work: VideoWork, _ body: @Sendable () async throws -> T) async throws -> T {
+        let line = VideoTaskLine(name: name, work: work, waiting: !jobLine.isEmpty)
+        works.append(line)
+        let ticker = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                guard let self, let i = self.works.firstIndex(where: { $0.id == line.id }) else { return }
+                if abs(self.works[i].progress - work.progress) > 0.004 { self.works[i].progress = work.progress }
+            }
+        }
+        defer {
+            ticker.cancel()
+            works.removeAll { $0.id == line.id }
+        }
+        guard await takeTurn(line.id, work) else { throw CancellationError() }
+        defer { endTurn(line.id) }
+        if let i = works.firstIndex(where: { $0.id == line.id }), works[i].waiting { works[i].waiting = false }
+        return try await body()
+    }
+
+    /**
+     * Lines [ticket] up behind the jobs asked for earlier and returns when it is the first; false when [work] or the task
+     * was cancelled before that. After true, `endTurn` has to follow.
+     * A job must not ask for a second turn while it has one: it would wait for itself.
+     */
+    func takeTurn(_ ticket: UUID, _ work: VideoWork) async -> Bool {
+        jobLine.append(ticket)
+        while true {
+            if work.isCancelled || Task.isCancelled {
+                endTurn(ticket)
+                return false
+            }
+            if jobLine.first == ticket { return true }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+    }
+
+    func endTurn(_ ticket: UUID) { jobLine.removeAll { $0 == ticket } }
+
+    /** Files whose import converts them first (RAW takes, formats AVFoundation can't open): as heavy as any other job. */
+    nonisolated static func needsConversion(_ urls: [URL]) -> Bool {
+        urls.contains { $0.pathExtension.lowercased() == "rbraw" || VideoConverter.isForeign($0) }
     }
 
     /**

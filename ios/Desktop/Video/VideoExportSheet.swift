@@ -156,6 +156,9 @@ struct VideoExportSheet: View {
                         case .waiting:
                             Text("Waiting").foregroundStyle(.secondary)
                             Button("Cancel") { model.cancelExport(id: job.id) }.controlSize(.mini)
+                        case .running where model.exportWaiting == job.id:
+                            Text("Waiting for other jobs").foregroundStyle(.secondary)
+                            Button("Cancel") { model.cancelExport(id: job.id) }.controlSize(.mini)
                         case .running(let p, let pass):
                             ProgressView(value: p).frame(width: 90)
                             Text("\(Int((p * 100).rounded())) %\(pass > 1 ? ", pass \(pass)" : "")").monospacedDigit()

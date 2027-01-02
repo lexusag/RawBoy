@@ -201,7 +201,8 @@ stay pinned while titles, overlays, markers and voice-overs follow, and any cut 
 **Generate Music…** (the Add menu, the panel's *Music and voice* section, the Video menu) makes an instrumental track
 from a description, on this Mac: **Stable Audio 3 Small** (Stability AI). Pick a starting point or write your own (in English),
 a length (the video's own, 5 to 120 s; a longer video gets 120 s with *Repeat to the end* on) and, if you like, a tempo.
-**Listen**, ask for **Another**, then **Add to Video**: a normal music track, one step to undo, saved as `Music N.wav`
+**Listen**: the take is shown as a timeline of its loudness with the playhead and the time, and a click or a drag
+anywhere on it plays from there. Ask for **Another**, then **Add to Video**: a normal music track, one step to undo, saved as `Music N.wav`
 (24-bit) beside the project, where voice-overs go. It is levelled to -1 dBFS at most (never clipped) and faded out at the
 end. The model, 1.7 GB, is downloaded the first time (from Hugging Face, checked by size and SHA-256, into Application
 Support; **Remove Model** takes it off again); nothing you type leaves the Mac. The download is under the
@@ -263,6 +264,13 @@ missed by more than 4 %). The queue line says how many passes ran.
 macOS's video reader sometimes stops answering, about once in some thousands of short exports. After 10 seconds without a frame a new reader
 carries on from the last one that came; when three in a row stand still, the export fails and the queue goes on. About once in a hundred
 thousand frames it hands over the picture of the next frame instead; the export sees that by the picture's own time and reads the frame again.
+
+**Jobs** run one at a time: exports, looking through clips (covers, faces, steadying, dropped frames, speech, beats),
+frames in between, voice clean-up, captions, music and its download, converting imported RAW takes and other formats, and
+Claude's video jobs. The button with the progress ring lists the one that runs and the ones **queued** behind it, each
+with its Cancel. They run in the order asked for; an export first has made what it lacks (each a job of its own), then
+takes its turn to be written. Short background reads (frame times, the beat marks, sound whose pitch follows the speed)
+don't queue.
 
 **Presets** are built in and your own (Save Preset). Exports go into a **queue** and run one after another while you keep
 editing; each takes a snapshot of the project when queued. The In / Out marks limit what is exported. Frame rates are the

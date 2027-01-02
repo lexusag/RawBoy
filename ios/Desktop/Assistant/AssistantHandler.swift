@@ -329,10 +329,12 @@ final class AssistantHandler {
         let video = host.videoModel
         let projectName = video.projectURL?.deletingPathExtension().lastPathComponent ?? "Untitled"
         let works: [AssistantJSON] = video.works.map { w in
-            .object([
+            var line: [String: AssistantJSON] = [
                 "name": .string(w.name),
                 "progress": .seconds(w.progress),
-            ])
+            ]
+            if w.waiting { line["waiting"] = .bool(true) }
+            return .object(line)
         }
         let exportJobs: [AssistantJSON] = video.jobs.map { j in
             let stateText: String
@@ -1284,121 +1286,123 @@ final class AssistantHandler {
         let capturedSamples = samples
 
         let snap = jobs.start(kind: "describe", label: label) { [weak self] jobID, work in
-            // 1. Compute cache keys off @MainActor (file stat + SHA-256).
-            var keys: [String?] = []
-            keys.reserveCapacity(capturedSamples.count)
-            var results = [FrameDescription?](repeating: nil, count: capturedSamples.count)
-            var missIndices: [Int] = []
+            try await video.inQueue("Claude: Describing clips", work: work) { [weak self] () async throws -> AssistantJSON in
+                // 1. Compute cache keys off @MainActor (file stat + SHA-256).
+                var keys: [String?] = []
+                keys.reserveCapacity(capturedSamples.count)
+                var results = [FrameDescription?](repeating: nil, count: capturedSamples.count)
+                var missIndices: [Int] = []
 
-            for (i, sample) in capturedSamples.enumerated() {
-                try work.check()
-                let key = FrameDescriptionCache.pictureKey(
-                    project: projectSnapshot,
-                    clip: sample.clip,
-                    resolvedSource: sample.resolvedSource,
-                    sourceTime: sample.sourceTime,
-                    timelineTime: sample.timelineTime,
-                    allowNote: sample.allowNote
-                )
-                keys.append(key)
-                if let key, let cached = cache.get(key) {
-                    results[i] = sample.allowNote ? cached : cached.withoutNote()
-                } else {
-                    missIndices.append(i)
-                }
-            }
-
-            // 2. Render only cache-miss frames through the shared finished-frame renderer (off @MainActor).
-            if !missIndices.isEmpty {
-                jobs.updateProgress(id: jobID, progress: 0.05, detail: "Rendering \(missIndices.count) frame\(missIndices.count == 1 ? "" : "s")")
-                let missTimes = missIndices.map { capturedSamples[$0].timelineTime }
-                let images = try await VideoEditorModel.renderFrames(
-                    project: projectSnapshot,
-                    material: materialSnapshot,
-                    times: missTimes,
-                    maxLongSide: DescribeModelSpec.maxLongSide,
-                    // Slowed parts whose in-between frames aren't made yet are good enough to describe.
-                    allowStaleBetween: true,
-                    work: work
-                )
-                guard images.count == missIndices.count else {
-                    throw AssistantError(code: .failed, message: "Could not render all requested frames.")
-                }
-
-                for (pos, sampleIdx) in missIndices.enumerated() {
+                for (i, sample) in capturedSamples.enumerated() {
                     try work.check()
-                    let sample = capturedSamples[sampleIdx]
-                    jobs.updateProgress(
-                        id: jobID,
-                        progress: 0.1 + 0.85 * Double(pos) / Double(missIndices.count),
-                        detail: "Describing \(sample.clip.name) (\(pos + 1)/\(missIndices.count))"
+                    let key = FrameDescriptionCache.pictureKey(
+                        project: projectSnapshot,
+                        clip: sample.clip,
+                        resolvedSource: sample.resolvedSource,
+                        sourceTime: sample.sourceTime,
+                        timelineTime: sample.timelineTime,
+                        allowNote: sample.allowNote
                     )
-                    if let desc = try await FrameDescriberRunner.describe(
-                        image: images[pos],
-                        using: describer,
-                        allowNote: sample.allowNote,
+                    keys.append(key)
+                    if let key, let cached = cache.get(key) {
+                        results[i] = sample.allowNote ? cached : cached.withoutNote()
+                    } else {
+                        missIndices.append(i)
+                    }
+                }
+
+                // 2. Render only cache-miss frames through the shared finished-frame renderer (off @MainActor).
+                if !missIndices.isEmpty {
+                    jobs.updateProgress(id: jobID, progress: 0.05, detail: "Rendering \(missIndices.count) frame\(missIndices.count == 1 ? "" : "s")")
+                    let missTimes = missIndices.map { capturedSamples[$0].timelineTime }
+                    let images = try await VideoEditorModel.renderFrames(
+                        project: projectSnapshot,
+                        material: materialSnapshot,
+                        times: missTimes,
+                        maxLongSide: DescribeModelSpec.maxLongSide,
+                        // Slowed parts whose in-between frames aren't made yet are good enough to describe.
+                        allowStaleBetween: true,
                         work: work
-                    ) {
-                        let filtered = sample.allowNote ? desc : desc.withoutNote()
-                        results[sampleIdx] = filtered
-                        if let key = keys[sampleIdx] { cache.set(key, value: filtered) }
-                    } else {
-                        results[sampleIdx] = nil
+                    )
+                    guard images.count == missIndices.count else {
+                        throw AssistantError(code: .failed, message: "Could not render all requested frames.")
+                    }
+
+                    for (pos, sampleIdx) in missIndices.enumerated() {
+                        try work.check()
+                        let sample = capturedSamples[sampleIdx]
+                        jobs.updateProgress(
+                            id: jobID,
+                            progress: 0.1 + 0.85 * Double(pos) / Double(missIndices.count),
+                            detail: "Describing \(sample.clip.name) (\(pos + 1)/\(missIndices.count))"
+                        )
+                        if let desc = try await FrameDescriberRunner.describe(
+                            image: images[pos],
+                            using: describer,
+                            allowNote: sample.allowNote,
+                            work: work
+                        ) {
+                            let filtered = sample.allowNote ? desc : desc.withoutNote()
+                            results[sampleIdx] = filtered
+                            if let key = keys[sampleIdx] { cache.set(key, value: filtered) }
+                        } else {
+                            results[sampleIdx] = nil
+                        }
                     }
                 }
-            }
 
-            // 3. The switch, Stop, the project and the covers may have changed meanwhile: what holds now decides.
-            let noteNow: [Bool]? = await MainActor.run { [weak self] in
-                guard let host = self?.host, host.isAssistantEnabled, !host.isStopped, host.videoModel.projectToken == startToken else { return nil }
-                return capturedSamples.map { $0.allowNote && Self.mayNote(host.videoModel.project, $0.shown, freely: host.describeFreely) }
-            }
-            guard let noteNow else { throw CancellationError() }
-            try work.check()
-
-            // 4. Group results by clip for compact output.
-            var clipGroups: [AssistantJSON] = []
-            var unreadableCount = 0
-            var omitted: [String] = []
-            var i = 0
-            while i < capturedSamples.count {
-                let clipID = capturedSamples[i].clip.id
-                let clipName = capturedSamples[i].clip.name
-                var frameRows: [AssistantJSON] = []
-                while i < capturedSamples.count, capturedSamples[i].clip.id == clipID {
-                    let s = capturedSamples[i]
-                    var row: [String: AssistantJSON] = [
-                        "source": .seconds(s.sourceTime),
-                        "timeline": .seconds(s.timelineTime),
-                    ]
-                    if let desc = results[i] {
-                        row["description"] = desc.toJSON(includeNote: noteNow[i])
-                    } else {
-                        row["unreadable"] = .bool(true)
-                        unreadableCount += 1
-                    }
-                    if !noteNow[i], omitted.last != clipID.uuidString { omitted.append(clipID.uuidString) }
-                    frameRows.append(.object(row))
-                    i += 1
+                // 3. The switch, Stop, the project and the covers may have changed meanwhile: what holds now decides.
+                let noteNow: [Bool]? = await MainActor.run { [weak self] in
+                    guard let host = self?.host, host.isAssistantEnabled, !host.isStopped, host.videoModel.projectToken == startToken else { return nil }
+                    return capturedSamples.map { $0.allowNote && Self.mayNote(host.videoModel.project, $0.shown, freely: host.describeFreely) }
                 }
-                clipGroups.append(.object([
-                    "clip": .string(clipID.uuidString),
-                    "name": .string(clipName),
-                    "frames": .array(frameRows),
-                ]))
-            }
+                guard let noteNow else { throw CancellationError() }
+                try work.check()
 
-            var out: [String: AssistantJSON] = [
-                "revision": .int(startRevision),
-                "clips": .array(clipGroups),
-            ]
-            if !omitted.isEmpty {
-                out["notes_omitted"] = .array(omitted.map { .string($0) })
+                // 4. Group results by clip for compact output.
+                var clipGroups: [AssistantJSON] = []
+                var unreadableCount = 0
+                var omitted: [String] = []
+                var i = 0
+                while i < capturedSamples.count {
+                    let clipID = capturedSamples[i].clip.id
+                    let clipName = capturedSamples[i].clip.name
+                    var frameRows: [AssistantJSON] = []
+                    while i < capturedSamples.count, capturedSamples[i].clip.id == clipID {
+                        let s = capturedSamples[i]
+                        var row: [String: AssistantJSON] = [
+                            "source": .seconds(s.sourceTime),
+                            "timeline": .seconds(s.timelineTime),
+                        ]
+                        if let desc = results[i] {
+                            row["description"] = desc.toJSON(includeNote: noteNow[i])
+                        } else {
+                            row["unreadable"] = .bool(true)
+                            unreadableCount += 1
+                        }
+                        if !noteNow[i], omitted.last != clipID.uuidString { omitted.append(clipID.uuidString) }
+                        frameRows.append(.object(row))
+                        i += 1
+                    }
+                    clipGroups.append(.object([
+                        "clip": .string(clipID.uuidString),
+                        "name": .string(clipName),
+                        "frames": .array(frameRows),
+                    ]))
+                }
+
+                var out: [String: AssistantJSON] = [
+                    "revision": .int(startRevision),
+                    "clips": .array(clipGroups),
+                ]
+                if !omitted.isEmpty {
+                    out["notes_omitted"] = .array(omitted.map { .string($0) })
+                }
+                if unreadableCount > 0 {
+                    out["unreadable_count"] = .int(unreadableCount)
+                }
+                return .object(out)
             }
-            if unreadableCount > 0 {
-                out["unreadable_count"] = .int(unreadableCount)
-            }
-            return .object(out)
         }
 
         return .object([
@@ -1551,129 +1555,131 @@ final class AssistantHandler {
         let capturedLang = language
 
         let snap = jobs.start(kind: "transcribe", label: label) { [weak self] jobID, work in
-            var produced: [(target: TranscribeTarget, transcript: VideoTranscript)] = []
-            var failed: [AssistantJSON] = []
-            var trouble = ""
+            try await video.inQueue("Claude: Transcribing", work: work) { [weak self] () async throws -> AssistantJSON in
+                var produced: [(target: TranscribeTarget, transcript: VideoTranscript)] = []
+                var failed: [AssistantJSON] = []
+                var trouble = ""
 
-            for (index, target) in capturedTargets.enumerated() {
-                try work.check()
-                let baseProgress = Double(index) / Double(max(1, capturedTargets.count))
-                let sliceWidth = 1.0 / Double(max(1, capturedTargets.count))
-                jobs.updateProgress(id: jobID, progress: baseProgress, detail: "Transcribing \(target.name)")
-
-                let url = URL(fileURLWithPath: target.path)
-                let itemWork = VideoWork()
-                let cancelBridge = Task {
-                    while !Task.isCancelled {
-                        if work.isCancelled { itemWork.cancel(); return }
-                        try? await Task.sleep(nanoseconds: 50_000_000)
-                    }
-                }
-                defer { cancelBridge.cancel() }
-
-                do {
-                    let transcript = try await captioner.transcribe(url, language: capturedLang, work: itemWork) { status in
-                        let p = baseProgress + sliceWidth * itemWork.progress
-                        jobs.updateProgress(id: jobID, progress: p, detail: status)
-                    }
+                for (index, target) in capturedTargets.enumerated() {
                     try work.check()
-                    produced.append((target, transcript))
-                } catch is CancellationError {
-                    throw CancellationError()
-                } catch {
+                    let baseProgress = Double(index) / Double(max(1, capturedTargets.count))
+                    let sliceWidth = 1.0 / Double(max(1, capturedTargets.count))
+                    jobs.updateProgress(id: jobID, progress: baseProgress, detail: "Transcribing \(target.name)")
+
+                    let url = URL(fileURLWithPath: target.path)
+                    let itemWork = VideoWork()
+                    let cancelBridge = Task {
+                        while !Task.isCancelled {
+                            if work.isCancelled { itemWork.cancel(); return }
+                            try? await Task.sleep(nanoseconds: 50_000_000)
+                        }
+                    }
+                    defer { cancelBridge.cancel() }
+
+                    do {
+                        let transcript = try await captioner.transcribe(url, language: capturedLang, work: itemWork) { status in
+                            let p = baseProgress + sliceWidth * itemWork.progress
+                            jobs.updateProgress(id: jobID, progress: p, detail: status)
+                        }
+                        try work.check()
+                        produced.append((target, transcript))
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        try work.check()
+                        // One file that can't be read doesn't cost the others their words.
+                        trouble = error.localizedDescription
+                        failed.append(.object([target.isAudio ? "audio" : "clip": .string(target.id.uuidString), "message": .string(trouble)]))
+                    }
+                }
+                if produced.isEmpty, !failed.isEmpty { throw AssistantError(code: .failed, message: "Nothing could be transcribed: \(trouble)") }
+                let capturedFailed = failed
+
+                // Apply transcripts atomically on @MainActor in ONE labelled undo step (never setting burnIn, never via learn).
+                let finalProduced = produced
+                let attempt: @MainActor @Sendable () -> Result<AssistantJSON, AssistantError>? = { [weak self] in
+                    // Everything that cancels a job does so on the main actor, so from here to `finish` nothing can.
+                    guard jobs.snapshot(id: jobID)?.state == .running else {
+                        return .failure(AssistantError(code: .failed, message: "Job was cancelled."))
+                    }
+                    guard let self, let host = self.host else {
+                        return .failure(AssistantError(code: .unavailable, message: "RawBoy Desktop is shutting down."))
+                    }
+                    guard host.isAssistantEnabled else {
+                        return .failure(AssistantError(code: .off, message: AssistantPreferences.offMessage))
+                    }
+                    guard !host.isStopped else {
+                        return .failure(AssistantError(code: .not_allowed, message: Self.stoppedMessage))
+                    }
+                    let video = host.videoModel
+                    // A drag works everything out again from where it began, and would lose this.
+                    if video.isDragging { return nil }
+                    guard video.projectToken == startToken else {
+                        return .failure(AssistantError(
+                            code: .stale,
+                            message: "A different project was opened while transcription was running; transcripts were not applied."
+                        ))
+                    }
+
+                    var kept: [(target: TranscribeTarget, transcript: VideoTranscript)] = []
+                    var removedIDs: [String] = []
+                    for item in finalProduced {
+                        let exists: Bool
+                        if item.target.isAudio {
+                            exists = video.project.audio.contains { $0.id == item.target.id && $0.path == item.target.path }
+                        } else {
+                            exists = video.project.clips.contains { $0.id == item.target.id && $0.path == item.target.path }
+                        }
+                        if exists {
+                            kept.append(item)
+                        } else {
+                            removedIDs.append(item.target.id.uuidString)
+                        }
+                    }
+
+                    if !kept.isEmpty {
+                        let undoLabel = kept.count == 1
+                            ? "Claude: transcribe \(kept[0].target.name)"
+                            : "Claude: transcribe \(kept.count) clips"
+                        video.keep(Dictionary(kept.map { ($0.target.path, $0.transcript) }) { _, new in new }, burnIn: false, label: undoLabel, byAssistant: true)
+                    }
+
+                    let transcribedRows: [AssistantJSON] = kept.map { item in
+                        .object([
+                            item.target.isAudio ? "audio" : "clip": .string(item.target.id.uuidString),
+                            "name": .string(item.target.name),
+                            "language": .string(item.transcript.language),
+                            "words": .int(item.transcript.words.count),
+                        ])
+                    }
+                    var out: [String: AssistantJSON] = [
+                        "revision": .int(video.revision),
+                        "transcribed": .array(transcribedRows),
+                    ]
+                    if !capturedAlready.isEmpty {
+                        out["already_transcribed"] = .array(capturedAlready.map { .string($0) })
+                    }
+                    if !capturedSkipped.isEmpty {
+                        out["skipped"] = .array(capturedSkipped)
+                    }
+                    if !removedIDs.isEmpty {
+                        out["removed_clips"] = .array(removedIDs.map { .string($0) })
+                    }
+                    if !capturedFailed.isEmpty { out["failed"] = .array(capturedFailed) }
+                    jobs.finish(id: jobID, result: .object(out))
+                    return .success(.object(out))
+                }
+                var commit = await attempt()
+                while commit == nil {
                     try work.check()
-                    // One file that can't be read doesn't cost the others their words.
-                    trouble = error.localizedDescription
-                    failed.append(.object([target.isAudio ? "audio" : "clip": .string(target.id.uuidString), "message": .string(trouble)]))
-                }
-            }
-            if produced.isEmpty, !failed.isEmpty { throw AssistantError(code: .failed, message: "Nothing could be transcribed: \(trouble)") }
-            let capturedFailed = failed
-
-            // Apply transcripts atomically on @MainActor in ONE labelled undo step (never setting burnIn, never via learn).
-            let finalProduced = produced
-            let attempt: @MainActor @Sendable () -> Result<AssistantJSON, AssistantError>? = { [weak self] in
-                // Everything that cancels a job does so on the main actor, so from here to `finish` nothing can.
-                guard jobs.snapshot(id: jobID)?.state == .running else {
-                    return .failure(AssistantError(code: .failed, message: "Job was cancelled."))
-                }
-                guard let self, let host = self.host else {
-                    return .failure(AssistantError(code: .unavailable, message: "RawBoy Desktop is shutting down."))
-                }
-                guard host.isAssistantEnabled else {
-                    return .failure(AssistantError(code: .off, message: AssistantPreferences.offMessage))
-                }
-                guard !host.isStopped else {
-                    return .failure(AssistantError(code: .not_allowed, message: Self.stoppedMessage))
-                }
-                let video = host.videoModel
-                // A drag works everything out again from where it began, and would lose this.
-                if video.isDragging { return nil }
-                guard video.projectToken == startToken else {
-                    return .failure(AssistantError(
-                        code: .stale,
-                        message: "A different project was opened while transcription was running; transcripts were not applied."
-                    ))
+                    try await Task.sleep(nanoseconds: 100_000_000)
+                    commit = await attempt()
                 }
 
-                var kept: [(target: TranscribeTarget, transcript: VideoTranscript)] = []
-                var removedIDs: [String] = []
-                for item in finalProduced {
-                    let exists: Bool
-                    if item.target.isAudio {
-                        exists = video.project.audio.contains { $0.id == item.target.id && $0.path == item.target.path }
-                    } else {
-                        exists = video.project.clips.contains { $0.id == item.target.id && $0.path == item.target.path }
-                    }
-                    if exists {
-                        kept.append(item)
-                    } else {
-                        removedIDs.append(item.target.id.uuidString)
-                    }
+                switch commit! {
+                case .success(let json): return json
+                case .failure(let err): throw err
                 }
-
-                if !kept.isEmpty {
-                    let undoLabel = kept.count == 1
-                        ? "Claude: transcribe \(kept[0].target.name)"
-                        : "Claude: transcribe \(kept.count) clips"
-                    video.keep(Dictionary(kept.map { ($0.target.path, $0.transcript) }) { _, new in new }, burnIn: false, label: undoLabel, byAssistant: true)
-                }
-
-                let transcribedRows: [AssistantJSON] = kept.map { item in
-                    .object([
-                        item.target.isAudio ? "audio" : "clip": .string(item.target.id.uuidString),
-                        "name": .string(item.target.name),
-                        "language": .string(item.transcript.language),
-                        "words": .int(item.transcript.words.count),
-                    ])
-                }
-                var out: [String: AssistantJSON] = [
-                    "revision": .int(video.revision),
-                    "transcribed": .array(transcribedRows),
-                ]
-                if !capturedAlready.isEmpty {
-                    out["already_transcribed"] = .array(capturedAlready.map { .string($0) })
-                }
-                if !capturedSkipped.isEmpty {
-                    out["skipped"] = .array(capturedSkipped)
-                }
-                if !removedIDs.isEmpty {
-                    out["removed_clips"] = .array(removedIDs.map { .string($0) })
-                }
-                if !capturedFailed.isEmpty { out["failed"] = .array(capturedFailed) }
-                jobs.finish(id: jobID, result: .object(out))
-                return .success(.object(out))
-            }
-            var commit = await attempt()
-            while commit == nil {
-                try work.check()
-                try await Task.sleep(nanoseconds: 100_000_000)
-                commit = await attempt()
-            }
-
-            switch commit! {
-            case .success(let json): return json
-            case .failure(let err): throw err
             }
         }
 
@@ -1745,159 +1751,161 @@ final class AssistantHandler {
         let label = "looking for \(partPhrase) in \(startClip.name)"
 
         let snap = jobs.start(kind: "find_covers", label: label) { [weak self] jobID, work in
-            try work.check()
-            if !hasFakeFinder && !startClip.isPhoto && existingMedia[startClip.path] == nil {
-                let url = URL(fileURLWithPath: startClip.path)
-                let loaded: VideoMedia
-                do {
-                    loaded = try await VideoMedia.load(url)
-                } catch {
-                    throw AssistantError(code: .unavailable, message: "Cannot open \(startClip.name): \(error.localizedDescription)")
-                }
+            try await video.inQueue("Claude: Looking for what to cover", work: work) { [weak self] () async throws -> AssistantJSON in
                 try work.check()
-                await MainActor.run { [weak self] in
-                    guard let v = self?.host?.videoModel, v.projectToken == startToken else { return }
-                    if v.material.media[startClip.path] == nil { v.material.media[startClip.path] = loaded }
-                }
-            }
-
-            let finds: VideoCoverFinds
-            do {
-                guard let videoRef = await MainActor.run(body: { [weak self] in self?.host?.videoModel }) else {
-                    throw AssistantError(code: .unavailable, message: "RawBoy Desktop is shutting down.")
-                }
-                finds = try await videoRef.find(search.parts, in: startClip, work: work, showInWorks: false)
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch let err as AssistantError {
-                throw err
-            } catch {
-                throw AssistantError(code: .failed, message: "Cannot look through \(startClip.name): \(error.localizedDescription)")
-            }
-            try work.check()
-
-            let candidates: [VideoCover] = await MainActor.run { [weak self] in
-                guard let v = self?.host?.videoModel else { return [] }
-                return v.covers(finds, in: startClip) { .automatic(coverKind) }.map { raw in
-                    var c = raw
-                    c.own = true
-                    return c
-                }
-            }
-
-            let attempt: @MainActor @Sendable () -> Result<AssistantJSON, AssistantError>? = { [weak self] in
-                guard jobs.snapshot(id: jobID)?.state == .running else {
-                    return .failure(AssistantError(code: .failed, message: "Job was cancelled."))
-                }
-                guard let self, let host = self.host else {
-                    return .failure(AssistantError(code: .unavailable, message: "RawBoy Desktop is shutting down."))
-                }
-                guard host.isAssistantEnabled else {
-                    return .failure(AssistantError(code: .off, message: AssistantPreferences.offMessage))
-                }
-                guard !host.isStopped else {
-                    return .failure(AssistantError(code: .not_allowed, message: Self.stoppedMessage))
-                }
-                let video = host.videoModel
-                if video.isDragging { return nil }
-                guard video.projectToken == startToken else {
-                    return .failure(AssistantError(
-                        code: .stale,
-                        message: "A different project was opened while looking for covers; nothing was added."
-                    ))
-                }
-                guard let current = video.project.clip(targetClipID), current.hasPicture(of: startClip) else {
-                    return .failure(AssistantError(
-                        code: .stale,
-                        message: "\(startClip.name) was removed, turned, mirrored or replaced while looking for covers; nothing was added."
-                    ))
-                }
-
-                var candidateProject = video.project
-                var added: [VideoCover] = []
-                candidateProject.changeClip(targetClipID) { c in
-                    added = c.addCovers(candidates)
-                }
-
-                // Check crowded covers across Main and every version, even where covers are currently switched off.
-                if !added.isEmpty {
-                    let versionIDs: [UUID?] = [nil] + candidateProject.versions.map { Optional($0.id) }
-                    for vID in versionIDs {
-                        var checkP = candidateProject.applied(vID)
-                        checkP.coversShown = true
-                        if let crowded = checkP.crowdedCovers().first(where: { $0.clip.id == targetClipID }) {
-                            let vName = vID.flatMap { id in candidateProject.versions.first { $0.id == id }?.name } ?? "Main"
-                            return .failure(AssistantError(
-                                code: .not_allowed,
-                                message: "Adding covers would put more than \(VideoCover.most) covers on screen at once on '\(crowded.clip.name)' at \(AssistantJSON.round3(crowded.at)) s (in \(vName)); nothing was added."
-                            ))
-                        }
+                if !hasFakeFinder && !startClip.isPhoto && existingMedia[startClip.path] == nil {
+                    let url = URL(fileURLWithPath: startClip.path)
+                    let loaded: VideoMedia
+                    do {
+                        loaded = try await VideoMedia.load(url)
+                    } catch {
+                        throw AssistantError(code: .unavailable, message: "Cannot open \(startClip.name): \(error.localizedDescription)")
+                    }
+                    try work.check()
+                    await MainActor.run { [weak self] in
+                        guard let v = self?.host?.videoModel, v.projectToken == startToken else { return }
+                        if v.material.media[startClip.path] == nil { v.material.media[startClip.path] = loaded }
                     }
                 }
 
-                if !added.isEmpty {
-                    let undoLabel = "Claude: find \(partPhrase) in \(startClip.name)"
-                    video.edit(nil, carry: false, label: undoLabel, byAssistant: true) { $0 = candidateProject }
+                let finds: VideoCoverFinds
+                do {
+                    guard let videoRef = await MainActor.run(body: { [weak self] in self?.host?.videoModel }) else {
+                        throw AssistantError(code: .unavailable, message: "RawBoy Desktop is shutting down.")
+                    }
+                    finds = try await videoRef.find(search.parts, in: startClip, work: work, showInWorks: false)
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch let err as AssistantError {
+                    throw err
+                } catch {
+                    throw AssistantError(code: .failed, message: "Cannot look through \(startClip.name): \(error.localizedDescription)")
                 }
-
-                var coversOffWhere: [String] = []
-                if !video.project.coversShown { coversOffWhere.append("Main") }
-                for v in video.project.versions where !v.coversShown { coversOffWhere.append(v.name) }
-
-                var countByPart: [String: Int] = [:]
-                var addedRows: [AssistantJSON] = []
-                for cov in added {
-                    let partName = cov.found?.rawValue ?? "other"
-                    countByPart[partName, default: 0] += 1
-                    addedRows.append(.object([
-                        "id": .string(cov.id.uuidString),
-                        "part": .string(partName),
-                        "kind": .string(cov.kind.rawValue),
-                        "first_seen": .seconds(cov.firstSeen),
-                    ]))
-                }
-
-                let missNote = "RawBoy can miss close-ups, small, dark or half-hidden people; watch the clip through to check. Signs and other things are covered by the user by hand."
-                let note: String
-                if finds.found.isEmpty {
-                    note = "\(search.nothing) in \(startClip.name). \(missNote)"
-                } else if added.isEmpty {
-                    note = "Everything found in \(startClip.name) was already covered at least as well. \(missNote)"
-                } else {
-                    note = missNote
-                }
-
-                var out: [String: AssistantJSON] = [
-                    "revision": .int(video.revision),
-                    "clip": .string(reportedID.uuidString),
-                    "parts": .string(search.rawValue),
-                    "added_count": .int(added.count),
-                    "added_by_part": .object(countByPart.mapValues { .int($0) }),
-                    "added": .array(addedRows),
-                    "note": .string(note),
-                ]
-                let alreadyCovered = candidates.count - added.count
-                if alreadyCovered > 0 {
-                    out["already_covered_count"] = .int(alreadyCovered)
-                }
-                if !coversOffWhere.isEmpty {
-                    out["warnings"] = .array([
-                        .string("Covers are switched off in: \(coversOffWhere.joined(separator: ", ")). The covers were still added but won't show there until the user switches covers on."),
-                    ])
-                }
-                jobs.finish(id: jobID, result: .object(out))
-                return .success(.object(out))
-            }
-
-            var commit = await attempt()
-            while commit == nil {
                 try work.check()
-                try await Task.sleep(nanoseconds: 100_000_000)
-                commit = await attempt()
-            }
-            switch commit! {
-            case .success(let json): return json
-            case .failure(let err): throw err
+
+                let candidates: [VideoCover] = await MainActor.run { [weak self] in
+                    guard let v = self?.host?.videoModel else { return [] }
+                    return v.covers(finds, in: startClip) { .automatic(coverKind) }.map { raw in
+                        var c = raw
+                        c.own = true
+                        return c
+                    }
+                }
+
+                let attempt: @MainActor @Sendable () -> Result<AssistantJSON, AssistantError>? = { [weak self] in
+                    guard jobs.snapshot(id: jobID)?.state == .running else {
+                        return .failure(AssistantError(code: .failed, message: "Job was cancelled."))
+                    }
+                    guard let self, let host = self.host else {
+                        return .failure(AssistantError(code: .unavailable, message: "RawBoy Desktop is shutting down."))
+                    }
+                    guard host.isAssistantEnabled else {
+                        return .failure(AssistantError(code: .off, message: AssistantPreferences.offMessage))
+                    }
+                    guard !host.isStopped else {
+                        return .failure(AssistantError(code: .not_allowed, message: Self.stoppedMessage))
+                    }
+                    let video = host.videoModel
+                    if video.isDragging { return nil }
+                    guard video.projectToken == startToken else {
+                        return .failure(AssistantError(
+                            code: .stale,
+                            message: "A different project was opened while looking for covers; nothing was added."
+                        ))
+                    }
+                    guard let current = video.project.clip(targetClipID), current.hasPicture(of: startClip) else {
+                        return .failure(AssistantError(
+                            code: .stale,
+                            message: "\(startClip.name) was removed, turned, mirrored or replaced while looking for covers; nothing was added."
+                        ))
+                    }
+
+                    var candidateProject = video.project
+                    var added: [VideoCover] = []
+                    candidateProject.changeClip(targetClipID) { c in
+                        added = c.addCovers(candidates)
+                    }
+
+                    // Check crowded covers across Main and every version, even where covers are currently switched off.
+                    if !added.isEmpty {
+                        let versionIDs: [UUID?] = [nil] + candidateProject.versions.map { Optional($0.id) }
+                        for vID in versionIDs {
+                            var checkP = candidateProject.applied(vID)
+                            checkP.coversShown = true
+                            if let crowded = checkP.crowdedCovers().first(where: { $0.clip.id == targetClipID }) {
+                                let vName = vID.flatMap { id in candidateProject.versions.first { $0.id == id }?.name } ?? "Main"
+                                return .failure(AssistantError(
+                                    code: .not_allowed,
+                                    message: "Adding covers would put more than \(VideoCover.most) covers on screen at once on '\(crowded.clip.name)' at \(AssistantJSON.round3(crowded.at)) s (in \(vName)); nothing was added."
+                                ))
+                            }
+                        }
+                    }
+
+                    if !added.isEmpty {
+                        let undoLabel = "Claude: find \(partPhrase) in \(startClip.name)"
+                        video.edit(nil, carry: false, label: undoLabel, byAssistant: true) { $0 = candidateProject }
+                    }
+
+                    var coversOffWhere: [String] = []
+                    if !video.project.coversShown { coversOffWhere.append("Main") }
+                    for v in video.project.versions where !v.coversShown { coversOffWhere.append(v.name) }
+
+                    var countByPart: [String: Int] = [:]
+                    var addedRows: [AssistantJSON] = []
+                    for cov in added {
+                        let partName = cov.found?.rawValue ?? "other"
+                        countByPart[partName, default: 0] += 1
+                        addedRows.append(.object([
+                            "id": .string(cov.id.uuidString),
+                            "part": .string(partName),
+                            "kind": .string(cov.kind.rawValue),
+                            "first_seen": .seconds(cov.firstSeen),
+                        ]))
+                    }
+
+                    let missNote = "RawBoy can miss close-ups, small, dark or half-hidden people; watch the clip through to check. Signs and other things are covered by the user by hand."
+                    let note: String
+                    if finds.found.isEmpty {
+                        note = "\(search.nothing) in \(startClip.name). \(missNote)"
+                    } else if added.isEmpty {
+                        note = "Everything found in \(startClip.name) was already covered at least as well. \(missNote)"
+                    } else {
+                        note = missNote
+                    }
+
+                    var out: [String: AssistantJSON] = [
+                        "revision": .int(video.revision),
+                        "clip": .string(reportedID.uuidString),
+                        "parts": .string(search.rawValue),
+                        "added_count": .int(added.count),
+                        "added_by_part": .object(countByPart.mapValues { .int($0) }),
+                        "added": .array(addedRows),
+                        "note": .string(note),
+                    ]
+                    let alreadyCovered = candidates.count - added.count
+                    if alreadyCovered > 0 {
+                        out["already_covered_count"] = .int(alreadyCovered)
+                    }
+                    if !coversOffWhere.isEmpty {
+                        out["warnings"] = .array([
+                            .string("Covers are switched off in: \(coversOffWhere.joined(separator: ", ")). The covers were still added but won't show there until the user switches covers on."),
+                        ])
+                    }
+                    jobs.finish(id: jobID, result: .object(out))
+                    return .success(.object(out))
+                }
+
+                var commit = await attempt()
+                while commit == nil {
+                    try work.check()
+                    try await Task.sleep(nanoseconds: 100_000_000)
+                    commit = await attempt()
+                }
+                switch commit! {
+                case .success(let json): return json
+                case .failure(let err): throw err
+                }
             }
         }
 
@@ -1968,116 +1976,118 @@ final class AssistantHandler {
         let label = "following in \(startClip.name)"
 
         let snap = jobs.start(kind: "follow", label: label) { [weak self] jobID, work in
-            try work.check()
-            let media: VideoMedia
-            if let existing = existingMedia[startClip.path] {
-                media = existing
-            } else {
-                let url = URL(fileURLWithPath: startClip.path)
+            try await video.inQueue("Claude: Following", work: work) { [weak self] () async throws -> AssistantJSON in
+                try work.check()
+                let media: VideoMedia
+                if let existing = existingMedia[startClip.path] {
+                    media = existing
+                } else {
+                    let url = URL(fileURLWithPath: startClip.path)
+                    do {
+                        media = try await VideoMedia.load(url)
+                    } catch {
+                        throw AssistantError(code: .unavailable, message: "Cannot open \(startClip.name): \(error.localizedDescription)")
+                    }
+                    try work.check()
+                    await MainActor.run { [weak self] in
+                        guard let v = self?.host?.videoModel, v.projectToken == startToken else { return }
+                        if v.material.media[startClip.path] == nil { v.material.media[startClip.path] = media }
+                    }
+                }
+
+                let found: (subject: VideoFinder.Subject, track: VideoTrack)?
                 do {
-                    media = try await VideoMedia.load(url)
+                    guard let videoRef = await MainActor.run(body: { [weak self] in self?.host?.videoModel }) else {
+                        throw AssistantError(code: .unavailable, message: "RawBoy Desktop is shutting down.")
+                    }
+                    found = try await videoRef.findSubjectFollow(for: startClip, media: media, at: sourceTime, work: work)
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch let err as AssistantError {
+                    throw err
                 } catch {
-                    throw AssistantError(code: .unavailable, message: "Cannot open \(startClip.name): \(error.localizedDescription)")
+                    throw AssistantError(code: .failed, message: "Could not follow subject in \(startClip.name): \(error.localizedDescription)")
                 }
                 try work.check()
-                await MainActor.run { [weak self] in
-                    guard let v = self?.host?.videoModel, v.projectToken == startToken else { return }
-                    if v.material.media[startClip.path] == nil { v.material.media[startClip.path] = media }
-                }
-            }
 
-            let found: (subject: VideoFinder.Subject, track: VideoTrack)?
-            do {
-                guard let videoRef = await MainActor.run(body: { [weak self] in self?.host?.videoModel }) else {
-                    throw AssistantError(code: .unavailable, message: "RawBoy Desktop is shutting down.")
-                }
-                found = try await videoRef.findSubjectFollow(for: startClip, media: media, at: sourceTime, work: work)
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch let err as AssistantError {
-                throw err
-            } catch {
-                throw AssistantError(code: .failed, message: "Could not follow subject in \(startClip.name): \(error.localizedDescription)")
-            }
-            try work.check()
-
-            guard let result = found else {
-                throw AssistantError(
-                    code: .failed,
-                    message: "Nobody and nothing to follow was found in \(startClip.name) at \(AssistantJSON.round3(sourceTime)) s; nothing changed."
-                )
-            }
-
-            let followedKind: String
-            switch result.subject {
-            case .person: followedKind = "person"
-            case .face: followedKind = "face"
-            case .thing, .chest, .groin: followedKind = "something that draws the eye"
-            }
-
-            let attempt: @MainActor @Sendable () -> Result<AssistantJSON, AssistantError>? = { [weak self] in
-                guard jobs.snapshot(id: jobID)?.state == .running else {
-                    return .failure(AssistantError(code: .failed, message: "Job was cancelled."))
-                }
-                guard let self, let host = self.host else {
-                    return .failure(AssistantError(code: .unavailable, message: "RawBoy Desktop is shutting down."))
-                }
-                guard host.isAssistantEnabled else {
-                    return .failure(AssistantError(code: .off, message: AssistantPreferences.offMessage))
-                }
-                guard !host.isStopped else {
-                    return .failure(AssistantError(code: .not_allowed, message: Self.stoppedMessage))
-                }
-                let video = host.videoModel
-                if video.isDragging { return nil }
-                guard video.projectToken == startToken else {
-                    return .failure(AssistantError(
-                        code: .stale,
-                        message: "A different project was opened while following; nothing changed."
-                    ))
-                }
-                guard let current = video.project.clips.first(where: { $0.id == startClip.id }),
-                      current.hasPicture(of: startClip)
-                else {
-                    return .failure(AssistantError(
-                        code: .stale,
-                        message: "\(startClip.name) was removed, turned, mirrored or replaced while following; nothing changed."
-                    ))
-                }
-                if let vID = capturedVersion, !video.project.versions.contains(where: { $0.id == vID }) {
-                    return .failure(AssistantError(
-                        code: .stale,
-                        message: "Version '\(vID.uuidString)' was removed while following; nothing changed."
-                    ))
+                guard let result = found else {
+                    throw AssistantError(
+                        code: .failed,
+                        message: "Nobody and nothing to follow was found in \(startClip.name) at \(AssistantJSON.round3(sourceTime)) s; nothing changed."
+                    )
                 }
 
-                let undoLabel = "Claude: follow in \(startClip.name)"
-                video.edit(label: undoLabel, byAssistant: true) { p in
-                    p.applyFollow(result.track, to: startClip.id, in: capturedVersion)
+                let followedKind: String
+                switch result.subject {
+                case .person: followedKind = "person"
+                case .face: followedKind = "face"
+                case .thing, .chest, .groin: followedKind = "something that draws the eye"
                 }
 
-                var out: [String: AssistantJSON] = [
-                    "revision": .int(video.revision),
-                    "clip": .string(startClip.id.uuidString),
-                    "at": .seconds(sourceTime),
-                    "followed": .string(followedKind),
-                ]
-                if let vID = capturedVersion {
-                    out["version"] = .string(vID.uuidString)
-                }
-                jobs.finish(id: jobID, result: .object(out))
-                return .success(.object(out))
-            }
+                let attempt: @MainActor @Sendable () -> Result<AssistantJSON, AssistantError>? = { [weak self] in
+                    guard jobs.snapshot(id: jobID)?.state == .running else {
+                        return .failure(AssistantError(code: .failed, message: "Job was cancelled."))
+                    }
+                    guard let self, let host = self.host else {
+                        return .failure(AssistantError(code: .unavailable, message: "RawBoy Desktop is shutting down."))
+                    }
+                    guard host.isAssistantEnabled else {
+                        return .failure(AssistantError(code: .off, message: AssistantPreferences.offMessage))
+                    }
+                    guard !host.isStopped else {
+                        return .failure(AssistantError(code: .not_allowed, message: Self.stoppedMessage))
+                    }
+                    let video = host.videoModel
+                    if video.isDragging { return nil }
+                    guard video.projectToken == startToken else {
+                        return .failure(AssistantError(
+                            code: .stale,
+                            message: "A different project was opened while following; nothing changed."
+                        ))
+                    }
+                    guard let current = video.project.clips.first(where: { $0.id == startClip.id }),
+                          current.hasPicture(of: startClip)
+                    else {
+                        return .failure(AssistantError(
+                            code: .stale,
+                            message: "\(startClip.name) was removed, turned, mirrored or replaced while following; nothing changed."
+                        ))
+                    }
+                    if let vID = capturedVersion, !video.project.versions.contains(where: { $0.id == vID }) {
+                        return .failure(AssistantError(
+                            code: .stale,
+                            message: "Version '\(vID.uuidString)' was removed while following; nothing changed."
+                        ))
+                    }
 
-            var commit = await attempt()
-            while commit == nil {
-                try work.check()
-                try await Task.sleep(nanoseconds: 100_000_000)
-                commit = await attempt()
-            }
-            switch commit! {
-            case .success(let json): return json
-            case .failure(let err): throw err
+                    let undoLabel = "Claude: follow in \(startClip.name)"
+                    video.edit(label: undoLabel, byAssistant: true) { p in
+                        p.applyFollow(result.track, to: startClip.id, in: capturedVersion)
+                    }
+
+                    var out: [String: AssistantJSON] = [
+                        "revision": .int(video.revision),
+                        "clip": .string(startClip.id.uuidString),
+                        "at": .seconds(sourceTime),
+                        "followed": .string(followedKind),
+                    ]
+                    if let vID = capturedVersion {
+                        out["version"] = .string(vID.uuidString)
+                    }
+                    jobs.finish(id: jobID, result: .object(out))
+                    return .success(.object(out))
+                }
+
+                var commit = await attempt()
+                while commit == nil {
+                    try work.check()
+                    try await Task.sleep(nanoseconds: 100_000_000)
+                    commit = await attempt()
+                }
+                switch commit! {
+                case .success(let json): return json
+                case .failure(let err): throw err
+                }
             }
         }
 
@@ -2579,164 +2589,170 @@ final class AssistantHandler {
         let jobLabel = "Import \(capturedURLs.count) file\(capturedURLs.count == 1 ? "" : "s")"
 
         let snap = jobs.start(kind: "import", label: jobLabel) { [weak self] jobID, work in
-            var combined = VideoImportBatch()
-            var loadedMedia = existingMedia
-            var loadedStills = existingStills
-            var revokedCount = 0
+            let run: @Sendable () async throws -> AssistantJSON = { [weak self] in
+                var combined = VideoImportBatch()
+                var loadedMedia = existingMedia
+                var loadedStills = existingStills
+                var revokedCount = 0
 
-            for (idx, url) in capturedURLs.enumerated() {
-                try work.check()
-                let base = Double(idx) / Double(max(1, capturedURLs.count))
-                jobs.updateProgress(id: jobID, progress: base, detail: "Importing \(url.lastPathComponent) (\(idx + 1)/\(capturedURLs.count))")
+                for (idx, url) in capturedURLs.enumerated() {
+                    try work.check()
+                    let base = Double(idx) / Double(max(1, capturedURLs.count))
+                    work.progress = base
+                    jobs.updateProgress(id: jobID, progress: base, detail: "Importing \(url.lastPathComponent) (\(idx + 1)/\(capturedURLs.count))")
 
-                // Re-check approval right before using each file.
-                let allowedNow = approvals.isAllowedOffMain(url.path)
-                    || projectFiles.contains(url.path)
-                guard allowedNow else {
-                    revokedCount += 1
-                    combined.problems.append(VideoImportProblem(path: url.path, message: "Folder is no longer approved for Claude."))
-                    continue
-                }
-
-                let one = await VideoEditorModel.loadImportBatch(
-                    [url],
-                    existingMedia: loadedMedia,
-                    existingStills: loadedStills,
-                    isCancelled: { work.isCancelled },
-                    canRead: { Self.offlineReason($0) },
-                    onStatus: { text in
-                        jobs.updateProgress(id: jobID, progress: base, detail: text)
+                    // Re-check approval right before using each file.
+                    let allowedNow = approvals.isAllowedOffMain(url.path)
+                        || projectFiles.contains(url.path)
+                    guard allowedNow else {
+                        revokedCount += 1
+                        combined.problems.append(VideoImportProblem(path: url.path, message: "Folder is no longer approved for Claude."))
+                        continue
                     }
-                )
+
+                    let one = await VideoEditorModel.loadImportBatch(
+                        [url],
+                        existingMedia: loadedMedia,
+                        existingStills: loadedStills,
+                        isCancelled: { work.isCancelled },
+                        canRead: { Self.offlineReason($0) },
+                        onStatus: { text in
+                            jobs.updateProgress(id: jobID, progress: base, detail: text)
+                        }
+                    )
+                    try work.check()
+                    for (k, v) in one.media { loadedMedia[k] = v; combined.media[k] = v }
+                    for (k, v) in one.stills { loadedStills[k] = v; combined.stills[k] = v }
+                    if combined.firstSize == nil { combined.firstSize = one.firstSize }
+                    combined.clips.append(contentsOf: one.clips)
+                    combined.sounds.append(contentsOf: one.sounds)
+                    combined.problems.append(contentsOf: one.problems)
+                }
+
                 try work.check()
-                for (k, v) in one.media { loadedMedia[k] = v; combined.media[k] = v }
-                for (k, v) in one.stills { loadedStills[k] = v; combined.stills[k] = v }
-                if combined.firstSize == nil { combined.firstSize = one.firstSize }
-                combined.clips.append(contentsOf: one.clips)
-                combined.sounds.append(contentsOf: one.sounds)
-                combined.problems.append(contentsOf: one.problems)
-            }
-
-            try work.check()
-            if combined.clips.isEmpty && combined.sounds.isEmpty {
-                let capped = combined.problems.prefix(Self.maxErrorListEntries)
-                    .map { "\((($0.path as NSString).lastPathComponent)): \($0.message)" }
-                    .joined(separator: "; ")
-                let code: AssistantErrorCode = revokedCount == capturedURLs.count ? .not_allowed : .failed
-                throw AssistantError(code: code, message: "Nothing could be imported: \(capped)")
-            }
-
-            let finalBatch = combined
-            let attempt: @MainActor @Sendable () -> Result<AssistantJSON, AssistantError>? = { [weak self] in
-                guard jobs.snapshot(id: jobID)?.state == .running else {
-                    return .failure(AssistantError(code: .failed, message: "Job was cancelled."))
-                }
-                guard let self, let host = self.host else {
-                    return .failure(AssistantError(code: .unavailable, message: "RawBoy Desktop is shutting down."))
-                }
-                guard host.isAssistantEnabled else {
-                    return .failure(AssistantError(code: .off, message: AssistantPreferences.offMessage))
-                }
-                guard !host.isStopped else {
-                    return .failure(AssistantError(code: .not_allowed, message: Self.stoppedMessage))
-                }
-                let video = host.videoModel
-                if video.isDragging { return nil }
-                guard video.projectToken == startToken else {
-                    return .failure(AssistantError(
-                        code: .stale,
-                        message: "A different project was opened while import was running; nothing was imported."
-                    ))
+                if combined.clips.isEmpty && combined.sounds.isEmpty {
+                    let capped = combined.problems.prefix(Self.maxErrorListEntries)
+                        .map { "\((($0.path as NSString).lastPathComponent)): \($0.message)" }
+                        .joined(separator: "; ")
+                    let code: AssistantErrorCode = revokedCount == capturedURLs.count ? .not_allowed : .failed
+                    throw AssistantError(code: code, message: "Nothing could be imported: \(capped)")
                 }
 
-                let insertIndex: Int
-                if let capturedAt {
-                    guard let idx = video.project.clips.firstIndex(where: { $0.id == capturedAt }) else {
+                let finalBatch = combined
+                let attempt: @MainActor @Sendable () -> Result<AssistantJSON, AssistantError>? = { [weak self] in
+                    guard jobs.snapshot(id: jobID)?.state == .running else {
+                        return .failure(AssistantError(code: .failed, message: "Job was cancelled."))
+                    }
+                    guard let self, let host = self.host else {
+                        return .failure(AssistantError(code: .unavailable, message: "RawBoy Desktop is shutting down."))
+                    }
+                    guard host.isAssistantEnabled else {
+                        return .failure(AssistantError(code: .off, message: AssistantPreferences.offMessage))
+                    }
+                    guard !host.isStopped else {
+                        return .failure(AssistantError(code: .not_allowed, message: Self.stoppedMessage))
+                    }
+                    let video = host.videoModel
+                    if video.isDragging { return nil }
+                    guard video.projectToken == startToken else {
                         return .failure(AssistantError(
                             code: .stale,
-                            message: "Clip '\(capturedAt.uuidString)' for 'at' is no longer in the project (current revision is \(video.revision)); nothing was imported."
+                            message: "A different project was opened while import was running; nothing was imported."
                         ))
                     }
-                    insertIndex = idx
-                } else {
-                    insertIndex = video.project.clips.count
-                }
 
-                let changedMeanwhile = video.revision != startRevision
-                video.mergeImportedMaterial(finalBatch)
-
-                let totalAdded = finalBatch.clips.count + finalBatch.sounds.count
-                let undoLabel = "Claude: import \(totalAdded) file\(totalAdded == 1 ? "" : "s")"
-                let wasEmpty = video.project.clips.isEmpty
-
-                var preparedSounds = finalBatch.sounds
-                var hasNonVoice = video.project.audio.contains { !$0.isVoice }
-                for i in preparedSounds.indices {
-                    let isFirst = !hasNonVoice
-                    preparedSounds[i].start = 0
-                    preparedSounds[i].loop = isFirst
-                    hasNonVoice = true
-                }
-
-                video.edit(nil, label: undoLabel, byAssistant: true) { p in
-                    if wasEmpty, p.automaticSize, let f = finalBatch.firstSize,
-                       let size = VideoProject.automaticSize(forPicture: f.width, f.height) {
-                        p.width = size.width
-                        p.height = size.height
-                        if f.fps > 0 { p.fps = VideoRate.nearest(f.fps) }
+                    let insertIndex: Int
+                    if let capturedAt {
+                        guard let idx = video.project.clips.firstIndex(where: { $0.id == capturedAt }) else {
+                            return .failure(AssistantError(
+                                code: .stale,
+                                message: "Clip '\(capturedAt.uuidString)' for 'at' is no longer in the project (current revision is \(video.revision)); nothing was imported."
+                            ))
+                        }
+                        insertIndex = idx
+                    } else {
+                        insertIndex = video.project.clips.count
                     }
-                    if !finalBatch.clips.isEmpty {
-                        p.clips.insert(contentsOf: finalBatch.clips, at: min(insertIndex, p.clips.count))
+
+                    let changedMeanwhile = video.revision != startRevision
+                    video.mergeImportedMaterial(finalBatch)
+
+                    let totalAdded = finalBatch.clips.count + finalBatch.sounds.count
+                    let undoLabel = "Claude: import \(totalAdded) file\(totalAdded == 1 ? "" : "s")"
+                    let wasEmpty = video.project.clips.isEmpty
+
+                    var preparedSounds = finalBatch.sounds
+                    var hasNonVoice = video.project.audio.contains { !$0.isVoice }
+                    for i in preparedSounds.indices {
+                        let isFirst = !hasNonVoice
+                        preparedSounds[i].start = 0
+                        preparedSounds[i].loop = isFirst
+                        hasNonVoice = true
                     }
+
+                    video.edit(nil, label: undoLabel, byAssistant: true) { p in
+                        if wasEmpty, p.automaticSize, let f = finalBatch.firstSize,
+                           let size = VideoProject.automaticSize(forPicture: f.width, f.height) {
+                            p.width = size.width
+                            p.height = size.height
+                            if f.fps > 0 { p.fps = VideoRate.nearest(f.fps) }
+                        }
+                        if !finalBatch.clips.isEmpty {
+                            p.clips.insert(contentsOf: finalBatch.clips, at: min(insertIndex, p.clips.count))
+                        }
+                        if !preparedSounds.isEmpty {
+                            p.audio.append(contentsOf: preparedSounds)
+                        }
+                    }
+
+                    let clipRows: [AssistantJSON] = finalBatch.clips.map { c in
+                        .object([
+                            "id": .string(c.id.uuidString),
+                            "name": .string(c.name),
+                            "kind": .string(c.kind.rawValue),
+                            "duration": .seconds(c.duration),
+                        ])
+                    }
+                    var out: [String: AssistantJSON] = [
+                        "revision": .int(video.revision),
+                        "duration": .seconds(video.project.duration),
+                        "label": .string(undoLabel),
+                        "clips": .array(clipRows),
+                    ]
                     if !preparedSounds.isEmpty {
-                        p.audio.append(contentsOf: preparedSounds)
+                        out["audio"] = .array(preparedSounds.map { a in
+                            .object(["id": .string(a.id.uuidString), "name": .string(a.name)])
+                        })
                     }
+                    if !finalBatch.problems.isEmpty {
+                        out["problems"] = .array(finalBatch.problems.prefix(Self.maxErrorListEntries).map { p in
+                            .object(["name": .string((p.path as NSString).lastPathComponent), "message": .string(p.message)])
+                        })
+                        if finalBatch.problems.count > Self.maxErrorListEntries {
+                            out["problems_truncated"] = .int(finalBatch.problems.count - Self.maxErrorListEntries)
+                        }
+                    }
+                    if changedMeanwhile {
+                        out["warnings"] = .array([.string("The project was edited while importing; the files were added to revision \(video.revision).")])
+                    }
+                    jobs.finish(id: jobID, result: .object(out))
+                    return .success(.object(out))
                 }
 
-                let clipRows: [AssistantJSON] = finalBatch.clips.map { c in
-                    .object([
-                        "id": .string(c.id.uuidString),
-                        "name": .string(c.name),
-                        "kind": .string(c.kind.rawValue),
-                        "duration": .seconds(c.duration),
-                    ])
+                var commit = await attempt()
+                while commit == nil {
+                    try work.check()
+                    try await Task.sleep(nanoseconds: 100_000_000)
+                    commit = await attempt()
                 }
-                var out: [String: AssistantJSON] = [
-                    "revision": .int(video.revision),
-                    "duration": .seconds(video.project.duration),
-                    "label": .string(undoLabel),
-                    "clips": .array(clipRows),
-                ]
-                if !preparedSounds.isEmpty {
-                    out["audio"] = .array(preparedSounds.map { a in
-                        .object(["id": .string(a.id.uuidString), "name": .string(a.name)])
-                    })
+                switch commit! {
+                case .success(let json): return json
+                case .failure(let err): throw err
                 }
-                if !finalBatch.problems.isEmpty {
-                    out["problems"] = .array(finalBatch.problems.prefix(Self.maxErrorListEntries).map { p in
-                        .object(["name": .string((p.path as NSString).lastPathComponent), "message": .string(p.message)])
-                    })
-                    if finalBatch.problems.count > Self.maxErrorListEntries {
-                        out["problems_truncated"] = .int(finalBatch.problems.count - Self.maxErrorListEntries)
-                    }
-                }
-                if changedMeanwhile {
-                    out["warnings"] = .array([.string("The project was edited while importing; the files were added to revision \(video.revision).")])
-                }
-                jobs.finish(id: jobID, result: .object(out))
-                return .success(.object(out))
             }
-
-            var commit = await attempt()
-            while commit == nil {
-                try work.check()
-                try await Task.sleep(nanoseconds: 100_000_000)
-                commit = await attempt()
-            }
-            switch commit! {
-            case .success(let json): return json
-            case .failure(let err): throw err
-            }
+            // Converting is as heavy as any other job: it takes a turn, with a line and Cancel of its own.
+            guard VideoEditorModel.needsConversion(capturedURLs) else { return try await run() }
+            return try await video.inQueue("Claude: Importing", work: work, run)
         }
 
         return .object([
@@ -4337,123 +4353,127 @@ final class AssistantHandler {
         let existingStills = video.material.stills
 
         let snap = jobs.start(kind: "montage", label: "making a montage") { [weak self] jobID, work in
-            let built: VideoMontageBuilt
-            do {
-                built = try await VideoEditorModel.buildMontage(
-                    files: fileURLs,
-                    music: musicURL,
-                    pace: pace,
-                    style: style,
-                    size: frameSize,
-                    fps: fps,
-                    seed: seed,
-                    clipSound: clipSound,
-                    strictMusic: true,
-                    existingMedia: existingMedia,
-                    existingStills: existingStills,
-                    isCancelled: { work.isCancelled },
-                    canRead: { url in
-                        guard approvals.isAllowedOffMain(url.path) || projectFiles.contains(url.path) else {
-                            return "Folder is no longer approved for Claude."
+            let run: @Sendable () async throws -> AssistantJSON = { [weak self] in
+                let built: VideoMontageBuilt
+                do {
+                    built = try await VideoEditorModel.buildMontage(
+                        files: fileURLs,
+                        music: musicURL,
+                        pace: pace,
+                        style: style,
+                        size: frameSize,
+                        fps: fps,
+                        seed: seed,
+                        clipSound: clipSound,
+                        strictMusic: true,
+                        existingMedia: existingMedia,
+                        existingStills: existingStills,
+                        isCancelled: { work.isCancelled },
+                        canRead: { url in
+                            guard approvals.isAllowedOffMain(url.path) || projectFiles.contains(url.path) else {
+                                return "Folder is no longer approved for Claude."
+                            }
+                            if url.pathExtension.lowercased() == "rbraw" {
+                                return "\(url.lastPathComponent) is a RAW take: bring it in with video_import first."
+                            }
+                            return Self.offlineReason(url)
+                        },
+                        onStatus: { text in
+                            jobs.updateProgress(id: jobID, progress: 0.4, detail: text)
                         }
-                        if url.pathExtension.lowercased() == "rbraw" {
-                            return "\(url.lastPathComponent) is a RAW take: bring it in with video_import first."
-                        }
-                        return Self.offlineReason(url)
-                    },
-                    onStatus: { text in
-                        jobs.updateProgress(id: jobID, progress: 0.4, detail: text)
-                    }
-                )
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch let fail as VideoMontageFailure {
-                throw AssistantError(code: .failed, message: fail.message)
-            } catch let err as AssistantError {
-                throw err
-            } catch {
-                throw AssistantError(code: .failed, message: error.localizedDescription)
-            }
-            try work.check()
-
-            let attempt: @MainActor @Sendable () -> Result<AssistantJSON, AssistantError>? = { [weak self] in
-                guard jobs.snapshot(id: jobID)?.state == .running else {
-                    return .failure(AssistantError(code: .failed, message: "Job was cancelled."))
+                    )
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch let fail as VideoMontageFailure {
+                    throw AssistantError(code: .failed, message: fail.message)
+                } catch let err as AssistantError {
+                    throw err
+                } catch {
+                    throw AssistantError(code: .failed, message: error.localizedDescription)
                 }
-                guard let self, let host = self.host else {
-                    return .failure(AssistantError(code: .unavailable, message: "RawBoy Desktop is shutting down."))
-                }
-                guard host.isAssistantEnabled else {
-                    return .failure(AssistantError(code: .off, message: AssistantPreferences.offMessage))
-                }
-                guard !host.isStopped else {
-                    return .failure(AssistantError(code: .not_allowed, message: Self.stoppedMessage))
-                }
-                let video = host.videoModel
-                if video.isDragging { return nil }
-                if video.busy != nil {
-                    return .failure(AssistantError(code: .app_busy, message: "RawBoy Desktop is importing files for the user; nothing was replaced."))
-                }
-                if let reason = video.flushForProjectSwitch() {
-                    return .failure(AssistantError(
-                        code: .not_allowed,
-                        message: "\(reason) Nothing was replaced."
-                    ))
-                }
-                guard video.projectToken == startToken, video.revision == startRevision else {
-                    return .failure(AssistantError(
-                        code: .not_allowed,
-                        message: "The project changed while the montage was being made; nothing was replaced."
-                    ))
-                }
-
-                let replacedHadAutoCover = video.project.autoCover != nil
-                jobs.setProtectedFromCancelAll(jobID, true)
-                defer { jobs.setProtectedFromCancelAll(jobID, false) }
-                video.applyBuiltMontage(built)
-                host.switchToVideoMode()
-
-                var out: [String: AssistantJSON] = [
-                    "revision": .int(video.revision),
-                    "clips": .int(built.project.clips.count),
-                    "duration": .seconds(built.project.duration),
-                    "bpm": .seconds(built.bpm),
-                    "width": .int(built.project.width),
-                    "height": .int(built.project.height),
-                    "fps": .seconds(built.project.fps),
-                    "seed": .int(Int(seed)),
-                    "auto_cover": .bool(false),
-                ]
-                if !built.problems.isEmpty {
-                    out["problems"] = .array(built.problems.prefix(Self.maxErrorListEntries).map { prob in
-                        .object([
-                            "name": .string((prob.path as NSString).lastPathComponent),
-                            "message": .string(prob.message),
-                        ])
-                    })
-                    if built.problems.count > Self.maxErrorListEntries {
-                        out["problems_truncated"] = .int(built.problems.count - Self.maxErrorListEntries)
-                    }
-                }
-                if replacedHadAutoCover {
-                    out["warnings"] = .array([
-                        .string("Auto Cover is off in the new montage (it was on in the replaced project)."),
-                    ])
-                }
-                jobs.finish(id: jobID, result: .object(out))
-                return .success(.object(out))
-            }
-
-            var commit = await attempt()
-            while commit == nil {
                 try work.check()
-                try await Task.sleep(nanoseconds: 100_000_000)
-                commit = await attempt()
+
+                let attempt: @MainActor @Sendable () -> Result<AssistantJSON, AssistantError>? = { [weak self] in
+                    guard jobs.snapshot(id: jobID)?.state == .running else {
+                        return .failure(AssistantError(code: .failed, message: "Job was cancelled."))
+                    }
+                    guard let self, let host = self.host else {
+                        return .failure(AssistantError(code: .unavailable, message: "RawBoy Desktop is shutting down."))
+                    }
+                    guard host.isAssistantEnabled else {
+                        return .failure(AssistantError(code: .off, message: AssistantPreferences.offMessage))
+                    }
+                    guard !host.isStopped else {
+                        return .failure(AssistantError(code: .not_allowed, message: Self.stoppedMessage))
+                    }
+                    let video = host.videoModel
+                    if video.isDragging { return nil }
+                    if video.busy != nil {
+                        return .failure(AssistantError(code: .app_busy, message: "RawBoy Desktop is importing files for the user; nothing was replaced."))
+                    }
+                    if let reason = video.flushForProjectSwitch() {
+                        return .failure(AssistantError(
+                            code: .not_allowed,
+                            message: "\(reason) Nothing was replaced."
+                        ))
+                    }
+                    guard video.projectToken == startToken, video.revision == startRevision else {
+                        return .failure(AssistantError(
+                            code: .not_allowed,
+                            message: "The project changed while the montage was being made; nothing was replaced."
+                        ))
+                    }
+
+                    let replacedHadAutoCover = video.project.autoCover != nil
+                    jobs.setProtectedFromCancelAll(jobID, true)
+                    defer { jobs.setProtectedFromCancelAll(jobID, false) }
+                    video.applyBuiltMontage(built)
+                    host.switchToVideoMode()
+
+                    var out: [String: AssistantJSON] = [
+                        "revision": .int(video.revision),
+                        "clips": .int(built.project.clips.count),
+                        "duration": .seconds(built.project.duration),
+                        "bpm": .seconds(built.bpm),
+                        "width": .int(built.project.width),
+                        "height": .int(built.project.height),
+                        "fps": .seconds(built.project.fps),
+                        "seed": .int(Int(seed)),
+                        "auto_cover": .bool(false),
+                    ]
+                    if !built.problems.isEmpty {
+                        out["problems"] = .array(built.problems.prefix(Self.maxErrorListEntries).map { prob in
+                            .object([
+                                "name": .string((prob.path as NSString).lastPathComponent),
+                                "message": .string(prob.message),
+                            ])
+                        })
+                        if built.problems.count > Self.maxErrorListEntries {
+                            out["problems_truncated"] = .int(built.problems.count - Self.maxErrorListEntries)
+                        }
+                    }
+                    if replacedHadAutoCover {
+                        out["warnings"] = .array([
+                            .string("Auto Cover is off in the new montage (it was on in the replaced project)."),
+                        ])
+                    }
+                    jobs.finish(id: jobID, result: .object(out))
+                    return .success(.object(out))
+                }
+
+                var commit = await attempt()
+                while commit == nil {
+                    try work.check()
+                    try await Task.sleep(nanoseconds: 100_000_000)
+                    commit = await attempt()
+                }
+                switch commit! {
+                case .success(let json): return json
+                case .failure(let err): throw err
+                }
             }
-            switch commit! {
-            case .success(let json): return json
-            case .failure(let err): throw err
-            }
+            guard VideoEditorModel.needsConversion(fileURLs) else { return try await run() }
+            return try await video.inQueue("Claude: Making a montage", work: work, run)
         }
 
         return .object([
@@ -4695,139 +4715,141 @@ final class AssistantHandler {
         let startToken = video.projectToken
 
         let snap = jobs.start(kind: "music_generate", label: "making music") { [weak self] jobID, work in
-            let progressTicker = Task {
-                while !Task.isCancelled {
-                    try? await Task.sleep(nanoseconds: 200_000_000)
-                    guard !Task.isCancelled, !work.isCancelled else { return }
-                    jobs.updateProgress(id: jobID, progress: min(0.95, work.progress))
+            try await video.inQueue("Claude: Making music", work: work) { [weak self] () async throws -> AssistantJSON in
+                let progressTicker = Task {
+                    while !Task.isCancelled {
+                        try? await Task.sleep(nanoseconds: 200_000_000)
+                        guard !Task.isCancelled, !work.isCancelled else { return }
+                        jobs.updateProgress(id: jobID, progress: min(0.95, work.progress))
+                    }
                 }
-            }
-            defer { progressTicker.cancel() }
+                defer { progressTicker.cancel() }
 
-            let generated: VideoMusicAudio
-            do {
-                generated = try await maker.make(request, models: modelsFolder, work: work)
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch let failure as VideoMusicFailure {
-                if failure.message.localizedCaseInsensitiveContains("already being made") {
-                    throw AssistantError(code: .app_busy, message: failure.message)
-                }
-                throw AssistantError(code: .failed, message: failure.message)
-            } catch let err as AssistantError {
-                throw err
-            } catch {
-                throw AssistantError(code: .failed, message: error.localizedDescription)
-            }
-            try work.check()
-
-            let finishedTrack = VideoMusicFinish.track(generated, seconds: clampedSeconds)
-            let wavData = VideoMusicFinish.wav(finishedTrack)
-            try work.check()
-
-            // Checked before the file is written, so that nothing is left on the disk for a project that is gone.
-            let targetFolder: URL = try await MainActor.run { [weak self] in
-                guard jobs.snapshot(id: jobID)?.state == .running else { throw CancellationError() }
-                guard let host = self?.host else {
-                    throw AssistantError(code: .unavailable, message: "RawBoy Desktop is shutting down.")
-                }
-                guard host.isAssistantEnabled else { throw AssistantError(code: .off, message: AssistantPreferences.offMessage) }
-                guard !host.isStopped else { throw AssistantError(code: .not_allowed, message: Self.stoppedMessage) }
-                guard host.videoModel.projectToken == startToken else {
-                    throw AssistantError(code: .stale, message: "A different project was opened while generating music; nothing was saved.")
-                }
-                return host.videoModel.recordingFolder
-            }
-
-            let writtenURL: URL
-            do {
-                writtenURL = try AssistantPaths.writeFreeMusicWAV(wavData, in: targetFolder)
-            } catch let err as AssistantError {
-                throw err
-            } catch {
-                throw AssistantError(code: .failed, message: "Cannot save generated music: \(error.localizedDescription)")
-            }
-            try work.check()
-
-            let loadedMedia: VideoMedia?
-            if shouldAdd {
+                let generated: VideoMusicAudio
                 do {
-                    loadedMedia = try await VideoEditorModel.loadAudioTrack(writtenURL)
+                    generated = try await maker.make(request, models: modelsFolder, work: work)
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch let failure as VideoMusicFailure {
+                    if failure.message.localizedCaseInsensitiveContains("already being made") {
+                        throw AssistantError(code: .app_busy, message: failure.message)
+                    }
+                    throw AssistantError(code: .failed, message: failure.message)
+                } catch let err as AssistantError {
+                    throw err
                 } catch {
                     throw AssistantError(code: .failed, message: error.localizedDescription)
                 }
-            } else {
-                loadedMedia = nil
-            }
-            try work.check()
-
-            let attempt: @MainActor @Sendable () -> Result<AssistantJSON, AssistantError>? = { [weak self] in
-                guard jobs.snapshot(id: jobID)?.state == .running else {
-                    return .failure(AssistantError(code: .failed, message: "Job was cancelled."))
-                }
-                guard let self, let host = self.host else {
-                    return .failure(AssistantError(code: .unavailable, message: "RawBoy Desktop is shutting down."))
-                }
-                guard host.isAssistantEnabled else {
-                    return .failure(AssistantError(code: .off, message: AssistantPreferences.offMessage))
-                }
-                guard !host.isStopped else {
-                    return .failure(AssistantError(code: .not_allowed, message: Self.stoppedMessage))
-                }
-                let video = host.videoModel
-                if video.isDragging { return nil }
-                guard video.projectToken == startToken else {
-                    return .failure(AssistantError(
-                        code: .stale,
-                        message: "A different project was opened while generating music; \(writtenURL.lastPathComponent) was saved but not added."
-                    ))
-                }
-
-                self.recordGeneratedFile(writtenURL.path, for: startToken)
-
-                var out: [String: AssistantJSON] = [
-                    "action": .string("generate"),
-                    "name": .string(writtenURL.lastPathComponent),
-                    "path": .string(writtenURL.path),
-                    "seconds": .seconds(finishedTrack.seconds),
-                    "seed": .int(Int(seedValue)),
-                    "added": .bool(shouldAdd),
-                ]
-                if shouldAdd, let loadedMedia {
-                    let place = VideoMusicRules.placement(track: finishedTrack.seconds, video: video.project.duration)
-                    let start = place.at ?? 0
-                    let hasNonVoice = video.project.audio.contains { !$0.isVoice }
-                    let shouldLoop = place.loop ?? (!hasNonVoice && place.at == nil)
-                    let added = video.insertAudioTrack(
-                        loadedMedia,
-                        at: start,
-                        voice: false,
-                        loop: shouldLoop,
-                        label: "Claude: generate music \(writtenURL.lastPathComponent)",
-                        byAssistant: true
-                    )
-                    out["id"] = .string(added.id.uuidString)
-                    out["start"] = .seconds(added.start)
-                    out["loop"] = .bool(added.loop)
-                    out["revision"] = .int(video.revision)
-                    out["duration"] = .seconds(video.project.duration)
-                } else {
-                    video.findBeatsIfNeeded(for: writtenURL.path)
-                    out["revision"] = .int(video.revision)
-                }
-                jobs.finish(id: jobID, result: .object(out))
-                return .success(.object(out))
-            }
-
-            var commit = await attempt()
-            while commit == nil {
                 try work.check()
-                try await Task.sleep(nanoseconds: 100_000_000)
-                commit = await attempt()
-            }
-            switch commit! {
-            case .success(let json): return json
-            case .failure(let err): throw err
+
+                let finishedTrack = VideoMusicFinish.track(generated, seconds: clampedSeconds)
+                let wavData = VideoMusicFinish.wav(finishedTrack)
+                try work.check()
+
+                // Checked before the file is written, so that nothing is left on the disk for a project that is gone.
+                let targetFolder: URL = try await MainActor.run { [weak self] in
+                    guard jobs.snapshot(id: jobID)?.state == .running else { throw CancellationError() }
+                    guard let host = self?.host else {
+                        throw AssistantError(code: .unavailable, message: "RawBoy Desktop is shutting down.")
+                    }
+                    guard host.isAssistantEnabled else { throw AssistantError(code: .off, message: AssistantPreferences.offMessage) }
+                    guard !host.isStopped else { throw AssistantError(code: .not_allowed, message: Self.stoppedMessage) }
+                    guard host.videoModel.projectToken == startToken else {
+                        throw AssistantError(code: .stale, message: "A different project was opened while generating music; nothing was saved.")
+                    }
+                    return host.videoModel.recordingFolder
+                }
+
+                let writtenURL: URL
+                do {
+                    writtenURL = try AssistantPaths.writeFreeMusicWAV(wavData, in: targetFolder)
+                } catch let err as AssistantError {
+                    throw err
+                } catch {
+                    throw AssistantError(code: .failed, message: "Cannot save generated music: \(error.localizedDescription)")
+                }
+                try work.check()
+
+                let loadedMedia: VideoMedia?
+                if shouldAdd {
+                    do {
+                        loadedMedia = try await VideoEditorModel.loadAudioTrack(writtenURL)
+                    } catch {
+                        throw AssistantError(code: .failed, message: error.localizedDescription)
+                    }
+                } else {
+                    loadedMedia = nil
+                }
+                try work.check()
+
+                let attempt: @MainActor @Sendable () -> Result<AssistantJSON, AssistantError>? = { [weak self] in
+                    guard jobs.snapshot(id: jobID)?.state == .running else {
+                        return .failure(AssistantError(code: .failed, message: "Job was cancelled."))
+                    }
+                    guard let self, let host = self.host else {
+                        return .failure(AssistantError(code: .unavailable, message: "RawBoy Desktop is shutting down."))
+                    }
+                    guard host.isAssistantEnabled else {
+                        return .failure(AssistantError(code: .off, message: AssistantPreferences.offMessage))
+                    }
+                    guard !host.isStopped else {
+                        return .failure(AssistantError(code: .not_allowed, message: Self.stoppedMessage))
+                    }
+                    let video = host.videoModel
+                    if video.isDragging { return nil }
+                    guard video.projectToken == startToken else {
+                        return .failure(AssistantError(
+                            code: .stale,
+                            message: "A different project was opened while generating music; \(writtenURL.lastPathComponent) was saved but not added."
+                        ))
+                    }
+
+                    self.recordGeneratedFile(writtenURL.path, for: startToken)
+
+                    var out: [String: AssistantJSON] = [
+                        "action": .string("generate"),
+                        "name": .string(writtenURL.lastPathComponent),
+                        "path": .string(writtenURL.path),
+                        "seconds": .seconds(finishedTrack.seconds),
+                        "seed": .int(Int(seedValue)),
+                        "added": .bool(shouldAdd),
+                    ]
+                    if shouldAdd, let loadedMedia {
+                        let place = VideoMusicRules.placement(track: finishedTrack.seconds, video: video.project.duration)
+                        let start = place.at ?? 0
+                        let hasNonVoice = video.project.audio.contains { !$0.isVoice }
+                        let shouldLoop = place.loop ?? (!hasNonVoice && place.at == nil)
+                        let added = video.insertAudioTrack(
+                            loadedMedia,
+                            at: start,
+                            voice: false,
+                            loop: shouldLoop,
+                            label: "Claude: generate music \(writtenURL.lastPathComponent)",
+                            byAssistant: true
+                        )
+                        out["id"] = .string(added.id.uuidString)
+                        out["start"] = .seconds(added.start)
+                        out["loop"] = .bool(added.loop)
+                        out["revision"] = .int(video.revision)
+                        out["duration"] = .seconds(video.project.duration)
+                    } else {
+                        video.findBeatsIfNeeded(for: writtenURL.path)
+                        out["revision"] = .int(video.revision)
+                    }
+                    jobs.finish(id: jobID, result: .object(out))
+                    return .success(.object(out))
+                }
+
+                var commit = await attempt()
+                while commit == nil {
+                    try work.check()
+                    try await Task.sleep(nanoseconds: 100_000_000)
+                    commit = await attempt()
+                }
+                switch commit! {
+                case .success(let json): return json
+                case .failure(let err): throw err
+                }
             }
         }
 
@@ -4982,111 +5004,113 @@ final class AssistantHandler {
         let existingMedia = video.material.media
 
         let snap = jobs.start(kind: "align_beats", label: "aligning cuts to the beat") { [weak self] jobID, work in
-            try work.check()
-            let url = URL(fileURLWithPath: songPath)
-            let loadedMedia: VideoMedia?
-            if let existing = existingMedia[songPath] {
-                loadedMedia = existing
-            } else {
-                do {
-                    loadedMedia = try await VideoEditorModel.loadAudioTrack(url)
-                } catch {
-                    throw AssistantError(code: .failed, message: "Cannot read \(songName): \(error.localizedDescription)")
-                }
-            }
-            try work.check()
-
-            let detected: BeatGrid?
-            do {
-                detected = try await VideoEditorModel.detectBeatGrid(at: url)
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                throw AssistantError(code: .failed, message: "Cannot find beats in \(songName): \(error.localizedDescription)")
-            }
-            try work.check()
-
-            guard let grid = detected else {
-                await MainActor.run { [weak self] in
-                    guard let v = self?.host?.videoModel, v.projectToken == startToken else { return }
-                    v.beats[songPath] = []
-                }
-                throw AssistantError(code: .failed, message: "No beats were found in \(songName).")
-            }
-
-            let attempt: @MainActor @Sendable () -> Result<AssistantJSON, AssistantError>? = { [weak self] in
-                guard jobs.snapshot(id: jobID)?.state == .running else {
-                    return .failure(AssistantError(code: .failed, message: "Job was cancelled."))
-                }
-                guard let self, let host = self.host else {
-                    return .failure(AssistantError(code: .unavailable, message: "RawBoy Desktop is shutting down."))
-                }
-                guard host.isAssistantEnabled else {
-                    return .failure(AssistantError(code: .off, message: AssistantPreferences.offMessage))
-                }
-                guard !host.isStopped else {
-                    return .failure(AssistantError(code: .not_allowed, message: Self.stoppedMessage))
-                }
-                let video = host.videoModel
-                if video.isDragging { return nil }
-                guard video.projectToken == startToken else {
-                    return .failure(AssistantError(
-                        code: .stale,
-                        message: "A different project was opened while finding beats; nothing changed."
-                    ))
-                }
-                if let loadedMedia, video.material.media[songPath] == nil {
-                    video.material.media[songPath] = loadedMedia
-                }
-                video.beatGrids[songPath] = grid
-                video.beats[songPath] = grid.beats
-
-                guard video.revision == expectedRevision else {
-                    return .failure(AssistantError(
-                        code: .stale,
-                        message: "Project changed since revision \(expectedRevision); current revision is \(video.revision). Read the timeline again before retrying."
-                    ))
-                }
-                guard video.hasCutsToAlign else {
-                    return .failure(AssistantError(code: .invalid, message: "Needs at least two visible clips on the main timeline to align cuts."))
-                }
-                guard let liveSong = video.project.audio.first(where: { $0.id == songID && !$0.isVoice }) else {
-                    return .failure(AssistantError(code: .stale, message: "Music track '\(songName)' is no longer in the project."))
-                }
-
-                let fileDuration = video.material.media[songPath]?.duration ?? loadedMedia?.duration ?? 0
-                let aligned: VideoProject
-                let result: VideoBeatAlign.Result
-                do {
-                    (aligned, result) = try Self.computeVerifiedBeatAlign(
-                        in: video.project,
-                        song: liveSong,
-                        grid: grid,
-                        fileDuration: fileDuration
-                    )
-                } catch let err as AssistantError {
-                    return .failure(err)
-                } catch {
-                    return .failure(AssistantError(code: .failed, message: error.localizedDescription))
-                }
-
-                if result.moved > 0 {
-                    video.edit(nil, carry: false, label: "Claude: align cuts to the beat", byAssistant: true) { $0 = aligned }
-                }
-                let out = self.alignResponse(video: video, song: liveSong, grid: grid, result: result)
-                jobs.finish(id: jobID, result: out)
-                return .success(out)
-            }
-
-            var commit = await attempt()
-            while commit == nil {
+            try await video.inQueue("Claude: Finding the beats", work: work) { [weak self] () async throws -> AssistantJSON in
                 try work.check()
-                try await Task.sleep(nanoseconds: 100_000_000)
-                commit = await attempt()
-            }
-            switch commit! {
-            case .success(let json): return json
-            case .failure(let err): throw err
+                let url = URL(fileURLWithPath: songPath)
+                let loadedMedia: VideoMedia?
+                if let existing = existingMedia[songPath] {
+                    loadedMedia = existing
+                } else {
+                    do {
+                        loadedMedia = try await VideoEditorModel.loadAudioTrack(url)
+                    } catch {
+                        throw AssistantError(code: .failed, message: "Cannot read \(songName): \(error.localizedDescription)")
+                    }
+                }
+                try work.check()
+
+                let detected: BeatGrid?
+                do {
+                    detected = try await VideoEditorModel.detectBeatGrid(at: url)
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    throw AssistantError(code: .failed, message: "Cannot find beats in \(songName): \(error.localizedDescription)")
+                }
+                try work.check()
+
+                guard let grid = detected else {
+                    await MainActor.run { [weak self] in
+                        guard let v = self?.host?.videoModel, v.projectToken == startToken else { return }
+                        v.beats[songPath] = []
+                    }
+                    throw AssistantError(code: .failed, message: "No beats were found in \(songName).")
+                }
+
+                let attempt: @MainActor @Sendable () -> Result<AssistantJSON, AssistantError>? = { [weak self] in
+                    guard jobs.snapshot(id: jobID)?.state == .running else {
+                        return .failure(AssistantError(code: .failed, message: "Job was cancelled."))
+                    }
+                    guard let self, let host = self.host else {
+                        return .failure(AssistantError(code: .unavailable, message: "RawBoy Desktop is shutting down."))
+                    }
+                    guard host.isAssistantEnabled else {
+                        return .failure(AssistantError(code: .off, message: AssistantPreferences.offMessage))
+                    }
+                    guard !host.isStopped else {
+                        return .failure(AssistantError(code: .not_allowed, message: Self.stoppedMessage))
+                    }
+                    let video = host.videoModel
+                    if video.isDragging { return nil }
+                    guard video.projectToken == startToken else {
+                        return .failure(AssistantError(
+                            code: .stale,
+                            message: "A different project was opened while finding beats; nothing changed."
+                        ))
+                    }
+                    if let loadedMedia, video.material.media[songPath] == nil {
+                        video.material.media[songPath] = loadedMedia
+                    }
+                    video.beatGrids[songPath] = grid
+                    video.beats[songPath] = grid.beats
+
+                    guard video.revision == expectedRevision else {
+                        return .failure(AssistantError(
+                            code: .stale,
+                            message: "Project changed since revision \(expectedRevision); current revision is \(video.revision). Read the timeline again before retrying."
+                        ))
+                    }
+                    guard video.hasCutsToAlign else {
+                        return .failure(AssistantError(code: .invalid, message: "Needs at least two visible clips on the main timeline to align cuts."))
+                    }
+                    guard let liveSong = video.project.audio.first(where: { $0.id == songID && !$0.isVoice }) else {
+                        return .failure(AssistantError(code: .stale, message: "Music track '\(songName)' is no longer in the project."))
+                    }
+
+                    let fileDuration = video.material.media[songPath]?.duration ?? loadedMedia?.duration ?? 0
+                    let aligned: VideoProject
+                    let result: VideoBeatAlign.Result
+                    do {
+                        (aligned, result) = try Self.computeVerifiedBeatAlign(
+                            in: video.project,
+                            song: liveSong,
+                            grid: grid,
+                            fileDuration: fileDuration
+                        )
+                    } catch let err as AssistantError {
+                        return .failure(err)
+                    } catch {
+                        return .failure(AssistantError(code: .failed, message: error.localizedDescription))
+                    }
+
+                    if result.moved > 0 {
+                        video.edit(nil, carry: false, label: "Claude: align cuts to the beat", byAssistant: true) { $0 = aligned }
+                    }
+                    let out = self.alignResponse(video: video, song: liveSong, grid: grid, result: result)
+                    jobs.finish(id: jobID, result: out)
+                    return .success(out)
+                }
+
+                var commit = await attempt()
+                while commit == nil {
+                    try work.check()
+                    try await Task.sleep(nanoseconds: 100_000_000)
+                    commit = await attempt()
+                }
+                switch commit! {
+                case .success(let json): return json
+                case .failure(let err): throw err
+                }
             }
         }
 

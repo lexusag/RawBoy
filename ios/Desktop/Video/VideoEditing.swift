@@ -247,8 +247,11 @@ extension VideoEditorModel {
     func addAbove(_ urls: [URL], at t: Double) {
         Task {
             var at = editTime(t)
+            // One for all of them: Cancel leaves the rest out too.
+            let work = VideoWork()
             for url in urls {
-                guard let c = await clip(from: url) else { continue }
+                if work.isCancelled { break }
+                guard let c = await clip(from: url, work: work) else { continue }
                 var o = VideoOverlay(start: at, clip: c)
                 o.clip.volume = 0
                 if c.isPhoto { o.clip.sourceOut = max(3, min(10, shown.duration - t)) }

@@ -175,6 +175,14 @@ final class VideoMusicTests: XCTestCase {
         }
     }
 
+    func testTrackPeaksFollowTheLoudness() {
+        let quiet = [Float](repeating: 0.1, count: 1000), loud = [Float](repeating: -0.5, count: 1000)
+        let peaks = VideoMusicFinish.peaks(VideoMusicAudio(left: quiet + loud, right: quiet + quiet), count: 4)
+        XCTAssertEqual(peaks, [0.2, 0.2, 1, 1])
+        XCTAssertEqual(VideoMusicFinish.peaks(VideoMusicAudio(left: [0, 0], right: [0, 0]), count: 3), [0, 0, 0])
+        XCTAssertEqual(VideoMusicFinish.peaks(VideoMusicAudio(left: [], right: [])), [])
+    }
+
     /** The title bar's New Project: off on an empty, never-saved project; its action leaves an empty one. */
     @MainActor
     func testNewProjectButton() throws {
